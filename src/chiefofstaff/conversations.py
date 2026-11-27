@@ -34,7 +34,6 @@ from .envelope import language, wrap
 from .models import DraftDecision
 from .sources.slack import (
     CLOCK_SKEW,
-    PERMALINK_CHANNEL,
     describe,
     entities,
     for_session,
@@ -448,13 +447,13 @@ class Conversations:
         try:
             result = await slack.send(target, said)
         except Exception:
-            self.store.delete(key)
+            # Slack may have taken it before failing (a timeout): known by its words until it
+            # is looked for (reconcile), never posted twice.
+            self.store.set(key, json.dumps(flight | {"purpose": purpose, "failed": True}))
             raise
         keys = message_keys(result)
         for found in keys:
             self.store.add_trigger("slack-sent", found, said)
-        if channel.startswith("U") and (dm := PERMALINK_CHANNEL.findall(result)):
-            self.store.set("slack_self_dm", dm[0])  # The owner's own DM, as Slack linked it.
         if keys:
             self.store.delete(key)
             return keys[0].removeprefix("slack:")
@@ -508,9 +507,10 @@ class Conversations:
                 posted["thread"] = stamp
             self.store.set(f"slackask:{ref}", json.dumps(posted))
 
-    async def reconcile(self, conv: dict):
-        """Posts of this conversation's that were in flight when Chief of Staff stopped: one in
-        the owner's own DM is looked for there (one in the thread was, as it was read); one not
+    async def reconcile(self, conv: dict, read: bool = True):
+        """Posts of this conversation's still in flight a while after they began (Chief of Staff
+        stopped, or Slack failed and may have taken them): one in the owner's own DM is looked
+        for there, one in the thread was as it was read (`read`: it was, this round); one not
         found is posted again."""
         key = f"{conv['channel']}:{conv['root']}"
 
@@ -531,6 +531,8 @@ class Conversations:
             and ours_to_settle(flight)
         ]
         for flight in stale:
+            if flight.get("thread") and not read:
+                continue  # Looked for once the thread can be read.
             if not flight.get("thread"):
                 dm = self.self_dm() or flight["channel"]
                 with suppress(Exception):
@@ -632,7 +634,7 @@ class Conversations:
             return reads
         if read is not None:
             await self.take(conv, read, conv["channel"], conv["root"], private=False)
-            await self.reconcile(self.get(conv["channel"], conv["root"]) or conv)
+        await self.reconcile(self.get(conv["channel"], conv["root"]) or conv, read is not None)
         conv = self.get(conv["channel"], conv["root"]) or conv
         if conv.get("task") and not conv.get("ack"):
             await self.acknowledge(conv)
@@ -1045,11 +1047,13 @@ class Conversations:
                 self.headed(own),
                 purpose=f"ack:{conv['channel']}:{conv['root']}",
             )
-        except Exception as exc:
-            logger.warning("Could not acknowledge in %s: %s", conv["root"], describe(exc))
-            conv["ack"] = ""
-            conv["bound_at"] = time.time() + 30  # Tried again shortly.
+        except ValueError:
+            conv["ack"] = "withheld"  # It may hold a secret: nothing is posted for it.
             self.save(conv)
+            return
+        except Exception as exc:
+            # Looked for in the thread before it is posted again (reconcile): never twice.
+            logger.warning("Could not acknowledge in %s: %s", conv["root"], describe(exc))
             return
         conv = self.get(conv["channel"], conv["root"]) or conv
         conv["ack"] = stamp or "posted"
@@ -1321,9 +1325,12 @@ class Conversations:
             stamp = await self.post(
                 channel, thread, text, self.headed(True), purpose=f"ask:{ask['id']}"
             )
+        except ValueError:
+            self.store.delete(f"slackask:{ask['id']}")  # (Not posted: a secret.)
+            return
         except Exception as exc:
+            # Looked for before it is asked again (reconcile): never twice.
             logger.warning("Could not ask in Slack: %s", describe(exc))
-            self.store.delete(f"slackask:{ask['id']}")
             return
         if not own:
             channel = self.self_dm() or channel

@@ -1865,4 +1865,8 @@ class SlackSource:
         arguments = {"channel_id": target["channel_id"], "message": text}
         if target.get("thread_ts"):
             arguments["thread_ts"] = target["thread_ts"]
-        return await self.mcp.call(SEND_TOOL, arguments)
+        sent = await self.mcp.call(SEND_TOOL, arguments)
+        if owner and channel == owner and (dm := PERMALINK_CHANNEL.findall(sent)):
+            # Sent to the owner themself: their own DM (D…), as Slack linked it.
+            self.store.set("slack_self_dm", dm[0])
+        return sent

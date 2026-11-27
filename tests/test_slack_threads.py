@@ -655,3 +655,108 @@ async def test_a_question_asked_again_after_a_restart_in_other_words_is_not_post
     await world.round()
     assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}
     assert world.thread(note)[-1] == f"{HEADER}Decided: 9090"
+
+
+async def test_an_answer_on_home_is_said_at_once_with_no_read(world):
+    """Between its reads (every 12 s), what was answered elsewhere is said at once: the ledger
+    wakes it, and saying it needs no read of Slack."""
+    note = world.workspace.post(SELF_DM, OWNER, "Pick the export format")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    conversations = world.runtime.conversations
+    conversations.next_read = {f"{SELF_DM}:{note['ts']}": time.time() + 3600}
+    reads = len([c for c in world.harness.mcp.calls if c[0] == "slack_read_thread"])
+    await world.runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="CSV"))
+    assert conversations.woken.is_set(), "the ledger woke it"
+    await conversations.tick()
+    assert world.thread(note)[-1] == f"{HEADER}Decided: CSV"
+    assert len([c for c in world.harness.mcp.calls if c[0] == "slack_read_thread"]) == reads
+
+
+async def test_a_deleted_thread_gets_nothing_more(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    with world.workspace.lock:
+        world.workspace.messages.remove(note)  # Deleted in Slack.
+    await world.ask(worker)
+    await world.round(2)
+    assert world.runtime.conversations.get(SELF_DM, note["ts"]) is None, "forgotten"
+    assert len(world.posted()) == 1, "only the ack, from before"
+
+
+def age_flights(world: World, seconds: float = 600):
+    """Its posts in flight, as they are once that long has passed."""
+    for name, value in world.store.items("slackout:").items():
+        flight = json.loads(value)
+        world.store.set(f"slackout:{name}", json.dumps(flight | {"at": flight["at"] - seconds}))
+
+
+def failing_after_slack_took_it(world: World):
+    """Slack takes the message, and the call fails anyway (a timeout, say)."""
+    original = world.runtime.slack.send
+
+    async def send(target, text):
+        await original(target, text)
+        raise RuntimeError("Slack MCP call slack_send_message failed: timed out")
+
+    world.runtime.slack.send = send
+    return original
+
+
+async def test_a_private_question_slack_took_despite_an_error_is_not_asked_twice(world):
+    """Its question to the owner's own DM failed after Slack took it: found there by its
+    words, it is that question (answered in its thread), not asked again."""
+    ask = world.workspace.post("D0ALICE01", "U0ALICE1", "Can you send me the export?")
+    await world.hand_over(ask)
+    worker = await world.spawn(ask)
+    await world.round()
+    await world.runtime.slack.send({"channel_id": OWNER}, "(the owner's own DM, known)")
+    original = failing_after_slack_took_it(world)
+    card = await world.ask(worker)
+    await world.round()
+    world.runtime.slack.send = original
+    await world.round()
+    assert len(world.posted(SELF_DM)) == 2, "not asked again before it was looked for"
+    age_flights(world)
+    await world.round(2)
+    question = world.posted(SELF_DM)[-1]
+    assert len(world.posted(SELF_DM)) == 2, "found there: not asked again"
+    world.workspace.post(SELF_DM, OWNER, "1", question["ts"])
+    await world.round()
+    assert world.store.draft(card["id"])["outcome"] == "CSV"
+
+
+async def test_an_ack_slack_took_despite_an_error_is_not_posted_twice(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    original = failing_after_slack_took_it(world)
+    worker = await world.spawn(note, ack="On it.")
+    await world.round()
+    world.runtime.slack.send = original
+    age_flights(world)
+    await world.round(2)
+    assert [m["text"] for m in world.posted()] == [f"{HEADER}On it."]
+    assert [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"] == []
+
+
+async def test_an_ack_that_never_reached_slack_is_posted_again_once_looked_for(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+
+    async def down(target, text):
+        raise RuntimeError("Slack MCP is unreachable")
+
+    original, world.runtime.slack.send = world.runtime.slack.send, down
+    await world.spawn(note, ack="On it.")
+    await world.round()
+    world.runtime.slack.send = original
+    await world.round()
+    assert world.posted() == [], "not before it was looked for"
+    age_flights(world)
+    await world.round(2)
+    assert [m["text"] for m in world.posted()] == [f"{HEADER}On it."]
