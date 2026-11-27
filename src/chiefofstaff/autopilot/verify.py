@@ -129,13 +129,24 @@ def commands_of(found: dict | None) -> tuple[list[str], str]:
     return commands, ""
 
 
-def git(path: Path, *arguments: str, seconds: float = 120) -> str:
-    """git in the private copy, as Chief of Staff (no configuration of the owner's run)."""
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(path), "GIT_CONFIG_NOSYSTEM": "1",
+# The copy's git folder, beside it (never in it: its checks write the copy, and git runs what
+# its own configuration names, as the owner, outside the sandbox).
+GITDIR = "git"
+# Nothing run from what git reads: hooks, a file system monitor, a global attributes file.
+GIT_OFF = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null")
+
+
+def git(work: Path, *arguments: str, seconds: float = 120) -> str:
+    """git on the private copy, as Chief of Staff: its git folder named (never one found in the
+    copy, which its sandboxed checks could write), no configuration but that folder's own and
+    nothing it runs (GIT_OFF), whatever the copy holds."""
+    gitdir = work.parent / GITDIR
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(gitdir), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "LANG": "C"}  # fmt: skip
+    off = [part for setting in GIT_OFF for part in ("-c", setting)]
     done = subprocess.run(  # noqa: S603
-        ["git", "-c", "core.hooksPath=/dev/null", *arguments],  # noqa: S607
-        cwd=path, env=env, capture_output=True, text=True, timeout=seconds, check=False,
+        ["git", f"--git-dir={gitdir}", f"--work-tree={work}", *off, *arguments],  # noqa: S607
+        cwd=work.parent, env=env, capture_output=True, text=True, timeout=seconds, check=False,
     )  # fmt: skip
     if done.returncode != 0:
         raise ValueError(done.stderr.strip()[:500] or f"git {arguments[0]} failed")
@@ -143,12 +154,15 @@ def git(path: Path, *arguments: str, seconds: float = 120) -> str:
 
 
 def made_copy(folder: Path, objects: str, commit: str) -> str:
-    """A repository of its own at `commit`, the owner's objects shared read-only: its tree."""
+    """A repository of its own at `commit`, the owner's objects shared read-only: its tree. Its
+    git folder is beside the copy, where its checks can't write (run_offline); the copy's
+    `.git` only points there, for checks that read git."""
     folder.mkdir(parents=True)
     git(folder, "init", "-q")
-    alternates = folder / ".git" / "objects" / "info" / "alternates"
+    alternates = folder.parent / GITDIR / "objects" / "info" / "alternates"
     alternates.write_text(objects + "\n")
     git(folder, "checkout", "-q", "--detach", commit)
+    (folder / ".git").write_text(f"gitdir: {folder.parent / GITDIR}\n")
     return git(folder, "rev-parse", f"{commit}^{{tree}}").strip()
 
 

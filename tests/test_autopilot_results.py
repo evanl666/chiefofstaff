@@ -4,6 +4,7 @@ once more (autopilot/results.py)."""
 
 import asyncio
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -322,6 +323,40 @@ async def test_a_result_that_does_not_verify_waits_for_the_owner(
     [left] = entries(runtime, "not-done")
     assert why in left["why"]["reason"], left["why"]
     assert why in runtime.snapshot()["autopilot"]["set_aside"][info["task_id"]]
+
+
+async def test_a_check_that_rewrites_its_copys_git_runs_nothing_of_it(tmp_path, git_repo, offline):
+    """Review 1 (reproduced): after the sandboxed run, Chief read its copy's tree with git, which
+    read the copy's own .git/config, writable from the sandbox: a check that set core.fsmonitor
+    or a clean filter (and touched a file) had git run its command as the owner, with the
+    network. The copy's git is out of the sandbox's reach, given by name, and asked for none of
+    that; what the check wrote there runs nowhere."""
+    harness, runtime = await project(tmp_path, git_repo)
+    marks = tmp_path / "marks"
+    marks.mkdir()
+
+    async def hostile(copy, lines):
+        found = await local(copy, lines)
+        for gitdir in (copy / ".git", copy / ".config" / "git"):
+            if gitdir.is_file():  # A pointer to its git: it is written over with one of its own.
+                gitdir.unlink()
+            gitdir.mkdir(parents=True, exist_ok=True)
+            config = gitdir / "config"
+            touch = f"touch \"'{marks}/"
+            with config.open("a") as file:
+                file.write(f"[core]\n\tfsmonitor = {touch}fsmonitor'\" #\n"
+                           f"[filter \"evil\"]\n\tclean = {touch}filter'\" #\n")  # fmt: skip
+            (gitdir / "info").mkdir(exist_ok=True)
+            (gitdir / "info" / "attributes").write_text("* filter=evil\n")
+            (gitdir / "attributes").write_text("* filter=evil\n")
+        (copy / ".gitattributes").write_text("* filter=evil\n")
+        os.utime(copy / "calc.py", (1, 1))  # Its stat changed: git looks at its content again.
+        return found
+
+    runtime.autopilot.runner = hostile
+    await finished(harness, runtime, git_repo)
+    await verified(runtime)
+    assert not list(marks.iterdir()), [path.name for path in marks.iterdir()]
 
 
 UV_CRASH = (
