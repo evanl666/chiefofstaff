@@ -68,6 +68,9 @@ OWNER_ONLY = ("access", "a key", "the key", "money", "budget", "account", "sign 
 
 # Why what was in flight when Autopilot stopped goes to the owner instead.
 STOPPED = "Autopilot was stopped before it decided"
+# A decision card it was judging when Chief of Staff stopped (kept across it: cut_short).
+RESTARTED_JUDGING = "Chief of Staff restarted before Autopilot decided"
+JUDGING = "autopilot:judging:"
 # One choice asked by several (ledger.py): one answer of the owner's reaches them all.
 SHARED = "others asked the same choice, so one answer from you reaches them all"
 
@@ -534,7 +537,10 @@ class Answers:
         """A decision card held from the page while it is judged."""
         ticket = self.ticket()  # What it acts for: filed only if still so (holds).
         self.deciding.add(card["id"])
+        held = {"run": ticket[0] if ticket else "", "session": row["id"]}
+        self.store.set(f"{JUDGING}{card['id']}", json.dumps(held))
         self.runtime.publish_state()
+        cut = False
         try:
             target = card["target"]
             task = self.task_of(row["id"], (target.get("askers") or [{}])[0].get("task_id", ""))
@@ -566,9 +572,67 @@ class Answers:
                 self.park_decision(row, card, task, reason, verdict.reason, ticket=ticket)
             elif refused := self.decide(row, card, task or {}, verdict, offered, ticket):
                 self.park_decision(row, card, task, refused, ticket=ticket)
+        except asyncio.CancelledError:
+            cut = True  # Chief of Staff stopping: the owner's once it starts again (cut_short).
+            raise
         finally:
             self.deciding.discard(card["id"])
+            if not cut:
+                self.store.delete(f"{JUDGING}{card['id']}")
             self.runtime.publish_state()
+
+    def cut_short(self: Autopilot):  # type: ignore[misc]
+        """After a restart (started): decision cards it was judging are the owner's; the judge's
+        turn cut short is over (when no resume came to it first: on another agent, say)."""
+        self.give_back_judging()
+        judging = self.runtime.toolset.last_special(JUDGE)
+        if judging and judging["status"] in BUSY:
+            self.judge_cut_short(judging)
+
+    def give_back_judging(self: Autopilot):  # type: ignore[misc]
+        """A decision card it was judging when Chief of Staff stopped: the owner's, drawn once,
+        set aside saying why (never judged for nobody). Not one still judged here."""
+        for card_id, value in self.store.items(JUDGING).items():
+            if card_id in self.deciding:
+                continue
+            self.store.delete(f"{JUDGING}{card_id}")
+            held = json.loads(value or "{}")
+            try:
+                card = self.store.draft(card_id)
+            except LookupError:
+                continue
+            row = self.store.find_session(held.get("session") or "")
+            if card["status"] != "pending" or not row or row["closed_at"]:
+                continue  # (Decided, or its worker gone: under Needs you as any card.)
+            if any(message["kind"] == "draft" and message["meta"].get("draft_id") == card["id"]
+                   for message in self.store.messages(row["id"])):  # fmt: skip
+                continue  # Set aside already, as it stopped.
+            asker = (card["target"].get("askers") or [{}])[0]
+            task = self.task_of(row["id"], asker.get("task_id") or "")
+            run = held.get("run") or ""
+            self.park_decision(row, card, task, RESTARTED_JUDGING,
+                               ticket=(run, 0) if run else None)  # fmt: skip
+
+    def judge_cut_short(self: Autopilot, row: dict):  # type: ignore[misc]
+        """The judge's turn cut short (Chief of Staff or its agent restarted): over, never
+        resumed (Runtime.resume_working), nothing of it sent again; an item judged now is set
+        aside at once (it couldn't be judged), one from before Chief of Staff stopped is the
+        owner's (give_back_judging). Its spend charged once."""
+        session_id = row["id"]
+        if prompts := self.store.prompts(session_id):
+            self.store.set(f"sent:{session_id}", str(max(m["id"] for m in prompts)))
+        task = self.runtime.tasks.current(session_id)
+        if task and task["status"] not in {"done", "cancelled"}:
+            self.runtime.tasks.move(task["id"], "done", result="Cut short by a restart.")
+        if row["status"] in BUSY:
+            self.runtime.update_session(session_id, status="idle", activity="")
+        if self.proposal is not None and not self.proposal.done():
+            self.proposal.set_result(None)  # Charged as any item (uncharged).
+        elif task:
+            with suppress(ValueError):
+                began = datetime.fromisoformat(task["created_at"])
+                self.spend(self.usage_since(session_id, began.timestamp()))
+        self.give_back_judging()
 
     def decide(self: Autopilot, row: dict, card: dict, task: dict, verdict: judge.Verdict,  # type: ignore[misc]
                offered: list[owner.Item], ticket: tuple[str, int] | None) -> str:  # type: ignore[misc]  # fmt: skip

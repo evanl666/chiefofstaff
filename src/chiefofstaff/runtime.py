@@ -10493,6 +10493,14 @@ class Runtime:
                 self.store.delete(f"cutshort:{row['id']}")
                 await self.shepherd.crashed(row["id"])
                 continue
+            if self.store.get(f"judge:{row['id']}"):
+                # Autopilot's judge: never continued, to judge for nobody (judge_cut_short).
+                if row["status"] in {"queued", "starting", "working"} or (
+                    self.delivery.has_unsent(row["id"])
+                ):
+                    self.autopilot.judge_cut_short(row)
+                self.resumed(row["id"])
+                continue
             if row["role"] == SLACK and not self.slack.configured():
                 self.resume_over(row["id"])
                 self.store.delete(f"cutshort:{row['id']}")

@@ -596,6 +596,7 @@ class Autopilot(Answers, Results):
         if not self.book.exists():
             return
         self.reconcile()
+        self.cut_short()
         for run in self.book.open_runs():
             if not self.ticked or run["state"] == STOPPING:
                 await self.end(run, by="settings" if not self.ticked else "you",

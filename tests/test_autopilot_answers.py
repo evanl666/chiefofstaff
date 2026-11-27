@@ -234,6 +234,78 @@ async def test_a_card_it_is_judging_is_not_the_owners_yet_anywhere(harness):
     assert "autopilot_looking" not in runtime.task_actions.view(runtime.tasks.get(made["task_id"]))
 
 
+async def test_a_restart_while_it_judges_a_card_gives_it_to_the_owner_drawn_once(harness):
+    """QA Q8 (reproduced): Chief of Staff restarted while it judged a decision card (not drawn
+    meanwhile): the card was left pending with no chat line, never judged again, and the judge's
+    cut-short turn was resumed to judge for nobody. Now the card is the owner's, drawn once and
+    set aside saying why (filed under the run), and the judge is never resumed."""
+    from chiefofstaff.digest import needs
+
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    judge = await until(lambda: judging(harness))
+    card = next(d for d in harness.store.drafts() if d["kind"] == "decision")
+    judge_sent = len(harness.session(judge).sent)
+    await runtime.stop()
+    again = Harness(harness.store.directory, client=harness.client)
+    runtime = await again.connect()
+    try:
+        await settle(runtime)
+        assert again.store.draft(card["id"])["status"] == "pending"
+        lines = [m for m in again.store.messages(session)
+                 if m["kind"] == "draft" and m["meta"].get("draft_id") == card["id"]]  # fmt: skip
+        assert len(lines) == 1, lines
+        assert not again.session(judge).sent[judge_sent:], "never resumed to judge for nobody"
+        assert again.store.find_session(judge)["status"] not in {"working", "starting"}
+        assert runtime.autopilot.snapshot()["set_aside"][card["id"]] == (
+            "Chief of Staff restarted before Autopilot decided"
+        )
+        [parked] = runtime.autopilot.book.entries(kinds=("parked",))
+        assert parked["run_id"] and parked["subject"] == f"card:{card['id']}"
+        assert [i["kind"] for i in needs(runtime).items] == ["card"]
+        # Once only: another restart draws nothing again.
+        await runtime.stop()
+        third = Harness(harness.store.directory, client=harness.client)
+        runtime = await third.connect()
+        await settle(runtime)
+        drawn = [m for m in third.store.messages(session)
+                 if m["kind"] == "draft" and m["meta"].get("draft_id") == card["id"]]  # fmt: skip
+        assert len(drawn) == 1
+    finally:
+        await runtime.stop()
+
+
+async def test_its_judges_agent_restarting_sets_the_card_aside_at_once_drawn_once(harness):
+    """Its agent restarted mid-judgment (Chief of Staff still running): the judge is not resumed
+    (it would judge an item given up on); the card is set aside now, drawn once, not in two
+    minutes."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    judge = await until(lambda: judging(harness))
+    card = next(d for d in harness.store.drafts() if d["kind"] == "decision")
+    sent = len(harness.session(judge).sent)
+    await runtime.resume_working(only=[judge])
+    await until(lambda: not runtime.autopilot.deciding)
+    assert not harness.session(judge).sent[sent:]
+    lines = [m for m in harness.store.messages(session)
+             if m["kind"] == "draft" and m["meta"].get("draft_id") == card["id"]]  # fmt: skip
+    assert len(lines) == 1, lines
+    assert runtime.autopilot.snapshot()["set_aside"][card["id"]] == "it couldn't be judged just now"
+    assert not harness.store.items("autopilot:judging:")
+
+
 async def test_the_judges_closing_call_counts_against_the_days_cap(harness):
     """Review 2: its spend was read as its proposal came, before the turn ended: the model call
     that closes the turn was never counted. It is charged once its turn has ended."""

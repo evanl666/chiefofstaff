@@ -1155,7 +1155,8 @@ for you* with **Stop**, and the sidebar says *Autopilot until 6:00 PM*.
   your one answer reaches them all (*Set aside: others asked the same choice…*).
 - While it looks at a decision card (a minute or two), its task shows under *Running* as
   *Autopilot is looking at this*, not under *Needs you* nor in its count; you can still answer
-  it yourself (the row's ⋯ → *Reply…*).
+  it yourself (the row's ⋯ → *Reply…*). If Chief of Staff restarts meanwhile, the card is yours
+  (*Set aside: Chief of Staff restarted before Autopilot decided*).
 - What nothing you said settles waits for you under *Needs you*, saying why (*Set aside: nothing
   you said settles it*), as does a recommendation alone, any permission (pushing, publishing,
   deleting, merging, commenting…), and anything irreversible or outside this computer (a
