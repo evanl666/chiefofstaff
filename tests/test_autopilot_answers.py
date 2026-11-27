@@ -174,6 +174,39 @@ async def test_the_judge_runs_where_the_router_runs_with_its_model_there(
         await runtime.stop()
 
 
+@pytest.mark.parametrize("kind", ["judged", "form"])
+async def test_a_card_it_set_aside_is_never_judged_again(harness, kind):
+    """Review 3 (reproduced twice): a card it set aside is recorded under Needs you as a
+    question; the next tick judged that question as new and could answer it (a declined form,
+    "private values only you can give", answered "Postgres"). It stays the owner's."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Use Postgres.")
+    if kind == "form":
+        asking = asyncio.ensure_future(runtime.asks.on_elicitation({
+            "session_id": session, "message": "Which store?",
+            "requestedSchema": {"type": "object", "properties": {"store": {"type": "string"}}},
+        }))  # fmt: skip
+        assert (await asyncio.wait_for(asking, 5)) == {"action": "decline"}
+    else:
+        asking = await asked(runtime, session, "Which store?", ["Postgres", "Redis"])
+        await judge_proposes(harness, park=True, answer="", basis=[cite(owner, "Use Postgres")],
+                             reason="Not sure.")  # fmt: skip
+        assert (await asyncio.wait_for(asking, 5))["answer"] == PARKED_ANSWER
+    harness.session(harness.router_id).emit("session.idle")
+    [question] = runtime.asks.session_questions(session)
+    checking = asyncio.ensure_future(runtime.autopilot.check_questions())
+    try:
+        await asyncio.sleep(1)
+        assert not judging(harness), "never judged again"
+    finally:
+        checking.cancel()
+    assert entries(runtime, "answered") == []
+    assert runtime.asks.owner_question(question["id"]), "still the owner's, under Needs you"
+
+
 async def test_the_judges_closing_call_counts_against_the_days_cap(harness):
     """Review 2: its spend was read as its proposal came, before the turn ended: the model call
     that closes the turn was never counted. It is charged once its turn has ended."""

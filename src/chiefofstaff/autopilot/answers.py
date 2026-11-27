@@ -472,7 +472,7 @@ class Answers:
         """Its turn goes on without it; it waits under Needs you, saying why, drawn once."""
         kind = draft["kind"]
         with self.store.transaction():
-            entry = self.book.append(
+            self.book.append(
                 ticket[0] if ticket else "", PARKED, f"Set aside “{draft['text'][:120]}”: {reason}",
                 state=PARKED, subject=f"card:{draft['id']}", task_id=(task or {}).get("id", ""),
                 why={"rule": "parked", "reason": reason, "judge": judged},
@@ -480,14 +480,15 @@ class Answers:
             )  # fmt: skip
             self.store.update_draft(draft["id"], status="answered", resolved_at=now(),
                                     outcome=f"Set aside by Autopilot: {reason}")  # fmt: skip
-            self.store.set(f"autopilot:parked:{row['id']}:{(task or {}).get('id', '')}",
-                           json.dumps({"why": reason, "entry": entry["id"]}))  # fmt: skip
-        choices = draft["target"].get("choices") or []
-        listed = f"\n\nChoices: {', '.join(map(str, choices))}" if choices else ""
-        self.runtime.asks.record_question(
-            row["id"], draft["text"] + listed, (task or {}).get("id", ""),
-            why=f"Set aside: {reason}.",
-        )  # fmt: skip
+            choices = draft["target"].get("choices") or []
+            listed = f"\n\nChoices: {', '.join(map(str, choices))}" if choices else ""
+            text, task_id = draft["text"] + listed, (task or {}).get("id", "")
+            self.runtime.asks.record_question(row["id"], text, task_id,
+                                              why=f"Set aside: {reason}.")  # fmt: skip
+            # That question is this card, set aside: never judged again (check_questions).
+            for question in self.runtime.asks.session_questions(row["id"]):
+                if question.get("task_id") == task_id and question.get("text") == text[:6000]:
+                    self.store.set(f"autopilot:judged:{question['id']}", question.get("at", ""))
         self.runtime.bus.publish("draft", self.store.draft(draft["id"]))
         title = f"Set aside by Autopilot · {self.runtime.display_title(row)}"
         self.runtime.alert(draft["text"], session_id=row["id"], needs_action=True, title=title,
