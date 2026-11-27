@@ -227,7 +227,7 @@ async def test_answered_on_home_first_says_decided_where_it_was_asked(world):
     assert world.store.draft(card["id"])["outcome"] == "CSV"
     assert world.thread(note)[-1] == f"{HEADER}That was answered already: CSV"
     assert sum("That was answered" in text for text in world.thread(note)) == 1
-    assert len(list(world.runtime.decisions.active())) == 1, "one settlement"
+    assert len(world.runtime.decisions.active()) == 1, "one settlement"
 
 
 async def test_the_owners_later_words_reach_the_worker_without_an_emoji(world):
@@ -529,11 +529,22 @@ async def test_a_question_card_is_answered_from_slack_and_kept_across_a_restart(
     asking.cancel()
     await world.round(2)
     assert len(world.thread(note)) == asked, "not asked again"
+    # Its worker, back, asks again in other words: still the question asked there.
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(
+            {"question": "Keep the old name as an alias? I haven't changed anything yet."},
+            {"sessionId": worker["session_id"]},
+        )
+    )
+    await asyncio.sleep(0.05)
+    await world.round(2)
+    assert len(world.thread(note)) == asked, "not asked twice"
     world.workspace.post(SELF_DM, OWNER, "yes, for a month", note["ts"])
     await world.round()
-    assert world.runtime.asks.session_questions(worker["session_id"]) == []
-    said = [m["text"] for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
-    assert said == ["yes, for a month"]
+    answer = await asyncio.wait_for(asking, 5)
+    assert answer == {"answer": "yes, for a month", "wasFreeform": True}
+    assert world.runtime.asks.session_questions(worker["session_id"]) == [], "both answered"
+    assert world.thread(note)[-1] == f"{HEADER}Answered: yes, for a month"
 
 
 async def test_the_watcher_leaves_a_conversations_thread_to_it(world):
@@ -582,3 +593,30 @@ async def test_two_messages_handed_over_at_once_each_open_a_conversation(world):
     conversations = world.runtime.conversations
     assert conversations.get(SELF_DM, first["ts"])["kind"] == "self"
     assert conversations.get("D0ALICE01", second["ts"])["kind"] == "dm"
+
+
+async def test_a_question_naming_a_file_of_the_owners_is_asked_privately(world):
+    """In a channel thread of the owner's own (others may read the channel), a question whose
+    options name files on this computer goes to the owner's own DM."""
+    root = world.workspace.post("C0COSTEST", OWNER, "Tidy my notes")
+    await world.hand_over(root)
+    worker = await world.spawn(root)
+    await world.round()
+    await world.ask(worker, question="Which notes file?",
+                    options=("~/notes/a.md", "~/notes/b.md"))  # fmt: skip
+    await world.round()
+    assert len(world.thread(root)) == 2, "only the ack in the channel"
+    [question] = world.posted(SELF_DM)
+    assert "1. ~/notes/a.md" in question["text"]
+
+
+async def test_an_emoji_beside_the_number_still_picks_it(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Plan the export")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    world.workspace.post(SELF_DM, OWNER, "2 :pray:", note["ts"])
+    await world.round()
+    assert world.store.draft(card["id"])["outcome"] == "Parquet"

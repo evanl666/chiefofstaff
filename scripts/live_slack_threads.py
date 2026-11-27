@@ -221,7 +221,7 @@ async def s3_colleague_is_not_the_owner(run: Run):
 
 async def s4_someone_elses_thread(run: Run):
     message = run.hand_over("D0BOB0001", "U0BOB001", (
-        "Hi! Which name should the new export job get: nightly-export or daily-export? Please "
+        "Hi! Which region should the new billing report run in: us-east or eu-west? Please "
         "have the owner decide (with a decision card), then tell me here which one."
     ))  # fmt: skip
     ack = await run.posted("the ack in Bob's thread", "D0BOB0001", message["ts"],
@@ -237,11 +237,11 @@ async def s4_someone_elses_thread(run: Run):
         question["text"].startswith(f"{HEADER}About https://") and "D0BOB0001" in question["text"]
     )
     assert not any(is_question(m["text"]) for m in run.said("D0BOB0001", message["ts"]))
-    run.reply(SELF_DM, question["ts"], number_of(question["text"], "nightly"))
+    run.reply(SELF_DM, question["ts"], number_of(question["text"], "eu-west", "eu"))
     await run.posted("Decided, in that message's thread", SELF_DM, question["ts"],
                      lambda text: "Decided: " in text)  # fmt: skip
     await run.posted("the outcome to Bob, at once", "D0BOB0001", message["ts"],
-                     lambda text: "nightly" in text.lower())  # fmt: skip
+                     lambda text: "eu-west" in text.lower())  # fmt: skip
 
 
 async def s5_answered_on_home_first(run: Run):

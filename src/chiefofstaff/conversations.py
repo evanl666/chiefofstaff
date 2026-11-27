@@ -22,6 +22,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -129,6 +130,13 @@ def loose(text: str) -> str:
     said = SLACK_LINK.sub(r"\2 \1", entities(text or ""))
     said = SHORTCODE.sub(" ", said)
     return " ".join(re.findall(r"\w+", said.casefold()))
+
+
+def bare(text: str) -> str:
+    """A reply without the emoji around it ("2 👍", ":pray: B1"): what it picks is read so."""
+    said = SHORTCODE.sub(" ", text or "")
+    said = "".join(" " if unicodedata.category(char) in {"So", "Sk"} else char for char in said)
+    return " ".join(said.split())
 
 
 def clipped(text: str, limit: int) -> str:
@@ -795,7 +803,8 @@ class Conversations:
             for posted in self.posted(conv)
             if posted["channel"] == channel and posted["thread"] == thread
         ]
-        waiting = [posted for posted in asks if self.still_open(posted)]
+        # (One moved to a newer ask, or not shown in Slack, is answered there no more.)
+        waiting = [posted for posted in asks if not posted.get("done") and self.still_open(posted)]
         if asks and (waiting or private or self.picks(text, asks)):
             await self.answer(conv, entry, waiting, asks, text, channel, thread)
             return
@@ -804,6 +813,7 @@ class Conversations:
     def picks(self, text: str, asks: list[dict]) -> bool:
         """Whether words only pick an option of a question asked there ("2", "B1", its words):
         a late answer (it was answered already), not more for the task."""
+        text = bare(text) or text
         if (labeled := LABELED.match(text)) and labeled.group(1).upper() in {
             posted["label"] for posted in asks
         }:
@@ -828,10 +838,13 @@ class Conversations:
         header = self.headed(self.own_place(conv) if channel == conv["channel"] else True)
         labels = {posted["label"]: posted for posted in waiting}
         posted: dict | None = None
+        text = bare(text) or text
         rest = text
         if labeled := LABELED.match(text):
             letter = labeled.group(1).upper()
-            every = {one["label"]: one for one in asked}
+            every = {
+                one["label"]: one for one in sorted(asked, key=lambda one: not one.get("done"))
+            }
             if letter in every:
                 posted = every[letter]
                 rest = labeled.group(2) or labeled.group(3) or ""
@@ -1120,9 +1133,29 @@ class Conversations:
                 )
         known = {posted["ask"] for posted in self.posted(conv)}
         for ask in self.open_asks(conv):
-            if ask["id"] in known or self.carried(conv, ask):
+            if ask["id"] in known or self.carried(conv, ask) or self.same_as_asked(conv, ask):
                 continue
             await self.ask(conv, ask)
+
+    def same_as_asked(self, conv: dict, ask: dict) -> bool:
+        """An ask on the subject of a question asked there and still open (its worker asked
+        again, after a restart say): not asked twice. The question asked is its now, so the
+        owner's answer goes to the newest ask, and the ledger answers the older with it."""
+        ledger = self.runtime.ledger
+        subject = (ledger.subject(ask["subject_id"]) or {}).get("id")
+        for posted in self.posted(conv, open_only=True):
+            row = self.store.one("SELECT subject_id FROM asks WHERE id=?", (posted["ask"],))
+            if (
+                not subject
+                or not row
+                or (ledger.subject(row["subject_id"]) or {}).get("id") != subject
+            ):
+                continue
+            moved = {key: value for key, value in posted.items() if key != "done"}
+            self.store.set(f"slackask:{ask['id']}", json.dumps(moved | {"ask": ask["id"]}))
+            self.store.set(f"slackask:{posted['ask']}", json.dumps(posted | {"done": True}))
+            return True
+        return False
 
     def carried(self, conv: dict, ask: dict) -> bool:
         """A question card its worker went on without (no answer in time, a restart) stays a
@@ -1182,8 +1215,9 @@ class Conversations:
         shown = self.asked(ask)
         task = self.runtime.tasks.find(ask["task_id"]) or {}
         own = self.own_place(conv)
-        if own and conv["kind"] != "self" and LOCAL_PATH.search(shown["question"]):
-            own = False  # Others may read the channel: asked privately.
+        said = "\n".join([shown["question"], *shown["options"], shown["recommendation"]])
+        if own and conv["kind"] != "self" and LOCAL_PATH.search(said):
+            own = False  # Others may read the channel: a file of the owner's is asked privately.
         if own:
             channel, thread = conv["channel"], conv["root"]
         else:
