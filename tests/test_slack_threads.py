@@ -620,3 +620,38 @@ async def test_an_emoji_beside_the_number_still_picks_it(world):
     world.workspace.post(SELF_DM, OWNER, "2 :pray:", note["ts"])
     await world.round()
     assert world.store.draft(card["id"])["outcome"] == "Parquet"
+
+
+async def test_a_question_asked_again_after_a_restart_in_other_words_is_not_posted_twice(world):
+    """Live S6: after a restart its worker asked again in words the ledger takes for another
+    choice ("Which port should I use? (My earlier question was interrupted by a restart.)"):
+    the same options, so the question posted already; the one it went on without leaves."""
+    note = world.workspace.post(SELF_DM, OWNER, "Pick a port")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    request = {"question": "Which port should I use?", "choices": ["8080", "9090"]}
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(request, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round()
+    asked = len(world.thread(note))
+    world.runtime.asks.requests.clear()  # A restart.
+    world.runtime.asks.expire_requests()
+    asking.cancel()
+    again = {
+        "question": "Which port should I use? (My earlier question was interrupted by a restart.)",
+        "choices": ["8080", "9090"],
+    }
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(again, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round(2)
+    assert len(world.thread(note)) == asked, world.thread(note)[asked:]
+    assert world.runtime.asks.session_questions(worker["session_id"]) == []
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}
+    assert world.thread(note)[-1] == f"{HEADER}Decided: 9090"

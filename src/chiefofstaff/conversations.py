@@ -1138,24 +1138,50 @@ class Conversations:
             await self.ask(conv, ask)
 
     def same_as_asked(self, conv: dict, ask: dict) -> bool:
-        """An ask on the subject of a question asked there and still open (its worker asked
-        again, after a restart say): not asked twice. The question asked is its now, so the
-        owner's answer goes to the newest ask, and the ledger answers the older with it."""
+        """An ask on the subject of a question asked there and still open, or one its worker
+        asks again in other words (the question it went on without, after a restart say: the
+        same options, or its words in the new): not asked twice. The question asked is the new
+        one's now, so the owner's answer reaches the newest ask; the ledger answers the others on
+        its subject, and a question its worker asked again leaves Needs you, as the new one takes
+        its place (Asks.drop_went_on)."""
         ledger = self.runtime.ledger
         subject = (ledger.subject(ask["subject_id"]) or {}).get("id")
+        shown = self.asked(ask)
         for posted in self.posted(conv, open_only=True):
-            row = self.store.one("SELECT subject_id FROM asks WHERE id=?", (posted["ask"],))
-            if (
-                not subject
-                or not row
-                or (ledger.subject(row["subject_id"]) or {}).get("id") != subject
-            ):
+            row = self.store.one("SELECT * FROM asks WHERE id=?", (posted["ask"],))
+            if not row:
+                continue
+            same = bool(subject) and (ledger.subject(row["subject_id"]) or {}).get("id") == subject
+            kept = (self.runtime.asks.owner_question(row["ref"]) or {}) if (
+                row["channel"] == "question"
+            ) else {}  # fmt: skip
+            again = bool(
+                kept.get("went_on")
+                and row["task_id"] == ask["task_id"]
+                and row["session_id"] == ask["session_id"]
+                and self.similar(posted, shown)
+            )
+            if not (same or again):
                 continue
             moved = {key: value for key, value in posted.items() if key != "done"}
             self.store.set(f"slackask:{ask['id']}", json.dumps(moved | {"ask": ask["id"]}))
             self.store.set(f"slackask:{posted['ask']}", json.dumps(posted | {"done": True}))
+            if again and not same:
+                self.store.delete(f"ownerq:{row['ref']}")
+                self.runtime.asks.closed(row["session_id"], [kept | {"id": row["ref"]}], "")
+                self.runtime.publish_state()
             return True
         return False
+
+    @staticmethod
+    def similar(posted: dict, shown: dict) -> bool:
+        """The same question in other words: the same options, or one's words in the other."""
+        if posted.get("options") and shown["options"]:
+            return {same_key(o) for o in posted["options"]} == {
+                same_key(o) for o in shown["options"]
+            }
+        old, new = same_key(posted.get("question") or ""), same_key(shown["question"])
+        return bool(old and new) and (old in new or new in old)
 
     def carried(self, conv: dict, ask: dict) -> bool:
         """A question card its worker went on without (no answer in time, a restart) stays a
