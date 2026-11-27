@@ -186,12 +186,13 @@ class Answers:
             (session_id, since),
         )
         store.agent_usage_table()
-        tokens, unknown = store.one(
+        found = store.one(
             "SELECT coalesce(sum(CASE WHEN kind!='unknown' THEN tokens ELSE 0 END), 0) AS t, "
             "coalesce(sum(CASE WHEN kind='unknown' THEN 1 ELSE 0 END), 0) AS u "
             "FROM agent_usage WHERE session_id=? AND at>=?",
             (session_id, since),
-        ).values()  # fmt: skip
+        ) or {}  # fmt: skip
+        tokens, unknown = found.get("t") or 0, found.get("u") or 0
         return float(copilot) + tokens / TOKENS_PER_CREDIT + unknown * UNKNOWN_CREDITS
 
     async def judged(
