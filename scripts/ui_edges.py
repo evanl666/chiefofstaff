@@ -16023,6 +16023,64 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     await page.locator("#back-home").click()
     log("Autopilot: its card opens its record; filters, rows, Copy, Change and Undo by keyboard")
 
+    # Off, the worker asks again what it decided (QA Q9): the owner's card says what it
+    # answered, its entry a click away; their answer changes it.
+    from autopilot_world import decision_card, spawned
+
+    asker = await spawned(runtime, "Pick the cache store")
+    first = decision_card(runtime, asker, "Which store for the cache?", ["Postgres", "Redis"])
+    book, run_id = runtime.autopilot.book, runtime.autopilot.run()["id"]
+    basis = [{"id": "message:1", "quote": "Postgres for v1"}]
+    decided = book.append(
+        run_id, "decided", "“Which store for the cache?” → Postgres",
+        subject=f"card:{first['id']}", task_id=asker["task_id"],
+        why={"rule": "owner-basis", "basis": basis},
+    )  # fmt: skip
+    book.decide(run_id=run_id, entry_id=decided["id"], card_id=first["id"],
+                question="Which store for the cache?",
+                options=[{"choice": "Postgres"}, {"choice": "Redis"}], choice="Postgres",
+                basis=basis, askers=first["target"]["askers"])  # fmt: skip
+    runtime.store.update_draft(first["id"], status="answered", outcome="Decided by Autopilot")
+    await runtime.autopilot.stop(by="you", why="UI check")
+    await settle(runtime)
+    await call_tool(
+        runtime, "ask_decision", asker["session_id"], question="Cache store: Postgres or Redis?",
+        options=[{"choice": "Postgres", "effect": "One database to run"},
+                 {"choice": "Redis", "effect": "Faster; one more service to run"}],
+    )  # fmt: skip
+    await settle(runtime)
+    [asked] = [d for d in runtime.store.drafts() if d["kind"] == "decision"
+               and d["target"].get("autopilot_earlier")]  # fmt: skip
+    earlier_entry = asked["target"]["autopilot_earlier"]["entry"]
+    for width, scheme in ((800, "light"), (1280, "dark")):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        if width < 1024:
+            await page.locator("#home-tabs [data-tab=needs]").click()
+        card = page.locator(f'#needs .card.draft[data-id="{asked["id"]}"]')
+        line = card.locator(".autopilot-earlier")
+        await expect(line).to_contain_text(
+            re.compile(r"^Autopilot answered this at .+ \(“Postgres”\)\. Your answer changes it\.")
+        )
+        await expect(card.locator(".question")).to_have_text("Cache store: Postgres or Redis?")
+        await quiet_for(page, 300)
+        await card.screenshot(path=shots / f"asked-again-{width}-{scheme}.png")
+        if width == 1280:
+            break
+        await context.close()
+    await line.get_by_role("button", name="Why").click()
+    entry_row = page.locator(f'.autopilot-record [data-entry="{earlier_entry}"]')
+    await expect(entry_row).to_be_visible()
+    await page.locator("#back-home").click()
+    log("Autopilot: off, a choice it decided asked again: the owner's card says what it answered")
+    await runtime.autopilot.start(None, by="home")  # (On again: unticking ends it, below.)
+    await expect(page.locator("#session-meta .autopilot-meta")).to_have_count(1)
+
     # Unticked: the run ends, everything of it goes from the page, its record stays.
     old = runtime.store.settings()
     new = old.model_copy(update={"autopilot": False})

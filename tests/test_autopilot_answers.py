@@ -306,6 +306,86 @@ async def test_its_judges_agent_restarting_sets_the_card_aside_at_once_drawn_onc
     assert not harness.store.items("autopilot:judging:")
 
 
+async def decided_then_asked_again(harness, stop: bool):
+    """It decided “Which store for sessions?” (Postgres) for a worker; in a later turn the
+    worker asks the same choice in other words. Returns the runtime, the worker, the earlier
+    decision, what the worker was told, and how many prompts the judge had before."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    judge = await until(lambda: judging(harness))
+    await judge_proposes(harness, answer="Postgres", basis=[cite(owner, "Postgres for v1")])
+    await until(lambda: runtime.autopilot.book.decisions(task_id=made["task_id"]))
+    await settle(runtime)
+    if stop:
+        await runtime.autopilot.stop(by="you", why="you pressed Stop")
+        await settle(runtime)
+    [earlier] = runtime.autopilot.book.decisions(task_id=made["task_id"])
+    assert earlier["status"] == "active"
+    copilot = harness.session(session)
+    copilot.emit("user.message", content=copilot.sent[-1])
+    copilot.emit("session.idle")
+    await settle(runtime)
+    judged = len(harness.session(judge).sent)
+    asked = await call_tool(runtime, "ask_decision", session,
+                            question="Session store: Postgres or Redis?",
+                            options=[{"choice": "Postgres", "effect": "a"},
+                                     {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    return runtime, made, earlier, asked.text_result_for_llm, (judge, judged)
+
+
+async def test_asked_again_while_on_it_answers_with_its_decision_judging_nothing(harness):
+    """QA Q9 (reproduced; the coordinator's decision): after it decided, the same worker's
+    reworded ask of the same choice was a fresh card (and, on, judged again). While it is on,
+    the worker gets its earlier decision, quoting what the owner said, with no judge call and
+    no card, as an owner's decision is reused; said in the worker's chat and its record."""
+    runtime, made, earlier, said, (judge, judged) = await decided_then_asked_again(harness, False)
+    assert not [d for d in harness.store.drafts() if d["kind"] == "decision"], said
+    assert "Postgres" in said and "“Postgres for v1”" in said, said
+    assert "do not ask again" in said, said
+    await settle(runtime)
+    assert not judging(harness) and len(harness.session(judge).sent) == judged
+    [again] = entries(runtime, "repeated")
+    assert again["of"] == earlier["entry"] and again["task_id"] == made["task_id"]
+    notes = [m for m in harness.store.messages(made["session_id"])
+             if m["kind"] == "notice" and (m["meta"].get("autopilot") or {}).get("entry")
+             == again["id"]]  # fmt: skip
+    assert [n["text"] for n in notes] == [
+        "Autopilot answered again: Postgres, as it decided before"
+    ], notes
+    # Not another thing it did: the same decision, in force.
+    assert runtime.autopilot.state()["done"] == 1
+    assert runtime.autopilot.book.decisions(task_id=made["task_id"]) == [earlier]
+
+
+async def test_asked_again_while_off_the_owners_card_says_what_it_decided(harness):
+    """While it is off, the owner gets the card, saying what Autopilot decided earlier; their
+    answer changes that decision (recorded as theirs, Autopilot's no longer in force)."""
+    from chiefofstaff.models import DraftDecision
+
+    runtime, made, earlier, _, _ = await decided_then_asked_again(harness, True)
+    [card] = [d for d in harness.store.drafts() if d["kind"] == "decision"]
+    assert card["target"]["autopilot_earlier"] == {
+        "choice": "Postgres", "entry": earlier["entry"], "run": earlier["run_id"],
+        "at": earlier["created_at"],
+    }, card["target"]  # fmt: skip
+    assert card["target"]["changes"] == earlier["id"]
+    assert not entries(runtime, "repeated")
+    with ingress.through(ingress.PAGE):
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="Redis"))
+    await settle(runtime)
+    [changed] = runtime.autopilot.book.decisions(task_id=made["task_id"])
+    assert changed["status"] == "changed"
+    assert [e["title"] for e in entries(runtime, "undone")] == ["Changed by you: → Redis"]
+    owners = [d for d in runtime.decisions.for_task(made["task_id"]) if d["status"] == "active"]
+    assert [d["text"].rpartition(" → ")[2] for d in owners] == ["Redis"], owners
+
+
 async def test_the_judges_closing_call_counts_against_the_days_cap(harness):
     """Review 2: its spend was read as its proposal came, before the turn ended: the model call
     that closes the turn was never counted. It is charged once its turn has ended."""

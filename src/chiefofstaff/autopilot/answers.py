@@ -27,8 +27,9 @@ from typing import TYPE_CHECKING, Any
 
 from ..asks import DECLINED
 from ..backend import COPILOT_AGENT
+from ..decisions import TRIVIAL, same_key
 from ..envelope import wrap
-from ..ledger import SharedAskError
+from ..ledger import SharedAskError, related
 from ..store import now
 from . import basis as owner
 from . import judge
@@ -71,6 +72,8 @@ STOPPED = "Autopilot was stopped before it decided"
 # A decision card it was judging when Chief of Staff stopped (kept across it: cut_short).
 RESTARTED_JUDGING = "Chief of Staff restarted before Autopilot decided"
 JUDGING = "autopilot:judging:"
+# Its decision told again to the worker that asks the same choice once more (decided_again).
+REPEATED = "repeated"
 # One choice asked by several (ledger.py): one answer of the owner's reaches them all.
 SHARED = "others asked the same choice, so one answer from you reaches them all"
 
@@ -705,6 +708,54 @@ class Answers:
         self.runtime.bus.publish("draft", self.store.draft(card["id"]))
         self.runtime.alert(card["text"], session_id=row["id"], needs_action=True,
                            title=f"Decision · {row['title']}", draft_id=card["id"])  # fmt: skip
+
+    def decided_before(self: Autopilot, caller: str, task: dict | None, question: str,  # type: ignore[misc]
+                       options: list[str], subjects: set[str]) -> dict | None:  # type: ignore[misc]  # fmt: skip
+        """Its decision in force that this worker's ask on its task is the same choice as
+        (Decisions.t_ask_decision, QA Q9): the same subject (`subjects`, the ledger's), its
+        question related, or two choices or more the same. None when it never decided."""
+        if not task:
+            return None
+        asked = {plain for option in options if (plain := same_key(option)) not in TRIVIAL}
+        for decision in reversed(self.book.decisions(task_id=task["id"], status=ACTIVE)):
+            if not any(a.get("session_id") == caller for a in decision["askers"]):
+                continue
+            subject = self.runtime.ledger.subject_of("decision", decision["card_id"]) or {}
+            choices = {same_key(str(o.get("choice") or "")) for o in decision["options"]}
+            if (
+                subject.get("id") in subjects
+                or related(question, decision["question"])
+                or len(asked & (choices - TRIVIAL)) >= 2
+            ):
+                return decision
+        return None
+
+    def decided_again(self: Autopilot, row: dict, task: dict, decision: dict, question: str) -> str:  # type: ignore[misc]
+        """Asked the same choice again while it is on: its decision in force, as an owner's is
+        reused (no judge, no card), quoting what the owner said; in the worker's chat and its
+        record, not another thing it did. "" when the run ended meanwhile."""
+        ticket = self.ticket()
+        with self.store.transaction():
+            if not ticket or not self.holds(ticket):
+                return ""
+            entry = self.book.append(
+                ticket[0], REPEATED, f"Told again: “{question[:120]}” → {decision['choice']}",
+                subject=f"card:{decision['card_id']}", task_id=task["id"], of=decision["entry"],
+                why={"rule": "owner-basis", "basis": decision["basis"],
+                     "decision": decision["id"]},
+                payload={"question": question, "choice": decision["choice"],
+                         "decided": decision["question"]},
+            )  # fmt: skip
+        said = f"Autopilot answered again: {decision['choice']}, as it decided before"
+        self.notice(row["id"], task, entry, said)
+        quotes = " and ".join(f"“{c['quote']}”" for c in decision["basis"] if c.get("quote"))
+        return (
+            f"Autopilot decided this already for the owner (they are away), at "
+            f"{clock(decision['created_at'])}, from what they said: {decision['choice']}"
+            + (f", because they said {quotes}" if quotes else "")
+            + ". Go on with it: do not ask again. Only if yours is another decision that this "
+            "does not settle, ask it again with distinct=true."
+        )
 
     def change(self: Autopilot, entry_id: str) -> dict:  # type: ignore[misc]
         """*Change* on a decision it made: the card again, for the owner; their answer is

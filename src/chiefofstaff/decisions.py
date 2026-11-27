@@ -324,6 +324,7 @@ class Decisions:
         subject: dict | None = None
         found: list[dict] = []
         matches: list[dict] = []
+        changes: dict | None = None  # Autopilot's decision the owner's answer changes.
         linked = {d["id"] for d in self.for_task(task["id"])} if task else set()
         if not (params.same_as.strip() or reconsidered):
             same = [card for card in mine if same_words(question, card["target"]["question"])]
@@ -404,6 +405,21 @@ class Decisions:
                     "reconsiders it. Only if yours is another decision that this does not "
                     "settle, ask it again with distinct=true."
                 )
+            autopilot = self.runtime.autopilot
+            earlier = autopilot.decided_before(
+                caller, task, question, [o.choice for o in params.options],
+                {m["subject"]["id"] for m in found},
+            )  # fmt: skip
+            if earlier and task and autopilot.takes(row):
+                # Autopilot decided it already, and is on: its decision, as the owner's is
+                # reused (QA Q9). Not if it says it is another decision, having heard it.
+                if not self.shown(caller, task, [earlier], params.distinct) and (
+                    said := autopilot.decided_again(row, task, earlier, question)
+                ):
+                    return said
+            elif earlier and not params.distinct:
+                # Off: the owner's card says what Autopilot decided; their answer changes it.
+                changes = earlier
             if not params.distinct:
                 subject = next((m["subject"] for m in found if m["joins"]), None)
             if subject and (
@@ -483,6 +499,15 @@ class Decisions:
                 "askers": [asker],
                 "precedents": [p["text"] for p in precedents],
             }
+            if changes:
+                target |= {
+                    "changes": changes["id"],
+                    "previous": changes["choice"],
+                    "autopilot_earlier": {
+                        "choice": changes["choice"], "entry": changes["entry"],
+                        "run": changes["run_id"], "at": changes["created_at"],
+                    },
+                }  # fmt: skip
             if reconsidered:
                 # What it reconsiders, said on its card (why: what changed since).
                 target |= {

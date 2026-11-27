@@ -116,6 +116,15 @@ export const autopilotStatus = () => (autopilotRun() ? `Autopilot ${untilWords()
 // Needs you: a card it is deciding is not drawn yet (two minutes at most); what it set aside
 // says why, under it.
 export const deciding = (draftId) => (autopilot()?.deciding || []).includes(draftId);
+// A decision card asking again, while it is off, what it decided (QA Q9): what it decided and
+// when, said once; the owner's answer changes it. Its entry a click away while its record is.
+export function earlierLine(target) {
+  const earlier = target.autopilot_earlier;
+  if (!earlier) return null;
+  const line = el("div", { class: "answered autopilot-earlier" }, `Autopilot answered this at ${clock(earlier.at)} (“${earlier.choice}”). Your answer changes it.`);
+  if (autopilot()) line.append(" ", el("button", { type: "button", class: "link quiet", text: "Why", title: "Its entry in the Autopilot record", onclick: (event) => { event.stopPropagation(); showRecord({ entry: earlier.entry, run: earlier.run }); } }));
+  return line;
+}
 export function setAsideLine(...ids) {
   const reasons = autopilot()?.set_aside || {};
   const why = ids.map((id) => reasons[id]).find(Boolean);

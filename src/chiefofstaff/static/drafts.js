@@ -10,6 +10,7 @@ import { renderSidebar } from "./sidebar.js";
 import { agentName } from "./agentpick.js";
 import { scheduleHome } from "./inbox.js";
 import { openMcpSignIn } from "./agentsetup.js";
+import { earlierLine } from "./autopilot.js";
 // A card: its label (what kind of thing it is), then what it is about.
 function card(draft, className, label, ...content) {
   return el("div", { class: `card draft ${className}`.trim(), "data-id": draft.id, "data-session": draft.session_id || undefined }, el("div", { class: "head" }, el("span", { class: "label" }, label)), ...content);
@@ -353,6 +354,8 @@ function decisionCard(draft) {
     askers.length === 1 ? ["Decision for ", taskLink(askers[0])] : "Decision",
     askers.length > 1 ? el("div", { class: "affects" }, el("span", { text: `For ${askers.length} tasks:` }), ...askers.map(taskLink)) : null,
     answered,
+    // Asked again while Autopilot is off, after it decided: what it answered (QA Q9).
+    answered ? null : earlierLine(target),
     fold.part(el("div", { class: "question" }), target.question, 300, inlineHtml),
     ...also.map((asker) => el("div", { class: "asked-also" }, taskLink(asker), " asked: ", fold.part(el("span", { class: "said" }), `“${asker.question}”`, 200, inlineHtml))),
     target.why && !answered ? fold.part(el("div", { class: "why" }), target.why, 400, inlineHtml) : null,
