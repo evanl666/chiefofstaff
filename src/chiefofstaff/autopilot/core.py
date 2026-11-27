@@ -32,15 +32,14 @@ from ..store import now
 from . import grammar, summary
 from .answers import Answers, Later, Withdrawn
 from .logbook import (
-    CLAIMED,
     DONE,
     ENDED,
     FAILED,
     ON,
     PARKED,
     QUEUED,
+    RESTARTED,
     STOPPING,
-    UNKNOWN,
     Logbook,
 )
 from .origin import Origins
@@ -584,13 +583,11 @@ class Autopilot(Answers, Results):
         return summary.card(self, run)
 
     def reconcile(self):
-        """At start: items claimed and not finished. One that became a message is delivered as
-        any stored message is (Delivery.resume); one that never did went nowhere: unknown."""
-        for item in self.book.outbox(CLAIMED):
-            if item.get("message_id"):
-                self.book.finish(item["id"], DONE, "stored before the restart")
-            else:
-                self.book.finish(item["id"], UNKNOWN, "Chief of Staff stopped while delivering it")
+        """At start: items claimed and not finished (Logbook.unstored). One that became a
+        message is delivered as any stored message is (Delivery.resume); a worker's that never
+        did went nowhere: withdrawn, its card or question the owner's again, drawn."""
+        returned = self.book.unstored("Chief of Staff stopped before it went out.", RESTARTED)
+        self.draw_returned(returned)
 
     # Start, periodic, settings.
 

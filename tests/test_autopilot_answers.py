@@ -827,6 +827,51 @@ async def test_stop_while_a_decision_waits_for_a_slot_gives_its_card_back(harnes
     assert not [m for m in harness.store.messages(session) if (m["meta"] or {}).get("outbox")]
 
 
+async def test_a_restart_between_its_claim_and_the_stored_message_gives_the_card_back(
+    harness, monkeypatch
+):
+    """Review 4 (reproduced): decided (card answered, its ask settled, the decision in force),
+    its delivery claimed, then Chief of Staff quits before the message is stored: at start the
+    item was "unknown", the worker never heard, and its task waited on a decision with no card.
+    Never stored, it never went out: withdrawn, the card pending again for the owner, its ask
+    open, the decision never in force. One stored (its message names the item) is delivered."""
+    from chiefofstaff.autopilot.logbook import RESTARTED
+
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    await worker(runtime, harness.router_id, title="Cache store")
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    slot_wanted(runtime, monkeypatch)
+    await judge_proposes(harness, answer="Postgres", basis=[cite(owner, "Postgres for v1")])
+    await until(lambda: runtime.autopilot.book.decisions(task_id=made["task_id"]))
+    await settle(runtime)
+    book = runtime.autopilot.book
+    [item] = [i for i in book.outbox() if i["kind"] == "worker"]
+    assert book.claim(item["id"]), "claimed, as dispatch does before it stores the message"
+    # A second one, its message stored (naming it) but not yet marked on the item.
+    with harness.store.transaction():
+        entry = book.append(item["run_id"], "answered", "Answered", task_id=made["task_id"])
+        other = book.queue(item["run_id"], entry["id"], "worker",
+                           {"session_id": session}, book.generation())  # fmt: skip
+    book.claim(other)
+    harness.store.add_message(session, "notice", "Autopilot answered: x", {"outbox": other})
+    await runtime.autopilot.started()
+    assert book.item(item["id"])["state"] == "withdrawn"
+    assert book.item(other)["state"] == "done", "stored: delivered as any stored message"
+    [card] = [d for d in harness.store.drafts() if d["kind"] == "decision"]
+    assert (card["status"], card["outcome"]) == ("pending", "")
+    [decided] = book.decisions(task_id=made["task_id"])
+    assert decided["status"] == "withdrawn"
+    [ask] = asks_of(harness, "decision", card["id"])
+    assert ask["status"] == "open"
+    assert runtime.snapshot()["autopilot"]["set_aside"][card["id"]] == RESTARTED
+
+
 async def test_stop_while_the_owner_changes_a_decision_leaves_their_one_card(harness, monkeypatch):
     """Final verification (reproduced): decided, its delivery waiting for a slot; the owner
     presses Change, then Stop. Their Change card is the one card (the first is not reopened);

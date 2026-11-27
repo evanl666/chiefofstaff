@@ -293,7 +293,8 @@ async def test_a_downgrade_ends_the_run_and_withdraws_what_was_not_delivered(
     harness, capsys, monkeypatch
 ):
     """Re-review finding 8: a stored prompt an older version would replay is withdrawn, and its
-    task left stopped by the owner (Go on), not idle; what was claimed is unknown."""
+    task left stopped by the owner (Go on), not idle; what was claimed and never stored is
+    withdrawn (review 4: what it answered is the owner's again, for the older version)."""
     from chiefofstaff import __main__ as entry
 
     runtime = await harness.connect()
@@ -338,11 +339,11 @@ async def test_a_downgrade_ends_the_run_and_withdraws_what_was_not_delivered(
     assert reread.messages(worker["session_id"])[-1]["meta"]["stopped"] is True
     assert reread.keys("autopilot:origin:") == []
     again = Logbook(reread)
-    assert again.item(item)["state"] == "withdrawn" and again.item(lost)["state"] == "unknown"
+    assert again.item(item)["state"] == "withdrawn" and again.item(lost)["state"] == "withdrawn"
     run = again.run(state["run"])
     assert run["state"] == "ended" and run["ended_by"] == "downgrade"
     kinds = [e["kind"] for e in again.entries(run_id=state["run"])]
-    assert kinds == ["started", "answered", "stopping", "ended", "withdrawn"]
+    assert kinds == ["started", "answered", "stopping", "ended", "withdrawn", "withdrawn"]
     assert again.check().ok
     # Again: nothing more to do.
     assert entry.prepare_downgrade(None, store.directory) == 0

@@ -90,6 +90,7 @@ ITEM_ENDED = frozenset({DONE, FAILED, WITHDRAWN, UNKNOWN})
 ACTIVE, CHANGED = "active", "changed"
 # Why what an answer withdrawn was for is the owner's again (a line under it in Needs you).
 RETURNED = "Autopilot was stopped before its answer went out"
+RESTARTED = "Chief of Staff stopped before Autopilot's answer went out"
 
 # The hash before the first entry.
 GENESIS = "0" * 64
@@ -615,6 +616,34 @@ class Logbook:
         reopen(self.store, "decision", card["id"])  # Its ask in the ledger, open again.
         self.store.set(f"autopilot:setaside:{card['id']}", returned)
         return card["id"]
+
+    def unstored(self, why: str, returned: str, delivered: bool = True) -> list[dict]:
+        """Items claimed when Chief of Staff stopped (at start, or for a downgrade), nothing
+        delivering them now. One whose message was stored (the message names it) goes out as
+        any stored message does: done (`delivered`; else, for a downgrade, unknown). A worker's
+        never stored never went out: withdrawn, what it answered the owner's again
+        (give_back). Any other: unknown. Returns those withdrawn."""
+        withdrawn = []
+        for item in self.outbox(CLAIMED):
+            stored = item.get("message_id") or self.store.value(
+                "SELECT max(id) FROM messages WHERE session_id=? AND "
+                "json_extract(meta, '$.outbox')=?",
+                ((item.get("payload") or {}).get("session_id") or "", item["id"]),
+            )
+            if stored and not delivered:
+                self.finish(item["id"], UNKNOWN, why)
+            elif stored:
+                self.store.execute(
+                    "UPDATE autopilot_outbox SET message_id=? WHERE id=? AND message_id IS NULL",
+                    (stored, item["id"]),
+                )
+                self.finish(item["id"], DONE, "stored before Chief of Staff stopped")
+            elif item["kind"] == "worker":
+                if self.withdraw_claimed(item, why, returned):
+                    withdrawn.append(item)
+            else:
+                self.finish(item["id"], UNKNOWN, why)
+        return withdrawn
 
     def withdraw(self, why: str, run_id: str = "") -> list[dict]:
         """Every queued item (of one run, or all): none of them goes out. Returns them."""

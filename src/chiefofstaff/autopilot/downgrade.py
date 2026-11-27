@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 
 from ..store import Store, now
-from .logbook import CLAIMED, ENDED, ON, STOPPING, UNKNOWN, WITHDRAWN, Logbook
+from .logbook import ENDED, ON, RESTARTED, STOPPING, WITHDRAWN, Logbook
 from .origin import STICKY, TAG, TURN, merged
 
 WHY = "before a downgrade"
@@ -204,8 +204,8 @@ def prepare_downgrade(store: Store) -> list[str]:
             )  # fmt: skip
         said.append("Stopped Autopilot.")
     tasks = withdraw_unsent(store, book, WHY)
-    for item in book.outbox(CLAIMED):
-        book.finish(item["id"], UNKNOWN, f"Chief of Staff stopped while delivering it, {WHY}.")
+    # Claimed and never stored: never went out; what it answered is the owner's again.
+    book.unstored(f"Chief of Staff stopped before it went out, {WHY}.", RESTARTED, delivered=False)
     if titles := leave_stopped(store, tasks):
         named = ", ".join(f"“{title}”" for title in titles)
         said.append(

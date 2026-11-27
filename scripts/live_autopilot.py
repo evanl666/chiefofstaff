@@ -44,7 +44,8 @@ C4  the owner writes to that worker in the page → handed back (its origin clea
 C5  Stop mid-turn: the turn it continued (a long command) is stopped at once; its task waits
     with Go on; nothing it queued goes out
 C6  the app killed between a decision's claim and its delivery (a decision card: its answer
-    goes through the outbox) → reconciled at start: delivered once, or recorded as not known
+    goes through the outbox) → reconciled at start: delivered once, or never stored, withdrawn
+    and its card the owner's again
 C7  prepare-downgrade right after a decision was received, its turn at work with a check-back
     set: the worker's session idle, its task stopped by you, no check-back left; the record kept
 
@@ -796,10 +797,17 @@ async def c6_killed_between_claim_and_delivery(run: Run):
         )
     ]
     run.check(
-        "C6 reconciled: delivered once or recorded as not known",
-        bool(states) and states[0] in {"done", "unknown", "queued"},
+        "C6 reconciled: delivered once, or never stored and withdrawn",
+        bool(states) and states[0] in {"done", "withdrawn", "queued"},
         str(states),
     )
+    if states and states[0] == "withdrawn":
+        cards = run.rows(
+            "SELECT status FROM drafts WHERE kind='decision' ORDER BY rowid DESC LIMIT 1"
+        )
+        run.check(
+            "C6 withdrawn: its card is the owner's again", cards == [("pending",)], str(cards)
+        )
     delivered = run.rows(
         "SELECT COUNT(*) FROM messages WHERE session_id=? AND json_extract(meta, "
         "'$.outbox') IS NOT NULL",
