@@ -127,8 +127,8 @@ class Answers:
                 if self.uncharged:
                     # The last item's spend, its turn over (or given up on), before this one's.
                     self.charge_judge(*self.uncharged)
-                if future.done():
-                    return None  # Stopped meanwhile (abandon).
+                if future.done() or self.paused():
+                    return None  # Stopped meanwhile (abandon), or the day's cap reached.
                 made = await self.runtime.toolset.start_special(JUDGE, "Autopilot's judge", text)
                 session_id = made["session_id"]
                 return await asyncio.wait_for(future, JUDGE_SECONDS)
@@ -140,8 +140,15 @@ class Answers:
                 self.proposal = None
                 if session_id:
                     # Charged once its turn ends (its closing call too: judge_turn_over), or
-                    # when the next item begins, whichever comes first.
+                    # when the next item begins, whichever comes first; now, when its turn
+                    # ended before this wait did (no proposal).
                     self.uncharged = (session_id, started)
+                    if not self.judge_busy(session_id):
+                        self.charge_later(session_id, started, judge=True)
+
+    def judge_busy(self: Autopilot, session_id: str) -> bool:  # type: ignore[misc]
+        row = self.store.find_session(session_id)
+        return bool(row) and row["status"] in BUSY
 
     def judge_turn_over(self: Autopilot, row: dict):  # type: ignore[misc]
         """A turn ended (Events): the judge's, its item's spend charged."""
@@ -212,11 +219,15 @@ class Answers:
         offered = owner.basis_for(self.runtime, task)
         if not offered:
             return judge.Verdict(parked="nothing you said settles it"), []
+        if self.uncharged and not self.judge_busy(self.uncharged[0]):
+            self.charge_judge(*self.uncharged)  # The last item's spend first: on the cap.
         if self.paused():
             return judge.Verdict(parked="today's credits for Autopilot are used"), offered
         text = judge.prompt(kind=kind, question=question, options=options, why=why, task=task,
                             offered=offered, context=context)  # fmt: skip
         proposal = await self.ask_judge(text, ticket)
+        if proposal is None and self.paused():
+            return judge.Verdict(parked="today's credits for Autopilot are used"), offered
         if proposal is None:
             return judge.Verdict(parked="it couldn't be judged just now"), offered
         cited = [cite.model_dump() for cite in proposal.basis]

@@ -439,6 +439,37 @@ async def test_a_judge_on_codex_reaches_the_days_cap(
         await runtime.stop()
 
 
+async def test_a_judge_turn_with_no_proposal_is_charged_before_the_next_item(
+    tmp_path,
+    codex_log,  # noqa: F811  (the fixture, imported)
+    monkeypatch,
+):
+    """Found writing live D5 (reproduced): the judge's turn ended with no proposal (it never
+    called its tool), before its wait did: its spend was charged only when the next item's judge
+    began, after that item's cap check, so one more item was judged past the day's cap. Now it
+    is charged once both are over, and the next item waits at the cap."""
+    from test_roles import saved, started
+
+    from chiefofstaff.autopilot import answers
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "roles": {"router": "codex"}})
+        await on(runtime, autopilot_credits=0.01)
+        monkeypatch.setattr(answers, "JUDGE_SECONDS", 3.0)
+        assert await runtime.autopilot.ask_judge("Reply with just: hello") is None
+        await until(lambda: runtime.autopilot.spent_today() > 0, 15)
+        task = {"id": "t1", "session_id": harness.router_id, "goal": "x"}
+        monkeypatch.setattr(answers.owner, "basis_for", lambda runtime, task: ["an item"])
+        verdict, _ = await runtime.autopilot.judged(
+            kind="question", question="Which store?", options=["Postgres", "Redis"], why="",
+            task=task, context="",
+        )  # fmt: skip
+        assert verdict.parked == "today's credits for Autopilot are used"
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize(
     ("basis", "why"),
     [
