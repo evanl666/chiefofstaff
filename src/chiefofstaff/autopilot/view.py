@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from .core import ACTIONS
 from .logbook import PARKED, UNDONE, sources_of
-from .summary import ACTION, still_waits
+from .summary import ACTION, action_of, still_waits
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -59,7 +59,7 @@ def actions(autopilot: Autopilot, run_id: str) -> list[dict]:
         after = [e for e in later.get(entry["id"], []) if e["kind"] == "after"]
         states = [e for e in later.get(entry["id"], []) if e["kind"] in STATES]
         undone = any(e["kind"] == UNDONE for e in states)
-        action = "" if undone else ACTION.get(entry["kind"], "")
+        action = "" if undone or not ACTION.get(entry["kind"]) else action_of(autopilot, entry)
         if entry["kind"] in {PARKED, "not-done"} and not still_waits(autopilot, entry):
             action = ""
         shown.append({

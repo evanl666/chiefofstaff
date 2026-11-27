@@ -138,7 +138,7 @@ async def test_a_committed_result_whose_checks_pass_offline_is_accepted(
         ]
         or record["steps"][0]["tests"] == []
     )
-    assert harness.store.get(f"autopilot:accepted:{info['task_id']}") == accepted["id"]
+    assert runtime.autopilot.accepted_entry(task) == accepted["id"]
     # Its task says who accepted it (the page: "Accepted by Autopilot").
     assert runtime.task_actions.view(task)["accepted_by"] == "autopilot"
     assert not harness.store.all("SELECT id FROM feedback WHERE kind='accept'"), "nothing learned"
@@ -153,6 +153,36 @@ async def test_a_committed_result_whose_checks_pass_offline_is_accepted(
         runtime.autopilot.undo(accepted["id"])
     await verified(runtime)
     assert runtime.tasks.get(info["task_id"])["status"] == "review", "not accepted again"
+
+
+async def test_the_owners_later_accept_is_theirs_and_autopilots_undo_never_reverts_it(
+    tmp_path, git_repo, offline
+):
+    """Review 5 (reproduced): Autopilot accepted; the owner followed up, the task came back to
+    review with a newer result, and the owner accepted it: the card still said "Accepted by
+    Autopilot", and Undo sent the owner's own acceptance back to review. Only the result
+    Autopilot accepted is said to be its, and only that can be undone."""
+    harness, runtime = await project(tmp_path, git_repo)
+    info, _ = await finished(harness, runtime, git_repo)
+    await verified(runtime)
+    [accepted] = entries(runtime, "accepted")
+    task_id = info["task_id"]
+    assert runtime.task_actions.view(runtime.tasks.get(task_id))["accepted_by"] == "autopilot"
+    # The owner follows up: a newer result, back for review; they accept it themselves.
+    runtime.tasks.move(task_id, "review", result="Also handles negative numbers.")
+    runtime.task_actions.accept(task_id)
+    view = runtime.task_actions.view(runtime.tasks.get(task_id))
+    assert "accepted_by" not in view, view.get("accepted_by")
+    from chiefofstaff.autopilot import view
+
+    [row] = [
+        a for a in view.actions(runtime.autopilot, accepted["run_id"]) if a["kind"] == "accepted"
+    ]
+    assert row["action"] == "", "no Undo offered of the owner's own acceptance"
+    with pytest.raises(ValueError, match="moved on"):
+        runtime.autopilot.undo(accepted["id"])
+    assert runtime.tasks.get(task_id)["status"] == "done"
+    assert harness.store.get(f"acceptedby:{task_id}") == "owner"
 
 
 async def test_what_autopilot_accepted_says_so_wherever_it_is_said(tmp_path, git_repo, offline):

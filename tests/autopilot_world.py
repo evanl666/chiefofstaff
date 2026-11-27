@@ -82,7 +82,10 @@ async def seed_page(runtime, *, current: bool = True) -> dict:
     )  # fmt: skip
     store.execute("UPDATE tasks SET status='done', ended_at=? WHERE id=?",
                   (datetime.now(UTC).isoformat(), login["task_id"]))  # fmt: skip
-    store.set(f"autopilot:accepted:{login['task_id']}", accepted["id"])
+    store.set(f"acceptedby:{login['task_id']}", "autopilot")
+    held = runtime.autopilot.accepted_as(runtime.tasks.get(login["task_id"]))
+    store.set(f"autopilot:accepted:{login['task_id']}",
+              json.dumps({"entry": accepted["id"], "of": held}))  # fmt: skip
     released = book.append(
         run, "released", "Started “Write the client” (it waited on that result)",
         of=accepted["id"], subject=f"task:{client['task_id']}", task_id=client["task_id"],

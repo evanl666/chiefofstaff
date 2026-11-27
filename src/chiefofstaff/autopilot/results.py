@@ -15,6 +15,7 @@ Each is one transaction: the change, its entry, and what to do after it in the o
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -101,12 +102,25 @@ class Results:
             return head.strip() == commit
         return False
 
+    def accepted_as(self: Autopilot, task: dict) -> str:  # type: ignore[misc]
+        """Which result a task holds: its latest run and what it reported (a follow-up's newer
+        result is another)."""
+        found = self.store.one(
+            "SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", (task["id"],)
+        )
+        said = f"{(found or {}).get('id') or ''}\n{task.get('result') or ''}"
+        return hashlib.sha256(said.encode()).hexdigest()[:16]
+
     def accepted_entry(self: Autopilot, task: dict) -> str:  # type: ignore[misc]
-        """Its acceptance's entry in the record, for a done task Autopilot accepted ("" when
-        the owner did; never looked up where Autopilot was never used)."""
+        """Its acceptance's entry in the record, for a done task whose result is the one
+        Autopilot accepted ("" when the owner (or anyone) accepted it, a later result too;
+        never looked up where Autopilot was never used)."""
         if task.get("status") != "done" or not self.book.made:
             return ""
-        return self.store.get(f"autopilot:accepted:{task['id']}") or ""
+        kept = json.loads(self.store.get(f"autopilot:accepted:{task['id']}") or "null")
+        if not kept or self.store.get(f"acceptedby:{task['id']}") != "autopilot":
+            return ""
+        return kept["entry"] if kept.get("of") == self.accepted_as(task) else ""
 
     def accept_verified(self: Autopilot, task: dict, record: dict,  # type: ignore[misc]
                         ticket: tuple[str, int]) -> bool:  # type: ignore[misc]  # fmt: skip
@@ -132,7 +146,10 @@ class Results:
                 why={"rule": "verified", "verification": "Chief's own run, offline"},
                 evidence=record, payload={"commit": record["commit"], "tree": record["tree"]},
             )  # fmt: skip
-            self.store.set(f"autopilot:accepted:{task['id']}", entry["id"])
+            self.store.set(
+                f"autopilot:accepted:{task['id']}",
+                json.dumps({"entry": entry["id"], "of": self.accepted_as(fresh)}),
+            )
             origin = {"entries": [entry["id"]],
                       "ask_first": self.store.settings().autopilot_ask_first}  # fmt: skip
             for waiting in self.store.all(
@@ -196,7 +213,8 @@ class Results:
         tasks = self.runtime.tasks
         with self.store.transaction():
             task = tasks.find(entry["task_id"])
-            if not task or task["status"] != "done":
+            if not task or self.accepted_entry(task) != entry_id:
+                # Not done any more, or done by the owner since, a later result too.
                 raise ValueError("It moved on since: there's nothing to undo.")
             tasks.move(task["id"], "review")
             self.store.set(f"autopilot:tried:{task['id']}", self.result_version(task))

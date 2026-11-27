@@ -77,6 +77,16 @@ def still_waits(autopilot: Autopilot, entry: dict) -> bool:
     return True
 
 
+def action_of(autopilot: Autopilot, entry: dict) -> str:
+    """What its row offers: Undo only while the task holds the result it accepted (the owner's
+    later acceptance, a later result, is never undone from here)."""
+    if entry["kind"] == "accepted":
+        task = autopilot.runtime.tasks.find(entry["task_id"]) if entry["task_id"] else None
+        if not task or autopilot.accepted_entry(task) != entry["id"]:
+            return ""
+    return ACTION.get(entry["kind"], "Open")
+
+
 def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
     """The card's text (what the Router and notifications read) and its parts (the page's)."""
     book, store = autopilot.book, autopilot.store
@@ -104,7 +114,7 @@ def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
                 text = text.removeprefix("Set aside ")
             rows.append({
                 "entry": entry["id"], "text": text, "kind": entry["kind"],
-                "action": "" if undone else ACTION.get(entry["kind"], "Open"),
+                "action": "" if undone else action_of(autopilot, entry),
                 "then": "; ".join(later.get(entry["id"], [])[-2:]),
                 "undone": undone, "task_id": entry["task_id"], "subject": entry["subject"],
             })  # fmt: skip
