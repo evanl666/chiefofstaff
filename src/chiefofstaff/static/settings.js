@@ -337,16 +337,18 @@ export function bindSettings() {
   form.slack_delegate_reply.addEventListener("change", showSlackThreads);
 }
 function showSlackThreads() {
+  const form = $("#settings-form");
   form.slack_threads.disabled = !form.slack_delegate_reply.checked;
 }
 const SLACK_CHANNELS_ENV = "CHIEFOFSTAFF_SLACK_CHANNELS";
+const SLACK_CHANNELS_HELP = "Channel IDs (C0123ABCD) or links, comma apart: Chief of Staff reads, takes over and posts only there (and in your own DM). Empty: all of Slack.";
+// Watch only these channels: as saved, or as CHIEFOFSTAFF_SLACK_CHANNELS sets them (it wins).
 function showSlackChannels() {
+  const form = $("#settings-form");
   const env = state.snapshot.slack?.channels_env || [];
   form.slack_channels.disabled = env.length > 0;
-  form.slack_channels.value = (env.length ? env : settings.slack_channels || []).join(", ");
-  $("#slack-channels-help").textContent = env.length
-    ? `Set by ${SLACK_CHANNELS_ENV}: change it there.`
-    : "Channel IDs (C0123ABCD) or links, comma apart: Chief of Staff reads, takes over and posts only there (and in your own DM). Empty: all of Slack.";
+  form.slack_channels.value = (env.length ? env : state.snapshot.settings.slack_channels || []).join(", ");
+  $("#slack-channels-help").textContent = env.length ? `Set by ${SLACK_CHANNELS_ENV}: change it there.` : SLACK_CHANNELS_HELP;
 }
 // The page's state changed while Settings is open: what it says, not what the owner wrote.
 export function settingsStateChanged() {

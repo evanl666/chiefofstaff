@@ -1354,6 +1354,66 @@ FEATURES["share_links"] = Feature(
     ],
 )
 
+# Slack thread conversations (0.1.62, conversations.py): a thread the owner reacted in is their
+# conversation with Chief of Staff, on by default with Reply directly, so compared switched off
+# against the baseline. Unconditional: the Router's rule on delegated messages (its `ack` line
+# and the conversation) and its `ack` field of spawn_worker and message_session; the header's
+# menu and Watch only these channels in Settings → Connections → Slack, at their defaults. The
+# script hands no message over, so on, only its line differs.
+SLACK_THREADS_LINES = (
+    r"^  (there \(the owner approves it, or it goes out at once when they let it\)\. Pass `ack` "
+    r"with the|task: one short line, in the thread's language, that Chief of Staff posts there at "
+    r"once|\(what will happen\)\. Its thread is then the owner's conversation about it: what the "
+    r"task|asks them reaches them there, and their later messages in it reach its worker \(or "
+    r"you,|said to come from that thread\) as their own words; others' messages there are only "
+    r"context\.)$"
+)
+FEATURES["slack_threads"] = Feature(
+    off={"slack_threads": False},
+    on={"slack_threads": True},
+    allow_off=[
+        Allow("its setting, off", setting="slack_threads", value=False),
+        Allow(
+            "Chief of Staff's name on its messages: Automatic", setting="slack_header", value="auto"
+        ),
+        Allow("Watch only these channels: all of Slack", setting="slack_channels", value=[]),
+        Allow(
+            "their fields in Settings → Connections → Slack",
+            data=r"^page\.settings\.fields\.slack_(?:threads|header|channels)$",
+        ),
+        Allow(
+            "its line under Reply directly, the header's menu, and Watch only these channels "
+            "(in More) in Settings → Connections → Slack",
+            element="#settings-dialog .slack-threads, #settings-dialog label:has(> "
+            "select[name=slack_header]), #settings-dialog label:has(> input[name=slack_channels])",
+            views=r"^settings-connections-",
+        ),
+        Allow(
+            "the Router's rule on delegated messages: the ack line, and the thread as the "
+            "owner's conversation",
+            data=r"\.system_message\.content$",
+            lines=SLACK_THREADS_LINES,
+        ),
+        Allow(
+            "the Router's `ack` for a task on a message the owner handed over (spawn_worker, "
+            "message_session)",
+            data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack$",
+        ),
+        Allow(
+            "Watch only these channels, set by CHIEFOFSTAFF_SLACK_CHANNELS: none, in the state",
+            data=r"\./api/state\.slack\.channels_env$",
+            value=[],
+        ),
+    ],
+    allow_on=[
+        Allow(
+            "its line under Reply directly in Settings → Connections → Slack, checked",
+            element="#settings-dialog .slack-threads",
+            views=r"^settings-connections-",
+        ),
+    ],
+)
+
 # What another coding agent would leave if it were used while off: its CLI run, its modules.
 AGENT_MODULES = (
     "chiefofstaff.backend_codex",

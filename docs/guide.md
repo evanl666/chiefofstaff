@@ -235,10 +235,18 @@ Messages that need a reply get one **drafted in your voice**, on a card with *Se
 out until you approve it. Messages that need work become tasks.
 
 **Delegate by reaction.** React 🤖 to any Slack message, yours or someone else's, in any channel,
-to hand it over. The Router treats it as your request, and when the author is waiting, the worker
-replies in that thread with the outcome: your reaction is your OK for that one reply (it falls
-back to a card when someone wrote in the thread since, or the reply looks like it holds a
-secret). Write a note to yourself and react to it to delegate from your phone.
+to hand it over. The Router treats it as your request. Write a note to yourself and react to it
+to delegate from your phone.
+
+**The thread is your conversation.** Your reaction is your OK for that thread: once a task is on
+it, Chief of Staff says so there, asks there what the task needs from you (numbered options and
+its recommendation: reply "2", the option's words, or your own words; "B1" when several are
+open), and posts the outcome. Your later replies in the thread need no emoji; only yours count,
+never anyone else's. When others are in the thread, questions come to your own Slack DM instead,
+with a link. An answer settles the same card Home shows, wherever you answer first. Replies to
+others fall back to a card when someone wrote since or one looks like it holds a secret.
+*Start Chief of Staff's messages with its name* (Automatic: on messages to you, not on replies to
+others) and *Watch only these channels* are in Settings → Connections → Slack.
 
 No Slack app? A watch can read Slack through a tool your agent already has (see
 [Watches](#watches)). More: [Reference → Slack](reference.md#slack).

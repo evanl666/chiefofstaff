@@ -2,6 +2,7 @@
 delegate emoji opens a conversation in its thread. Against the stand-in Slack the live suites use
 (scripts/fake_slack_mcp.py), in this process."""
 
+import asyncio
 import json
 import time
 
@@ -366,6 +367,9 @@ async def test_the_outcome_lands_in_the_owners_own_thread(world):
     await world.round()
     await call_tool(world.runtime, "report", worker["session_id"], status="done",
                     summary="1,204,331 rows in last night's export.")  # fmt: skip
+    await world.round()
+    assert world.thread(note)[-1].startswith(f"{HEADER}Got it"), "its turn goes on: not yet"
+    world.harness.session(worker["session_id"]).emit("session.idle")
     await world.round(2)
     assert world.thread(note)[-1] == (
         f"{HEADER}Done: Check the nightly export\n1,204,331 rows in last night's export."
@@ -489,3 +493,92 @@ def test_the_channels_setting_takes_ids_and_links_only():
     assert settings.slack_channels == ["C0COSTEST", "C0ABC12", "G0PRIV1"]
     with pytest.raises(ValueError, match="not a Slack channel id"):
         Settings(slack_channels=["#cos-test"])
+
+
+async def test_a_question_card_is_answered_from_slack_and_kept_across_a_restart(world):
+    """Copilot's own question card (ask_user): answered by the owner's reply in the thread,
+    into the worker's waiting turn. One still open at a restart stays a question on its task:
+    not asked in Slack again, and the owner's reply there still answers it."""
+    note = world.workspace.post(SELF_DM, OWNER, "Rename the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(
+            {"question": "New name?", "choices": ["nightly-export", "daily-export"]},
+            {"sessionId": worker["session_id"]},
+        )
+    )
+    await asyncio.sleep(0.05)  # (Its card is made.)
+    await world.round()
+    assert world.thread(note)[-1].startswith(f"{HEADER}New name?\n1. nightly-export\n")
+    world.workspace.post(SELF_DM, OWNER, "daily-export", note["ts"])
+    await world.round()
+    assert await asyncio.wait_for(asking, 5) == {"answer": "daily-export", "wasFreeform": False}
+
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(
+            {"question": "Keep the old name as an alias?"}, {"sessionId": worker["session_id"]}
+        )
+    )
+    await asyncio.sleep(0.05)
+    await world.round()
+    asked = len(world.thread(note))
+    world.runtime.asks.requests.clear()  # As at a restart: nobody waits on the card now.
+    world.runtime.asks.expire_requests()
+    asking.cancel()
+    await world.round(2)
+    assert len(world.thread(note)) == asked, "not asked again"
+    world.workspace.post(SELF_DM, OWNER, "yes, for a month", note["ts"])
+    await world.round()
+    assert world.runtime.asks.session_questions(worker["session_id"]) == []
+    said = [m["text"] for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
+    assert said == ["yes, for a month"]
+
+
+async def test_the_watcher_leaves_a_conversations_thread_to_it(world):
+    """A worker following the thread hears the owner there as the owner (not as thread news
+    from Slack), once, whichever reads first."""
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    await world.runtime.slack.poll_once()  # (Its first look starts from now.)
+    world.workspace.post(SELF_DM, OWNER, "and the retries", note["ts"])
+    await world.runtime.slack.poll_once()
+    await world.round()
+    await world.runtime.slack.poll_once()
+    news = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "inbound"]
+    assert not any("and the retries" in m["text"] for m in news), news
+    said = [m["text"] for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
+    assert said == ["and the retries"]
+
+
+async def test_a_quiet_conversation_ends_after_a_week(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    await call_tool(world.runtime, "report", worker["session_id"], status="done",
+                    summary="All good.")  # fmt: skip
+    await world.round()
+    conversations = world.runtime.conversations
+    conv = conversations.get(SELF_DM, note["ts"])
+    conversations.save(conv | {"last": time.time() - 8 * 86400})
+    await world.round()
+    assert conversations.get(SELF_DM, note["ts"]) is None
+    assert not conversations.handles(f"slack:{SELF_DM}:{note['ts']}")
+    world.workspace.post(SELF_DM, OWNER, "one more thing", note["ts"])
+    await world.round()
+    said = [m["text"] for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
+    assert said == [], "its thread needs the emoji again"
+
+
+async def test_two_messages_handed_over_at_once_each_open_a_conversation(world):
+    first = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    second = world.workspace.post("D0ALICE01", "U0ALICE1", "Is the export done?")
+    world.workspace.react(first, OWNER, EMOJI)
+    await world.hand_over(second)
+    conversations = world.runtime.conversations
+    assert conversations.get(SELF_DM, first["ts"])["kind"] == "self"
+    assert conversations.get("D0ALICE01", second["ts"])["kind"] == "dm"

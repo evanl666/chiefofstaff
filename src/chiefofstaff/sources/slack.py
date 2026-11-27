@@ -1517,9 +1517,9 @@ class SlackSource:
                     self.store.set("slack_self_dm", channel)
                 from ..conversations import opened  # (It reads Slack with this module.)
 
-                found = getattr(self.host, "conversations", None)
-                if owner and opened(self.store, entry, handed, owner, own) and found:
-                    found.wake()
+                talks = getattr(self.host, "conversations", None)
+                if owner and opened(self.store, entry, handed, owner, own) and talks:
+                    talks.wake()
 
     async def reacted_by(self, channel_id: str, stamp: str, emoji: str) -> set[str] | None:
         """Who reacted to a message with this emoji (their user ids), as Slack's reactions API

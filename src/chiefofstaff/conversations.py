@@ -571,11 +571,17 @@ class Conversations:
             for conv in convs[self.turn :] + convs[: self.turn]:
                 key = f"{conv['channel']}:{conv['root']}"
                 if self.finished(conv):
-                    self.store.delete(f"slackconv:{key}")
-                    self.next_read.pop(key, None)
+                    self.forget(conv)
                     continue
                 pending = bool(conv.get("task") and not conv.get("ack"))
                 if not pending and time.time() < self.next_read.get(key, 0):
+                    if conv.get("task") and conv.get("ack") and not conv.get("gone"):
+                        # What was asked or answered meanwhile is said at once, with no read.
+                        conv["owner"] = owner
+                        try:
+                            await self.sync_asks(conv)
+                        except Exception:
+                            logger.warning("Slack thread %s: its asks failed.", key, exc_info=True)
                     continue
                 if reads >= MAX_READS:
                     break
@@ -587,6 +593,15 @@ class Conversations:
                 failures = int(self.store.get(f"slackconvfail:{key}") or 0)
                 fast = self.active(conv) and failures < MAX_FAILURES
                 self.next_read[key] = time.time() + (FAST if fast else slow)
+
+    def forget(self, conv: dict):
+        """A conversation over: nothing of it is kept (its thread needs the emoji again)."""
+        key = f"{conv['channel']}:{conv['root']}"
+        for posted in self.posted(conv):
+            self.store.delete(f"slackask:{posted['ask']}")
+        for name in (f"slackconv:{key}", f"slackconvfail:{key}"):
+            self.store.delete(name)
+        self.next_read.pop(key, None)
 
     def finished(self, conv: dict) -> bool:
         """Ended for good: nothing open, nothing for a week (or the thread is gone)."""
@@ -1105,9 +1120,27 @@ class Conversations:
                 )
         known = {posted["ask"] for posted in self.posted(conv)}
         for ask in self.open_asks(conv):
-            if ask["id"] in known:
+            if ask["id"] in known or self.carried(conv, ask):
                 continue
             await self.ask(conv, ask)
+
+    def carried(self, conv: dict, ask: dict) -> bool:
+        """A question card its worker went on without (no answer in time, a restart) stays a
+        question on its task: the one asked in Slack already, answered there as it was."""
+        if ask["channel"] != "question":
+            return False
+        card = (self.runtime.asks.owner_question(ask["ref"]) or {}).get("draft_id") or ""
+        for posted in self.posted(conv):
+            row = self.store.one("SELECT ref FROM asks WHERE id=?", (posted["ask"],))
+            if card and row and row["ref"] == card:
+                moved = {key: value for key, value in posted.items() if key != "done"}
+                self.store.set(
+                    f"slackask:{ask['id']}",
+                    json.dumps(moved | {"ask": ask["id"], "kind": "question"}),
+                )
+                self.store.set(f"slackask:{posted['ask']}", json.dumps(posted | {"done": True}))
+                return True
+        return False
 
     def asked(self, ask: dict) -> dict:
         """An ask as Slack shows it: its kind, question, options and recommendation."""
@@ -1256,6 +1289,9 @@ class Conversations:
             return
         if conv.get("ended") == task["id"]:
             return
+        row = self.store.find_session(task["session_id"])
+        if row and (row["status"] == "working" or self.runtime.states[row["id"]].busy):
+            return  # Its turn goes on: its own reply there may come yet.
         conv["ended"] = task["id"]
         self.save(conv)
         if task["status"] not in FINISHED | {"failed"} or not self.own_place(conv):

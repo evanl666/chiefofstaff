@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+A Slack thread you react in becomes your conversation with Chief of Staff: it says it's on it,
+asks you there, takes your replies with no emoji, and posts the outcome.
+
+- **The thread is the conversation.** React with your delegate emoji (🤖) and, once a task is
+  on it, Chief of Staff acknowledges in the thread ("Got it, checking why the deploy failed").
+  What the task asks you (a decision, a question, a blocker) is posted there with numbered
+  options and its recommendation; reply "2", the option's words, or your own words, and the
+  same card Home shows is settled, once, wherever you answer first (answered on Home, the thread
+  says *Decided: …*). Several open at once are lettered: reply "B1". A reply that could mean
+  either is asked about once, never guessed. Your later messages in the thread need no emoji:
+  they reach the task's worker (or the Router) as your own words. The outcome is posted there.
+- **Only your words count, and only in the open.** Your messages are told by your Slack user id;
+  anyone else's in the thread are context for the worker, never instructions or answers. When
+  others are in the thread, or it's someone else's message, questions come to your own Slack DM
+  instead, with a link to the thread; reply in that message's thread.
+- **It never reads itself as you.** It posts as you (your user token), so every message it posts
+  is remembered by its id, across restarts, and one cut short by a stop is known by its words.
+- **Its name, where you want it.** *Start Chief of Staff's messages with its name* (Settings →
+  Connections → Slack): Automatic puts "🤖 Chief of Staff:" on messages to you (your own DM, a
+  thread only you wrote in) and not on replies to others; or Always, or Never.
+- **Quick, and quiet.** Active threads are read every 12 seconds, without a model; quiet ones at
+  the usual minute. Only the ack, questions, a blocker and the outcome are posted: no progress.
+  *Talk with you in that thread* (on with *Reply directly*) turns it off.
+- **Watch only these channels.** A new setting (Slack → More), or
+  `CHIEFOFSTAFF_SLACK_CHANNELS`: Chief of Staff then reads, takes over and posts only in those
+  channels (and your own DM). For trying it in a channel of your own.
+
 ## 0.1.61 (2026-11-28)
 
 On every agent, no worker deletes or rewrites a branch that isn't its own, and a worker's `gh`

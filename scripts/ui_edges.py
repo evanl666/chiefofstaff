@@ -69,6 +69,8 @@ SETTINGS_FIELDS |= {
 # (With Copilot alone, as here: other agents' fields are made only where one is installed or on.)
 # Prepared for you: its switch in General (its tab's fields come only while it is on).
 SETTINGS_FIELDS |= {"proactive"}
+# Slack thread conversations: their line, the header's menu, Watch only these channels.
+SETTINGS_FIELDS |= {"slack_threads", "slack_header", "slack_channels"}
 # (Ask first is worker_yolo the other way round: its field has its own name.)
 FORM_NAMES = SETTINGS_FIELDS - {
     "role_models", "role_efforts", "watches", "watch_hours", "worker_yolo", "model",
@@ -6371,7 +6373,8 @@ async def main():
                           round_router_appears, round_agent_words, round_payload,
                           round_reconnecting, round_self_handle,
                           round_toast_settled, round_typed_agents,
-                          round_qa61_words, round_qa61_needs):  # fmt: skip
+                          round_qa61_words, round_qa61_needs,
+                          round_slack_threads):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -6896,6 +6899,135 @@ async def round_decision_ledger(runtime, browser, failures: list[str]):
     await expect(count).to_have_text(str(needs(runtime).count()) if needs(runtime).count() else "")
     log("E151: one answer closes every ask on the choice, and only those")
     await context.close()
+
+
+async def round_slack_threads(runtime, browser, failures: list[str]):
+    """0.1.62 (Slack thread conversations): Settings → Connections → Slack says a reacted
+    thread becomes a conversation (on with Reply directly, off without it), the header's menu
+    and Watch only these channels; a decision card on Home answered by the owner's "2" in that
+    thread leaves Home at once, as if answered there."""
+    import importlib.util
+
+    store = runtime.store
+    router = store.get("router_id")
+    shots = Path(os.environ.get("SLACK_THREADS_SHOTS", SHOTS / "slack-threads"))
+    shots.mkdir(parents=True, exist_ok=True)
+    before = store.settings()
+    spec = importlib.util.spec_from_file_location(
+        "fake_slack_mcp", ROOT / "scripts" / "fake_slack_mcp.py"
+    )
+    assert spec and spec.loader
+    fake = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fake)
+    workspace = fake.Workspace()
+    server = fake.build_server(workspace)
+
+    class Standin(FakeSlackMcp):
+        async def list_tools(self):
+            return await server.list_tools()
+
+        async def call(self, name, arguments):
+            result = await server.call_tool(name, arguments)
+            blocks = result[0] if isinstance(result, tuple) else result
+            return blocks[0].text
+
+    slack = runtime.slack
+    kept = (slack.mcp, slack.tokens, slack.fingerprint)
+    try:
+        context, page, errors, _, posted = await settings_page(browser)
+        await page.locator("#settings-button").click()
+        await page.locator("#settings-tabs [data-tab=connections]").click()
+        await page.locator(".conn[data-conn=slack] .conn-open").click()
+        line = page.locator("label.check:has(> input[name=slack_threads])")
+        await expect(line).to_have_text("Talk with you in that thread")
+        await expect(line.locator("input")).to_be_checked()
+        await expect(page.locator("#slack-threads-help")).to_contain_text(
+            "The thread becomes your conversation with Chief of Staff"
+        )
+        header = page.locator("select[name=slack_header]")
+        await expect(header).to_have_value("auto")
+        assert await header.locator("option").all_text_contents() == [
+            "Automatic", "Always", "Never",
+        ]  # fmt: skip
+        await expect(page.locator("#slack-header-help")).to_contain_text(
+            "“🤖 Chief of Staff: …” Automatic: on messages to you"
+        )
+        await page.locator("[data-conn-detail=slack]").screenshot(path=shots / "settings-slack.png")
+        await page.locator("input[name=slack_delegate_reply]").uncheck()
+        await expect(line.locator("input")).to_be_disabled()
+        await page.locator("input[name=slack_delegate_reply]").check()
+        await expect(line.locator("input")).to_be_enabled()
+        await page.locator("#slack-more > summary").click()
+        channels = page.locator("input[name=slack_channels]")
+        await expect(channels).to_have_attribute("placeholder", "All of Slack")
+        await channels.fill("C0COSTEST, https://acme.slack.com/archives/C0OTHER1")
+        await header.select_option("never")
+        await save_settings_dialog(page)
+        assert store.settings().slack_channels == ["C0COSTEST", "C0OTHER1"]
+        assert store.settings().slack_header == "never"
+        assert posted[-1]["slack_threads"] is True
+        log("settings: a reacted thread is a conversation (with Reply directly), its header, "
+            "Watch only these channels")  # fmt: skip
+        await page.locator("#settings-button").click()
+        await page.locator("#settings-tabs [data-tab=connections]").click()
+        await page.locator(".conn[data-conn=slack] .conn-open").click()
+        await page.locator("#slack-more").evaluate("fold => { fold.open = true; }")
+        await expect(channels).to_have_value("C0COSTEST, C0OTHER1")
+        await channels.fill("#cos-test")
+        async with page.expect_response("**/api/settings") as answer:
+            await page.locator("#settings-form footer button[type=submit]").click()
+        assert not (await answer.value).ok
+        await expect(page.locator("#settings-dialog")).to_contain_text("not a Slack channel id")
+        await page.locator("#settings-cancel").click()
+        assert not [e for e in errors if "422" not in e], errors  # (The refused save's own.)
+        await context.close()
+        log("settings: a channel's name is refused, saying what to paste")
+
+        # A decision of a task on a note the owner handed over, answered from Slack.
+        store.save_settings(before.model_copy(update={"slack_enabled": True}))
+        slack.mcp, slack.tokens, slack.fingerprint = Standin(), FakeTokens("xoxp-test"), ""
+        await slack.discover()
+        await slack.poll_delegated("robot_face")
+        note = workspace.post(fake.SELF_DM, fake.OWNER, "UI edges: pick the export format")
+        workspace.react(note, fake.OWNER, "robot_face")
+        await slack.poll_delegated("robot_face")
+        thread = f"slack:{fake.SELF_DM}:{note['ts']}"
+        result = await call_tool(runtime, "spawn_worker", router, title="Pick the export format",
+                                 instructions=f"Handle {thread}.", why_new="test", slack=True,
+                                 follow=[thread], ack="On it.")  # fmt: skip
+        worker = json.loads(result.text_result_for_llm)["session_id"]
+        await settle(runtime)
+        await call_tool(runtime, "ask_decision", worker, question="UI edges: CSV or Parquet?",
+                        options=[{"choice": "CSV"}, {"choice": "Parquet"}],
+                        recommendation="Parquet: typed")  # fmt: skip
+        card = next(d for d in store.drafts() if d["kind"] == "decision"
+                    and d["session_id"] == worker)  # fmt: skip
+        runtime.conversations.next_read.clear()
+        await runtime.conversations.tick()
+        assert any("UI edges: CSV or Parquet?" in m["text"] for m in workspace.sent)
+        context = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        shown = page.locator(f'#needs .card.draft[data-id="{card["id"]}"]')
+        await expect(shown).to_be_visible(timeout=15000)
+        workspace.post(fake.SELF_DM, fake.OWNER, "2", note["ts"])
+        runtime.conversations.next_read.clear()
+        await runtime.conversations.tick()
+        await settle(runtime)
+        await expect(shown).to_have_count(0, timeout=10000)
+        assert store.draft(card["id"])["outcome"] == "Parquet"
+        await expect(page.locator("#timeline")).to_contain_text(
+            "You answered in Slack", timeout=10000
+        )
+        await page.screenshot(path=shots / "home-answered-in-slack.png")
+        await context.close()
+        log("Home: a card answered by the owner's reply in its Slack thread leaves at once")
+    finally:
+        slack.mcp, slack.tokens, slack.fingerprint = kept
+        store.save_settings(before)
+        runtime.publish_state()
 
 
 LONG_ASK = (
