@@ -1204,9 +1204,9 @@ in any of this; Slack's app needs nothing more (your user token, no bot, no butt
   the ack, questions, a blocker and the outcome are posted: never progress.
 - **It never reads itself as you.** Everything it posts goes out as you, so the id of every
   message it posts is kept in its database before the thread is read again; a message edited
-  later is still known by its id, across restarts. A post cut short by a stop (sent, but its id
-  not kept) is known by its words; one that never reached Slack is posted again after two
-  minutes. Its name at the start of a message is only one more hint, since replies to others
+  later is still known by its id, across restarts. A post cut short by a stop, or by an error
+  after Slack took it, is known by its words and looked for before anything is posted again; one
+  that never reached Slack is posted again after two minutes. Its name at the start of a message is only one more hint, since replies to others
   have none.
 - **How fast.** The threads of tasks at work, with a question open, or with something said in
   the last 15 minutes are read every 12 seconds (up to 8 reads a round, for Slack's limits);
