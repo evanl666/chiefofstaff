@@ -1183,7 +1183,9 @@ when one carries its work) are stopped, their tasks waiting with *Go on*, and wh
 deciding or checking is yours (a card it was judging is drawn for you, a result stays to
 review; a question or decision it answered whose answer had not gone out yet is yours again,
 under *Needs you*, saying so). What its judge and the turns it starts use counts against
-*Credits a day*; at the cap it pauses until the next day and says so.
+*Credits a day*, each turn once it has ended (on Claude or Codex, which spend tokens, 10,000
+tokens count as 1 credit, and a stretch whose spend isn't known as 5); at the cap it pauses
+until the next day and says so.
 
 **When it ends**, one card at the end of the Router's chat, *While you were away*, says what it
 did and left for you: each row opens its entry in the record, with *Undo* on an acceptance and

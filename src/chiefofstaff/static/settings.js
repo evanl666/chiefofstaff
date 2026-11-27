@@ -1649,10 +1649,12 @@ function renderAutopilotOptions() {
     el(
       "div",
       { class: "row" },
-      el("label", { class: "budget" }, el("span", { text: "Credits a day" }), el("input", { name: "autopilot_credits", type: "number", min: "0", max: "10000", step: "1", "aria-label": "Credits Autopilot may spend a day", value: String(settings.autopilot_credits ?? 100) })),
+      el("label", { class: "budget" }, el("span", { text: "Credits a day" }), el("input", { name: "autopilot_credits", type: "number", min: "0", max: "10000", step: "1", "aria-label": "Credits Autopilot may spend a day", "aria-describedby": "autopilot-credits-help", value: String(settings.autopilot_credits ?? 100) })),
       el("label", { class: "acts-in" }, el("span", { text: "Acts in" }), scope),
       record,
     ),
+    // How its cap counts (autopilot/answers.py TOKENS_PER_CREDIT, UNKNOWN_CREDITS).
+    el("small", { id: "autopilot-credits-help", text: "Its judge and the turns it starts count. On Claude or Codex, 10,000 tokens count as 1 credit, and a stretch whose spend isn't known as 5." }),
     only,
     el(
       "div",

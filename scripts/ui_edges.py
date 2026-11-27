@@ -15657,6 +15657,12 @@ async def round_self_handle(runtime, browser, failures: list[str]):
     )
 
 
+AUTOPILOT_CREDITS_HELP = (
+    "Its judge and the turns it starts count. On Claude or Codex, 10,000 tokens count as 1 "
+    "credit, and a stretch whose spend isn't known as 5."
+)
+
+
 async def round_autopilot(runtime, browser, failures: list[str]):
     """Autopilot (autopilot.js): off, one line in Settings → General and nothing else; ticked,
     its small group before it is saved (Only these… opens its list), saved with its choices;
@@ -15709,6 +15715,12 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     await expect(group).to_be_visible()
     await expect(group).not_to_contain_text("null")
     await expect(group.locator("[name=autopilot_credits]")).to_have_value("100")
+    # How other agents count against it (review 2), said where its cap is.
+    credits_help = group.locator("#autopilot-credits-help")
+    await expect(credits_help).to_have_text(AUTOPILOT_CREDITS_HELP)
+    await expect(group.locator("[name=autopilot_credits]")).to_have_attribute(
+        "aria-describedby", "autopilot-credits-help"
+    )
     await expect(group.locator("[name=autopilot_ask_first]")).to_be_checked()
     await expect(group.locator("[name=autopilot_repos]")).to_be_hidden()
     await expect(group.get_by_role("button", name="Autopilot record")).to_have_count(0)

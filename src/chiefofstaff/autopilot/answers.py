@@ -54,6 +54,14 @@ PARKED_ONLY = frozenset({"form", "link"})
 JUDGE = "judge"
 # A session at work (its turn not over).
 BUSY = frozenset({"queued", "starting", "working"})
+# Another agent's spend (Claude's, Codex's: tokens, never Copilot's credits) on the day's cap:
+# one credit for each 10,000 tokens, more than a premium request's worth of them (so the cap is
+# reached sooner, never later), and an interval whose spend isn't known as UNKNOWN_CREDITS.
+TOKENS_PER_CREDIT = 10_000
+UNKNOWN_CREDITS = 5.0
+# A turn of its own that ended (the judge's, a nudge's) is charged once its agent's last usage
+# has come in (another agent's arrives as its turn settles).
+CHARGE_SETTLE = 1.0
 # A report question asking for one of these waits for the owner, whatever was said.
 OWNER_ONLY = ("access", "a key", "the key", "money", "budget", "account", "sign in", "log in")
 
@@ -110,6 +118,9 @@ class Answers:
                     if future.done() or not last or last["status"] not in BUSY:
                         break
                     await asyncio.sleep(0.5)
+                if self.uncharged:
+                    # The last item's spend, its turn over (or given up on), before this one's.
+                    self.charge_judge(*self.uncharged)
                 if future.done():
                     return None  # Stopped meanwhile (abandon).
                 made = await self.runtime.toolset.start_special(JUDGE, "Autopilot's judge", text)
@@ -122,7 +133,30 @@ class Answers:
                 CARRIED.reset(token)
                 self.proposal = None
                 if session_id:
-                    self.spend(self.usage_since(session_id, started))
+                    # Charged once its turn ends (its closing call too: judge_turn_over), or
+                    # when the next item begins, whichever comes first.
+                    self.uncharged = (session_id, started)
+
+    def judge_turn_over(self: Autopilot, row: dict):  # type: ignore[misc]
+        """A turn ended (Events): the judge's, its item's spend charged."""
+        if self.uncharged and self.uncharged[0] == row["id"]:
+            self.charge_later(row["id"], self.uncharged[1], judge=True)
+
+    def charge_later(self: Autopilot, session_id: str, started: float,  # type: ignore[misc]
+                     judge: bool = False):  # fmt: skip
+        """What a turn of its own spent, once it has ended (the judge's, a nudge's): on the
+        day's cap, its agent's last usage come in first."""
+        charge = self.charge_judge if judge else self.charge_turn
+        asyncio.get_running_loop().call_later(CHARGE_SETTLE, charge, session_id, started)
+
+    def charge_turn(self: Autopilot, session_id: str, started: float):  # type: ignore[misc]
+        self.spend(self.usage_since(session_id, started))
+
+    def charge_judge(self: Autopilot, session_id: str, started: float):  # type: ignore[misc]
+        """The judge's spend for one item, once."""
+        if self.uncharged == (session_id, started):
+            self.uncharged = None
+            self.spend(self.usage_since(session_id, started))
 
     async def t_propose_answer(self: Autopilot, params: judge.ProposeAnswer, caller: str):  # type: ignore[misc]
         if not self.store.get(f"{JUDGE}:{caller}"):
@@ -138,12 +172,21 @@ class Answers:
         return "Proposed. You are done: end your turn, and do not call report."
 
     def usage_since(self: Autopilot, session_id: str, since: float) -> float:  # type: ignore[misc]
-        return float(
-            self.store.value(
-                "SELECT coalesce(sum(credits), 0) FROM usage WHERE session_id=? AND at>=?",
-                (session_id, since),
-            )
+        """What a session spent since then, in credits: Copilot's, and another agent's tokens
+        as TOKENS_PER_CREDIT has them (an interval not known: UNKNOWN_CREDITS)."""
+        store = self.store
+        copilot = store.value(
+            "SELECT coalesce(sum(credits), 0) FROM usage WHERE session_id=? AND at>=?",
+            (session_id, since),
         )
+        store.agent_usage_table()
+        tokens, unknown = store.one(
+            "SELECT coalesce(sum(CASE WHEN kind!='unknown' THEN tokens ELSE 0 END), 0) AS t, "
+            "coalesce(sum(CASE WHEN kind='unknown' THEN 1 ELSE 0 END), 0) AS u "
+            "FROM agent_usage WHERE session_id=? AND at>=?",
+            (session_id, since),
+        ).values()  # fmt: skip
+        return float(copilot) + tokens / TOKENS_PER_CREDIT + unknown * UNKNOWN_CREDITS
 
     async def judged(
         self: Autopilot,  # type: ignore[misc]

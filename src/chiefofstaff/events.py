@@ -931,6 +931,8 @@ class Events:
         self.delivery.handled(session_id)
         if self.runtime.autopilot.origins.any():
             self.runtime.autopilot.turn_ended(row)  # A turn Autopilot continued: what came of it.
+        if self.runtime.autopilot.uncharged:
+            self.runtime.autopilot.judge_turn_over(row)  # Its judge's spend, once its turn ended.
         if row["role"] == WORKER and self.store.get(f"gitwatch:{session_id}"):
             # (Linux: what its turn made in a .git.)
             self.runtime.background(self.runtime.git_watch_after(session_id))

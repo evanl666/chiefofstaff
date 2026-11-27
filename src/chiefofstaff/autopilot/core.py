@@ -200,6 +200,8 @@ class Autopilot(Answers, Results):
         self.deciding: set[str] = set()
         self.judge_lock = asyncio.Lock()
         self.proposal: asyncio.Future | None = None
+        # The judge's last item, its spend not yet charged (once its turn ends: Answers.charge).
+        self.uncharged: tuple[str, float] | None = None
         # The result being verified now ("" for none), and its job; how verification runs its
         # plan (tests run it without Copilot; None: in a sandboxed session of Chief's own).
         self.verifying = ""
@@ -704,9 +706,9 @@ class Autopilot(Answers, Results):
         task = self.runtime.tasks.current(row["id"]) if row["role"] == "worker" else None
         sources = [self.book.entry(entry_id) for entry_id in carried["entries"]]
         if row["role"] == "worker" and any(s and s["kind"] == "nudged" for s in sources):
-            # A turn it started itself (a nudge): on its credits.
+            # A turn it started itself (a nudge): on its credits, on any agent.
             moment = datetime.fromisoformat(since).timestamp() if since else 0
-            self.spend(self.usage_since(row["id"], moment))
+            self.charge_later(row["id"], moment)
         found = [source for source in sources if source]
         if not found:
             return

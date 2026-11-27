@@ -174,6 +174,59 @@ async def test_the_judge_runs_where_the_router_runs_with_its_model_there(
         await runtime.stop()
 
 
+async def test_the_judges_closing_call_counts_against_the_days_cap(harness):
+    """Review 2: its spend was read as its proposal came, before the turn ended: the model call
+    that closes the turn was never counted. It is charged once its turn has ended."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Use Postgres.")
+    answer = await asked(runtime, session, "Which store?", ["Postgres", "Redis"])
+    judge = await judge_proposes(harness, answer="Postgres", basis=[cite(owner, "Use Postgres")])
+    await asyncio.wait_for(answer, 5)
+    await asyncio.sleep(1.5)  # Its turn still on: nothing charged yet.
+    # Its closing call, after the proposal: then its turn ends.
+    harness.store.record_usage(judge["id"], "worker", "m", 2.5, 1, 10, 10)
+    harness.session(judge["id"]).emit("session.idle")
+    await until(lambda: runtime.autopilot.spent_today() >= 2.5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
+async def test_a_judge_on_codex_reaches_the_days_cap(
+    tmp_path,
+    codex_log,  # noqa: F811  (the fixture, imported)
+    monkeypatch,
+):
+    """Review 2 (reproduced): with the Router (so the judge) on Codex, its spend is tokens in
+    agent_usage, never Copilot's credits: the day's cap was never reached and the judge ran
+    unbounded ("0 of 100 credits"). Another agent's tokens count against it (TOKENS_PER_CREDIT),
+    charged once its turn has ended; at the cap, what would be judged waits."""
+    from test_roles import saved, started
+
+    from chiefofstaff.autopilot import answers
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "roles": {"router": "codex"}})
+        await on(runtime, autopilot_credits=0.01)
+        proposed = {"answer": "Postgres", "basis": [], "park": False, "asks_permission": False,
+                    "reversible": True, "sure": True, "reason": "r"}  # fmt: skip
+        text = f"Call the propose_answer tool with arguments {json.dumps(proposed)}"
+        assert (await runtime.autopilot.ask_judge(text)).answer == "Postgres"
+        await until(lambda: runtime.autopilot.spent_today() > 0, 30)
+        assert runtime.autopilot.paused(), runtime.autopilot.spent_today()
+        task = {"id": "t1", "session_id": harness.router_id, "goal": "x"}
+        monkeypatch.setattr(answers.owner, "basis_for", lambda runtime, task: ["an item"])
+        verdict, _ = await runtime.autopilot.judged(
+            kind="question", question="Which store?", options=["Postgres", "Redis"], why="",
+            task=task, context="",
+        )  # fmt: skip
+        assert verdict.parked == "today's credits for Autopilot are used"
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize(
     ("basis", "why"),
     [
