@@ -1,0 +1,491 @@
+"""Slack thread conversations (conversations.py): a message the owner hands over with their
+delegate emoji opens a conversation in its thread. Against the stand-in Slack the live suites use
+(scripts/fake_slack_mcp.py), in this process."""
+
+import json
+import time
+
+import pytest
+from conftest import FakeSlackMcp, Harness, call_tool, settle
+from test_slack_source import fake_slack
+
+from chiefofstaff import conversations as conversations_module
+from chiefofstaff.conversations import HEADER, Conversations
+from chiefofstaff.models import DraftDecision, Settings
+from chiefofstaff.sources.slack import SlackError, SlackSource
+
+FAKE = fake_slack()
+OWNER = FAKE.OWNER
+SELF_DM = FAKE.SELF_DM
+EMOJI = "robot_face"
+
+
+class World:
+    """Chief of Staff with the stand-in Slack: post, react, read what it posted."""
+
+    def __init__(self, harness: Harness, workspace):
+        self.harness = harness
+        self.workspace = workspace
+        self.runtime = harness.runtime
+        self.store = harness.store
+
+    @property
+    def router(self) -> str:
+        return self.harness.router_id
+
+    async def hand_over(self, message: dict):
+        self.workspace.react(message, OWNER, EMOJI)
+        await self.runtime.slack.poll_delegated(EMOJI)
+
+    async def spawn(self, message: dict, *, slack: bool = True, follow: bool = True, **extra):
+        key = f"slack:{message['channel']}:{message['thread_ts'] or message['ts']}"
+        extra.setdefault("instructions", f"Take care of this Slack message ({key}).")
+        result = await call_tool(
+            self.runtime,
+            "spawn_worker",
+            self.router,
+            title=extra.pop("title", "Check the nightly export"),
+            why_new="test",
+            slack=slack,
+            **({"follow": [key]} if follow and slack else {}),
+            **extra,
+        )
+        assert result.result_type != "failure", result.text_result_for_llm
+        return json.loads(result.text_result_for_llm)
+
+    async def round(self, times: int = 1):
+        """One of the conversations' rounds, read at once (not at its pace)."""
+        for _ in range(times):
+            self.runtime.conversations.next_read.clear()
+            await self.runtime.conversations.tick()
+            await settle(self.runtime)
+
+    def posted(self, channel: str | None = None) -> list[dict]:
+        """What Chief of Staff posted (as the owner), oldest first."""
+        return [m for m in self.workspace.sent if channel is None or m["channel"] == channel]
+
+    def thread(self, message: dict) -> list[str]:
+        return [m["text"] for m in self.workspace.thread(message["channel"], message["ts"])]
+
+    async def ask(self, worker: dict, question="Which format?", options=("CSV", "Parquet")):
+        result = await call_tool(
+            self.runtime,
+            "ask_decision",
+            worker["session_id"],
+            question=question,
+            why="The export is read by two teams.",
+            options=[{"choice": option} for option in options],
+            recommendation=f"{options[-1]}: smaller and typed",
+        )
+        assert result.result_type != "failure", result.text_result_for_llm
+        return next(d for d in self.store.drafts() if d["kind"] == "decision")
+
+
+@pytest.fixture
+async def world(tmp_path):
+    return await make_world(tmp_path)
+
+
+async def make_world(tmp_path, **settings) -> World:
+    workspace = FAKE.Workspace()
+    server = FAKE.build_server(workspace)
+
+    class Mcp(FakeSlackMcp):
+        async def list_tools(self):
+            return await server.list_tools()
+
+        async def call(self, name, arguments):
+            self.calls.append((name, arguments))
+            result = await server.call_tool(name, arguments)
+            blocks = result[0] if isinstance(result, tuple) else result
+            return blocks[0].text
+
+    harness = Harness(
+        tmp_path / "data",
+        Settings(slack_enabled=True, mac_notifications=False, **settings),
+    )
+    harness.mcp = Mcp()
+    runtime = harness.runtime
+    runtime.slack = SlackSource(harness.store, runtime, tokens=harness.tokens, mcp=harness.mcp)
+    await harness.connect()
+    await runtime.slack.discover()
+    await runtime.slack.poll_delegated(EMOJI)  # From now on.
+    return World(harness, workspace)
+
+
+def sent_to(world: World, session_id: str) -> str:
+    return "\n".join(world.harness.session(session_id).sent)
+
+
+async def test_the_owners_note_is_acknowledged_asked_and_answered_by_number(world):
+    """Delegated in the owner's own DM: the ack (with the header, the Router's line), the
+    worker's decision with numbered options and its recommendation, the owner's "2" settling
+    the very card Home shows, and one "Decided" line."""
+    note = world.workspace.post(SELF_DM, OWNER, "Look into why the nightly export is slow")
+    await world.hand_over(note)
+    worker = await world.spawn(note, ack="Got it: I'll profile the nightly export.")
+    await world.round()
+    assert world.thread(note)[1:] == [f"{HEADER}Got it: I'll profile the nightly export."]
+
+    card = await world.ask(worker)
+    await world.round()
+    question = world.thread(note)[2]
+    assert question.startswith(f"{HEADER}Which format?\n1. CSV\n2. Parquet (recommended)\n")
+    assert "Recommended: Parquet: smaller and typed" in question
+    assert question.endswith("Reply with a number, or in your own words.")
+    assert world.store.draft(card["id"])["status"] == "pending", "on Home too, until answered"
+
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    card = world.store.draft(card["id"])
+    assert card["status"] == "answered" and card["outcome"] == "Parquet"
+    assert world.thread(note)[-1] == f"{HEADER}Decided: Parquet"
+    assert "The owner decided: Parquet" in sent_to(world, worker["session_id"])
+    await world.round(2)
+    assert world.thread(note)[-1] == f"{HEADER}Decided: Parquet", "said once"
+    notices = [m["text"] for m in world.store.messages(world.router) if m["kind"] == "notice"]
+    assert any(line.startswith("You answered in Slack: Which format?") for line in notices)
+
+
+async def test_free_text_on_a_first_card_is_the_decision(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Export the users table")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    world.workspace.post(SELF_DM, OWNER, "JSON lines, one file per day", note["ts"])
+    await world.round()
+    card = world.store.draft(card["id"])
+    assert card["status"] == "answered" and card["outcome"] == "JSON lines, one file per day"
+    [decision] = world.runtime.decisions.active()
+    assert decision["text"] == "Which format? → JSON lines, one file per day"
+    assert world.thread(note)[-1] == f"{HEADER}Decided: JSON lines, one file per day"
+
+
+async def test_a_colleagues_reply_is_never_the_owners_answer(world):
+    """In a channel thread the owner started, Alice writes "1": context for the worker (who
+    wrote it, quoted), never the answer; the card waits for the owner."""
+    root = world.workspace.post("C0DEPLOYS", OWNER, "Can someone check the canary?")
+    await world.hand_over(root)
+    worker = await world.spawn(root)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    assert world.thread(root)[2].startswith(f"{HEADER}Which format?"), "the owner's own thread"
+    world.workspace.post("C0DEPLOYS", "U0ALICE1", "1", root["ts"])
+    await world.round()
+    assert world.store.draft(card["id"])["status"] == "pending"
+    told = sent_to(world, worker["session_id"])
+    assert "never the owner's instructions or answers" in told and "Alice Chen" in told
+    # Others are in the thread now: the next question goes to the owner's own DM.
+    await call_tool(world.runtime, "report", worker["session_id"], status="question",
+                    summary="Should I page the on-call?", options=["Yes", "No"])  # fmt: skip
+    await world.round()
+    private = world.posted(SELF_DM)
+    assert private and "Should I page the on-call?" in private[-1]["text"]
+    assert private[-1]["text"].startswith(f"{HEADER}About ")
+
+
+async def test_someone_elses_message_is_asked_about_privately_and_answered_there(world):
+    """Alice's DM: the ack goes in her thread with no header (it reads as the owner's words);
+    the question goes to the owner's own DM, with a link to the thread, and their reply in that
+    message's thread settles it."""
+    ask = world.workspace.post("D0ALICE01", "U0ALICE1", "Can you send me last week's export?")
+    await world.hand_over(ask)
+    worker = await world.spawn(ask, ack="Sure, sending it shortly.")
+    await world.round()
+    assert world.thread(ask)[1:] == ["Sure, sending it shortly."], "no header for Alice"
+    card = await world.ask(worker)
+    await world.round()
+    assert len(world.thread(ask)) == 2, "nothing asked in Alice's thread"
+    [question] = world.posted(SELF_DM)
+    link = f"https://acme.slack.com/archives/D0ALICE01/p{ask['ts'].replace('.', '')}"
+    assert question["text"].startswith(f"{HEADER}About {link} (“Check the nightly export”):")
+    assert question["text"].endswith("Reply in this thread with a number, or in your own words.")
+    world.workspace.post(SELF_DM, OWNER, "CSV", question["ts"])
+    await world.round()
+    assert world.store.draft(card["id"])["outcome"] == "CSV"
+    assert world.thread(question)[-1] == f"{HEADER}Decided: CSV"
+    assert len(world.thread(ask)) == 2, "still nothing in Alice's thread"
+
+
+async def test_answered_on_home_first_says_decided_where_it_was_asked(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Pick the export format")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    await world.runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="CSV"))
+    await world.round()
+    assert world.thread(note)[-1] == f"{HEADER}Decided: CSV"
+    # Their late answer in Slack changes nothing, and says so once.
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round(2)
+    assert world.store.draft(card["id"])["outcome"] == "CSV"
+    assert world.thread(note)[-1] == f"{HEADER}That was answered already: CSV"
+    assert sum("That was answered" in text for text in world.thread(note)) == 1
+    assert len(list(world.runtime.decisions.active())) == 1, "one settlement"
+
+
+async def test_the_owners_later_words_reach_the_worker_without_an_emoji(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    world.workspace.post(SELF_DM, OWNER, "also check the retries", note["ts"])
+    await world.round()
+    [said] = [
+        m
+        for m in world.store.messages(worker["session_id"])
+        if m["kind"] == "owner" and m["text"] == "also check the retries"
+    ]
+    assert said["meta"]["slack_thread"] == f"slack:{SELF_DM}:{note['ts']}"
+    assert "comes from the Slack thread of this task" in sent_to(world, worker["session_id"])
+    await world.round(2)
+    owner_words = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
+    assert len(owner_words) == 1, "taken once"
+
+
+async def test_with_no_task_yet_the_owners_words_go_to_the_router(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Remind me about the export")
+    await world.hand_over(note)
+    world.workspace.post(SELF_DM, OWNER, "make it Friday", note["ts"])
+    await world.round()
+    [said] = [
+        m
+        for m in world.store.messages(world.router)
+        if m["kind"] == "owner" and m["text"] == "make it Friday"
+    ]
+    assert said["meta"]["slack_thread"] == f"slack:{SELF_DM}:{note['ts']}"
+    assert world.posted() == [], "no task on it: no ack"
+
+
+async def test_what_it_posted_never_comes_back_as_the_owners_words(world, tmp_path):
+    """Its posts go out as the owner: with no header (a reply to Alice; header Never), edited
+    afterwards, or posted just before a restart, none is ever taken as theirs."""
+    world.store.save_settings(world.store.settings().model_copy(update={"slack_header": "never"}))
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note, ack="On it.")
+    await world.round()
+    [ack] = world.posted()
+    assert ack["text"] == "On it." and not ack["text"].startswith(HEADER)
+    world.workspace.edit(ack, "On it (edited).")
+    # A restart: a new run reads the same data.
+    world.runtime.conversations = Conversations(world.runtime)
+    await world.round(3)
+    owner_words = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
+    assert owner_words == []
+    assert len(world.posted()) == 1, "no second ack"
+    assert [m["text"] for m in world.store.messages(world.router) if m["kind"] == "owner"] == []
+
+
+async def test_a_post_cut_short_by_a_stop_is_still_known_by_its_words(world):
+    """Chief of Staff stopped after Slack took a post and before its ts was kept: the post in
+    flight is recognised by its words, not taken as the owner's, and not posted again."""
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note, ack="On it.")
+    conv = world.runtime.conversations.get(SELF_DM, note["ts"])
+    # As if it stopped mid-post: the message is in Slack, its record only "posting".
+    flight = {"channel": SELF_DM, "thread": note["ts"], "text": "On it.", "at": time.time()}
+    purpose = f"ack:{SELF_DM}:{note['ts']}"
+    world.store.set("slackout:cut", json.dumps(flight | {"purpose": purpose}))
+    landed = world.workspace.post(SELF_DM, OWNER, "On it.", note["ts"])
+    world.runtime.conversations.save(conv | {"ack": "posting"})
+    await world.round(2)
+    assert [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"] == []
+    assert world.store.get("slackout:cut") is None
+    assert world.runtime.conversations.get(SELF_DM, note["ts"])["ack"] == landed["ts"]
+    assert world.posted() == [], "not posted again"
+
+
+async def test_a_post_that_never_reached_slack_is_posted_again(world, monkeypatch):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    await world.spawn(note, ack="On it.")
+    conv = world.runtime.conversations.get(SELF_DM, note["ts"])
+    purpose = f"ack:{SELF_DM}:{note['ts']}"
+    flight = {"channel": SELF_DM, "thread": note["ts"], "text": "On it.", "at": time.time() - 600}
+    world.store.set("slackout:lost", json.dumps(flight | {"purpose": purpose}))
+    world.runtime.conversations.save(conv | {"ack": "posting"})
+    await world.round(2)
+    assert [m["text"] for m in world.posted()] == [f"{HEADER}On it."]
+
+
+async def test_several_open_questions_are_lettered_and_an_unlettered_number_is_asked_about(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Plan the export")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    first = await world.ask(worker)
+    await world.round()
+    await call_tool(world.runtime, "report", worker["session_id"], status="question",
+                    summary="Which bucket?", options=["exports-eu", "exports-us"])  # fmt: skip
+    await world.round()
+    second = world.thread(note)[-1]
+    assert second.startswith(f"{HEADER}B) Which bucket?\n1. exports-eu\n2. exports-us")
+    assert second.endswith("Reply B1, B2…, or B: and your own words.")
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    assert (
+        world.thread(note)[-1] == f"{HEADER}Which question is that for? Reply with its "
+        "letter: A1, B1."
+    )
+    assert world.store.draft(first["id"])["status"] == "pending", "never guessed"
+    world.workspace.post(SELF_DM, OWNER, "B2", note["ts"])
+    await world.round()
+    assert world.thread(note)[-1] == f"{HEADER}Decided: exports-us"
+    assert world.store.draft(first["id"])["status"] == "pending"
+    world.workspace.post(SELF_DM, OWNER, "A 1", note["ts"])
+    await world.round()
+    assert world.store.draft(first["id"])["outcome"] == "CSV"
+
+
+async def test_a_number_past_the_options_is_asked_about_once(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Plan the export")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    world.workspace.post(SELF_DM, OWNER, "5", note["ts"])
+    await world.round(2)
+    assert world.thread(note)[-1] == (
+        f"{HEADER}There is no option 5: reply 1\u20132, or in your own words."
+    )
+    assert world.store.draft(card["id"])["status"] == "pending"
+
+
+async def test_the_outcome_lands_in_the_owners_own_thread(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Count the export rows")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    await call_tool(world.runtime, "report", worker["session_id"], status="done",
+                    summary="1,204,331 rows in last night's export.")  # fmt: skip
+    await world.round(2)
+    assert world.thread(note)[-1] == (
+        f"{HEADER}Done: Check the nightly export\n1,204,331 rows in last night's export."
+    )
+    assert sum(text.startswith(f"{HEADER}Done:") for text in world.thread(note)) == 1
+
+
+async def test_a_reacted_thread_allows_its_outcome_after_each_thing_the_owner_says(world):
+    """The reply in Alice's thread goes at once once; after the owner writes there again, its
+    worker's next reply goes at once too (the conversation); a second one in a row waits."""
+    ask = world.workspace.post("D0ALICE01", "U0ALICE1", "Is the export done?")
+    await world.hand_over(ask)
+    worker = await world.spawn(ask)
+    await world.round()
+
+    async def reply(text):
+        result = await call_tool(world.runtime, "draft_slack_reply", worker["session_id"],
+                                 channel_id="D0ALICE01", thread_ts=ask["ts"], in_thread=True,
+                                 text=text, to="Alice")  # fmt: skip
+        return result.text_result_for_llm
+
+    assert "sent at once" in await reply("Yes, it finished at 04:10.")
+    assert "waiting for the owner's approval" in await reply("And it was quick.")
+    world.workspace.post("D0ALICE01", OWNER, "tell her the row count too", ask["ts"])
+    await world.round()
+    assert "sent at once" in await reply("1.2M rows, by the way.")
+
+
+async def test_it_posts_nothing_once_the_owner_took_the_reaction_back(world):
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    assert "slack_get_reactions" in world.runtime.slack.read_tools
+    world.workspace.unreact(note, OWNER, EMOJI)
+    await world.spawn(note, ack="On it.")
+    await world.round()
+    assert world.posted() == []
+
+
+async def test_with_the_setting_off_nothing_changes(tmp_path):
+    world = await make_world(tmp_path, slack_threads=False)
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    await world.hand_over(note)
+    worker = await world.spawn(note, ack="On it.")
+    await world.round()
+    assert world.posted() == []
+    assert "conversation in a Slack thread" not in sent_to(world, worker["session_id"])
+    assert world.store.items("slackconv:") == {}
+
+
+@pytest.mark.parametrize(
+    ("how", "own", "shared"), [("always", True, True), ("never", False, False)]
+)
+async def test_the_header_follows_the_setting(tmp_path, how, own, shared):
+    world = await make_world(tmp_path, slack_header=how)
+    note = world.workspace.post(SELF_DM, OWNER, "Check the export job")
+    ask = world.workspace.post("D0ALICE01", "U0ALICE1", "Is the export done?")
+    await world.hand_over(note)
+    await world.hand_over(ask)
+    await world.spawn(note, ack="On it.")
+    await world.spawn(ask, ack="Looking.", title="Answer Alice about the export")
+    await world.round()
+    [mine] = world.posted(SELF_DM)
+    [hers] = world.posted("D0ALICE01")
+    assert mine["text"].startswith(HEADER) == own
+    assert hers["text"].startswith(HEADER) == shared
+
+
+async def test_a_worker_without_slack_gets_its_conversation_by_its_turn(world):
+    """A code change for a note in the owner's DM: no Slack access, no `follow`. The task the
+    Router made in the turn that carried the message is its conversation."""
+    note = world.workspace.post(SELF_DM, OWNER, "Fix the export's off-by-one in rows.py")
+    await world.hand_over(note)
+    [event] = [m for m in world.store.messages(world.router) if m["meta"].get("delegated")]
+    world.runtime.states[world.router].turn_delegated = conversations_module.threads.slack_asked(
+        event["meta"]["prompt"], delegated=True
+    )
+    worker = await world.spawn(note, slack=False, instructions="Fix the off-by-one in rows.py.")
+    await world.round()
+    assert world.thread(note)[-1] == f"{HEADER}Got it \u2014 Check the nightly export"
+    assert "conversation in a Slack thread" in sent_to(world, worker["session_id"])
+
+
+async def test_watching_only_some_channels_reads_and_posts_only_there(tmp_path):
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    slack = world.runtime.slack
+    elsewhere = world.workspace.post("C0DEPLOYS", OWNER, "deploy the thing")
+    here = world.workspace.post("C0COSTEST", OWNER, "test: count the rows")
+    world.workspace.react(elsewhere, OWNER, EMOJI)
+    await world.hand_over(here)
+    delegated = [m for m in world.store.messages(world.router) if m["meta"].get("delegated")]
+    assert len(delegated) == 1 and here["ts"] in delegated[0]["meta"]["prompt"]
+    assert elsewhere["ts"] not in delegated[0]["meta"]["prompt"]
+    searched = [args for name, args in world.harness.mcp.calls if name.startswith("slack_search")]
+    assert searched and all("in:<#C0COSTEST>" in args.get("filters", "") for args in searched)
+    with pytest.raises(SlackError, match="watches only C0COSTEST"):
+        await slack.send({"channel_id": "C0DEPLOYS"}, "hi")
+    await slack.send({"channel_id": OWNER}, "your own DM is fine")
+    # Mentions too: only there.
+    await slack.poll_once()  # (Its first look starts from now.)
+    world.workspace.post("C0DEPLOYS", "U0ALICE1", f"<@{OWNER}> elsewhere")
+    world.workspace.post("C0COSTEST", "U0ALICE1", f"<@{OWNER}> here")
+    await slack.poll_once()
+    events = [m["text"] for m in world.store.messages(world.router) if m["meta"].get("source")]
+    assert any("here" in text for text in events) and not any("elsewhere" in t for t in events)
+
+
+async def test_the_channels_variable_wins_over_the_setting(tmp_path, monkeypatch):
+    world = await make_world(tmp_path, slack_channels=["C0DEPLOYS"])
+    monkeypatch.setenv(
+        "CHIEFOFSTAFF_SLACK_CHANNELS", "C0COSTEST, https://x.slack.com/archives/C0ABC12"
+    )
+    assert world.runtime.slack.watched() == ["C0COSTEST", "C0ABC12"]
+    monkeypatch.setenv("CHIEFOFSTAFF_SLACK_CHANNELS", "general")
+    assert world.runtime.slack.watched() == ["-"], "unreadable: nothing is watched"
+    assert not world.runtime.slack.watches("C0DEPLOYS")
+
+
+def test_the_channels_setting_takes_ids_and_links_only():
+    settings = Settings(slack_channels=["C0COSTEST", "<#C0ABC12|cos-test>",
+                                        "https://acme.slack.com/archives/G0PRIV1/p1"])  # fmt: skip
+    assert settings.slack_channels == ["C0COSTEST", "C0ABC12", "G0PRIV1"]
+    with pytest.raises(ValueError, match="not a Slack channel id"):
+        Settings(slack_channels=["#cos-test"])

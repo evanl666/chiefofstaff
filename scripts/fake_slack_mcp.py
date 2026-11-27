@@ -25,8 +25,17 @@ from starlette.responses import JSONResponse
 
 OWNER = "U0OWNER1"
 NAMES = {OWNER: "Owner", "U0ALICE1": "Alice Chen", "U0BOB001": "Bob Li"}
-CHANNELS = {"C0DEPLOYS": "deploys", "D0ALICE01": "DM with Alice", "D0BOB0001": "DM with Bob"}
-DM_WITH = {"D0ALICE01": "U0ALICE1", "D0BOB0001": "U0BOB001"}
+# The owner's own DM (only they are in it) and a private channel only they are in, as the live
+# runs against the owner's real Slack use (#cos-test).
+SELF_DM = "D0OWNSELF"
+CHANNELS = {
+    "C0DEPLOYS": "deploys",
+    "C0COSTEST": "cos-test",
+    "D0ALICE01": "DM with Alice",
+    "D0BOB0001": "DM with Bob",
+    SELF_DM: "DM with yourself",
+}
+DM_WITH = {"D0ALICE01": "U0ALICE1", "D0BOB0001": "U0BOB001", SELF_DM: OWNER}
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
@@ -72,6 +81,26 @@ class Workspace:
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
             message["reactions"].setdefault(emoji, set()).add(user)
+
+    def unreact(self, message: dict, user: str, emoji: str):
+        with self.lock:
+            message["reactions"].get(emoji, set()).discard(user)
+            if not message["reactions"].get(emoji):
+                message["reactions"].pop(emoji, None)
+
+    def edit(self, message: dict, text: str):
+        """As Slack edits a message: its words change, its ts stays."""
+        with self.lock:
+            message["text"] = text
+
+    def thread(self, channel: str, root: str) -> list[dict]:
+        """A thread's messages, oldest first (its first message, then its replies)."""
+        with self.lock:
+            return [
+                m
+                for m in self.messages
+                if m["channel"] == channel and root in (m["ts"], m["thread_ts"])
+            ]
 
     @staticmethod
     def permalink(message: dict) -> str:
@@ -416,6 +445,11 @@ def build_server(workspace: Workspace) -> FastMCP:
         draft_id: str = "",
     ) -> str:
         record("slack_send_message", {"channel_id": channel_id, "thread_ts": thread_ts})
+        if channel_id.startswith(("U", "W")):
+            # To a person: the DM with them (with the owner themself: their own DM).
+            channel_id = next(
+                (dm for dm, user in DM_WITH.items() if user == channel_id), f"D{channel_id[1:]}"
+            )
         posted = workspace.post(channel_id, OWNER, message, thread_ts)
         with workspace.lock:
             workspace.sent.append(posted)

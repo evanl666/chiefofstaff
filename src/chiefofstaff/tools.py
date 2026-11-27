@@ -199,6 +199,14 @@ class SpawnWorker(BaseModel):
         "instructions ask to act on (review, fix, merge…) is followed too; one they only "
         "mention for context is not",
     )
+    ack: str = Field(
+        default="",
+        description="For work on a Slack message the owner handed over (delegated): one short "
+        "line Chief of Staff posts in its thread at once, saying what will happen, written for "
+        "the people there, in the thread's language (e.g. 'Got it, checking why the deploy "
+        "failed; I'll report back here')",
+        max_length=300,
+    )
     why_new: str = Field(
         default="",
         description="After spawn_worker listed related workers: why none of them should take "
@@ -334,6 +342,11 @@ class MessageSession(BaseModel):
         default_factory=list,
         description="Thread keys from the event (slack:<channel>:<ts>, slack:<D…>, "
         "github:<owner/repo>#<n>); later messages there go straight to this session",
+    )
+    ack: str = Field(
+        default="",
+        description="For task='new' on a Slack message the owner handed over: as for spawn_worker",
+        max_length=300,
     )
 
 
@@ -2316,6 +2329,9 @@ class Tools:
         )
         if slack:
             self.runtime.drafts.mark_named(task["id"], params.instructions)
+        if self.store.session(caller)["role"] == ROUTER:
+            # A message the owner handed over: its thread is this task's conversation with them.
+            self.runtime.conversations.picked(caller, task, params.instructions, params.ack)
         handed = self.runtime.drafts.handed_to(task["id"])
         place = (
             self.slack_place(caller, task["id"], params.instructions, follow)
@@ -2346,6 +2362,8 @@ class Tools:
             prompt += "\n\n" + wrap("system", "context", self.runtime.drafts.handed_note(handed))
         if place:
             prompt += "\n\n" + wrap("system", "context", place)
+        if conversation := self.runtime.conversations.note_for(task["id"]):
+            prompt += "\n\n" + wrap("system", "context", conversation)
         meta: dict[str, Any] = {"prompt": prompt, "task_id": task["id"]}
         if images := self.runtime.attachments_in(params.instructions):
             meta["attachments"] = images  # The owner's images it names come with it.
@@ -2978,6 +2996,16 @@ class Tools:
         self.runtime.follow(
             target["id"], to_follow, task_id=task["id"] if task else "", asked=params.follow
         )
+        conversing = bool(task and self.runtime.conversations.of_task(task["id"]))
+        if task and params.task in {"new", "continue"}:
+            # A message the owner handed over: its thread is this task's conversation with them.
+            self.runtime.conversations.picked(caller, task, params.text, params.ack)
+        if (
+            task
+            and not conversing
+            and (conversation := self.runtime.conversations.note_for(task["id"]))
+        ):
+            prompt += "\n\n" + wrap("system", "context", conversation)
         if task and (handed := self.runtime.drafts.handed_to(task["id"])):
             prompt += "\n\n" + wrap("system", "context", self.runtime.drafts.handed_note(handed))
         elif (

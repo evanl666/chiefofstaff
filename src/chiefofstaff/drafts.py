@@ -487,11 +487,13 @@ class Drafts:
             handed = json.loads(self.store.get(f"delegated:{channel}:{root}") or "{}")
         except ValueError:
             return None
+        conversing = self.runtime.conversations.may_reply(channel, root)
         if (
             not handed
             or handed.get("emoji") != settings.slack_delegate_emoji
-            or handed.get("replied")
-            or time.time() - float(handed.get("at") or 0) > HANDED_DAYS * 86400
+            # One reply; in the owner's conversation there, one more for each thing they said.
+            or (handed.get("replied") and not conversing)
+            or (time.time() - float(handed.get("at") or 0) > HANDED_DAYS * 86400 and not conversing)
         ):
             return None
         task = target.get("task_id") or ""
@@ -540,9 +542,10 @@ class Drafts:
                 or {ts, handed.get("root")} & linked
             ):
                 self.store.set(f"delegatedtask:{task_id}:{thread}", value)
+                if task := self.runtime.tasks.find(task_id):
+                    self.runtime.conversations.bind(task_id, task["session_id"], thread)
 
-    @staticmethod
-    def handed_note(handed: list[dict]) -> str:
+    def handed_note(self, handed: list[dict]) -> str:
         """What a session answering messages the owner handed over is told: its reply there
         goes out at once, as the owner, to the people in that thread."""
         places = "; ".join(
@@ -551,13 +554,23 @@ class Drafts:
             for one in handed
         )
         emoji = handed[0]["emoji"]
+        conversing = (
+            any(self.runtime.conversations.get(one["channel"], one["root"]) for one in handed)
+            and self.runtime.conversations.enabled()
+        )
+        once = (
+            "Reply there with the outcome (or when you are blocked), not with progress: each "
+            "reply that goes out at once answers what was asked there"
+            if conversing
+            else "One reply there"
+        )
         return (
             f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in its "
             f"thread (draft_slack_reply with {places}) is sent at once, as the owner, without "
             "waiting for their OK: write it for the people in that thread, in its tone and "
             "language, with what they asked for. No file paths on this computer, no notes on "
-            "your work, your tools or Chief of Staff. One reply there; anything else you send "
-            "still waits for the owner."
+            f"your work, your tools or Chief of Staff. {once}; anything else you send still "
+            "waits for the owner."
         )
 
     async def send_handed(self, draft: dict, handed: dict) -> tuple[bool, str]:
@@ -604,8 +617,15 @@ class Drafts:
         if others:
             who = others[-1]["name"] or slack.display_names().get(others[-1]["user"], "")
             return False, f"{who or 'someone'} wrote in the thread since"
+        # Chief of Staff's name first where the owner reads it as theirs (Settings, conversations).
+        header = self.runtime.conversations.header_for(channel, root)
+        decision = (
+            DraftDecision(action="send", text=header + draft["text"])
+            if header
+            else DraftDecision(action="send")
+        )
         try:
-            await self.resolve(draft["id"], DraftDecision(action="send"), handed)
+            await self.resolve(draft["id"], decision, handed)
         except ValueError as exc:
             # Held by the send-time check: its card says who wrote since, or what goes first.
             held = self.store.draft(draft["id"])
@@ -621,6 +641,7 @@ class Drafts:
         target = draft["target"]
         key = f"delegated:{target['channel_id']}:{target['thread_ts']}"
         self.store.set(key, json.dumps({**handed, "replied": draft["id"]}))
+        self.runtime.conversations.replied(target["channel_id"], target["thread_ts"], outcome)
         names = self.runtime.slack.display_names()
         channel = target["channel_id"]
         name = names.get(channel, "")

@@ -28,6 +28,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 
 from .. import threads
+from ..models import slack_channel
 from ..store import Store, now
 from . import SourceHost
 
@@ -64,6 +65,8 @@ TIMESTAMP = re.compile(r"(?<![\d.])(\d{10}\.\d{6})(?![\d])")
 THREAD_TS = re.compile(r"thread_ts\W{0,4}\d{10}\.\d{6}")
 USER_ID = re.compile(r"user_id is (U[A-Z0-9]{6,})")
 DELEGATED = "slack-delegated:"
+# Watch only these Slack conversations (ids, comma or space apart): wins over the setting.
+CHANNELS_ENV = "CHIEFOFSTAFF_SLACK_CHANNELS"
 CLOCK_SKEW = 120  # Seconds Slack's clock may be behind this machine's.
 
 
@@ -1192,10 +1195,38 @@ class SlackSource:
             return {"keywords": keywords or [], "filters": filters, "natural_language_query": ""}
         return {"query": " ".join([*(keywords or []), filters]).strip()}
 
+    @staticmethod
+    def channels_env() -> list[str]:
+        """CHIEFOFSTAFF_SLACK_CHANNELS's channels ([] when unset). One it cannot read makes it
+        watch nothing at all, rather than everything."""
+        listed = os.environ.get(CHANNELS_ENV, "").strip()
+        found = []
+        for part in re.split(r"[\s,]+", listed):
+            if not part:
+                continue
+            try:
+                found.append(str(slack_channel(part)))
+            except ValueError:
+                found.append("-")  # (No conversation has this id.)
+        return list(dict.fromkeys(found))
+
+    def watched(self) -> list[str]:
+        """The only Slack conversations watched (Settings → Slack → Watch only these channels,
+        or CHIEFOFSTAFF_SLACK_CHANNELS, which wins); empty: all of Slack."""
+        return self.channels_env() or list(self.store.settings().slack_channels)
+
+    def watches(self, channel: str) -> bool:
+        """Whether a conversation is one Chief of Staff watches (all, unless restricted)."""
+        watched = self.watched()
+        return not watched or channel in watched
+
     def queries(self) -> list[str]:
         queries = ["to:me"]
         if self.status["user_id"]:
             queries.append(f"<@{self.status['user_id']}>")
+        if watched := self.watched():
+            # Only there: Slack's own `in:` (and each result's place checked again).
+            return [f"{query} in:<#{channel}>" for channel in watched for query in queries]
         return queries
 
     async def poll_once(self):
@@ -1255,11 +1286,14 @@ class SlackSource:
                 self.learn_names(text)
                 found = listing_keys(text)
                 links = threads.slack_messages(text)
+                places = self.places(text)
                 fresh = []
                 for key in found:
                     keys = links.get(key.removeprefix("slack:"), [])
                     if key in unseen or self.seen(key):
                         continue
+                    if not self.watches(places.get(key.removeprefix("slack:"), "")):
+                        continue  # Not a watched channel: never handed over.
                     stamp = float(key.removeprefix("slack:"))
                     hit = next((t for t in keys if t in followed and stamp >= followed[t]), None)
                     if hit:
@@ -1366,16 +1400,44 @@ class SlackSource:
     def seen(self, key: str) -> bool:
         return bool(self.store.one("SELECT id FROM triggers WHERE key=?", (key,)))
 
+    def places(self, listed: str) -> dict[str, str]:
+        """Where each message Slack listed is (ts -> channel), by Slack's own lines; "" for one
+        whose place cannot be told (never watched while only some channels are)."""
+        found = {entry["ts"]: entry["channel"] for entry in messages(listed) if entry["ts"]}
+        for stamp, keys in threads.slack_messages(listed).items():
+            channel = keys[0].split(":")[1] if keys else ""
+            if found.get(stamp, channel) != channel:
+                found[stamp] = ""  # Two places claimed: neither is trusted.
+            else:
+                found[stamp] = channel
+        return found
+
+    def conversing(self, thread: str) -> bool:
+        """Whether a thread is the owner's conversation with Chief of Staff (read there)."""
+        conversations = getattr(self.host, "conversations", None)
+        return bool(conversations and conversations.handles(thread))
+
     async def poll_delegated(self, emoji: str):
         """Messages the owner reacted to with the delegate emoji go to the Router as requests.
 
         Reactions are not dated in search, so this looks at the latest messages with the owner's
-        reaction (by message time) and hands over the ones not handed over before.
+        reaction (by message time) and hands over the ones not handed over before. While only
+        some channels are watched, it looks in each of them only.
         """
+        first = self.store.get("slack_delegate_emoji") != emoji
+        filters = [f"hasmy::{emoji}:"]
+        if watched := self.watched():
+            filters = [f"hasmy::{emoji}: in:<#{channel}>" for channel in watched]
+        for found in filters:
+            await self.delegated_in(emoji, found, first)
+        if first:
+            self.store.set("slack_delegate_emoji", emoji)
+
+    async def delegated_in(self, emoji: str, filters: str, first: bool):
         text = await self.mcp.call(
             SEARCH_TOOL,
             {
-                **self.search_arguments(f"hasmy::{emoji}:"),
+                **self.search_arguments(filters),
                 "sort": "timestamp",
                 "sort_dir": "desc",
                 "include_context": False,
@@ -1384,13 +1446,14 @@ class SlackSource:
             },
         )
         self.learn_names(text)
+        places = self.places(text)
         stamps = [key.removeprefix("slack:") for key in listing_keys(text)]
+        stamps = [stamp for stamp in stamps if self.watches(places.get(stamp, ""))]
         keys = [f"{DELEGATED}{stamp}" for stamp in stamps]
-        if self.store.get("slack_delegate_emoji") != emoji:
+        if first:
             # Reactions from before the feature was on (or with another emoji) are history.
             for key in keys:
                 self.store.add_trigger("slack", key, "")
-            self.store.set("slack_delegate_emoji", emoji)
             return
         fresh = [stamp for stamp in stamps if not self.seen(f"{DELEGATED}{stamp}")]
         if not fresh:
@@ -1443,6 +1506,20 @@ class SlackSource:
                 self.store.set(
                     f"delegated:{channel}:{root}", json.dumps(handed | {"at": time.time()})
                 )
+                owner = self.status.get("user_id") or ""
+                people = entry.get("people") or []
+                own = channel.startswith("D") and (
+                    channel == self.store.get("slack_self_dm")
+                    or self.display_names().get(channel) == threads.SELF_DM
+                    or (bool(owner) and bool(people) and all(user == owner for user, _ in people))
+                )
+                if own:
+                    self.store.set("slack_self_dm", channel)
+                from ..conversations import opened  # (It reads Slack with this module.)
+
+                found = getattr(self.host, "conversations", None)
+                if owner and opened(self.store, entry, handed, owner, own) and found:
+                    found.wake()
 
     async def reacted_by(self, channel_id: str, stamp: str, emoji: str) -> set[str] | None:
         """Who reacted to a message with this emoji (their user ids), as Slack's reactions API
@@ -1469,6 +1546,8 @@ class SlackSource:
         """Read every followed thread and DM; new messages go straight to their followers."""
         for sub in self.host.followed("slack:"):
             thread = sub["thread"]
+            if not self.watches(thread.split(":")[1]) or self.conversing(thread):
+                continue  # Not watched; or the owner's conversation, read there.
             # Read from the newest message already delivered, so long threads stay readable.
             oldest = max(int(sub["since"]), int(float(self.store.get(f"slackhw:{thread}") or 0)))
             if match := threads.SLACK_THREAD.fullmatch(thread):
@@ -1770,6 +1849,19 @@ class SlackSource:
     async def send(self, target: dict, text: str) -> str:
         if self.fingerprint and not self.can_send:
             raise SlackError("This Slack token lacks chat:write; nothing was sent.")
+        channel = target["channel_id"]
+        owner = self.status.get("user_id") or ""
+        if self.watched() and not (
+            self.watches(channel)
+            or (owner and channel == owner)
+            or channel == self.store.get("slack_self_dm")
+        ):
+            # Restricted to some channels: nothing is posted anywhere else (but the owner's own
+            # DM).
+            raise SlackError(
+                f"Chief of Staff watches only {', '.join(self.watched())} in Slack (Settings): "
+                "nothing was sent elsewhere."
+            )
         arguments = {"channel_id": target["channel_id"], "message": text}
         if target.get("thread_ts"):
             arguments["thread_ts"] = target["thread_ts"]

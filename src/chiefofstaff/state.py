@@ -73,6 +73,9 @@ class SessionState:
     # The new Slack messages that came to the Router in its current turn (threads.slack_asked):
     # where a worker it gives one of them to replies, when it does not say (Tools.slack_place).
     turn_slack: list[dict] = field(default_factory=list)
+    # The Slack messages the owner handed over that came in its current turn: a task it gives
+    # out for one is that thread's conversation's (Conversations.picked).
+    turn_delegated: list[dict] = field(default_factory=list)
     # Tasks a worker set a check-back on in its current turn: it waits for it, not in this turn.
     turn_check_backs: set[str] = field(default_factory=set)
     # The runs it declared in its current turn, by task (run_marks): a check-back it sets in
