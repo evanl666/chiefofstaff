@@ -482,7 +482,8 @@ class Conversations:
             ):
                 self.landed(flight, entry["ts"], channel)
                 return True
-        for status in ("sending", "uncertain", "sent"):
+        # A reply cut short by a stop (a sent one's ts is kept as it is sent: Drafts.after_sent).
+        for status in ("sending", "uncertain"):
             for draft in self.store.drafts(status):
                 target = draft.get("target") or {}
                 if (
@@ -626,10 +627,12 @@ class Conversations:
         """One conversation's round; how many times Slack was read."""
         reads = 1
         read = await self.read_thread(conv)
-        if read is None:
+        conv = self.get(conv["channel"], conv["root"]) or conv
+        if conv.get("gone"):
             return reads
-        await self.take(conv, read, conv["channel"], conv["root"], private=False)
-        await self.reconcile(self.get(conv["channel"], conv["root"]) or conv)
+        if read is not None:
+            await self.take(conv, read, conv["channel"], conv["root"], private=False)
+            await self.reconcile(self.get(conv["channel"], conv["root"]) or conv)
         conv = self.get(conv["channel"], conv["root"]) or conv
         if conv.get("task") and not conv.get("ack"):
             await self.acknowledge(conv)
