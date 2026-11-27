@@ -410,7 +410,7 @@ class Autopilot(Answers, Results):
                 run["id"], (ON, STOPPING), state=ENDED, ended_at=now(), ended_by=by
             ):
                 return
-            actions = len(self.book.entries(run_id=run["id"], kinds=ACTIONS, limit=100000))
+            actions, _ = self.counted(run["id"])
             entry = self.book.append(
                 run["id"],
                 "ended",
@@ -458,9 +458,7 @@ class Autopilot(Answers, Results):
             return ""
         moment = local_now()
         since = run.get("summarized") or run["started_at"]
-        entries = self.book.entries(run_id=run["id"], since=since, limit=100000)
-        done = sum(1 for entry in entries if entry["kind"] in ACTIONS)
-        left = sum(1 for entry in entries if entry["kind"] in {PARKED, "not-done"})
+        done, left = self.counted(run["id"], since)
         end = f"until {grammar.clock(until, moment, 'en')}" if until else "until you turn it off"
         part = (
             f"• Autopilot is still on ({end}), since {grammar.clock(started, moment, 'en')}: "
@@ -777,6 +775,17 @@ class Autopilot(Answers, Results):
             self.store.set(key, str(round(float(self.store.get(key) or 0) + used, 3)))
         self.runtime.publish_state()
 
+    def counted(self, run_id: str, since: str = "") -> tuple[int, int]:
+        """What a run did, and what it left for the owner: an answer or decision it withdrew
+        (it never went out) is theirs, never counted as done."""
+        entries = self.book.entries(run_id=run_id, since=since, limit=100000)
+        withdrawn = summary.withdrawn_of(self.book.entries(run_id=run_id, kinds=("withdrawn",),
+                                                           limit=100000))  # fmt: skip
+        done = sum(1 for e in entries if e["kind"] in ACTIONS and e["id"] not in withdrawn)
+        left = sum(1 for e in entries if e["kind"] in {PARKED, "not-done"}
+                   or (e["id"] in withdrawn and e["kind"] in summary.GIVEN_BACK))  # fmt: skip
+        return done, left
+
     def paused(self) -> bool:
         """Today's credits are used: what would cost credits waits."""
         return self.spent_today() >= self.store.settings().autopilot_credits
@@ -787,8 +796,7 @@ class Autopilot(Answers, Results):
         if run is None:
             return {"run": None}
         settings = self.store.settings()
-        done = len(self.book.entries(run_id=run["id"], kinds=ACTIONS, limit=100000))
-        parked = len(self.book.entries(run_id=run["id"], kinds=(PARKED,), limit=100000))
+        done, parked = self.counted(run["id"])
         spent = self.spent_today()
         return {
             "run": run["id"],

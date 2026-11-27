@@ -872,6 +872,41 @@ async def test_a_restart_between_its_claim_and_the_stored_message_gives_the_card
     assert runtime.snapshot()["autopilot"]["set_aside"][card["id"]] == RESTARTED
 
 
+async def test_an_answer_stop_withdrew_is_never_said_decided_but_waits_for_the_owner(
+    harness, monkeypatch
+):
+    """Review 6: the card and the header said a decision Stop withdrew was "Decided for you"
+    (counted among what it did, offered Change, which then failed), and it was missing from
+    what waits. It never went out: it waits for the owner, saying why, counted as theirs."""
+    from chiefofstaff.autopilot import summary
+
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    await worker(runtime, harness.router_id, title="Cache store")
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    slot_wanted(runtime, monkeypatch)
+    await judge_proposes(harness, answer="Postgres", basis=[cite(owner, "Postgres for v1")])
+    await until(lambda: runtime.autopilot.book.decisions(task_id=made["task_id"]))
+    await settle(runtime)
+    run = runtime.autopilot.run()
+    runtime.autopilot.book.bump()  # Stop's brake: what was queued is withdrawn as it is claimed.
+    runtime.autopilot.book.withdraw("Autopilot was stopped before it went out.", run["id"])
+    header = runtime.autopilot.state()
+    assert (header["done"], header["parked"]) == (0, 1), header
+    _, parts = summary.card(runtime.autopilot, runtime.autopilot.book.run(run["id"]))
+    names = {group["name"]: group["rows"] for group in parts["groups"]}
+    assert "Decided for you" not in names, names
+    [row] = names["Waiting for you"]
+    assert row["text"] == "“Which store for sessions?”: Autopilot was stopped before it went out"
+    assert row["action"] == "Answer"
+    assert parts["said"].startswith("Autopilot left 1 for you."), parts["said"]
+
+
 async def test_stop_while_the_owner_changes_a_decision_leaves_their_one_card(harness, monkeypatch):
     """Final verification (reproduced): decided, its delivery waiting for a slot; the owner
     presses Change, then Stop. Their Change card is the one card (the first is not reopened);

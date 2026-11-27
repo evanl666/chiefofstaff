@@ -25,6 +25,8 @@ GROUPS = (
     ("Waiting for you", ("parked", "not-done")),
 )
 ACTION = {"accepted": "Undo", "decided": "Change", "parked": "Answer", "not-done": "Review"}
+# What a withdrawal gives back to the owner (Logbook.give_back): their question or card again.
+GIVEN_BACK = ("answered", "decided")
 # Rows a group shows before *View all*.
 SHOWN = 3
 
@@ -77,6 +79,16 @@ def still_waits(autopilot: Autopilot, entry: dict) -> bool:
     return True
 
 
+def withdrawn_of(entries: list[dict]) -> dict[str, str]:
+    """What never went out (Stop, a restart: its `withdrawn` entry), and why: never said done
+    or decided for the owner; an answer or a decision is theirs again (GIVEN_BACK)."""
+    return {
+        entry["of"]: str((entry.get("why") or {}).get("reason") or "").rstrip(".")
+        for entry in entries
+        if entry["kind"] == "withdrawn" and entry["of"]
+    }
+
+
 def action_of(autopilot: Autopilot, entry: dict) -> str:
     """What its row offers: Undo only while the task holds the result it accepted (the owner's
     later acceptance, a later result, is never undone from here)."""
@@ -100,21 +112,31 @@ def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
                 later.setdefault(source, []).append(entry["title"].removeprefix("then: "))
     groups = []
     counts = {"done": 0, "left": 0}
+    withdrawn = withdrawn_of(entries)
     for name, kinds in GROUPS:
         rows = []
         for entry in shown:
-            if entry["kind"] not in kinds:
-                continue
-            if name == "Waiting for you" and not still_waits(autopilot, entry):
+            given_back = entry["id"] in withdrawn and entry["kind"] in GIVEN_BACK
+            if entry["id"] in withdrawn and not given_back:
+                continue  # Never went out, nothing of the owner's in it (a note): not done.
+            if name == "Waiting for you":
+                if entry["kind"] not in kinds and not given_back:
+                    continue
+                if not still_waits(autopilot, entry):
+                    continue
+            elif entry["kind"] not in kinds or given_back:
                 continue
             undone = bool(book.entries(of=entry["id"], kinds=("undone",), limit=1))
             # Under *Waiting for you*, what waits and why ("Set aside" is the group's name).
-            text = entry["title"]
-            if name == "Waiting for you":
+            text, action = entry["title"], "" if undone else action_of(autopilot, entry)
+            if given_back:
+                asked = (entry.get("payload") or {}).get("question") or entry["title"]
+                text, action = f"“{asked[:120]}”: {withdrawn[entry['id']]}", ACTION["parked"]
+            elif name == "Waiting for you":
                 text = text.removeprefix("Set aside ")
             rows.append({
                 "entry": entry["id"], "text": text, "kind": entry["kind"],
-                "action": "" if undone else action_of(autopilot, entry),
+                "action": action,
                 "then": "; ".join(later.get(entry["id"], [])[-2:]),
                 "undone": undone, "task_id": entry["task_id"], "subject": entry["subject"],
             })  # fmt: skip
