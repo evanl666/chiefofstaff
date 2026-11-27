@@ -69,7 +69,8 @@ class Needs:
     `kind` ("card", "send" to check, "task", "question", "note" of the Router's) and the
     session it is from; a task's `marker` says why (NEEDS_WORDS). `markers` holds every
     listed task's: those under Needs you, "card" for a result reviewed on its draft's card
-    (counted once, with that card) and "decision" for one a decision card asks for."""
+    (counted once, with that card), "decision" for one a decision card asks for and
+    "autopilot" for one whose card Autopilot is judging (not counted: not the owner's yet)."""
 
     items: list[dict] = field(default_factory=list)
     markers: dict[str, str] = field(default_factory=dict)
@@ -149,6 +150,8 @@ def needs(runtime: Runtime, moment: datetime | None = None) -> Needs:
     found = Needs(monitored=runtime.task_actions.monitoring_words,
                   by_autopilot=runtime.autopilot.accepted_entry)  # fmt: skip
     drafts = store.drafts()
+    # Cards Autopilot is judging, and their tasks: its, not the owner's, until set aside.
+    judged, looked = runtime.autopilot.looked_at() if runtime.autopilot.deciding else (set(), set())
     deciding = {
         asker.get("task_id")
         for draft in drafts
@@ -156,6 +159,8 @@ def needs(runtime: Runtime, moment: datetime | None = None) -> Needs:
         for asker in draft["target"].get("askers") or []
     }
     for draft in drafts:
+        if draft["id"] in judged:
+            continue
         item = {"kind": "card", "draft": draft, "session_id": draft["session_id"]}
         if draft["kind"] in YOUR_OK:
             item["batched"] = True  # A line on Your OK: one card for all of them.
@@ -179,6 +184,9 @@ def needs(runtime: Runtime, moment: datetime | None = None) -> Needs:
     pr_rows: list[tuple[dict, str]] = []
     for task in runtime.tasks.listed(include_ended_since=hours_ago(TASKS_SHOWN_HOURS)):
         if task["id"] in found.markers:
+            continue
+        if task["id"] in looked:
+            found.markers[task["id"]] = "autopilot"  # Autopilot is looking at it.
             continue
         marker = needs_marker(runtime, task, moment)
         if marker in PR_TO_FIX:
@@ -264,6 +272,8 @@ def task_words(task: dict, found: Needs) -> str:
         words = "to review on its draft's card (needs you)"
     elif marker == "decision":
         words = "on the owner's decision card (needs you)"
+    elif marker == "autopilot":
+        words = "Autopilot is looking at its card (not the owner's unless set aside)"
     elif task["status"] == "review":
         words = "to accept once its worker has followed up on the owner's message"
     elif task["status"] == "done" and (watched := found.monitored(task)):

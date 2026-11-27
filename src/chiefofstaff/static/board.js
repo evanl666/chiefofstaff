@@ -53,6 +53,7 @@ export const MARKERS = {
   "still-following": "Still following",
   done: "Done",
   "set-aside": "Set aside",
+  autopilot: "Autopilot",
   cancelled: "Cancelled",
 };
 const PLACE_WORDS = { needs: "Needs you", running: "Running", monitoring: "Monitoring", finished: "Done" };
@@ -267,6 +268,8 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   const watching = task.watching || [];
   const checkBack = task.check_back;
   if (task.blocked) return at("needs", "blocked", "It waits for a task that ended without finishing");
+  // Its card is Autopilot's to judge now (a minute or two): not the owner's yet, nor counted.
+  if (task.autopilot_looking) return at("running", "autopilot", "Autopilot is looking at this");
   // Its worker waits for the owner's word on its folder's settings (bug E98): nothing of it
   // runs, news for it waits too, until they say to use them.
   if (task.attention === "settings") return at("needs", "settings", task.attention_why || "Its folder's settings changed: it waits for your word");

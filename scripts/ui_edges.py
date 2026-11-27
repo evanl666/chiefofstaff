@@ -15838,6 +15838,70 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     log("Autopilot: chat commands in English and Chinese; a near miss goes to the Router")
     await context.close()
 
+    # A card it judges is its own for that minute (QA Q5): its task says so under Running,
+    # nothing of it under Needs you nor in its count; stopped, the card is the owner's, set
+    # aside with why.
+    from chiefofstaff import ingress
+
+    made = await call_tool(
+        runtime, "spawn_worker", router, title="Pick the session store",
+        instructions="Pick the session store", why_new="test",
+    )  # fmt: skip
+    asker = json.loads(made.text_result_for_llm)
+    await settle(runtime)
+    scoped = runtime.store.settings()  # (Its worker has no repo: every worker in scope.)
+    runtime.store.save_settings(scoped.model_copy(update={"autopilot_repos": []}))
+    await runtime.autopilot.start(None, by="home")
+    with ingress.through(ingress.PAGE):
+        await runtime.owner_send(asker["session_id"], "Postgres for v1, please.")
+    await settle(runtime)
+    await call_tool(
+        runtime, "ask_decision", asker["session_id"], question="Which store for sessions?",
+        options=[{"choice": "Postgres", "effect": "One database to run"},
+                 {"choice": "Redis", "effect": "Faster; one more service to run"}],
+    )  # fmt: skip
+    await until(lambda: bool(runtime.autopilot.deciding), 10)
+    for width, scheme in ((1280, "light"), (800, "dark")):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        if width < 1024:  # One part at a time: Needs you's tab has no count, then Tasks.
+            await expect(page.locator("#home-tabs [data-tab=needs] .count")).to_have_text("")
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        row = page.locator(f'#tasks-running .card.task[data-task="{asker["task_id"]}"]')
+        await expect(row).to_be_visible()
+        await expect(row).to_contain_text("Autopilot")
+        await expect(row).to_contain_text("Autopilot is looking at this")
+        await expect(row.get_by_role("button", name="Reply")).to_have_count(0)
+        await expect(page.locator(f'.card.task[data-task="{asker["task_id"]}"]')).to_have_count(1)
+        await expect(page.locator("#needs .card.draft")).to_have_count(0)
+        await expect(page.locator("#needs .card.task")).to_have_count(0)
+        await quiet_for(page, 300)
+        await page.screenshot(path=shots / f"judging-{width}-{scheme}.png")
+        if width == 800:
+            break
+        await context.close()
+    await runtime.autopilot.stop(by="you", why="UI check")
+    await expect(page.locator("#home-tabs [data-tab=needs] .count")).to_have_text("1")
+    await page.locator("#home-tabs [data-tab=needs]").click()
+    card = page.locator("#needs .card.draft")
+    await expect(card).to_have_count(1)
+    await expect(card).to_contain_text("Set aside: Autopilot was stopped before it decided.")
+    await expect(
+        page.locator(f'#tasks-running .card.task[data-task="{asker["task_id"]}"]')
+    ).to_have_count(0)
+    await quiet_for(page, 300)
+    await page.screenshot(path=shots / "judging-stopped-800-dark.png")
+    await context.close()
+    await runtime.task_actions.cancel(asker["task_id"], learn=False)
+    await settle(runtime)
+    runtime.store.save_settings(scoped)
+    log("Autopilot: a card it judges is its own (Running, not counted); stopped, the owner's")
+
     # A run that ended, and one on: its card, a row opening the record; the record by keyboard.
     seeded = await seed_page(runtime)
     long_title = "Accepted “" + "Make the nightly export resilient to partial outages " * 4 + "”"
@@ -15866,7 +15930,8 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     await expect(entry_row.locator(".autopilot-line")).to_have_attribute("aria-expanded", "true")
     await page.locator("#back-home").click()
     await page.locator("#home-tabs [data-tab=chat]").click()
-    card = page.locator(".card.autopilot-summary").first
+    # (The seeded run's: the run stopped above has its own.)
+    card = page.locator(".card.autopilot-summary", has_text="Fix the flaky login test").first
     await expect(card).to_contain_text("While you were away")
     await expect(card.locator(".autopilot-group.waiting")).to_contain_text(
         "“Push the migration to main?”: only you can allow that"

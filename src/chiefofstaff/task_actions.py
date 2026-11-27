@@ -5070,6 +5070,13 @@ class TaskActions:
                 if (entry := self.runtime.autopilot.accepted_entry(task))
                 else {}
             ),
+            # Its card is Autopilot's to judge now (a minute or two): not the owner's yet.
+            **(
+                {"autopilot_looking": True}
+                if self.runtime.autopilot.deciding
+                and task["id"] in self.runtime.autopilot.looked_at()[1]
+                else {}
+            ),
             # Its state, apart: where its run is (queued, running, waiting, finished,
             # cancelled, failed), what the owner has to do about it now (attention, with why;
             # "" for nothing), and what Chief of Staff still follows up for it (monitoring).

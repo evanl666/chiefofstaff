@@ -804,6 +804,9 @@ function taskCard(task, phase = phaseOf(task)) {
       // Stopped mid-work: go on where it stopped, or with a word on what to do instead.
       main = el("button", { type: "button", text: "Go on", onclick: () => act(`/api/tasks/${task.id}/follow-up`, { text: "Go on where you stopped." }, "Sent to the worker.", true, true) });
       more = [{ text: "Go on with a note…", onclick: () => reply("What should it do now?", "Sent to the worker.") }, named, worker, cancel];
+    } else if (task.status === "waiting" && task.autopilot_looking) {
+      // Autopilot judges its card now: nothing asked of the owner (who may still answer).
+      more = [{ text: "Reply…", onclick: () => reply("Your answer", "Sent to the worker.") }, named, worker, cancel];
     } else if (task.status === "waiting") {
       main = el("button", { type: "button", text: "Reply", onclick: () => reply("Your answer", "Sent to the worker.") });
       more = [named, worker, cancel];

@@ -1153,6 +1153,9 @@ for you* with **Stop**, and the sidebar says *Autopilot until 6:00 PM*.
   ask under the choice it is about, and Autopilot's answer settles it there, never kept as your
   decision. A choice more than one worker asked (or the Router noted too) waits for you, so that
   your one answer reaches them all (*Set aside: others asked the same choice…*).
+- While it looks at a decision card (a minute or two), its task shows under *Running* as
+  *Autopilot is looking at this*, not under *Needs you* nor in its count; you can still answer
+  it yourself (the row's ⋯ → *Reply…*).
 - What nothing you said settles waits for you under *Needs you*, saying why (*Set aside: nothing
   you said settles it*), as does a recommendation alone, any permission (pushing, publishing,
   deleting, merging, commenting…), and anything irreversible or outside this computer (a

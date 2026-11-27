@@ -271,6 +271,24 @@ class Answers:
         latest = (report or {}).get("text", "")
         return f"Instructions: {task.get('goal', '')}\n\nLatest report: {latest}"
 
+    def looked_at(self: Autopilot) -> tuple[set[str], set[str]]:  # type: ignore[misc]
+        """The cards it is judging now and their tasks: Autopilot's until it sets them aside or
+        gives them back, so never the owner's to count (Needs you, the Router's needs_owner)."""
+        cards: set[str] = set()
+        tasks: set[str] = set()
+        for draft_id in list(self.deciding):
+            try:
+                draft = self.store.draft(draft_id)
+            except LookupError:
+                continue
+            cards.add(draft_id)
+            askers = (draft.get("target") or {}).get("askers") or []
+            tasks |= {asker.get("task_id") or "" for asker in askers}
+            if not askers and (task := self.runtime.drafts.task_of(draft)):
+                tasks.add(task["id"])
+        tasks.discard("")
+        return cards, tasks
+
     # A1 to A3: a card in a worker's turn.
 
     def holds_card(self: Autopilot, row: dict, kind: str) -> bool:  # type: ignore[misc]

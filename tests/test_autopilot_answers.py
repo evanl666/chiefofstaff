@@ -207,6 +207,33 @@ async def test_a_card_it_set_aside_is_never_judged_again(harness, kind):
     assert runtime.asks.owner_question(question["id"]), "still the owner's, under Needs you"
 
 
+async def test_a_card_it_is_judging_is_not_the_owners_yet_anywhere(harness):
+    """QA Q5 (reproduced): while it judged a decision card (not drawn meanwhile), Home showed the
+    card's waiting task with Reply, the badge counted it, and the server's needs (the Router's
+    needs_owner) listed the card. While it judges, it is Autopilot's: its task says so
+    ("Autopilot is looking at this"), nothing of it is counted for the owner; set aside, it is
+    theirs as any card."""
+    from chiefofstaff.digest import needs
+
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    await until(lambda: judging(harness))
+    assert not needs(runtime).items, [(i["kind"], i.get("marker")) for i in needs(runtime).items]
+    view = runtime.task_actions.view(runtime.tasks.get(made["task_id"]))
+    assert view.get("autopilot_looking") is True
+    await judge_proposes(harness, park=True, answer="", basis=[cite(owner, "Postgres for v1")],
+                         reason="Not sure.")  # fmt: skip
+    await until(lambda: not runtime.autopilot.deciding)
+    assert [i["kind"] for i in needs(runtime).items] == ["card"], "set aside: the owner's"
+    assert "autopilot_looking" not in runtime.task_actions.view(runtime.tasks.get(made["task_id"]))
+
+
 async def test_the_judges_closing_call_counts_against_the_days_cap(harness):
     """Review 2: its spend was read as its proposal came, before the turn ended: the model call
     that closes the turn was never counted. It is charged once its turn has ended."""
