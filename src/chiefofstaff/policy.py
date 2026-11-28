@@ -1393,6 +1393,10 @@ def switch_of(arguments: list[str]) -> tuple[str, str] | None:
         if word == "--":
             break
         name, _, value = word.partition("=")
+        made = BRANCH_MAKES.fullmatch(word)
+        if made and made[1] in ({"b", "B"} if command == "checkout" else {"c", "C"}):
+            branch = made[2] or (rest[index + 1] if index + 1 < len(rest) else "")
+            return ("new", branch) if branch else ("unknown", "")  # (`-qb x`, `-bx`.)
         if name in creating:
             branch = value or (rest[index + 1] if index + 1 < len(rest) else "")
             return ("new", branch) if branch else ("unknown", "")
@@ -7026,7 +7030,7 @@ def token_kept(line: str, cwd: str = "") -> bool:
             if not gh_keeps_token(body[1:]):
                 return False
         elif program == "git":
-            if not git_keeps_token(body[1:], inside):
+            if not git_keeps_token(body[1:], inside, clones):
                 return False
             gitted = True
         elif program == "jq" and not token:
@@ -7096,7 +7100,7 @@ def clone_folder(words: list[str]) -> str:
     return base.removesuffix(".git")
 
 
-def git_keeps_token(words: Iterable[str], inside: bool) -> bool:
+def git_keeps_token(words: Iterable[str], inside: bool, clones: Iterable[str] = ()) -> bool:
     """Whether git, given the owner's token, runs nothing of the worker's with it: a clone (of
     options that run nothing: CLONE_SAFE), or one of git's commands that run no program it is
     given (GIT_TOKEN_COMMANDS: no `--upload-pack`, `--exec`, merge strategy) in a repository
@@ -7104,8 +7108,12 @@ def git_keeps_token(words: Iterable[str], inside: bool) -> bool:
     words = list(words)
     at = 0
     while at < len(words) and words[at][:1] == "-":
+        if words[at] == "-C" and at + 1 < len(words):
+            inside = words[at + 1].rstrip("/").removeprefix("./") in set(clones)
+            at += 2  # (`git -C repo push`: in the clone, as `cd repo` is.)
+            continue
         if words[at] not in {"--no-pager", "-P", "--no-optional-locks"}:
-            return False  # (`-c`, `-C`, `--exec-path`, `--git-dir`…: elsewhere, or run.)
+            return False  # (`-c`, `--exec-path`, `--git-dir`…: elsewhere, or run.)
         at += 1
     if at >= len(words):
         return True

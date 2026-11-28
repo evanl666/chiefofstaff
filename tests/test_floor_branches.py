@@ -967,6 +967,11 @@ CLONE_PR_LINE = (
         ' origin $B && gh pr create -B main -H $B -t "Add a merge-test note" -b "Adds a note."',
         "cd repo && git switch -qc n2 && git push -u origin n2 && gh pr create -H n2 -t t -b b",
         "cd repo && git checkout -bn3 && git push -u origin n3 && gh pr create -H n3 -t t -b b",
+        "gh repo clone o/r repo -- -q && cd repo && git checkout -qb n4 && git push -q -u origin"
+        " HEAD && gh pr create --fill",
+        "export GH_TOKEN=$(gh auth token --user a); B=n5\ngh repo clone o/r repo -- -q && git -C"
+        " repo checkout -qb $B && git -C repo push -u origin $B && gh pr create -R o/r -H $B -t t"
+        " -b b",
         "gh repo clone o/r repo && cd repo && git switch -c n1 && GH_TOKEN=$(gh auth token"
         " --user a) git push -u origin n1 && gh pr create --head n1 -t t -b b",
         "export GH_TOKEN=$(gh auth token --user a); git clone -q --depth 1"
@@ -987,6 +992,7 @@ def test_a_clone_branch_push_and_pr_one_line_makes_passes(tmp_path, command):
     [
         "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r old && cd old && git push",
         "export GH_TOKEN=$(gh auth token --user a); cd old && git push -u origin x",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && git -C old push",
         "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && cd .. &&"
         " git push",
         "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && printf x >"
