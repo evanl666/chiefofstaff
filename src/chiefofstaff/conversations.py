@@ -153,6 +153,30 @@ def unquoted(text: str) -> str:
     return "\n".join(QUOTE.sub("", line, count=1) for line in lines).strip()
 
 
+SENTENCE_END = re.compile(r"(?<=[.!?\u3002\uff01\uff1f])\s")
+PATH_HERE = re.compile(r"(?:^|(?<=[\s(`'\"]))((?:~/|/Users/|/home/|[A-Za-z]:\\Users\\)[^\s`'\")]*)")
+
+
+def first_sentence(text: str, limit: int = 240) -> str:
+    """A result's first sentence, as plain words (its first paragraph's, no emphasis marks)."""
+    paragraph = next((part for part in re.split(r"\n\s*\n", text or "") if part.strip()), "")
+    plain = " ".join(paragraph.replace("**", "").replace("__", "").split()).lstrip("#-* ")
+    plain = re.sub(r"^(?:done|finished|completed)\b[.:!,]?\s*", "", plain, flags=re.IGNORECASE)
+    return clipped(SENTENCE_END.split(plain, maxsplit=1)[0], limit)
+
+
+def file_names(text: str) -> str:
+    """Paths on this computer as the names of their files ("~/notes/a.md": "a.md")."""
+
+    def name(found: re.Match) -> str:
+        path = found.group(1)
+        kept = path.rstrip(".,;:!?")
+        named = re.split(r"[/\\]", kept.rstrip("/\\"))[-1] or "a folder"
+        return named + path[len(kept) :]
+
+    return PATH_HERE.sub(name, text)
+
+
 def clipped(text: str, limit: int) -> str:
     said = " ".join((text or "").split())
     return said if len(said) <= limit else said[: limit - 1].rstrip() + "\u2026"
@@ -1554,16 +1578,12 @@ class Conversations:
         ):
             return  # Its reply there waits for the owner.
         words = "Failed: {title}" if task["status"] == "failed" else "Done: {title}"
-        text = self.say(conv, words, title=task["title"])
-        gist = clipped(task.get("result") or task.get("progress") or "", 600)
-        if (
-            gist
-            and not SECRET.search(gist)
-            and not (conv["kind"] != "self" and LOCAL_PATH.search(gist))
-        ):
-            text += f"\n{gist}"
-        else:
-            text += "\n" + self.say(conv, "The rest is in Chief of Staff.")
+        said = task.get("result") or task.get("progress") or ""
+        gist = "" if SECRET.search(said) else first_sentence(said)
+        if gist and conv["kind"] != "self":
+            gist = file_names(gist)  # Others may read it: a file's name, not where it is.
+        # What happened, at once (live: the task's title and "The rest is in Chief of Staff").
+        text = self.say(conv, words, title=gist or task["title"])
         with suppress(Exception):
             await self.post(conv["channel"], conv["root"], text, self.headed(True))
             conv = self.get(conv["channel"], conv["root"]) or conv

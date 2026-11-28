@@ -349,6 +349,20 @@ def names_in(text: str) -> dict[str, str]:
     return found
 
 
+# What Slack adds after a message an app sent for someone ("2 *Sent using* <@U0…>", live: the
+# owner's answer sent through Slack's MCP server): not their words. Only with its formatting
+# or an app's mention: nobody types that.
+ATTRIBUTION = re.compile(
+    r"(?:\s*(?:[*_]{1,2}Sent using[*_]{1,2}\s*(?:<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>|[^\n*_<]{1,40})"
+    r"|Sent using\s*<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>))+\s*$"
+)
+
+
+def unattributed(text: str) -> str:
+    """A message's words without the attribution Slack adds for an app that sent it."""
+    return ATTRIBUTION.sub("", text) if text else text
+
+
 def entities(text: str) -> str:
     """Slack writes "&", "<" and ">" in a message's text as entities."""
     return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
@@ -488,6 +502,7 @@ def section_entry(
 ) -> dict:
     """One message of Slack's JSON answers, in the fields `parse` gives (`head`: Slack's
     line on who wrote it where, as its earlier format wrote it; never an email address)."""
+    words = unattributed(text)
     name = " ".join((person["name"] or "").split())
     where = where.strip().lstrip("#")
     where = "" if where.upper() in {"DM", "GROUP DM"} else where
@@ -509,8 +524,8 @@ def section_entry(
         "name": name,
         "ts": stamp,
         "thread_ts": thread_ts,
-        "text": entities(" ".join(text.split())),
-        "said": entities("\n".join(line.rstrip() for line in text.splitlines())),
+        "text": entities(" ".join(words.split())),
+        "said": entities("\n".join(line.rstrip() for line in words.splitlines())),
         "link": link,
         "head": head,
         "raw": text,
@@ -911,9 +926,11 @@ def parse(listed: str, channel: str = "") -> tuple[list[dict], bool]:
             "name": "" if name == "?" else name,
             "ts": stamp or (".".join(linked.groups()) if linked else ""),
             "thread_ts": root.group(1) if root else "",
-            "text": entities(" ".join(raw.split())),
+            "text": entities(" ".join(unattributed(raw).split())),
             # As written: its lines, lists and code blocks (and spaces) kept.
-            "said": entities("\n".join(line.rstrip() for line in raw.strip("\n").splitlines())),
+            "said": entities(
+                "\n".join(line.rstrip() for line in unattributed(raw).strip("\n").splitlines())
+            ),
             "link": link,
             "head": head.rstrip(" |\n"),
             "raw": raw.strip("\n"),
@@ -1167,8 +1184,10 @@ def web_entry(message: dict, channel: str, where: str, names: dict[str, str], li
         "name": name,
         "ts": stamp,
         "thread_ts": thread_ts,
-        "text": entities(" ".join(raw.split())),
-        "said": entities("\n".join(line.rstrip() for line in raw.strip("\n").splitlines())),
+        "text": entities(" ".join(unattributed(raw).split())),
+        "said": entities(
+            "\n".join(line.rstrip() for line in unattributed(raw).strip("\n").splitlines())
+        ),
         "link": link,
         "head": head,
         "raw": entities(raw),

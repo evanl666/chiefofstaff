@@ -52,7 +52,7 @@ from fake_slack_mcp import OWNER, SELF_DM, Workspace, serve_in_thread
 from live_e2e import SLACK_TOKEN, App, cleanup, log, wait_for
 
 from chiefofstaff.models import Settings
-from chiefofstaff.sources.slack import FAST_SECONDS
+from chiefofstaff.sources.slack import FAST_SECONDS, unattributed
 from chiefofstaff.store import Store
 
 PORT = int(os.environ.get("LIVE_SLACK_THREADS_PORT", "22550"))
@@ -319,7 +319,7 @@ async def s5_answered_on_home_first(run: Run):
     await run.app.post(f"/api/drafts/{card['id']}", {"action": "answer", "text": "debug"})
     log("answered on Home: debug")
     await run.posted("Decided: debug, in the thread", SELF_DM, note["ts"],
-                     lambda text: text == f"{HEADER}Decided: debug")  # fmt: skip
+                     lambda text: unattributed(text) == f"{HEADER}Decided: debug")  # fmt: skip
     await run.finished(SELF_DM, note["ts"])
 
 
@@ -468,7 +468,10 @@ async def main() -> int:
     wanted = [name.upper() for name in sys.argv[1:]] or list(SCENARIOS)
     live_e2e.PORT, live_e2e.SLACK_PORT = PORT, SLACK_PORT
     live_e2e.BASE = f"http://127.0.0.1:{PORT}"
-    workspace = Workspace(reaction_lag=REACTION_LAG, reactions_read=REACTIONS_READ)
+    # As Slack keeps what an app sends: "*Sent using* <@app>" after it (Chief of Staff's posts).
+    workspace = Workspace(
+        reaction_lag=REACTION_LAG, reactions_read=REACTIONS_READ, attribution=True
+    )
     if REACTIONS_READ:
         fake_slack_mcp.MEMBERS[CHANNEL].add(OTHER_ACCOUNT)  # As live #cos-test.
     serve_in_thread(workspace, SLACK_TOKEN, SLACK_PORT)

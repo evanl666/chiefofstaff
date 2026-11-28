@@ -89,8 +89,10 @@ async def world(tmp_path, request):
     return await make_world(tmp_path, web=request.param == "web")
 
 
-async def make_world(tmp_path, reactions_read: bool = True, web: bool = True, **settings) -> World:
-    workspace = FAKE.Workspace(reactions_read=reactions_read)
+async def make_world(
+    tmp_path, reactions_read: bool = True, web: bool = True, attribution: bool = False, **settings
+) -> World:
+    workspace = FAKE.Workspace(reactions_read=reactions_read, attribution=attribution)
     server = FAKE.build_server(workspace)
 
     class Mcp(FakeSlackMcp):
@@ -386,10 +388,27 @@ async def test_the_outcome_lands_in_the_owners_own_thread(world):
     assert world.thread(note)[-1].startswith(f"{HEADER}Got it"), "its turn goes on: not yet"
     world.harness.session(worker["session_id"]).emit("session.idle")
     await world.round(2)
-    assert world.thread(note)[-1] == (
-        f"{HEADER}Done: Check the nightly export\n1,204,331 rows in last night's export."
-    )
+    assert world.thread(note)[-1] == f"{HEADER}Done: 1,204,331 rows in last night's export."
     assert sum(text.startswith(f"{HEADER}Done:") for text in world.thread(note)) == 1
+
+
+async def test_the_outcome_says_what_happened_and_no_place_on_the_computer_to_others(world):
+    """Live RA: in the owner's message in #cos-test (others may read it) the outcome said only
+    "Done: <the task's title>" and "The rest is in Chief of Staff", as its result named a file
+    on this computer. It says what happened, in its first sentence, a file by its name only."""
+    note = world.workspace.post("C0COSTEST", OWNER, "Ask me three settings, write settings.txt")
+    await world.hand_over(note)
+    worker = await world.spawn(note, title="Ask three settings decisions, write settings.txt")
+    await world.round()
+    await call_tool(world.runtime, "report", worker["session_id"], status="done", summary=(
+        "Wrote settings.txt with: port 9090, log level debug, notes file "
+        "~/cos-test/notes-a.md. Notes: your port answer was 2, which I read as 9090."
+    ))  # fmt: skip
+    world.harness.session(worker["session_id"]).emit("session.idle")
+    await world.round(2)
+    assert world.thread(note)[-1] == (
+        f"{HEADER}Done: Wrote settings.txt with: port 9090, log level debug, notes file notes-a.md."
+    )
 
 
 async def test_a_reacted_thread_allows_its_outcome_after_each_thing_the_owner_says(world):
@@ -1361,3 +1380,26 @@ async def test_a_reply_to_others_reads_like_the_owner_and_a_report_never_goes_ou
                              text=done, to="you")  # fmt: skip
     assert "not sent" not in result.text_result_for_llm
     assert world.thread(note)[-1] == f"{HEADER}{done}"
+
+
+@pytest.mark.parametrize("web", [True, False])
+async def test_slacks_attribution_after_an_answer_is_not_its_words(tmp_path, web):
+    """Live RA: the owner's "2" sent through Slack's MCP server came back as "2 *Sent using*
+    <@app>": taken as words, said back ("Answered: 2 _Sent using_ …") and recorded so. Slack's
+    attribution is not their words: "2" is option 2, and nothing posted repeats it."""
+    world = await make_world(tmp_path, web=web, attribution=True)
+    note = world.workspace.post(SELF_DM, OWNER, "Look into why the nightly export is slow")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    await world.harness.mcp.call(
+        "slack_send_message", {"channel_id": SELF_DM, "message": "2", "thread_ts": note["ts"]}
+    )
+    await world.round()
+    assert world.store.draft(card["id"])["outcome"] == "Parquet"
+    posted = [args["message"] for name, args in world.harness.mcp.calls
+              if name == "slack_send_message" and args["message"] != "2"]  # fmt: skip
+    assert posted[-1] == f"{HEADER}Decided: Parquet"
+    assert not any("Sent using" in text for text in posted)

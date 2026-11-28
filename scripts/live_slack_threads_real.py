@@ -36,6 +36,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import httpx
+
 sys.path.insert(0, str(Path(__file__).parent))
 import live_e2e
 import live_slack_threads as standin
@@ -51,6 +53,7 @@ from chiefofstaff.sources.slack import (
     entities,
     message_keys,
     plain,
+    unattributed,
 )
 from chiefofstaff.store import Store
 
@@ -65,6 +68,7 @@ class RealSlack:
     threads of Chief of Staff's questions in the owner's own DM; read only those."""
 
     def __init__(self, token: str, channel: str):
+        self.token = token  # Only ever in the Authorization header of a call to Slack.
         self.mcp = SlackMcp(lambda: token)
         self.channel = channel
         self.owner = ""
@@ -78,17 +82,34 @@ class RealSlack:
         )
         assert self.owner, "Slack did not say who the owner is"
 
-    async def post(self, channel: str, text: str, thread: str = "") -> str:
+    async def post(self, channel: str, text: str, thread: str = "", mcp: bool = False) -> str:
+        """As the owner: typed (Slack's Web API chat.postMessage, as a person's message is), or
+        sent through Slack's MCP server (`mcp`), which Slack keeps with "*Sent using* <@app>"
+        after it."""
         allowed = channel == self.channel or (bool(thread) and (channel, thread) in self.questions)
         assert allowed, f"never posts in {channel} (only the test channel)"
-        arguments = {"channel_id": channel, "message": text}
-        if thread:
-            arguments["thread_ts"] = thread
-        result = await self.mcp.call("slack_send_message", arguments)
-        stamps = [key.removeprefix("slack:") for key in message_keys(result)]
-        assert stamps, "Slack gave no ts for what was posted"
+        if mcp:
+            arguments = {"channel_id": channel, "message": text}
+            if thread:
+                arguments["thread_ts"] = thread
+            result = await self.mcp.call("slack_send_message", arguments)
+            stamps = [key.removeprefix("slack:") for key in message_keys(result)]
+        else:
+            fields = {"channel": channel, "text": text} | ({"thread_ts": thread} if thread else {})
+            async with httpx.AsyncClient(timeout=20) as http:
+                answer = await http.post(
+                    "https://slack.com/api/chat.postMessage",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    data=fields,
+                )
+            said = answer.json()
+            assert said.get("ok"), f"Slack refused the post: {said.get('error')}"
+            stamps = [str(said.get("ts") or "")]
+        assert stamps and stamps[0], "Slack gave no ts for what was posted"
         self.mine.update(stamps)
-        log(f"posted as the owner in {channel}{' (thread)' if thread else ''}: {text[:80]!r}")
+        how = "through Slack's MCP server" if mcp else "typed"
+        log(f"posted as the owner ({how}) in {channel}{' (thread)' if thread else ''}: "
+            f"{text[:80]!r}")  # fmt: skip
         return stamps[0]
 
     async def thread(self, channel: str, root: str) -> list[dict]:
@@ -237,9 +258,9 @@ class Real:
 
         return await wait_for(what, found, timeout, self.app)
 
-    async def reply(self, channel: str, root: str, text: str):
+    async def reply(self, channel: str, root: str, text: str, mcp: bool = False):
         self.replies.append(text)
-        await self.slack.post(channel, text, root)
+        await self.slack.post(channel, text, root, mcp)
 
     def store_value(self, key: str) -> str:
         store = Store(live_e2e.data_dir(self.root))
@@ -317,8 +338,10 @@ async def ra(run: Real):
     # The port: its number, in the thread.
     port = await run.posted("the port, asked in the thread", channel, root, asked("8080", "9090"))
     log(f"asked: {port!r}")
-    await run.reply(channel, root, number_of(port, "9090"))
-    await run.posted("Decided: 9090", channel, root, lambda text: "Decided: 9090" in text)
+    # Sent through Slack's MCP server, as live: Slack keeps it as "2 *Sent using* <@app>".
+    await run.reply(channel, root, number_of(port, "9090"), mcp=True)
+    decided = await run.posted("Decided: 9090", channel, root, lambda text: "Decided: 9090" in text)
+    assert "Sent using" not in unattributed(decided), decided
 
     # The log level: a restart while it waits, then answered on Home.
     level = await run.posted("the log level, asked in the thread", channel, root,
@@ -380,6 +403,7 @@ async def ra(run: Real):
                                lambda text: "9090" in text and "Decided" not in text,
                                300)  # fmt: skip
     log(f"the outcome: {outcome!r}")
+    assert outcome.count("Done") <= 1 and "The rest is in Chief of Staff" not in outcome
     await run.no_loop()
 
 

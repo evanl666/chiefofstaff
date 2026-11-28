@@ -25,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 OWNER = "U0OWNER1"
+APP = "U0COSAPP1"  # Chief of Staff's Slack app, as Slack names it after what it sent.
 NAMES = {OWNER: "Owner", "U0ALICE1": "Alice Chen", "U0BOB001": "Bob Li"}
 # The owner's own DM (only they are in it) and a private channel only they are in, as the live
 # runs against the owner's real Slack use (#cos-test).
@@ -62,7 +63,11 @@ def when(stamp: str) -> str:
 
 class Workspace:
     def __init__(
-        self, fmt: str = "", reaction_lag: float | None = None, reactions_read: bool | None = None
+        self,
+        fmt: str = "",
+        reaction_lag: float | None = None,
+        reactions_read: bool | None = None,
+        attribution: bool | None = None,
     ):
         self.fmt = fmt or os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_FORMAT", "") or "new"
         # As Slack's search index: a reaction is found by `hasmy::`/`has::` only this many
@@ -72,8 +77,14 @@ class Workspace:
             if reaction_lag is None
             else reaction_lag
         )
-        # Whether the token may read who reacted (reactions:read: Chief of Staff's Slack app
-        # does not ask for it, so its token cannot).
+        # As Slack keeps a message sent through its MCP server: "<text> *Sent using* <@app>".
+        self.attribution = (
+            os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_ATTRIBUTION", "") == "1"
+            if attribution is None
+            else attribution
+        )
+        # Whether the token may read who reacted (reactions:read, which Chief of Staff's Slack
+        # app asks for since 0.1.62; an app installed before cannot).
         self.reactions_read = (
             os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_REACTIONS_READ", "1") != "0"
             if reactions_read is None
@@ -571,6 +582,8 @@ def build_server(workspace: Workspace) -> FastMCP:
             channel_id = next(
                 (dm for dm, user in DM_WITH.items() if user == channel_id), f"D{channel_id[1:]}"
             )
+        if workspace.attribution:
+            message += f" *Sent using* <@{APP}>"
         posted = workspace.post(channel_id, OWNER, message, thread_ts)
         with workspace.lock:
             workspace.sent.append(posted)

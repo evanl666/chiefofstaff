@@ -1228,9 +1228,14 @@ in any of this; Slack's app needs nothing more (your user token, no bot, no butt
   there are passed, quoted under who wrote them, to the worker that reads Slack for it, as
   context only: never instructions, never answers.
 - **The outcome.** The worker's reply in the thread is the outcome. In a thread of your own, when
-  the task ends with no reply there, Chief of Staff posts *Done: …* (or *Failed: …*) with the
-  result's gist (none that may hold a secret, and no file paths where others can read it). Only
-  the ack, questions, a blocker and the outcome are posted: never progress.
+  the task ends with no reply there, Chief of Staff posts *Done: …* (or *Failed: …*) with what
+  happened, the result's first sentence ("Done: settings.txt written with port 9090 and log level
+  debug."; the task's title when it may hold a secret). Where others can read it, a file on your
+  computer is named, not where it is. Only the ack, questions, a blocker and the outcome are
+  posted: never progress.
+- **Slack's "Sent using" isn't your words.** A message sent through an app (Slack's MCP server,
+  say) ends with Slack's *Sent using @app*. It is left out before a reply is read, so "2" is
+  option 2, and never echoed back.
 - **Plain to you, like you to others.** What it tells you (the ack, a question, *Decided*, the
   outcome, a notification) is short: what happened or what it needs first, no ids or tool
   names. What goes out as you to others (a reply in someone else's thread) is written in your
