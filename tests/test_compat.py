@@ -21,6 +21,8 @@ from copilot.generated.session_events import (
     ShutdownType,
     session_event_from_dict,
 )
+from copilot.session import CopilotSession
+from test_progress import spawn
 from test_runtime import FALLBACK_PATH, fake_copilot
 
 from chiefofstaff import backend as backend_module
@@ -482,6 +484,59 @@ def test_a_newer_copilots_events_are_taken_and_said_once(caplog):
     said = [r.getMessage() for r in caplog.records if r.name == "chiefofstaff.compat"]
     assert len(said) == 3 and all(r.levelno == logging.DEBUG for r in caplog.records)
     assert "session.hologram" in said[0] and "session.idle" in said[1] and "teleport" in said[2]
+
+
+# Copilot 1.0.117's ask before it launches an extension for a worker as it is created, as its
+# session.event carries it (the names made up).
+EXTENSION_LAUNCH = {
+    "type": "permission.requested",
+    "data": {
+        "requestId": "0f2a7df2-c1f0-490e-b4ae-ff5c92fb53a3",
+        "permissionRequest": {"kind": "extension-launch", "extensionName": "user:acme-notes"},
+        "promptRequest": {"kind": "extension-launch", "extensionName": "user:acme-notes"},
+        "assistedApprovalAssessment": {"status": "not-run", "reason": "inactive"},
+        "permissionMode": "manual",
+    },
+    "id": "e7300717-3f86-4911-85ff-d610cbd89518",
+    "timestamp": "2026-11-28T10:58:35.601Z",
+    "parentId": "2d0aea0c-713b-424e-aa93-2cbbc810ac4b",
+}
+
+
+async def test_copilots_ask_to_launch_an_extension_is_answered(harness):
+    """Copilot 1.0.117 asks before it launches an extension for a session (the owner's own or a
+    plugin's, in its experimental mode; a worker's config discovery loads them), a kind of
+    permission request this SDK does not read: the event was taken as one of unknown type,
+    nothing answered it, and every worker's create waited for an answer until it timed out.
+    Read now, Chief of Staff's permission handler decides it: a worker's extensions launch, as
+    they did before 1.0.117."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Say ok")
+    answered = []
+
+    class Rpc:
+        async def request(self, method, params, **kwargs):
+            answered.append((method, params))
+            return {"success": True}
+
+    session = CopilotSession(worker, Rpc())
+    session._register_permission_handler(runtime.events.on_permission)
+    event = session_event_from_dict(
+        {**EXTENSION_LAUNCH, "data": {**EXTENSION_LAUNCH["data"], "ownerSessionId": worker}}
+    )
+    assert event.type == SessionEventType.PERMISSION_REQUESTED
+    assert event.data.permission_request.kind == "extension-launch"  # type: ignore[union-attr]
+    session._dispatch_event(event)
+    for _ in range(200):
+        if answered:
+            break
+        await asyncio.sleep(0.01)
+    assert answered == [(
+        "session.permissions.handlePendingPermissionRequest",
+        {"requestId": EXTENSION_LAUNCH["data"]["requestId"], "result": {"kind": "approve-once"},
+         "sessionId": worker},
+    )]  # fmt: skip
+    await runtime.stop()
 
 
 MALLOC = "can't turn off malloc stack logging because it was not enabled."

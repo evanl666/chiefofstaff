@@ -23,7 +23,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from copilot._sdk_protocol_version import get_sdk_protocol_version
 
@@ -446,3 +446,45 @@ def tolerate_newer_events() -> None:
         parse = getattr(module, "session_event_from_dict", None)
         if parse is not None and not getattr(parse, "tolerant", False):
             module.session_event_from_dict = tolerant(parse)  # type: ignore[attr-defined]
+    read_newer_permission_kinds()
+
+
+@dataclass
+class PermissionRequestExtensionLaunch:
+    """Copilot 1.0.117's ask before it launches an extension for a session (the owner's own or a
+    plugin's, in its experimental mode; a worker's config discovery loads them), as the SDK's
+    own permission requests are read."""
+
+    extension_name: str
+    kind: ClassVar[str] = "extension-launch"
+
+    @staticmethod
+    def from_dict(obj: dict) -> PermissionRequestExtensionLaunch:
+        return PermissionRequestExtensionLaunch(extension_name=str(obj.get("extensionName") or ""))
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "extensionName": self.extension_name}
+
+
+# Permission requests of kinds a later Copilot asks for, by kind. Unread, the event was one of
+# unknown type: nothing answered it, and Copilot waited (a worker's create, until it timed out).
+NEWER_PERMISSIONS: dict[str, Any] = {"extension-launch": PermissionRequestExtensionLaunch}
+
+
+def read_newer_permission_kinds() -> None:
+    """The SDK reading a permission request (and the prompt that comes with it) of a kind in
+    NEWER_PERMISSIONS: the session's permission handler decides it, and is answered. Once."""
+    import copilot.generated.session_events as events
+
+    for name in ("_load_PermissionRequest", "_load_PermissionPromptRequest"):
+        load = getattr(events, name, None)
+        if load is None or getattr(load, "newer", False):
+            continue
+
+        def loading(obj: Any, load: Any = load) -> Any:
+            if isinstance(obj, dict) and obj.get("kind") in NEWER_PERMISSIONS:
+                return NEWER_PERMISSIONS[obj["kind"]].from_dict(obj)
+            return load(obj)
+
+        loading.newer = True  # type: ignore[attr-defined]
+        setattr(events, name, loading)

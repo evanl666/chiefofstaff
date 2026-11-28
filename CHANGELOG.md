@@ -265,6 +265,14 @@ short.
   began, for a request that outlived the stop), and the request to GitHub under way ends with Chief
   of Staff instead of running on after it.
 
+Workers start on Copilot CLI 1.0.117 in its experimental mode.
+
+- **Workers launch your Copilot extensions on 1.0.117.** Copilot 1.0.117 asks before it launches
+  an extension (yours or a plugin's) for a session, in a way the Copilot SDK Chief of Staff
+  uses does not read: with Copilot's experimental mode on and an extension installed, every
+  worker's start waited for an answer that never came, and failed after five minutes. Chief of
+  Staff now answers it: a worker launches your extensions, as on 1.0.116.
+
 A new README, a short guide and the full reference; the demo runs every agent.
 
 - **A new README, a short guide, and the full reference.** The README (on PyPI too) shows the
