@@ -1769,6 +1769,8 @@ class SlackSource:
                 stamp = f"{newest:.6f}"
                 self.note_place(stamp, [f"slack:{channel}:{root or stamp}"])
             where = next((entry["where"] for entry in entries if entry.get("where")), "")
+            if not where and not channel.startswith("D"):
+                where = self.display_names().get(channel, "")  # (A thread's read names none.)
             for entry in entries:
                 stamp = entry["ts"]
                 reacted = {
@@ -1826,9 +1828,9 @@ class SlackSource:
         except Exception as exc:
             logger.info("Could not read the message %s: %s", stamp, describe(exc))
             return None
-        entry = next((entry for entry in entries if entry["ts"] == stamp), None)
+        entry = entries[0] if entries and entries[0]["ts"] == stamp else None
         if not entry:
-            return None
+            return None  # Only the block Slack starts its answer with.
         thread_ts = root if root != stamp else ""
         head = " | ".join(
             part

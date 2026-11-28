@@ -998,3 +998,24 @@ async def test_reactions_in_a_form_not_read_here_are_unknown_not_taken_back(worl
     await world.spawn(note, ack="On it.")
     await world.round()
     assert world.thread(note)[1:] == [f"{HEADER}On it."]
+
+
+async def test_a_reaction_on_a_reply_is_read_in_its_thread(tmp_path):
+    """The owner's reply in a thread of the channel watched, then their reaction to it: read in
+    that thread (a channel's read shows its first messages only), its conversation the thread's,
+    in a channel by its name."""
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    world.workspace.reaction_lag = 3600
+    world.workspace.reactions_read = False
+    slack = world.runtime.slack
+    await slack.poll_once()
+    root = world.workspace.post("C0COSTEST", OWNER, "test B: the export")
+    reply = world.workspace.post("C0COSTEST", OWNER, "count its rows, please", root["ts"])
+    await slack.poll_once()
+    world.workspace.react(reply, OWNER, EMOJI)
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert reply["ts"] in delegated["meta"]["prompt"] and "count its rows" in delegated["text"]
+    conv = world.runtime.conversations.get("C0COSTEST", root["ts"])
+    assert conv["ts"] == reply["ts"] and conv["kind"] == "channel"
+    assert conv["link"] == world.workspace.permalink(reply)
