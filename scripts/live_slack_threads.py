@@ -394,8 +394,9 @@ async def s8_already_at_work(run: Run):
     state = await run.state()
     router = state["router_id"]
     await run.app.post(f"/api/sessions/{router}/messages", {"text": (
-        "Write the new service's port into port.txt in a worker's folder. Before writing, ask "
-        "me with a decision card (ask_decision): 8080 or 9090. Then report done saying which."
+        "Start a worker to write the new service's port into port.txt in its folder. The "
+        "worker asks me first with a decision card (ask_decision): 8080 or 9090; then it "
+        "writes the chosen one and reports done saying which."
     )})  # fmt: skip
     log("asked on Home: the port file")
 
