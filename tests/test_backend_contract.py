@@ -1636,10 +1636,11 @@ async def test_workers_open_and_resume_on_copilots_own_runtime_in_experimental_m
     copilot = shutil.which("copilot") or "copilot"
     theirs = await cli_version(copilot)
     if theirs and tuple(map(int, theirs.split("-")[0].split("."))) > (1, 0, 112):
-        # The owner's own CLI makes one (and runs the extension in it).
+        # The owner's own CLI makes one (and runs the extension in it). From 1.0.117, -p starts
+        # an extension only if its launch is approved: --allow-all-tools approves it.
         ran = await asyncio.to_thread(
             subprocess.run,
-            [copilot, "-p", "Reply with just: ok", "--model", MODEL],
+            [copilot, "-p", "Reply with just: ok", "--model", MODEL, "--allow-all-tools"],
             cwd=project, capture_output=True, text=True, timeout=300,
         )  # fmt: skip
         assert ran.returncode == 0, ran.stderr[-2000:]
@@ -1691,6 +1692,67 @@ async def test_workers_open_and_resume_on_copilots_own_runtime_in_experimental_m
         with contextlib.suppress(Exception):
             await backend.client.delete_session(again)
         await backend.stop()
+
+
+async def test_a_worker_launches_the_owners_extensions_on_their_copilot_in_experimental_mode(
+    tmp_path, monkeypatch
+):
+    """The owner's Copilot in experimental mode, with an extension of theirs: a worker (config
+    discovery) created on it launches the extension. From 1.0.117 Copilot asks first, with a
+    kind of permission request the SDK does not read (compat.NEWER_PERMISSIONS): unanswered, the
+    worker's create waited until it timed out. Chief of Staff's permission handler approves it
+    for a worker. A Copilot home of the test's own."""
+    if not REAL:
+        pytest.skip("Set CHIEFOFSTAFF_TEST_COPILOT=1 to check the real Copilot backend.")
+    from conftest import Harness
+    from test_progress import spawn
+
+    home = tmp_path / "copilot-home"
+    (home / "extensions" / "probe").mkdir(parents=True)
+    (home / "extensions" / "probe" / "extension.mjs").write_text(EXTENSION)
+    (home / "settings.json").write_text('{"experimental": true}\n')
+    monkeypatch.setenv("COPILOT_HOME", str(home))
+    project = tmp_path / "project"
+    project.mkdir()
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Say ok")
+    options = runtime.options(harness.store.session(worker))
+    options |= {"model": MODEL, "working_directory": str(project)}
+    options.pop("sandbox_config", None)  # (The stand-in backend's: not Copilot's.)
+    decide, asked = options["on_permission_request"], []
+
+    async def deciding(request, invocation):
+        decision = await decide(request, invocation)
+        asked.append((request.kind, decision.kind))
+        return decision
+
+    options["on_permission_request"] = deciding
+    backend = copilot_backend(COPILOT_CLI)
+    await backend.start()
+    try:
+        if backend.fallback:
+            pytest.skip("Copilot's own runtime runs no extension (the test above)")
+        session = await asyncio.wait_for(
+            backend.create_session(session_id=worker, name="contract test", **options), 120
+        )
+        turn = Turn(session)
+        await session.send("Reply with just: ok")
+        await turn.wait()
+        await session.disconnect()
+    finally:
+        with contextlib.suppress(Exception):
+            await backend.client.delete_session(worker)
+        await backend.stop()
+        await runtime.stop()
+    assert "ok" in turn.said().lower()
+    assert all(decision == "approve-once" for kind, decision in asked if kind == "extension-launch")
+    logs = [path.read_text() for path in (home / "logs").glob("*.log")]
+    assert any(
+        f"Installed 1 native extension(s) for session {worker}" in text
+        or (f"SESSION_ID={worker}" in text and "=== ready ===" in text)
+        for text in logs
+    ), "the worker launched the owner's extension"
 
 
 async def test_copilots_base_profile_reads_what_chief_of_staff_leaves_out(tmp_path):
