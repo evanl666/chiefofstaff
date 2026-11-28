@@ -23,6 +23,10 @@ asks you there, takes your replies with no emoji, and posts the outcome.
   only you are in) or when Slack's reactions API says so; elsewhere the search finds it later.
 - **A message already being handled stays with its task.** Its thread becomes that task's
   conversation at once: the ack goes out, and a question it asked on Home is asked there too.
+- **Replies in that thread go out with the token you have.** Your reaction was confirmed only
+  through Slack's reactions API, which Chief of Staff's Slack app has no scope for, so every
+  reply waited on its card. Now Slack's own search (or a read, where only you can react) says
+  it's yours.
 - **Your own messages are never news.** Slack's search lists them with your mentions and in
   your own DM; only your reaction hands one over, so nothing is handled twice.
 - **It never reads itself as you.** It posts as you (your user token), so every message it posts
