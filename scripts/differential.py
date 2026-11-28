@@ -1367,9 +1367,10 @@ SLACK_THREADS_LINES = (
     r"once|\(what will happen\)\. Its thread is then the owner's conversation about it: what the "
     r"task|asks them reaches them there, and their later messages in it reach its worker \(or "
     r"you,|said to come from that thread\) as their own words; others' messages there are only "
-    r"context\.|One a task already works on stays that task's: tell it with message_session \(its "
-    r"thread|becomes its conversation; Chief of Staff posts there for it, so no Slack access is "
-    r"needed\)\.)$"
+    r"context\.|One a task already works on \(asked here, or in Slack before\) stays that task's: "
+    r"tell it with|message_session, never a new worker for it\. Its thread is then that task's "
+    r"conversation, and|Chief of Staff posts there for it: no Slack access is needed \(only to "
+    r"reply to others\)\.)$"
 )
 FEATURES["slack_threads"] = Feature(
     off={"slack_threads": False},

@@ -48,7 +48,7 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # owner's conversation, and one a task already works on staying that task's): while Send to
 # Chief is off it must not change by a byte. (Change it here only with a deliberate change to
 # the Router's prompt.)
-ROUTER_PROMPT = (28218, "f7f76518bb8e733e929de084a1a1902561847791e4e58c07133d7418b41fd18d")
+ROUTER_PROMPT = (28314, "fddf317963a78b858eb776cc527d862f81b53894959ed26d579116b377820b59")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
