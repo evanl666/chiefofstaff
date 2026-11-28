@@ -594,8 +594,8 @@ export function slackStatusText() {
   else if (slack.connected) parts.push(`Watching${slack.last_checked ? `, checked ${since(slack.last_checked)}` : ""}.`);
   if ((slack.token_saved || env) && slack.connected && !slack.can_send) parts.push("This token cannot send messages (chat:write).");
   // Without reactions:read the delegate emoji is found at once only where nobody else reacts.
-  const emoji = state.snapshot.settings.slack_delegate_emoji;
-  if (slack.connected && slack.reactions_read === false && emoji) {
+  const emoji = slack.connected && slack.reactions_read === false && state.snapshot.settings?.slack_delegate_emoji;
+  if (emoji) {
     parts.push(`Add reactions:read to pick up ${emoji === "robot_face" ? "🤖" : `:${emoji}:`} within seconds everywhere.`);
   }
   return parts.join(" ");
