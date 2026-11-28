@@ -1177,8 +1177,11 @@ Change the emoji (or empty it to turn this off) in **Settings → Connections �
 search has a reaction only minutes after it is made, so the watcher reads where you are for it:
 your own DM (or the channels watched, when only some are) and the conversations that wrote to
 you or that you wrote in during the last two hours, every minute, and every 12 seconds those
-with a message in the last 15 minutes (a few reads each time, no model). A reaction read there
-counts as yours when Slack's reactions API (`reactions:read`) lists you among who reacted.
+with a message in the last 15 minutes (a few reads each time, no model). It reads them, and
+the threads of your conversations, with Slack's Web API (`conversations.history` and
+`.replies`, the same token): Slack's own JSON says who wrote and who reacted, which no message's
+text can imitate. A reaction read there counts as yours when Slack lists you among who reacted
+(`reactions:read`).
 Without that scope, only where nobody else can react: your own DM, a conversation only you are
 in; elsewhere Slack's `hasmy::robot_face:` search finds it, among the 20 most recent messages
 you reacted to, minutes later. Reactions from before you turned it on are ignored. The message
@@ -1228,6 +1231,13 @@ in any of this; Slack's app needs nothing more (your user token, no bot, no butt
   the task ends with no reply there, Chief of Staff posts *Done: …* (or *Failed: …*) with the
   result's gist (none that may hold a secret, and no file paths where others can read it). Only
   the ack, questions, a blocker and the outcome are posted: never progress.
+- **Plain to you, like you to others.** What it tells you (the ack, a question, *Decided*, the
+  outcome, a notification) is short: what happened or what it needs first, no ids or tool
+  names. What goes out as you to others (a reply in someone else's thread) is written in your
+  Slack style, as learned from your messages; one that reads like an assistant ("Certainly!",
+  "I hope this helps"), like a report (headings, bold labels, a list) or mentions Chief of
+  Staff waits on its card for your OK, saying why. Em dashes become commas unless you write
+  them.
 - **It never reads itself as you.** Everything it posts goes out as you, so the id of every
   message it posts is kept in its database before the thread is read again; a message edited
   later is still known by its id, across restarts. A post cut short by a stop, or by an error

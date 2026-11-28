@@ -8,17 +8,18 @@ DM (a private question). This script posts only in that channel (each message st
 Staff asked there about this run. Neither ever reacts: Slack's app has no reactions:write, so
 the owner reacts :test_tube: when this script asks them to.
 
-RA  a test message: not taken before the owner reacts (their own message is no news); then the
-    reaction found within a poll where it can be told theirs, the ack, a decision answered "2"
-    in the thread, a restart while the second decision waits (no second ack or question,
-    nothing read back as the owner's), the second answered on Home ("Decided" in the thread),
-    the outcome. It says what Slack lets this token see of a reaction (reactions:read, who is
-    in the channel, reactions in a read) and how long the reaction took to be found.
-RB  a decision naming files on this computer: asked privately in the owner's own DM with a link
-    to the thread, answered in that message's thread
+RA  one reaction for all of it: a test message not taken before the owner reacts (their own
+    message is no news); the reaction found within seconds (with reactions:read); the ack; the
+    port answered "2" in the thread; a restart while the log level waits (no second ack or
+    question, nothing read back as the owner's), the log level answered on Home ("Decided" in
+    the thread); the notes file (it names files on this computer) asked in the owner's own DM
+    with a link, answered there; the outcome. It says what Slack lets this token see of a
+    reaction, when the reaction showed, and how long it took to be found.
+RB  (in RA already; a reaction of its own) a decision naming files on this computer: asked
+    privately in the owner's own DM with a link to the thread, answered in that message's thread
 
     CHIEFOFSTAFF_SLACK_USER_TOKEN=… LIVE_SLACK_CHANNEL=C… \\
-        uv run python scripts/live_slack_threads_real.py [RA RB]
+        uv run python scripts/live_slack_threads_real.py [RA] [RB]
 
 The token comes from the environment only (read from the keychain by whoever runs this): it is
 never written, logged or printed.
@@ -43,7 +44,14 @@ from live_slack_threads import FINISHED, copilot_home, is_question, number_of
 
 from chiefofstaff.conversations import HEADED, bare, loose
 from chiefofstaff.models import Settings
-from chiefofstaff.sources.slack import FAST_SECONDS, USER_ID, SlackMcp, message_keys, messages
+from chiefofstaff.sources.slack import (
+    FAST_SECONDS,
+    USER_ID,
+    SlackMcp,
+    entities,
+    message_keys,
+    plain,
+)
 from chiefofstaff.store import Store
 
 EMOJI = "test_tube"
@@ -84,10 +92,22 @@ class RealSlack:
         return stamps[0]
 
     async def thread(self, channel: str, root: str) -> list[dict]:
-        listed = await self.mcp.call(
-            "slack_read_thread", {"channel_id": channel, "message_ts": root, "limit": 100}
-        )
-        return messages(listed, channel)
+        """A thread's messages by Slack's Web API (its JSON: who wrote, the words as written,
+        who reacted); its MCP server's read quoted every message, live."""
+        data = await self.mcp.web("conversations.replies", channel=channel, ts=root, limit=100)
+        return [self.entry(message) for message in data.get("messages") or []]
+
+    @staticmethod
+    def entry(message: dict) -> dict:
+        return {
+            "ts": str(message.get("ts") or ""),
+            "user": str(message.get("user") or ""),
+            "said": entities(str(message.get("text") or "")),
+            "reactors": {
+                one.get("name"): list(one.get("users") or [])
+                for one in message.get("reactions") or []
+            },
+        }
 
     async def cos_posts(self, channel: str, root: str) -> list[dict]:
         """Chief of Staff's messages in a thread (the owner's account's, not this script's)."""
@@ -99,10 +119,10 @@ class RealSlack:
 
     async def dm_questions(self, dm: str, since: float) -> list[dict]:
         """Chief of Staff's questions in the owner's own DM since the run began."""
-        listed = await self.mcp.call("slack_read_channel", {"channel_id": dm, "limit": 30})
+        data = await self.mcp.web("conversations.history", channel=dm, limit=30)
         found = [
             entry
-            for entry in messages(listed, dm)
+            for entry in map(self.entry, data.get("messages") or [])
             if entry["user"] == self.owner
             and float(entry["ts"]) > since
             and entry["ts"] not in self.mine
@@ -138,17 +158,19 @@ class Real:
         return stamp
 
     async def reacted_at(self, root: str, timeout: float) -> float:
-        """When the owner's reaction showed in a read of the thread (this script's own reads,
-        every few seconds): the moment Chief of Staff could first see it."""
-
-        async def shown():
-            listed = await self.slack.mcp.call(
-                "slack_read_thread", {"channel_id": self.slack.channel, "message_ts": root}
-            )
-            first = next((e for e in messages(listed, self.slack.channel) if e["ts"] == root), {})
-            return time.time() if EMOJI in (first.get("reactions") or []) else None
-
-        return await wait_for("the owner's reaction", shown, timeout, self.app)
+        """When the owner's reaction showed in Slack (its Web API's read of the thread, every
+        2 seconds: Slack gives a reaction no time): the moment Chief of Staff could see it."""
+        log("waiting: the owner's reaction")
+        started = time.monotonic()
+        while time.monotonic() - started < timeout:
+            found = await self.slack.thread(self.slack.channel, root)
+            first = next((entry for entry in found if entry["ts"] == root), {})
+            if self.slack.owner in (first.get("reactors") or {}).get(EMOJI, []):
+                moment = time.time()
+                log(f"the owner's reaction showed at {time.strftime('%H:%M:%S')}")
+                return moment
+            await asyncio.sleep(2)
+        raise TimeoutError("Timed out waiting for: the owner's reaction")
 
     async def probe(self, root: str) -> float | None:
         """What Slack lets this token see of a reaction, said without anything read: how soon
@@ -156,6 +178,18 @@ class Real:
         within a poll where only the owner is), or None (only Slack's search can tell)."""
         mcp, channel = self.slack.mcp, self.slack.channel
         reactions = "reactions:read" in (await mcp.scopes() or set())
+        # How Slack's MCP server says a reaction (its read and its reactions tool), for the
+        # record: Chief of Staff reads who reacted from the Web API's JSON instead.
+        for tool, arguments in (
+            ("slack_read_thread", {"channel_id": channel, "message_ts": root}),
+            ("slack_get_reactions", {"channel_id": channel, "message_ts": root}),
+        ):
+            try:
+                said = plain(await mcp.call(tool, arguments))
+                lines = [line for line in said.splitlines() if EMOJI in line or "eaction" in line]
+                log(f"probe: {tool} says it as: {' / '.join(lines)[:240]!r}")
+            except Exception as exc:
+                log(f"probe: {tool} failed: {type(exc).__name__}")
         try:
             listed = await mcp.call("slack_list_channel_members", {"channel_id": channel})
             members = set(re.findall(r"\b[UW][A-Z0-9]{6,}\b", listed))
@@ -250,10 +284,18 @@ def question(text: str) -> bool:
 
 
 async def ra(run: Real):
+    """One reaction for all of it: the owner's own message not taken as news; the reaction
+    found within seconds; the ack; the port answered by its number in the thread; a restart
+    while the log level waits (no second ack or question, nothing read back as the owner's),
+    then the log level answered on Home ("Decided" in the thread); the notes file, a choice
+    naming files on this computer, asked privately in the owner's own DM with a link and
+    answered there; the outcome in the thread."""
     root = await run.note("A", (
-        "Before writing anything, ask me two decisions, one after the other, each with a "
-        "decision card (ask_decision): first the port (8080 or 9090), then the log level (info "
-        "or debug). Then write both into settings.txt in your folder and report done saying both."
+        "Before writing anything, ask me three decisions, one after the other, each with a "
+        "decision card: the port (8080 or 9090), then the log level (info or debug), then "
+        "which notes file to use: ~/cos-test/notes-a.md or ~/cos-test/notes-b.md (only the "
+        "choice: never write in those). Then write all three into settings.txt in your folder "
+        "and report done saying them."
     ), unhandled_first=True)  # fmt: skip
     channel = run.slack.channel
     shown = await run.reacted_at(root, REACT_MINUTES * 60)
@@ -261,22 +303,27 @@ async def ra(run: Real):
     ack = await run.posted("the ack", channel, root, lambda text: not is_question(text),
                            900)  # fmt: skip
     handed = run.handed_at(root)
-    log(f"the reaction was handed over {handed - shown:.0f}s after it showed in a read; the ack "
-        f"came {time.time() - shown:.0f}s after it (at most)")  # fmt: skip
+    log(f"the reaction was handed over {handed - shown:.0f}s after it showed; the ack came "
+        f"{time.time() - shown:.0f}s after it (at most): {ack!r}")  # fmt: skip
     if soon:
         assert handed - shown <= soon, f"found {handed - shown:.0f}s late (by {soon:.0f}s)"
     else:
         log("nobody but Slack's search can tell this reaction is the owner's here: found late")
     assert HEADED.match(ack), "the owner's own thread: Chief of Staff's name first"
-    first = await run.posted("the first decision, in the thread", channel, root, question)
-    await run.reply(channel, root, number_of(first, "9090"))
+
+    def asked(*words: str):
+        return lambda text: question(text) and all(word in text for word in words)
+
+    # The port: its number, in the thread.
+    port = await run.posted("the port, asked in the thread", channel, root, asked("8080", "9090"))
+    log(f"asked: {port!r}")
+    await run.reply(channel, root, number_of(port, "9090"))
     await run.posted("Decided: 9090", channel, root, lambda text: "Decided: 9090" in text)
 
-    async def second():
-        asked = [text for text in await run.posts(channel, root) if question(text)]
-        return asked[1] if len(asked) > 1 else None
-
-    await wait_for("the second decision, in the thread", second, 600, run.app)
+    # The log level: a restart while it waits, then answered on Home.
+    level = await run.posted("the log level, asked in the thread", channel, root,
+                             asked("info", "debug"), 600)  # fmt: skip
+    log(f"asked: {level!r}")
     before = await run.posts(channel, root)
     log("restarting Chief of Staff mid-conversation")
     await run.app.stop()
@@ -284,8 +331,7 @@ async def ra(run: Real):
     await asyncio.sleep(60)
     after = await run.posts(channel, root)
     acks = [text for text in after if "Got it" in text or "got it" in text]
-    asked = [text for text in after if question(text)]
-    assert len(asked) == 2 and len(acks) <= 1, after
+    assert len([text for text in after if question(text)]) == 2 and len(acks) <= 1, after
     assert [loose(text) for text in after[: len(before)]] == [loose(text) for text in before]
     await run.no_loop()
     task = await run.task_of(root)
@@ -302,16 +348,38 @@ async def ra(run: Real):
     else:
         # Copilot's own question card does not survive a restart: kept as a question, answered
         # in the thread as before.
-        await run.reply(channel, root, "debug")
+        await run.reply(channel, root, number_of(level, "debug"))
         await run.posted("its answer, in the thread", channel, root,
-                         lambda text: re.search(r"(Decided|Answered): debug", text))  # fmt: skip
+                         lambda text: "Decided: debug" in text)  # fmt: skip
+
+    # The notes file: it names files on this computer, so asked in the owner's own DM.
+    async def private():
+        dm = run.store_value("slack_self_dm")
+        if not dm:
+            return None
+        found = [one for one in await run.slack.dm_questions(dm, run.started)
+                 if "notes-b" in one["said"]]  # fmt: skip
+        return (dm, found[-1]) if found else None
+
+    dm, notes = await wait_for("the notes file, asked in the owner's own DM", private, 600, run.app)
+    log(f"asked privately: {notes['said']!r}")
+    assert f"/archives/{channel}/" in notes["said"], "a link to the thread"
+    assert not any("notes-b" in text for text in await run.posts(channel, root))
+    await run.reply(dm, notes["ts"], f"{number_of(notes['said'], 'notes-b')} \U0001f9ea")
+    await run.posted("Decided, in that message's thread", dm, notes["ts"],
+                     lambda text: "Decided: " in text and "notes-b" in text)  # fmt: skip
 
     async def done():
         task = await run.task_of(root)
         result = (task or {}).get("result") or ""
-        return task if task and task["status"] in FINISHED and "9090" in result else None
+        finished = task and task["status"] in FINISHED
+        return task if finished and "9090" in result and "notes-b" in result else None
 
-    await wait_for("its task finished with both", done, 900, run.app)
+    await wait_for("its task finished with all three", done, 900, run.app)
+    outcome = await run.posted("the outcome, in the thread", channel, root,
+                               lambda text: "9090" in text and "Decided" not in text,
+                               300)  # fmt: skip
+    log(f"the outcome: {outcome!r}")
     await run.no_loop()
 
 
@@ -344,6 +412,7 @@ async def rb(run: Real):
 
 
 SCENARIOS = {"RA": ra, "RB": rb}
+DEFAULT = ["RA"]  # RB's part is in RA: one reaction of the owner's.
 
 
 async def main() -> int:
@@ -352,7 +421,7 @@ async def main() -> int:
     if not token or not re.fullmatch(r"[CG][A-Z0-9]{6,}", channel):
         print("Set CHIEFOFSTAFF_SLACK_USER_TOKEN and LIVE_SLACK_CHANNEL (the test channel's id).")
         return 2
-    wanted = [name.upper() for name in sys.argv[1:]] or list(SCENARIOS)
+    wanted = [name.upper() for name in sys.argv[1:]] or DEFAULT
     slack = RealSlack(token, channel)
     await slack.start()
     live_e2e.PORT = PORT

@@ -31,6 +31,16 @@ asks you there, takes your replies with no emoji, and posts the outcome.
   only through Slack's reactions API, which the app had no scope for, so every reply waited on
   its card. Without the scope, Slack's own search (or a read, where only you can react) says
   it's yours.
+- **Plain to you, like you to others.** What Chief of Staff tells you in Slack (the ack, a
+  question, *Decided*, the outcome, an away notification) is short and plain, the point first.
+  A reply that goes out as you to others is written in your learned Slack style; one that reads
+  like an assistant or a report, or mentions Chief of Staff, waits on its card instead.
+- **Read from Slack's own JSON.** Who wrote and who reacted in a conversation are read with
+  Slack's Web API (the same token), not from its MCP server's text, whose reads quoted every
+  message and said reactions in another form: your "2" is option 2.
+- **Another question in like words is asked.** "Which log level should be written to
+  settings.txt?" was answered with the port's decision ("Which port should be written to
+  settings.txt?"); options none of which the decided choice had make it another question.
 - **Your own messages are never news.** Slack's search lists them with your mentions and in
   your own DM; only your reaction hands one over, so nothing is handled twice.
 - **It never reads itself as you.** It posts as you (your user token), so every message it posts

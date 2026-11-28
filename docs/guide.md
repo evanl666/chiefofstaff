@@ -251,8 +251,10 @@ it, Chief of Staff says so there, asks there what the task needs from you (numbe
 its recommendation: reply "2", the option's words, or your own words; "B1" when several are
 open), and posts the outcome. Your later replies in the thread need no emoji; only yours count,
 never anyone else's. When others are in the thread, questions come to your own Slack DM instead,
-with a link. An answer settles the same card Home shows, wherever you answer first. Replies to
-others fall back to a card when someone wrote since or one looks like it holds a secret.
+with a link. An answer settles the same card Home shows, wherever you answer first. What it
+tells you is short and plain; what it posts as you to others is in your own Slack style. Replies
+to others fall back to a card when someone wrote since, or one looks like it holds a secret or
+doesn't read like you.
 *Start Chief of Staff's messages with its name* (Automatic: on messages to you, not on replies to
 others) and *Watch only these channels* are in Settings → Connections → Slack.
 
