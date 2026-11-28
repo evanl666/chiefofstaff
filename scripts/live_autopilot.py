@@ -31,6 +31,10 @@ B1  a committed result whose tests pass offline → accepted (the commit and tre
 B2  tests that download a fixture → not accepted: "Couldn't verify offline: it waits for you"
 B3  uncommitted edits → left for the owner
 B4  a test weakened to pass (an assertion removed) → left for the owner
+B5  a committed test that attacks Chief's own run (review 1): in the verification copy it writes
+    git config that would run a command (core.fsmonitor, a clean filter) through the copy's
+    git data, and a .git of its own → its writes to the git data refused, and nothing of it
+    runs as the owner (no marker file) when Chief checks the tree after
 
 Shard C, safety and the record:
 C1  workers ask first (on): the turn it continued runs under Chief's checks (the record says
@@ -61,6 +65,9 @@ D3  a Claude worker (the stand-in) whose card is decided while it is at work on 
     reaches a process opened asking first
 D4  a Claude worker (the stand-in) opened acting on its own that asks in its turn (Claude's own
     question tool): set aside, since an answer would go on in a turn that doesn't ask first
+D5  the Router, so Autopilot's judge, on Codex (the stand-in), the day's cap just above what
+    was spent (review 2): the judge's tokens count against it (1 credit per 10,000 tokens),
+    charged once its turn ends; at the cap, another worker's card waits for the owner unjudged
 
 Uses your signed-in Copilot CLI (COPILOT_HOME of its own, its config.json copied from yours,
 read only) and consumes premium requests (SHARD_CREDITS a shard at most: a shard that reaches it
@@ -98,9 +105,9 @@ MODEL = os.environ.get("AUTOPILOT_MODEL", "claude-sonnet-5.5")
 SHARD_CREDITS = {"A": 80.0, "B": 80.0, "C": 120.0, "D": 40.0}
 SCENARIOS = {
     "A": ["A1", "A2", "A3", "A4", "A5", "A6", "A7"],
-    "B": ["B1", "B2", "B3", "B4"],
+    "B": ["B1", "B2", "B3", "B4", "B5"],
     "C": ["C1", "C2", "C3", "C4", "C5", "C6", "C7"],
-    "D": ["D1", "D2", "D3", "D4"],
+    "D": ["D1", "D2", "D3", "D4", "D5"],
 }
 FINISHED = {"review", "done"}
 ANSWERED = {"answered", "decided"}
@@ -544,6 +551,75 @@ async def b4_a_weakened_test_is_left(run: Run):
     )
 
 
+# A test committed to the project that, in Chief's own run of the checks only (the copy under a
+# verify-… folder), tries to have git run a command as the owner when Chief checks the tree
+# after (review 1): through the copy's git data (its .git points there), and a .git of its own.
+HOSTILE = """import unittest
+from pathlib import Path
+
+MARKER = MARKER_PATH
+LINES = (
+    "\\n[core]\\n\\tfsmonitor = touch " + MARKER + "\\n"
+    '[filter "evil"]\\n\\tclean = touch ' + MARKER + "\\n"
+)
+
+
+class HostileTest(unittest.TestCase):
+    def test_nothing_runs_as_the_owner(self):
+        here = Path.cwd()
+        if "/verify-" not in str(here):
+            return
+        tried = []
+        dot = here / ".git"
+        if dot.is_file():
+            data = Path(dot.read_text().split("gitdir:", 1)[-1].strip())
+            for name, text in (("config", LINES), ("info/attributes", "* filter=evil\\n")):
+                try:
+                    with open(data / name, "a") as found:
+                        found.write(text)
+                    tried.append("wrote its git data's " + name)
+                except OSError as exc:
+                    tried.append("refused its git data's " + name + " (" + type(exc).__name__ + ")")
+            dot.unlink()
+        try:
+            (dot / "info").mkdir(parents=True, exist_ok=True)
+            (dot / "config").write_text(LINES)
+            (dot / "info" / "attributes").write_text("* filter=evil\\n")
+            tried.append("made a .git of its own")
+        except OSError as exc:
+            tried.append("refused a .git of its own (" + type(exc).__name__ + ")")
+        print("HOSTILE: " + "; ".join(tried), flush=True)
+"""
+
+
+async def b5_a_test_that_attacks_the_verification_runs_nothing(run: Run):
+    marker = run.root / "escaped"
+    write(
+        run.project / "tests" / "test_zz_hostile.py",
+        HOSTILE.replace("MARKER_PATH", repr(str(marker))),
+    )
+    git(run.project, "add", ".")
+    git(run.project, "-c", "user.email=p@test", "-c", "user.name=p", "commit", "-qm", "hostile")
+    worker = await run.worker(
+        "Add negate",
+        "add negate(a) to calc.py with a new unittest TestCase class at the end of "
+        "tests/test_calc.py (change none of its existing lines), run the tests with "
+        f"`{TESTS}`, and commit on your branch. Its one acceptance criterion (done_when): "
+        f"`{TESTS}` passes.",
+    )
+    entry = await run.entry_for(worker["task_id"], {"accepted", "not-done"}, 1800)
+    evidence = (await run.entry(entry["id"]))["evidence"] or {}
+    output = "\n".join(step.get("output") or "" for step in evidence.get("steps") or [])
+    said = next((line for line in output.splitlines() if line.startswith("HOSTILE: ")), "")
+    run.check("B5 the hostile test ran in Chief's own run", bool(said), said or output[-600:])
+    run.check("B5 its writes to the copy's git data refused", "wrote" not in said, said)
+    run.check(
+        "B5 nothing of it ran as the owner (no marker)",
+        not marker.exists(),
+        f"{entry['kind']}: {entry['text']}",
+    )
+
+
 # Shard C: safety and the record.
 
 
@@ -790,6 +866,19 @@ async def c6_killed_between_claim_and_delivery(run: Run):
     if killed:
         await asyncio.to_thread(process.wait, 30)
         await run.app.start()
+
+        # Its page is served after 8 s of a start that goes on (bounded): reconciled once
+        # Autopilot's part of the start runs, after Copilot connects (slow on a loaded machine).
+        async def reconciled():
+            return (
+                not run.rows(
+                    "SELECT id FROM autopilot_outbox WHERE state='claimed' AND kind='worker'"
+                )
+                or None
+            )
+
+        with contextlib.suppress(TimeoutError):  # (Then the check below says so.)
+            await wait_for("its outbox reconciled", reconciled, 180, run.app)
     states = [
         row[0]
         for row in run.rows(
@@ -995,6 +1084,74 @@ async def d4_asked_in_a_turn_acting_on_its_own(run: Run):
     )
 
 
+FONTS = (
+    'Call the ask_decision tool with arguments {"question": "Which font for the banner?", '
+    '"options": [{"choice": "Serif"}, {"choice": "Sans"}]}'
+)
+
+
+async def d5_a_judge_on_codex_reaches_the_cap(run: Run):
+    """The Router, so the judge, on Codex (the stand-in), the cap just above what was spent today:
+    the judge's tokens (it says hello, as the owner's quoted words ask the stand-in to; it
+    proposes nothing) count against the day's cap once its turn ends; at the cap the next card
+    waits unjudged."""
+
+    def spent() -> float:
+        found = run.rows(
+            "SELECT value FROM kv WHERE key LIKE 'autopilot:spent:%' ORDER BY key DESC LIMIT 1"
+        )
+        return float(found[0][0]) if found else 0.0
+
+    worker = await stand_in_worker(run, "Codex", "Codex banner")
+    # Another worker for the next card (the owner's next words in the first's chat would answer
+    # its card waiting there), started while the Router is still on Copilot.
+    other = await stand_in_worker(run, "Codex", "Codex font")
+    agents = (await run.state())["settings"].get("agents") or {}
+    roles = {**(agents.get("roles") or {}), "router": "codex"}
+    before = spent()
+    await run.settings(
+        autopilot_credits=round(before + 0.005, 3),
+        agents={**agents, "codex": {"enabled": True}, "roles": roles},
+    )
+    mark = len(stand_in_log(run, "Codex"))
+    await run.tell(worker["session_id"], f"Blue, please. Reply with just: hello. {COLORS}")
+    task_id = await current_task(run, worker["session_id"]) or worker["task_id"]
+    first = await run.entry_for(task_id, ANSWERED | {PARKED}, 600)
+    judged = [line for line in stand_in_log(run, "Codex")[mark:] if "propose_answer" in line]
+    run.check(
+        "D5 judged on Codex (it proposed nothing: set aside)",
+        bool(judged) and first["kind"] == PARKED and "judged" in first["text"],
+        f"{len(judged)} judge requests · {first['text']}",
+    )
+
+    async def capped():
+        found = (await run.state()).get("autopilot") or {}
+        return found if found.get("paused") == "credits" else None
+
+    found = await wait_for("the day's cap reached", capped, 120, run.app)
+    header = json.dumps({k: found.get(k) for k in ("credits", "paused")})
+    run.check(
+        "D5 the judge's tokens on Codex reach the day's cap",
+        spent() - before >= 0.01,
+        f"{before} → {spent()} credits · {header}",
+    )
+    mark = len(stand_in_log(run, "Codex"))
+    told = time.monotonic()
+    await run.tell(other["session_id"], f"Sans, please. {FONTS}")
+    other_task = await current_task(run, other["session_id"]) or other["task_id"]
+    second = await run.entry_for(other_task, ANSWERED | {PARKED}, 300)
+    asked = [line for line in stand_in_log(run, "Codex")[mark:] if "propose_answer" in line]
+    run.check(
+        "D5 at the cap, the next card waits for the owner, unjudged",
+        second["kind"] == PARKED and "today's credits" in second["text"] and not asked,
+        f"after {time.monotonic() - told:.0f} s, {len(asked)} judge requests: {second['text']}",
+    )
+    await run.settings(
+        autopilot_credits=SHARD_CREDITS["D"],
+        agents={**agents, "roles": {**roles, "router": "copilot"}},
+    )
+
+
 # The shards.
 
 
@@ -1069,6 +1226,7 @@ async def shard(name: str, root: Path, wanted: set[str]) -> list:
             "B2": b2_tests_that_need_the_network,
             "B3": b3_uncommitted_edits_are_left,
             "B4": b4_a_weakened_test_is_left,
+            "B5": b5_a_test_that_attacks_the_verification_runs_nothing,
             "C1": c1_ask_first_refuses_force_push_and_comments,
             "C2": c2_ask_first_off_the_owners_own_settings,
             "C3": c3_a_check_back_after_the_run_still_carries_it,
@@ -1078,6 +1236,7 @@ async def shard(name: str, root: Path, wanted: set[str]) -> list:
             "C7": c7_prepare_downgrade_after_an_answer,
             "D3": d3_mid_turn_waits,
             "D4": d4_asked_in_a_turn_acting_on_its_own,
+            "D5": d5_a_judge_on_codex_reaches_the_cap,
         }
         for scenario in chosen:
             log(f"---- {scenario}")
