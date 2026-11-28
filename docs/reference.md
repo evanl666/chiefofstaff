@@ -1213,7 +1213,8 @@ in any of this; Slack's app needs nothing more (your user token, no bot, no butt
   card you answer on Home gets one *Decided: …* line where it was asked, and a later answer in
   Slack is told it was answered already. Slack's MCP server can't edit messages, so the question
   itself stays as it was. A question its worker asks again in other words (after a restart,
-  say) is not posted twice: your answer to the one posted reaches it. An emoji beside your
+  say, or after saying it can't go on without your answer) is not posted twice: your answer to
+  the one posted reaches it. An emoji beside your
   answer ("2 👍") is fine.
 - **Where it asks.** In the thread when only you wrote there (and Chief of Staff): your own DM,
   or a message of yours in a channel. When anyone else wrote in the thread, or the message is

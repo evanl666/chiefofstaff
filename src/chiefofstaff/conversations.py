@@ -1310,11 +1310,12 @@ class Conversations:
 
     def same_as_asked(self, conv: dict, ask: dict) -> bool:
         """An ask on the subject of a question asked there and still open, or one its worker
-        asks again in other words (the question it went on without, after a restart say: the
-        same options, or its words in the new): not asked twice. The question asked is the new
-        one's now, so the owner's answer reaches the newest ask; the ledger answers the others on
-        its subject, and a question its worker asked again leaves Needs you, as the new one takes
-        its place (Asks.drop_went_on)."""
+        asks again in other words (a question on its task, which it went on without after a
+        restart say, or reported it can't go on without: the same options, or its words in the
+        new): not asked twice. The question asked is the new one's now, so the owner's answer
+        reaches the newest ask; the ledger answers the others on its subject, and a question its
+        worker asked again leaves Needs you, as the new one takes its place
+        (Asks.drop_went_on)."""
         ledger = self.runtime.ledger
         subject = (ledger.subject(ask["subject_id"]) or {}).get("id")
         shown = self.asked(ask)
@@ -1329,12 +1330,10 @@ class Conversations:
             again = bool(
                 row["task_id"] == ask["task_id"]
                 and row["session_id"] == ask["session_id"]
-                # Gone on without it and asked in other words; or, while it stands (asked
-                # again at once after a restart, live S6), in the very same words.
-                and (
-                    (kept.get("went_on") and self.similar(posted, shown))
-                    or self.identical(posted, shown)
-                )
+                # A question on its task (gone on without, or reported blocked on it) asked
+                # in other words (stand-in live S6: blocked, then its card); or, while it
+                # stands (asked again at once after a restart, live S6), in the very same words.
+                and ((bool(kept) and self.similar(posted, shown)) or self.identical(posted, shown))
             )
             if not (same or again):
                 continue

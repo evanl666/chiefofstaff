@@ -53,7 +53,6 @@ from chiefofstaff.sources.slack import (
     entities,
     message_keys,
     plain,
-    unattributed,
 )
 from chiefofstaff.store import Store
 
@@ -341,7 +340,8 @@ async def ra(run: Real):
     # Sent through Slack's MCP server, as live: Slack keeps it as "2 *Sent using* <@app>".
     await run.reply(channel, root, number_of(port, "9090"), mcp=True)
     decided = await run.posted("Decided: 9090", channel, root, lambda text: "Decided: 9090" in text)
-    assert "Sent using" not in unattributed(decided), decided
+    # Slack's own attribution of Chief of Staff's post at most: never the answer's, echoed.
+    assert decided.count("Sent using") <= 1, decided
 
     # The log level: a restart while it waits, then answered on Home.
     level = await run.posted("the log level, asked in the thread", channel, root,

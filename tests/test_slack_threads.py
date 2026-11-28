@@ -1119,6 +1119,49 @@ async def test_the_same_question_asked_again_at_once_is_not_posted_twice(world):
     assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}
 
 
+async def test_a_question_reported_and_asked_again_in_other_words_after_a_restart_is_asked_once(
+    world,
+):
+    """Stand-in live S6 (0.1.62): after a restart its worker reported it was blocked on the
+    owner's choice, with the question's options, then (told to by the Router) asked again with
+    a question card in other words: the question posted is still the one asked, neither is
+    posted again, and the owner's "2" reaches the new card; nothing is left under Needs you."""
+    note = world.workspace.post(SELF_DM, OWNER, "Pick a port")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    request = {"question": "Which port: 8080 or 9090?", "choices": ["8080", "9090"]}
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(request, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round()
+    asked = len(world.thread(note))
+    world.runtime.asks.requests.clear()  # A restart.
+    world.runtime.asks.expire_requests()
+    asking.cancel()
+    await world.round()
+    world.runtime.asks.record_question(
+        worker["session_id"], "I haven't written port.txt yet. The owner's answer was lost when "
+        "Chief of Staff restarted, so I won't guess.", worker["task_id"], kind="blocked",
+        why="Only the owner can pick the port.", options=["8080", "9090"],
+        next_step="Write the chosen port into port.txt.",
+    )  # fmt: skip
+    await world.round()
+    again = {"question": "Which port should I use?", "choices": ["8080", "9090"]}
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(again, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round(2)
+    assert len(world.thread(note)) == asked, world.thread(note)[asked:]
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}
+    assert world.thread(note)[-1] == f"{HEADER}Decided: 9090"
+    assert world.runtime.asks.session_questions(worker["session_id"]) == []
+
+
 async def test_with_reactions_read_a_reaction_is_read_as_the_owners_anywhere(tmp_path, monkeypatch):
     """The token has reactions:read (Slack's auth.test says so): in a channel others are in too
     (live #cos-test, with the owner's other account), the owner's reaction is found between
