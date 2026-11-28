@@ -917,6 +917,8 @@ async def test_the_router_telling_the_task_at_work_on_it_makes_it_its_conversati
     await world.hand_over(note)
     [event] = inbound(world, delegated=True)
     assert "already works on" not in event["meta"]["prompt"]
+    assert "no worker needs Slack access for that" in event["meta"]["prompt"]
+    assert "never cancel it for another" in event["meta"]["prompt"]
     world.runtime.states[world.router].turn_delegated = conversations_module.threads.slack_asked(
         event["meta"]["prompt"], delegated=True
     )

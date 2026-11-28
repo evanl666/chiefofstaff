@@ -1699,13 +1699,23 @@ class SlackSource:
                     "acknowledges it there, and posts what the task asks them). Start no other "
                     "task for it; anything new for it goes to that task (message_session).\n"
                 )
+        conversing = ""
+        if talks and talks.enabled():
+            # Live S8 (stand-in): told so only by its rules, the Router still replaced a worker
+            # at work on it with one "that can follow the Slack thread".
+            conversing = (
+                "Chief of Staff posts in its thread for whichever task takes it up (the ack, "
+                "what the task asks the owner, the outcome): no worker needs Slack access for "
+                "that. A task already at work on what it asks (one asked on Home too) keeps it: "
+                "tell that task with message_session; never cancel it for another.\n"
+            )
         return bool(
             await self.host.on_trigger(
                 "slack",
                 [f"{DELEGATED}{stamp}" for stamp in fresh],
                 f"The owner reacted with :{emoji}: to {len(fresh)} Slack message(s), handing them "
                 f"to you (new ts: {', '.join(fresh)}). Each one's text is quoted under its Slack "
-                "line.\n" + keys_line + working + "\n" + body,
+                "line.\n" + keys_line + working + conversing + "\n" + body,
                 said,
                 kind="delegated",
             )
