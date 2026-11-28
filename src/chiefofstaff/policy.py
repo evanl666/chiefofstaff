@@ -5671,6 +5671,12 @@ GH_FLAGS = frozenset({"-h", "--help", "--version"})
 GH_HELP = frozenset({"-h", "--help"})
 GH_HEAD = frozenset({"-H", "--head"})
 GH_FOREIGN_HEAD = "a pull request from a branch that is not one of yours"
+GH_KEY_ELSEWHERE = (
+    "the owner's token (`gh auth token`) given to more than gh's reads (as another of the "
+    "owner's accounts, put GH_TOKEN=$(gh auth token --user <login>) right before each gh "
+    "command that reads)"
+)
+GH_SHOWS_KEYS = "a command that prints the owner's tokens (`gh auth status --show-token`)"
 GH_UNCHECKED = (
     "a line that runs gh in a way that can't be checked (run gh's command directly, any "
     "variable in it quoted)"
@@ -5747,6 +5753,10 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     command = path[1]
     if group == "pr" and command == "create":
         return gh_pr_create(words, own)
+    if group == "auth" and command == "token":
+        return GH_KEY_ELSEWHERE
+    if group == "auth" and command == "status" and shows_token(rest):
+        return GH_SHOWS_KEYS
     if (group, command) in GH_NESTED_READS:
         if len(path) == 2 or path[2] in GH_NESTED_READS[(group, command)]:
             return None
@@ -5756,6 +5766,21 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     if rest and all(word in GH_HELP for word in rest):
         return None  # (Its help only.)
     return f"`gh {group} {command}` may write to GitHub as the owner (a worker's gh only reads)"
+
+
+def shows_token(words: Iterable[str]) -> bool:
+    """Whether `gh auth status` is told to print the tokens (`-t`, `--show-token`, `-at`)."""
+    for word in words:
+        name, _, value = word.partition("=")
+        if name == "--show-token" and value.lower() not in {"false", "0", "f"}:
+            return True
+        if word[:1] == "-" and word[1:2] != "-":
+            for letter in word[1:]:
+                if letter == "t":
+                    return True
+                if letter in "hq":  # (Its value follows: `-hgithub.com`.)
+                    break
+    return False
 
 
 def gh_pr_create(words: list[str], own: frozenset[str]) -> str | None:
@@ -6762,25 +6787,143 @@ def floor_denial(
 
 
 # gh as another of the owner's accounts, as Chief of Staff's own instructions say
-# (prompts.py): `GH_TOKEN=$(gh auth token --user <login>) gh …`. The token goes to that gh
-# only, whose words are read as gh's: read so, the token as a value; not where the line
-# defines gh or sets PATH, nor for any other program (`T=$(gh auth token)`, `export`).
+# (prompts.py): `GH_TOKEN=$(gh auth token --user <login>) gh …`, or the token exported for
+# the gh commands after it (`export GH_TOKEN=$(…); gh pr view 1; gh pr diff 1`). The token
+# reaches gh's reads only, whose words are read as gh's (read so, the token as a value): not
+# where the line defines gh or sets PATH, nor any other program (`T=$(gh auth token)`, `keel`
+# given it), nor a gh that could hand it on (token_kept).
 GH_TOKEN_FOR_GH = re.compile(
     r"(?<![\w$])(GH_TOKEN|GITHUB_TOKEN)=(\"?)\$\(\s*gh\s+auth\s+token"
-    r"((?:\s+(?:--user|-u|--hostname|-h)(?:=|\s+)[A-Za-z0-9._-]+)*)\s*\)\2(?=[ \t]+gh[ \t])"
+    r"((?:\s+(?:--user|-u|--hostname|-h)(?:=|\s+)[A-Za-z0-9._-]+)*)\s*\)\2"
+    r"(?=[ \t]+gh[ \t]|[ \t]*(?:;|&&|\n|$))"
 )
+GH_KEY_GIVEN = "gh-auth-token-for-gh"
+GH_TOKEN_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN"})
 GH_REDEFINED = re.compile(
     r"\bfunction\s+gh\b|(?<![\w-])gh\s*\(\s*\)|\b(?:alias|unalias|enable|hash)\b|\bPATH\+?="
 )
+# What reads the token itself (`$GH_TOKEN`, `${!name}`), and what makes gh or what it runs
+# hand it on: the variables that point gh, git, a pager or a proxy elsewhere, or load code
+# into a program (set in the line, they'd reach gh); the shell's commands that set them
+# (export, source, eval…) or print what it runs (`set -x`).
+GH_TOKEN_READ = re.compile(r"\$\{?[#!]?(?:GH_TOKEN|GITHUB_TOKEN)\b|\$\{!")
+GH_TOKEN_ENV = re.compile(
+    r"(?:GH|GITHUB|GIT|GO|SSL|SSH|CURL|XDG|LD|DYLD|LESS|NODE|PYTHON|BASH)\w*|\w*(?i:proxy)\w*"
+    r"|PATH|HOME|PAGER|MANPAGER|EDITOR|VISUAL|BROWSER|ENV|SHELL|SHELLOPTS|IFS|PS4|TERM|TMPDIR"
+    r"|PROMPT_COMMAND|NO_COLOR|CLICOLOR\w*"
+)
+GH_TOKEN_SHELL = frozenset({
+    "export", "declare", "typeset", "readonly", "local", "source", ".", "eval", "exec", "set",
+    "shopt", "trap", "env", "printenv", "compgen", "read", "mapfile", "readarray",
+})  # fmt: skip
+GH_TOKEN_SET = re.compile(r"[+-][euo]+|pipefail|errexit|nounset")  # (`set -euo pipefail`.)
+# What may run where the token is exported: gh's reads (gh_keeps_token), and programs that
+# only print or count text they're given (none reads a variable, runs one, or is given one).
+GH_TOKEN_TEXT = frozenset({
+    "head", "tail", "grep", "egrep", "fgrep", "wc", "cut", "uniq", "sort", "tr", "nl",
+    "column", "cat", "echo", "printf", "true", "false", ":", "sleep", "test", "[", "cd",
+    "unset",
+})  # fmt: skip
+# The shell's words around commands (`if gh …; then echo …; fi`, `for n in 1 2; do`).
+SHELL_KEYWORDS = frozenset(
+    {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "!", "{", "}"}
+)
+# What gh hands its environment on to (git, an extension, an alias, a codespace, a browser),
+# or prints the token from: not given the token. gh's jq reads the environment (`env`,
+# `$ENV`).
+GH_TOKEN_RUNS = frozenset({
+    "auth", "extension", "ext", "alias", "codespace", "config", "copilot", "preview", "browse",
+})  # fmt: skip
+GH_WEB = frozenset({"-w", "--web"})
+GH_JQ_ENV = re.compile(r"\$ENV\b|(?<![\w.$\"-])env\b")
 FORCE_ELSEWHERE = "a force push to a branch that is not one of yours"
 
 
 def token_for_gh(command: str) -> str:
-    """A line with each `GH_TOKEN=$(gh auth token --user <login>) gh` read as gh given a token
-    (GH_TOKEN_FOR_GH); as it is where the line could make `gh` another program."""
-    if "auth" not in command or GH_REDEFINED.search(command):
+    """A line with the token `$(gh auth token --user <login>)` read as a value where it goes
+    to gh's reads only (GH_TOKEN_FOR_GH, token_kept); as it is anywhere else, where it is
+    refused (`gh auth token`), or where the line could make `gh` another program."""
+    if "auth" not in command or GH_REDEFINED.search(command) or GH_TOKEN_READ.search(command):
         return command
-    return GH_TOKEN_FOR_GH.sub(r"\1=\2token\2", command)
+    given = GH_TOKEN_FOR_GH.sub(rf"\1=\2{GH_KEY_GIVEN}\2", command)
+    return given if given != command and token_kept(given) else command
+
+
+def token_kept(line: str) -> bool:
+    """Whether the token, where this line gives it (GH_KEY_GIVEN), reaches only gh commands
+    that read and can't hand it on: the gh it is set for (`GH_TOKEN=… gh`), and once the
+    line exports it, every command after (gh's reads, programs that print text only). No
+    command of the line changes what reaches those (GH_TOKEN_SHELL, GH_TOKEN_ENV)."""
+    try:
+        commands = line_commands(line)
+    except TooComplexError:
+        return False
+    exported = False
+    for words, rest in commands:
+        body = list(words)
+        while body and body[0] in SHELL_KEYWORDS:
+            body.pop(0)
+        lead: dict[str, str] = {}
+        while body and (isinstance(body[0], Assignment) or ASSIGNMENT.match(body[0])):
+            name, _, value = body.pop(0).partition("=")
+            lead[name.rstrip("+")] = value
+        token = {name for name, value in lead.items() if GH_KEY_GIVEN in value}
+        program = body[0] if body else ""
+        if program == "export" and not lead and len(body) == 2:
+            name, _, value = body[1].partition("=")
+            if name in GH_TOKEN_NAMES and value == GH_KEY_GIVEN:
+                exported = True  # (`export GH_TOKEN=$(gh auth token …)`: for what follows.)
+                continue
+        if any(GH_KEY_GIVEN in word for word in body) or token - GH_TOKEN_NAMES:
+            return False  # (The token as another program's word, or another variable's.)
+        if not body:  # (Assignments only, which stay set; `done`, `fi`.)
+            if any(GH_TOKEN_ENV.fullmatch(name) for name in set(lead) - GH_TOKEN_NAMES):
+                return False
+            exported |= bool(token)  # (`GH_TOKEN=…; gh`: a GH_TOKEN exported already.)
+            continue
+        if words[:1] == ("for",):
+            continue  # (Its values; what they substitute is read as a command of its own.)
+        if program in GH_TOKEN_SHELL and not (
+            program == "set" and all(GH_TOKEN_SET.fullmatch(word) for word in body[1:])
+        ):
+            return False
+        if not (token or exported):
+            continue  # (The token reaches no command of this one.)
+        if set(lead) - GH_TOKEN_NAMES or list(rest) != body:
+            return False  # (`HTTPS_PROXY=… gh`, `env … gh`, `nice gh`: what it runs, changed.)
+        if program == "gh":
+            if not gh_keeps_token(body[1:]):
+                return False
+        elif (
+            token
+            or program not in GH_TOKEN_TEXT
+            or any(word.startswith("--compress") or "/proc" in word for word in body)
+        ):
+            return False  # (`sort --compress-program`; `cat /proc/self/environ`.)
+    return True
+
+
+def gh_keeps_token(words: Iterable[str]) -> bool:
+    """Whether gh, given the owner's token, keeps it: it runs no other program that gets it
+    (GH_TOKEN_RUNS; `gh pr checkout` runs git in the worker's own checkout, its hooks; git's
+    options past `--` for a clone; a browser) and its jq reads no environment (GH_JQ_ENV)."""
+    words = list(words)
+    path, _ = gh_path(words)
+    if (path[:1] and path[0] in GH_TOKEN_RUNS) or path[:2] == ["pr", "checkout"]:
+        return False
+    if (path[1:2] == ["clone"] and "--" in words) or GH_WEB & set(words):
+        return False
+    for at, word in enumerate(words):
+        if word.startswith("--jq="):
+            value = word[5:]
+        elif word == "--jq" or (word[:1] == "-" and word[1:2] != "-" and "q" in word):
+            value = word[word.index("q") + 1 :] if word != "--jq" else ""
+            value = value or (words[at + 1] if at + 1 < len(words) else "")
+        else:
+            continue
+        if GH_JQ_ENV.search(value):  # (`-q env.GH_TOKEN`, `-iq '$ENV'`, `--jq=env`.)
+            return False
+    return True
 
 
 def floor_line(

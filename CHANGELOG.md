@@ -25,9 +25,10 @@ worker's `gh` only reads.
   `gh run view`, `gh repo clone`, `gh api` reads, …), and `gh pr create` from a branch of the
   worker's own (one the same line makes too). Any other gh command, an extension's or an
   alias's too, is refused and the worker asks you. That includes `gh pr edit` and `gh pr ready`
-  on its own PR, and `gh auth token`, but for the one use Chief of Staff gives workers for your
-  other GitHub account: `GH_TOKEN=$(gh auth token --user <account>) gh …`, where the token goes
-  to that gh command only. gh run another way is read the same: through `sh -c`, `xargs`, `uv run`,
+  on its own PR, `gh auth status --show-token`, and `gh auth token`, but for the one use Chief
+  of Staff gives workers for your other GitHub account: `GH_TOKEN=$(gh auth token --user
+  <account>) gh …`, or the token exported for the gh commands after it, where it reaches gh's
+  reads only (not a tool, a proxy the line sets, or gh's `--jq env`). gh run another way is read the same: through `sh -c`, `xargs`, `uv run`,
   `git rebase -x`, `git -c core.pager=…`, or inline code (`python3 -c`, `node -e`, awk's
   `system()`). `gh api`'s options are read as gh reads them (`-fname=x` is a field, so a
   POST), and a GraphQL query taken from a file or a variable counts as a write.

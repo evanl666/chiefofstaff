@@ -1587,9 +1587,10 @@ MCP server, force-push, delete or rewrite a branch that isn't its own (`--force-
 A worker's `gh` runs only gh's commands that read (`gh pr view|list|checks|diff`, `gh run
 view`, `gh repo view|clone`, `gh api` reads, …) and `gh pr create` from a branch of its own;
 any other gh command (`gh repo delete|edit`, `gh release create`, `gh secret set`, `gh pr
-edit`, `gh auth token`, an extension's or an alias's) is refused. For your other GitHub
-account, a worker's gh is given that account's token the way Chief of Staff tells it
-(`GH_TOKEN=$(gh auth token --user <account>) gh …`), for that gh command only. Chief of Staff
+edit`, `gh auth token`, `gh auth status --show-token`, an extension's or an alias's) is
+refused. For your other GitHub account, a worker's gh is given that account's token the way
+Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`, or exported for the
+gh commands after it), for gh's reads only: never another program, nor what gh runs. Chief of Staff
 refuses it and the worker asks you, or hands you the text as a draft to approve. Its own
 branches it pushes to as it likes: the `chief/…` ones Chief of Staff makes, and one it made
 itself in its own folder (a clone in its workspace, its worktree) and pushed; never one it
