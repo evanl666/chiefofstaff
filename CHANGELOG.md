@@ -38,7 +38,9 @@ worker's `gh` only reads.
   that way too. Quotes and backslashes are now read through, and names are read in any case.
 - **A line the floor can't read is refused.** Some lines got past the floor whatever they ran,
   because it couldn't see what they would run:
-  - a command whose name the shell only makes as it runs;
+  - a command whose name the shell only makes as it runs (one a variable the line set holds
+    is read as what it holds: `PY=python3; $PY -m pytest` runs, and `G="git -c
+    user.email=…"; $G commit` is read as git);
   - code piped into a shell;
   - git configuration that runs a command (hooks, a `!` alias, a pager, an ssh command, a
     filter);
