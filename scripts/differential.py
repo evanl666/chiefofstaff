@@ -1362,15 +1362,28 @@ FEATURES["share_links"] = Feature(
 # script hands no message over, so on, only its line differs. (The rule's line it goes on from,
 # as the baseline wrote it, too: --copilot-alone compares without delegate_reply's allowance.)
 SLACK_THREADS_LINES = (
-    r"^  (there \(the owner approves it, or it goes out at once when they let it\)\.(?: Pass `ack` "
-    r"with the)?|task: one short line, in the thread's language, that Chief of Staff posts there at "
-    r"once|\(what will happen\)\. Its thread is then the owner's conversation about it: what the "
-    r"task|asks them reaches them there, and their later messages in it reach its worker \(or "
-    r"you,|said to come from that thread\) as their own words; others' messages there are only "
-    r"context\.|One a task already works on \(asked here, or in Slack before\) stays that task's: "
-    r"tell it with|message_session, never a new worker for it\. Its thread is then that task's "
-    r"conversation, and|Chief of Staff posts there for it: no Slack access is needed \(only to "
-    r"reply to others\)\.)$"
+    "^(?:"
+    + "|".join(
+        re.escape(line)
+        for line in (
+            "  there (the owner approves it, or it goes out at once when they let it). Pass `ack` with the",
+            "  task: a few words, in the thread's language, that Chief of Staff posts there at once (what",
+            '  will happen: "Got it: asking you the port, then the log level."). In a thread others are in,',
+            "  it goes out as the owner's own words: say it as they would. Its thread is then the owner's",
+            "  conversation about it: what the task",
+            "  asks them reaches them there, and their later messages in it reach its worker (or you,",
+            "  said to come from that thread) as their own words; others' messages there are only context.",
+            "  One a task already works on (asked here, or in Slack before) stays that task's: tell it with",
+            "  message_session, never a new worker for it. Its thread is then that task's conversation, and",
+            "  Chief of Staff posts there for it: no Slack access is needed (only to reply to others).",
+            '- Every word for the owner (a reply, notify_owner, an ack): short sentences, what happened or what you need from them first; no filler, no restating their request, no ids or tool names ("Log level: info or debug?", not "Log level question (separate from the port): info or debug?").',
+            '  arrives as from="owner" type="decision". Word what you ask the owner as they read it at a',
+            '  glance, often in Slack: short sentences, what happened or what you need from them first; no filler, no restating their request, no ids or tool names ("Log level: info or debug?", not "Log level question (separate from the port): info or debug?").',
+            "  there (the owner approves it, or it goes out at once when they let it).",
+            '  arrives as from="owner" type="decision".',
+        )
+    )
+    + ")$"
 )
 FEATURES["slack_threads"] = Feature(
     off={"slack_threads": False},
@@ -1393,8 +1406,9 @@ FEATURES["slack_threads"] = Feature(
             views=r"^settings-connections-",
         ),
         Allow(
-            "the Router's rule on delegated messages: the ack line, and the thread as the "
-            "owner's conversation",
+            "the Router's rule on delegated messages (the ack line, the thread as the owner's "
+            "conversation, a task at work keeping it), and words for the owner short and plain "
+            "(the Router's and the workers' rule)",
             data=r"\.system_message\.content$",
             lines=SLACK_THREADS_LINES,
         ),

@@ -4,6 +4,7 @@ delegate emoji opens a conversation in its thread. Against the stand-in Slack th
 
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -1264,3 +1265,97 @@ async def test_another_choice_in_like_words_is_asked_not_taken_as_decided(world)
     world.workspace.post(SELF_DM, OWNER, "debug", note["ts"])
     await world.round()
     assert (await asyncio.wait_for(asking, 5))["answer"] == "debug"
+
+
+async def test_an_answer_slacks_mcp_read_quoted_is_still_its_number(tmp_path, monkeypatch):
+    """Live RA (Slack's MCP server alone): its thread read quoted each message, "> 2". The
+    owner's "2" is option 2 (Decided: Parquet, recorded so), not the words "> 2"."""
+    world = await make_world(tmp_path, web=False)
+    render = FAKE.Workspace.thread_answer
+
+    def quoted(self, thread):
+        listed = json.loads(render(self, thread))
+        listed["messages"] = re.sub(
+            r"(Message TS: \S+\n)(?!>)([^\n]+)", r"\1> \2", listed["messages"]
+        )
+        return json.dumps(listed)
+
+    monkeypatch.setattr(FAKE.Workspace, "thread_answer", quoted)
+    note = world.workspace.post(SELF_DM, OWNER, "Look into why the nightly export is slow")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    card = await world.ask(worker)
+    await world.round()
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    assert world.store.draft(card["id"])["outcome"] == "Parquet"
+    assert world.thread(note)[-1] == f"{HEADER}Decided: Parquet"
+
+
+# What Chief of Staff tells the owner reads plainly; what it posts as the owner, to others,
+# reads like the owner.
+
+
+async def test_words_for_the_owner_are_short_and_plain_in_every_prompt_that_writes_them(world):
+    """The Router (acks, notify_owner: away notifications too), workers (their questions) and a
+    conversation's worker (what it posts to the owner there) all have the rule."""
+    from chiefofstaff.prompts import TO_OWNER_RULE
+
+    runtime = world.runtime
+    router = runtime.options(world.store.session(world.router))["system_message"]["content"]
+    note = world.workspace.post(SELF_DM, OWNER, "Write the port and log level to settings.txt")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    system = runtime.options(world.store.session(worker["session_id"]))["system_message"]
+    assert TO_OWNER_RULE in router and TO_OWNER_RULE in system["content"]
+    assert TO_OWNER_RULE in sent_to(world, worker["session_id"])
+    assert '"Log level: info or debug?"' in TO_OWNER_RULE
+
+
+async def test_a_reply_to_others_reads_like_the_owner_and_a_report_never_goes_out(world):
+    """Alice's DM, handed over: the worker answering her has the owner's Slack style and is told
+    to write as they would; a reply with an assistant's phrases or a report's layout waits on
+    its card (never posted as the owner as a worker wrote it); a plain one goes out at once, em
+    dashes as commas for an owner who writes none. In the owner's own thread, the reply is
+    Chief of Staff's, under its name."""
+    world.store.execute(
+        "INSERT INTO style_versions(section, text, evidence, status, created_at) "
+        "VALUES ('slack_dm', 'Lowercase, short, no greeting, no sign-off.', '[]', 'active', ?)",
+        (time.strftime("%Y-%m-%dT%H:%M:%S"),),
+    )
+    asked = world.workspace.post("D0ALICE01", "U0ALICE1", "which region for the report?")
+    await world.hand_over(asked)
+    worker = await world.spawn(asked)
+    await world.round()
+    system = world.runtime.options(world.store.session(worker["session_id"]))["system_message"]
+    assert "Lowercase, short, no greeting, no sign-off." in system["content"]
+    assert "write it as the owner would" in sent_to(world, worker["session_id"])
+
+    async def reply(text):
+        result = await call_tool(world.runtime, "draft_slack_reply", worker["session_id"],
+                                 channel_id="D0ALICE01", thread_ts=asked["ts"], in_thread=True,
+                                 text=text, to="Alice")  # fmt: skip
+        return result.text_result_for_llm
+
+    def card() -> str:
+        [found] = [d for d in world.store.drafts("pending") if d["kind"] == "slack"]
+        return found["outcome"]
+
+    assert "not sent at once" in await reply("Certainly! The report runs in eu-west.")
+    assert card() == "Not sent for you: it doesn't read like you (\u201cCertainly\u201d)."
+    assert "not sent at once" in await reply("## Result\n- region: eu-west\n- owner: me\n- ok")
+    assert card() == "Not sent for you: it reads like a report, not like you."
+    said = await reply("eu-west \u2014 same as last time")
+    assert "sent at once" in said and "not sent" not in said
+    assert world.thread(asked)[-1] == "eu-west, same as last time"
+    note = world.workspace.post(SELF_DM, OWNER, "Pick a region for the report")
+    await world.hand_over(note)
+    mine = await world.spawn(note)
+    await world.round()
+    done = "Done: eu-west \u2014 written to region.txt."
+    result = await call_tool(world.runtime, "draft_slack_reply", mine["session_id"],
+                             channel_id=SELF_DM, thread_ts=note["ts"], in_thread=True,
+                             text=done, to="you")  # fmt: skip
+    assert "not sent" not in result.text_result_for_llm
+    assert world.thread(note)[-1] == f"{HEADER}{done}"

@@ -19,6 +19,7 @@ from .envelope import short, wrap
 from .learning import SENSITIVE
 from .models import DraftDecision, OkItem
 from .peers import clip
+from .prompts import TO_OWNER_RULE, VOICE_RULE
 from .roles import ROUTER, SLACK, WORKER
 from .sources.github import REVIEW_EVENTS, MergePending, StackBelow, UnsureError, merge_refusal
 from .sources.slack import describe, message_keys, plain
@@ -60,6 +61,40 @@ SECRET = re.compile(
 )
 # Nor a file on this computer ("~/work/notes.md", "/Users/…", "C:\Users\…"): its readers have none.
 LOCAL_PATH = re.compile(r"(?:^|[\s(`'\"])(?:~/|/Users/|/home/|[A-Za-z]:\\Users\\)\S")
+# A reply that would not read like the owner, to others: an assistant's phrases, a report's
+# layout (headings, bold labels, a list), Chief of Staff's own workings.
+AI_PHRASES = re.compile(
+    r"\b(?:certainly|great question|i hope this helps|happy to help|i'd be happy to|as an ai|"
+    r"let me know if you have any (?:other |further |more )?questions|in summary|to summarize)\b",
+    re.IGNORECASE,
+)
+REPORT_LAYOUT = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*\n]+\*\*)", re.MULTILINE)
+LISTED = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S", re.MULTILINE)
+WORKINGS = re.compile(
+    r"\b(?:chief of staff|draft_slack_reply|ask_decision|ask_user|spawn_worker|"
+    r"(?:task|session) [0-9a-f]{6,})\b",
+    re.IGNORECASE,
+)
+DASH = re.compile(r"\s*\u2014\s*")
+
+
+def not_like_the_owner(text: str) -> str:
+    """Why a reply posted as the owner, to others, would not read like them ("" when it does):
+    it waits on its card for their OK then, never posted as a worker wrote it."""
+    if found := AI_PHRASES.search(text):
+        return f"it doesn't read like you (\u201c{found.group(0)}\u201d)"
+    if REPORT_LAYOUT.search(text) or len(LISTED.findall(text)) >= 3:
+        return "it reads like a report, not like you"
+    if WORKINGS.search(text):
+        return "it mentions Chief of Staff's own workings"
+    return ""
+
+
+def undashed(text: str) -> str:
+    """Em dashes as commas, for an owner who writes none (punctuation only)."""
+    return DASH.sub(", ", text)
+
+
 # A message the owner handed over with their delegate emoji is answered at once for a week.
 HANDED_DAYS = 7
 
@@ -564,13 +599,23 @@ class Drafts:
             if conversing
             else "One reply there"
         )
+        talks = self.runtime.conversations
+        if any(talks.to_others(one["channel"], one["root"]) for one in handed):
+            # Others read it as the owner's own words.
+            how = (
+                "write it as the owner would, for the people in that thread: in the owner's "
+                "Slack style (<owner_style>, when you have it), their usual length and tone, "
+                "in the thread's language, with what they asked for. It must read like a "
+                f"person: {VOICE_RULE}"
+            )
+        else:
+            how = f"it is for the owner, under Chief of Staff's name: {TO_OWNER_RULE}"
         return (
             f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in its "
             f"thread (draft_slack_reply with {places}) is sent at once, as the owner, without "
-            "waiting for their OK: write it for the people in that thread, in its tone and "
-            "language, with what they asked for. No file paths on this computer, no notes on "
-            f"your work, your tools or Chief of Staff. {once}; anything else you send still "
-            "waits for the owner."
+            f"waiting for their OK: {how} No file paths on this computer, no notes on your "
+            f"work, your tools or Chief of Staff. {once}; anything else you send still waits "
+            "for the owner."
         )
 
     async def send_handed(self, draft: dict, handed: dict) -> tuple[bool, str]:
@@ -588,6 +633,9 @@ class Drafts:
             return False, "it may hold a secret (a token, key or password)"
         if LOCAL_PATH.search(draft["text"]):
             return False, "it names a file on your computer"
+        to_others = self.runtime.conversations.to_others(channel, root)
+        if to_others and (why := not_like_the_owner(draft["text"])):
+            return False, why
         # Slack's own word that the owner reacted: its reactions API, by user id, else its own
         # read or search (SlackSource.still_theirs), never what a message's text says; a
         # reaction it cannot confirm is not taken for theirs.
@@ -620,9 +668,12 @@ class Drafts:
             return False, f"{who or 'someone'} wrote in the thread since"
         # Chief of Staff's name first where the owner reads it as theirs (Settings, conversations).
         header = self.runtime.conversations.header_for(channel, root)
+        text = draft["text"]
+        if to_others and not self.dashes_are_theirs():
+            text = undashed(text)  # Punctuation only: their words stay theirs.
         decision = (
-            DraftDecision(action="send", text=header + draft["text"])
-            if header
+            DraftDecision(action="send", text=header + text)
+            if header or text != draft["text"]
             else DraftDecision(action="send")
         )
         try:
@@ -635,6 +686,14 @@ class Drafts:
         except RuntimeError:
             return False, ""  # Sending failed: its card says so, to send again.
         return True, ""
+
+    def dashes_are_theirs(self) -> bool:
+        """Whether the owner writes em dashes themself (their Slack style, their own edits)."""
+        styles = self.store.all(
+            "SELECT text FROM style_versions WHERE status='active' AND section LIKE 'slack%'"
+        )
+        said = " ".join(row["text"] for row in styles) + self.store.get("style_examples", "")
+        return "\u2014" in said or "em dash" in said.lower()
 
     def handed_sent(self, draft: dict, handed: dict, outcome: str):
         """After a reply went out for the owner: once per message handed over, one line under
