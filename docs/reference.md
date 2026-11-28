@@ -1590,11 +1590,15 @@ any other gh command (`gh repo delete|edit`, `gh release create`, `gh secret set
 edit`, `gh auth token`, `gh auth status --show-token`, an extension's or an alias's) is
 refused. For your other GitHub account, a worker's gh is given that account's token the way
 Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`, or exported for the
-gh commands after it), for gh's reads only: never another program, nor what gh runs. Chief of Staff
+gh commands after it), for gh's reads only, and for git only in a repository the same line
+clones: never another program, nor what gh runs. Reading the credentials git or the keychain
+keep for GitHub (`git credential fill`) is refused. Chief of Staff
 refuses it and the worker asks you, or hands you the text as a draft to approve. Its own
 branches it pushes to as it likes: the `chief/…` ones Chief of Staff makes, and one it made
-itself in its own folder (a clone in its workspace, its worktree) and pushed; never one it
-only checked out, nor one you made. It opens PRs and reads anything. A push whose branch the
+itself in its own folder (a clone in its workspace, its worktree) and pushed, or one the same
+line makes (`gh repo clone … && cd repo && git checkout -b x && git push -u origin x && gh pr
+create --head x`); never one it only checked out or made from the remote's branch of that name,
+nor one you made. It opens PRs and reads anything. A push whose branch the
 command doesn't say plainly is refused too, saying so, and so is a line the check can't read: a
 command whose name the shell makes as it runs, code piped into a shell (a download too), git
 configuration that runs a command, or gh or git copied or renamed. The same for workers on Codex
