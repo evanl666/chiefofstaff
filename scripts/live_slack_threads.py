@@ -207,6 +207,11 @@ async def s2_free_text(run: Run):
         a="hi", b="hello", file="hello.txt"))  # fmt: skip
     question = await run.posted("the decision, asked in the thread", SELF_DM, note["ts"],
                                 is_question)  # fmt: skip
+
+    def questions() -> int:
+        return len([m for m in run.said(SELF_DM, note["ts"]) if is_question(m["text"])])
+
+    asked = questions()  # (Counted before the reply: a check back may follow it at once.)
     run.reply(SELF_DM, note["ts"], "howdy partner")
     # A decision card's: "Decided"; Copilot's own question card's: "Answered".
     said = re.compile(r"(Decided|Answered): howdy partner")
@@ -216,18 +221,17 @@ async def s2_free_text(run: Run):
     # A worker may check back once on words that are no option ("write that as it is?"): the
     # owner says so again, in the thread, with no emoji.
     for _ in range(2):
-        asked = len([m for m in run.said(SELF_DM, note["ts"]) if is_question(m["text"])])
 
         async def settled(asked=asked):
             task = await run.task_of(SELF_DM, note["ts"])
             if task and task["status"] in FINISHED:
                 return task
-            questions = [m for m in run.said(SELF_DM, note["ts"]) if is_question(m["text"])]
-            return "again" if len(questions) > asked else None
+            return "again" if questions() > asked else None
 
         found = await wait_for("its task finished (or asked back)", settled, 600, run.app)
         if found != "again":
             break
+        asked = questions()
         run.reply(SELF_DM, note["ts"], "write howdy partner, as I said")
     task = await run.finished(SELF_DM, note["ts"])
     assert "howdy" in (task["result"] or "").lower(), task["result"]

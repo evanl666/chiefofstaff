@@ -1149,8 +1149,10 @@ to it to delegate from your phone.
 Your reaction is your OK for that thread: the worker's reply there goes out at once, as you, in
 the thread of the message you reacted to (or a new thread under it), with no card. The worker is
 told it writes straight to the people there, with the outcome, not progress. Only your own
-reaction counts, and only that thread: anything it sends anywhere else waits for your OK as
-usual. One reply goes out at once for the task, and one more after each thing you say in the
+reaction counts, on Slack's word: its reactions API (a token with `reactions:read`), else the
+message read again where only you can react, else its `hasmy::` search (which may still list a
+reaction for a few minutes after you take it back). And only that thread: anything it sends
+anywhere else waits for your OK as usual. One reply goes out at once for the task, and one more after each thing you say in the
 thread; another waits on its card. It falls back to the card, with one line saying why, when
 someone else wrote in the thread since the worker last read it, when the reply looks like it
 holds a secret or names a file on your computer, or when the check before sending holds it. Each

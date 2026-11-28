@@ -1107,8 +1107,7 @@ class Conversations:
         if time.time() - float(conv.get("bound_at") or 0) < 2 and not conv.get("picked"):
             return  # The Router's line may come with the tool call that bound it.
         slack = self.runtime.slack
-        reacted = await slack.reacted_by(conv["channel"], conv["ts"], conv["emoji"])
-        if reacted is not None and conv["owner"] not in reacted:
+        if await slack.still_theirs(conv["channel"], conv["ts"], conv["emoji"]) is False:
             # They took the reaction back: nothing more is posted there for them.
             conv["gone"] = True
             self.save(conv)

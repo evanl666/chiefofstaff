@@ -1867,6 +1867,44 @@ class SlackSource:
             return True
         return None
 
+    async def still_theirs(self, channel: str, stamp: str, emoji: str) -> bool | None:
+        """Whether the owner's reaction is on a message now, on Slack's own word: its reactions
+        API; where nobody else can react (their own DM, a conversation only they are in), the
+        message read again; else its `hasmy::` search, among the 20 latest they reacted to
+        (minutes behind: one taken back lately may still be listed). None when none tells."""
+        owner = self.status.get("user_id") or ""
+        if not owner:
+            return None
+        if (users := await self.reacted_by(channel, stamp, emoji)) is not None:
+            return owner in users
+        if channel == self.store.get("slack_self_dm") or await self.only_owner(channel):
+            if not (message := await self.message_itself(channel, stamp, stamp, "")):
+                return None
+            return emoji in {name.split("::")[0] for name in message.get("reactions") or []}
+        filters = f"hasmy::{emoji}:" + (f" in:<#{channel}>" if self.watched() else "")
+        try:
+            text = await asyncio.wait_for(
+                self.mcp.call(
+                    SEARCH_TOOL,
+                    {
+                        **self.search_arguments(filters),
+                        "sort": "timestamp",
+                        "sort_dir": "desc",
+                        "include_context": False,
+                        "content_types": "messages",
+                        "limit": PAGE_SIZE,
+                    },
+                ),
+                20,
+            )
+        except Exception as exc:
+            logger.info("Could not search for the reaction on %s: %s", stamp, describe(exc))
+            return None
+        if (sections := sectioned(text)) is not None and (sections[1] or sections[2]):
+            return None  # A listing made to mislead says nothing.
+        listed = {key.removeprefix("slack:") for key in listing_keys(text)}
+        return True if stamp in listed and self.places(text).get(stamp) == channel else None
+
     async def only_owner(self, channel: str) -> bool:
         """Whether the owner is the only one in a conversation, as Slack lists its members."""
         owner = self.status.get("user_id") or ""

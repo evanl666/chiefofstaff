@@ -215,13 +215,26 @@ async def test_only_slacks_own_reacted_by_me_hands_a_message_over(tmp_path):
 
 
 async def test_a_reaction_slack_cannot_confirm_as_the_owners_makes_a_card(tmp_path):
+    """Neither Slack's reactions API (no reactions:read) nor its `hasmy::` search (no longer
+    listing it) says the reaction is the owner's."""
     harness, runtime, worker = await handed(tmp_path)
     harness.mcp.tools = [t for t in harness.mcp.tools if t.name != "slack_get_reactions"]
     await runtime.slack.discover()  # Its reactions cannot be read now.
+    harness.mcp.results["hasmy::robot_face:"] = search_answer("hasmy::robot_face:")
     await reply(runtime, worker, "Hi Alice, the deploy is green again.")
     assert sends(harness) == []
     [card] = harness.store.drafts("pending")
     assert card["outcome"] == "Not sent for you: Slack couldn't confirm the :robot_face: is yours."
+
+
+async def test_without_reactions_read_slacks_own_search_says_the_reaction_is_the_owners(tmp_path):
+    """Stand-in live S4, as the owner's token is (its app asks for no reactions:read): Slack's
+    `hasmy::` search lists the message, so the reply goes out at once."""
+    harness, runtime, worker = await handed(tmp_path)
+    harness.mcp.tools = [t for t in harness.mcp.tools if t.name != "slack_get_reactions"]
+    await runtime.slack.discover()
+    assert "sent at once" in await reply(runtime, worker, "Hi Alice, the deploy is green again.")
+    assert len(sends(harness)) == 1
 
 
 async def test_a_name_in_slacks_reactions_cannot_pass_for_the_owner(tmp_path):
