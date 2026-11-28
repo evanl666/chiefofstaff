@@ -822,3 +822,106 @@ async def test_its_workers_edits_tell_a_fix_from_a_rerun_and_a_pass_from_a_stale
     edit(session, "e4", "/w/calc/calc.py")
     await settle(runtime)
     assert observed_tests(runtime, worker)["before_edit"] is True
+
+
+def test_checkouts_read_before_a_fix_say_nothing_of_it():
+    """Live E14 (r61): a failing result's checkouts, read at its report (no change), then the
+    fix in its follow-up and the tests passing: the card still had that reading, and said the
+    tests were run again with nothing changed. A reading after them counts (T3)."""
+    commands = [ran("uv run pytest -q subtract", 1, 20), ran("uv run pytest -q subtract", 0, 25)]
+    unchanged = {"checkouts": [{"files": 0, "commits": 0, "uncommitted": 0}]}
+
+    def made_to_pass(read_at):
+        evidence = unchanged | {"at": f"2026-11-27T20:{read_at:02d}:40+00:00"}
+        found = receipts.summarize(commands, evidence, "Fixed.", edits=[minute(23)])
+        return found["tests"]["failed_before"]
+
+    assert made_to_pass(21), "read before the fix: the edit in between counts"
+    assert not made_to_pass(26), "read after the passing run: no change of its own"
+
+
+def copilot(tool, arguments, **extra):
+    return [(tool, arguments, extra)]
+
+
+def codex(path, added=False):
+    """A file change as Codex reports it, as its session hands it on (backend_codex)."""
+    from chiefofstaff import backend_codex
+
+    session = backend_codex.CodexSession(backend_codex.CodexBackend("codex"), "own", {})
+    seen = []
+    session.on(seen.append)
+    change = {"path": path, "kind": {"type": "add" if added else "update"}}
+    session.item_started({"type": "fileChange", "id": "i1", "changes": [change]}, "own")
+    return [(e.data.tool_name, e.data.arguments, {}) for e in seen
+            if e.type.value == "tool.execution_start"]  # fmt: skip
+
+
+def claude(tool, arguments):
+    """One of Claude's tool calls, as its session hands it on (backend_claude.event_tool)."""
+    from chiefofstaff.backend_claude import event_tool
+
+    return [(*event_tool(tool, arguments), {})]
+
+
+CALC = "/w/calc/calc.py"
+PATCH = "*** Begin Patch\n*** Update File: calc.py\n@@\n-    return b - a\n+    return a - b\n"
+EDITS = {
+    "copilot edit": lambda: copilot("edit", {"path": CALC}),
+    "copilot create": lambda: copilot("create", {"path": CALC, "file_text": "x"}),
+    "copilot str_replace_editor": lambda: copilot(
+        "str_replace_editor", {"command": "str_replace", "path": CALC}
+    ),
+    "copilot write_file": lambda: copilot("write_file", {"file_path": CALC}),
+    "apply_patch": lambda: copilot("apply_patch", {"input": PATCH}),
+    "a sub-agent's edit": lambda: copilot("edit", {"path": CALC}, parent_tool_call_id="task-1"),
+    "codex file change": lambda: codex(CALC),
+    "codex new file": lambda: codex(CALC, added=True),
+    "claude Edit": lambda: claude("Edit", {"file_path": CALC}),
+    "claude MultiEdit": lambda: claude("MultiEdit", {"file_path": CALC, "edits": []}),
+    "claude Write": lambda: claude("Write", {"file_path": CALC, "content": "x"}),
+    "claude NotebookEdit": lambda: claude("NotebookEdit", {"notebook_path": "/w/calc/a.ipynb"}),
+    "shell sed -i": lambda: copilot("bash", {"command": "sed -i 's/b - a/a - b/' calc.py"}),
+    "shell heredoc script": lambda: copilot(
+        "bash", {"command": "python3 - <<'EOF'\nopen('calc.py', 'w').write('x')\nEOF"}
+    ),
+    "shell redirect": lambda: copilot("bash", {"command": "printf 'x' > calc.py"}),
+    "shell formatter": lambda: copilot("bash", {"command": "ruff format calc.py"}),
+}
+
+
+@pytest.mark.parametrize("how", list(EDITS))
+async def test_a_fix_is_seen_however_its_worker_edits(harness, how):
+    """Each way Copilot, Codex and Claude workers change a file (their edit tools, a patch, a
+    sub-agent, the shell) is a change between a failing run and a passing one: ✗→✓."""
+    runtime, worker, session = await worker_with_task(harness)
+    run(
+        session, "c1", "uv run pytest -q subtract", "F\n1 failed in 0.1s\n<exited with exit code 1>"
+    )
+    for index, (tool, arguments, extra) in enumerate(EDITS[how]()):
+        call = f"e{index}"
+        session.emit("tool.execution_start", tool_name=tool, arguments=arguments,
+                     tool_call_id=call, **extra)  # fmt: skip
+        done = SimpleNamespace(content="done\n<exited with exit code 0>")
+        session.emit("tool.execution_complete", tool_call_id=call, success=True, result=done,
+                     **extra)  # fmt: skip
+    run(session, "c2", "uv run pytest -q subtract", "1 passed in 0.1s\n<exited with exit code 0>")
+    await settle(runtime)
+    assert observed_tests(runtime, worker)["failed_before"] is True, how
+
+
+async def test_a_look_at_a_file_is_no_edit(harness):
+    """str_replace_editor's view (and Claude's Read) writes nothing: no fix in between."""
+    runtime, worker, session = await worker_with_task(harness)
+    run(
+        session, "c1", "uv run pytest -q subtract", "F\n1 failed in 0.1s\n<exited with exit code 1>"
+    )
+    for call, (tool, arguments, _) in enumerate(
+        copilot("str_replace_editor", {"command": "view", "path": CALC})
+        + claude("Read", {"file_path": CALC})
+    ):
+        session.emit("tool.execution_start", tool_name=tool, arguments=arguments,
+                     tool_call_id=f"v{call}")  # fmt: skip
+    run(session, "c2", "uv run pytest -q subtract", "1 passed in 0.1s\n<exited with exit code 0>")
+    await settle(runtime)
+    assert observed_tests(runtime, worker)["failed_before"] is False

@@ -223,6 +223,8 @@ NOTHING_TO_SAY = re.compile(
 
 # Copilot's tools that write files, by the argument naming the file.
 EDIT_TOOLS = {"edit", "str_replace", "str_replace_editor", "create", "write", "write_file"}
+# What str_replace_editor does that writes nothing.
+READ_COMMANDS = frozenset({"view"})
 
 
 def unlooked(look: asyncio.Future):
@@ -233,8 +235,12 @@ def unlooked(look: asyncio.Future):
 
 
 def edited_paths(name: str, arguments: Any) -> list[str]:
-    """The files a tool call writes (an edit, a new file, a patch)."""
+    """The files a tool call writes (an edit, a new file, a patch): Copilot's tools, and those of
+    Codex (its file changes) and Claude (Write, Edit, MultiEdit, NotebookEdit) by their names
+    (backend_codex, backend_claude.event_tool). Not a look at one (str_replace_editor's view)."""
     if not isinstance(arguments, dict):
+        return []
+    if name == "str_replace_editor" and arguments.get("command") in READ_COMMANDS:
         return []
     if name in EDIT_TOOLS and (path := arguments.get("path") or arguments.get("file_path")):
         return [str(path)]
@@ -671,7 +677,8 @@ class Events:
             self.states[row["id"]].mcp_calls[call] = (str(server), str(tool))
         if getattr(data, "parent_tool_call_id", None):
             # A sub-agent's steps show as its one step; the commands it runs (a test suite, a
-            # flow, often run again there) are receipts all the same.
+            # flow, often run again there) are receipts all the same, and so are its edits.
+            self.edited(row, name, arguments)
             self.observe_shell(row, name, call, arguments)
             return
         if row["role"] == WORKER and self.runtime.shepherd.marked(row["id"]):
@@ -685,17 +692,21 @@ class Events:
             return  # Chief of Staff's own tools show as what they did.
         if row["role"] == WORKER and OPENS_PR_TOOL.search(name):
             self.states[row["id"]].pr_calls.add(call)
-        if row["role"] == WORKER and (paths := edited_paths(name, arguments)):
-            task = self.runtime.turn_task(row["id"]) or (
-                (self.tasks.current(row["id"]) or {}).get("id") or ""
-            )
-            self.runtime.task_actions.touched(task, paths)
+        self.edited(row, name, arguments)
         summary = describe_tool(name, arguments)
         self.runtime.add_message(row["id"], "tool", summary)
         step = describe_step(name, arguments)
         self.states[row["id"]].steps[call] = (time.time(), step, summary)
         self.runtime.update_session(row["id"], activity=step)
         self.observe_shell(row, name, call, arguments)
+
+    def edited(self, row: dict, name: str, arguments: Any):
+        """Files a worker's tool call (or its sub-agent's) writes: its turn's task's changes."""
+        if row["role"] == WORKER and (paths := edited_paths(name, arguments)):
+            task = self.runtime.turn_task(row["id"]) or (
+                (self.tasks.current(row["id"]) or {}).get("id") or ""
+            )
+            self.runtime.task_actions.touched(task, paths)
 
     def observe_shell(self, row: dict, name: str, call: str, arguments: Any):
         """A worker's shell command is recorded for receipts; reading, typing into or stopping

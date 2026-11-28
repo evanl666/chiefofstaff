@@ -16,7 +16,9 @@ again once it is back, and it says it is reconnecting meanwhile, never that it i
   between; otherwise it is *✓ tests*. Two more overclaims are gone: tests that passed before the
   last edit of the code say *✓ tests · before last edit*, and a criterion is no longer
   *verified* by a run of one test file or a pattern (`-k login`) when it speaks of all the tests,
-  nor by a run before the code changed.
+  nor by a run before the code changed. A real fix still shows *✗→✓*, also when the worker
+  fixes it in a follow-up, has a sub-agent edit the code, or changes it with a patch, a script or
+  a formatter.
 - **A PR whose CI never ran is offered to merge.** GitHub refused to run a PR's CI (the
   account's Actions minutes used up), so it got no Merge card, and the Router told you to merge
   it on GitHub. A PR of yours whose only checks that did not pass never ran is now on *Your OK*
