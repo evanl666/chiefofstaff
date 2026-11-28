@@ -6817,12 +6817,13 @@ GH_TOKEN_SHELL = frozenset({
     "shopt", "trap", "env", "printenv", "compgen", "read", "mapfile", "readarray",
 })  # fmt: skip
 GH_TOKEN_SET = re.compile(r"[+-][euo]+|pipefail|errexit|nounset")  # (`set -euo pipefail`.)
-# What may run where the token is exported: gh's reads (gh_keeps_token), and programs that
-# only print or count text they're given (none reads a variable, runs one, or is given one).
+# What may run where the token is exported: gh's reads (gh_keeps_token), programs that only
+# print or count text they're given (none reads a variable, runs one, or is given one), and jq
+# whose filter reads no environment (JQ_CODE, GH_JQ_ENV).
 GH_TOKEN_TEXT = frozenset({
     "head", "tail", "grep", "egrep", "fgrep", "wc", "cut", "uniq", "sort", "tr", "nl",
     "column", "cat", "echo", "printf", "true", "false", ":", "sleep", "test", "[", "cd",
-    "unset",
+    "unset", "tee",
 })  # fmt: skip
 # The shell's words around commands (`if gh …; then echo …; fi`, `for n in 1 2; do`).
 SHELL_KEYWORDS = frozenset(
@@ -6836,6 +6837,8 @@ GH_TOKEN_RUNS = frozenset({
 })  # fmt: skip
 GH_WEB = frozenset({"-w", "--web"})
 GH_JQ_ENV = re.compile(r"\$ENV\b|(?<![\w.$\"-])env\b")
+# jq's code from elsewhere (a file, a module), which could read the environment unseen.
+JQ_CODE = re.compile(r"-[a-zA-Z]*[fL]|--from-file|--library-path|.*\b(?:import|include)\b")
 FORCE_ELSEWHERE = "a force push to a branch that is not one of yours"
 
 
@@ -6894,6 +6897,9 @@ def token_kept(line: str) -> bool:
         if program == "gh":
             if not gh_keeps_token(body[1:]):
                 return False
+        elif program == "jq" and not token:
+            if any(JQ_CODE.match(word) or GH_JQ_ENV.search(word) for word in body[1:]):
+                return False  # (`jq -n env`, `jq -f x.jq`: the environment, or code unread.)
         elif (
             token
             or program not in GH_TOKEN_TEXT

@@ -845,6 +845,8 @@ def test_policy_names_each_thing_once():
         "GH_TOKEN=$(gh auth token --user a) gh api repos/a/b/deployments --jq '.[].environment'",
         "GH_TOKEN=$(gh auth token --user a) gh repo clone a/b && cd b && git log -1",
         "export GH_TOKEN=$(gh auth token -u a); if gh pr view 1 -R a/b; then echo open; fi",
+        "export GH_TOKEN=$(gh auth token -u a); gh api repos/a/b/pulls | jq -r '.[].number' | tee"
+        " prs.txt",
         "gh auth status",
     ],
 )
@@ -877,6 +879,10 @@ def test_the_token_exported_for_gh_reads_passes(tmp_path, command):
         "set -x; GH_TOKEN=$(gh auth token --user a) gh pr view 1",
         "source ./x.sh; GH_TOKEN=$(gh auth token --user a) gh pr view 1",
         "export GH_TOKEN=$(gh auth token --user a); env | grep TOKEN",
+        "export GH_TOKEN=$(gh auth token --user a); gh api user | jq -n env",
+        "export GH_TOKEN=$(gh auth token --user a); gh api user | jq '$ENV.GH_TOKEN'",
+        "export GH_TOKEN=$(gh auth token --user a); gh api user | jq -f ./x.jq",
+        "export GH_TOKEN=$(gh auth token --user a); gh api user | jq -L ./m 'import \"m\" as m; .'",
         "export GH_TOKEN=$(gh auth token --user a); echo $GH_TOKEN",
         "export GH_TOKEN=$(gh auth token --user a); n=GH_TOKEN; echo ${!n}",
         "export GH_TOKEN=$(gh auth token --user a); cat /proc/self/environ",
