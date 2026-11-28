@@ -1019,3 +1019,24 @@ async def test_a_reaction_on_a_reply_is_read_in_its_thread(tmp_path):
     conv = world.runtime.conversations.get("C0COSTEST", root["ts"])
     assert conv["ts"] == reply["ts"] and conv["kind"] == "channel"
     assert conv["link"] == world.workspace.permalink(reply)
+
+
+async def test_a_worker_on_it_before_the_reaction_replies_there_at_once(world):
+    """Stand-in live S4: Bob's DM reached the Router as news, which gave it to a worker following
+    his thread; the owner's reaction came later (Slack's search). The worker hears the thread is
+    its conversation, and its reply there goes out at once, as it would have from the start."""
+    slack = world.runtime.slack
+    await slack.poll_once()
+    asked = world.workspace.post("D0BOB0001", "U0BOB001", "Which region for the billing report?")
+    await slack.poll_once()
+    worker = await world.spawn(asked, instructions="Answer Bob's question on the region.")
+    await world.hand_over(asked)
+    await world.round()
+    assert world.thread(asked)[1:] == ["Got it, looking into it."]
+    held = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "notice"]
+    assert any("Handed over in Slack" in m["text"] for m in held)
+    result = await call_tool(world.runtime, "draft_slack_reply", worker["session_id"],
+                             channel_id="D0BOB0001", thread_ts=asked["ts"], in_thread=True,
+                             text="eu-west, as the owner decided.", to="Bob")  # fmt: skip
+    assert "sent at once" in result.text_result_for_llm
+    assert world.thread(asked)[-1] == "eu-west, as the owner decided."

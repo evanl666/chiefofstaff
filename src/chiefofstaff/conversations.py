@@ -299,6 +299,10 @@ class Conversations:
         conv = self.of_thread(thread)
         if not conv or not task_id:
             return
+        if handed := self.store.get(f"delegated:{conv['channel']}:{conv['root']}"):
+            # Its reply there may go out at once (Drafts.handed_over), as one following the
+            # thread from the start: also a task at work on it before the owner reacted.
+            self.store.set(f"delegatedtask:{task_id}:{thread}", handed)
         if conv.get("task") != task_id:
             moment = time.time()
             conv |= {"task": task_id, "session": session_id, "bound_at": moment, "since": moment}
@@ -405,10 +409,22 @@ class Conversations:
         task = self.working_on(conv["channel"], conv["ts"], conv["root"])
         if not task:
             return None
-        self.bind(task["id"], task["session_id"], thread_key(conv["channel"], conv["root"]))
+        key = thread_key(conv["channel"], conv["root"])
+        self.bind(task["id"], task["session_id"], key)
         conv = self.get(conv["channel"], conv["root"]) or conv
         conv["picked"] = True
         self.save(conv)
+        # Its worker hears it with its next message: the thread is its conversation now.
+        told = self.note_for(task["id"])
+        if handed := self.runtime.drafts.handed_to(task["id"]):
+            told += "\n\n" + self.runtime.drafts.handed_note(handed)
+        where = threads.label(key, self.runtime.slack.display_names())
+        self.runtime.delivery.hold(
+            task["session_id"],
+            wrap("system", "context", f"The owner handed this message over in Slack. {told}"),
+            kind="notice",
+            display=f"Handed over in Slack ({where})",
+        )
         self.wake()
         return task
 
