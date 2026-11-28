@@ -1636,10 +1636,11 @@ async def test_workers_open_and_resume_on_copilots_own_runtime_in_experimental_m
     copilot = shutil.which("copilot") or "copilot"
     theirs = await cli_version(copilot)
     if theirs and tuple(map(int, theirs.split("-")[0].split("."))) > (1, 0, 112):
-        # The owner's own CLI makes one (and runs the extension in it).
+        # The owner's own CLI makes one (and runs the extension in it). From 1.0.117, -p starts
+        # an extension only if its launch is approved: --allow-all-tools approves it.
         ran = await asyncio.to_thread(
             subprocess.run,
-            [copilot, "-p", "Reply with just: ok", "--model", MODEL],
+            [copilot, "-p", "Reply with just: ok", "--model", MODEL, "--allow-all-tools"],
             cwd=project, capture_output=True, text=True, timeout=300,
         )  # fmt: skip
         assert ran.returncode == 0, ran.stderr[-2000:]
