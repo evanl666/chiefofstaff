@@ -5697,6 +5697,7 @@ GIT_TEXT_SHORT = "mSG"
 GH_CODE_MARKS = re.compile(r"[\"'\[\],{}]")
 GH_IN_CODE = re.compile(r"(?<![\w.-])gh(?:\.exe)?\s+([^;&|()<>\n`]*)", re.IGNORECASE)
 GH_NAMED = re.compile(r"\bgh\b", re.IGNORECASE)
+GH_PLAIN_WORD = re.compile(r"[a-z][a-z0-9-]*")
 GH_API_READS = frozenset({"GET", "HEAD"})
 
 
@@ -5848,8 +5849,9 @@ def gh_inside(words: list[str], own: frozenset[str]) -> str | None:
         for found in GH_IN_CODE.finditer(GH_CODE_MARKS.sub(" ", word)):
             said = found.group(1).split()
             path, _ = gh_path(said)
-            if path and path[0] in GH_GROUPS and (reason := gh_command(said, own)):
-                return reason
+            plain = all(GH_PLAIN_WORD.fullmatch(part) for part in path[:2])
+            if path and path[0] in GH_GROUPS and plain and (reason := gh_command(said, own)):
+                return reason  # (Not `/gh pr view/` in awk: a regex, no command.)
     return None
 
 
@@ -5977,7 +5979,9 @@ GIT_RUNS = "git configuration that runs a command ({key}): what it runs can't be
 # never runs as a command (`$((cmd) )`, a space before its last `)`, is a substitution).
 ARITHMETIC = re.compile(r"\([^;\n`]*\)", re.DOTALL)
 # What ends a case's branch: the next words are its next patterns.
-CASE_ENDS = frozenset({";;", ";&", ";;&"})
+CASE_ENDS = (";;", ";&")
+# How many of the names a command's name may be with its variables' values are read, at most.
+MOST_NAMES = 32
 # A command's name that is a variable's value only (`$PY`, `${PY}`).
 VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 # A name's part the shell makes into another word: a brace expansion, a glob.
@@ -5991,9 +5995,12 @@ COMMAND_RUNNERS = {
     "npm": {"exec"}, "find": {"-exec", "-execdir", "-ok", "-okdir"},
 }  # fmt: skip
 RUN_FIRST = frozenset({"npx", "bunx", "pnpx", "uvx"})
+RUN_VALUED = frozenset({"--from", "--with", "--with-requirements", "--with-editable", "-p",
+                        "--python", "--package", "--index", "--index-url", "--extra-index-url",
+                        "-c", "--call"})  # fmt: skip
 # A command's name that only a variable or a substitution makes (`$P`, `"$PY"`, `$(which x)`):
 # a program the line or an earlier one chose, read by what it is given (maybe_tool).
-NAME_VARIABLE = re.compile(r"\$\{?[A-Za-z_]\w*\}?|\x00|\$\x01\w+")
+NAME_VARIABLE = re.compile(r"\$\{?(?:[A-Za-z_]\w*|[0-9@*#?])\}?|\x00|\$\x01\w+")
 # gh's commands that write, by group (what a program that may be gh is not let run).
 GH_WRITES = {
     "pr": {"create", "new", "merge", "close", "reopen", "edit", "comment", "review", "ready",
@@ -6109,11 +6116,11 @@ def line_commands(command: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]]
         patterns = False
         for joiner, words in commands:
             # (A case's patterns, `;; *)`, `a|b)`: what the commands after `)` run is read.)
-            patterns = joiner in CASE_ENDS or (patterns and joiner == "|")
+            patterns = any(end in joiner for end in CASE_ENDS) or (patterns and joiner == "|")
             if patterns:
                 continue
-            patterns = words[:1] == ["case"]
             rest, xargs = unwrapped(words)
+            patterns = rest[:1] == ["case"]
             found.append((tuple(words), tuple(rest)))
             _, script = code_of(rest, False, xargs)
             for inner in [*([] if script is None else [script]), *inner_scripts(words)]:
@@ -6140,12 +6147,12 @@ def names_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) ->
     for words, rest in commands:
         if words[:1] == ("for",) and words[2:3] == ("in",):
             values = list(words[3:])
-            if all(PLAIN_VALUE.fullmatch(value) for value in values):
-                known[words[1]] = values
+            literal = all(not UNSETTLED.search(value) for value in values)
+            known[words[1]] = values if literal else []
             continue
         if not rest or program_of(rest[0]) in {"export", "declare", "typeset", "readonly"}:
             for name, value in assigned(words if not rest else rest[1:]).items():
-                known[name] = [value] if PLAIN_VALUE.fullmatch(value) else []
+                known[name] = [] if UNSETTLED.search(value) else [value]
             continue
         if any(a == "command" and b in {"-v", "-V"} for a, b in itertools.pairwise(words)):
             continue  # (`command -v $X`: a lookup, nothing run.)
@@ -6157,46 +6164,73 @@ def names_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) ->
         for at in runs_at(rest):
             if reason := name_refusal(rest[at], rest[at + 1 :], known):
                 return reason
-        for at, word in enumerate(rest[1:], 1):
-            if made_up(word) and (reason := maybe_tool(list(rest[at + 1 :]))):
+        for at, word in enumerate(
+            rest[1:], 1
+        ):  # (`caffeinate $G push`: a program a variable names.)
+            if NAME_VARIABLE.fullmatch(word) and (
+                reason := maybe_tool(list(rest[at + 1 :]), named=False)
+            ):
                 return reason
     return None
 
 
 def name_refusal(name: str, given: Iterable[str], known: dict[str, list[str]]) -> str | None:
-    """Why a command named so may not run with these words (names_unread)."""
+    """Why a command named so may not run with these words (names_unread): one of variables
+    the line set to literal values is read with them (with_values)."""
     if not made_up(name):
+        return None
+    if (programs := with_values(name, known)) is not None:
+        if any(made_up(program) or program_of(program) in {"gh", "git"} for program in programs):
+            return UNREAD_NAME
         return None
     base = name.rsplit("/", 1)[-1]
     if not NAME_VARIABLE.fullmatch(base):
         return UNREAD_NAME
-    named = VARIABLE_NAME.fullmatch(base)
-    values = known.get(named.group(1)) if named else None
-    if values:
-        if any(made_up(value) or program_of(value) in {"gh", "git"} for value in values):
-            return UNREAD_NAME
-        return None
     # (Unquoted, it may be several words, gh's group too: `$G delete x` with G="gh repo".)
     split = isinstance(name, Splitting) and "/" not in name
     return maybe_tool(list(given), split)
 
 
+def with_values(name: str, known: dict[str, list[str]]) -> list[str] | None:
+    """The programs a command's name is with the values the line gave its variables (`$PY`,
+    `/tmp/cc_$v` in `for v in a b`; unquoted, a value's first word: `C="docker compose"; $C`);
+    None when one isn't known, or something else in it is made up."""
+    used = [m[1] or m[2] for m in VARIABLE_USE.finditer(name)]
+    if not used or any(not known.get(variable) for variable in used):
+        return None
+    if made_up(VARIABLE_USE.sub("x", name)):
+        return None
+    names = [name]
+    for variable in dict.fromkeys(used):
+        names = [
+            re.sub(rf"\$(?:\{{{variable}\}}|{variable}(?!\w))", lambda _, value=value: value, each)
+            for each in names
+            for value in known[variable]
+        ][:MOST_NAMES]
+    split = isinstance(name, Splitting)
+    return [(each.split() or [""])[0] if split else each for each in names]
+
+
 def runs_at(rest: tuple[str, ...]) -> list[int]:
     """Where a command a runner runs is named in its words (COMMAND_RUNNERS, RUN_FIRST)."""
     program = program_of(rest[0])
-    if program in RUN_FIRST:
-        first = next((at for at, word in enumerate(rest[1:], 1) if word[:1] != "-"), None)
-        return [] if first is None else [first]
+    if program in RUN_FIRST:  # (Past its options and their values: `uvx --from x[a] x`.)
+        at = 1
+        while at < len(rest) and rest[at][:1] == "-":
+            at += 1 + (rest[at] in RUN_VALUED)
+        return [at] if at < len(rest) else []
     after = COMMAND_RUNNERS.get(program, set())
     return [at + 1 for at, word in enumerate(rest[:-1]) if at and word in after]
 
 
-def maybe_tool(words: list[str], split: bool = False) -> str | None:
+def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str | None:
     """Why a program that may be git or gh (its name a variable's, or found on a PATH the line
     makes that can't be read) may not run with these words: gh's command that writes
     (GH_WRITES, or `api`'s), or git's push, a setting that runs a command (`-c`), or
     `config` that sets one; None for other words (`$P -m pip`, `$E --version`). `split`: the
-    name may be several words: its next is any group's command that writes too."""
+    name may be several words: its next is any group's command that writes too. `named`: the
+    program is a command's name (not a word of another's): a command word it can't read
+    refuses too."""
     at, command = 0, None
     while at < len(words):
         word = words[at]
@@ -6217,7 +6251,7 @@ def maybe_tool(words: list[str], split: bool = False) -> str | None:
         return None
     rest = words[at:]
     if made_up(command):
-        return MAYBE_TOOL
+        return MAYBE_TOOL if named else None
     if command in {"push", "send-pack"} or (command == "subtree" and "push" in rest):
         return MAYBE_TOOL
     if command == "config":
@@ -6396,7 +6430,9 @@ def renamed_or_unfound(
             continue  # (Read as gh and git are.)
         place = found_as(name, cwd, here)
         if place is None or ("/" not in name and unknown):
-            if (here is not None or unknown) and (reason := maybe_tool(list(rest[1:]))):
+            if (here is not None or unknown) and (
+                reason := maybe_tool(list(rest[1:]), named=False)
+            ):
                 return reason
             if place is None:
                 continue

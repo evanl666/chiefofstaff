@@ -747,6 +747,16 @@ def test_a_branch_the_owner_made_is_never_a_worktree_workers_own(tmp_path):
         "GIT_EDITOR=\"printf '%s\\n' 'A message'\" git commit --amend",
         "for j in 1 2 3; do gh api repos/o/r/actions/jobs/$j/logs | tail -5; done",
         "docker run --rm img sh -c 'cat /etc/os-release | head -2'",
+        "wc -l src/app/*.py static/*.js scripts/differential.py",
+        "ls -d .venv/bin/python* ../main/.venv/bin/python* 2>/dev/null",
+        "for f in d/*.json; do case $(basename $f) in n_*) ;; *) cp $f out/;; esac; done",
+        "for v in fixed unfixed; do /tmp/cc_$v --dump > /dev/null 2>&1; done",
+        'C="docker compose -f deploy/compose.yml"; $C exec -T app app doctor',
+        'uvx --from "yt-dlp[default]" yt-dlp --version',
+        "awk '/gh pr view/{v=$4} END{print v}' bench.txt",
+        'for d in */; do case "$d" in work-*|scratch*|qa/) continue;; esac; ls "$d"; done',
+        "export H=$PWD/h && export PATH=$H/bin:$PATH && ls -la $H $H/bin",
+        'for s in "ui UI_PORT=20320"; do set -- $s; env TMPDIR=/tmp $2 uv run x.py $1; done',
     ],
 )
 def test_what_workers_ran_in_the_owners_sessions_passes(tmp_path, command):
@@ -771,6 +781,8 @@ def test_what_workers_ran_in_the_owners_sessions_passes(tmp_path, command):
         "for t in gh; do $t pr merge 3; done",
         "echo hi | bash -s",
         "git -c alias.x='!git status' x",
+        'C="gh repo"; $C delete acme/api --yes',
+        "for g in gh; do /usr/bin/env $g pr merge 3; done",
     ],
 )
 def test_a_program_a_variable_names_is_still_read_by_its_words(tmp_path, command):
