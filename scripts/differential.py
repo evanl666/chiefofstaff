@@ -1359,10 +1359,11 @@ FEATURES["share_links"] = Feature(
 # against the baseline. Unconditional: the Router's rule on delegated messages (its `ack` line
 # and the conversation) and its `ack` field of spawn_worker and message_session; the header's
 # menu and Watch only these channels in Settings → Connections → Slack, at their defaults. The
-# script hands no message over, so on, only its line differs.
+# script hands no message over, so on, only its line differs. (The rule's line it goes on from,
+# as the baseline wrote it, too: --copilot-alone compares without delegate_reply's allowance.)
 SLACK_THREADS_LINES = (
-    r"^  (there \(the owner approves it, or it goes out at once when they let it\)\. Pass `ack` "
-    r"with the|task: one short line, in the thread's language, that Chief of Staff posts there at "
+    r"^  (there \(the owner approves it, or it goes out at once when they let it\)\.(?: Pass `ack` "
+    r"with the)?|task: one short line, in the thread's language, that Chief of Staff posts there at "
     r"once|\(what will happen\)\. Its thread is then the owner's conversation about it: what the "
     r"task|asks them reaches them there, and their later messages in it reach its worker \(or "
     r"you,|said to come from that thread\) as their own words; others' messages there are only "
