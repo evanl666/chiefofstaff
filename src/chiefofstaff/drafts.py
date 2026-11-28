@@ -591,7 +591,7 @@ class Drafts:
         # Slack's own word that the owner reacted: its reactions API, by user id, else its own
         # read or search (SlackSource.still_theirs), never what a message's text says; a
         # reaction it cannot confirm is not taken for theirs.
-        theirs = await slack.still_theirs(channel, handed["ts"], emoji)
+        theirs = await slack.still_theirs(channel, handed["ts"], emoji, handed.get("root", ""))
         if not owner or theirs is None:
             return False, f"Slack couldn't confirm the :{emoji}: is yours"
         if not theirs:

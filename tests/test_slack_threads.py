@@ -82,12 +82,13 @@ class World:
         return next(d for d in self.store.drafts() if d["kind"] == "decision")
 
 
-@pytest.fixture
-async def world(tmp_path):
-    return await make_world(tmp_path)
+@pytest.fixture(params=["web", "mcp"])
+async def world(tmp_path, request):
+    """Read by Slack's Web API (as with Slack's own servers), or by its MCP server alone."""
+    return await make_world(tmp_path, web=request.param == "web")
 
 
-async def make_world(tmp_path, reactions_read: bool = True, **settings) -> World:
+async def make_world(tmp_path, reactions_read: bool = True, web: bool = True, **settings) -> World:
     workspace = FAKE.Workspace(reactions_read=reactions_read)
     server = FAKE.build_server(workspace)
 
@@ -103,6 +104,16 @@ async def make_world(tmp_path, reactions_read: bool = True, **settings) -> World
 
         async def scopes(self):
             return set(workspace.scopes())  # (As Slack's auth.test says them.)
+
+        def has_web(self):
+            return web
+
+        async def web(self, method, **params):
+            self.calls.append((f"web:{method}", params))
+            data = workspace.web(method, {key: str(value) for key, value in params.items()})
+            if not data.get("ok"):
+                raise SlackError(f"Slack's {method} said {data.get('error')}")
+            return data
 
     harness = Harness(
         tmp_path / "data",
@@ -847,8 +858,10 @@ async def test_a_reaction_in_a_dm_that_just_wrote_to_the_owner_is_read_there(wor
     world.workspace.react(asked, "U0ALICE1", EMOJI)
     await slack.poll_hot()
     await slack.poll_hot()
-    checks = [args for name, args in world.harness.mcp.calls if name == "slack_get_reactions"]
-    assert len(checks) == 1 and not inbound(world, delegated=True)
+    # Who reacted: in the Web API's read itself, or asked of Slack's reactions tool once.
+    checks = [name for name, _ in world.harness.mcp.calls
+              if name in {"slack_get_reactions", "web:reactions.get"}]  # fmt: skip
+    assert len(checks) <= 1 and not inbound(world, delegated=True)
     world.workspace.react(asked, OWNER, EMOJI)
     await slack.poll_hot()
     [delegated] = inbound(world, delegated=True)
@@ -984,9 +997,10 @@ async def test_without_reactions_read_a_channel_others_are_in_waits_for_slacks_s
     assert len(inbound(world, delegated=True)) == 1
 
 
-async def test_reactions_in_a_form_not_read_here_are_unknown_not_taken_back(world, monkeypatch):
-    """Slack's reactions API answering in a form not read here says nothing of who reacted:
-    the ack still goes out (not "the owner took their reaction back")."""
+async def test_reactions_in_a_form_not_read_here_are_unknown_not_taken_back(tmp_path, monkeypatch):
+    """Slack's reactions tool (its MCP server's) answering in a form not read here says nothing
+    of who reacted: the ack still goes out (not "the owner took their reaction back")."""
+    world = await make_world(tmp_path, web=False)
     note = world.workspace.post(SELF_DM, OWNER, "Look into the slow export")
     await world.hand_over(note)
     call = world.harness.mcp.call
@@ -1162,3 +1176,91 @@ async def test_the_tokens_scopes_are_what_slacks_auth_test_says(monkeypatch, cap
     )  # fmt: skip
     assert await official.scopes() is None
     assert "xoxp-secret-1" not in caplog.text
+
+
+# Only the owner's own reaction counts, on every path: anyone else reacting with the same emoji,
+# even to the owner's own message or in a thread Chief of Staff is in, has their own to do it.
+
+
+async def test_someone_elses_reaction_to_the_owners_message_hands_nothing_over(world):
+    """Slack's search (hasmy: the owner's own) and the read where the owner is (who reacted, by
+    user id) both pass over Alice's reaction to the owner's own note in a channel."""
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0DEPLOYS", OWNER, "Someone should look at the canary")
+    await slack.poll_once()
+    world.workspace.react(note, "U0ALICE1", EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    await slack.poll_delegated(EMOJI)
+    assert not inbound(world, delegated=True)
+    assert world.runtime.conversations.get("C0DEPLOYS", note["ts"]) is None
+
+
+async def test_without_reactions_read_someone_elses_reaction_hands_nothing_over(tmp_path):
+    """No reactions:read: where others can react (a channel others are in, a DM with someone)
+    a reaction is never taken from a read; Slack's search lists only the owner's own."""
+    world = await make_world(tmp_path, reactions_read=False)
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0DEPLOYS", OWNER, "Someone should look at the canary")
+    asked = world.workspace.post("D0ALICE01", "U0ALICE1", "Can you check this?")
+    await slack.poll_once()
+    world.workspace.react(note, "U0ALICE1", EMOJI)
+    world.workspace.react(asked, "U0ALICE1", EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    assert not inbound(world, delegated=True)
+
+
+async def test_someone_elses_reaction_to_a_message_already_handed_over_changes_nothing(world):
+    """Alice adds the same emoji to the owner's handed-over message: no second hand-over, the
+    conversation goes on; the owner taking theirs back still ends it (hers does not count)."""
+    note = world.workspace.post("C0DEPLOYS", OWNER, "Look into the canary")
+    await world.hand_over(note)
+    await world.spawn(note, ack="On it.")
+    await world.round()
+    world.workspace.react(note, "U0ALICE1", EMOJI)
+    await world.runtime.slack.poll_hot()
+    await world.runtime.slack.poll_once()
+    assert len(inbound(world, delegated=True)) == 1
+    assert await world.runtime.slack.still_theirs("C0DEPLOYS", note["ts"], EMOJI) is True
+    world.workspace.unreact(note, OWNER, EMOJI)
+    assert await world.runtime.slack.still_theirs("C0DEPLOYS", note["ts"], EMOJI) is False
+
+
+async def test_another_choice_in_like_words_is_asked_not_taken_as_decided(world):
+    """Live RA: after the port was decided, the worker's "Which log level should be written to
+    settings.txt?" (info or debug) was answered by the ledger as the port's decision, as the
+    same question in like words, and the worker asked again ("(separate from the port)").
+    Options none of which the decided choice had make it another question: asked."""
+    note = world.workspace.post(SELF_DM, OWNER, "Write the port and log level to settings.txt")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    port = {
+        "question": "Which port should be written to settings.txt?",
+        "choices": ["8080", "9090"],
+    }
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(port, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round()
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}
+    level = {
+        "question": "Which log level should be written to settings.txt?",
+        "choices": ["info", "debug"],
+    }
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(level, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round()
+    assert not asking.done(), "asked, not answered with the port's decision"
+    assert "Which log level should be written to settings.txt?" in world.thread(note)[-1]
+    world.workspace.post(SELF_DM, OWNER, "debug", note["ts"])
+    await world.round()
+    assert (await asyncio.wait_for(asking, 5))["answer"] == "debug"

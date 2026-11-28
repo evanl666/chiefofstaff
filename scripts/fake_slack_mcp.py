@@ -108,6 +108,70 @@ class Workspace:
         listed = json.loads(MANIFEST.read_text())["oauth_config"]["scopes"]["user"]
         return [scope for scope in listed if self.reactions_read or scope != "reactions:read"]
 
+    def web(self, method: str, params: dict) -> dict:
+        """Slack's Web API, as it answers the few methods Chief of Staff reads with (JSON:
+        a conversation's messages with who reacted, by user id; reactions.get with
+        reactions:read only). Reads see a reaction at once (only search lags)."""
+        channel = str(params.get("channel") or "")
+        limit = int(params.get("limit") or 100)
+        oldest = float(params.get("oldest") or 0)
+        if method == "auth.test":
+            return {"ok": True, "user_id": OWNER, "user": "owner"}
+        if method == "conversations.history":
+            with self.lock:
+                found = [
+                    m
+                    for m in self.messages
+                    if m["channel"] == channel
+                    and m["thread_ts"] in ("", m["ts"])
+                    and float(m["ts"]) > oldest
+                ]
+            listed = [self.json_message(m) for m in reversed(found)][:limit]
+            return {"ok": True, "messages": listed, "has_more": len(found) > limit}
+        here = self.find(channel, str(params.get("ts") or params.get("timestamp") or ""))
+        if method == "conversations.replies":
+            if not here:
+                return {"ok": False, "error": "thread_not_found"}
+            root = here["thread_ts"] or here["ts"]
+            thread = self.thread(channel, root)
+            kept = [m for m in thread if m["ts"] == root or float(m["ts"]) > oldest][:limit]
+            return {"ok": True, "messages": [self.json_message(m) for m in kept], "has_more": False}
+        if method == "reactions.get":
+            if not self.reactions_read:
+                return {"ok": False, "error": "missing_scope", "needed": "reactions:read"}
+            if not here:
+                return {"ok": False, "error": "message_not_found"}
+            return {"ok": True, "type": "message", "channel": channel,
+                    "message": self.json_message(here)}  # fmt: skip
+        return {"ok": False, "error": "unknown_method"}
+
+    def find(self, channel: str, stamp: str) -> dict | None:
+        with self.lock:
+            return next(
+                (m for m in self.messages if (m["channel"], m["ts"]) == (channel, stamp)), None
+            )
+
+    def json_message(self, message: dict) -> dict:
+        """A message as Slack's Web API gives it: who reacted listed only with reactions:read."""
+        found = {
+            "type": "message",
+            "user": message["user"],
+            "text": message["text"],
+            "ts": message["ts"],
+        }
+        replies = self.replies(message)
+        if message["thread_ts"]:
+            found["thread_ts"] = message["thread_ts"]
+        elif replies:
+            found |= {"thread_ts": message["ts"], "reply_count": len(replies)}
+        if message["reactions"]:
+            found["reactions"] = [
+                {"name": name, "count": len(users)}
+                | ({"users": sorted(users)} if self.reactions_read else {})
+                for name, users in message["reactions"].items()
+            ]
+        return found
+
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
             message["reactions"].setdefault(emoji, set()).add(user)
@@ -541,15 +605,19 @@ def build_app(workspace: Workspace, token: str):
                 return JSONResponse({"error": "invalid_auth"}, status_code=401)
             return await call_next(request)
 
-    async def auth_test(request):
-        """Slack's Web API auth.test, for the token's scopes (its `x-oauth-scopes` header)."""
+    async def web_api(request):
+        """Slack's Web API (Workspace.web), its token's scopes on every answer, as Slack's."""
+        params = dict(request.query_params) | dict(await request.form())
+        method = request.path_params["method"]
+        with workspace.lock:
+            workspace.calls.append((f"web:{method}", params))
         return JSONResponse(
-            {"ok": True, "user_id": OWNER, "user": "owner"},
+            workspace.web(method, params),
             headers={"x-oauth-scopes": ",".join(workspace.scopes())},
         )
 
     app = server.streamable_http_app()
-    app.router.add_route("/api/auth.test", auth_test, methods=["GET", "POST"])
+    app.router.add_route("/api/{method}", web_api, methods=["GET", "POST"])
     app.add_middleware(RequireToken)
     return app
 
