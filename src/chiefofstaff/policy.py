@@ -6768,14 +6768,17 @@ def writes_file(words: list[str]) -> bool:
 # passwords (gh keeps its token there through `security`).
 GIT_CREDENTIALS = "reading the owner's saved credentials (git credential, the keychain's passwords)"
 CREDENTIAL_ASKS = frozenset({"fill", "approve", "reject", "capability"})
+# The commands of `security` that print a keychain item's password (with -w or -g): named only
+# to refuse them to workers (keychain_github). Chief of Staff itself never runs `security`
+# (tests/test_claude_credentials.py: the one place its source may name them).
 KEYCHAIN_SECRETS = frozenset({"find-generic-password", "find-internet-password"})
 
 
 def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
     """Why a line may not run: it reads the owner's saved credentials (GIT_CREDENTIALS), by
     git (`git credential fill`, a helper run itself: `git credential-osxkeychain get`) or the
-    keychain (`security find-generic-password -w`, `dump-keychain -d`, `export`), itself or
-    through a runner (`uv run`, `xargs`)."""
+    keychain (`security` printing a GitHub item's password: KEYCHAIN_SECRETS with `-w`;
+    `dump-keychain -d`, `export`), itself or through a runner (`uv run`, `xargs`)."""
     for _, rest in commands:
         for at in [0, *runs_at(rest)] if rest else []:
             program, given = program_of(rest[at]), list(rest[at + 1 :])
