@@ -940,3 +940,126 @@ def test_what_git_a_variable_holds_does_is_still_refused(tmp_path, command):
     otherwise than read (quotes in it) is refused for its name."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, command), f"allowed: {command}"
+
+
+# 0.1.61's last live run (H2, real Copilot): one line clones the repository into the worker's
+# folder, makes a branch, pushes it and opens the PR, with the token of the owner's other
+# account exported for it. Refused: neither the clone nor its branch is there when it is read.
+
+CLONE_PR_LINE = (
+    "export GH_TOKEN=$(gh auth token --user evan666-lgtm); B=cos-live-merge-1795890835\n"
+    "gh repo clone evan666-lgtm/cos-approve-test repo -- -q && cd repo && git checkout -q -b $B"
+    " && mkdir -p notes && echo 'live merge test' > notes/$B.md && git add . && git commit -qm"
+    ' "Add a merge-test note" && git push -q -u origin $B && gh pr create -B main -H $B -t'
+    ' "Add a merge-test note" -b "Merge-test note." && gh pr view --json state,title,url'
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        CLONE_PR_LINE,
+        CLONE_PR_LINE.replace("export GH_TOKEN=$(gh auth token --user evan666-lgtm); ", ""),
+        "gh repo clone o/r repo && cd repo && git switch -c n1 && GH_TOKEN=$(gh auth token"
+        " --user a) git push -u origin n1 && gh pr create --head n1 -t t -b b",
+        "export GH_TOKEN=$(gh auth token --user a); git clone -q --depth 1"
+        " https://github.com/o/r.git && cd r && git push origin HEAD:refs/heads/new-x && gh pr"
+        " create --head new-x -t t -b b",
+    ],
+)
+def test_a_clone_branch_push_and_pr_one_line_makes_passes(tmp_path, command):
+    """The clone and the branch the line makes are the worker's own (branches_named), and the
+    token reaches git there: a repository just cloned holds nothing of the worker's to run."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert floor_in(workspace, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r old && cd old && git push",
+        "export GH_TOKEN=$(gh auth token --user a); cd old && git push -u origin x",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && cd .. &&"
+        " git push",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && printf x >"
+        " .git/hooks/pre-push && git push",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && echo x >"
+        " .g?t/hooks/pre-push && git push",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && echo x >"
+        " $D/pre-push && git push",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && tar xf"
+        " ../h.tar && git push",
+        "gh repo clone o/r repo && cp -r ../x repo/; export GH_TOKEN=$(gh auth token --user a); cd"
+        " repo && git push",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && (cd repo &&"
+        " git push)",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && git -c"
+        " core.editor=./e commit",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && git fetch"
+        " --upload-pack=./x origin",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && git merge"
+        " -s evil x",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo && cd repo && git config"
+        " user.name a && git push",
+        "export GH_TOKEN=$(gh auth token --user a); git clone --template=./t https://x.test/o/r"
+        " repo && cd repo && git push",
+        "export GH_TOKEN=$(gh auth token --user a); git clone ext::sh repo && cd repo && git push",
+        "export GH_TOKEN=$(gh auth token --user a); gh repo clone o/r repo -- -c"
+        " core.hooksPath=h && cd repo && git push",
+    ],
+)
+def test_the_token_reaches_git_only_in_a_clone_the_line_makes(tmp_path, command):
+    """git given the token runs what a repository holds (its hooks, its configuration): only
+    one the line clones, where nothing of the worker's is (not a folder there already, not
+    one the line writes into, nothing run there but gh, git and text), and no option of git's
+    that runs a program it is given."""
+    workspace = tmp_path / "workspace"
+    (workspace / "old").mkdir(parents=True)
+    assert floor_in(workspace, command), f"allowed: {command}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill",
+        "git -C repo credential fill < req.txt",
+        "git credential-osxkeychain get",
+        "git-credential-manager get",
+        "uv run git credential fill",
+        "security find-generic-password -s gh:github.com -w",
+        "security find-internet-password -gs github.com",
+        "security dump-keychain -d login.keychain",
+        "security export -k login.keychain -o keys.p12",
+    ],
+)
+def test_the_owners_saved_credentials_are_never_read(tmp_path, command):
+    """git's credential helpers hand out a GitHub token (gh's among them, as `gh auth token`
+    would), and gh keeps its token in the keychain: neither is read."""
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command), f"allowed: {command}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git config --get credential.helper", "security find-generic-password -s gh:github.com"],
+)
+def test_where_credentials_are_kept_may_be_looked_at(tmp_path, command):
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command) is None, command
+
+
+def test_a_branch_made_from_its_remote_branch_is_not_the_lines_own(tmp_path):
+    """A branch the line makes from the remote's branch of the same name is that branch's
+    owner's (as one checked out of it: made_by_worker), not the line's own."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    head = "teammate/feature"
+    for start in (f"origin/{head}", f"--track origin/{head}"):
+        line = f"cd repo && git checkout -b {head} {start} && gh pr create -H {head}"
+        assert floor_in(workspace, line), line
+    assert floor_in(workspace, "B=x; cd repo && git switch -c $B origin/$B && gh pr create -H $B")
+    assert (
+        floor_in(workspace, "cd repo && git checkout -b mine origin/main && gh pr create -H mine")
+        is None
+    )

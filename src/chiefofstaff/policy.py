@@ -5674,7 +5674,7 @@ GH_FOREIGN_HEAD = "a pull request from a branch that is not one of yours"
 GH_KEY_ELSEWHERE = (
     "the owner's token (`gh auth token`) given to more than gh's reads (as another of the "
     "owner's accounts, put GH_TOKEN=$(gh auth token --user <login>) right before each gh "
-    "command that reads)"
+    "command that reads; git gets it only in a repository the same line clones)"
 )
 GH_SHOWS_KEYS = "a command that prints the owner's tokens (`gh auth status --show-token`)"
 GH_UNCHECKED = (
@@ -6759,6 +6759,60 @@ def writes_file(words: list[str]) -> bool:
     return False
 
 
+# The owner's saved credentials, read (credentials_read): what git's credential helpers hand
+# out (gh's among them: a GitHub token, as `gh auth token` would), and the keychain's
+# passwords (gh keeps its token there through `security`).
+GIT_CREDENTIALS = "reading the owner's saved credentials (git credential, the keychain's passwords)"
+CREDENTIAL_ASKS = frozenset({"fill", "approve", "reject", "capability"})
+KEYCHAIN_SECRETS = frozenset({"find-generic-password", "find-internet-password"})
+
+
+def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
+    """Why a line may not run: it reads the owner's saved credentials (GIT_CREDENTIALS), by
+    git (`git credential fill`, a helper run itself: `git credential-osxkeychain get`) or the
+    keychain (`security find-generic-password -w`, `dump-keychain -d`, `export`), itself or
+    through a runner (`uv run`, `xargs`)."""
+    for _, rest in commands:
+        for at in [0, *runs_at(rest)] if rest else []:
+            program, given = program_of(rest[at]), list(rest[at + 1 :])
+            if program.startswith("git-credential"):
+                return GIT_CREDENTIALS
+            if program == "git":
+                command = git_subcommand(given)
+                if command[:1] and (
+                    command[0].startswith("credential-")
+                    or (
+                        command[0] == "credential"
+                        and command[1:2]
+                        and command[1] in CREDENTIAL_ASKS
+                    )
+                ):
+                    return GIT_CREDENTIALS
+            if program == "security" and given:
+                shown = any(
+                    word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & {"w", "g"}
+                    for word in given[1:]
+                )
+                if (
+                    (given[0] in KEYCHAIN_SECRETS and shown)
+                    or given[0] == "export"
+                    or (
+                        given[0] == "dump-keychain"
+                        and any("d" in w[1:] for w in given[1:] if w[:1] == "-")
+                    )
+                ):
+                    return GIT_CREDENTIALS
+    return None
+
+
+def git_subcommand(given: list[str]) -> list[str]:
+    """git's command and its words, past git's own options (`-C x`, `-c k=v`)."""
+    at = 0
+    while at < len(given) and given[at][:1] == "-":
+        at += 1 + (given[at] in GIT_VALUED)
+    return given[at:]
+
+
 def floor_unread(
     command: str, cwd: str, own: frozenset[str], depth: int = 0, folders: Iterable[str] = ()
 ) -> str | None:
@@ -6771,6 +6825,8 @@ def floor_unread(
         return TOO_COMPLEX
     check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
     if reason := names_unread(commands, check):
+        return reason
+    if reason := credentials_read(commands):
         return reason
     if fed_scripts(command) is None:
         return FED_UNREAD
@@ -6826,7 +6882,7 @@ def floor_denial(
 GH_TOKEN_FOR_GH = re.compile(
     r"(?<![\w$])(GH_TOKEN|GITHUB_TOKEN)=(\"?)\$\(\s*gh\s+auth\s+token"
     r"((?:\s+(?:--user|-u|--hostname|-h)(?:=|\s+)[A-Za-z0-9._-]+)*)\s*\)\2"
-    r"(?=[ \t]+gh[ \t]|[ \t]*(?:;|&&|\n|$))"
+    r"(?=[ \t]+(?:gh|git)[ \t]|[ \t]*(?:;|&&|\n|$))"
 )
 GH_KEY_GIVEN = "gh-auth-token-for-gh"
 GH_TOKEN_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN"})
@@ -6867,32 +6923,55 @@ GH_TOKEN_RUNS = frozenset({
     "auth", "extension", "ext", "alias", "codespace", "config", "copilot", "preview", "browse",
 })  # fmt: skip
 GH_WEB = frozenset({"-w", "--web"})
+# git given the token (git_keeps_token, token_line_plain): its commands that run no program they
+# are given, the options that would, a clone's options that run nothing, where code for git
+# to run lives, and the programs a line whose git gets the token may run at all.
+GIT_TOKEN_COMMANDS = frozenset({
+    "checkout", "switch", "branch", "add", "commit", "push", "fetch", "pull", "status", "log",
+    "diff", "show", "rev-parse", "remote", "restore", "reset", "tag", "ls-files", "ls-remote",
+    "merge-base", "rev-list", "describe", "cat-file", "symbolic-ref", "mv", "rm", "grep",
+    "blame", "shortlog", "merge", "cherry-pick", "revert", "stash",
+})  # fmt: skip
+GIT_TOKEN_RUNS = re.compile(r"--(?:upload-pack|receive-pack|exec|template|config)\b")
+CLONE_VALUED = frozenset({"-b", "--branch", "--depth", "--origin", "-o", "--shallow-since",
+                          "--shallow-exclude", "--filter"})  # fmt: skip
+CLONE_SAFE = CLONE_VALUED | {"-q", "--quiet", "-v", "--verbose", "--progress",
+                             "--single-branch", "--no-single-branch", "--no-tags", "--sparse",
+                             "-n", "--no-checkout"}  # fmt: skip
+GIT_CODE_PLACE = re.compile(r"(?:^|[\s/'\"=:])(?:\.git|hooks)(?:[\s/'\";&|)]|$)", re.IGNORECASE)
+GH_TOKEN_LINE = GH_TOKEN_TEXT | {"", "export", "cd", "mkdir", "gh", "git", "jq", "for"}
 GH_JQ_ENV = re.compile(r"\$ENV\b|(?<![\w.$\"-])env\b")
 # jq's code from elsewhere (a file, a module), which could read the environment unseen.
 JQ_CODE = re.compile(r"-[a-zA-Z]*[fL]|--from-file|--library-path|.*\b(?:import|include)\b")
 FORCE_ELSEWHERE = "a force push to a branch that is not one of yours"
 
 
-def token_for_gh(command: str) -> str:
+def token_for_gh(command: str, cwd: str = "") -> str:
     """A line with the token `$(gh auth token --user <login>)` read as a value where it goes
-    to gh's reads only (GH_TOKEN_FOR_GH, token_kept); as it is anywhere else, where it is
-    refused (`gh auth token`), or where the line could make `gh` another program."""
+    to gh's reads only, or to git in a repository the line clones (GH_TOKEN_FOR_GH,
+    token_kept); as it is anywhere else, where it is refused (`gh auth token`), or where the
+    line could make `gh` another program."""
     if "auth" not in command or GH_REDEFINED.search(command) or GH_TOKEN_READ.search(command):
         return command
     given = GH_TOKEN_FOR_GH.sub(rf"\1=\2{GH_KEY_GIVEN}\2", command)
-    return given if given != command and token_kept(given) else command
+    return given if given != command and token_kept(given, cwd) else command
 
 
-def token_kept(line: str) -> bool:
+def token_kept(line: str, cwd: str = "") -> bool:
     """Whether the token, where this line gives it (GH_KEY_GIVEN), reaches only gh commands
     that read and can't hand it on: the gh it is set for (`GH_TOKEN=… gh`), and once the
-    line exports it, every command after (gh's reads, programs that print text only). No
-    command of the line changes what reaches those (GH_TOKEN_SHELL, GH_TOKEN_ENV)."""
+    line exports it, every command after (gh's reads, programs that print text only, and git
+    in a repository the line clones: git_keeps_token, token_line_plain). No command of the
+    line changes what reaches those (GH_TOKEN_SHELL, GH_TOKEN_ENV)."""
     try:
         commands = line_commands(line)
     except TooComplexError:
         return False
-    exported = False
+    exported = gitted = False
+    known: dict[str, str] = {}
+    clones: set[str] = set()  # (Where the line clones to, as `cd` names it.)
+    inside = False  # (The shell is in one of them.)
+    here: Path | None = Path(cwd) if cwd else None
     for words, rest in commands:
         body = list(words)
         while body and body[0] in SHELL_KEYWORDS:
@@ -6914,6 +6993,7 @@ def token_kept(line: str) -> bool:
             if any(GH_TOKEN_ENV.fullmatch(name) for name in set(lead) - GH_TOKEN_NAMES):
                 return False
             exported |= bool(token)  # (`GH_TOKEN=…; gh`: a GH_TOKEN exported already.)
+            known |= {k: v for k, v in lead.items() if PLAIN_VALUE.fullmatch(v)}
             continue
         if words[:1] == ("for",):
             continue  # (Its values; what they substitute is read as a command of its own.)
@@ -6921,6 +7001,13 @@ def token_kept(line: str) -> bool:
             program == "set" and all(GH_TOKEN_SET.fullmatch(word) for word in body[1:])
         ):
             return False
+        if program == "cd":
+            inside, here = moved_into(body[1:], clones, inside, here)
+        cloned = clone_folder(body)
+        if cloned:
+            if here is None or (here / cloned).exists():
+                return False  # (A folder there already: git would run in it, not in a clone.)
+            clones.add(cloned)
         if not (token or exported):
             continue  # (The token reaches no command of this one.)
         if set(lead) - GH_TOKEN_NAMES or list(rest) != body:
@@ -6928,16 +7015,154 @@ def token_kept(line: str) -> bool:
         if program == "gh":
             if not gh_keeps_token(body[1:]):
                 return False
+        elif program == "git":
+            if not git_keeps_token(body[1:], inside):
+                return False
+            gitted = True
         elif program == "jq" and not token:
             if any(JQ_CODE.match(word) or GH_JQ_ENV.search(word) for word in body[1:]):
                 return False  # (`jq -n env`, `jq -f x.jq`: the environment, or code unread.)
         elif (
             token
-            or program not in GH_TOKEN_TEXT
+            or program not in GH_TOKEN_TEXT | {"mkdir"}
             or any(word.startswith("--compress") or "/proc" in word for word in body)
         ):
             return False  # (`sort --compress-program`; `cat /proc/self/environ`.)
+    if gitted:  # (Nothing else in the line may put code where that git runs it.)
+        return token_line_plain(line, known) and all(
+            line_program(words) in GH_TOKEN_LINE for words, _ in commands
+        )
     return True
+
+
+def line_program(words: Iterable[str]) -> str:
+    """A command's program past the shell's words and its assignments ("" for none; `for`'s
+    head is `for`)."""
+    words = list(words)
+    if words[:1] == ["for"]:
+        return "for"
+    for word in words:
+        if word in SHELL_KEYWORDS or isinstance(word, Assignment) or ASSIGNMENT.match(word):
+            continue
+        return word
+    return ""
+
+
+def moved_into(
+    given: list[str], clones: set[str], inside: bool, here: Path | None
+) -> tuple[bool, Path | None]:
+    """Where `cd` takes the shell (token_kept): into a folder the line cloned to, or on inside
+    one (a folder in it), or elsewhere; `here`, None once not known."""
+    target = (given[0].rstrip("/") if len(given) == 1 else "").removeprefix("./")
+    if (
+        not target
+        or not PLAIN_VALUE.fullmatch(target)
+        or target[:1] in "-~"
+        or ".." in target.split("/")
+    ):
+        return False, None
+    place = Path(target) if target[:1] == "/" else (here / target if here else None)
+    if target in clones:
+        return True, place
+    return inside and target[:1] != "/", place
+
+
+def clone_folder(words: list[str]) -> str:
+    """The folder a `gh repo clone` or `git clone` makes (its name as given, or the
+    repository's), "" for none."""
+    if words[:3] == ["gh", "repo", "clone"]:
+        given = words[3:]
+    elif words[:2] == ["git", "clone"]:
+        given = words[2:]
+    else:
+        return ""
+    given = given[: given.index("--")] if "--" in given else given
+    named = [w for at, w in enumerate(given) if w[:1] != "-" and given[at - 1] not in CLONE_VALUED]
+    if not named:
+        return ""
+    if len(named) > 1:
+        return named[1].rstrip("/")
+    base = re.split(r"[/:]", named[0].rstrip("/"))[-1]
+    return base.removesuffix(".git")
+
+
+def git_keeps_token(words: Iterable[str], inside: bool) -> bool:
+    """Whether git, given the owner's token, runs nothing of the worker's with it: a clone (of
+    options that run nothing: CLONE_SAFE), or one of git's commands that run no program it is
+    given (GIT_TOKEN_COMMANDS: no `--upload-pack`, `--exec`, merge strategy) in a repository
+    the line cloned (its hooks and configuration: none of the worker's yet)."""
+    words = list(words)
+    at = 0
+    while at < len(words) and words[at][:1] == "-":
+        if words[at] not in {"--no-pager", "-P", "--no-optional-locks"}:
+            return False  # (`-c`, `-C`, `--exec-path`, `--git-dir`…: elsewhere, or run.)
+        at += 1
+    if at >= len(words):
+        return True
+    command, given = words[at], words[at + 1 :]
+    if command == "clone":
+        return clone_safe(given, True)
+    if not inside or command not in GIT_TOKEN_COMMANDS:
+        return False
+    if any(GIT_TOKEN_RUNS.match(word) for word in given):
+        return False
+    if command in {"merge", "pull", "cherry-pick", "revert"} and any(
+        word == "--strategy" or word.startswith(("--strategy=", "-s")) for word in given
+    ):
+        return False
+    return not (command == "ls-remote" and "-u" in given)
+
+
+def clone_safe(given: list[str], named: bool) -> bool:
+    """A clone's words that run nothing (CLONE_SAFE options; a repository that is not a
+    transport's `x::…`); `named`: its repository and folder among them (else options only, as
+    gh passes them on past `--`)."""
+    at = 0
+    while at < len(given):
+        word = given[at]
+        at += 1
+        if word == "--" and named:
+            continue
+        if word[:1] != "-":
+            if not named or "::" in word or word.startswith("ext:"):
+                return False
+            continue
+        name = word.partition("=")[0]
+        if name not in CLONE_SAFE:
+            return False
+        if name in CLONE_VALUED and "=" not in word:
+            at += 1
+    return True
+
+
+def token_line_plain(line: str, known: dict[str, str]) -> bool:
+    """A line whose git is given the token: read as the shell reads it, no glob, brace,
+    backslash or substitution unquoted, each variable one it set to a plain value, and no
+    `.git` or `hooks` folder named (where code could be put for git to run)."""
+    text: list[str] = []
+    quote, at = "", 0
+    while at < len(line):
+        char = line[at]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "\\" or char == "`":
+            return False
+        elif char == "$":
+            used = re.match(r"\$(?:\{(\w+)\}|(\w+))", line[at:])
+            if not used or (used[1] or used[2]) not in known:
+                return False
+            text.append(known[used[1] or used[2]])
+            at += len(used[0])
+            continue
+        elif quote == '"':
+            quote = "" if char == '"' else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "*?[{(":
+            return False  # (A glob, a brace, a subshell or `<(…)`: what it makes, not read.)
+        text.append(char)
+        at += 1
+    return not GIT_CODE_PLACE.search("".join(text))
 
 
 def gh_keeps_token(words: Iterable[str]) -> bool:
@@ -6948,7 +7173,11 @@ def gh_keeps_token(words: Iterable[str]) -> bool:
     path, _ = gh_path(words)
     if (path[:1] and path[0] in GH_TOKEN_RUNS) or path[:2] == ["pr", "checkout"]:
         return False
-    if (path[1:2] == ["clone"] and "--" in words) or GH_WEB & set(words):
+    if "--" in words and not (
+        path[1:2] == ["clone"] and clone_safe(words[words.index("--") + 1 :], False)
+    ):
+        return False  # (git's options for a clone: those that run nothing.)
+    if GH_WEB & set(words):
         return False
     for at, word in enumerate(words):
         if word.startswith("--jq="):
@@ -6976,7 +7205,7 @@ def floor_line(
     own (MOST_NESTED deep)."""
     if depth > MOST_NESTED:
         return TOO_COMPLEX
-    command = token_for_gh(command)
+    command = token_for_gh(command, cwd)
     if reason := floor_unread(command, cwd, own, depth, folders):
         return reason
     # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
@@ -6998,7 +7227,9 @@ def floor_line(
 
 def branches_named(command: str) -> frozenset[str]:
     """The branches a line makes (`git checkout -b X`, `git switch -c X`, `git branch X`,
-    `git worktree add -b X`)."""
+    `git worktree add -b X`, a plain push's `HEAD:refs/heads/X`): not one made from the
+    remote's branch of the same name (`checkout -b X origin/X`, `--track`), which is that
+    branch's owner's."""
     named: set[str] = set()
     known: dict[str, str] = {}
     try:
@@ -7011,13 +7242,39 @@ def branches_named(command: str) -> frozenset[str]:
             continue
         if program_of(rest[0]) != "git":
             continue
-        given = list(rest[1:])
+        given = git_subcommand(list(rest[1:]))
+        if given[:1] == ["push"]:
+            for word in given[1:]:
+                source, colon, target = word.partition(":")
+                if colon and source and word[:1] != "+" and target.startswith("refs/heads/"):
+                    named.add(target.removeprefix("refs/heads/"))
+            continue
+        if "--track" in given or "-t" in given:
+            continue
+        positional = [w for w in given[1:] if w[:1] != "-"]
         for at, word in enumerate(given[:-1]):
-            if word in {"-b", "-B", "-c", "-C"} and given[at + 1][:1] != "-":
-                named.add(given[at + 1])  # (`$B` too: as a head, the same word.)
-        if given[:1] == ["branch"] and len(given) > 1 and given[1][:1] != "-":
+            if word in {"-b", "-B", "-c", "-C", "--orphan"} and given[at + 1][:1] != "-":
+                name = given[at + 1]
+                after = positional[positional.index(name) + 1 :] if name in positional else []
+                if not from_its_remote(name, after[:1], known):
+                    named.add(name)  # (`$B` too: as a head, the same word.)
+        if (
+            given[:1] == ["branch"]
+            and len(given) > 1
+            and given[1][:1] != "-"
+            and not from_its_remote(given[1], given[2:3], known)
+        ):
             named.add(given[1])
     return frozenset(named | set(settled(list(named), known)))
+
+
+def from_its_remote(name: str, start: list[str], known: dict[str, str]) -> bool:
+    """Whether a branch is made from a remote's branch of its own name (`origin/X` for X):
+    the remote's, with the line's known values for both (`$B`, `origin/$B`)."""
+    if not start:
+        return False
+    branch, base = settled([name, start[0]], known)
+    return base != branch and base.endswith("/" + branch)
 
 
 def branches_made(command: str, cwd: str, folders: Iterable[str]) -> tuple[frozenset, frozenset]:
