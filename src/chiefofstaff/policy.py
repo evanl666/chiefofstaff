@@ -5735,8 +5735,8 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     if not path:
         return None  # gh's help, its version.
     group = path[0]
-    if path[:2] in (["api"], ["pr", "create"]) and any(isinstance(w, Splitting) for w in rest):
-        return GH_UNCHECKED  # (`gh api $A`: `-X DELETE` in it, maybe; `--head` in a PR's.)
+    if path[:1] == ["api"] and any(isinstance(w, Splitting) for w in rest):
+        return GH_UNCHECKED  # (`gh api $A`: `-X DELETE` in it, maybe.)
     if group == "api":
         return gh_api_refusal(rest)
     if group not in GH_READS:
@@ -5772,7 +5772,7 @@ def gh_pr_create(words: list[str], own: frozenset[str]) -> str | None:
             heads.append(words[at + 1])
     for head in heads:
         branch = head.rsplit(":", 1)[-1]
-        if UNSETTLED.search(branch) or branch not in own:
+        if branch not in own:  # (`$B` only as one of the line's own: branches_named.)
             return GH_FOREIGN_HEAD
     return None
 
@@ -6820,20 +6820,24 @@ def branches_named(command: str) -> frozenset[str]:
     """The branches a line makes (`git checkout -b X`, `git switch -c X`, `git branch X`,
     `git worktree add -b X`)."""
     named: set[str] = set()
+    known: dict[str, str] = {}
     try:
         commands = line_commands(command)
     except TooComplexError:
         return frozenset()
-    for _, rest in commands:
-        if not rest or program_of(rest[0]) != "git":
+    for words, rest in commands:
+        if not rest:
+            known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
             continue
-        words = [word for word in rest[1:] if not made_up(word)]
-        for at, word in enumerate(words[:-1]):
-            if word in {"-b", "-B", "-c", "-C"} and words[at + 1][:1] != "-":
-                named.add(words[at + 1])
-        if words[:1] == ["branch"] and len(words) > 1 and words[1][:1] != "-":
-            named.add(words[1])
-    return frozenset(named)
+        if program_of(rest[0]) != "git":
+            continue
+        given = list(rest[1:])
+        for at, word in enumerate(given[:-1]):
+            if word in {"-b", "-B", "-c", "-C"} and given[at + 1][:1] != "-":
+                named.add(given[at + 1])  # (`$B` too: as a head, the same word.)
+        if given[:1] == ["branch"] and len(given) > 1 and given[1][:1] != "-":
+            named.add(given[1])
+    return frozenset(named | set(settled(list(named), known)))
 
 
 def branches_made(command: str, cwd: str, folders: Iterable[str]) -> tuple[frozenset, frozenset]:

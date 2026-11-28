@@ -242,7 +242,6 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
         'gh api graphql -f "$F"',
         "gh api $ENDPOINT",
         "gh -R $REPO repo delete --yes",
-        "gh pr create --fill $EXTRA",
         "perl -e 'system(\"gh repo delete acme/api --yes\")'",
         'python3 -c \'import subprocess; subprocess.run(["gh", "repo", "delete", "x"])\'',
         'node -e \'require("child_process").execSync("gh secret set X -b y")\'',
@@ -801,6 +800,15 @@ def test_a_pr_from_a_branch_the_same_line_makes_and_pushes(tmp_path):
     )
     assert floor_in(workspace, line) is None
     assert floor_in(workspace, "cd repo && gh pr create --head teammate/feature -t t -b b")
+    # Live, 0.1.61 (the worker's own line): the branch's name in a variable it set.
+    named = (
+        "B=cos-live-merge-2\ngh repo clone o/r repo -- -q && cd repo && git checkout -q -b $B"
+        " origin/main && echo x > notes/$B.md && git add . && git commit -qm n && git push -q -u"
+        " origin $B && gh pr create -B main -H $B -t 'A note' -b x && gh pr view --json url"
+    )
+    assert floor_in(workspace, named) is None
+    assert floor_in(workspace, "B=ci-x; cd repo && git switch -c $B && gh pr create -H $B") is None
+    assert floor_in(workspace, "cd repo && gh pr create --head $B --title t --body b"), "not made"
 
 
 def test_policy_names_each_thing_once():
