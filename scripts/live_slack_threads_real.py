@@ -41,7 +41,7 @@ import live_slack_threads as standin
 from live_e2e import App, cleanup, log, wait_for
 from live_slack_threads import FINISHED, copilot_home, is_question, number_of
 
-from chiefofstaff.conversations import HEADED, loose
+from chiefofstaff.conversations import HEADED, bare, loose
 from chiefofstaff.models import Settings
 from chiefofstaff.sources.slack import USER_ID, SlackMcp, message_keys, messages
 from chiefofstaff.store import Store
@@ -227,11 +227,20 @@ class Real:
         return await wait_for("its task finished", done, timeout, self.app)
 
     async def no_loop(self):
-        owner_words = []
+        """Every message recorded as the owner's is one this script wrote as them, or the option
+        a number it wrote picked (an answer to a worker's question), never Chief of Staff's."""
+        words, answers = [], []
         for session in (await self.app.get("/api/state"))["sessions"]:
             listed = await self.app.get(f"/api/sessions/{session['id']}/messages")
-            owner_words += [m["text"] for m in listed if m["kind"] == "owner"]
-        assert all(word in self.replies for word in owner_words), (owner_words, self.replies)
+            for m in listed:
+                meta = m.get("meta") or {}
+                if m["kind"] == "owner" and "sent_as" not in meta:
+                    (answers if "answers" in meta else words).append(m["text"])
+        assert all(word in self.replies for word in words), (words, self.replies)
+        numbered = any(bare(reply).isdigit() for reply in self.replies)
+        for answer in answers:
+            assert not HEADED.match(answer), answer
+            assert answer in self.replies or numbered, (answer, self.replies)
 
 
 def question(text: str) -> bool:

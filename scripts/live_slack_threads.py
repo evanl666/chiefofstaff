@@ -124,9 +124,15 @@ class Run:
 
     async def no_loop(self):
         """Nothing Chief of Staff posted came back as the owner's words: every message recorded
-        as theirs is one they wrote in Slack."""
-        words = await self.owner_words()
+        as theirs is one they wrote in Slack, or the option a number they wrote picked (an
+        answer to a worker's question), never one of its own posts."""
+        words, answers = await self.owner_words()
         assert all(word in self.replies for word in words), (words, self.replies)
+        posts = {m["text"].strip() for m in self.workspace.sent}
+        numbered = any(reply.strip().isdigit() for reply in self.replies)
+        for answer in answers:
+            assert answer.strip() not in posts and not answer.startswith(HEADER), answer
+            assert answer in self.replies or numbered, (answer, self.replies)
 
     async def task_of(self, channel: str, thread: str) -> dict | None:
         """The task its conversation is bound to (Chief of Staff's own record of it)."""
@@ -147,14 +153,20 @@ class Run:
 
         return await wait_for("its task finished", done, timeout, self.app)
 
-    async def owner_words(self) -> list[str]:
-        """Every message recorded as the owner's anywhere: what they wrote in Slack and Chief
-        of Staff passed on (nobody types in the page here)."""
-        found = []
+    async def owner_words(self) -> tuple[list[str], list[str]]:
+        """Every message recorded as the owner's anywhere (nobody types in the page here): what
+        they wrote in Slack and Chief of Staff passed on; and apart, the answers to a worker's
+        question their replies settled ("2" is recorded as the option it picks; not its copy
+        in the Router's chat)."""
+        words, answers = [], []
         for session in (await self.state())["sessions"]:
             messages = await self.app.get(f"/api/sessions/{session['id']}/messages")
-            found += [m["text"] for m in messages if m["kind"] == "owner"]
-        return found
+            for m in messages:
+                meta = m.get("meta") or {}
+                if m["kind"] != "owner" or "sent_as" in meta:
+                    continue
+                (answers if "answers" in meta else words).append(m["text"])
+        return words, answers
 
 
 def numbered(text: str) -> dict[str, str]:
