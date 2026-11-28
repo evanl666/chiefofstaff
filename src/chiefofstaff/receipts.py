@@ -321,8 +321,12 @@ def picks_some(command: str) -> bool:
 # patched, git putting other files in place, or a script fed to an interpreter from a heredoc.
 REDIRECTS = frozenset({">", ">>", "&>", "&>>", ">|"})
 REWRITES = re.compile(
-    r"^(?:(?:sed|perl|ruby)\b.*\s-\w*i\b|(?:cp|mv|rm|touch|patch|truncate|ln|install)\b|"
-    r"git (?:apply|am|checkout|restore|switch|stash|merge|rebase|cherry-pick|reset|revert|pull)\b)"
+    r"^(?:(?:sed|perl|ruby)\b.*\s-\w*i\b|(?:cp|mv|rm|touch|patch|truncate|ln|install|dd)\b|"
+    r"git (?:apply|am|checkout|restore|switch|stash|merge|rebase|cherry-pick|reset|revert|pull)\b|"
+    # Formatters and fixers, as they rewrite files (not when they only check them).
+    r"(?:black|isort|autopep8|yapf|gofmt\b.*\s-w|goimports\b.*\s-w|rustfmt|clang-format\b.*\s-i|"
+    r"cargo fmt|ruff format|ruff check\b.*--fix|eslint\b.*--fix|prettier\b.*(?:--write|-w\b)|"
+    r"biome\b.*--(?:write|apply))(?!.*\s--(?:check|check-only|diff|dry-run)\b))"
 )
 INTERPRETERS = re.compile(r"^(?:python[\d.]*|node|ruby|perl|bash|sh|zsh|deno|bun|php)\b")
 # Files that are not code, by their names: notes and docs, logs, output.
@@ -915,7 +919,7 @@ def summarize(
         passing: only a run of the tests that failed, after code changed in between (QA 0.1.61
         T3: a failing run of another test, nothing changed, then the suite passing was no
         failing test made to pass). A run in which no test ran is no failure."""
-        if final["exit_code"] != 0 or nothing_changed():
+        if final["exit_code"] != 0 or nothing_changed(final):
             return False
         recent = runs[-RUNS_COMPARED:]
         return any(
@@ -985,10 +989,15 @@ def summarize(
         # In a clone in a worker's folder: files git-lfs keeps that may have changed, not read.
         changed["unchecked"] = unchecked
 
-    def nothing_changed() -> bool:
-        """Its checkouts read, and none of them has a change of its own."""
+    def nothing_changed(passed: dict) -> bool:
+        """Its checkouts read after this run passed, and none of them has a change of its own.
+        Read before it (its result's reading, a follow-up's fix made since), they say nothing
+        of what changed for this run (live E14: a fix in the follow-up of a failing result)."""
+        read = evidence.get("at") or ""
+        ran = passed.get("ended_at") or ""
         return (
             bool(checkouts)
+            and not (read and ran and read < ran)
             and not any(changed[key] for key in ("files", "commits", "uncommitted", "large"))
             and not changed.get("unchecked")
         )

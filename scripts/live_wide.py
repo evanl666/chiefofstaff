@@ -141,6 +141,8 @@ All shards:
 W52 no Router reply names a worker by its session id
 
     uv run python scripts/live_wide.py A|…|J [W1 E1 …]  (E, G, J need --with playwright)
+
+LIVE_WIDE_KEEP=<folder> keeps a shard's data (its database, its workers' folders) there.
 """
 
 import asyncio
@@ -5193,6 +5195,10 @@ async def main():
         finally:
             await app.stop()
             (Path("/tmp/cos-live") / f"app-{shard}.log").write_text((root / "log").read_text())
+            if kept := os.environ.get("LIVE_WIDE_KEEP"):
+                # Its data as the run left it (the database, its workspaces), to look into.
+                shutil.copytree(live_e2e.data_dir(root), Path(kept) / f"{shard}-data",
+                                dirs_exist_ok=True, symlinks=True)  # fmt: skip
             await cleanup(live_e2e.data_dir(root))
             git(project, "worktree", "prune")
 
