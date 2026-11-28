@@ -1422,6 +1422,16 @@ FEATURES["slack_threads"] = Feature(
             data=r"\./api/state\.slack\.channels_env$",
             value=[],
         ),
+        Allow(
+            "whether the token reads who reacted (reactions:read), in the state: not known with "
+            "the script's Slack (no Web API)",
+            data=r"\./api/state\.slack\.reactions_read$",
+            value=None,
+        ),
+        Allow(
+            "the conversations that wrote to the owner lately, kept to read for their reaction",
+            data=r"\.db\.kv\.slack_places$",
+        ),
     ],
     allow_on=[
         Allow(

@@ -1289,13 +1289,16 @@ class SlackSource:
         self.changed.set()
 
     async def loop(self):
+        # Its pace by the event loop's clock (monotonic), as before by its waits: never by the
+        # wall clock, which may jump.
+        clock = asyncio.get_running_loop().time
         polled, woken = 0.0, True
         while True:
             self.changed.clear()
             every = self.store.settings().slack_poll_seconds
             try:
-                if woken or time.time() - polled >= every - 1:
-                    polled = time.time()
+                if woken or clock() - polled >= every - 1:
+                    polled = clock()
                     await self.poll_once()
                 else:
                     await self.poll_hot()
@@ -1305,7 +1308,7 @@ class SlackSource:
                     logger.warning("Slack watcher failed: %s", message)
                 self.status.update(connected=False, error=message)
             # Between polls, every FAST_SECONDS: the places active lately, for a reaction.
-            wait = max(1.0, min(FAST_SECONDS, polled + every - time.time()))
+            wait = max(1.0, min(FAST_SECONDS, polled + every - clock()))
             woken = False
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.changed.wait(), timeout=wait)
