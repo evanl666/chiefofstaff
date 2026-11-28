@@ -14,16 +14,20 @@ worker's `gh` only reads.
   pushes: a worker's `git push origin --delete teammate/feature` went through, as you, and the
   teammate's branch was gone from the remote. A deletion (`--delete`, `:branch`), `--prune`,
   `--mirror` and push options are now refused for every worker, yolo or not, on Copilot, Codex
-  and Claude Code, unless every branch they reach is the worker's own; it still pushes,
-  force-pushes and deletes its own `chief/…` branches. `--prune` is refused even then (it
-  deletes what the command doesn't name), and so is deleting a tag.
+  and Claude Code, unless every branch they reach is the worker's own. It still pushes,
+  force-pushes and deletes its own branches: its `chief/…` ones, and one it made itself in
+  its own folder (a clone, its worktree) and pushed. A branch it only checked out, or one you
+  made in your checkout, is never its own. `--prune` is refused even for its own (it deletes
+  what the command doesn't name), and so is deleting a tag.
 - **A worker's `gh` only reads.** `gh repo delete`, `gh release create`, `gh secret set`,
   `gh pr edit` and gh's other commands that write went through, though the same writes through
   `gh api` were refused. Now only gh's commands that read run (`gh pr view`, `gh pr checks`,
   `gh run view`, `gh repo clone`, `gh api` reads, …), and `gh pr create` from a branch of the
-  worker's own; any other gh command, an extension's or an alias's too, is refused and the
-  worker asks you. That includes `gh pr edit` and `gh pr ready` on its own PR, and
-  `gh auth token`. gh run another way is read the same: through `sh -c`, `xargs`, `uv run`,
+  worker's own (one the same line makes too). Any other gh command, an extension's or an
+  alias's too, is refused and the worker asks you. That includes `gh pr edit` and `gh pr ready`
+  on its own PR, and `gh auth token`, but for the one use Chief of Staff gives workers for your
+  other GitHub account: `GH_TOKEN=$(gh auth token --user <account>) gh …`, where the token goes
+  to that gh command only. gh run another way is read the same: through `sh -c`, `xargs`, `uv run`,
   `git rebase -x`, `git -c core.pager=…`, or inline code (`python3 -c`, `node -e`, awk's
   `system()`). `gh api`'s options are read as gh reads them (`-fname=x` is a field, so a
   POST), and a GraphQL query taken from a file or a variable counts as a write.
