@@ -5914,6 +5914,7 @@ def git_code_words(words: list[str]) -> list[str]:
 
 # A variable's value that is one plain word (no space, expansion or glob), and where one is read.
 PLAIN_VALUE = re.compile(r"[A-Za-z0-9_./:@%+,=~-]+")
+TOOL_WORDS = re.compile(r"[A-Za-z0-9_./:@%+,=-]+(?:[ \t]+[A-Za-z0-9_./:@%+,=-]+)*")
 VARIABLE_USE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
 
@@ -6161,7 +6162,10 @@ def line_commands(command: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]]
     return tuple(found)
 
 
-def names_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
+def names_unread(
+    commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]],
+    check: Callable[[str], str | None] | None = None,
+) -> str | None:
     """Why a command's name, or one a program runs (`uv run X`, `find -exec X`), may not run:
     a name the shell makes of quotes, braces, a glob, `$'…'` or a variable in a word
     (`g${X}it`) is refused; one a variable or a substitution makes whole (`$P`, `"$(which
@@ -6181,13 +6185,13 @@ def names_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) ->
             continue
         if any(a == "command" and b in {"-v", "-V"} for a, b in itertools.pairwise(words)):
             continue  # (`command -v $X`: a lookup, nothing run.)
-        if reason := name_refusal(rest[0], rest[1:], known):
+        if reason := name_refusal(rest[0], rest[1:], known, check):
             return reason
         program = program_of(rest[0])
         if program in TEXT_ONLY or program in {"gh", "git"}:
             continue  # (gh's and git's own words are read as theirs.)
         for at in runs_at(rest):
-            if reason := name_refusal(rest[at], rest[at + 1 :], known):
+            if reason := name_refusal(rest[at], rest[at + 1 :], known, check):
                 return reason
         for at, word in enumerate(
             rest[1:], 1
@@ -6199,14 +6203,22 @@ def names_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) ->
     return None
 
 
-def name_refusal(name: str, given: Iterable[str], known: dict[str, list[str]]) -> str | None:
+def name_refusal(
+    name: str,
+    given: Iterable[str],
+    known: dict[str, list[str]],
+    check: Callable[[str], str | None] | None = None,
+) -> str | None:
     """Why a command named so may not run with these words (names_unread): one of variables
-    the line set to literal values is read with them (with_values)."""
+    the line set to literal values is read with them (with_values); as git or gh, the command
+    they make is read whole (tool_named)."""
     if not made_up(name):
         return None
     if (programs := with_values(name, known)) is not None:
-        if any(made_up(program) or program_of(program) in {"gh", "git"} for program in programs):
+        if any(made_up(program) for program in programs):
             return UNREAD_NAME
+        if any(program_of(program) in {"gh", "git"} for program in programs):
+            return UNREAD_NAME if check is None else tool_named(name, given, known, check)
         return None
     base = name.rsplit("/", 1)[-1]
     if not NAME_VARIABLE.fullmatch(base):
@@ -6214,6 +6226,24 @@ def name_refusal(name: str, given: Iterable[str], known: dict[str, list[str]]) -
     # (Unquoted, it may be several words, gh's group too: `$G delete x` with G="gh repo".)
     split = isinstance(name, Splitting) and "/" not in name
     return maybe_tool(list(given), split)
+
+
+def tool_named(
+    name: str, given: Iterable[str], known: dict[str, list[str]], check: Callable[[str], str | None]
+) -> str | None:
+    """A variable the line set to git or gh in plain words, a command's whole name (`G="git -c
+    user.email=t@t"; $G commit -qm x`): the command its words make, read by the floor (check);
+    refused where a value isn't plain words (the shell splits it otherwise than read)."""
+    used = VARIABLE_USE.fullmatch(name)
+    if not used or any(not TOOL_WORDS.fullmatch(value) for value in known[used[1] or used[2]]):
+        return UNREAD_NAME
+    for value in known[used[1] or used[2]]:
+        words = value.split() if isinstance(name, Splitting) else [value]
+        if program_of(words[0]) in {"gh", "git"} and (
+            reason := check(shlex.join([*words, *given]))
+        ):
+            return reason
+    return None
 
 
 def with_values(name: str, known: dict[str, list[str]]) -> list[str] | None:
@@ -6739,7 +6769,8 @@ def floor_unread(
         commands = line_commands(command)
     except TooComplexError:
         return TOO_COMPLEX
-    if reason := names_unread(commands):
+    check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
+    if reason := names_unread(commands, check):
         return reason
     if fed_scripts(command) is None:
         return FED_UNREAD
@@ -6747,7 +6778,7 @@ def floor_unread(
         return GH_COPIED
     if reason := renamed_or_unfound(commands, cwd, own):
         return reason
-    return git_runs(commands, lambda text: floor_line(text, cwd, own, None, depth + 1, folders))
+    return git_runs(commands, check)
 
 
 def floor_denial(

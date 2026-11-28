@@ -904,3 +904,39 @@ def test_the_token_that_could_reach_more_than_gh_reads_is_refused(tmp_path, comm
     `${!n}`); and gh printing the owner's tokens."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, command), f"allowed: {command}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'G="git -c user.email=t@t -c user.name=t" && $G init -q repo && $G -C repo add README.md'
+        " && $G -C repo commit -q -m init",
+        'G="git -c user.name=probe -c init.defaultBranch=main"; $G init -q r; $G -C r status',
+        "C='git -c user.name=a commit -q' && eval \"$C -m x\" && $C --amend",
+        "for G in git gh; do $G --version; done",
+    ],
+)
+def test_git_a_variable_holds_is_read_as_git(tmp_path, command):
+    """A variable the line sets to git in plain words (its identity as options), the name of
+    the command: the command those words make is read as git's, not refused for its name."""
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "G=git; $G push origin :teammate/feature",
+        'G="git push origin"; $G :teammate/feature',
+        'G="git -c core.hooksPath=./h"; $G commit -qm x',
+        'G="gh pr"; $G merge 3',
+        "for G in git gh; do $G push origin :teammate/feature; done",
+        'G="git -c user.name=\\"A B\\""; $G push origin :teammate/feature',
+        'C=\'git -c user.name="A B" commit -q\' && eval "$C -m x"',
+    ],
+)
+def test_what_git_a_variable_holds_does_is_still_refused(tmp_path, command):
+    """The command those words make is refused as git's would be; a value the shell splits
+    otherwise than read (quotes in it) is refused for its name."""
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command), f"allowed: {command}"
