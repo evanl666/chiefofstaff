@@ -1214,7 +1214,7 @@ class Events:
             return floor_denial(row, request, own, self.store.settings().mcp_servers)
         folders = [str(self.workspaces.workspace(row))]
         folders += [c.get("worktree") or c.get("path") or "" for c in mine]
-        if floor_needs_git(request) or getattr(request, "kind", "") == "shell":
+        if floor_needs_git(request):
             return await asyncio.to_thread(floor_denial, row, request, own, None, folders)
         return floor_denial(row, request, own, None, folders)
 
