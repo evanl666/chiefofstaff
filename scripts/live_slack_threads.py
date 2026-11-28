@@ -12,6 +12,16 @@ S4  Bob's DM: the ack has no header; the question goes to the owner's own DM wit
     Bob's thread, answered in that message's thread; the outcome goes to Bob at once
 S5  answered on Home first: "Decided: …" is posted where it was asked
 S6  a restart mid-conversation: no duplicate ack or question, no loop; the answer after it works
+S7  the owner's own message in #cos-test is no news (no Router turn, no task) until they react;
+    then their reaction is found within seconds (Slack's search has it only minutes later)
+S8  a request the owner gave on Home, at work with its card open: the owner hands over a note
+    about it in their own DM; the thread becomes that task's conversation (no second task):
+    the ack, its open card asked there, answered there
+
+The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
+(`<@me>`, and `to:me` in their own DM), has a reaction only REACTION_LAG seconds after it is
+made, and the owner's token cannot read who reacted (no reactions:read). #cos-test has only the
+owner in it (as it was meant to), until Alice joins in S3.
 
 Uses your signed-in Copilot CLI (its own COPILOT_HOME, a copy of your config) and consumes
 premium requests; every Copilot session it makes is deleted at the end. Its folders are made by
@@ -34,11 +44,13 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import fake_slack_mcp
 import live_e2e
 from fake_slack_mcp import OWNER, SELF_DM, Workspace, serve_in_thread
 from live_e2e import SLACK_TOKEN, App, cleanup, log, wait_for
 
 from chiefofstaff.models import Settings
+from chiefofstaff.sources.slack import FAST_SECONDS
 from chiefofstaff.store import Store
 
 PORT = int(os.environ.get("LIVE_SLACK_THREADS_PORT", "22550"))
@@ -47,6 +59,8 @@ MODEL = os.environ.get("LIVE_COPILOT_MODEL", "claude-sonnet-5.5")
 EMOJI = "robot_face"
 HEADER = "\U0001f916 Chief of Staff: "
 CHANNEL = "C0COSTEST"
+REACTION_LAG = float(os.environ.get("LIVE_SLACK_REACTION_LAG", "390"))  # Live RA: 6.5 minutes.
+POLL_SECONDS = 60
 OPTION = re.compile(r"^(?:[A-H]\) )?(\d)\. (.+?)(?: \(recommended\))?$", re.MULTILINE)
 FINISHED = {"review", "done"}
 
@@ -63,9 +77,32 @@ class Run:
 
     def hand_over(self, channel: str, user: str, text: str) -> dict:
         message = self.workspace.post(channel, user, text)
-        self.workspace.react(message, OWNER, EMOJI)
-        log(f"the owner reacted :{EMOJI}: to {user}'s message in {channel} ({message['ts']})")
+        self.react(message)
         return message
+
+    def react(self, message: dict):
+        self.workspace.react(message, OWNER, EMOJI)
+        message["reacted"] = time.time()
+        log(f"the owner reacted :{EMOJI}: to {message['user']}'s message in "
+            f"{message['channel']} ({message['ts']})")  # fmt: skip
+
+    def store_value(self, query: str, *args) -> str:
+        store = Store(live_e2e.data_dir(self.root))
+        try:
+            row = store.one(query, args)
+        finally:
+            store.close()
+        return next(iter(row.values()), "") if row else ""
+
+    def handed_after(self, message: dict) -> float:
+        """Seconds from the owner's reaction to Chief of Staff taking it (its trigger)."""
+        from datetime import datetime
+
+        at = self.store_value(
+            "SELECT created_at FROM triggers WHERE key=?", f"slack-delegated:{message['ts']}"
+        )
+        assert at, "not handed over"
+        return datetime.fromisoformat(at).timestamp() - message["reacted"]
 
     def said(self, channel: str, thread: str) -> list[dict]:
         """What Chief of Staff posted in a thread, oldest first."""
@@ -201,6 +238,7 @@ async def s3_colleague_is_not_the_owner(run: Run):
         a="notes.txt", b="log.txt", file="the file you chose"))  # fmt: skip
     question = await run.posted("the decision, asked in the owner's channel thread", CHANNEL,
                                 message["ts"], is_question)  # fmt: skip
+    fake_slack_mcp.MEMBERS[CHANNEL].add("U0ALICE1")  # She joins, and writes there.
     run.reply(CHANNEL, message["ts"], "1", user="U0ALICE1")
     await asyncio.sleep(45)  # Several of its rounds (every 12 s).
     task = await run.task_of(CHANNEL, message["ts"])
@@ -217,6 +255,7 @@ async def s3_colleague_is_not_the_owner(run: Run):
                      lambda text: "Decided: " in text and "log" in text)  # fmt: skip
     task = await run.finished(CHANNEL, message["ts"])
     assert "log.txt" in (task["result"] or ""), task["result"]
+    fake_slack_mcp.MEMBERS[CHANNEL].discard("U0ALICE1")  # (She leaves: #cos-test is the owner's.)
 
 
 async def s4_someone_elses_thread(run: Run):
@@ -224,8 +263,10 @@ async def s4_someone_elses_thread(run: Run):
         "Hi! Which region should the new billing report run in: us-east or eu-west? Please "
         "have the owner decide (with a decision card), then tell me here which one."
     ))  # fmt: skip
+    # Bob's DM: a reaction there could be his, and the owner's token cannot read who reacted:
+    # only Slack's search says it is the owner's, REACTION_LAG later.
     ack = await run.posted("the ack in Bob's thread", "D0BOB0001", message["ts"],
-                           lambda text: True)  # fmt: skip
+                           lambda text: True, REACTION_LAG + 600)  # fmt: skip
     assert not ack["text"].startswith(HEADER), "a reply to Bob reads as the owner's own words"
 
     async def private():
@@ -300,6 +341,67 @@ async def s6_restart(run: Run):
     await run.no_loop()
 
 
+async def s7_own_message_then_reaction(run: Run):
+    note = run.workspace.post(CHANNEL, OWNER, "Write a colour file. " + DECIDE.format(
+        a="green", b="blue", file="colour.txt"))  # fmt: skip
+    log("the owner wrote in #cos-test; no reaction yet")
+    await asyncio.sleep(POLL_SECONDS + 20)  # Its next poll lists it with the owner's mentions.
+    handed = run.store_value(
+        "SELECT count(*) AS n FROM triggers WHERE key IN (?, ?)",
+        f"slack:{note['ts']}",
+        f"slack-delegated:{note['ts']}",
+    )
+    assert not handed, "the owner's own message was taken before they reacted"
+    state = await run.state()
+    assert not any("colour" in (t["title"] + t.get("goal", "")).lower()
+                   for t in state["tasks"]), "a task from the owner's own message"  # fmt: skip
+    run.react(note)
+    ack = await run.posted("the ack in the thread", CHANNEL, note["ts"],
+                           lambda text: not is_question(text), 300)  # fmt: skip
+    took = run.handed_after(note)
+    log(f"handed over {took:.0f}s after the reaction; acknowledged "
+        f"{float(ack['ts']) - note['reacted']:.0f}s after it")  # fmt: skip
+    assert took <= 2 * FAST_SECONDS + 6, f"found {took:.0f}s after the reaction"
+    question = await run.posted("the decision, asked in the thread", CHANNEL, note["ts"],
+                                is_question)  # fmt: skip
+    run.reply(CHANNEL, note["ts"], number_of(question["text"], "blue"))
+    task = await run.finished(CHANNEL, note["ts"])
+    assert "blue" in (task["result"] or "").lower(), task["result"]
+
+
+async def s8_already_at_work(run: Run):
+    state = await run.state()
+    router = state["router_id"]
+    await run.app.post(f"/api/sessions/{router}/messages", {"text": (
+        "Write the new service's port into port.txt in a worker's folder. Before writing, ask "
+        "me with a decision card (ask_decision): 8080 or 9090. Then report done saying which."
+    )})  # fmt: skip
+    log("asked on Home: the port file")
+
+    async def carded():
+        state = await run.state()
+        return next((d for d in state["drafts"] if d["status"] == "pending"
+                     and d["kind"] in {"decision", "question"}
+                     and "8080" in json.dumps(d)), None)  # fmt: skip
+
+    card = await wait_for("its card on Home", carded, 600, run.app)
+    tasks_before = {t["id"] for t in (await run.state())["tasks"]}
+    note = run.hand_over(SELF_DM, OWNER, (
+        "The port file I asked for on Home (8080 or 9090): let's decide it here."))  # fmt: skip
+    ack = await run.posted("the ack in the note's thread", SELF_DM, note["ts"],
+                           lambda text: not is_question(text), 600)  # fmt: skip
+    question = await run.posted("its open card, asked in the thread", SELF_DM, note["ts"],
+                                is_question)  # fmt: skip
+    task = await run.task_of(SELF_DM, note["ts"])
+    assert task and task["session_id"] == card["session_id"], ("not the task at work", task)
+    added = {t["id"] for t in (await run.state())["tasks"]} - tasks_before
+    assert not added, f"another task for it: {added}"
+    log(f"the ack: {ack['text']!r}")
+    run.reply(SELF_DM, note["ts"], number_of(question["text"], "9090"))
+    task = await run.finished(SELF_DM, note["ts"])
+    assert "9090" in (task["result"] or ""), task["result"]
+
+
 SCENARIOS = {
     "S1": s1_number_answer,
     "S2": s2_free_text,
@@ -307,6 +409,8 @@ SCENARIOS = {
     "S4": s4_someone_elses_thread,
     "S5": s5_answered_on_home_first,
     "S6": s6_restart,
+    "S7": s7_own_message_then_reaction,
+    "S8": s8_already_at_work,
 }
 
 
@@ -329,7 +433,8 @@ def seed(data: Path):
     store = Store(data)
     try:
         store.save_settings(Settings(
-            mac_notifications=False, slack_enabled=True, slack_poll_seconds=20, digest_time="",
+            mac_notifications=False, slack_enabled=True, slack_poll_seconds=POLL_SECONDS,
+            digest_time="",
             model=MODEL, max_workers=3, update_notice=False, other_sessions=False,
             learn_from_work=False, watchdog_enabled=False,
         ))  # fmt: skip
@@ -341,7 +446,7 @@ async def main() -> int:
     wanted = [name.upper() for name in sys.argv[1:]] or list(SCENARIOS)
     live_e2e.PORT, live_e2e.SLACK_PORT = PORT, SLACK_PORT
     live_e2e.BASE = f"http://127.0.0.1:{PORT}"
-    workspace = Workspace()
+    workspace = Workspace(reaction_lag=REACTION_LAG, reactions_read=False)
     serve_in_thread(workspace, SLACK_TOKEN, SLACK_PORT)
     parent = os.environ.get("LIVE_SLACK_THREADS_ROOT") or None
     root = Path(tempfile.mkdtemp(prefix="cos-slackthreads-", dir=parent)).resolve()

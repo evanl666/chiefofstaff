@@ -36,6 +36,11 @@ CHANNELS = {
     SELF_DM: "DM with yourself",
 }
 DM_WITH = {"D0ALICE01": "U0ALICE1", "D0BOB0001": "U0BOB001", SELF_DM: OWNER}
+MEMBERS = {
+    "C0DEPLOYS": {OWNER, "U0ALICE1", "U0BOB001"},
+    "C0COSTEST": {OWNER},
+    **{dm: {OWNER, user} for dm, user in DM_WITH.items()},
+}
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
@@ -54,8 +59,24 @@ def when(stamp: str) -> str:
 
 
 class Workspace:
-    def __init__(self, fmt: str = ""):
+    def __init__(
+        self, fmt: str = "", reaction_lag: float | None = None, reactions_read: bool | None = None
+    ):
         self.fmt = fmt or os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_FORMAT", "") or "new"
+        # As Slack's search index: a reaction is found by `hasmy::`/`has::` only this many
+        # seconds after it was made (live: about 6.5 minutes). Reads see it at once.
+        self.reaction_lag = (
+            float(os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_REACTION_LAG") or 0)
+            if reaction_lag is None
+            else reaction_lag
+        )
+        # Whether the token may read who reacted (reactions:read: Chief of Staff's Slack app
+        # does not ask for it, so its token cannot).
+        self.reactions_read = (
+            os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_REACTIONS_READ", "1") != "0"
+            if reactions_read is None
+            else reactions_read
+        )
         self.messages: list[dict] = []
         self.sent: list[dict] = []
         self.calls: list[tuple[str, dict]] = []
@@ -74,6 +95,7 @@ class Workspace:
                 "text": text,
                 "thread_ts": thread_ts,
                 "reactions": {},
+                "reacted_at": {},
             }
             self.messages.append(message)
             return message
@@ -81,6 +103,7 @@ class Workspace:
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
             message["reactions"].setdefault(emoji, set()).add(user)
+            message.setdefault("reacted_at", {})[(emoji, user)] = time.time()
 
     def unreact(self, message: dict, user: str, emoji: str):
         with self.lock:
@@ -212,15 +235,20 @@ class Workspace:
         )
 
 
-def matches(message: dict, query: str) -> bool:
+def matches(message: dict, query: str, lag: float = 0.0) -> bool:
     """Slack-like search: every term must match; supports to:me, in:, from:, has::emoji:,
-    hasmy::emoji: and @mentions."""
+    hasmy::emoji: and @mentions. As Slack's own search: `<@U…>` lists that person's own
+    messages too, `to:me` the owner's own in their own DM, and a reaction only `lag` seconds
+    after it was made."""
     channel, user, text = message["channel"], message["user"], message["text"].lower()
     for term in query.split():
         term = term.strip('"')
         lowered = term.lower()
         if lowered == "to:me":
-            if not (channel.startswith("D") and user != OWNER):
+            if not (channel.startswith("D") and (user != OWNER or channel == SELF_DM)):
+                return False
+        elif lowered.startswith("<@") and lowered.endswith(">"):
+            if lowered not in text and user.lower() != lowered[2:-1].split("|")[0]:
                 return False
         elif lowered.startswith("in:"):
             target = term[3:].strip("<>#").split("|")[0]
@@ -233,7 +261,12 @@ def matches(message: dict, query: str) -> bool:
                 return False
         elif lowered.startswith(("has::", "hasmy::")):
             emoji = lowered.split("::", 1)[1].rstrip(":")
-            users = message.get("reactions", {}).get(emoji, set())
+            made = message.get("reacted_at", {})
+            users = {
+                who
+                for who in message.get("reactions", {}).get(emoji, set())
+                if time.time() - made.get((emoji, who), 0) >= lag
+            }
             if not users or (lowered.startswith("hasmy") and OWNER not in users):
                 return False
         elif lowered.startswith(("after:", "before:", "on:", "during:", "is:", "has:")):
@@ -255,7 +288,8 @@ def build_server(workspace: Workspace) -> FastMCP:
         found = [
             message
             for message in workspace.messages
-            if not (after and float(message["ts"]) < float(after)) and matches(message, query)
+            if not (after and float(message["ts"]) < float(after))
+            and matches(message, query, workspace.reaction_lag)
         ]
         if sort_dir == "desc":
             found.reverse()
@@ -398,6 +432,8 @@ def build_server(workspace: Workspace) -> FastMCP:
     )
     def get_reactions(channel_id: str, message_ts: str) -> str:
         record("slack_get_reactions", {"channel_id": channel_id, "message_ts": message_ts})
+        if not workspace.reactions_read:
+            raise ValueError("missing_scope: reactions:read")
         here = next(
             (m for m in workspace.messages if (m["channel"], m["ts"]) == (channel_id, message_ts)),
             None,
@@ -411,6 +447,19 @@ def build_server(workspace: Workspace) -> FastMCP:
         ]
         said = "Reactions on message:\n\n" + "\n".join(lines) if lines else "No reactions."
         return answer({"result": said})
+
+    @server.tool(
+        name="slack_list_channel_members",
+        description="Lists the user IDs of the members of a Slack channel or conversation.",
+        annotations=READ,
+    )
+    def list_members(channel_id: str, limit: int = 100, cursor: str = "") -> str:
+        record("slack_list_channel_members", {"channel_id": channel_id})
+        people = MEMBERS.get(channel_id)
+        if people is None:
+            raise ValueError("channel_not_found")
+        said = "\n".join(f"{NAMES.get(user, user)} ({user})" for user in sorted(people))
+        return answer({"result": f"Members of {channel_id}:\n{said}"})
 
     @server.tool(
         name="slack_read_user_profile",

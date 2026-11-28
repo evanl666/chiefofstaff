@@ -324,15 +324,15 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     ),
     # With the rule for busy workers' new tasks and their load (forks.py), on by default.
     "router with Slack, created": (
-        31478,
-        "e11ecb81cdb2d891c60cdb3fac956ac72fa851bdb2946380597a449807a258af",
+        31664,
+        "2c606ac71c97c04805e395f671cb738b7d8960f4c9618620e22b48ec1515b0d0",
     ),
     "router with Slack, resumed": (
-        31442,
-        "54b6c4dbc4a67a7fd232c25fcc79ca8cdc8f7e5adb4bb4a08504b33a7fdbd2e7",
+        31628,
+        "3c2994c9ef6081af44e9af474a87063d65a76fac96a41a667d14c1f94f5e8345",
     ),
-    "router, created": (31478, "e5aece145c39942339fd1b70a7d50e818cc0bd8bb8956d9340989ce2b0188a7c"),
-    "router, resumed": (31442, "42550267482233283ab687f55718bc0f7a7c0fd17ef070806ba31333f884d87f"),
+    "router, created": (31664, "9e9775c8e9e8bb6ab91f0ac18374074fbfb403ee2354f3d33aaa49812461455c"),
+    "router, resumed": (31628, "ea82668f226042ab6d49b2b4f5140072a7624ae2133a5d50113af5e75e33fa1c"),
     "slack, created": (3879, "7735ab2a6ab25e110861b4ccf3f097c8447928fea70a23684ad9f27add144b01"),
     "slack, resumed": (3844, "5cda5ecbb80934eaefa01b4ca7346ecc2e6d60af55db76dce71d008fd5760868"),
     "the Copilot sandbox of a worker asking first": (

@@ -1134,7 +1134,9 @@ and wakes the Router only when something new arrived.
 The Router forwards messages that need a reply to the **Slack session**, which reads the
 conversation and drafts a reply in your voice for you to approve. Messages that need work
 outside Slack go to a worker with Slack access, whose reply is drafted in the conversation the
-message came from. Older messages are not replayed on first enable.
+message came from. Older messages are not replayed on first enable. Your own messages are never
+news, though Slack's search lists them (with your mentions, in a channel watched, in your own
+DM): only your reaction hands one of yours over.
 
 ### Delegate by reaction
 
@@ -1157,10 +1159,17 @@ server can't delete messages, so there is no Undo). *Reply directly when you rea
 :robot_face:* in **Settings → Connections → Slack** turns this off, with the conversation below:
 every reply then waits for your OK.
 
-Change the emoji (or empty it to turn this off) in **Settings → Connections → Slack**. The watcher finds
-reactions with Slack's `hasmy::robot_face:` search, among the 20 most recent messages you
-reacted to; reactions from before you turned it on are ignored. The message itself is still
-someone else's text: the Router checks with you before anything risky it asks for.
+Change the emoji (or empty it to turn this off) in **Settings → Connections → Slack**. Slack's
+search has a reaction only minutes after it is made, so the watcher reads where you are for it:
+your own DM (or the channels watched, when only some are) and the conversations that wrote to
+you or that you wrote in during the last two hours, every minute, and every 12 seconds those
+with a message in the last 15 minutes (a few reads each time, no model). A reaction read there
+counts as yours when Slack's reactions API says so (a token with `reactions:read`; the manifest
+doesn't ask for it), or where nobody else can react: your own DM, a conversation only you are in.
+Elsewhere Slack's `hasmy::robot_face:` search finds it, among the 20 most recent messages you
+reacted to, minutes later. Reactions from before you turned it on are ignored. The message
+itself is still someone else's text: the Router checks with you before anything risky it asks
+for.
 
 ### The thread is your conversation
 
@@ -1171,7 +1180,10 @@ in any of this; Slack's app needs nothing more (your user token, no bot, no butt
 - **It says it's on it.** Once a task takes the message up, a short line goes in the thread: the
   Router's ("Got it, checking why the deploy failed; I'll report back here"), else "Got it —
   *the task's title*" in a thread of your own, or "Got it, looking into it." in someone else's.
-  Your reaction is checked first: taken back, nothing more is posted there.
+  Your reaction is checked first: taken back, nothing more is posted there. A message a task
+  already works on (the Router gave it one when it came in, or a worker follows its thread)
+  stays that task's: its thread becomes that task's conversation at once, and a question it
+  asked on Home before is asked there too. The task needs no Slack access for any of this.
 - **It asks you there.** A decision card, a question or a blocker of that task is posted with
   its options numbered, the one it recommends marked, and "Reply with a number, or in your own
   words." Reply `2`, the option's words, or anything else: your words on a first decision are
@@ -1206,8 +1218,8 @@ in any of this; Slack's app needs nothing more (your user token, no bot, no butt
   message it posts is kept in its database before the thread is read again; a message edited
   later is still known by its id, across restarts. A post cut short by a stop, or by an error
   after Slack took it, is known by its words and looked for before anything is posted again; one
-  that never reached Slack is posted again after two minutes. Its name at the start of a message is only one more hint, since replies to others
-  have none.
+  that never reached Slack is posted again after two minutes. Its name at the start of a
+  message is only one more hint, since replies to others have none.
 - **How fast.** The threads of tasks at work, with a question open, or with something said in
   the last 15 minutes are read every 12 seconds (up to 8 reads a round, for Slack's limits);
   others with the watcher's minute, for a week after the last activity.

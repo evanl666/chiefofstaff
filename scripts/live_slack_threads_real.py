@@ -8,9 +8,12 @@ DM (a private question). This script posts only in that channel (each message st
 Staff asked there about this run. Neither ever reacts: Slack's app has no reactions:write, so
 the owner reacts :test_tube: when this script asks them to.
 
-RA  a test message: the ack, a decision answered "2" in the thread, a restart while the second
-    decision waits (no second ack or question, nothing read back as the owner's), the second
-    answered on Home ("Decided" in the thread), the outcome
+RA  a test message: not taken before the owner reacts (their own message is no news); then the
+    reaction found within a poll where it can be told theirs, the ack, a decision answered "2"
+    in the thread, a restart while the second decision waits (no second ack or question,
+    nothing read back as the owner's), the second answered on Home ("Decided" in the thread),
+    the outcome. It says what Slack lets this token see of a reaction (reactions:read, who is
+    in the channel, reactions in a read) and how long the reaction took to be found.
 RB  a decision naming files on this computer: asked privately in the owner's own DM with a link
     to the thread, answered in that message's thread
 
@@ -118,10 +121,76 @@ class Real:
         self.started = started
         self.replies: list[str] = []
 
-    async def note(self, label: str, text: str) -> str:
+    async def note(self, label: str, text: str, unhandled_first: bool = False) -> str:
         stamp = await self.slack.post(self.slack.channel, f"{MARK} {label}: {text}")
+        if unhandled_first:
+            # Slack's search lists the owner's own message with their mentions: never news.
+            await asyncio.sleep(standin.POLL_SECONDS + 30)
+            taken = self.store_one(
+                "SELECT count(*) AS n FROM triggers WHERE key IN (?, ?)",
+                f"slack:{stamp}",
+                f"slack-delegated:{stamp}",
+            )
+            assert not taken, "the owner's own message was taken before they reacted"
+            assert not (await self.app.get("/api/state"))["tasks"], "a task before the reaction"
+            log("the owner's own message was not taken as news")
         log(f"👉 OWNER: react :{EMOJI}: to the message “{MARK} {label}: …” in #cos-test")
         return stamp
+
+    async def reacted_at(self, root: str, timeout: float) -> float:
+        """When the owner's reaction showed in a read of the thread (this script's own reads,
+        every few seconds): the moment Chief of Staff could first see it."""
+
+        async def shown():
+            listed = await self.slack.mcp.call(
+                "slack_read_thread", {"channel_id": self.slack.channel, "message_ts": root}
+            )
+            first = next((e for e in messages(listed, self.slack.channel) if e["ts"] == root), {})
+            return time.time() if EMOJI in (first.get("reactions") or []) else None
+
+        return await wait_for("the owner's reaction", shown, timeout, self.app)
+
+    async def probe(self, root: str) -> bool:
+        """What Slack lets this token see of a reaction, said without anything read: whether
+        Chief of Staff can tell the reaction is the owner's from a read (so finds it within a
+        poll), or waits for Slack's search."""
+        mcp, channel = self.slack.mcp, self.slack.channel
+        try:
+            await mcp.call("slack_get_reactions", {"channel_id": channel, "message_ts": root})
+            reactions = True
+        except Exception:
+            reactions = False
+        try:
+            listed = await mcp.call("slack_list_channel_members", {"channel_id": channel})
+            members = set(re.findall(r"\b[UW][A-Z0-9]{6,}\b", listed))
+            alone = members == {self.slack.owner}
+            others = len(members - {self.slack.owner})
+        except Exception:
+            alone, others = False, -1
+        who = "only the owner" if alone else f"{others} other account(s)"
+        readable = "yes" if reactions else "no"
+        log(f"probe: reactions API readable (reactions:read): {readable}; in #cos-test: {who}")
+        return reactions or alone
+
+    def store_one(self, query: str, *args) -> int:
+        store = Store(live_e2e.data_dir(self.root))
+        try:
+            row = store.one(query, args)
+        finally:
+            store.close()
+        return int(next(iter(row.values()), 0)) if row else 0
+
+    def handed_at(self, root: str) -> float:
+        from datetime import datetime
+
+        store = Store(live_e2e.data_dir(self.root))
+        try:
+            row = store.one(
+                "SELECT created_at FROM triggers WHERE key=?", (f"slack-delegated:{root}",)
+            )
+        finally:
+            store.close()
+        return datetime.fromisoformat(row["created_at"]).timestamp() if row else 0.0
 
     async def posts(self, channel: str, root: str) -> list[str]:
         return [entry["said"] for entry in await self.slack.cos_posts(channel, root)]
@@ -174,10 +243,19 @@ async def ra(run: Real):
         "Before writing anything, ask me two decisions, one after the other, each with a "
         "decision card (ask_decision): first the port (8080 or 9090), then the log level (info "
         "or debug). Then write both into settings.txt in your folder and report done saying both."
-    ))  # fmt: skip
+    ), unhandled_first=True)  # fmt: skip
     channel = run.slack.channel
-    ack = await run.posted("the ack (after the owner reacts)", channel, root,
-                           lambda text: not is_question(text), REACT_MINUTES * 60)  # fmt: skip
+    shown = await run.reacted_at(root, REACT_MINUTES * 60)
+    tellable = await run.probe(root)
+    ack = await run.posted("the ack", channel, root, lambda text: not is_question(text),
+                           900)  # fmt: skip
+    handed = run.handed_at(root)
+    log(f"the reaction was handed over {handed - shown:.0f}s after it showed in a read; the ack "
+        f"came {time.time() - shown:.0f}s after it (at most)")  # fmt: skip
+    if tellable:
+        assert handed - shown <= standin.POLL_SECONDS + 15, f"found {handed - shown:.0f}s late"
+    else:
+        log("nobody but Slack's search can tell this reaction is the owner's here: found late")
     assert HEADED.match(ack), "the owner's own thread: Chief of Staff's name first"
     first = await run.posted("the first decision, in the thread", channel, root, question)
     await run.reply(channel, root, number_of(first, "9090"))

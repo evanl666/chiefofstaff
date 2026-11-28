@@ -236,7 +236,9 @@ out until you approve it. Messages that need work become tasks.
 
 **Delegate by reaction.** React 🤖 to any Slack message, yours or someone else's, in any channel,
 to hand it over. The Router treats it as your request. Write a note to yourself and react to it
-to delegate from your phone.
+to delegate from your phone. Your own messages are never taken as requests without it. In your
+own DM it's picked up within a minute; elsewhere it can take a few minutes, as Slack's search
+finds reactions late.
 
 **The thread is your conversation.** Your reaction is your OK for that thread: once a task is on
 it, Chief of Staff says so there, asks there what the task needs from you (numbered options and

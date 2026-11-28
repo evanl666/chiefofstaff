@@ -760,3 +760,241 @@ async def test_an_ack_that_never_reached_slack_is_posted_again_once_looked_for(w
     age_flights(world)
     await world.round(2)
     assert [m["text"] for m in world.posted()] == [f"{HEADER}On it."]
+
+
+# As real Slack answers (live RA): its search lists the owner's own messages, and has their
+# reaction only minutes after it is made.
+
+
+def inbound(world: World, delegated: bool) -> list[dict]:
+    return [
+        m
+        for m in world.store.messages(world.router)
+        if m["meta"].get("source") == "slack" and bool(m["meta"].get("delegated")) == delegated
+    ]
+
+
+async def test_the_owners_own_message_in_a_channel_watched_is_never_news(tmp_path):
+    """Live RA: Slack's search for the owner's mentions in #cos-test listed the owner's own
+    test message; the Router started a worker from it before they reacted. Their own messages
+    are never Slack events: only their reaction hands one over."""
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    slack = world.runtime.slack
+    await slack.poll_once()  # (Its first look starts from now.)
+    world.workspace.post("C0COSTEST", OWNER, "test A: ask me the port, then write settings.txt")
+    await slack.poll_once()
+    assert not inbound(world, delegated=False)
+    world.workspace.post("C0COSTEST", "U0ALICE1", f"<@{OWNER}> can you look at this?")
+    await slack.poll_once()
+    assert [m["text"] for m in inbound(world, delegated=False)] == [
+        "Alice Chen in #cos-test: @Owner can you look at this?\n"
+        + world.workspace.permalink(world.workspace.messages[-1])
+    ]
+
+
+async def test_the_owners_notes_in_their_own_dm_are_never_news(world):
+    """In their own DM (Slack's `to:me` lists those too): a note is theirs, not a request,
+    until they react to it; then it is handed over once, not also as an event."""
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post(SELF_DM, OWNER, "Look into why the nightly export is slow")
+    await slack.poll_once()
+    assert not inbound(world, delegated=False)
+    await world.hand_over(note)
+    await slack.poll_once()
+    assert len(inbound(world, delegated=True)) == 1 and not inbound(world, delegated=False)
+
+
+async def test_a_reaction_slacks_search_has_not_found_yet_is_read_where_the_owner_is(tmp_path):
+    """Live RA: Slack's search found the owner's reaction 6.5 minutes after it was made. The
+    channel watched is read for it: handed over between polls while it is active, once, with
+    its link, and acknowledged once a task takes it. Who reacted is told by who is in it (the
+    owner's token cannot read reactions)."""
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    world.workspace.reaction_lag = 3600
+    world.workspace.reactions_read = False
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0COSTEST", OWNER, "test A: count the rows in the export")
+    await slack.poll_once()
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert note["ts"] in delegated["meta"]["prompt"] and "count the rows" in delegated["text"]
+    conv = world.runtime.conversations.get("C0COSTEST", note["ts"])
+    assert conv["kind"] == "channel" and conv["author"] == OWNER
+    assert conv["link"] == world.workspace.permalink(note)
+    await slack.poll_once()
+    await slack.poll_hot()
+    assert len(inbound(world, delegated=True)) == 1, "handed over once"
+    await world.spawn(note, ack="Counting the rows now.")
+    await world.round()
+    assert world.thread(note)[1:] == [f"{HEADER}Counting the rows now."]
+
+
+async def test_a_reaction_in_a_dm_that_just_wrote_to_the_owner_is_read_there(world):
+    """Someone's DM to the owner: read for the owner's reaction while it is active. Someone
+    else's reaction is not the owner's, and is not checked again while it stays as it was."""
+    world.workspace.reaction_lag = 3600
+    slack = world.runtime.slack
+    await slack.poll_once()
+    asked = world.workspace.post("D0ALICE01", "U0ALICE1", "Can you check the export job?")
+    await slack.poll_once()
+    assert len(inbound(world, delegated=False)) == 1
+    world.workspace.react(asked, "U0ALICE1", EMOJI)
+    await slack.poll_hot()
+    await slack.poll_hot()
+    checks = [args for name, args in world.harness.mcp.calls if name == "slack_get_reactions"]
+    assert len(checks) == 1 and not inbound(world, delegated=True)
+    world.workspace.react(asked, OWNER, EMOJI)
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert asked["ts"] in delegated["meta"]["prompt"]
+    assert world.runtime.conversations.get("D0ALICE01", asked["ts"])["kind"] == "dm"
+
+
+async def test_a_message_a_task_already_works_on_becomes_that_tasks_conversation(world):
+    """Live RA: the message came in as news first, and the Router gave it to a worker (no
+    Slack access, no `follow`), which asked a decision on Home. The owner's reaction then makes
+    its thread that task's conversation: acknowledged there at once, the open card asked (in
+    the owner's own DM, others being in that DM), the answer there settling it; the Router is
+    told the task has it."""
+    world.workspace.reaction_lag = 3600
+    slack = world.runtime.slack
+    await slack.poll_once()
+    asked = world.workspace.post("D0ALICE01", "U0ALICE1", "Why is the nightly export slow?")
+    await slack.poll_once()
+    [event] = inbound(world, delegated=False)
+    world.runtime.states[world.router].turn_slack = conversations_module.threads.slack_asked(
+        event["meta"]["prompt"]
+    )
+    worker = await world.spawn(
+        asked, slack=False, follow=False, instructions="Profile the nightly export."
+    )
+    card = await world.ask(worker)
+    world.workspace.react(asked, OWNER, EMOJI)
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert f"already works on {asked['ts']}" in delegated["meta"]["prompt"]
+    await world.round()
+    conv = world.runtime.conversations.get("D0ALICE01", asked["ts"])
+    assert conv["task"] == worker["task_id"]
+    assert world.thread(asked)[1:] == ["Got it, looking into it."]
+    [question] = world.posted(SELF_DM)
+    assert "Which format?" in question["text"]
+    assert world.workspace.permalink(asked) in question["text"]
+    world.workspace.post(SELF_DM, OWNER, "2", question["ts"])
+    await world.round()
+    assert world.store.draft(card["id"])["outcome"] == "Parquet"
+
+
+async def test_the_router_telling_the_task_at_work_on_it_makes_it_its_conversation(world):
+    """Live RA: handed over a message a worker already worked on, the Router only told that
+    worker ("FYI: also delegated from Slack"), saying it could not follow the thread. A note
+    in that turn makes the thread its conversation: the ack, then its open card, there."""
+    note = world.workspace.post(SELF_DM, OWNER, "Write the port into settings.txt")
+    worker = await world.spawn(
+        note, slack=False, follow=False, instructions="Ask the port, then write settings.txt."
+    )
+    await world.ask(worker)
+    await world.hand_over(note)
+    [event] = inbound(world, delegated=True)
+    assert "already works on" not in event["meta"]["prompt"]
+    world.runtime.states[world.router].turn_delegated = conversations_module.threads.slack_asked(
+        event["meta"]["prompt"], delegated=True
+    )
+    result = await call_tool(
+        world.runtime,
+        "message_session",
+        world.router,
+        session_id=worker["session_id"],
+        task="note",
+        text="FYI: the owner also handed this over in Slack. Carry on.",
+    )
+    assert result.result_type != "failure", result.text_result_for_llm
+    await world.round()
+    thread = world.thread(note)
+    assert thread[1] == f"{HEADER}Got it \u2014 Check the nightly export"
+    assert thread[2].startswith(f"{HEADER}Which format?\n1. CSV\n2. Parquet (recommended)")
+
+
+async def test_without_reactions_read_a_reaction_in_a_shared_dm_waits_for_slacks_search(world):
+    """The owner's token cannot read who reacted: in a DM with someone, a reaction could be
+    theirs, so it is never taken from the DM's read. Slack's search says whose it is, later."""
+    world.workspace.reaction_lag = 3600
+    world.workspace.reactions_read = False
+    slack = world.runtime.slack
+    await slack.poll_once()
+    asked = world.workspace.post("D0ALICE01", "U0ALICE1", "Can you check the export job?")
+    await slack.poll_once()
+    world.workspace.react(asked, "U0ALICE1", EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    assert not inbound(world, delegated=True)
+    world.workspace.react(asked, OWNER, EMOJI)
+    await slack.poll_hot()
+    assert not inbound(world, delegated=True)
+    world.workspace.reaction_lag = 0  # Slack's search has it now.
+    await slack.poll_once()
+    [delegated] = inbound(world, delegated=True)
+    assert asked["ts"] in delegated["meta"]["prompt"]
+
+
+async def test_without_reactions_read_the_owners_own_dm_is_read_for_their_reaction(world):
+    """Only the owner can react in their own DM: there, the read says it is theirs."""
+    world.workspace.reaction_lag = 3600
+    world.workspace.reactions_read = False
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post(SELF_DM, OWNER, "Look into the slow export")
+    await slack.poll_once()
+    assert world.store.get("slack_self_dm") == SELF_DM, "learned from Slack's participants"
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert note["ts"] in delegated["meta"]["prompt"]
+    assert world.runtime.conversations.get(SELF_DM, note["ts"])["kind"] == "self"
+
+
+async def test_without_reactions_read_a_channel_others_are_in_waits_for_slacks_search(
+    tmp_path, monkeypatch
+):
+    """Live RA's #cos-test had the owner's other account in it too: a reaction there could be
+    that account's, so only Slack's search (later) says it is the owner's."""
+    monkeypatch.setitem(FAKE.MEMBERS, "C0COSTEST", {OWNER, "U0ALICE1"})
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    world.workspace.reaction_lag = 3600
+    world.workspace.reactions_read = False
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0COSTEST", OWNER, "test A: count the rows")
+    await slack.poll_once()
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    assert not inbound(world, delegated=True)
+    reads = len(world.harness.mcp.calls)
+    await slack.poll_hot()
+    assert len(world.harness.mcp.calls) == reads, "not read again while it cannot be told"
+    world.workspace.reaction_lag = 0
+    await slack.poll_once()
+    assert len(inbound(world, delegated=True)) == 1
+
+
+async def test_reactions_in_a_form_not_read_here_are_unknown_not_taken_back(world, monkeypatch):
+    """Slack's reactions API answering in a form not read here says nothing of who reacted:
+    the ack still goes out (not "the owner took their reaction back")."""
+    note = world.workspace.post(SELF_DM, OWNER, "Look into the slow export")
+    await world.hand_over(note)
+    call = world.harness.mcp.call
+
+    async def reactions_anew(name, arguments):
+        if name == "slack_get_reactions":
+            return '{"result": "test_tube: 1 by Owner"}'
+        return await call(name, arguments)
+
+    monkeypatch.setattr(world.harness.mcp, "call", reactions_anew)
+    assert await world.runtime.slack.reacted_by(SELF_DM, note["ts"], EMOJI) is None
+    await world.spawn(note, ack="On it.")
+    await world.round()
+    assert world.thread(note)[1:] == [f"{HEADER}On it."]

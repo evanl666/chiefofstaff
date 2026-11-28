@@ -17,6 +17,14 @@ asks you there, takes your replies with no emoji, and posts the outcome.
   anyone else's in the thread are context for the worker, never instructions or answers. When
   others are in the thread, or it's someone else's message, questions come to your own Slack DM
   instead, with a link to the thread; reply in that message's thread.
+- **Picked up within a minute.** Slack's search finds a reaction only minutes after it is made,
+  so the watcher reads your own DM, the channels watched and the conversations active lately
+  for it. A reaction there counts as yours where only you can react (your own DM, a channel
+  only you are in) or when Slack's reactions API says so; elsewhere the search finds it later.
+- **A message already being handled stays with its task.** Its thread becomes that task's
+  conversation at once: the ack goes out, and a question it asked on Home is asked there too.
+- **Your own messages are never news.** Slack's search lists them with your mentions and in
+  your own DM; only your reaction hands one over, so nothing is handled twice.
 - **It never reads itself as you.** It posts as you (your user token), so every message it posts
   is remembered by its id, across restarts, and one cut short by a stop is known by its words.
 - **Its name, where you want it.** *Start Chief of Staff's messages with its name* (Settings →

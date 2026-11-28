@@ -344,6 +344,74 @@ class Conversations:
             self.save(conv)
             self.wake()
 
+    def took(self, caller: str, task: dict, text: str, follow: list[str]):
+        """A task the Router gave out (spawn_worker, message_session): the Slack messages of its
+        turn's events it is for (its instructions name or quote one, or the turn had only one)
+        and the Slack threads it follows are its work. The owner's reaction to one of them
+        later makes its thread that task's conversation (working_on), not another task's."""
+        from .tools import quotes
+
+        asked = list(self.runtime.states[caller].turn_slack)
+        named = [
+            one
+            for one in asked
+            if self.names(
+                text, {"channel": one["channel"], "ts": one["ts"], "root": one["root"] or one["ts"]}
+            )
+        ]
+        if not named:
+            if len(asked) > 1:
+                asked = [one for one in asked if quotes(text, one["text"])]
+            named = asked if len(asked) == 1 else []
+        places = [(one["channel"], one["ts"]) for one in named]
+        places += [(one["channel"], one["root"]) for one in named if one["root"]]
+        places += [
+            found.groups() for key in follow if (found := threads.SLACK_THREAD.fullmatch(key))
+        ]
+        if not places:
+            return
+        now = time.time()
+        for key, value in self.store.items("slackwork:").items():
+            with suppress(ValueError, TypeError, AttributeError):
+                if now - float(json.loads(value).get("at") or 0) > KEEP_DAYS * 86400:
+                    self.store.delete(f"slackwork:{key}")
+        for channel, stamp in dict.fromkeys(places):
+            self.store.set(
+                f"slackwork:{channel}:{stamp}", json.dumps({"task": task["id"], "at": now})
+            )
+
+    def working_on(self, channel: str, stamp: str, root: str) -> dict | None:
+        """The open task already at work on a Slack message: the one the Router gave it (or its
+        thread) to, from Slack's event of it (took), else one following its thread."""
+        for key in dict.fromkeys((f"slackwork:{channel}:{stamp}", f"slackwork:{channel}:{root}")):
+            with suppress(ValueError, TypeError, AttributeError):
+                found = json.loads(self.store.get(key) or "null") or {}
+                task = self.runtime.tasks.find(found.get("task") or "")
+                if task and task["status"] in OPEN:
+                    return task
+        for session_id in self.store.followers(thread_key(channel, root)):
+            row = self.store.find_session(session_id) or {}
+            task = self.runtime.tasks.find(row.get("task_id") or "")
+            if task and task["status"] in OPEN:
+                return task
+        return None
+
+    def attach(self, conv: dict) -> dict | None:
+        """A message handed over that a task already works on (working_on): its conversation is
+        that task's at once, acknowledged there without waiting for the Router; what it asks
+        the owner, open already or to come, goes there too."""
+        if conv.get("task") or not self.enabled():
+            return None
+        task = self.working_on(conv["channel"], conv["ts"], conv["root"])
+        if not task:
+            return None
+        self.bind(task["id"], task["session_id"], thread_key(conv["channel"], conv["root"]))
+        conv = self.get(conv["channel"], conv["root"]) or conv
+        conv["picked"] = True
+        self.save(conv)
+        self.wake()
+        return task
+
     @staticmethod
     def names(text: str, conv: dict) -> bool:
         """Whether a task's instructions name this conversation's message: its ts (with or

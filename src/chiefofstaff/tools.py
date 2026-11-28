@@ -2332,6 +2332,8 @@ class Tools:
         if self.store.session(caller)["role"] == ROUTER:
             # A message the owner handed over: its thread is this task's conversation with them.
             self.runtime.conversations.picked(caller, task, params.instructions, params.ack)
+            # The Slack messages it is for: handed over later, their thread is this task's.
+            self.runtime.conversations.took(caller, task, params.instructions, follow)
         handed = self.runtime.drafts.handed_to(task["id"])
         place = (
             self.slack_place(caller, task["id"], params.instructions, follow)
@@ -2997,9 +2999,11 @@ class Tools:
             target["id"], to_follow, task_id=task["id"] if task else "", asked=params.follow
         )
         conversing = bool(task and self.runtime.conversations.of_task(task["id"]))
-        if task and params.task in {"new", "continue"}:
-            # A message the owner handed over: its thread is this task's conversation with them.
+        if task and params.task in {"new", "continue", "note"}:
+            # A message the owner handed over: its thread is this task's conversation with them
+            # (also when the Router only tells the task at work on it already: live RA).
             self.runtime.conversations.picked(caller, task, params.text, params.ack)
+            self.runtime.conversations.took(caller, task, params.text, to_follow)
         if (
             task
             and not conversing
