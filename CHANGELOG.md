@@ -32,7 +32,10 @@ worker's `gh` only reads.
   on its own PR, `gh auth status --show-token`, and `gh auth token`, but for the one use Chief
   of Staff gives workers for your other GitHub account: `GH_TOKEN=$(gh auth token --user
   <account>) gh …`, or the token exported for the gh commands after it, where it reaches gh's
-  reads only (not a tool, a proxy the line sets, or gh's `--jq env`). gh run another way is read the same: through `sh -c`, `xargs`, `uv run`,
+  reads only (not a tool, a proxy the line sets, or gh's `--jq env`), and git only in a
+  repository the same line clones (clone, branch, push and open the PR in one line). Reading
+  the credentials git or the keychain keep for GitHub (`git credential fill`) is refused too.
+  gh run another way is read the same: through `sh -c`, `xargs`, `uv run`,
   `git rebase -x`, `git -c core.pager=…`, or inline code (`python3 -c`, `node -e`, awk's
   `system()`). `gh api`'s options are read as gh reads them (`-fname=x` is a field, so a
   POST), and a GraphQL query taken from a file or a variable counts as a write.

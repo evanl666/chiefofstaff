@@ -2385,17 +2385,28 @@ async def peers_ok(ctx: Ctx, since: str, giver: dict, takers: list[dict], value:
     copies = [m for m in rows if m["kind"] == "peer" and value in m["text"]]
     assert copies, "Home has a line of it"
     assert all(m["created_at"] > since for m in copies)
-    # The Router is not given the words: a digest rode along with its next turn instead. Its
-    # workers' own reports reach it as they wrote them (one may name the value: theirs to say).
+    # The Router is not given the words: a digest rides along with its next turn instead. That
+    # turn starts once the reports to it have settled (delivery.EVENT_DEBOUNCE, 2 s after the
+    # first), which may be after the takers are done: waited for (0.1.61's last live run: two
+    # reports 1.6 s apart, checked before the Router's turn). Its workers' own reports reach it
+    # as they wrote them (one may name the value: theirs to say).
     assert not any(m["meta"].get("prompt") for m in copies), "a line, not given to the Router"
+    last = max(m["id"] for m in copies)
+
+    async def digested():
+        db = sqlite3.connect(f"file:{ctx.app.data / 'chiefofstaff.db'}?mode=ro", uri=True)
+        try:
+            upto = db.execute("SELECT value FROM kv WHERE key='teamdigest:upto'").fetchone()
+        finally:
+            db.close()
+        return upto and int(upto[0]) >= last and upto[0]
+
+    upto = await wait_for("the Router's next turn, the digest covering them", digested, 60)
+    log(f"  team digest up to {upto}; lines {[m['id'] for m in copies]}")
     words = [m["text"] for m in given if m["kind"] == "tell"]
+    rows = await messages(ctx, router)  # (With that turn's.)
     handed = handed_to_router(router_given(ctx, router, rows), words, value)
     assert not handed, f"what workers told each other, given to the Router: {handed}"
-    digested = sqlite3.connect(f"file:{ctx.app.data / 'chiefofstaff.db'}?mode=ro", uri=True)
-    upto = digested.execute("SELECT value FROM kv WHERE key='teamdigest:upto'").fetchone()
-    digested.close()
-    log(f"  team digest up to {upto and upto[0]}; lines {[m['id'] for m in copies]}")
-    assert upto and int(upto[0]) >= max(m["id"] for m in copies), "the digest covered them"
     team = (await session(ctx, giver["session_id"]))["team"]
     thread = await ctx.app.get(f"/api/teams/{team}/thread")
     told_there = [i for i in thread["items"] if i["kind"] == "tell" and value in i["text"]]
