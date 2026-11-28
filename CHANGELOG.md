@@ -3,12 +3,13 @@
 ## 0.1.61 (2026-11-28)
 
 On every agent, no worker deletes or rewrites a branch that isn't its own, and a worker's `gh`
-only reads. A restart no longer loses what a session was on, and an agent that hangs
-is started again; Chief of Staff installs, signs in and updates your agents, and itself, from the
-page; one choice is one decision card; receipts claim only what they saw, and a PR whose CI never
-ran can still be merged; Home shows the Router's chat at once and reads a state under half its
-size; a share link can't carry a token cut short; and a new README, a short guide and the full
-reference, with a demo that runs every agent.
+only reads. A restart no longer loses what a session was on, and an agent that hangs is started
+again; Chief of Staff installs, signs in and updates your agents, and itself, from the page;
+workers start on Copilot CLI 1.0.117 with your extensions; one choice is one decision card;
+receipts claim only what they saw, and a PR whose CI never ran can still be merged; Home shows
+the Router's chat at once and reads a state under half its size; a share link can't carry a
+token cut short; and a new README, a short guide and the full reference, with a demo that runs
+every agent.
 
 Workers keep to the floor the README promises: none deletes a branch that isn't its own, and a
 worker's `gh` only reads.
