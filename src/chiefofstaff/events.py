@@ -1203,19 +1203,20 @@ class Events:
 
     async def floor(self, row: dict, request: Any) -> str | None:
         """What no worker does as the owner, yolo or not (policy.floor_denial): its own branches
-        are its checkouts'. A check that may ask git (a push's branch) runs aside, as denial's."""
+        are its checkouts', and those it made itself in its own folders (its workspace, its
+        checkouts but shared ones), read when a check needs them. A check that may ask git (a
+        push's branch) runs aside, as denial's."""
         if row["role"] != WORKER:
             return None
-        own = [
-            checkout["branch"]
-            for checkout in self.workspaces.checkouts(row)
-            if checkout.get("branch") and not checkout.get("shared")
-        ]
-        if floor_needs_git(request):
-            return await asyncio.to_thread(floor_denial, row, request, own)
+        mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
+        own = [checkout["branch"] for checkout in mine if checkout.get("branch")]
         if getattr(request, "kind", "") == "mcp":
             return floor_denial(row, request, own, self.store.settings().mcp_servers)
-        return floor_denial(row, request, own)
+        folders = [str(self.workspaces.workspace(row))]
+        folders += [c.get("worktree") or c.get("path") or "" for c in mine]
+        if floor_needs_git(request) or getattr(request, "kind", "") == "shell":
+            return await asyncio.to_thread(floor_denial, row, request, own, None, folders)
+        return floor_denial(row, request, own, None, folders)
 
     async def pre_tool(self, data: dict, invocation: dict) -> dict | None:
         """Before each tool a Copilot worker runs where Runtime.pre_tool_wanted, Copilot waiting
