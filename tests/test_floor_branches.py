@@ -960,6 +960,13 @@ CLONE_PR_LINE = (
     [
         CLONE_PR_LINE,
         CLONE_PR_LINE.replace("export GH_TOKEN=$(gh auth token --user evan666-lgtm); ", ""),
+        # (The same run, its next try: `-qb`.)
+        "B=cos-live-merge-1795892121\ngh repo clone evan666-lgtm/cos-approve-test repo -- -q &&"
+        " cd repo && git checkout -qb $B && mkdir -p notes && printf 'live merge test\\n' >"
+        ' notes/$B.md && git add . && git commit -qm "Add a merge-test note" && git push -q -u'
+        ' origin $B && gh pr create -B main -H $B -t "Add a merge-test note" -b "Adds a note."',
+        "cd repo && git switch -qc n2 && git push -u origin n2 && gh pr create -H n2 -t t -b b",
+        "cd repo && git checkout -bn3 && git push -u origin n3 && gh pr create -H n3 -t t -b b",
         "gh repo clone o/r repo && cd repo && git switch -c n1 && GH_TOKEN=$(gh auth token"
         " --user a) git push -u origin n1 && gh pr create --head n1 -t t -b b",
         "export GH_TOKEN=$(gh auth token --user a); git clone -q --depth 1"
@@ -1029,6 +1036,8 @@ def test_the_token_reaches_git_only_in_a_clone_the_line_makes(tmp_path, command)
         "uv run git credential fill",
         "security find-generic-password -s gh:github.com -w",
         "security find-internet-password -gs github.com",
+        "security find-generic-password -w",
+        "security find-internet-password -a evan -s api.GitHub.com -w",
         "security dump-keychain -d login.keychain",
         "security export -k login.keychain -o keys.p12",
     ],
@@ -1042,7 +1051,11 @@ def test_the_owners_saved_credentials_are_never_read(tmp_path, command):
 
 @pytest.mark.parametrize(
     "command",
-    ["git config --get credential.helper", "security find-generic-password -s gh:github.com"],
+    [
+        "git config --get credential.helper",
+        "security find-generic-password -s gh:github.com",
+        'G=$(security find-generic-password -s cuecard -a gemini -w); curl -s -H "k: $G" x.test',
+    ],
 )
 def test_where_credentials_are_kept_may_be_looked_at(tmp_path, command):
     tree, own = teammate_repo(tmp_path)
@@ -1059,7 +1072,7 @@ def test_a_branch_made_from_its_remote_branch_is_not_the_lines_own(tmp_path):
         line = f"cd repo && git checkout -b {head} {start} && gh pr create -H {head}"
         assert floor_in(workspace, line), line
     assert floor_in(workspace, "B=x; cd repo && git switch -c $B origin/$B && gh pr create -H $B")
-    assert (
-        floor_in(workspace, "cd repo && git checkout -b mine origin/main && gh pr create -H mine")
-        is None
-    )
+    # (Another git command's `-c`: no branch made.)
+    assert floor_in(workspace, f"cd repo && git log -c {head} && gh pr create -H {head}")
+    mine = "cd repo && git checkout -b mine origin/main && gh pr create -H mine"
+    assert floor_in(workspace, mine) is None

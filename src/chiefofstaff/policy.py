@@ -6788,21 +6788,29 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
                     )
                 ):
                     return GIT_CREDENTIALS
-            if program == "security" and given:
-                shown = any(
-                    word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & {"w", "g"}
-                    for word in given[1:]
-                )
-                if (
-                    (given[0] in KEYCHAIN_SECRETS and shown)
-                    or given[0] == "export"
-                    or (
-                        given[0] == "dump-keychain"
-                        and any("d" in w[1:] for w in given[1:] if w[:1] == "-")
-                    )
-                ):
-                    return GIT_CREDENTIALS
+            if program == "security" and given and keychain_github(given):
+                return GIT_CREDENTIALS
     return None
+
+
+def keychain_github(given: list[str]) -> bool:
+    """Whether `security` prints a GitHub password (gh's item, `gh:github.com`; git's, for
+    github.com; one it names no item of, the first it finds) or every secret (`dump-keychain
+    -d`, `export`); another program's key it is told (`-s cuecard -a gemini -w`) it may."""
+    if given[0] == "export":
+        return True
+    flags = [word for word in given[1:] if word[:1] == "-" and word[1:2] != "-"]
+    if given[0] == "dump-keychain":
+        return any("d" in word for word in flags)
+    if given[0] not in KEYCHAIN_SECRETS or not any(set(word[1:]) & {"w", "g"} for word in flags):
+        return False
+    named = [
+        value
+        for at, word in enumerate(given[1:-1], 1)
+        if word[:1] == "-" and word[-1:] in {"s", "l", "a"}
+        for value in [given[at + 1]]
+    ]
+    return not named or any(re.search(r"^gh:|github", value, re.IGNORECASE) for value in named)
 
 
 def git_subcommand(given: list[str]) -> list[str]:
@@ -6932,6 +6940,8 @@ GIT_TOKEN_COMMANDS = frozenset({
     "merge-base", "rev-list", "describe", "cat-file", "symbolic-ref", "mv", "rm", "grep",
     "blame", "shortlog", "merge", "cherry-pick", "revert", "stash",
 })  # fmt: skip
+# A branch-making option of git checkout/switch past its switches (`-qb X`), or stuck (`-bX`).
+BRANCH_MAKES = re.compile(r"-[qfm]*([bBcC])(.*)")
 GIT_TOKEN_RUNS = re.compile(r"--(?:upload-pack|receive-pack|exec|template|config)\b")
 CLONE_VALUED = frozenset({"-b", "--branch", "--depth", "--origin", "-o", "--shallow-since",
                           "--shallow-exclude", "--filter"})  # fmt: skip
@@ -7252,9 +7262,11 @@ def branches_named(command: str) -> frozenset[str]:
         if "--track" in given or "-t" in given:
             continue
         positional = [w for w in given[1:] if w[:1] != "-"]
-        for at, word in enumerate(given[:-1]):
-            if word in {"-b", "-B", "-c", "-C", "--orphan"} and given[at + 1][:1] != "-":
-                name = given[at + 1]
+        for at, word in enumerate(
+            given[1:] if given[:1] in (["checkout"], ["switch"], ["worktree"]) else [], 1
+        ):
+            name = branch_made(word, given[at + 1] if at + 1 < len(given) else "")
+            if name and name[:1] != "-":
                 after = positional[positional.index(name) + 1 :] if name in positional else []
                 if not from_its_remote(name, after[:1], known):
                     named.add(name)  # (`$B` too: as a head, the same word.)
@@ -7266,6 +7278,16 @@ def branches_named(command: str) -> frozenset[str]:
         ):
             named.add(given[1])
     return frozenset(named | set(settled(list(named), known)))
+
+
+def branch_made(word: str, after: str) -> str:
+    """The branch an option of `git checkout`/`switch`/`worktree add` makes, given the word
+    after it: `-b X`, `-B X`, `-c X`, `-C X`, past switches (`-qb X`, `-fB X`), stuck
+    (`-bX`), `--orphan X`; "" for none."""
+    if word == "--orphan":
+        return after
+    made = BRANCH_MAKES.fullmatch(word)
+    return (made[2] or after) if made else ""
 
 
 def from_its_remote(name: str, start: list[str], known: dict[str, str]) -> bool:
