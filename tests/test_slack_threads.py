@@ -1040,3 +1040,41 @@ async def test_a_worker_on_it_before_the_reaction_replies_there_at_once(world):
                              text="eu-west, as the owner decided.", to="Bob")  # fmt: skip
     assert "sent at once" in result.text_result_for_llm
     assert world.thread(asked)[-1] == "eu-west, as the owner decided."
+
+
+async def test_the_same_question_asked_again_at_once_is_not_posted_twice(world):
+    """Stand-in live S6: its question card did not survive a restart (a question on its task
+    now, the one posted); its worker reported it was blocked on the owner's choice, then asked
+    again at once with its question card, in the very words posted: not posted twice, and the
+    owner's "2" (a number only that question can take) reaching the new card."""
+    note = world.workspace.post(SELF_DM, OWNER, "Pick a port")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
+    await world.round()
+    request = {"question": "Which port should go into port.txt?", "choices": ["8080", "9090"]}
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(request, {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round()
+    asked = len(world.thread(note))
+    world.runtime.asks.requests.clear()  # A restart.
+    world.runtime.asks.expire_requests()
+    asking.cancel()
+    await world.round()
+    world.runtime.asks.record_question(
+        worker["session_id"], "The owner hasn't chosen between 8080 and 9090: the question was "
+        "interrupted by a restart. I haven't written port.txt.", worker["task_id"],
+        kind="blocked",
+    )  # fmt: skip
+    await world.round()
+    asking = asyncio.create_task(
+        world.runtime.asks.on_user_input(dict(request), {"sessionId": worker["session_id"]})
+    )
+    await asyncio.sleep(0.05)
+    await world.round(2)
+    asking_again = [text for text in world.thread(note) if "Which port" in text]
+    assert len(asking_again) == 1, world.thread(note)[asked:]
+    world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
+    await world.round()
+    assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}

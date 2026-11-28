@@ -937,6 +937,9 @@ class Conversations:
             if letter in every:
                 posted = every[letter]
                 rest = labeled.group(2) or labeled.group(3) or ""
+        numbered = [one for one in waiting if one.get("options")]
+        if posted is None and NUMBER.match(rest.strip()) and len(numbered) == 1:
+            posted = numbered[0]  # Only one has numbered options: a number is for it.
         if posted is None:
             if len(waiting) == 1:
                 posted = waiting[0]
@@ -1247,22 +1250,56 @@ class Conversations:
                 row["channel"] == "question"
             ) else {}  # fmt: skip
             again = bool(
-                kept.get("went_on")
-                and row["task_id"] == ask["task_id"]
+                row["task_id"] == ask["task_id"]
                 and row["session_id"] == ask["session_id"]
-                and self.similar(posted, shown)
+                # Gone on without it and asked in other words; or, while it stands (asked
+                # again at once after a restart, live S6), in the very same words.
+                and (
+                    (kept.get("went_on") and self.similar(posted, shown))
+                    or self.identical(posted, shown)
+                )
             )
             if not (same or again):
                 continue
             moved = {key: value for key, value in posted.items() if key != "done"}
             self.store.set(f"slackask:{ask['id']}", json.dumps(moved | {"ask": ask["id"]}))
             self.store.set(f"slackask:{posted['ask']}", json.dumps(posted | {"done": True}))
-            if again and not same:
+            if again and not same and row["channel"] == "question":
                 self.store.delete(f"ownerq:{row['ref']}")
                 self.runtime.asks.closed(row["session_id"], [kept | {"id": row["ref"]}], "")
                 self.runtime.publish_state()
             return True
+        # Its worker asks again, in the very words posted, a question that was closed with no
+        # answer (it went on without it after a restart, then asked anew): the one posted.
+        showing = {posted.get("ts") for posted in self.posted(conv, open_only=True)}
+        for posted in reversed(self.posted(conv)):
+            if not posted.get("done") or posted.get("by") or posted.get("ts") in showing:
+                continue
+            row = self.store.one("SELECT * FROM asks WHERE id=?", (posted["ask"],))
+            if not (
+                row
+                and row["status"] == "closed"
+                and row["task_id"] == ask["task_id"]
+                and row["session_id"] == ask["session_id"]
+                and posted.get("ts")
+                and self.identical(posted, shown)
+            ):
+                continue
+            moved = {key: value for key, value in posted.items() if key != "done"}
+            self.store.set(f"slackask:{ask['id']}", json.dumps(moved | {"ask": ask["id"]}))
+            return True
         return False
+
+    @staticmethod
+    def identical(posted: dict, shown: dict) -> bool:
+        """The same question in the same words, with the same options (or none)."""
+        words = same_key(posted.get("question") or "")
+        return (
+            bool(words)
+            and words == same_key(shown["question"])
+            and {same_key(o) for o in posted.get("options") or []}
+            == {same_key(o) for o in shown["options"]}
+        )
 
     @staticmethod
     def similar(posted: dict, shown: dict) -> bool:
