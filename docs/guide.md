@@ -231,14 +231,20 @@ arrived.
 4. Settings → Connections → *Slack*: paste the token, turn on *Watch Slack*, save. The token is
    kept in your OS keychain (or set `CHIEFOFSTAFF_SLACK_USER_TOKEN`).
 
+The app's scopes are read-only but for `chat:write`. `reactions:read` lets Chief of Staff see
+who reacted, so a 🤖 is picked up within seconds anywhere. **Installed the app before 0.1.62?**
+Add it: your app's *OAuth & Permissions* → *User Token Scopes* → add `reactions:read` →
+reinstall → paste the new token in Settings if it changed. Without it everything still works: a
+🤖 is picked up within seconds in your own DM (and channels only you are in), and within a few
+minutes elsewhere.
+
 Messages that need a reply get one **drafted in your voice**, on a card with *Send*; nothing goes
 out until you approve it. Messages that need work become tasks.
 
 **Delegate by reaction.** React 🤖 to any Slack message, yours or someone else's, in any channel,
 to hand it over. The Router treats it as your request. Write a note to yourself and react to it
-to delegate from your phone. Your own messages are never taken as requests without it. In your
-own DM it's picked up within a minute; elsewhere it can take a few minutes, as Slack's search
-finds reactions late.
+to delegate from your phone. Your own messages are never taken as requests without it. It's
+picked up within seconds.
 
 **The thread is your conversation.** Your reaction is your OK for that thread: once a task is on
 it, Chief of Staff says so there, asks there what the task needs from you (numbered options and

@@ -43,7 +43,7 @@ from live_slack_threads import FINISHED, copilot_home, is_question, number_of
 
 from chiefofstaff.conversations import HEADED, bare, loose
 from chiefofstaff.models import Settings
-from chiefofstaff.sources.slack import USER_ID, SlackMcp, message_keys, messages
+from chiefofstaff.sources.slack import FAST_SECONDS, USER_ID, SlackMcp, message_keys, messages
 from chiefofstaff.store import Store
 
 EMOJI = "test_tube"
@@ -150,16 +150,12 @@ class Real:
 
         return await wait_for("the owner's reaction", shown, timeout, self.app)
 
-    async def probe(self, root: str) -> bool:
-        """What Slack lets this token see of a reaction, said without anything read: whether
-        Chief of Staff can tell the reaction is the owner's from a read (so finds it within a
-        poll), or waits for Slack's search."""
+    async def probe(self, root: str) -> float | None:
+        """What Slack lets this token see of a reaction, said without anything read: how soon
+        Chief of Staff should find it (seconds: within its fast pace with reactions:read, or
+        within a poll where only the owner is), or None (only Slack's search can tell)."""
         mcp, channel = self.slack.mcp, self.slack.channel
-        try:
-            await mcp.call("slack_get_reactions", {"channel_id": channel, "message_ts": root})
-            reactions = True
-        except Exception:
-            reactions = False
+        reactions = "reactions:read" in (await mcp.scopes() or set())
         try:
             listed = await mcp.call("slack_list_channel_members", {"channel_id": channel})
             members = set(re.findall(r"\b[UW][A-Z0-9]{6,}\b", listed))
@@ -169,8 +165,14 @@ class Real:
             alone, others = False, -1
         who = "only the owner" if alone else f"{others} other account(s)"
         readable = "yes" if reactions else "no"
-        log(f"probe: reactions API readable (reactions:read): {readable}; in #cos-test: {who}")
-        return reactions or alone
+        seen = (await self.app.get("/api/state"))["slack"].get("reactions_read")
+        log(
+            f"probe: the token has reactions:read: {readable} (Chief of Staff sees: {seen}); "
+            f"in #cos-test: {who}"
+        )
+        if reactions:
+            return 2 * FAST_SECONDS + 10
+        return standin.POLL_SECONDS + 15 if alone else None
 
     def store_one(self, query: str, *args) -> int:
         store = Store(live_e2e.data_dir(self.root))
@@ -255,14 +257,14 @@ async def ra(run: Real):
     ), unhandled_first=True)  # fmt: skip
     channel = run.slack.channel
     shown = await run.reacted_at(root, REACT_MINUTES * 60)
-    tellable = await run.probe(root)
+    soon = await run.probe(root)
     ack = await run.posted("the ack", channel, root, lambda text: not is_question(text),
                            900)  # fmt: skip
     handed = run.handed_at(root)
     log(f"the reaction was handed over {handed - shown:.0f}s after it showed in a read; the ack "
         f"came {time.time() - shown:.0f}s after it (at most)")  # fmt: skip
-    if tellable:
-        assert handed - shown <= standin.POLL_SECONDS + 15, f"found {handed - shown:.0f}s late"
+    if soon:
+        assert handed - shown <= soon, f"found {handed - shown:.0f}s late (by {soon:.0f}s)"
     else:
         log("nobody but Slack's search can tell this reaction is the owner's here: found late")
     assert HEADED.match(ack), "the owner's own thread: Chief of Staff's name first"
@@ -374,6 +376,7 @@ async def main() -> int:
     env = {
         "COPILOT_HOME": str(home),
         "CHIEFOFSTAFF_SLACK_MCP_URL": "https://mcp.slack.com/mcp",
+        "CHIEFOFSTAFF_SLACK_API_URL": "https://slack.com/api",
         "CHIEFOFSTAFF_SLACK_USER_TOKEN": token,
         "CHIEFOFSTAFF_SLACK_CHANNELS": channel,
         "CHIEFOFSTAFF_MIN_FREE_MEMORY": "0",

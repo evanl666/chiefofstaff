@@ -6904,7 +6904,8 @@ async def round_decision_ledger(runtime, browser, failures: list[str]):
 async def round_slack_threads(runtime, browser, failures: list[str]):
     """0.1.62 (Slack thread conversations): Settings → Connections → Slack says a reacted
     thread becomes a conversation (on with Reply directly, off without it), the header's menu
-    and Watch only these channels; a decision card on Home answered by the owner's "2" in that
+    and Watch only these channels; a token without reactions:read is said once, calmly, and
+    nothing is said once it has it; a decision card on Home answered by the owner's "2" in that
     thread leaves Home at once, as if answered there."""
     import importlib.util
 
@@ -6932,12 +6933,19 @@ async def round_slack_threads(runtime, browser, failures: list[str]):
             return blocks[0].text
 
     slack = runtime.slack
-    kept = (slack.mcp, slack.tokens, slack.fingerprint)
+    kept = (slack.mcp, slack.tokens, slack.fingerprint, dict(slack.status))
     try:
+        slack.status.update(connected=True, error="", reactions_read=False)
+        runtime.publish_state()
         context, page, errors, _, posted = await settings_page(browser)
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=connections]").click()
         await page.locator(".conn[data-conn=slack] .conn-open").click()
+        await expect(page.locator("#slack-status")).to_contain_text(
+            "Add reactions:read to pick up 🤖 within seconds everywhere."
+        )
+        said = await page.locator("#settings-dialog").inner_text()
+        assert said.count("reactions:read") == 1, said
         line = page.locator("label.check:has(> input[name=slack_threads])")
         await expect(line).to_have_text("Talk with you in that thread")
         await expect(line.locator("input")).to_be_checked()
@@ -6967,12 +6975,16 @@ async def round_slack_threads(runtime, browser, failures: list[str]):
         assert store.settings().slack_header == "never"
         assert posted[-1]["slack_threads"] is True
         log("settings: a reacted thread is a conversation (with Reply directly), its header, "
-            "Watch only these channels")  # fmt: skip
+            "Watch only these channels; a token without reactions:read said once")  # fmt: skip
+        slack.status["reactions_read"] = True  # Added, the app reinstalled.
+        runtime.publish_state()
+        await page.wait_for_timeout(300)
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=connections]").click()
         await page.locator(".conn[data-conn=slack] .conn-open").click()
         await page.locator("#slack-more").evaluate("fold => { fold.open = true; }")
         await expect(channels).to_have_value("C0COSTEST, C0OTHER1")
+        await expect(page.locator("#slack-status")).not_to_contain_text("reactions:read")
         await channels.fill("#cos-test")
         async with page.expect_response("**/api/settings") as answer:
             await page.locator("#settings-form footer button[type=submit]").click()
@@ -7025,7 +7037,9 @@ async def round_slack_threads(runtime, browser, failures: list[str]):
         await context.close()
         log("Home: a card answered by the owner's reply in its Slack thread leaves at once")
     finally:
-        slack.mcp, slack.tokens, slack.fingerprint = kept
+        slack.mcp, slack.tokens, slack.fingerprint, status = kept
+        slack.status.clear()
+        slack.status.update(status)
         store.save_settings(before)
         runtime.publish_state()
 

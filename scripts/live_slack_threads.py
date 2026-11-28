@@ -19,9 +19,11 @@ S8  a request the owner gave on Home, at work with its card open: the owner hand
     the ack, its open card asked there, answered there
 
 The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
-(`<@me>`, and `to:me` in their own DM), has a reaction only REACTION_LAG seconds after it is
-made, and the owner's token cannot read who reacted (no reactions:read). #cos-test has only the
-owner in it (as it was meant to), until Alice joins in S3.
+(`<@me>`, and `to:me` in their own DM) and has a reaction only REACTION_LAG seconds after it is
+made. The token reads who reacted (reactions:read, in the app's manifest since 0.1.62) and
+#cos-test has the owner's other account in it too, as live; LIVE_SLACK_REACTIONS_READ=0 runs it
+as an app installed before 0.1.62 (no reactions:read: #cos-test then has only the owner, until
+Alice joins in S3, and a reaction in a DM with someone waits for Slack's search).
 
 Uses your signed-in Copilot CLI (its own COPILOT_HOME, a copy of your config) and consumes
 premium requests; every Copilot session it makes is deleted at the end. Its folders are made by
@@ -60,6 +62,8 @@ EMOJI = "robot_face"
 HEADER = "\U0001f916 Chief of Staff: "
 CHANNEL = "C0COSTEST"
 REACTION_LAG = float(os.environ.get("LIVE_SLACK_REACTION_LAG", "390"))  # Live RA: 6.5 minutes.
+REACTIONS_READ = os.environ.get("LIVE_SLACK_REACTIONS_READ", "1") != "0"
+OTHER_ACCOUNT = "U0OWNER2"  # The owner's other account, in #cos-test (never writes).
 POLL_SECONDS = 60
 OPTION = re.compile(r"^(?:[A-H]\) )?(\d)\. (.+?)(?: \(recommended\))?$", re.MULTILINE)
 FINISHED = {"review", "done"}
@@ -271,7 +275,7 @@ async def s3_colleague_is_not_the_owner(run: Run):
                      lambda text: "Decided: " in text and "log" in text)  # fmt: skip
     task = await run.finished(CHANNEL, message["ts"])
     assert "log.txt" in (task["result"] or ""), task["result"]
-    fake_slack_mcp.MEMBERS[CHANNEL].discard("U0ALICE1")  # (She leaves: #cos-test is the owner's.)
+    fake_slack_mcp.MEMBERS[CHANNEL].discard("U0ALICE1")  # (She leaves.)
 
 
 async def s4_someone_elses_thread(run: Run):
@@ -279,10 +283,11 @@ async def s4_someone_elses_thread(run: Run):
         "Hi! Which region should the new billing report run in: us-east or eu-west? Please "
         "have the owner decide (with a decision card), then tell me here which one."
     ))  # fmt: skip
-    # Bob's DM: a reaction there could be his, and the owner's token cannot read who reacted:
-    # only Slack's search says it is the owner's, REACTION_LAG later.
+    # Bob's DM: a reaction there could be his. Without reactions:read only Slack's search says
+    # it is the owner's, REACTION_LAG later.
+    within = 300 if REACTIONS_READ else REACTION_LAG + 600
     ack = await run.posted("the ack in Bob's thread", "D0BOB0001", message["ts"],
-                           lambda text: True, REACTION_LAG + 600)  # fmt: skip
+                           lambda text: True, within)  # fmt: skip
     assert not ack["text"].startswith(HEADER), "a reply to Bob reads as the owner's own words"
 
     async def private():
@@ -462,7 +467,9 @@ async def main() -> int:
     wanted = [name.upper() for name in sys.argv[1:]] or list(SCENARIOS)
     live_e2e.PORT, live_e2e.SLACK_PORT = PORT, SLACK_PORT
     live_e2e.BASE = f"http://127.0.0.1:{PORT}"
-    workspace = Workspace(reaction_lag=REACTION_LAG, reactions_read=False)
+    workspace = Workspace(reaction_lag=REACTION_LAG, reactions_read=REACTIONS_READ)
+    if REACTIONS_READ:
+        fake_slack_mcp.MEMBERS[CHANNEL].add(OTHER_ACCOUNT)  # As live #cos-test.
     serve_in_thread(workspace, SLACK_TOKEN, SLACK_PORT)
     parent = os.environ.get("LIVE_SLACK_THREADS_ROOT") or None
     root = Path(tempfile.mkdtemp(prefix="cos-slackthreads-", dir=parent)).resolve()

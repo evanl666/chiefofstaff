@@ -16,6 +16,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
@@ -42,6 +43,7 @@ MEMBERS = {
     **{dm: {OWNER, user} for dm, user in DM_WITH.items()},
 }
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+MANIFEST = Path(__file__).resolve().parent.parent / "slack-manifest.json"
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
 
@@ -99,6 +101,12 @@ class Workspace:
             }
             self.messages.append(message)
             return message
+
+    def scopes(self) -> list[str]:
+        """The token's scopes: Chief of Staff's Slack app's (slack-manifest.json), without
+        reactions:read when `reactions_read` is off (an app installed before 0.1.62)."""
+        listed = json.loads(MANIFEST.read_text())["oauth_config"]["scopes"]["user"]
+        return [scope for scope in listed if self.reactions_read or scope != "reactions:read"]
 
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
@@ -533,7 +541,15 @@ def build_app(workspace: Workspace, token: str):
                 return JSONResponse({"error": "invalid_auth"}, status_code=401)
             return await call_next(request)
 
+    async def auth_test(request):
+        """Slack's Web API auth.test, for the token's scopes (its `x-oauth-scopes` header)."""
+        return JSONResponse(
+            {"ok": True, "user_id": OWNER, "user": "owner"},
+            headers={"x-oauth-scopes": ",".join(workspace.scopes())},
+        )
+
     app = server.streamable_http_app()
+    app.router.add_route("/api/auth.test", auth_test, methods=["GET", "POST"])
     app.add_middleware(RequireToken)
     return app
 

@@ -34,7 +34,12 @@ from . import SourceHost
 
 logger = logging.getLogger(__name__)
 
-SLACK_MCP_URL = os.environ.get("CHIEFOFSTAFF_SLACK_MCP_URL", "https://mcp.slack.com/mcp")
+OFFICIAL_MCP_URL = "https://mcp.slack.com/mcp"
+SLACK_MCP_URL = os.environ.get("CHIEFOFSTAFF_SLACK_MCP_URL", OFFICIAL_MCP_URL)
+# Slack's Web API, asked only which scopes the token has (auth.test): Slack's own one with
+# Slack's own MCP server; with another server (a stand-in), only one set for it.
+SLACK_API_URL = os.environ.get("CHIEFOFSTAFF_SLACK_API_URL", "")
+REACTIONS_SCOPE = "reactions:read"
 SEARCH_TOOL = "slack_search_public_and_private"
 SEND_TOOL = "slack_send_message"
 REACTIONS_TOOL = "slack_get_reactions"
@@ -85,6 +90,7 @@ SCAN_PAGE = 20
 # again for this long; a conversation's members are known for this long.
 REACTIONS_PAUSE = 600
 MEMBERS_SECONDS = 3600
+SCOPES_SECONDS = 600  # The token's scopes, looked at again this often (a scope added).
 BASE = re.compile(r"(https://[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)?\.slack\.com)/archives/")
 
 
@@ -178,9 +184,32 @@ class SlackTokens:
 
 
 class SlackMcp:
-    def __init__(self, token: Callable[[], str], url: str = SLACK_MCP_URL):
+    def __init__(self, token: Callable[[], str], url: str = SLACK_MCP_URL, api: str = ""):
         self.token = token
         self.url = url
+        self.api = (
+            api or SLACK_API_URL or ("https://slack.com/api" if url == OFFICIAL_MCP_URL else "")
+        )
+
+    async def scopes(self) -> set[str] | None:
+        """The token's scopes, as Slack's Web API says them (`x-oauth-scopes` on auth.test);
+        None when that cannot be told. The token goes only to Slack's API, never in a log."""
+        token = self.token()
+        if not (token and self.api):
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=15) as http:
+                response = await http.post(
+                    f"{self.api.rstrip('/')}/auth.test",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except Exception as exc:
+            logger.info("Could not ask Slack which scopes the token has: %s", type(exc).__name__)
+            return None
+        said = response.headers.get("x-oauth-scopes")
+        if said is None:
+            return None
+        return {scope.strip() for scope in said.split(",") if scope.strip()}
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[ClientSession]:
@@ -1127,6 +1156,7 @@ class SlackSource:
         # Messages whose delegate reactions were all others', and how many there were then.
         self.not_owners: dict[str, int] = {}
         self.reactions_failed = 0.0  # When Slack's reactions API last failed.
+        self.scopes_checked = 0.0  # When the token's scopes were last asked.
         self.members: dict[str, tuple[float, set[str]]] = {}  # channel -> (when read, who).
         self.status = {
             "enabled": False,
@@ -1135,6 +1165,8 @@ class SlackSource:
             "user_id": "",
             "last_checked": None,
             "can_send": False,
+            # Whether the token reads who reacted (reactions:read); None: not known.
+            "reactions_read": None,
         }
 
     def configured(self) -> bool:
@@ -1242,6 +1274,19 @@ class SlackSource:
             (m.group(1) for tool in tools if (m := USER_ID.search(tool.description or ""))), ""
         )
         self.status.update(user_id=user_id, can_send=self.can_send)
+        await self.check_scopes()
+
+    async def check_scopes(self):
+        """Whether the token has reactions:read (Slack's Web API says; None when it cannot):
+        with it, who reacted is read everywhere (scan_reactions); without it, only where nobody
+        else can react, and Settings says once how to add it."""
+        self.scopes_checked = time.time()
+        asking = getattr(self.mcp, "scopes", None)
+        found = await asking() if asking else None
+        reads = None if found is None else REACTIONS_SCOPE in found
+        if reads and self.status.get("reactions_read") is not True:
+            self.reactions_failed = 0.0  # Added: asked again at once.
+        self.status["reactions_read"] = reads
 
     def search_arguments(self, filters: str, keywords: list[str] | None = None) -> dict:
         """How Slack's search takes what to look for: since November 2026 its words (`keywords`,
@@ -1304,6 +1349,8 @@ class SlackSource:
         if fingerprint != self.fingerprint:
             await self.discover()
             self.fingerprint = fingerprint
+        elif time.time() - self.scopes_checked > SCOPES_SECONDS:
+            await self.check_scopes()
         started = time.time()
         cursor = self.store.get("slack_cursor")
         if cursor is None:
@@ -1709,7 +1756,7 @@ class SlackSource:
         self_dm = self.store.get("slack_self_dm") or ""
         fixed = list(watched) if watched else [self_dm]
         owner = self.status.get("user_id") or ""
-        told = REACTIONS_TOOL in self.read_tools and now - self.reactions_failed >= REACTIONS_PAUSE
+        told = self.reactions_readable()
 
         def tellable(key: str) -> bool:
             channel = key.split(":")[0]
@@ -1924,14 +1971,21 @@ class SlackSource:
             self.members[channel] = known
         return known[1] == {owner}
 
+    def reactions_readable(self) -> bool:
+        """Whether Slack's reactions API can say who reacted: its tool, a token with
+        reactions:read (or not known not to have it), and no failure lately."""
+        return (
+            REACTIONS_TOOL in self.read_tools
+            and self.status.get("reactions_read") is not False
+            and time.time() - self.reactions_failed >= REACTIONS_PAUSE
+        )
+
     async def reacted_by(self, channel_id: str, stamp: str, emoji: str) -> set[str] | None:
         """Who reacted to a message with this emoji (their user ids), as Slack's reactions API
         lists them; None when that cannot be read here (no such tool, an error, a token without
         reactions:read: not asked again for a while). A name may hold "(U0…)" of its own: a
         line naming more people than its count says confirms nobody."""
-        if REACTIONS_TOOL not in self.read_tools:
-            return None
-        if time.time() - self.reactions_failed < REACTIONS_PAUSE:
+        if not self.reactions_readable():
             return None
         try:
             text = await asyncio.wait_for(

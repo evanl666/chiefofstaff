@@ -105,6 +105,7 @@ class App:
         env = {
             **os.environ,
             "CHIEFOFSTAFF_SLACK_MCP_URL": f"http://127.0.0.1:{SLACK_PORT}/mcp",
+            "CHIEFOFSTAFF_SLACK_API_URL": f"http://127.0.0.1:{SLACK_PORT}/api",
             "CHIEFOFSTAFF_SLACK_USER_TOKEN": SLACK_TOKEN,
             **WATCHDOG_ENV,
             **self.extra_env,

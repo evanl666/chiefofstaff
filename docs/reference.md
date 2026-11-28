@@ -1126,10 +1126,22 @@ and wakes the Router only when something new arrived.
 
 1. Create a Slack app **from `slack-manifest.json`** (user scopes only; token rotation off).
    Your workspace may require admin approval; only internal or Marketplace apps may use MCP.
+   Its scopes are read-only but for `chat:write` (sending what you approve): `search:read`
+   and its kinds to search, the `*:history` scopes to read conversations, `channels:read`,
+   `groups:read`, `im:read`, `mpim:read` and `users:read` for places, members and names, and
+   `reactions:read` to see who reacted (your delegate emoji).
 2. Enable MCP access for the app (`https://api.slack.com/apps/<APP_ID>/app-assistant`).
 3. Install it and copy the **User OAuth Token** (`xoxp-…`) from *OAuth & Permissions*.
 4. In **Settings**, paste the token, enable *Watch Slack*, and save. The token is stored in
    your OS keychain (or set `CHIEFOFSTAFF_SLACK_USER_TOKEN`).
+
+**An app installed before 0.1.62** lacks `reactions:read`. Add it: *OAuth & Permissions* →
+*User Token Scopes* → add `reactions:read` → *Reinstall to Workspace* → paste the new token in
+Settings if it changed. Chief of Staff asks Slack which scopes the token has (`auth.test`'s
+`x-oauth-scopes`) when it connects and every ten minutes, never showing the token; until then
+Settings → Connections → Slack says once *Add reactions:read to pick up 🤖 within seconds
+everywhere.* Without it everything else works as before (see the next section for how a
+reaction is found).
 
 The Router forwards messages that need a reply to the **Slack session**, which reads the
 conversation and drafts a reply in your voice for you to approve. Messages that need work
@@ -1166,10 +1178,10 @@ search has a reaction only minutes after it is made, so the watcher reads where 
 your own DM (or the channels watched, when only some are) and the conversations that wrote to
 you or that you wrote in during the last two hours, every minute, and every 12 seconds those
 with a message in the last 15 minutes (a few reads each time, no model). A reaction read there
-counts as yours when Slack's reactions API says so (a token with `reactions:read`; the manifest
-doesn't ask for it), or where nobody else can react: your own DM, a conversation only you are in.
-Elsewhere Slack's `hasmy::robot_face:` search finds it, among the 20 most recent messages you
-reacted to, minutes later. Reactions from before you turned it on are ignored. The message
+counts as yours when Slack's reactions API (`reactions:read`) lists you among who reacted.
+Without that scope, only where nobody else can react: your own DM, a conversation only you are
+in; elsewhere Slack's `hasmy::robot_face:` search finds it, among the 20 most recent messages
+you reacted to, minutes later. Reactions from before you turned it on are ignored. The message
 itself is still someone else's text: the Router checks with you before anything risky it asks
 for.
 

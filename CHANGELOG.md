@@ -17,15 +17,19 @@ asks you there, takes your replies with no emoji, and posts the outcome.
   anyone else's in the thread are context for the worker, never instructions or answers. When
   others are in the thread, or it's someone else's message, questions come to your own Slack DM
   instead, with a link to the thread; reply in that message's thread.
-- **Picked up within a minute.** Slack's search finds a reaction only minutes after it is made,
+- **Picked up within seconds.** Slack's search finds a reaction only minutes after it is made,
   so the watcher reads your own DM, the channels watched and the conversations active lately
-  for it. A reaction there counts as yours where only you can react (your own DM, a channel
-  only you are in) or when Slack's reactions API says so; elsewhere the search finds it later.
+  for it, and Slack's reactions API says the reaction is yours. That takes the new read-only
+  `reactions:read` scope (in `slack-manifest.json`): **an app installed before 0.1.62** needs it
+  added (OAuth & Permissions → User Token Scopes → `reactions:read` → reinstall → paste the new
+  token if it changed), and Settings says so once. Without it, a reaction counts at once only
+  where nobody else can react (your own DM, a channel only you are in); elsewhere the search
+  finds it, minutes later.
 - **A message already being handled stays with its task.** Its thread becomes that task's
   conversation at once: the ack goes out, and a question it asked on Home is asked there too.
-- **Replies in that thread go out with the token you have.** Your reaction was confirmed only
-  through Slack's reactions API, which Chief of Staff's Slack app has no scope for, so every
-  reply waited on its card. Now Slack's own search (or a read, where only you can react) says
+- **Replies in that thread go out without reactions:read too.** Your reaction was confirmed
+  only through Slack's reactions API, which the app had no scope for, so every reply waited on
+  its card. Without the scope, Slack's own search (or a read, where only you can react) says
   it's yours.
 - **Your own messages are never news.** Slack's search lists them with your mentions and in
   your own DM; only your reaction hands one over, so nothing is handled twice.

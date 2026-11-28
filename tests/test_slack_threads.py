@@ -87,8 +87,8 @@ async def world(tmp_path):
     return await make_world(tmp_path)
 
 
-async def make_world(tmp_path, **settings) -> World:
-    workspace = FAKE.Workspace()
+async def make_world(tmp_path, reactions_read: bool = True, **settings) -> World:
+    workspace = FAKE.Workspace(reactions_read=reactions_read)
     server = FAKE.build_server(workspace)
 
     class Mcp(FakeSlackMcp):
@@ -100,6 +100,9 @@ async def make_world(tmp_path, **settings) -> World:
             result = await server.call_tool(name, arguments)
             blocks = result[0] if isinstance(result, tuple) else result
             return blocks[0].text
+
+        async def scopes(self):
+            return set(workspace.scopes())  # (As Slack's auth.test says them.)
 
     harness = Harness(
         tmp_path / "data",
@@ -1078,3 +1081,84 @@ async def test_the_same_question_asked_again_at_once_is_not_posted_twice(world):
     world.workspace.post(SELF_DM, OWNER, "2", note["ts"])
     await world.round()
     assert await asyncio.wait_for(asking, 5) == {"answer": "9090", "wasFreeform": False}
+
+
+async def test_with_reactions_read_a_reaction_is_read_as_the_owners_anywhere(tmp_path, monkeypatch):
+    """The token has reactions:read (Slack's auth.test says so): in a channel others are in too
+    (live #cos-test, with the owner's other account), the owner's reaction is found between
+    polls, told theirs by Slack's reactions API; someone else's is not."""
+    monkeypatch.setitem(FAKE.MEMBERS, "C0COSTEST", {OWNER, "U0ALICE1"})
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    world.workspace.reaction_lag = 3600
+    slack = world.runtime.slack
+    assert slack.status["reactions_read"] is True
+    await slack.poll_once()
+    theirs = world.workspace.post("C0COSTEST", "U0ALICE1", "can you check the export?")
+    mine = world.workspace.post("C0COSTEST", OWNER, "test A: count the rows")
+    await slack.poll_once()
+    world.workspace.react(theirs, "U0ALICE1", EMOJI)
+    world.workspace.react(mine, OWNER, EMOJI)
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert mine["ts"] in delegated["meta"]["prompt"] and theirs["ts"] not in delegated["text"]
+    assert world.runtime.snapshot()["slack"]["reactions_read"] is True
+
+
+async def test_without_reactions_read_settings_say_so_and_slack_is_not_asked(tmp_path, monkeypatch):
+    """An app installed before 0.1.62 (no reactions:read): the snapshot says so for Settings'
+    one line; Slack's reactions API is never called; a channel others are in waits for Slack's
+    search. Once the scope is added, the next look at the token's scopes finds it."""
+    monkeypatch.setitem(FAKE.MEMBERS, "C0COSTEST", {OWNER, "U0ALICE1"})
+    world = await make_world(tmp_path, reactions_read=False, slack_channels=["C0COSTEST"])
+    world.workspace.reaction_lag = 3600
+    slack = world.runtime.slack
+    assert world.runtime.snapshot()["slack"]["reactions_read"] is False
+    await slack.poll_once()
+    note = world.workspace.post("C0COSTEST", OWNER, "test A: count the rows")
+    await slack.poll_once()
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    assert not inbound(world, delegated=True)
+    assert not [name for name, _ in world.harness.mcp.calls if name == "slack_get_reactions"]
+    world.workspace.reactions_read = True  # Added, the app reinstalled: the same token.
+    slack.scopes_checked = 0
+    await slack.poll_once()
+    assert slack.status["reactions_read"] is True
+    await slack.poll_hot()
+    assert len(inbound(world, delegated=True)) == 1
+
+
+async def test_the_tokens_scopes_are_what_slacks_auth_test_says(monkeypatch, caplog):
+    """Asked of Slack's own Web API (auth.test's x-oauth-scopes) with Slack's own MCP server;
+    never of another host unless set for it; the token in no log line."""
+    import httpx
+
+    from chiefofstaff.sources import slack as slack_module
+
+    seen: list[str] = []
+
+    def answer(request):
+        seen.append(str(request.url))
+        assert request.headers["authorization"] == "Bearer xoxp-secret-1"
+        return httpx.Response(
+            200, json={"ok": True}, headers={"x-oauth-scopes": "chat:write, reactions:read"}
+        )
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        slack_module.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    official = slack_module.SlackMcp(lambda: "xoxp-secret-1", slack_module.OFFICIAL_MCP_URL)
+    assert await official.scopes() == {"chat:write", "reactions:read"}
+    assert seen == ["https://slack.com/api/auth.test"]
+    stand_in = slack_module.SlackMcp(lambda: "xoxp-secret-1", "http://127.0.0.1:22599/mcp")
+    assert await stand_in.scopes() is None and len(seen) == 1
+    monkeypatch.setattr(
+        slack_module.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(
+            lambda request: (_ for _ in ()).throw(httpx.ConnectError("down"))), **kw)
+    )  # fmt: skip
+    assert await official.scopes() is None
+    assert "xoxp-secret-1" not in caplog.text
