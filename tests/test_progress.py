@@ -3627,6 +3627,45 @@ async def test_a_stalled_task_is_asked_once_where_it_stands(harness):
     assert not runtime.task_actions.stalled(runtime.tasks.get(task["id"]), later), "it waits"
 
 
+async def test_a_task_whose_time_cannot_be_read_leaves_the_other_stalled_ones_asked(
+    harness, caplog
+):
+    """0.1.62's UI checks: a running task seeded with 'now' for its times stopped the
+    Watchdog's pass at it, every minute (ValueError), so stalled tasks after it were never
+    asked, and the Router's list of what needs you (digest.needs) failed on it too. It is not
+    called stalled, said once; the others are asked."""
+    from datetime import UTC, datetime, timedelta
+
+    from chiefofstaff.digest import needs
+
+    runtime = await harness.connect()
+    odd = await spawn(runtime, harness.router_id, "Seeded by hand")
+    unreadable = runtime.tasks.current(odd)
+    worker = await spawn(runtime, harness.router_id, "SLM eval")
+    task = runtime.tasks.current(worker)
+    await call_tool(runtime, "report", worker, status="progress", summary="Started the run.")
+    for session in (harness.session(odd), harness.session(worker)):
+        for _ in range(2):  # Its turn ended, then said nothing when asked what it waits for.
+            session.emit("session.idle")
+            await settle(runtime)
+    runtime.tasks.move(unreadable["id"], "running")
+    runtime.store.execute(
+        "UPDATE tasks SET created_at='now', updated_at='now' WHERE id=?", (unreadable["id"],)
+    )
+    later = datetime.now(UTC) + timedelta(hours=5)
+    assert not runtime.task_actions.stalled(runtime.tasks.get(unreadable["id"]), later)
+    assert runtime.task_actions.stalled(runtime.tasks.get(task["id"]), later) >= 4
+    needs(runtime, later)
+    nudges = lambda: [text for text in harness.session(worker).sent if 'type="nudge"' in text]  # noqa: E731
+    for _ in range(2):
+        await runtime.task_actions.nudge_stalled(later)
+        await settle(runtime)
+    assert len(nudges()) == 1, "the stalled one after it is asked"
+    assert not [t for t in harness.session(odd).sent if 'type="nudge"' in t]
+    said = [r.getMessage() for r in caplog.records if "'now'" in r.getMessage()]
+    assert len(said) == 1 and unreadable["id"] in said[0], said
+
+
 async def quiet_worker(harness):
     """A worker between turns whose task has said nothing for a while (a Nudge's case)."""
     runtime = await harness.connect()

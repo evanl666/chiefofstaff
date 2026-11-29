@@ -1027,6 +1027,8 @@ class TaskActions:
         self.commands_read: dict[str, tuple[int, list[dict]]] = {}
         # The owner's Nudges whose worker is being reopened and asked now (nudge_now).
         self.nudging: dict[str, asyncio.Task] = {}
+        # (task, time) whose time stalled could not read, said once each.
+        self.unreadable_times: set[tuple[str, str]] = set()
         # An accepted task stays listed while something is followed up for it.
         self.tasks.monitored = lambda task: bool(self.monitoring(task))
         self.tasks.run_check = self.run_check
@@ -5874,7 +5876,19 @@ class TaskActions:
         if self.check_back(task) or self.watching(task, self.store.follows(row["id"])):
             return 0
         now = now or datetime.now(UTC)
-        idle = (now - datetime.fromisoformat(self.active_at(task, row))).total_seconds() / 3600
+        active = self.active_at(task, row)
+        try:
+            idle = (now - datetime.fromisoformat(active)).total_seconds() / 3600
+        except (TypeError, ValueError):
+            # A time it can't read (a hand-made row's 'now'): not called stalled, said once.
+            if (task["id"], active) not in self.unreadable_times:
+                self.unreadable_times.add((task["id"], active))
+                logger.warning(
+                    "Task %s: its last activity's time %r can't be read; not checked for a stall.",
+                    task["id"],
+                    active,
+                )
+            return 0
         return idle if idle >= self.store.settings().stall_hours else 0
 
     async def nudge(self, task_id: str, by: str = "you") -> dict:
