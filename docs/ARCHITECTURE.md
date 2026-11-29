@@ -170,8 +170,8 @@ External events have stable keys (`triggers`), so nothing is handled twice.
 ## Learning
 
 `habits.py` reads only the owner's own words (Slack, PR reviews, commits, their own Copilot
-sessions, the Router chat) into a versioned writing style and habits. `learning.py` keeps
-feedback and lessons. `checks.py` turns a failing test a worker fixed into a proposed check, proven in a
+sessions, the Router chat) into a versioned writing style and habits. `learning.py` keeps feedback
+and lessons. `checks.py` turns a failing test a worker fixed into a proposed check, proven in a
 sandbox to fail on the old code and pass on the fix, then run when a worker in that repository
 reports done.
 
