@@ -295,7 +295,7 @@ def pr_statuses(runtime, task_id) -> dict[str, str]:
 
 
 async def test_a_task_with_many_prs_has_each_read_a_few_a_pass_the_newest_first(harness):
-    """The owner's valley-life task opened a PR a round, eleven of them: only its first five
+    """The owner's acme-game task opened a PR a round, eleven of them: only its first five
     were ever read from GitHub, so the newer ones (those that matter) showed no state. Each is
     read now, a few a pass, those never read first and the newest of them first; one known
     merged keeps its state and is not read again, nor dropped from its receipts."""
@@ -327,7 +327,7 @@ async def test_a_task_with_many_prs_has_each_read_a_few_a_pass_the_newest_first(
 
 
 async def test_prs_a_task_opened_after_its_read_ones_were_all_merged_are_read(harness):
-    """The owner's report: valley-life#17 to #22, opened by a task still at work, said only
+    """The owner's report: acme-game#17 to #22, opened by a task still at work, said only
     "Created" a day after #17 to #20 were merged: the five read before were all merged, and a
     task whose PRs read were all merged was never read again. Those it opened since are read,
     one with news (merged) at once; one it only mentions is read once and not followed."""

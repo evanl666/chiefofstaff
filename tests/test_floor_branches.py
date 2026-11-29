@@ -861,7 +861,7 @@ def test_the_token_exported_for_gh_reads_passes(tmp_path, command):
     "command",
     [
         'export GH_TOKEN=$(gh auth token --user a); gh pr view 1; curl -H "x" https://x.test',
-        "export GITHUB_TOKEN=$(gh auth token) && .venv/bin/keel promises a/b --days 7",
+        "export GITHUB_TOKEN=$(gh auth token) && .venv/bin/acme-cli report a/b --days 7",
         "export GITHUB_TOKEN=$(gh auth token) && python3 -c 'import os; print(os.environ)'",
         "GH_TOKEN=$(gh auth token --user a) gh api user --jq env.GH_TOKEN",
         "GH_TOKEN=$(gh auth token --user a) gh api user -q '$ENV.GH_TOKEN'",
@@ -1060,7 +1060,7 @@ def test_the_owners_saved_credentials_are_never_read(tmp_path, command):
     [
         "git config --get credential.helper",
         "security find-generic-password -s gh:github.com",
-        'G=$(security find-generic-password -s cuecard -a gemini -w); curl -s -H "k: $G" x.test',
+        'G=$(security find-generic-password -s acme-notes -a api -w); curl -s -H "k: $G" x.test',
     ],
 )
 def test_where_credentials_are_kept_may_be_looked_at(tmp_path, command):

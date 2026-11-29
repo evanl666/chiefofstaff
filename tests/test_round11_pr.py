@@ -575,15 +575,15 @@ async def test_work_reported_as_a_new_task_takes_the_pr_it_opened_with_it(harnes
 
 
 async def billing_refused_pr(harness, number=17, **changes):
-    """Owner report 0.1.61 (sly-town#17): a PR the task opened whose only checks that did not
+    """Owner report 0.1.61 (acme-app#17): a PR the task opened whose only checks that did not
     pass GitHub never started (the account's Actions minutes used up), after its worker's own
     tests passed. The task, and the merge card it gets."""
     runtime = await harness.connect()
     harness.own_pull("acme/app", number)
     billing_refused(harness, number)
-    view = json.loads(refused(number)) | {"headRefOid": "2540e83"} | changes
+    view = json.loads(refused(number)) | {"headRefOid": "a1b2c3d"} | changes
     harness.gh_replies[f"pr view {url(number)}"] = json.dumps(view)
-    worker, task = await spawn(runtime, harness.router_id, "Leave the betting games out")
+    worker, task = await spawn(runtime, harness.router_id, "Leave the beta screens out")
     shell(harness, worker, "t1", "npm test", "535 passed, 0 failed")
     await call_tool(runtime, "report", worker, status="done",
                     summary=f"Opened {url(number)}; npm test passes.")  # fmt: skip
@@ -602,7 +602,7 @@ async def test_a_pr_whose_ci_github_never_started_is_offered_to_merge_saying_so(
     target = card["target"]
     assert (target["task_id"], target["head"], target["checks"]) == (
         task["id"],
-        "2540e83",
+        "a1b2c3d",
         "not_run",
     )
     assert target["not_run_why"] == "GitHub Actions minutes are used up"
