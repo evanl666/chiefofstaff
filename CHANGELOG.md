@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.62 (2026-11-29)
+
+A fix for 0.1.61's receipts: a test run whose output is redirected verifies a criterion again.
+
+- **A test run with its output redirected counts as the whole run.** 0.1.61 read a
+  redirection's words as tests picked, so a criterion backed by `pytest -q 2>&1 | tail` or
+  `python3 -m unittest -v 2>&1 | tail -5` stayed *claimed (partial)* and was never marked
+  *verified*. A redirection picks no test: such a run is the run it quotes, whole. A run of one
+  test file is still a part.
+
 ## 0.1.61 (2026-11-28)
 
 On every agent, no worker deletes or rewrites a branch that isn't its own, and a worker's `gh`
