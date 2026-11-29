@@ -3,7 +3,8 @@
 Chief of Staff runs AI coding agents on your machine with your accounts. This page says what
 keeps them in bounds and how firmly: some boundaries are enforced by the operating system, some
 by Chief of Staff's own checks, and some only by the agents' instructions. Read it before you
-connect Slack or GitHub, or leave workers running without *Ask first*.
+connect Slack or GitHub, or leave workers running without *Ask first*. Each boundary's mechanism,
+and exactly where it stops, is in [Reference → Security details](docs/reference.md#security-details).
 
 ## Reporting a vulnerability
 
@@ -38,7 +39,10 @@ service.
   requests. That holds only as far as the model follows them.
 
 Without *Ask first* and the sandbox (the defaults), workers run like your own sessions of their
-agent, with your access, except for what the floor refuses.
+agent, with your access, except for what the floor refuses. Details: [the floor and Ask
+first](docs/reference.md#the-floor-and-ask-first), [the
+sandbox](docs/reference.md#the-sandbox-in-detail), [your checkouts and
+git](docs/reference.md#your-checkouts-and-git).
 
 ## Boundaries
 
@@ -83,6 +87,8 @@ Slack or *Send to Chief*.
 
 **Abilities you add** (Settings → Connections → *Skills, plugins and MCP servers*) run as they
 would in your own sessions: a plugin's hooks and an MCP server run as you, outside the sandbox.
+How settings are held and checked, and its limits: [Folder settings, in
+detail](docs/reference.md#folder-settings-in-detail).
 
 ## Workers on other coding agents
 
@@ -120,6 +126,8 @@ Codex and Claude Code are off until you allow one. For their workers:
   your global git ignore file. What a worker reads and writes goes to OpenAI or Anthropic under
   your account, as with your own sessions.
 
+More: [Other coding agents, in detail](docs/reference.md#other-coding-agents-in-detail).
+
 ## Slack
 
 - **Your token** is kept in the OS keychain and used only by Chief of Staff's own process.
@@ -149,6 +157,9 @@ Codex and Claude Code are off until you allow one. For their workers:
   on).
 - Chief of Staff removes its own `CHIEFOFSTAFF_*` variables before starting an agent. Other
   secrets in your environment are visible to unsandboxed commands.
+
+More, for this section and the next two: [Sign-ins, the page and Send to
+Chief](docs/reference.md#sign-ins-the-page-and-send-to-chief).
 
 ## The web page
 
@@ -202,6 +213,8 @@ replies for your PRs in their worker and publishes only what you approve.
   that means to could carry the checkout's contents out through them, under its author's
   account, never yours. A fix changes tests or CI only with your approval of those parts.
 
+More: [Prepared for you, in detail](docs/reference.md#prepared-for-you-in-detail).
+
 ## Autopilot
 
 Off by default; you tick it in Settings, then turn it on for a set time.
@@ -237,6 +250,8 @@ you click *Create link*.
   never by a session; the card is someone else's words and reaches the Router only if you start
   a task from it, marked untrusted.
 
+More: [Share links, in detail](docs/reference.md#share-links-in-detail).
+
 ## Your data
 
 Everything stays on your machine: a SQLite database and work folders in the data directory
@@ -249,7 +264,8 @@ To learn how you write, it stores your own words (Slack messages you sent, your 
 commit messages, what you asked your own Copilot sessions); others' messages are not kept. The
 learner has no tools but its own. Checks learned from mistakes run only in a sandbox with no
 network; the versions they were proven on are git refs under `refs/chiefofstaff/` in your
-repository, never pushed.
+repository, never pushed. More: [Your data and updates, in
+detail](docs/reference.md#your-data-and-updates-in-detail).
 
 ## Known limits
 
@@ -272,3 +288,7 @@ repository, never pushed.
 - A process a worker starts that detaches itself can occasionally outlive the worker.
 - Agents can be persuaded. Approve drafts with care, and turn *Ask first* on for workers that
   read untrusted content.
+
+Each boundary's own limits are listed with it in [Reference → Security
+details](docs/reference.md#security-details), and the rest under [Other
+limits](docs/reference.md#other-limits).

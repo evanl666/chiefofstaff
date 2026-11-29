@@ -50,6 +50,7 @@ except where a section says otherwise.
 - [Watchdog](#watchdog) · [What runs without asking](#what-runs-without-asking)
 - [Models and usage](#models-and-usage)
 - [Workers on other coding agents](#workers-on-other-coding-agents)
+- [Security details](#security-details): the fine print behind SECURITY.md
 
 **Running it**
 
@@ -568,12 +569,12 @@ repositories you don't trust. With it on:
   says what changed. **Use these settings** lets it go on, with the task it was on; undoing the
   change does too. It shows *waiting for you*, and the Router hears it once. Settings too many or
   too large to check wait the same way; the button then uses them unchecked until they change.
-- **Most changes never ask.** Settings byte for byte as the commit the checkout was made from, or
-  as your checkout's trusted copy holds them, are yours. A `settings.json` changed only in keys
-  that run nothing (`model`, `theme`, `outputStyle`, `spinnerTipsEnabled`,
-  `alwaysThinkingEnabled` in `.claude/`; `model`, `effortLevel`, `contextTier`,
-  `respectGitignore` in `.github/copilot/`), or an `enabledPlugins` turning on only plugins you
-  have on yourself (same marketplace, not redefined there), goes through.
+- **Most changes never ask.** Settings byte for byte as the commit the checkout was made from, or as
+  your checkout's trusted copy holds them, are yours. A `settings.json` changed only in keys that
+  run nothing (`model`, `theme`, `outputStyle`, `spinnerTipsEnabled`, `alwaysThinkingEnabled` in
+  `.claude/`; `model`, `effortLevel`, `contextTier`, `respectGitignore` in `.github/copilot/`;
+  `$schema`), or an `enabledPlugins` turning on only plugins you have on yourself (same marketplace,
+  not redefined there), goes through.
 - **Your word in its chat.** A message to a waiting worker shows **Use these settings**, **Start a
   new worker** (the task goes on in a fresh checkout, your message with it) or **Cancel
   message**. Saying it plainly ("use these settings", "approve", 同意; a bare "ok" right after the
@@ -2061,6 +2062,453 @@ Codex workers but refuse Claude's; earlier ones run every worker on Copilot, wit
 conversation). If Chief of Staff was killed, run it (or `--prepare-downgrade`) once with this
 version first: it keeps its record of those processes in a form 0.1.46 and earlier can't read.
 With no worker ever on another agent, there is nothing to prepare.
+
+## Security details
+
+The fine print behind [SECURITY.md](../SECURITY.md): each boundary's mechanism, and exactly where
+it stops. Each subsection says what is enforced by the OS sandbox, by Chief of Staff, or only by
+the model.
+
+### The floor and Ask first
+
+- **The floor** is a check on each command and MCP call of every worker, before its mode is
+  looked at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are
+  read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off
+  and GitHub's MCP servers are made to ask. What it refuses is in [What runs without
+  asking](#what-runs-without-asking). It reads commands as text: a line it can't read is refused,
+  but it is a best effort, not a sandbox, and an agent determined to evade it can. What a command
+  does through another program (`curl` to GitHub's API with a token, a script), or a Codex rule of
+  yours that lets a command run unasked, is not read.
+- **Ask first** (yolo off; on by default only for workers that read Slack) also refuses any force
+  push, a recursive delete of home or root, `sudo` and `curl | sh`, and file edits outside a
+  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a
+  best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
+- **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
+  and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
+  you* step reaches no GitHub, and the Router never asks a worker to merge or force-push. With the
+  sandbox on, a worker's `git` and `gh` still reach GitHub as you, through the sandbox's proxy.
+
+### The sandbox, in detail
+
+The OS sandbox is Copilot's (Seatbelt on macOS, bubblewrap on Linux), set by Chief of Staff; off
+by default since 0.1.13, always on for workers that read Slack (on Copilot and Claude Code).
+
+- **Writes**: only the worker's workspace, its checkouts, its own temporary folder (beside
+  workers' caches) and the system's, folders under *Also writable in the sandbox*, and workers' own
+  package caches: nothing else in your home. A folder you add under *Also writable* can change
+  what your own tools run.
+- **Reads granted by name**, read-only, beyond what Copilot's profile lets every command read
+  (`/usr`'s folders, `/opt/homebrew`, `/Library`…), and nothing of Chief of Staff's own code outside
+  a folder they write: toolchains (every folder on your `PATH`, nvm's, pyenv's, SDKMAN's, asdf's,
+  mise's and Volta's toolchains, rustup's for a Rust project, JDKs, uv's Pythons and tools, the
+  homes `JAVA_HOME`, `GOROOT` and the like name); for workers on your own tasks, the caches they
+  read in place (Gradle's dependency cache, Maven's repository and Go's module downloads, read
+  through; Playwright's browsers; pre-commit's environments; node-gyp's headers; Yarn's global cache
+  and pnpm's store) and what builds need of a private registry, as Copilot's dev-tool access gave
+  them (`~/.npmrc`, `~/.yarnrc.yml`, `~/.m2/settings.xml` and `settings-security.xml`, pip's, uv's,
+  poetry's and Go's configuration, `~/.netrc`, Cargo's credentials, Gradle's init scripts,
+  Bundler's, NuGet's, npm's global `npmrc`, mise's global configuration, whose `[env]` often does:
+  they hold registry tokens).
+- **Workers that read Slack** have caches of their own in their workspace, shared with no other
+  worker. They can't read your caches or the registry and credential files build tools use
+  (`~/.npmrc`, `~/.m2/settings.xml`, `~/.gradle/gradle.properties`, `~/.pypirc`, Cargo's
+  credentials, pip's and uv's configuration, `~/.netrc`, Docker's `config.json`,
+  `~/.git-credentials`, `gh`'s `hosts.yml`, Bundler's, RubyGems', Go's, AWS's, Azure's, gcloud's
+  and Kubernetes' configuration, npm's global `npmrc`, also where an environment variable moves
+  them); a file created after such a worker started is closed from its next start. Of a toolchain
+  they read only what runs (`bin`, `lib`, `libexec`, `share`, `include`; not the folder above a
+  `bin` on `PATH`, nor a tool home's caches), and never a node install's `etc/npmrc`, Maven's
+  `conf/settings.xml`, Homebrew's `var`, `etc/npmrc` and `etc/gitconfig`, the system's registry
+  settings (`pip.conf`, `uv.toml`, `/etc/npmrc`, `/etc/gitconfig`), or a virtualenv's or conda
+  environment's `pip.conf`/`condarc`. Of a folder on `PATH` that holds a cache (pnpm's home) they
+  read only what isn't cache, and of pnpm's store only the entries its global tools use (at most
+  40).
+- **Configuration**: no configuration file makes anything writable. Chief of Staff reads only
+  your own, in home (never a project's), to find your caches; the variables it sets for workers
+  win over a project's configuration (npm, pnpm, pip, uv, NuGet…), and a tool a project points at
+  your caches anyway (Yarn's `cacheFolder`, Maven's `.mvn/maven.config`) fails there. Each
+  worker's init script (it may name a `GOPROXY` with a token) is in a folder only that worker
+  reads, deleted as it closes. No worker can plant code your own builds later run; workers on your
+  own tasks do share their caches, so one could plant code another worker then runs, inside its
+  sandbox.
+- **Chief of Staff's own code** is read-only to every sandboxed worker: its environment (where
+  `uvx` or `uv tool install` put it, in uv's cache or not), the Python it runs on, every folder it
+  imports from, its `chiefofstaff` command, a source checkout's `pyproject.toml` and `uv.lock`, and
+  the uv cache entries its packages come from. A worker you asked to work in place in Chief of
+  Staff's own checkout may change what is in it.
+- **Links**: Chief of Staff, which runs unsandboxed, never writes through a link a worker made
+  where workers write (caches, temporary and own folders): it opens each folder without following
+  links and writes by name in it. Checkouts are made in a folder of its own and moved into place
+  in one rename; a worktree it removes goes out of reach in one rename before it is deleted.
+- **Network**: workers that read Slack reach only GitHub's hosts, and not localhost. Other workers
+  may use localhost (servers their tests start, a build daemon) and so reach your local services;
+  your Gradle daemons' and Jupyter servers' tokens stay unreadable, and Unix sockets (Docker's)
+  stay closed. `git` and `gh` authenticate through Copilot's local proxy, so workers never see your
+  GitHub token; `~/.ssh` is unreadable.
+
+### Your checkouts and git
+
+- **A checkout given to read** stays read-only as far as a command line can be read: `cd`,
+  subshells, `sh -c`, `eval` and links it makes are followed, and a write whose place can't be
+  read, in a line run in your checkout or naming it, is refused too (also `chmod`, `ln`, and git
+  that changes config). Code a command runs from its own text or input (`python -c`, a heredoc fed
+  to `python -`) is not read; with the sandbox on, it can't write there either. On Windows a line
+  is read as PowerShell or cmd reads it (`Set-Location`, script blocks, `cmd /c`, `powershell
+  -Command`; paths in any case, with `/` or `\`, `\\?\` or a trailing dot), and anything else run
+  in your checkout or naming it (an unknown program or script, a method call such as `.Delete()`)
+  is refused.
+- **Repository internals** (sandbox on): a worker can't change a repository's hooks or config, its
+  submodules' config, or your other worktrees, nor create files git would read in their place
+  (`.git/commondir`, a missing `hooks/`, a `config.worktree` where the repository reads one, a
+  missing `modules/` where it has submodules). On macOS the sandbox holds a listed path only once
+  it exists, so a missing one is denied. On Linux it can't (it would leave an empty folder that
+  breaks git), so Chief of Staff looks after each of the worker's turns, as it stops or closes, and
+  before it runs git: one that appeared makes the worker wait, with no git run there, until *Use
+  it* (in a worktree of Chief of Staff's own, *Keep it removed* moves it aside instead).
+- **A replaced `.git`.** The sandbox holds paths, and a folder moved into place brings what it
+  holds past them. So Chief of Staff keeps the identity of each `.git` folder a worker's commands
+  could replace (your checkout's, when the worker works there itself; `objects`, `objects/info` and
+  the worktrees' private folders of each repository it commits to) and compares it before and after
+  each turn and before it runs git there; one replaced makes the worker wait until *Use this .git*.
+- **Chief of Staff's own git** never reads a git config a worker can write and never looks into the
+  files of a submodule in a worker's tree (it reads their commits only, leaves them out of its
+  snapshots as the index holds them, and counts one checked out as holding work). It runs no git in
+  a repository the worker made itself unless it is one of its checkouts. A clone in a worker's
+  folder, and a submodule checked out in a worktree, are read through a git folder of Chief of
+  Staff's own in its data folder: objects by hash; HEAD, refs and index copied in as data; a config
+  it writes itself (how files are kept on disk, the remote it recorded). Their hooks,
+  `info/attributes` and config never apply. Replace refs (`refs/replace/`, which make git read one
+  commit as another) are never copied or used (`GIT_NO_REPLACE_OBJECTS`); a reftable's tables are
+  copied as data; an index naming a path out of its tree or inside a `.git` is not used (one is made
+  from the last commit, and the log says so). Files are read with no filter (a file git-lfs keeps is
+  said as not checked; a filter only the repository's own config defines is none), with
+  gitattributes' eol and text conversions; no object is fetched and no transport used. A clone's
+  `.git` must be a folder (not a `gitdir:` file or a link).
+- **In its own worktrees**, Chief of Staff's git leaves submodule paths out where it reads files,
+  and pushes or fetches nothing into a submodule, whatever `submodule.recurse` says. A submodule it
+  can't read (through a link, an unreadable HEAD), or filtered files that may have changed, keep a
+  PR from opening until you say so; a submodule commit staged and not committed keeps it from
+  opening.
+- **Transports**: every git Chief of Staff runs reaches another repository only through http(s),
+  ssh, git or a local path (never a remote helper such as `codecommit::`); from a repository a
+  worker can write, not a local path either, and a PR's push from a clone goes only to GitHub's
+  address for the repository, made from its owner/name. Its diffs, shows and logs run no external
+  diff or textconv program and show a submodule as its commit (`--submodule=short`, whatever your
+  `diff.submodule` says).
+- **Limits.** What a worker changes is seen at the next look: on Linux, a file it makes there until
+  then is read by a git you run meanwhile (yours, or your editor's), and one a command it left
+  running makes after its turn is found at the next look; one your own git makes while a worker has
+  that repository (`git sparse-checkout set` where worktree config is on) makes the worker wait too.
+  A `.git` replaced is likewise found only at the next look, and a change undone within one turn may
+  go unseen. A worktree removed and made again under its name (`git worktree remove`, then `add`) is
+  not a replaced one (unless it is one handed to a worker, whose commands could do that themselves).
+  On a network disk whose identities change by themselves, a worker may wait for nothing. In Chief
+  of Staff's own worktrees, a `.gitattributes` a worker writes can still name a filter your own git
+  config defines (git-lfs's), which Chief of Staff's git then runs on the worker's files. Treat a
+  worker's own folder like a stranger's pull request: running anything there, git included, runs
+  what the worker wrote.
+
+### Folder settings, in detail
+
+With the sandbox on (see [Folder settings](#folder-settings-with-the-sandbox-on) for what you
+see):
+
+- **What can't change them.** A sandboxed worker's commands can't change those settings in your
+  checkout (`.claude`'s settings one by one: its commands, skills and rules stay writable), nor,
+  in its own worktree or workspace, the MCP server files Copilot loads by itself mid-session, nor
+  anywhere the files their hooks run, nor (macOS) create one there. Its other settings there load
+  only as its session starts or resumes, or through one of its tools, both checked first. Edits to
+  any of them are refused, whatever their case, sandbox or not. Chief of Staff keeps its copies in
+  its own data, never in the folder. Before it updates its branch, a worker checks the update
+  touches none of those; one that fails partway is told to put its tree back (Chief of Staff runs
+  no git there for this, where a filter or a partial clone's fetch could run what the worker
+  wrote).
+- **When they are checked.** Before each start and each turn (also one Copilot starts by
+  itself), as each tool starts, and as a sub-agent starts, Chief of Staff glances at them (sizes
+  and times, no file read). For a sandboxed worker, Copilot asks Chief of Staff before each tool
+  (a sub-agent's too), after the folder's own `preToolUse` hooks, and waits; its answer stands
+  over their approval (a custom agent or language server the worker put in place is denied before
+  it loads). The answer comes within 2 seconds whatever happens (Copilot waits over 5 minutes,
+  checked on 1.0.100 and 1.0.112): when Chief of Staff can't look in time, the tool is denied with
+  a line saying so; a look that fails as a model round starts stops the worker until its folder can
+  be checked. Checks read regular files only (never a FIFO or a device), in threads of their own,
+  at most 16 at once (past that a tool is denied: it can't check right now); a look over 15 seconds
+  counts as one that can't be checked. On a change it reads them again with plain file reads (no
+  git) from the top it recorded (a `.git` made lower down changes nothing), and compares.
+- **On a change.** A Copilot worker whose settings differ starts no turn there (one at work is
+  stopped, the tool about to run denied); a Codex worker's thread doesn't trust that folder. What
+  a server runs is compared too, never waited for: changed, that server is off for the worker from
+  its next start (the MCP server isn't started; the tool that would start that language server, or
+  run that custom agent by its name, is denied, for a sandboxed worker from the tool after the
+  change), said once with *Use these settings*. A file a hook names that isn't there yet is a
+  change once made. A turn Copilot starts by itself from its own queue is stopped as it starts.
+- **Approving.** Settings byte for byte as the commit the checkout was made from (each git object
+  read hashed again, nothing fetched) or as your checkout's trusted copy are yours, also in
+  checkouts workers had before Chief of Staff kept copies; any other key, one not known, a key
+  twice or a comment still waits. Your word counts only in the held worker's own chat, never from
+  Home, Slack or *Send to Chief*, and only for the settings that line showed; *Undo* takes it back
+  while nothing changed. A worker in its own worktree that waits 15 minutes hands its task to a new
+  worker (what the held folder holds is not carried); one in your own checkout waits for you.
+- **Held as far as named.** The files a setting runs are held as far as its commands name them (a
+  script, `bash -c`, `cd x && ./y`, `pushd`, `. file`, a hook's `cwd`, a folder's entry point,
+  `python -m` and `-c` modules, `node -r`, `BASH_ENV`, `NODE_OPTIONS`). What those files import (a
+  module beside a held Python script is imported first) and project code run by a name (`uv run`,
+  `npm run`, `npx`) are not; what the parser doesn't follow (a loop, a pipe into a shell, a
+  command substitution, inline code, a `PATH` into the project) is never dropped, and the timeline
+  says once that such code runs. Skills (`.github/skills/`, `.claude/skills/`, `.agents/skills/`)
+  are instructions only: their own MCP servers and hooks never load, and their allowed tools still
+  ask Chief of Staff.
+- **How Copilot loads them** (seen on 1.0.100 and 1.0.112): hooks, plugins and extensions only as
+  a session starts or resumes; a custom agent (1.0.109 and later) or a language server mid-session
+  only through a tool; its MCP server files at times by itself, within seconds of a change, not
+  every time. It doesn't start an MCP server again once it exited, and a sandboxed worker's
+  commands can't signal one.
+- **Limits.** Without the sandbox none of this runs (see SECURITY.md's *Folder settings*): a
+  worker writes as you, a change is found only as its next tool starts and before its next turn,
+  and a server it adds, or a custom agent it adds and calls at once, may run before that. The
+  sandbox holds paths, not folders: a worker that moves folders into place can get an MCP server
+  started by Copilot outside the sandbox before any check (macOS), or, on Linux, where a path that
+  doesn't exist can't be held, by making a new MCP file; a hook's script swapped mid-turn can run
+  once, in the worker's sandbox, before the denial. The glance looks 1,000 entries and four folders
+  deep per setting; past that, a change is found at the next start or turn. A server's change
+  applies from its next start: one running goes on (one in a watch mode runs the worker's edits as
+  made), and without the sandbox, a custom agent or language server starting mid-turn after a
+  change starts as it is.
+
+### Other coding agents, in detail
+
+- **Claude Code's sandbox** is set from Chief of Staff's policy for a Copilot worker: writes only
+  in its folders, protected paths read-only, your service secrets unreadable, the network as
+  Settings says. Claude lets a command write the folder it runs in whatever else it says, so a
+  folder not the worker's to write (your checkout given to read) is held read-only there. It runs
+  only on a Claude version whose check showed a write outside its folder, a read of a protected
+  file and a request to a host off the list all failing, with any of your settings that try to
+  switch the sandbox off or weaken it in place overridden (Chief of Staff's own settings win).
+  Claude merges the lists of its sandbox settings across your settings, a trusted project's and
+  managed settings, so a sandboxed worker doesn't start where any of them adds to those lists or
+  sets a proxy port, allows edits by an absolute path or adds directories, or, with limited
+  network, allows web domains, nor where managed settings weaken it at all. A sandboxed Claude
+  worker runs no hooks at all (`disableAllHooks`): Claude runs hooks outside its sandbox (yours, a
+  trusted repository's, its skills' and subagents', a plugin's) and can turn off only all of them
+  (checked on 2.1.322: managed-only and plugin-only hooks are read from managed settings only).
+  Chief of Staff's own checks are not Claude hooks and still run.
+- **Ask first on other agents.** Every edit asks Chief of Staff first (Codex's approval, Claude's
+  `PreToolUse` hook), wherever it lands, a file move's destination included, and so does every
+  command (on Codex, every one none of your Codex rules allows); Claude's commands are read as the
+  shell Claude runs them in, where its shell is after a `cd`. Codex's subagents (which could open
+  another worker's conversation) are off. A Claude worker's subagents are checked as the worker;
+  a cloud agent or a routine (which would run where no check reaches) needs your OK each time and
+  is refused to a worker that asks first or has a token limit. Chief of Staff checks once per
+  version of each agent, on this machine, without a model, with only an allowlisted environment
+  and every connection caught by a proxy of its own on 127.0.0.1, that each kind of action asks
+  it; a version that fails runs no worker that asks first (or none, when its edits don't ask).
+- **Chief of Staff's own sessions** on Codex run with its commands, image viewing and making,
+  goals, its own questions, web search, hooks and plugins off, your MCP servers not started, and
+  ChatGPT's apps and subagents off, each read back off before the session is used (its
+  `apply_patch` stays, and every patch it tries is refused). On Claude: no built-in tool (`--tools
+  ""`), no MCP server but Chief of Staff's (`--strict-mcp-config`), your hooks off, no update, and
+  a turn that shows any other tool stops. Every other call still asks Chief of Staff. The profile
+  helper (which reads Slack) is like a Slack reader; the messenger asks first on Codex.
+- **Claude's folder settings** (`.claude/settings.json`, `.claude/settings.local.json`,
+  `.mcp.json`, `.claude/agents/`, with what they run: hooks, `apiKeyHelper`, MCP servers and
+  subagents Claude loads as its process starts, and whose hooks and servers it runs outside its
+  sandbox) are held, with the sandbox on, as Copilot's are: kept as Chief of Staff hands the folder
+  out, read again before each start, each turn (one Claude starts itself too) and each subagent.
+  One that differs keeps the worker from starting, and from going to a terminal; a changed MCP
+  server is turned off for it instead (`disabledMcpjsonServers`).
+- **Codex's `.codex/`** is read when a thread starts or resumes: a rule in it lets commands run
+  without asking Chief of Staff, an MCP server runs its command, and its settings reach every
+  command's environment. With the sandbox on, each `.codex/` folder Codex would read is compared
+  at each start or resume with what Chief of Staff held when it handed the worker that folder
+  (kept in its own data, read from the files, never through git); one that differs isn't trusted
+  until *Use these settings*. A command can still write there; the check at the next start keeps
+  it from loading.
+- **Messages from another Claude session** show with the name it gives itself, marked unverified
+  (Claude doesn't pass on who sent it, and any process of yours can give any name), never as yours
+  or a worker's; they approve nothing and start a turn only if Chief of Staff admits it. Messages
+  between Chief of Staff's own workers go through it, with `tell_session`'s limits; one to a
+  session that isn't one of them asks you each time.
+- **Schedules.** What a Claude worker schedules (`/loop`, a reminder) runs only as a turn Chief
+  of Staff admits. Claude brings a session's schedules back when it is resumed, so when its task is
+  cancelled or set aside, or the worker closed, Chief of Staff deletes them in Claude too (one short
+  turn that may only list and delete them), and *Continue in a terminal* waits until Claude's own
+  list shows none.
+- **Processes** run under Chief of Staff's supervisor, without its `CHIEFOFSTAFF_*` variables (your
+  Slack token among them), and end when Chief of Staff's process goes away, however it stops. The
+  supervisor runs isolated (`python -I`, in a folder of Chief of Staff's own), so no Python file of
+  a repository runs as it. A Claude worker's MCP servers (their headers and variables) and
+  instructions are in files only you can read, named by path on its command line and removed with
+  it, in a folder no worker may read (its checks and its sandbox refuse it); Chief of Staff's own
+  secrets never reach a file or a command line. Its record of these processes keeps a hash of each
+  command line, not the command line.
+- **Your agent settings.** Chief of Staff never edits a Codex or Claude settings file and runs
+  nothing that does: Codex, and `claude auth status`, only where that agent was set up, so none of
+  its files is made; at startup only their version and sign-in commands; Codex refreshes its own
+  model cache when Settings starts it. A worker's process never marks a notice as seen. A worktree
+  Claude would make in your checkout is refused. Codex's settings folder (`~/.codex`,
+  `$CODEX_HOME`) and Claude's (`~/.claude`, `$CLAUDE_CONFIG_DIR`) can't be added to *Also writable
+  in the sandbox* while that agent is on: their hooks run outside any sandbox.
+- **Sign-in** is each agent's own: Chief of Staff never reads, stores or forwards it (no keychain
+  item, no credentials file, no key of its own, no requests of its own), and keeps only how Claude
+  is signed in (a plan, a key, a cloud), never who.
+
+### Sign-ins, the page and Send to Chief
+
+- **MCP sign-ins** are kept by the agent, for every later session. Remove one with `copilot`
+  (`/mcp`) or in your OS keychain (`copilot-mcp-oauth`). To remote MCP servers, Chief of Staff's
+  Copilot sessions name themselves `copilot-cli/chiefofstaff` (their User-Agent): a server that
+  keeps connections per app gives them those you made for Copilot. The name is no permission of
+  its own: they act as you, as your Copilot CLI does.
+- **An MCP tool's error** becomes a connection card only for a failed call of a tool whose server
+  the backend names (never one its text names), and only for a narrow authorization-required
+  message. Its text and link show as plain text; the link only as a normalized http(s) address
+  (one with credentials, another scheme or hidden characters leaves it an ordinary error),
+  labelled *Link supplied by <server>* unless it is one of the server's own addresses. Nothing
+  opens it but your click.
+- **Your Slack token** is kept in the OS keychain and never given to any agent: Slack's read tools
+  are Chief of Staff's own, calling Slack from its own process. Agents' Slack write tools are
+  refused; only Chief of Staff sends.
+- **The web page** answers only requests addressed to `127.0.0.1` or `localhost` (a page on
+  another name that resolves there is refused). The launch key is new at each start; the page keeps
+  it in its own storage and sends it in a header with every request, or in the address only for the
+  event stream, where a browser can't send a header and which is never shown or opened. Images and
+  files you attached are fetched with the header and shown from the page's own addresses, so no
+  link, copied address or history entry carries the key; the server accepts it in no other address.
+  It is never a cookie: a browser would send a cookie for `127.0.0.1` to every server on it.
+- **Send to Chief's socket** (`send/socket` in the data directory) is open only while the setting
+  is on and Chief of Staff runs; turning it off closes it and removes the file. No network port,
+  and no web page can reach a Unix socket (a request with an `Origin` is refused anyway). It opens
+  only when the data directory and every folder above it are owned by you or root and writable by
+  no one else (no group or other write bit, no macOS access control list letting others write), in
+  a `send/` folder of yours (`0700`, its access control list removed), the socket `0600`. It
+  removes only a socket of yours left by a Chief of Staff that stopped; anything else there is left
+  alone, and Settings says why the socket stays closed. Each connection's user id is checked
+  before anything is read, and another user's is closed. The command checks the same folders, that
+  the socket is yours and that the process answering runs as you, before it writes a byte
+  (*Something other than your Chief of Staff is at …: nothing was sent*). Two routes, `POST
+  /v1/send` and `POST /v1/hello`; one request a connection, at most 64 KB, read within 5 seconds.
+  The note is wrapped as yours (`from="owner"`); a link, its title and text as `from="capture"
+  trust="untrusted"`, escaped by Chief of Staff (a client can't send envelope text). A link to this
+  computer (`127.0.0.1`, `localhost`, `::1`) loses its query and fragment; on Home what was passed
+  along shows in a code block, never as formatting or a link. There is no key, on purpose: any
+  program able to read a key file runs as you and could connect anyway. With yolo on and the
+  sandbox off (the defaults), text sent along that persuades a worker reaches what your account
+  can; curl and other HTTP clients don't check who answers at the socket.
+
+### Prepared for you, in detail
+
+- **The preparing turn's profile**: the sandbox on whatever Settings say (workers' own caches and
+  your toolchains read-only), no credential proxy for `git` or `gh`, GitHub's hosts blocked, the
+  network only for its project's registries and the hosts you list, this computer's own servers
+  only for a repository you allow, your credentials and keys unreadable (your git configuration
+  readable, as git needs it), no MCP servers or Slack, and only file, shell and its own result
+  tools. Its instructions, CI logs and review comments are data in a folder it reads; nothing it
+  writes is published by it. The check before the first fix on a Copilot version runs a push,
+  `gh`, `curl` and raw sockets to GitHub by name and by address, a read of gh's credentials and a
+  cross-session tool (all expected to fail), and an install from PyPI and a commit in its worktree
+  (expected to work).
+- **Its network**: only the hosts its project downloads from, by the files it has (npm's and
+  yarn's registries, PyPI and its files host, Go's module proxy, checksum database and the storage
+  host the proxy sends large downloads to, crates.io's index and downloads but not its API,
+  RubyGems, Maven Central and Gradle's), the hosts you list, and never GitHub's.
+- **Its git** is its own: for that turn, the worktree points at a git folder of the step's own
+  (its HEAD, index and refs, its new objects; the repository's history borrowed read-only through
+  alternates). The repository the worktree shares with your checkout is read-only to its
+  commands, so none can move or delete a branch, a tag or an object there. Once its commands end,
+  Chief of Staff (outside any sandbox) puts the worktree's `.git` back, takes the step's commit in
+  with its own git (each object checked as it is stored; nothing else the step wrote is read), and,
+  in the worker's own worktree, moves the worker's branch to it only from the commit the step began
+  at. A stop mid-step, a restart or `--prepare-downgrade` puts the worktree back too.
+- **Publishing**: the plan's operations are journaled before any is sent, in order, one writer per
+  account, within GitHub's limits. A push is exactly the checked commit, to the PR's own branch,
+  leased on the commit the plan was made on, with hooks off; Chief of Staff's git pushes it through
+  the worktree's repository as it recorded it, never through what the worktree's `.git` says now,
+  and makes no copy of a clone a worker made. Replies are the text you saw or edited. Each is
+  checked against the plan and again just before it goes, after every wait. After a stop mid-send,
+  each is read back on GitHub (as your account's only, posted since it began to go out, with
+  exactly its text; left unknown when two could be it) and never sent twice. Branches that are
+  protected, require signed commits or have rules a push might not meet are left to you.
+- **Merge when ready** uses `gh pr merge --match-head-commit` with that exact commit, every
+  condition read again just before; for a PR in a stack on GitHub, GitHub's asynchronous merge
+  with that commit as its `sha`, direct, never bypassing rules.
+- **Only Copilot workers** prepare fixes: Chief of Staff's translation of the step's limits to
+  Claude's sandbox (its network closed but for the listed hosts, GitHub's denied, nothing asked
+  about) refuses to run on macOS rather than run without the keychain held, and a worker on another
+  agent is never opened in a step's place.
+- **Limits**: the check runs your installed Copilot's sandbox on this computer and trusts it as the
+  worker sandbox is trusted. The hosts a fix can reach take writes from anyone with an account or
+  link of their own (an npm, yarn or RubyGems publish, a Gradle plugin, an upload to a link someone
+  signed on Go's storage host; Go's proxy fetches any module path it is asked for, and data can
+  ride in the path), so code that means to can carry the checkout's contents out through them, by
+  its author's account, never yours.
+
+### Share links, in detail
+
+- **What is marked.** Each private-looking value is marked whole, so *Remove* takes it out whole:
+  a private key from its `BEGIN` line to its `END` (or the end of its body), an AWS key id with the
+  secret beside it, a link's `user:password@` whatever its scheme (`postgres://`, `redis://`…), and
+  a value given by a name that says it is one (`DB_PASSWORD=`, `JWT_SECRET=`, `"password": "…"`,
+  `client_secret:`). A value cut short where its text was cut (a title cut to its length, a command
+  at 200 characters) is marked too: a known token's start up to the cut (`ghp_`, `xoxp-`, `sk-`,
+  `AKIA`…), a link's password, a quoted value before its end. The share's own cuts (a title at 300
+  characters, a PR's at 200, the result at 40,000) never cut through a value. The server scans
+  again and refuses if the card changed since the preview. Shared by allow-list: title, result,
+  checks and criteria, change counts, the commit it is about, its PRs and warnings; never the
+  conversation, the changes, cost, branches or paths. The HTML file is named for the card as
+  shared.
+- **The gist** is made with that account's own token from `gh` (its identity checked, never
+  another account's) and holds only ciphertext: AES-256-GCM with a fresh key per link, bound to
+  your GitHub user id, at most 64 KiB, with the expiry inside. GitHub sees the gist's id, its size
+  and who fetched it, never the card.
+- **The viewer** (`site/`, served on GitHub Pages) is a static page: it fetches the gist from
+  GitHub's API and decrypts it in the browser, under a Content-Security-Policy that allows its own
+  scripts and GitHub's API only, with Trusted Types, no cookies, storage, analytics or third-party
+  code, and no card drawn inside another page's frame. Who shared it is GitHub's owner of the
+  gist, never what the card says.
+- **Ending.** At expiry Chief of Staff deletes the gist (at its next start if it was off), and an
+  expired link opens nowhere even while its gist exists. A link a stop cut short while it was being
+  made is looked for on GitHub by its share id at the next start, and every few minutes until
+  GitHub answers, and its gist deleted; a request to GitHub under way ends with Chief of Staff. A
+  downloaded HTML file has no script and can't expire or be revoked.
+- **Opening one here**: a link pasted alone on Home is opened by Chief of Staff itself, never sent
+  to the Router or a session (a link inside other words is your message). It reads the gist
+  without signing in, checks it as the viewer does, and keeps a copy of the card, never the link
+  or its key. The copy is someone else's words: it starts no turn, and *Start a task from this*
+  gives it to the Router after your own words, fenced and marked `trust="untrusted"`. A shared card
+  has no *Share…*; sharing a task started from one says so first.
+
+### Your data and updates, in detail
+
+- **Update and restart** runs only on your click in the page (no tool, Slack or Send to Chief
+  reaches it): it runs `uvx` or `uv tool upgrade` for Chief of Staff alone, then starts the new
+  version in its own process, which keeps the private link's token (in that process's environment,
+  as its own variable, never a worker's). The update check reads
+  `pypi.org/pypi/chiefofstaff/json`, a plain request.
+- **Learning** stores only your own words (Slack messages you sent, your PR reviews and review
+  comments, commit messages, what you asked your own Copilot sessions); others' messages are not
+  kept, and the learning worker has no tools but its own (no shell, files or web).
+- **Checks learned from mistakes** run only in a sandbox: no network, no writes outside a scratch
+  folder, no reads in your home other than the repository. Proposed checks run on the proven
+  versions (git commits under `refs/chiefofstaff/`, never pushed) before you see them; afterwards
+  only checks you approved run.
+
+### Other limits
+
+- A worker in a shared project folder (not isolated in a worktree) writes to that folder itself.
+- MCP servers run as they do for your own sessions (yours, your company's, your plugins', and in
+  a repository you trust, the repository's own); a worker can use any server its agent offers, and
+  the write tools of any but GitHub's act as you without asking, *Ask first* or not. A worktree of
+  a repository you trust in Copilot is added to Copilot's trusted folders.
+- *Watch for you* can use every MCP server of its agent, including ones that can send: give it a
+  way to reach you that can message only you, if you can.
+- Workers that don't read Slack can search Copilot's record of your past sessions, as your own
+  sessions can. The Router, the Slack session and workers that read Slack are not recorded there
+  (since 0.1.13), so Slack messages don't reach workers that way.
+- In a delegated Slack thread, who wrote what is read from Slack's own fields (its Web API's JSON,
+  or its MCP server's lines), never from a message's text: a listing whose lines were made to look
+  like Slack's is not taken for yours, and a reaction is never read from text that imitates one.
+- On macOS, a command that detaches itself before Chief of Staff's supervisor sees it can outlive
+  a stopped worker, as with Copilot workers.
 
 ## Daily summary and your profile
 
