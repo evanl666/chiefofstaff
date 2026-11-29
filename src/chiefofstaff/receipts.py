@@ -245,7 +245,8 @@ def test_runs(command: str) -> list[str]:
     """The test runs in a command line, from the runner on: `pytest -q` in
     `cd svc && uv run pytest -q 2>&1 | tail -5; git status`."""
     test = dict(KINDS)["test"]
-    return [text for words in simple_commands(command) if test.search(text := program(words))]
+    # Without its redirections (`2>&1`): they pick no test (live Autopilot B1, 0.1.61).
+    return [text for words in simple_commands(command) if test.search(text := program(runs(words)))]
 
 
 # Options of test runners that pick which tests run, not how they run or report (`-q`, `-x`,
