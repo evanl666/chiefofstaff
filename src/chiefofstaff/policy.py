@@ -6803,7 +6803,7 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 def keychain_github(given: list[str]) -> bool:
     """Whether `security` prints a GitHub password (gh's item, `gh:github.com`; git's, for
     github.com; one it names no item of, the first it finds) or every secret (`dump-keychain
-    -d`, `export`); another program's key it is told (`-s cuecard -a gemini -w`) it may."""
+    -d`, `export`); another program's key it is told (`-s acme-notes -a api -w`) it may."""
     if given[0] == "export":
         return True
     flags = [word for word in given[1:] if word[:1] == "-" and word[1:2] != "-"]
@@ -6892,7 +6892,7 @@ def floor_denial(
 # (prompts.py): `GH_TOKEN=$(gh auth token --user <login>) gh …`, or the token exported for
 # the gh commands after it (`export GH_TOKEN=$(…); gh pr view 1; gh pr diff 1`). The token
 # reaches gh's reads only, whose words are read as gh's (read so, the token as a value): not
-# where the line defines gh or sets PATH, nor any other program (`T=$(gh auth token)`, `keel`
+# where the line defines gh or sets PATH, nor any other program (`T=$(gh auth token)`, `acme-cli`
 # given it), nor a gh that could hand it on (token_kept).
 GH_TOKEN_FOR_GH = re.compile(
     r"(?<![\w$])(GH_TOKEN|GITHUB_TOKEN)=(\"?)\$\(\s*gh\s+auth\s+token"

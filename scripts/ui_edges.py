@@ -13525,7 +13525,7 @@ async def round_qa61_needs(runtime, browser, failures: list[str]):
     long = (
         "A long note from the Router. "
         + (
-            "The loader reads keel.toml, then the environment, then the command line; a key set "
+            "The loader reads acme.toml, then the environment, then the command line; a key set "
             "in two places was taken from the first one read. "
         )
         * 15
@@ -13704,13 +13704,13 @@ async def round_receipts_honest(runtime, browser, failures: list[str]):
 
 
 async def round_merge_ci_not_run(runtime, browser, failures: list[str]):
-    """Owner report 0.1.61 (sly-town#17): a PR whose CI GitHub never started (billing) is on
+    """Owner report 0.1.61 (acme-app#17): a PR whose CI GitHub never started (billing) is on
     Your OK as a line of its own: Merge?, that CI didn't run and why, what its worker checked
     itself, Merge as its button (never Approve all safe); GitHub's reason once its branch's
     rules held a Merge back. Light and dark, 800 and 1280 px."""
     store = runtime.store
     router = store.get("router_id")
-    title = "Leave the betting games out"
+    title = "Leave the beta screens out"
     result = await call_tool(runtime, "spawn_worker", router, title=title, instructions=title,
                              why_new="test")  # fmt: skip
     worker = json.loads(result.text_result_for_llm)["session_id"]
@@ -13718,15 +13718,15 @@ async def round_merge_ci_not_run(runtime, browser, failures: list[str]):
     task = runtime.tasks.current(worker)
     why = "GitHub Actions minutes are used up"
     merge = store.create_draft(worker, "merge", {
-        "label": "acme/sly-town#17", "repo": "acme/sly-town", "number": 17,
-        "url": "https://github.com/acme/sly-town/pull/17", "title": "1.0.1: fits a 390pt phone",
-        "head": "2540e830b82e", "task_id": task["id"], "review": "", "checks": "not_run",
+        "label": "acme/acme-app#17", "repo": "acme/acme-app", "number": 17,
+        "url": "https://github.com/acme/acme-app/pull/17", "title": "1.0.1: fits a small screen",
+        "head": "a1b2c3d4e5f6", "task_id": task["id"], "review": "", "checks": "not_run",
         "at": datetime.now(UTC).isoformat(), "not_run": ["rules-and-server", "e2e"],
         "not_run_why": why, "merge_state": "UNSTABLE", "verified": ["npm test passed"],
-    }, "1.0.1: fits a 390pt phone")  # fmt: skip
+    }, "1.0.1: fits a small screen")  # fmt: skip
     runtime.bus.publish("draft", merge)
     await settle(runtime)
-    said = f"sly-town#17 · {why} · its worker checked: npm test passed"
+    said = f"acme-app#17 · {why} · its worker checked: npm test passed"
     shots = Path(os.environ.get("MERGE_CI_SHOTS", SHOTS / "merge-ci-not-run"))
     shots.mkdir(parents=True, exist_ok=True)
     for width, scheme in itertools.product((1280, 800), ("light", "dark")):
@@ -13750,7 +13750,7 @@ async def round_merge_ci_not_run(runtime, browser, failures: list[str]):
         await row.locator(".more-button").click()
         await row.get_by_role("menuitem", name="Details").click()
         opened = page.locator("#needs .your-ok .ok-details .card")
-        await expect(opened.locator(".note.strong")).to_have_text("“1.0.1: fits a 390pt phone”")
+        await expect(opened.locator(".note.strong")).to_have_text("“1.0.1: fits a small screen”")
         await expect(opened).to_contain_text(f"CI didn't run: {why}")
         await expect(opened).to_contain_text("Its worker checked: npm test passed")
         await opened.screenshot(path=shots / f"details-{width}-{scheme}.png")
