@@ -30,7 +30,11 @@
 </p>
 
 <p align="center">
-  <b>看证据，不听自述</b> · <b>一个问题，一张卡片</b> · <b>底线写在代码里，不靠嘱咐</b> · <b>不用账号，没有遥测</b>
+  <b>一个跑在你自己电脑上的 Python 包。</b>它的数据留在你电脑上的一个文件夹里：没有服务器、没有账号、没有遥测。你的代码和提示词只发给你本来就在用的编程 agent。
+</p>
+
+<p align="center">
+  <b>看证据，不听自述</b> · <b>一个问题，一张卡片</b> · <b>底线写在代码里，不靠嘱咐</b> · <b>本地运行，没有遥测</b>
 </p>
 
 ## 10 秒上手
@@ -91,7 +95,14 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 | 读你允许它读的：你的代码、Slack、你的 agent 已有的工具 | 启用它学到的检查或个人简介，或你说过不到三次的习惯 | 强推或删除不属于它的分支 |
 | 不确定就问你，不瞎猜 | 打开 *Ask first* 后：写到自己文件夹之外、`sudo`、任何强推 | 拿到你的 Slack token（任何 agent 都拿不到） |
 
-除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 打开 *Ask first* 或系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。所有东西都跑在你的电脑上，数据留在你的数据文件夹里：你的代码和提示词只发给你在用的 coding agent，访问 Slack 和 GitHub 用的是你自己的登录。它自己唯一会发的请求，是每天看一次 PyPI 上有没有新版本，不带任何关于你的信息（可以关掉）。分享链接的密钥只在链接里。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
+除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 打开 *Ask first* 或系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
+
+**数据留在你的电脑上。** Chief of Staff 是一个完全跑在你电脑上的 Python 包：没有服务器、没有账号、没有遥测，也没有它自己的云。它的数据（对话、任务、决定、它学到的关于你的东西）都存在你电脑上的数据文件夹里。会离开你电脑的只有这些，而且只去你本来就在用的地方：
+
+- 你的代码和提示词，发给你在用的编程 agent（Copilot、Codex、Claude Code），按它们各自的条款；
+- Slack 和 GitHub，用你自己的登录访问；
+- 你生成的分享链接：离开前就加密，密钥只在链接里；
+- 每天看一次 PyPI 上有没有新版本，不带任何关于你的信息（可以关掉）。
 
 ## 它的位置
 
@@ -107,12 +118,14 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 ## 安装
 
-需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
+Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
 
 ```bash
 npm install -g @github/copilot && copilot login   # 或者：codex login，或者：claude auth login
 uv tool install chiefofstaff && chiefofstaff       # 或者：pipx install chiefofstaff
 ```
+
+也可以在单独的虚拟环境里 `pip install chiefofstaff`。不需要别的准备：不用架服务器，不用注册账号。
 
 它通过终端里打印的私密链接在浏览器里打开。告诉它你的代码放在哪（比如 `~/workspace`），然后说你要做什么。可选：`gh auth login` 用来 review 和开 PR；在 Settings 里填 Slack user token（[怎么做](docs/guide.md#slack)）。更新：点侧边栏里的 **Update and restart**，或者 `uv tool upgrade chiefofstaff`。
 

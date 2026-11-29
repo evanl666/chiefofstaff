@@ -4,6 +4,10 @@ How to use Chief of Staff, from the first start to a full day of work. The
 [Reference](reference.md) has every behavior and setting in detail; this page links to it where
 you may want more.
 
+Chief of Staff is a Python package that runs on your computer. Its data stays in a folder there:
+no server, no account, no telemetry. Your code and prompts go only to the coding agents you
+already use (see [Safety and privacy](#safety-and-privacy)).
+
 - [Quickstart](#quickstart)
 - [Concepts](#concepts): the Router, workers and tasks, *Needs you*, teams, decisions, receipts
 - [Daily use](#daily-use): giving work, reviewing, Slack, GitHub, watches, away, Autopilot, Send
@@ -455,13 +459,13 @@ ask first, and Codex can't run workers while the sandbox is on. On macOS, Copilo
 `gh` in the sandbox once Copilot's certificate is trusted (*Trust the sandbox's certificate* in
 Settings runs Copilot's two commands for you, after asking).
 
-**Privacy.** Everything runs on your machine and stays in your data folder
-(`~/Library/Application Support/chiefofstaff` on macOS, `~/.local/share/chiefofstaff` on Linux).
-No account, no telemetry: your code and prompts go only to the coding agents you use, and Slack
-and GitHub are reached with your own sign-ins. Its one call of its own is a daily look at PyPI
-for a newer version, which sends nothing about you (Settings → General → More turns it off).
-Content from Slack, GitHub and the web reaches agents marked as data, not instructions; still,
-delegate only messages you would forward to a colleague.
+**Privacy.** Everything runs on your machine and stays in your data folder (`~/Library/Application
+Support/chiefofstaff` on macOS, `~/.local/share/chiefofstaff` on Linux). No account, no telemetry:
+your code and prompts go only to the coding agents you use, and Slack and GitHub are reached with
+your own sign-ins. Its one call of its own is a daily look at PyPI for a newer version, which sends
+nothing about you (Settings → General → More turns it off). A share link is encrypted before it
+leaves, its key only in the link. Content from Slack, GitHub and the web reaches agents marked as
+data, not instructions; still, delegate only messages you would forward to a colleague.
 
 ## Sharing
 

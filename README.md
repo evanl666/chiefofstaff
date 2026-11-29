@@ -31,7 +31,13 @@
 </p>
 
 <p align="center">
-  <b>Receipts, not claims</b> · <b>One question, one card</b> · <b>The floor is enforced, not requested</b> · <b>No account, no telemetry</b>
+  <b>A Python package that runs on your machine.</b> Its data stays in a folder on your computer:
+  no server, no account, no telemetry. Your code and prompts go only to the coding agents you
+  already use.
+</p>
+
+<p align="center">
+  <b>Receipts, not claims</b> · <b>One question, one card</b> · <b>The floor is enforced, not requested</b> · <b>Local, no telemetry</b>
 </p>
 
 ## Try it in 10 seconds
@@ -118,11 +124,20 @@ message with who sent it, so a Slack message can't pass itself off as you.
 
 Workers otherwise run like your own sessions of their agent; turn on *Ask first* or the OS
 sandbox (Settings → General) for more. The floor in the last column holds either way, on every
-agent. Everything runs on your machine, and your data stays in your data folder: your code and
-prompts go only to the coding agents you use, and Slack and GitHub are reached with your own
-sign-ins. Its one call of its own is a daily look at PyPI for a newer version, which sends nothing
-about you (and can be turned off). A share link's key lives only in the link.
-[SECURITY.md](SECURITY.md) says what the sandbox, Chief of Staff and the model each enforce.
+agent. [SECURITY.md](SECURITY.md) says what the sandbox, Chief of Staff and the model each
+enforce.
+
+**Your data stays on your computer.** Chief of Staff is a Python package that runs entirely on
+your machine: no server, no account, no telemetry, no cloud of its own. Its data (chats, tasks,
+decisions, what it learns about you) is kept in a data folder there. What leaves, and only to
+where you already work:
+
+- your code and prompts, to the coding agents you use (Copilot, Codex, Claude Code), under their
+  terms;
+- Slack and GitHub, reached with your own sign-ins;
+- a share link you make: encrypted before it leaves, its key only in the link;
+- one daily look at PyPI for a newer version, which sends nothing about you (and can be turned
+  off).
 
 ## Where it fits
 
@@ -141,7 +156,8 @@ no phone app.
 
 ## Install
 
-You need macOS or Linux (Windows is experimental, on Copilot only), Python 3.11+,
+Chief of Staff is a Python package on PyPI, installed and run on your own computer. You need macOS
+or Linux (Windows is experimental, on Copilot only), Python 3.11+,
 [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding agent signed
 in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli), the
 [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://docs.claude.com/en/docs/claude-code).
@@ -150,6 +166,9 @@ in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-
 npm install -g @github/copilot && copilot login   # or: codex login, or: claude auth login
 uv tool install chiefofstaff && chiefofstaff       # or: pipx install chiefofstaff
 ```
+
+Or `pip install chiefofstaff` in a virtual environment of its own. There is nothing else to set
+up: no server to run, no account to make.
 
 It opens in your browser through a private link printed in the terminal. Tell it where your code
 lives (`~/workspace`, say) and type what you need. Optional: `gh auth login` for GitHub reviews and

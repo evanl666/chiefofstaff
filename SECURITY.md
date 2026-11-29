@@ -254,11 +254,19 @@ More: [Share links, in detail](docs/reference.md#share-links-in-detail).
 
 ## Your data
 
-Everything stays on your machine: a SQLite database and work folders in the data directory
-(owner-only permissions), plus each agent's own session storage. Chief of Staff has no account
-and sends no telemetry. Its one request of its own is a daily read of its public PyPI page for a
-newer version, which sends nothing about you (Settings → General → More turns it off). *Update
-and restart* runs only on your click in the page.
+Chief of Staff is a Python package that runs entirely on your computer: no server, no account,
+no telemetry, no cloud of its own. Its data (chats, tasks, decisions, what it learns about you)
+stays there: a SQLite database and work folders in the data directory (owner-only permissions),
+plus each agent's own session storage. What leaves, and only to where you already work:
+
+- your code and prompts, to the coding agents you use (Copilot, Codex, Claude Code), under their
+  terms;
+- Slack and GitHub, reached with your own sign-ins;
+- a share link you make, encrypted before it leaves (its key only in the link);
+- its one request of its own: a daily read of its public PyPI page for a newer version, which
+  sends nothing about you (Settings → General → More turns it off).
+
+*Update and restart* runs only on your click in the page.
 
 To learn how you write, it stores your own words (Slack messages you sent, your PR reviews,
 commit messages, what you asked your own Copilot sessions); others' messages are not kept. The
