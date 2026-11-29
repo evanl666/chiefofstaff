@@ -2072,6 +2072,8 @@ class Runtime:
         for row in self.store.open_sessions():
             if ids is not None and row["id"] not in ids:
                 continue
+            if self.store.get(f"judge:{row['id']}"):
+                continue  # (Autopilot's judge: never resumed, so never reconnecting.)
             cut = self.cut_off(row)
             if not cut and not self.store.get(f"cutshort:{row['id']}"):
                 continue
@@ -10495,6 +10497,8 @@ class Runtime:
                 continue
             if self.store.get(f"judge:{row['id']}"):
                 # Autopilot's judge: never continued, to judge for nobody (judge_cut_short).
+                self.resume_over(row["id"])
+                self.store.delete(f"cutshort:{row['id']}")
                 if row["status"] in {"queued", "starting", "working"} or (
                     self.delivery.has_unsent(row["id"])
                 ):
@@ -10529,8 +10533,8 @@ class Runtime:
         sent, is kept to go to it again once it is open again, unless its own record shows it
         finished (Delivery.settle_cut). The first one is kept until then."""
         key = f"cutshort:{session_id}"
-        if self.store.get(key):
-            return
+        if self.store.get(key) or self.store.get(f"judge:{session_id}"):
+            return  # (Autopilot's judge never goes on: it would judge for nobody.)
         after = int(self.store.get(f"idle:{session_id}") or 0)
         upto = int(self.store.get(f"sent:{session_id}") or 0)
         self.store.set(key, json.dumps({"after": after, "upto": upto, "why": why}))

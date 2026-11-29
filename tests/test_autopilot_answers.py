@@ -281,6 +281,33 @@ async def test_a_restart_while_it_judges_a_card_gives_it_to_the_owner_drawn_once
         await runtime.stop()
 
 
+async def test_the_judges_turn_is_never_kept_to_go_on_after_a_restart(harness):
+    """0.1.61's restart-safe keeps what a turn cut short was given, to give it again once its
+    session is back, showing it reconnecting meanwhile. Autopilot's judge's turn is never kept
+    so (it would judge for nobody): no record of it as Chief of Staff stops, never shown
+    reconnecting after, and nothing of it to recover."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    judge = await until(lambda: judging(harness))
+    await runtime.stop()
+    assert not harness.store.get(f"cutshort:{judge}"), "kept to go on"
+    again = Harness(harness.store.directory, client=harness.client)
+    runtime = await again.connect()
+    try:
+        await settle(runtime)
+        assert judge not in runtime.reconnecting
+        assert not again.store.get(f"cutshort:{judge}")
+        assert again.store.find_session(judge)["status"] not in {"working", "starting"}
+    finally:
+        await runtime.stop()
+
+
 async def test_its_judges_agent_restarting_sets_the_card_aside_at_once_drawn_once(harness):
     """Its agent restarted mid-judgment (Chief of Staff still running): the judge is not resumed
     (it would judge an item given up on); the card is set aside now, drawn once, not in two
