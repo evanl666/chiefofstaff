@@ -6364,6 +6364,7 @@ async def main():
                           round_layout, round_fresh_start, round_qa8_auth,
                           round_qa8_approvals, round_e125, round_teams,
                           round_usage, round_relations, round_shepherd, round_kept_rows,
+                          round_waiting_lines,
                           round_stacked_merge, round_fork, round_needs_dots,
                           round_settings, round_teams_v2,
                           round_answer_label, round_sidebar_flat,
@@ -6804,7 +6805,7 @@ async def round_decision_steer(runtime, browser, failures: list[str]):
     runtime.update_session(blocked, status="idle")
     runtime.task_actions.publish(runtime.tasks.get(blocked_task))
     row = page.locator(f'#tasks-monitoring .card.task[data-task="{blocked_task}"]')
-    await expect(row).to_contain_text("Waits on “QA10 schema API”")
+    await expect(row).to_contain_text("Waiting for “QA10 schema API”")
     await expect(page.locator(f'#needs .card.task[data-task="{blocked_task}"]')).to_have_count(0)
     log("E157: blocked on another worker, it waits under Monitoring")
     await context.close()
@@ -12238,15 +12239,15 @@ async def picker_workers(runtime, browser):
         card = page.locator(selector)
         monitored = f'#tasks-monitoring .card.task[data-session="{paused["session_id"]}"]'
         await expect(page.locator(monitored)).to_be_visible()
-        # ("tomorrow 1:12 AM", "Sun 12:43 AM": its day too, when that is not today.)
+        # ("at 3:40 PM", "tomorrow at 1:12 AM": its day too, when that is not today.)
         when = await page.evaluate(
-            "at => import('/static/board.js').then((m) => m.resetTime(at))", resets * 1000
+            "at => import('/static/board.js').then((m) => m.atTime(at))", resets * 1000
         )
         line = card.locator(".row-line .why")
-        said = f"Codex's 5-hour limit is used up · resets {when}"
-        await expect(line).to_have_text(f"{said} · goes on by itself then")
+        said = f"Codex continues {when} · 5-hour limit"
+        await expect(line).to_have_text(said)
         await expect(line).to_have_attribute(
-            "data-tip", re.compile(r"^Codex's 5-hour limit is used up · resets .*\nPaused: Codex's")
+            "data-tip", re.compile(r"^Codex continues .* · 5-hour limit\nPaused: Codex's")
         )
         await expect(card.locator(".row-line .latest")).to_have_count(0)
         await expect(card.locator(".head")).to_contain_text("Paused")
@@ -14234,6 +14235,149 @@ async def round_kept_rows(runtime, browser, failures: list[str]):
         back = now_settings.model_copy(update={"proactive": old.proactive})
         store.save_settings(back)
         await runtime.settings_changed(now_settings, back)
+
+
+async def round_waiting_lines(runtime, browser, failures: list[str]):
+    """0.1.64: wherever a task waits, its row and its card say why and, when known, until when,
+    in one short line, its time first: its agent's limit ("Codex continues at 2:00 PM · 5-hour
+    limit" when it goes on by itself then; "Claude can go on tomorrow at 11:11 AM · weekly
+    limit" when the owner decides, said on its card too), a check-back on another day (its day
+    said), a worker it waits for, and a PR it keeps moving (what its merge waits on). 1440 and
+    390 px, light and dark (browser-shots/waiting/)."""
+    shots = Path(os.environ.get("WAITING_SHOTS", SHOTS / "waiting"))
+    shots.mkdir(parents=True, exist_ok=True)
+    store = runtime.store
+    shepherd = runtime.shepherd
+    old = store.settings()
+    on = old.model_copy(update={"proactive": True, "mac_notifications": False})
+    store.save_settings(on)
+    await runtime.settings_changed(old, on)
+    shepherd.control.ensure()
+    folder = Path(tempfile.mkdtemp(prefix="cos-ui-waiting-", dir=store.directory.parent))
+    now = time.time()
+    added_agents = []
+    seeded: dict[str, tuple[str, str]] = {}
+
+    def make(index: int, title: str, status: str = "running") -> tuple[str, str]:
+        session_id = f"64646464-6464-4464-8464-{index:012d}"
+        store.create_session(session_id, "worker", title, "idle", cwd=str(folder))
+        task = runtime.tasks.create(session_id, title, title, status="running")
+        if status != "running":
+            runtime.tasks.move(task["id"], status, progress="Halfway through the docs.")
+        seeded[title] = (session_id, task["id"])
+        return session_id, task["id"]
+
+    for index, (title, facts, goes_on) in enumerate((
+        ("QA64 translate the docs", {"agent": "codex", "resets_at": int(now + 3 * 3600),
+                                     "rate": False, "window": "5-hour limit"}, True),
+        ("QA64 draft the release notes", {"agent": "claude", "resets_at": int(now + 26 * 3600),
+                                          "rate": False, "window": "weekly limit"}, False),
+    ), start=1):  # fmt: skip
+        session_id, task_id = make(index, title, "waiting")
+        store.set(f"agent:{session_id}", facts["agent"])
+        if facts["agent"] not in runtime.agents:
+            runtime.agents[facts["agent"]] = runtime.agent_connection(facts["agent"])
+            added_agents.append(facts["agent"])
+        store.set(f"planpause:{session_id}", json.dumps(facts))
+        store.set(f"stopped:{task_id}", "its plan's limit")
+        if goes_on:
+            store.set(f"goonat:{task_id}", str(facts["resets_at"]))
+        runtime.update_session(session_id, status="waiting")
+    _, nightly = make(3, "QA64 watch the nightly deploy")
+    tomorrow = datetime.now(UTC) + timedelta(hours=26)
+    store.set(f"checkback:{nightly}", json.dumps({"at": tomorrow.isoformat(),
+                                                   "what": "the nightly deploy"}))  # fmt: skip
+    _, webhook = make(4, "QA64 wire the billing webhook")
+    store.set(f"peerwait:{webhook}", "“QA64 build the API”")
+    session_id, kept = make(5, "QA64 speed up the search index", "done")
+    target = "github:acme/shop#51"
+    runtime.follow(session_id, [target], task_id=kept, asked=[target])
+    shepherd.control.give(target, kept, "b" * 40)
+    shepherd.control.update_claim(target, details={
+        "url": "https://github.com/acme/shop/pull/51", "state": "OPEN", "head": "b" * 40},
+        delivered=1, merge_when_ready=1)  # fmt: skip
+    shepherd.read_at[target] = now + 3600  # As seeded: not read from GitHub meanwhile.
+    store.set(f"mergewhy:{target}", "waiting for an approval of this commit")
+    for _, task_id in seeded.values():
+        runtime.task_actions.publish(runtime.tasks.get(task_id))
+
+    def row(page, title: str):
+        return page.locator(f'#panel .card.task[data-task="{seeded[title][1]}"]')
+
+    async def tab(page, name: str):
+        """Home's part `name` in sight (narrow, its parts are tabs)."""
+        if await page.locator("#home-tabs").is_visible():
+            await page.locator(f"#home-tabs [data-tab={name}]").click()
+
+    async def when(page, at: float, how: str = "atTime") -> str:
+        """`at` as the page says it (board.js atTime: "at 2:00 PM", "tomorrow at 9:00 AM")."""
+        return await page.evaluate(
+            f"at => import('/static/board.js').then((m) => m.{how}(at))", at * 1000
+        )
+
+    try:
+        for width, scheme in ((1440, "light"), (1440, "dark"), (390, "light"), (390, "dark")):
+            context = await browser.new_context(
+                viewport={"width": width, "height": 900}, color_scheme=scheme
+            )
+            page = await context.new_page()
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible()
+            codex = await when(page, now + 3 * 3600)
+            claude = await when(page, now + 26 * 3600)
+            expected = {
+                "QA64 translate the docs": f"Codex continues {codex} · 5-hour limit",
+                "QA64 draft the release notes": f"Claude can go on {claude} · weekly limit",
+                "QA64 watch the nightly deploy": re.compile(
+                    r"^(tomorrow|[A-Z][a-z]{2}) at \d{1,2}:\d{2}\s?[AP]M: the nightly deploy$"
+                ),
+                "QA64 wire the billing webhook": "Waiting for “QA64 build the API”",
+                "QA64 speed up the search index": (
+                    "shop#51 · Merges when ready: waiting for an approval of this commit."
+                ),
+            }
+            for title, words in expected.items():
+                why = row(page, title).locator(".row-line .why")
+                await expect(why).to_have_text(words, timeout=10000)
+                if width == 1440 and title != "QA64 speed up the search index":
+                    cut = await why.evaluate("n => n.scrollWidth > n.clientWidth + 1")
+                    assert not cut, (title, scheme, "its line is cut")
+            await expect(row(page, "QA64 translate the docs")).to_contain_text("Paused")
+            assert claude.startswith("tomorrow at "), claude
+            # Its card, shown whole: why and until when there too (it said only its progress).
+            await tab(page, "needs")
+            paused = row(page, "QA64 draft the release notes")
+            await paused.locator(":scope > .head .title").click()
+            await expect(paused.locator(".task-body .reason")).to_have_text(
+                f"Claude can go on {claude} · weekly limit"
+            )
+            resets = await when(page, now + 26 * 3600, "resetTime")
+            await expect(paused.get_by_role("button", name=f"Go on at {resets}")).to_be_visible()
+            for section, name in (("needs", "needs"), ("tasks-monitoring", "tasks")):
+                await tab(page, name)
+                place = page.locator(f"#{section}")
+                await place.scroll_into_view_if_needed()
+                await place.screenshot(path=shots / f"{section}-{width}-{scheme}.png")
+            await context.close()
+        log("waiting: why and until when on each row and card, its time first, 1440 and 390 px")
+    finally:
+        for session_id, task_id in seeded.values():
+            for key in (f"stopped:{task_id}", f"goonat:{task_id}", f"checkback:{task_id}",
+                        f"peerwait:{task_id}", f"planpause:{session_id}"):  # fmt: skip
+                store.delete(key)
+            if runtime.tasks.get(task_id)["status"] in {"running", "waiting"}:
+                runtime.tasks.move(task_id, "cancelled", progress="Seeded for the round.")
+            runtime.update_session(session_id, status="idle")
+        store.unfollow(target)
+        store.delete(f"mergewhy:{target}")
+        for name in added_agents:
+            runtime.agents.pop(name, None)
+        now_settings = store.settings()
+        back = now_settings.model_copy(update={"proactive": old.proactive})
+        store.save_settings(back)
+        await runtime.settings_changed(now_settings, back)
+        runtime.publish_state()
 
 
 async def round_stacked_merge(runtime, browser, failures: list[str]):

@@ -1586,3 +1586,64 @@ def test_a_worker_waits_on_the_one_it_asked_or_whose_task_its_own_waits_for():
     )
     # b's task waits for a's, still open; c's for one done (it starts); e's for its own.
     assert found == {"b": "a", "f": "a"}
+
+
+def test_a_waiting_task_says_why_and_until_when_in_one_short_line():
+    """0.1.64: wherever a task waits, its row says why and, when known, until when, in the
+    owner's words, its time first (a narrow row cuts its end): its agent's limit ("Codex
+    continues at 2:00 PM" when it goes on by itself at its reset, "can go on" then when the
+    owner decides; a limit that said no time, plainly), a worker it works with ("Waiting for
+    …", one wording whichever way it is known)."""
+    now = "2026-11-07T12:00:00Z"
+    paused = {"agent": "codex", "agent_name": "Codex", "rate": False}
+    found = run_js(
+        f"const b = await import({json.dumps((STATIC / 'board.js').as_uri())});\n"
+        f"const now = Date.parse({json.dumps(now)});\n"
+        "const at = (hours) => Math.round((now + hours * 3600000) / 1000);\n"
+        f"const paused = {json.dumps(paused)};\n"
+        "const task = (id, extra) => ({ id, session_id: 'w', status: 'waiting', title: id,"
+        " stopped: \"its plan's limit\", created_at: '', updated_at: '', ...extra });\n"
+        "const tasks = [\n"
+        "  task('auto', { paused: { ...paused, window: '5-hour limit', resets_at: at(2),"
+        " go_on_at: at(2) } }),\n"
+        "  task('mine', { paused: { ...paused, agent_name: 'Claude', window: 'weekly limit',"
+        " resets_at: at(26) } }),\n"
+        "  task('rate', { paused: { ...paused, rate: true, resets_at: 0 } }),\n"
+        "  task('unsaid', { paused: { ...paused, window: 'weekly limit', resets_at: 0 } }),\n"
+        "  task('peer', { status: 'running', stopped: '', waits_on: '“Build the API”' }),\n"
+        "];\n"
+        "const worker = { status: 'idle' };\n"
+        "return { whys: Object.fromEntries(tasks.map((t) => { const p = b.taskPhase(t, worker,"
+        " { now }); return [t.id, [p.section, p.why]]; })),"
+        " auto: b.atTime(at(2) * 1000, now), mine: b.atTime(at(26) * 1000, now) };"
+    )
+    assert found["whys"] == {
+        "auto": ["monitoring", f"Codex continues {found['auto']} · 5-hour limit"],
+        "mine": ["needs", f"Claude can go on {found['mine']} · weekly limit"],
+        "rate": ["needs", "Codex is rate-limited; it didn't say until when"],
+        "unsaid": ["needs", "Codex's weekly limit is used up; it didn't say until when"],
+        "peer": ["monitoring", "Waiting for “Build the API”"],
+    }
+    assert found["auto"].startswith("at ") and found["mine"].startswith("tomorrow at ")
+
+
+def test_a_check_back_says_its_day_when_not_today():
+    """0.1.62: "Checks back at 7:12 AM" of a check-back tomorrow morning (the sidebar said its
+    day): its day too, as a limit's reset says it."""
+    found = tasks_js(
+        f"const b = await import({json.dumps((STATIC / 'board.js').as_uri())});\n"
+        "const at = (hours) => new Date(Date.now() + hours * 3600000).toISOString();\n"
+        "const words = (when) => k.waitWords({ id: 't', status: 'running',"
+        " check_back: { at: when, what: 'the nightly deploy' } }, null,"
+        " { section: 'monitoring', marker: 'check-back', why: '' }).text;\n"
+        "const time = (when) => new Date(when).toLocaleTimeString([], { hour: 'numeric',"
+        " minute: '2-digit' });\n"
+        "const [soon, later] = [at(0.5), at(30)];\n"
+        "return [words(soon), time(soon), words(later), time(later),"
+        " b.resetTime(Date.parse(later))];"
+    )
+    soon, soon_time, later, later_time, later_reset = found
+    assert soon == f"Checks back at {soon_time}: the nightly deploy"
+    day = later_reset.removesuffix(later_time).strip()
+    assert day, later_reset  # Tomorrow, or a later day.
+    assert later == f"Checks back {day} at {later_time}: the nightly deploy"

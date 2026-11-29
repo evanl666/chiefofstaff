@@ -475,6 +475,7 @@ class Keeping:
         if claim["merge_when_ready"] and not view["line"]:
             why = self.store.get(f"mergewhy:{target}") or ""
             view["line"] = f"Merges when ready{': ' + why if why else ''}"
+            view["waits"] = True  # What its row says it waits on (not its PR's review).
         view["line"] = sentence(view["line"], capital=False)
         view["kinds"] = {kind: self.level(kind) for kind in KIND_WORDS}
         return view
@@ -488,7 +489,7 @@ class Keeping:
                 what = "CI failing" if step["kind"] == "fix-ci" else "Review comments"
                 action = {"kind": "fix", "label": "Fix it", "step": step["id"]}
                 return {"line": f"{what} on {label}", "rank": 1, "action": action}
-            return {"line": "Waiting for its worker to be free", "rank": 2}
+            return {"line": "Waiting for its worker to be free", "rank": 2, "waits": True}
         if step["state"] == RUNNING:
             what = "a fix" if step["level"] == "prepare" else "a look at it"
             if step["kind"] == "address-review":

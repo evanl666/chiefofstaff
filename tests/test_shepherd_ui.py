@@ -269,3 +269,33 @@ def test_a_kept_rows_line_is_its_one_line():
         "",
     ]
     assert plain[1] == "Fixed it: PR acme/api#12."  # Not kept moving: as today.
+
+
+def test_what_a_kept_pr_waits_on_is_its_rows_line():
+    """0.1.64: merging when ready (or a fix queued for its worker), its row under Monitoring said
+    "Waiting for review" of its PR; what it waits on was only on its card. Its PR named, said
+    once; a PR to fix still needs the owner first."""
+    found = run_js(
+        BOARD
+        + TASKS
+        + f"const kept = {json.dumps(KEPT)};\n"
+        + """
+        s.state.snapshot = { settings: { max_workers: 3 }, sessions: [], tasks: [] };
+        const watched = [{ key: "github:acme/api#12", kind: "pr", label: "api#12",
+          url: kept.url, waiting_for: "review" }];
+        const task = (extra = {}) => ({ id: "t", status: "done", attention: "", monitoring: watched,
+          watching: [kept.target], shepherd: { ...kept, action: null, waits: true,
+            line: "Merges when ready: an approving review." }, ...extra });
+        const place = (t) => { const p = b.taskPhase(t, null);
+          return [p.section, p.marker, p.why, Boolean(p.kept), k.rowWhy(t, null, p).text]; };
+        const failing = { receipts: { prs: [{ label: "acme/api#12", own: true, state: "OPEN",
+          checks: "failing", failing: ["ci / test"] }] } };
+        return [place(task()), place(task({ shepherd: { ...kept, action: null,
+          line: "Pushed abc1234." } })), place(task(failing))];
+        """
+    )
+    waits, plain, failing = found
+    line = "Merges when ready: an approving review."
+    assert waits == ["monitoring", "delivered", line, True, line]
+    assert plain[:2] == ["monitoring", "delivered"] and not plain[3]  # Not a wait: as before.
+    assert failing[:2] == ["needs", "pr-failing"]

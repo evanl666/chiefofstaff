@@ -1009,7 +1009,7 @@ async def test_e157_blocked_on_another_worker_waits_under_monitoring_not_needs_y
         "const phase = b.taskPhase(task, worker, b.workerContext(worker, [task]));\n"
         "return [phase.section, phase.why];"
     )
-    assert found == ["monitoring", "Waits on “Build the schema API”"]
+    assert found == ["monitoring", "Waiting for “Build the schema API”"]
     await call_tool(runtime, "report", form["session_id"], status="blocked",
                     summary="I need the owner's Stripe key.")  # fmt: skip
     assert runtime.asks.session_questions(form["session_id"]), "the owner's, under Needs you"

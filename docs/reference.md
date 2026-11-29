@@ -130,8 +130,11 @@ tasks. Hover anything for more (its id, worker, credits).
   merge of a PR it made (also once accepted), a reply on a thread it follows, a check-back
   (`check_back`, for a long run), a run it started, a slot (*Queued*), its turn (*Up next*) or its
   worker's return (*Paused*). A row says what it waits for and on what (*Waiting for approval ·
-  app#594*), when it was last checked and when next, and on hover what wakes it. Long quiet, it
-  says so (*No updates for 26h*) and stays: it is never taken for finished.
+  app#594*), when it was last checked and when next, and on hover what wakes it; a check-back
+  says when, its day too when that is not today (*Checks back tomorrow at 7:12 AM: …*), and a PR
+  Prepared for you keeps moving says what it waits on (*shop#51 · Merges when ready: waiting for
+  an approval of this commit*). Long quiet, it says so (*No updates for 26h*) and stays: it is
+  never taken for finished.
 - **Overdue**: no activity for *Overdue after* hours (Settings → General, 4 by default) and
   nothing to wait on. Its worker is asked once where it stands; *Nudge* asks again at once
   (reopening a closed worker; if it can't, the row says why). No answer within the hour brings it
@@ -828,7 +831,7 @@ notification.
 - **Questions**: a worker reports one when it needs you (asked again, it is the same question,
   updated), or uses the agent's own question tool (Copilot's `ask_user`) for quick facts. Your
   answer reaches it at once, and the Router hears it too. A worker blocked on a teammate waits
-  under *Monitoring* ("Waits on “…”"), not here. A question-tool ask waits at most an hour; then
+  under *Monitoring* ("Waiting for “…”"), not here. A question-tool ask waits at most an hour; then
   the worker goes on, and the question stays, saying so, until you answer or dismiss it or its
   task ends (a replacing task inherits it). A later answer reaches the worker as a message on its
   task, also after a restart.
@@ -1907,7 +1910,9 @@ opens the worker it went to.
   Copilot … until then: Codex is not signed in.").
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
-  tomorrow 11:11 AM", your local time). Where the agent said when, it goes on by itself then, once
+  tomorrow 11:11 AM", your local time). Its row and card say it in a line, its time first:
+  "Codex continues at 2:00 PM · 5-hour limit" when it goes on by itself then, "Claude can go on
+  tomorrow at 11:11 AM · weekly limit" when it waits for you. Where the agent said when, it goes on by itself then, once
   (under *Monitoring* until then; a limit not reset after all is waited for again), unless you or
   another worker told it something since, and is listed under *Handled for you*. *Continue with
   Copilot* moves it now; *Go on now* is in its **⋯**. Where the agent didn't say when, it waits
