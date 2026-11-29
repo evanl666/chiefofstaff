@@ -1463,53 +1463,56 @@ SLACK_THREADS_LINES = (
     )
     + ")$"
 )
+# What differs from the baseline whatever the setting: allowed off, and kept on (--keep-on, as
+# owners have it: on by default).
+SLACK_THREADS_ALWAYS = [
+    Allow("Chief of Staff's name on its messages: Automatic", setting="slack_header", value="auto"),
+    Allow("Watch only these channels: all of Slack", setting="slack_channels", value=[]),
+    Allow(
+        "their fields in Settings → Connections → Slack",
+        data=r"^page\.settings\.fields\.slack_(?:threads|header|channels)$",
+    ),
+    Allow(
+        "its line under Reply directly, the header's menu, and Watch only these channels "
+        "(in More) in Settings → Connections → Slack",
+        element="#settings-dialog .slack-threads, #settings-dialog label:has(> "
+        "select[name=slack_header]), #settings-dialog label:has(> input[name=slack_channels])",
+        views=r"^settings-connections-",
+    ),
+    Allow(
+        "the Router's rule on delegated messages (the ack line, the thread as the owner's "
+        "conversation, a task at work keeping it), and words for the owner short and plain "
+        "(the Router's and the workers' rule)",
+        data=r"\.system_message\.content$",
+        lines=SLACK_THREADS_LINES,
+    ),
+    Allow(
+        "the Router's `ack` for a task on a message the owner handed over (spawn_worker, "
+        "message_session)",
+        data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack$",
+    ),
+    Allow(
+        "Watch only these channels, set by CHIEFOFSTAFF_SLACK_CHANNELS: none, in the state",
+        data=r"\./api/state\.slack\.channels_env$",
+        value=[],
+    ),
+    Allow(
+        "whether the token reads who reacted (reactions:read), in the state: not known with "
+        "the script's Slack (no Web API)",
+        data=r"\./api/state\.slack\.reactions_read$",
+        value=None,
+    ),
+    Allow(
+        "the conversations that wrote to the owner lately, kept to read for their reaction",
+        data=r"\.db\.kv\.slack_places$",
+    ),
+]
 FEATURES["slack_threads"] = Feature(
     off={"slack_threads": False},
     on={"slack_threads": True},
     allow_off=[
         Allow("its setting, off", setting="slack_threads", value=False),
-        Allow(
-            "Chief of Staff's name on its messages: Automatic", setting="slack_header", value="auto"
-        ),
-        Allow("Watch only these channels: all of Slack", setting="slack_channels", value=[]),
-        Allow(
-            "their fields in Settings → Connections → Slack",
-            data=r"^page\.settings\.fields\.slack_(?:threads|header|channels)$",
-        ),
-        Allow(
-            "its line under Reply directly, the header's menu, and Watch only these channels "
-            "(in More) in Settings → Connections → Slack",
-            element="#settings-dialog .slack-threads, #settings-dialog label:has(> "
-            "select[name=slack_header]), #settings-dialog label:has(> input[name=slack_channels])",
-            views=r"^settings-connections-",
-        ),
-        Allow(
-            "the Router's rule on delegated messages (the ack line, the thread as the owner's "
-            "conversation, a task at work keeping it), and words for the owner short and plain "
-            "(the Router's and the workers' rule)",
-            data=r"\.system_message\.content$",
-            lines=SLACK_THREADS_LINES,
-        ),
-        Allow(
-            "the Router's `ack` for a task on a message the owner handed over (spawn_worker, "
-            "message_session)",
-            data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack$",
-        ),
-        Allow(
-            "Watch only these channels, set by CHIEFOFSTAFF_SLACK_CHANNELS: none, in the state",
-            data=r"\./api/state\.slack\.channels_env$",
-            value=[],
-        ),
-        Allow(
-            "whether the token reads who reacted (reactions:read), in the state: not known with "
-            "the script's Slack (no Web API)",
-            data=r"\./api/state\.slack\.reactions_read$",
-            value=None,
-        ),
-        Allow(
-            "the conversations that wrote to the owner lately, kept to read for their reaction",
-            data=r"\.db\.kv\.slack_places$",
-        ),
+        *SLACK_THREADS_ALWAYS,
     ],
     allow_on=[
         Allow(
@@ -1517,6 +1520,7 @@ FEATURES["slack_threads"] = Feature(
             element="#settings-dialog .slack-threads",
             views=r"^settings-connections-",
         ),
+        *SLACK_THREADS_ALWAYS,
     ],
 )
 
