@@ -38,9 +38,6 @@ asks you there, takes your replies with no emoji, and posts the outcome.
 - **Read from Slack's own JSON.** Who wrote and who reacted in a conversation are read with
   Slack's Web API (the same token), not from its MCP server's text, whose reads quoted every
   message and said reactions in another form: your "2" is option 2.
-- **Another question in like words is asked.** "Which log level should be written to
-  settings.txt?" was answered with the port's decision ("Which port should be written to
-  settings.txt?"); options none of which the decided choice had make it another question.
 - **Slack's "Sent using" isn't your words.** A message sent through an app (Slack's MCP server,
   say) ends with Slack's *Sent using @app*: it's left out before your reply is read, so "2" is
   option 2, and it's never echoed back.

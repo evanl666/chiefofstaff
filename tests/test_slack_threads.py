@@ -1298,7 +1298,7 @@ async def test_another_choice_in_like_words_is_asked_not_taken_as_decided(world)
     """Live RA: after the port was decided, the worker's "Which log level should be written to
     settings.txt?" (info or debug) was answered by the ledger as the port's decision, as the
     same question in like words, and the worker asked again ("(separate from the port)").
-    Options none of which the decided choice had make it another question: asked."""
+    Their options tell the two choices apart (0.1.61's ledger): asked."""
     note = world.workspace.post(SELF_DM, OWNER, "Write the port and log level to settings.txt")
     await world.hand_over(note)
     worker = await world.spawn(note)

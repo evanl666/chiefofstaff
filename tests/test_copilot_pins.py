@@ -333,8 +333,8 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     ),
     "router, created": (32193, "e763af2c06e6ecafac0358807e6654f86068923ebfcfb1c698d9e6db9fa944fe"),
     "router, resumed": (32157, "58100dd41fe534674c48fe24feaf5824f1ef69a5ff213abc7914bbb7f419d24a"),
-    "slack, created": (3879, "7735ab2a6ab25e110861b4ccf3f097c8447928fea70a23684ad9f27add144b01"),
-    "slack, resumed": (3844, "5cda5ecbb80934eaefa01b4ca7346ecc2e6d60af55db76dce71d008fd5760868"),
+    "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
+    "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
         946,
         "4e17ae9d8664283969ddf98e0c9637579ce9d568ecee2eb460504e64cab83e41",
