@@ -722,6 +722,8 @@ class Asks:
     def close_request(self, draft_id: str, status: str, outcome: str) -> dict:
         draft = self.store.update_draft(draft_id, status=status, outcome=outcome, resolved_at=now())
         self.bus.publish("draft", draft)
+        if draft_id in self.runtime.autopilot.deciding:
+            self.runtime.autopilot.settled_meanwhile(draft_id)  # It judges it no more.
         return draft
 
     async def ask_owner(

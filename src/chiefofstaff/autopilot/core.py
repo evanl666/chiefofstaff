@@ -199,6 +199,10 @@ class Autopilot(Answers, Results):
         self.deciding: set[str] = set()
         self.judge_lock = asyncio.Lock()
         self.proposal: asyncio.Future | None = None
+        # The card the judge is asked about now ("" for none or another item), and cards it
+        # holds that were settled meanwhile (the owner answered): never judged on.
+        self.judging_item = ""
+        self.settled: set[str] = set()
         # The judge's last item, its spend not yet charged (once its turn ends: Answers.charge).
         self.uncharged: tuple[str, float] | None = None
         # The result being verified now ("" for none), and its job; how verification runs its

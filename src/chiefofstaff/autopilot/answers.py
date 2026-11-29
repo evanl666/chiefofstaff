@@ -107,14 +107,17 @@ class Answers:
     # The judge: one item at a time, its proposal through its one tool.
 
     async def ask_judge(self: Autopilot, text: str,  # type: ignore[misc]
-                        ticket: tuple[str, int] | None = None) -> judge.ProposeAnswer | None:  # type: ignore[misc]  # fmt: skip
-        """The judge's proposal for one item (None when it gave none in time, or Stop came
-        while another item was judged before it: never asked then)."""
+                        ticket: tuple[str, int] | None = None,  # type: ignore[misc]
+                        item: str = "") -> judge.ProposeAnswer | None:  # type: ignore[misc]  # fmt: skip
+        """The judge's proposal for one item (`item`: the card it is about), None when it gave
+        none in time, or Stop came, or the card was settled, while another item was judged
+        before it (never asked then), or as it was judged (settled_meanwhile)."""
         async with self.judge_lock:
-            if ticket is not None and not self.holds(ticket):
+            if (ticket is not None and not self.holds(ticket)) or item in self.settled:
                 return None
             future: asyncio.Future = asyncio.get_running_loop().create_future()
             self.proposal = future
+            self.judging_item = item
             token = CARRIED.set(None)  # The judge is Autopilot's own, never continued work.
             started = datetime.now(UTC).timestamp()
             session_id = ""
@@ -138,6 +141,7 @@ class Answers:
             finally:
                 CARRIED.reset(token)
                 self.proposal = None
+                self.judging_item = ""
                 if session_id:
                     # Charged once its turn ends (its closing call too: judge_turn_over), or
                     # when the next item begins, whichever comes first; now, when its turn
@@ -212,8 +216,10 @@ class Answers:
         task: dict,
         context: str,
         ticket: tuple[str, int] | None = None,
+        item: str = "",
     ) -> tuple[judge.Verdict, list[owner.Item]]:
-        """Code's verdict on one item (the judge asked only when code can't settle it)."""
+        """Code's verdict on one item (the judge asked only when code can't settle it; `item`:
+        the card it is about)."""
         if judge.permission(question, *options):
             return judge.Verdict(parked="it asks for a permission only you can give"), []
         offered = owner.basis_for(self.runtime, task)
@@ -225,7 +231,7 @@ class Answers:
             return judge.Verdict(parked="today's credits for Autopilot are used"), offered
         text = judge.prompt(kind=kind, question=question, options=options, why=why, task=task,
                             offered=offered, context=context)  # fmt: skip
-        proposal = await self.ask_judge(text, ticket)
+        proposal = await self.ask_judge(text, ticket, item)
         if proposal is None and self.paused():
             return judge.Verdict(parked="today's credits for Autopilot are used"), offered
         if proposal is None:
@@ -299,6 +305,8 @@ class Answers:
                 draft = self.store.draft(draft_id)
             except LookupError:
                 continue
+            if draft["status"] != "pending":
+                continue  # Settled meanwhile (settled_meanwhile): no longer looked at.
             cards.add(draft_id)
             askers = (draft.get("target") or {}).get("askers") or []
             tasks |= {asker.get("task_id") or "" for asker in askers}
@@ -306,6 +314,16 @@ class Answers:
                 tasks.add(task["id"])
         tasks.discard("")
         return cards, tasks
+
+    def settled_meanwhile(self: Autopilot, card_id: str):  # type: ignore[misc]
+        """A card it holds was settled by someone else (the owner answered it, in its chat or
+        through the Router; its task ended): never judged on. Its judgment, under way, ends now
+        (filed nowhere: the card is not pending); one waiting for the judge is never asked."""
+        if card_id not in self.deciding:
+            return
+        self.settled.add(card_id)
+        if self.judging_item == card_id and self.proposal is not None and not self.proposal.done():
+            self.proposal.set_result(None)
 
     # A1 to A3: a card in a worker's turn.
 
@@ -335,7 +353,8 @@ class Answers:
                 verdict, offered = await asyncio.wait_for(
                     self.judged(kind="question", question=target.get("question") or draft["text"],
                                 options=list(target.get("choices") or []), why="", task=task,
-                                context=self.context_of(task), ticket=ticket),
+                                context=self.context_of(task), ticket=ticket,
+                                item=draft["id"]),
                     DECIDING,
                 )  # fmt: skip
             reason = verdict.parked or ("" if verdict.answer else "it couldn't be judged in time")
@@ -357,6 +376,7 @@ class Answers:
                                    ticket=ticket)  # fmt: skip
         finally:
             self.deciding.discard(draft["id"])
+            self.settled.discard(draft["id"])
             self.runtime.publish_state()
 
     def in_turn_answer(self: Autopilot, row: dict) -> bool:  # type: ignore[misc]
@@ -500,6 +520,7 @@ class Answers:
                 self.store.set(f"autopilot:setaside:{draft['id']}",
                                json.dumps({"why": STOPPED, "entry": entry["id"]}))  # fmt: skip
         self.deciding.discard(draft["id"])
+        self.settled.discard(draft["id"])
         self.runtime.asks.draw(row, draft)
 
     def park_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future,  # type: ignore[misc]
@@ -572,7 +593,8 @@ class Answers:
                     verdict, offered = await asyncio.wait_for(
                         self.judged(kind="decision", question=target["question"], options=options,
                                     why=target.get("why", ""), task=task,
-                                    context=self.context_of(task), ticket=ticket),
+                                    context=self.context_of(task), ticket=ticket,
+                                    item=card["id"]),
                         DECIDING,
                     )  # fmt: skip
                 reason = verdict.parked or ("" if verdict.answer else "it wasn't judged in time")
@@ -592,6 +614,7 @@ class Answers:
             raise
         finally:
             self.deciding.discard(card["id"])
+            self.settled.discard(card["id"])
             if not cut:
                 self.store.delete(f"{JUDGING}{card['id']}")
             self.runtime.publish_state()

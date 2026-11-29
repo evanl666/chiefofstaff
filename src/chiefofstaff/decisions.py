@@ -868,6 +868,8 @@ class Decisions:
     def close(self, card_id: str, status: str, outcome: str) -> dict:
         card = self.store.update_draft(card_id, status=status, outcome=outcome, resolved_at=now())
         self.bus.publish("draft", card)
+        if card_id in self.runtime.autopilot.deciding:
+            self.runtime.autopilot.settled_meanwhile(card_id)  # It judges it no more.
         return card
 
     def drop_asker(self, session_id: str):

@@ -434,6 +434,35 @@ async def test_asked_again_while_off_the_owners_card_says_what_it_decided(harnes
     assert [d["text"].rpartition(" → ")[2] for d in owners] == ["Redis"], owners
 
 
+async def test_the_owner_answering_a_card_it_judges_ends_the_judgment_at_once(harness):
+    """QA 0.1.61's race, on 0.1.61 (reproduced: its test hung): the owner answers in the
+    worker's chat, while Autopilot judges its card, which settles the card. The judgment went on
+    up to two minutes for nothing (its credits spent, and its task still said "Autopilot is
+    looking at this"). Now it ends at once; the judge's late proposal is filed nowhere."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session = made["session_id"]
+    owner = await said_in_page(runtime, session, "Postgres for v1.")
+    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
+                    options=[{"choice": "Postgres", "effect": "a"},
+                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    judge = await until(lambda: judging(harness))
+    card = next(d for d in harness.store.drafts() if d["kind"] == "decision")
+    await said_in_page(runtime, session, "Redis")
+    await until(lambda: harness.store.draft(card["id"])["status"] != "pending", 5)
+    await until(lambda: not runtime.autopilot.deciding, 5)
+    assert "autopilot_looking" not in runtime.task_actions.view(runtime.tasks.get(made["task_id"]))
+    late = await call_tool(
+        runtime, "propose_answer", judge, answer="Postgres", basis=[cite(owner, "Postgres for v1")],
+        park=False, asks_permission=False, reversible=True, sure=True, reason="r",
+    )  # fmt: skip
+    assert "Nothing is being judged" in late.text_result_for_llm, late.text_result_for_llm
+    await settle(runtime)
+    assert not runtime.autopilot.book.decisions()
+    assert not [s for s in harness.session(session).sent if 'type="autopilot"' in s]
+
+
 async def test_the_judges_closing_call_counts_against_the_days_cap(harness):
     """Review 2: its spend was read as its proposal came, before the turn ended: the model call
     that closes the turn was never counted. It is charged once its turn has ended."""
