@@ -25,6 +25,15 @@ rest for you.
   runs (an option), and *Credits a day* caps what it spends. When it ends, *While you were away*
   lists what it did, with *Undo* and *Change*, and what it left for you; every action is in an
   append-only record the Router answers from.
+- **What it judges is its own until it gives it back.** While it looks at a decision card, its
+  task shows under *Running* as *Autopilot is looking at this*, not counted under *Needs you*;
+  answer it yourself and it stops at once. A worker that asks again what it decided gets that
+  decision while it is on, and your card says what it answered while it is off. A restart while
+  it judges makes the card yours, set aside saying so. Its judge and the turns it starts on Claude
+  or Codex count against *Credits a day* (10,000 tokens a credit).
+
+Receipts: a test run with its output redirected (`pytest -q 2>&1 | tail -5`) verifies the
+criterion it backs again; since 0.1.61 it was taken for a run of only some of the tests.
 
 ## 0.1.61 (2026-11-28)
 
