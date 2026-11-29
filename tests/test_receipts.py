@@ -792,6 +792,33 @@ def test_verified_needs_the_tests_a_criterion_speaks_of_run_on_the_code_as_it_is
     )  # fmt: skip
 
 
+def test_a_run_with_its_output_redirected_is_the_whole_run_it_quotes():
+    """Live Autopilot B1 on 0.1.61 (reproduced): `python3 -m unittest -v 2>&1 | tail -5`
+    backing "`python3 -m unittest -v` passes" was a partial run: the redirection's words were
+    read as tests it picked. A redirection runs no test: the run is the one quoted, whole."""
+
+    def state(criterion, evidence, command):
+        claim = {"criterion": criterion, "result": "met", "evidence": evidence}
+        [found] = receipts.summarize([ran(command, 0, 20)], CHANGED, "Done.", [criterion],
+                                     [claim])["criteria"]  # fmt: skip
+        return found["state"], found.get("partial", False)
+
+    for command in (
+        "python3 -m unittest -v 2>&1 | tail -5",
+        "uv run pytest -q > out.txt 2>&1",
+        "cd /w/app && uv run pytest -q 2>&1 | tail -3",
+    ):
+        quoted = "python3 -m unittest -v" if "unittest" in command else "uv run pytest -q"
+        assert state(f"`{quoted}` passes", f"`{quoted}` ran 2 tests, OK", command) == (
+            "verified", False,
+        ), command  # fmt: skip
+    assert receipts.test_runs("cd svc && uv run pytest -q 2>&1 | tail -5; git status") == [
+        "pytest -q"
+    ]
+    one = "uv run pytest tests/test_one.py -q 2>&1 | tail -3"
+    assert state("All tests pass", "`uv run pytest -q`", one) == ("claimed", True), "still part"
+
+
 def edit(session, call, path):
     session.emit("tool.execution_start", tool_name="edit", arguments={"path": path},
                  tool_call_id=call)  # fmt: skip

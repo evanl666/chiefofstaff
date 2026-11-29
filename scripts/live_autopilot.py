@@ -459,6 +459,11 @@ async def b1_accepted_its_dependent_starts_undo(run: Run):
     entry = await run.entry_for(first["id"], {"accepted", "not-done"}, 1800)
     run.check("B1 accepted after its own offline run", entry["kind"] == "accepted", entry["text"])
     if entry["kind"] != "accepted":
+        # What its receipts said of its criteria, and what it ran (why it wasn't verified).
+        found = (await run.app.get(f"/api/tasks/{first['id']}")).get("receipts") or {}
+        log(f"its criteria: {json.dumps(found.get('criteria'))[:3000]}")
+        for ran in (found.get("commands") or [])[-12:]:
+            log(f"ran: {json.dumps(ran)[:600]}")
         evidence = (await run.entry(entry["id"]))["evidence"] or {}
         for step in evidence.get("steps") or []:
             log(f"its step {step['command']!r}: exit {step['exit']}, sandboxed "
