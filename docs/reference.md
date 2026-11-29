@@ -435,11 +435,11 @@ You set one **code folder**: where your repositories live, like `~/workspace`.
 
 ```
 ~/workspace/                 your code folder
-  aven/                      your repositories, one copy each; workers never touch them
-  racer/
+  acme-api/                  your repositories, one copy each; workers never touch them
+  acme-web/
   .chief/                    Chief of Staff's task folders (hidden)
     fix-login-a1b2/          one folder per task
-      aven/                  a git worktree of aven on branch chief/fix-login-a1b2
+      acme-api/              a git worktree of acme-api on branch chief/fix-login-a1b2
     research-flags-e5f6/     research: an empty folder for notes
 ```
 
@@ -1428,7 +1428,7 @@ line says what it does now and what it spent today.
 Staff prepares what it needs in that same worker: a fix, checked, or replies to the comments.
 Nothing reaches GitHub until you approve it. The PR keeps its row under *Needs you*; only the
 row's words and its one action change. The row names the PR, with its link, says what happened,
-and says what its action does (*keel#2 paused: its worker was closed, then reopened. Resume to
+and says what its action does (*acme-api#12 paused: its worker was closed, then reopened. Resume to
 keep it moving.*); opened, it shows the task's whole result too:
 
 - *Fix it*: it found what fails and can prepare a fix (each kind's level is *Suggest*: nothing
@@ -1446,7 +1446,7 @@ keep it moving.*); opened, it shows the task's whole result too:
 
 The row's ⋯ adds *Stop looking after this PR* (its news then comes to its worker as before),
 *Merge when ready* and *Accept this commit…*. Once the PR merges or is closed, the row leaves
-*Needs you* for *Recently finished*, saying so (*keel#2 merged.*); it doesn't wait for a review
+*Needs you* for *Recently finished*, saying so (*acme-api#12 merged.*); it doesn't wait for a review
 of a PR that merged.
 
 **How a fix is checked.** The fix is a commit on top of the PR's latest commit, made in the worker's

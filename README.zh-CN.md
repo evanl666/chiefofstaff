@@ -15,6 +15,7 @@
   <a href="https://pypi.org/project/chiefofstaff/"><img src="https://img.shields.io/pypi/pyversions/chiefofstaff" alt="Python"></a>
   <a href="https://github.com/evanl666/chiefofstaff/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/runs-on%20your%20machine-2ea44f" alt="跑在你自己的电脑上">
+  <img src="https://img.shields.io/badge/telemetry-none-2ea44f" alt="没有遥测">
 </p>
 
 <p align="center"><a href="https://github.com/evanl666/chiefofstaff/blob/main/README.md">English</a> · <b>简体中文</b></p>
@@ -28,6 +29,10 @@
   <sub>真实界面的 demo 模式，21 秒。<a href="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/hero.mp4">高清版（MP4）</a></sub>
 </p>
 
+<p align="center">
+  <b>看证据，不听自述</b> · <b>一个问题，一张卡片</b> · <b>底线写在代码里，不靠嘱咐</b> · <b>不用账号，没有遥测</b>
+</p>
+
 ## 10 秒上手
 
 ```bash
@@ -39,14 +44,14 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 ## 它能做什么
 
-1. **越来越像你，也从自己的错误里学。** 它学你的写法（你发的 Slack 消息、写的 PR review、commit）和你反复提的要求：你说过三次及以上的习惯通常直接生效（一键撤销），其余的经你确认才生效。worker 修好一个失败的测试后，它会提出一条检查：在有错的版本上失败、在修好的版本上通过，两边都验证过，下次同样的错误会被拦下。
-2. **会互相沟通的团队。** 一个请求拆成几部分，每个 worker 跑在自己的 agent 和 git worktree 上。它们直接互相告知、互相提问，等彼此的结果，共享你做过的决定；团队页面实时显示整个计划。也可以让同一个任务在两个 agent 上各跑一遍，结果并排比较。
-3. **每件事跟到底。** 帮你推着 PR 往前走：CI 挂了或者有人留了 review 意见，同一个 worker 准备好修复或回复，等你点头（*Keep my PRs moving*）。它跟着的 Slack 讨论和 PR 有新动静会直接交给对应的 worker；长时间的任务会定时回来看；Watchdog 会推一把卡住的 worker。
-4. **在哪都能找到它。** 在任意 Slack 消息上点 🤖 就交给它，或者在任何 app 里按快捷键发任务。你不在电脑前时，需要你的事会发到你那里（比如 Slack 私信），你就地回复。
-5. **只有决定来找你。** 每个问题一张卡片，带选项和建议。几个 worker 遇到同一个问题时共用一张卡片，你回答一次，它们都收到。每个结果都附带证据：它实际看到的测试、提交和 diff，而不只是 agent 自己说的。
-6. **没有你点头，从不代表你。** 用你的口吻起草 Slack 回复和 PR review，你同意才发。任何 worker 都不能以你的身份在 GitHub 上评论、review、合并或关闭，不能推到 `main`，也不能强推别人的分支。
-7. **一个链接分享。** 做完的结果可以变成一个加密、会过期的链接，任何浏览器都能打开；看起来私密的内容会先标出来，由你决定删掉。
-8. **基本面。** Copilot CLI、Codex CLI、Claude Code 按任务混着用，用你已有的订阅；某个 agent 用到上限时，新任务自动在下一个上开始。能接着做你在终端里开的 session。跑在你自己的电脑上，开源（MIT）。
+1. **越来越像你，也从自己的错误里学。** 它从你的 Slack 消息、PR review 和 commit 里学你的写法，把你反复提的要求变成习惯。worker 修好一个失败的测试后，它会提出一条检查，并在两个版本上验证过（有错的版本失败、修好的版本通过），再交给你启用。
+2. **会互相沟通的团队。** 一个请求拆成几部分，每部分有自己的 agent 和 git worktree。worker 之间直接互相告知、互相提问，等彼此的结果，共享你做过的决定；团队页面实时显示计划。也可以让同一个任务在两个 agent 上各跑一遍，并排比较。
+3. **每件事跟到底。** 帮你推着 PR 往前走：CI 挂了或有人留了 review 意见，同一个 worker 准备好修复或回复，等你点头。它跟着的讨论和 PR 有新动静直接交给对应的 worker，长时间的任务会定时回来看，Watchdog 会推一把卡住的工作。
+4. **在哪都能找到它。** 在 Slack 消息上点 🤖，这个讨论串就成了你和它的对话：它先说一声在办，用带编号的选项问你，最后把结果贴在那里。只认你自己的表情和回复。在任何 app 里按快捷键就能发任务；你不在电脑前时，需要你的事会送到你那里（比如 Slack 私信）。
+5. **只有决定来找你。** 一个问题，一张卡片，答一次，问过的 agent 都收到。每个结果都附带证据，而不是自述：它跑了哪些命令、退出码、diff。要走开一会儿？打开 *Autopilot*：它只根据你已经说过的话作答，并且要自己离线重跑一遍检查，才验收结果。
+6. **没有你点头，从不代表你。** Slack 回复和 PR review 用你的口吻起草，你说发才发。底线写在代码里，不靠嘱咐：在任何 agent 上，任何 worker 都不能以你的身份在 GitHub 上评论、review、合并或关闭，不能推到 `main`，也不能强推或删除别人的分支。
+7. **一个链接分享。** 做完的结果可以变成一个加密、会过期的链接；看起来私密的内容会先标出来给你看。
+8. **基本面。** Copilot CLI、Codex CLI、Claude Code 按任务混着用，用你已有的订阅；某个 agent 用到上限时，新任务在下一个上开始。能接着做你在终端里开的 session。跑在你自己的电脑上，开源（MIT）。
 
 ## 你不用再做的事
 
@@ -56,6 +61,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 | 在 agent 之间来回复制上下文 | worker 之间直接告诉对方改了什么 |
 | 同一个问题回答三个 agent | 一张卡片，你答一次，问过的 worker 都收到 |
 | 相信“测试全过了” | 证据：它跑了哪些命令、退出码、提交和 diff |
+| 把 Slack 上的请求贴给 agent，再把答案贴回去 | 点 🤖：讨论串就是对话，结果直接贴在那里 |
 | 每个 PR 都要回去看 CI 红没红、有没有新评论 | 修复或回复已在同一个 worker 里准备好，等你点头 |
 | 每条回复、每个 review 从头写 | 用你的口吻起草，你说发才发 |
 | agent 下午用到上限，活就停了 | 新任务在你有的下一个 agent 上开始 |
@@ -66,7 +72,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
   <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/how-it-works.zh-CN.png" width="900" alt="找上你的事（你的话、Slack、GitHub、你让它盯着的来源、快捷键）交给 Router，Router 在 Copilot、Codex、Claude 上组织一组 worker；只有决定、草稿、带证据的结果和分享链接回到你这里">
 </p>
 
-你只跟一个 session 说话，也就是 Router。它拆开你的请求，为每一部分启动一个 worker，跑在你指定的 agent 上（没指定就用 Settings 里选的），每个 worker 有自己的文件夹和 git worktree，Router 负责记住所有决定。每个 worker 都是对应 agent 的真实 session，通过该 agent 自己的 SDK 或 app server 驱动（Copilot 的会出现在 `copilot --resume` 里）。session 之间的消息都由 Chief of Staff 标明发送者再转交，所以一条 Slack 消息冒充不了你。
+你只跟一个 session 说话，也就是 Router。它拆开你的请求，为每一部分启动一个 worker，各有自己的文件夹和 git worktree，跑在你指定的 agent 上（没指定就用 Settings 里选的），并记住你做的决定。每个 worker 都是对应 agent 的真实 session（Copilot 的会出现在 `copilot --resume` 里）。session 之间的消息都由 Chief of Staff 标明发送者再转交，所以一条 Slack 消息冒充不了你。
 
 ## 看看界面
 
@@ -80,12 +86,12 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 | 自己就会做 | 需要你点头 | 绝不：任何模式下，任何 worker 都不能 |
 | --- | --- | --- |
-| 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发 Slack 回复、发 PR review | 以你的身份评论、review、合并或关闭 PR，或者改 issue |
+| 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发 Slack 回复、发 PR review | 以你的身份评论、review、合并或关闭 PR，改 issue，或通过 `gh` 写任何东西 |
 | 跑测试和构建；推送自己的 `chief/…` 分支、开 PR | 合并 PR（在卡片上点一下） | 推到 `main` 或 `master` |
-| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具 | 启用它学到的检查或你的个人简介，或你说过不到三次的习惯 | 强推不属于它的分支 |
+| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具 | 启用它学到的检查或个人简介，或你说过不到三次的习惯 | 强推或删除不属于它的分支 |
 | 不确定就问你，不瞎猜 | 打开 *Ask first* 后：写到自己文件夹之外、`sudo`、任何强推 | 拿到你的 Slack token（任何 agent 都拿不到） |
 
-所有东西都跑在你的电脑上，数据留在你的数据文件夹里。没有账号，没有遥测：你的代码和提示词只发给你在用的 coding agent，访问 Slack 和 GitHub 用的是你自己的登录。它自己唯一会发的请求，是每天看一次 PyPI 上有没有新版本，不带任何关于你的信息（可以关掉）。分享链接的密钥只在链接里，从不存到 GitHub。worker 的系统级沙箱在 Settings 里一个开关就能打开。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
+除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 打开 *Ask first* 或系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。所有东西都跑在你的电脑上，数据留在你的数据文件夹里：你的代码和提示词只发给你在用的 coding agent，访问 Slack 和 GitHub 用的是你自己的登录。它自己唯一会发的请求，是每天看一次 PyPI 上有没有新版本，不带任何关于你的信息（可以关掉）。分享链接的密钥只在链接里。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
 
 ## 它的位置
 
@@ -94,7 +100,10 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 | 终端里的 coding agent | 一个任务，深入到你的代码库里 | 开每个 session、盯着它、搬运上下文、跟进 |
 | 并行 agent 的面板 | 在多个 worktree 里同时开很多 session | 一个个盯、一个个回答、自己合并 |
 | AI 编辑器 | 有 agent 在旁边一起写代码 | 一直待在编辑器里驱动它 |
-| **Chief of Staff** | 它们之上的那一层：把你的 agent 组成团队，把事情跟到底 | 做决定 |
+| 给团队用的 bot 平台 | 替很多人处理来自 Slack、Linear、GitHub 的活 | 能不能信结果、谁能让它做什么、审批 |
+| **Chief of Staff** | 你的 agent 之上的那一层：把它们组成团队，替你把事情跟到底 | 做决定 |
+
+**先说清楚。** 还很早期（0.1），迭代很快。它只为一个人服务，就是你，不是团队的 bot。它不是 IDE：是一个本地网页，在你的编辑器和终端旁边。它支持三个 agent：Copilot CLI、Codex CLI 和 Claude Code。你不在电脑前时通过 Slack 找你，没有手机 app。
 
 ## 安装
 
@@ -120,7 +129,7 @@ uv tool install chiefofstaff && chiefofstaff       # 或者：pipx install chief
 
 **要花钱吗？** 它本身不收费。每个 agent 的用量算在你在那边的订阅里：Home 上显示每个任务用了多少 Copilot credits，Usage 里有每个 agent 的用量。
 
-**它会以我的名义发消息或合并吗？** 只在你同意时。回复、review 和合并都要你在卡片上点头才会发生；任何 worker 自己都做不了，在哪个 agent 上都一样。唯一的例外由你自己决定：在 Slack 消息上点 🤖，就等于同意它在那个讨论串里跟进（说一声收到、在那里问你、贴出结果）。
+**它会以我的名义发消息或合并吗？** 只在你同意时。回复、review 和合并都要你在卡片上点头才会发生；任何 worker 自己都做不了，在哪个 agent 上都一样，Autopilot 也从不以你的名义发任何东西。有一种同意是用手势给的：在 Slack 消息上点 🤖，就是让它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
 
 **三个 agent 都要装吗？** 不用，任意一个就够。更多的可以在 Settings → Agents & models 里加，单个任务用 `@codex` 或 `@claude` 指定。
 
