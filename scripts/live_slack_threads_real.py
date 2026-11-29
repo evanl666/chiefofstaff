@@ -53,6 +53,7 @@ from chiefofstaff.sources.slack import (
     entities,
     message_keys,
     plain,
+    unattributed,
 )
 from chiefofstaff.store import Store
 
@@ -303,6 +304,17 @@ def question(text: str) -> bool:
     return is_question(text) and bool(HEADED.match(text))
 
 
+def outcome_of(text: str) -> bool:
+    """The task's outcome in the thread: what it says of the port, not a question, an ack or
+    a "Decided" line (live: the port's question, "Port: 8080 or 9090?", was taken for it)."""
+    said = unattributed(text)
+    return (
+        "9090" in said
+        and not is_question(said)
+        and not any(word in said for word in ("Decided", "Answered", "Got it", "answered already"))
+    )
+
+
 async def ra(run: Real):
     """One reaction for all of it: the owner's own message not taken as news; the reaction
     found within seconds; the ack; the port answered by its number in the thread; a restart
@@ -399,9 +411,7 @@ async def ra(run: Real):
         return task if finished and "9090" in result and "notes-b" in result else None
 
     await wait_for("its task finished with all three", done, 900, run.app)
-    outcome = await run.posted("the outcome, in the thread", channel, root,
-                               lambda text: "9090" in text and "Decided" not in text,
-                               300)  # fmt: skip
+    outcome = await run.posted("the outcome, in the thread", channel, root, outcome_of, 300)
     log(f"the outcome: {outcome!r}")
     assert outcome.count("Done") <= 1 and "The rest is in Chief of Staff" not in outcome
     await run.no_loop()
