@@ -28,6 +28,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, Protocol
@@ -35,6 +36,7 @@ from typing import Any, Literal, Protocol
 from copilot import CopilotClient, RuntimeConnection
 from copilot.client import SessionMetadata
 from copilot.generated.rpc import (
+    AccountGetQuotaRequest,
     MCPOauthLoginRequest,
     QueueRemoveAtRequest,
     SandboxConfig,
@@ -915,6 +917,13 @@ class CopilotBackend:
     async def get_auth_status(self) -> Any:
         return await (await self.ready_client()).get_auth_status()
 
+    async def quota(self) -> list[dict]:
+        """Its plan's premium requests as Copilot says them (account.getQuota: no model call),
+        as quota_usage says them; raises where this Copilot can't say."""
+        client = await self.ready_client()
+        answer = await client.rpc.account.get_quota(AccountGetQuotaRequest(), timeout=QUOTA_TIMEOUT)
+        return quota_usage({name: snap.to_dict() for name, snap in answer.quota_snapshots.items()})
+
     async def list_models(self) -> list[Any]:
         return await (await self.ready_client()).list_models()
 
@@ -1164,6 +1173,29 @@ async def stop_background(session: Any) -> int:
             if (await tasks.cancel(TasksCancelRequest(id=task.id))).cancelled:
                 cancelled += 1
     return cancelled
+
+
+# How long Copilot's quota read may take (seconds): none then, as with a Copilot that can't say.
+QUOTA_TIMEOUT = 10.0
+
+
+def quota_usage(snapshots: dict, now: float | None = None) -> list[dict]:
+    """Copilot's quota snapshots (account.getQuota's) as a plan's use is said for every agent
+    ({label, used: percent, resets_at}): its premium requests, the work Chief of Staff spends;
+    none with an unlimited entitlement. A reset not ahead of now is not known (said 0)."""
+    premium = snapshots.get("premium_interactions")
+    if not isinstance(premium, dict) or premium.get("isUnlimitedEntitlement"):
+        return []
+    left = premium.get("remainingPercentage")
+    if isinstance(left, bool) or not isinstance(left, int | float):
+        return []
+    resets = 0
+    with suppress(ValueError, TypeError):
+        when = str(premium.get("resetDate") or "").replace("Z", "+00:00")
+        resets = int(datetime.fromisoformat(when).timestamp()) if when else 0
+    now = time.time() if now is None else now
+    used = max(0, min(100, round(100 - left)))
+    return [{"label": "premium requests", "used": used, "resets_at": resets if resets > now else 0}]
 
 
 def copilot_backend(command: str) -> CopilotBackend:

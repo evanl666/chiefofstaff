@@ -62,6 +62,12 @@ ROLE_CHOICES = "roles"
 ROLE_UNAVAILABLE = "role_unavailable"
 ASK = "ask"
 NEXT = "next"
+# New work moves to the next agent ready once its agent's plan is this much used (a percent, as
+# the agent says it: plan_gauges), before its limit refuses it; 0: only at its limit. Running
+# work stays where it is.
+FAILOVER_AT = "failover_at"
+FAILOVER_DEFAULT = 90
+FAILOVER_CHOICES = (0, 80, 85, 90, 95)
 # The model and effort of each kind of work on each agent where Settings does not hold them
 # (agents-anywhere.md 2.2): {kind: {agent: {"model": str, "effort": str}}}. Copilot's for the
 # workers, the Router, the Slack session and the Watchdog are Settings' role_models and
@@ -235,6 +241,13 @@ def kind_model(store: Store, kind: str, agent: str, settings: Any = None) -> dic
     }
 
 
+def failover_at(store: Store) -> int:
+    """How much of an agent's plan is used (a percent) when new work moves to the next agent
+    ready (0: only at its limit)."""
+    found = stored(store).get(FAILOVER_AT, FAILOVER_DEFAULT)
+    return found if found in FAILOVER_CHOICES and not isinstance(found, bool) else FAILOVER_DEFAULT
+
+
 def work_view(store: Store, settings: Any = None) -> dict[str, Any]:
     """Who does the work, as Settings → Agents & models draws it (the snapshot's `work`): the
     agents on, the default one, where each of Chief of Staff's own sessions was put, what one
@@ -247,6 +260,7 @@ def work_view(store: Store, settings: Any = None) -> dict[str, Any]:
         "new_workers": new_workers_choice(store),
         "roles": roles(store),
         "unavailable": {role: role_unavailable(store, role) for role in ROLES},
+        "failover_at": failover_at(store),
         "models": {
             kind: {agent: kind_model(store, kind, agent, settings) for agent in on}
             for kind in KINDS
@@ -299,6 +313,14 @@ def planned(store: Store, change: Any) -> dict[str, Any]:
     plan: dict[str, Any] = {**stored(store)}
     for name, entry in change.items():
         if name in {NEW_WORKERS, ROLE_CHOICES, ROLE_UNAVAILABLE, MODELS}:
+            continue
+        if name == FAILOVER_AT:
+            if isinstance(entry, bool) or entry not in FAILOVER_CHOICES:
+                raise ValueError(
+                    "New work moves to the next agent at: 80%, 85%, 90% or 95% of a plan's "
+                    "limit, or only at the limit."
+                )
+            plan[FAILOVER_AT] = entry
             continue
         if name == ROUTER_CHOOSES:
             if not isinstance(entry, bool):
@@ -457,6 +479,7 @@ def save(store: Store, plan: dict[str, Any]) -> bool:
     current = stored(store)
     on = any(isinstance(plan.get(name), dict) and plan[name].get("enabled") for name in NAMES)
     chosen = any(plan.get(key) for key in (MODELS, ROLE_CHOICES, ROLE_UNAVAILABLE, COPILOT))
+    chosen = chosen or FAILOVER_AT in plan  # (Where new work moves on: chosen with Copilot alone.)
     if plan == current | {NEW_WORKERS: current.get(NEW_WORKERS, COPILOT)}:
         return False
     if not (current or on or chosen):

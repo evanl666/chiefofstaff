@@ -382,6 +382,9 @@ TOO_LARGE = "is too large for Copilot to reopen here"
 # run, and this long while it runs on another agent with Copilot on but unable to run (signed
 # out, not installed, can't start), doubling up to RECONNECT_MOST.
 COPILOT_RETRY = float(os.environ.get("CHIEFOFSTAFF_COPILOT_RETRY", "30"))
+# How often a plan's figures are read again where an agent says them without a model call
+# (Copilot's quota, Codex's rate limits): read_plans (seconds).
+PLANS_EVERY = float(os.environ.get("CHIEFOFSTAFF_PLANS_EVERY", "300"))
 # Items sent with Send to Chief: at most this many in a while (seconds) are taken; the same
 # note and capture again within SENT_AGAIN_SECONDS is the command run twice.
 SENT_RATES = ((60, 10, "a minute"), (86400, 300, "a day"))
@@ -857,6 +860,11 @@ class Runtime:
         # Each agent's last glance (its version and sign-in, or why it cannot run), and when:
         # what the @ picker and Settings say of it (agent_status).
         self.glanced: dict[str, tuple[float, dict | str]] = {}
+        # Each agent's plan as last read (plan_gauges): Copilot's quota (when, its limits or
+        # None: it can't say), the limits a look found, when each was read last (read_plans).
+        self.copilot_quota: tuple[float, list[dict] | None] = (float("-inf"), None)
+        self.plan_seen: dict[str, list[dict]] = {}
+        self.plans_read: dict[str, float] = {}
         # The agents seen able to run since they last could not (agent_up: what waited on one
         # goes on), and the words a worker's turn last lost its agent's sign-in with.
         self.ready_seen: set[str] = set()
@@ -2907,7 +2915,10 @@ class Runtime:
             return agents.default_agent(self.store)
         async with self.role_locks.setdefault(role, asyncio.Lock()):
             target, _ = await self.role_start(role)
-        return target or agents.role_agent(self.store, role)
+        target = target or agents.role_agent(self.store, role)
+        if self.near_limit(target) and (other := self.next_not_near(target, role)):
+            return other  # Its plan almost used: this run on the next (said once: read_plans).
+        return target
 
     async def switch_role(self, row: dict, role: str, target: str, kind: str, why: str):
         """A role's session on another agent (or Copilot): a fresh one there takes over, the
@@ -3174,6 +3185,17 @@ class Runtime:
             raise ValueError(f"Chief of Staff does not run {chosen!r}.")
         row = {"id": "", "role": WORKER, "slack": slack, "yolo": "", "closed_at": None}
         if not (why := await self.worker_agent_why(chosen, row)):
+            if named:
+                return chosen, ""  # The owner's choice: there, however much of it is used.
+            await self.read_plans(chosen)
+            if not (near := self.near_limit(chosen)):
+                return chosen, ""
+            # Its plan almost used: the next agent ready that isn't (else it, until its limit).
+            for other in agents.fallbacks(self.store, chosen):
+                if not self.near_limit(other) and not await self.worker_agent_why(other, row):
+                    self.near_limits_said()
+                    said = self.near_words(chosen, near)
+                    return other, f"Started on {agents.display(other)}: {said}"
             return chosen, ""
         if named:
             raise ValueError(why)
@@ -5636,6 +5658,7 @@ class Runtime:
         its reset is waited for (limit_reset); said to be over, what it held goes on."""
         before = agents.live_limit(self.store, agent)
         self.store.set(f"agentlimit:{agent}", json.dumps(limit))
+        self.near_limits_said()
         if agents.limit_status(limit, agent):
             self.arm_limit(agent)
             self.publish_state()
@@ -5649,6 +5672,132 @@ class Runtime:
         live = agents.live_limit(self.store, agent, getattr(entry and entry.backend, "limit", None))
         found = agents.limit_status(live, agent)
         return found["line"] if found else ""
+
+    # Before a plan's limit (agents.FAILOVER_AT): once an agent's plan is that much used, as the
+    # agent says it (plan_gauges), new work starts on the next agent ready; running work stays
+    # (it pauses at the limit itself, as before, or the owner moves it). An agent that gives no
+    # figures is left at its limit, as before.
+
+    def plan_gauges(self, name: str) -> list[dict] | None:
+        """Its plan's use as the agent says it now, each limit {label, used: percent,
+        resets_at} (one whose reset passed not known any more); None when it gives no figures
+        here (a Copilot that can't say its quota, Claude before its stream said how much, a
+        key instead of a plan); none for Copilot's premium requests without a limit."""
+        if name == COPILOT_AGENT:
+            found = self.copilot_quota[1]
+            if found is None:
+                return None
+        else:
+            backend, _ = self.connection(name)
+            live = getattr(backend, "limits_now", None)
+            facts = {"limits": live()} if live is not None and name == "codex" else {}
+            found = agents.plan_usage(self.store, name, facts) or self.plan_seen.get(name)
+            if not found:
+                return None
+        now = time.time()
+        gauges = [gauge for gauge in found if not gauge["resets_at"] or gauge["resets_at"] > now]
+        return gauges if gauges or name == COPILOT_AGENT else None
+
+    def near_limit(self, name: str) -> dict:
+        """The limit of its plan used past the point new work moves on (the most used of
+        them), {} when none is, none is said, or it moves only at its limit."""
+        at = agents.failover_at(self.store)
+        over = [gauge for gauge in self.plan_gauges(name) or [] if at and gauge["used"] >= at]
+        return max(over, key=lambda gauge: gauge["used"], default={})
+
+    @staticmethod
+    def near_words(name: str, near: dict) -> str:
+        """ "Codex is at 92% of its 5-hour limit until 2:00 PM"."""
+        resets = near.get("resets_at") or 0
+        until = f" until {agents.reset_words(resets)}" if resets else ""
+        return f"{agents.display(name)} is at {near['used']}% of its {near['label']}{until}"
+
+    def next_not_near(self, name: str, role: str = "") -> str:
+        """The next agent new work can start on instead (on, ready as far as is known, not near
+        its own limit; for a helper `role`, one its holds leave it: role_block), "" when none."""
+        for other in agents.fallbacks(self.store, name):
+            if self.near_limit(other) or self.agent_unavailable(other):
+                continue
+            if role and self.role_block(role, other):
+                continue
+            return other
+        return ""
+
+    async def read_plans(self, name: str = "", fresh: bool = False):
+        """Its plan's figures read again where an agent says them without a model call
+        (Copilot's quota; Codex's rate limits, by a process that runs), at most each
+        PLANS_EVERY seconds (`fresh`: now); then a plan past the point said (near_limits_said)."""
+        for agent in [name] if name else agents.usable(self.store):
+            if not fresh and time.monotonic() - self.plans_read.get(agent, float("-inf")) < (
+                PLANS_EVERY
+            ):
+                continue
+            if agent == COPILOT_AGENT:
+                reader = getattr(self.backend, "quota", None)
+                if reader is None:
+                    continue
+                self.plans_read[agent] = time.monotonic()
+                found = None
+                with suppress(Exception):
+                    found = await reader()
+                self.copilot_quota = (time.monotonic(), found)
+            else:
+                backend, _ = self.connection(agent)
+                if (reader := getattr(backend, "read_limits", None)) is None:
+                    continue
+                self.plans_read[agent] = time.monotonic()
+                with suppress(Exception):
+                    # For new work (one agent asked for): a process started to read them.
+                    await reader(start=bool(name))
+        self.near_limits_said()
+
+    def plans_view(self) -> dict:
+        """Each agent on with its plan's use as it says it (Usage): its limits (None: it gives
+        no figures, so new work moves only at its limit), past the point new work moves on or
+        not, and where new work goes then."""
+        rows = []
+        for name in agents.usable(self.store):
+            near = self.near_limit(name)
+            other = self.next_not_near(name) if near else ""
+            usage = self.plan_gauges(name)
+            rows.append(
+                {
+                    "name": name,
+                    "label": agents.display(name),
+                    "usage": usage,
+                    # (Copilot's premium requests with no limit on the plan.)
+                    "unlimited": usage == [],
+                    "near": bool(near),
+                    **({"moves_to": agents.display(other)} if other else {}),
+                }
+            )
+        return {"failover_at": agents.failover_at(self.store), "agents": rows}
+
+    def near_limits_said(self):
+        """A plan past the point new work moves on, said once on Home for each of its windows
+        (until it is under it again), for an agent new work uses: where new work goes now
+        ("Codex is at 92% of its 5-hour limit until 2:00 PM; new work goes to Copilot"), or
+        that it stays there for want of another."""
+        if not self.agents or not self.store.get("router_id"):
+            return
+        kinds = ("connector", "helpers")
+        used = {agents.new_workers(self.store), *(agents.role_agent(self.store, k) for k in kinds)}
+        for name in sorted(used):
+            key = f"nearlimit:{name}"
+            if not (near := self.near_limit(name)):
+                self.store.delete(key)
+                continue
+            mark = f"{near['label']}|{near.get('resets_at') or 0}"
+            if self.store.get(key) == mark:
+                continue
+            self.store.set(key, mark)
+            other = self.next_not_near(name)
+            then = (
+                f"new work goes to {agents.display(other)}"
+                if other
+                else "no other agent can take new work, so it goes on there"
+            )
+            self.add_message(self.router_id(), "notice", f"{self.near_words(name, near)}; {then}.")
 
     def arm_limit(self, agent: str):
         """An agent's plan limit used up, its reset waited for (one wait per agent; a restart
@@ -6369,6 +6518,14 @@ class Runtime:
         chosen = agents.new_workers(self.store)
         why = self.agent_unavailable(chosen)
         now = chosen
+        if not why and (near := self.near_limit(chosen)) and (other := self.next_not_near(chosen)):
+            return {
+                "chosen": chosen,
+                "now": other,
+                "now_model": agents.kind_model(self.store, agents.WORKERS, other)["model"],
+                "why": self.near_words(chosen, near),
+                "near": True,
+            }
         if why:
             now = next(
                 (
@@ -6450,6 +6607,7 @@ class Runtime:
         usage = agents.plan_usage(self.store, name, facts)
         if usage:
             entry["usage"] = usage
+            self.plan_seen[name] = usage  # (Until one of its processes says it: plan_gauges.)
         settings = self.store.settings()
         if settings.worker_sandbox and self.sandbox_host:
             # Why its workers can't start while sandboxed, said on its row (none: they can),
@@ -6584,6 +6742,8 @@ class Runtime:
             else (name in agents.turned_on(self.store))
         )
         entry: dict[str, Any] = {"name": name, "label": agents.display(name), "on": on}
+        if (gauges := self.plan_gauges(name)) is not None:
+            entry["usage"] = gauges  # Its plan's use, as it says it (Usage, its meter).
         if name == COPILOT_AGENT:
             return entry | self.copilot_status(on)
         if name not in self.agents_found():
@@ -12042,6 +12202,8 @@ class Runtime:
                 self.workers.refresh_elsewhere,
                 # Chief of Staff's own sessions back on the agent chosen for them, once it can.
                 self.roles_check,
+                # Each plan's figures, where an agent says them without a model call.
+                self.read_plans,
                 # Disk space: read, measured and cleaned in the background (see storage.py).
                 self.storage.tick,
                 # Prepared for you, while on (shepherd.py).
