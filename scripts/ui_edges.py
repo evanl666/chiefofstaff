@@ -15840,8 +15840,9 @@ async def round_autopilot(runtime, browser, failures: list[str]):
 
     # A card it judges is its own for that minute (QA Q5): its task says so under Running,
     # nothing of it under Needs you nor in its count; stopped, the card is the owner's, set
-    # aside with why.
+    # aside with why. (Other rounds' cards may wait there too: its count is theirs.)
     from chiefofstaff import ingress
+    from chiefofstaff.digest import needs
 
     made = await call_tool(
         runtime, "spawn_worker", router, title="Pick the session store",
@@ -15861,6 +15862,9 @@ async def round_autopilot(runtime, browser, failures: list[str]):
                  {"choice": "Redis", "effect": "Faster; one more service to run"}],
     )  # fmt: skip
     await until(lambda: bool(runtime.autopilot.deciding), 10)
+    [judged] = list(runtime.autopilot.deciding)
+    assert not [i for i in needs(runtime).items if i.get("draft", {}).get("id") == judged]
+    counted: str | None = ""
     for width, scheme in ((1280, "light"), (800, "dark")):
         context = await browser.new_context(
             viewport={"width": width, "height": 900}, color_scheme=scheme
@@ -15869,8 +15873,8 @@ async def round_autopilot(runtime, browser, failures: list[str]):
         page.on("pageerror", lambda error: failures.append(str(error)))
         await page.goto(f"{BASE}/#token={TOKEN}")
         await expect(page.locator("#application")).to_be_visible()
-        if width < 1024:  # One part at a time: Needs you's tab has no count, then Tasks.
-            await expect(page.locator("#home-tabs [data-tab=needs] .count")).to_have_text("")
+        if width < 1024:  # One part at a time: Needs you's count (others' cards), then Tasks.
+            counted = await page.locator("#home-tabs [data-tab=needs] .count").text_content()
             await page.locator("#home-tabs [data-tab=tasks]").click()
         row = page.locator(f'#tasks-running .card.task[data-task="{asker["task_id"]}"]')
         await expect(row).to_be_visible()
@@ -15878,17 +15882,22 @@ async def round_autopilot(runtime, browser, failures: list[str]):
         await expect(row).to_contain_text("Autopilot is looking at this")
         await expect(row.get_by_role("button", name="Reply")).to_have_count(0)
         await expect(page.locator(f'.card.task[data-task="{asker["task_id"]}"]')).to_have_count(1)
-        await expect(page.locator("#needs .card.draft")).to_have_count(0)
-        await expect(page.locator("#needs .card.task")).to_have_count(0)
+        await expect(page.locator(f'#needs .card.draft[data-id="{judged}"]')).to_have_count(0)
+        await expect(
+            page.locator(f'#needs .card.task[data-task="{asker["task_id"]}"]')
+        ).to_have_count(0)
         await quiet_for(page, 300)
         await page.screenshot(path=shots / f"judging-{width}-{scheme}.png")
         if width == 800:
             break
         await context.close()
     await runtime.autopilot.stop(by="you", why="UI check")
-    await expect(page.locator("#home-tabs [data-tab=needs] .count")).to_have_text("1")
+    # Given back, it is counted: one more than while it was judged.
+    await expect(page.locator("#home-tabs [data-tab=needs] .count")).to_have_text(
+        str(int(counted or 0) + 1)
+    )
     await page.locator("#home-tabs [data-tab=needs]").click()
-    card = page.locator("#needs .card.draft")
+    card = page.locator(f'#needs .card.draft[data-id="{judged}"]')
     await expect(card).to_have_count(1)
     await expect(card).to_contain_text("Set aside: Autopilot was stopped before it decided.")
     await expect(
