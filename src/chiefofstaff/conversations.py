@@ -18,6 +18,7 @@ its words after a crash, so nothing it wrote ever comes back as the owner's inpu
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import logging
 import re
@@ -232,10 +233,17 @@ def opened(store: Any, entry: dict, handed: dict, owner: str, self_dm: bool) -> 
     return conv
 
 
+try:
+    # Where each owner input came in (Autopilot's ingress.py): its basis tells the page from
+    # elsewhere. Without it (0.1.61, before Autopilot is back), nothing records it.
+    INGRESS: Any = importlib.import_module(f"{__package__}.ingress")
+except ImportError:
+    INGRESS = None
+
+
 def slack_ingress():
-    """The owner's input taken from Slack, while it is passed on (where each input's ingress is
-    recorded, with Autopilot: the small commit after this one)."""
-    return nullcontext()
+    """The owner's input taken from Slack, while it is passed on: recorded as Slack's."""
+    return INGRESS.through(INGRESS.SLACK) if INGRESS else nullcontext()
 
 
 def judging(runtime) -> set[str]:

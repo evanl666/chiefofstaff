@@ -12,7 +12,7 @@ from conftest import FakeSlackMcp, Harness, call_tool, settle
 from test_slack_source import fake_slack
 
 from chiefofstaff import conversations as conversations_module
-from chiefofstaff.conversations import HEADER, Conversations
+from chiefofstaff.conversations import HEADER, INGRESS, Conversations
 from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.sources.slack import SlackError, SlackSource
 
@@ -157,6 +157,8 @@ async def test_the_owners_note_is_acknowledged_asked_and_answered_by_number(worl
     await world.round()
     card = world.store.draft(card["id"])
     assert card["status"] == "answered" and card["outcome"] == "Parquet"
+    if INGRESS:
+        assert world.store.get(f"ingress:{card['id']}") == "slack"
     assert world.thread(note)[-1] == f"{HEADER}Decided: Parquet"
     assert "The owner decided: Parquet" in sent_to(world, worker["session_id"])
     await world.round(2)
@@ -260,6 +262,8 @@ async def test_the_owners_later_words_reach_the_worker_without_an_emoji(world):
         if m["kind"] == "owner" and m["text"] == "also check the retries"
     ]
     assert said["meta"]["slack_thread"] == f"slack:{SELF_DM}:{note['ts']}"
+    if INGRESS:
+        assert said["meta"]["ingress"] == "slack"
     assert "comes from the Slack thread of this task" in sent_to(world, worker["session_id"])
     await world.round(2)
     owner_words = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "owner"]
@@ -277,6 +281,8 @@ async def test_with_no_task_yet_the_owners_words_go_to_the_router(world):
         if m["kind"] == "owner" and m["text"] == "make it Friday"
     ]
     assert said["meta"]["slack_thread"] == f"slack:{SELF_DM}:{note['ts']}"
+    if INGRESS:
+        assert said["meta"]["ingress"] == "slack"
     assert world.posted() == [], "no task on it: no ack"
 
 
