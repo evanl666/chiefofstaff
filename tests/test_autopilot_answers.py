@@ -333,20 +333,27 @@ async def test_its_judges_agent_restarting_sets_the_card_aside_at_once_drawn_onc
     assert not harness.store.items("autopilot:judging:")
 
 
-async def decided_then_asked_again(harness, stop: bool):
-    """It decided “Which store for sessions?” (Postgres) for a worker; in a later turn the
-    worker asks the same choice in other words. Returns the runtime, the worker, the earlier
-    decision, what the worker was told, and how many prompts the judge had before."""
+async def decided_then_asked_again(
+    harness,
+    stop: bool,
+    first: str = "Which store for sessions?",
+    again: str = "Session store: Postgres or Redis?",
+    choices: tuple[str, str] = ("Postgres", "Redis"),
+    said: str = "Postgres for v1.",
+):
+    """It decided `first` (Postgres) for a worker from what the owner `said`; in a later turn
+    the worker asks `again` (the same choice in other words). Returns the runtime, the worker,
+    the earlier decision, what the worker was told, and how many prompts the judge had
+    before."""
     runtime = await harness.connect()
     await on(runtime)
     made = await worker(runtime, harness.router_id)
     session = made["session_id"]
-    owner = await said_in_page(runtime, session, "Postgres for v1.")
-    await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
-                    options=[{"choice": "Postgres", "effect": "a"},
-                             {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    owner = await said_in_page(runtime, session, said)
+    options = [{"choice": choice, "effect": "a"} for choice in choices]
+    await call_tool(runtime, "ask_decision", session, question=first, options=options)
     judge = await until(lambda: judging(harness))
-    await judge_proposes(harness, answer="Postgres", basis=[cite(owner, "Postgres for v1")])
+    await judge_proposes(harness, answer=choices[0], basis=[cite(owner, said.rstrip("."))])
     await until(lambda: runtime.autopilot.book.decisions(task_id=made["task_id"]))
     await settle(runtime)
     if stop:
@@ -359,10 +366,7 @@ async def decided_then_asked_again(harness, stop: bool):
     copilot.emit("session.idle")
     await settle(runtime)
     judged = len(harness.session(judge).sent)
-    asked = await call_tool(runtime, "ask_decision", session,
-                            question="Session store: Postgres or Redis?",
-                            options=[{"choice": "Postgres", "effect": "a"},
-                                     {"choice": "Redis", "effect": "b"}])  # fmt: skip
+    asked = await call_tool(runtime, "ask_decision", session, question=again, options=options)
     return runtime, made, earlier, asked.text_result_for_llm, (judge, judged)
 
 
@@ -388,6 +392,23 @@ async def test_asked_again_while_on_it_answers_with_its_decision_judging_nothing
     # Not another thing it did: the same decision, in force.
     assert runtime.autopilot.state()["done"] == 1
     assert runtime.autopilot.book.decisions(task_id=made["task_id"]) == [earlier]
+
+
+async def test_another_choice_with_the_same_options_is_never_answered_with_its_decision(harness):
+    """0.1.61 (QA Q3/Q4): two asks are one choice only when neither asks about something the
+    other doesn't, even with the same options. Its re-answer (Q9) follows that: the metrics
+    server's port is not the API server's, though both offer 8080 and 9090; that one is asked
+    (and judged) as a choice of its own."""
+    runtime, _, earlier, said, _ = await decided_then_asked_again(
+        harness, False, first="Which port should the API server listen on?",
+        again="Which port should the metrics server use?", choices=("8080", "9090"),
+        said="8080 for the API server.",
+    )  # fmt: skip
+    assert earlier["choice"] == "8080"
+    assert "Autopilot decided this already" not in said, said
+    assert not entries(runtime, "repeated")
+    assert [d["target"]["question"] for d in harness.store.drafts() if d["kind"] == "decision"
+            ] == ["Which port should the metrics server use?"]  # fmt: skip
 
 
 async def test_asked_again_while_off_the_owners_card_says_what_it_decided(harness):

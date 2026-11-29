@@ -27,9 +27,9 @@ from typing import TYPE_CHECKING, Any
 
 from ..asks import DECLINED
 from ..backend import COPILOT_AGENT
-from ..decisions import TRIVIAL, same_key
+from ..decisions import Decisions
 from ..envelope import wrap
-from ..ledger import SharedAskError, related
+from ..ledger import SharedAskError, option_words, related
 from ..store import now
 from . import basis as owner
 from . import judge
@@ -724,20 +724,22 @@ class Answers:
     def decided_before(self: Autopilot, caller: str, task: dict | None, question: str,  # type: ignore[misc]
                        options: list[str], subjects: set[str]) -> dict | None:  # type: ignore[misc]  # fmt: skip
         """Its decision in force that this worker's ask on its task is the same choice as
-        (Decisions.t_ask_decision, QA Q9): the same subject (`subjects`, the ledger's), its
-        question related, or two choices or more the same. None when it never decided."""
+        (Decisions.t_ask_decision, QA Q9), by the rules an owner's decision is reused by: the
+        same subject (`subjects`, the ledger's), its question related, or two choices or more
+        the same, neither asking about something the other doesn't (0.1.61: the metrics
+        server's port is not the API server's). None when it never decided."""
         if not task:
             return None
-        asked = {plain for option in options if (plain := same_key(option)) not in TRIVIAL}
         for decision in reversed(self.book.decisions(task_id=task["id"], status=ACTIVE)):
             if not any(a.get("session_id") == caller for a in decision["askers"]):
                 continue
             subject = self.runtime.ledger.subject_of("decision", decision["card_id"]) or {}
-            choices = {same_key(str(o.get("choice") or "")) for o in decision["options"]}
+            choices = [str(o.get("choice") or "") for o in decision["options"]]
+            values = option_words([*options, *choices, decision["choice"]])
             if (
                 subject.get("id") in subjects
-                or related(question, decision["question"])
-                or len(asked & (choices - TRIVIAL)) >= 2
+                or related(question, decision["question"], values)
+                or Decisions.alike_options(options, choices, question, decision["question"])
             ):
                 return decision
         return None
