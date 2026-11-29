@@ -3,6 +3,7 @@
 import { autopilot, autopilotRun, showRecord, untilWords } from "./autopilot.js";
 import { $, api, el, submits, toast } from "./dom.js";
 import { lines, plural, since } from "./text.js";
+import { resetTime } from "./board.js";
 import { closedWorkers, followOthers, HOME, loadState, sessions, state } from "./state.js";
 import { renderSidebar } from "./sidebar.js";
 import { renderHeader, select } from "./session.js";
@@ -530,6 +531,65 @@ function spendTable(spend) {
   if (untasked.credits >= 0.05) line("Not tied to a task", names(untasked.by.map((part) => part.who)), credits(untasked.credits));
   if (!rows.length) return null;
   return el("div", {}, el("h3", { text: "Tasks with spend in this range" }), el("table", { class: "spend" }, ...rows));
+}
+// Each agent's plan as it says it now, above the range: how much of each limit is used and when
+// it resets; close to it (80%), calmly; past the point new work moves on, where it goes; an
+// agent that doesn't say, that its work moves on only at its limit.
+export async function showPlans() {
+  const box = $("#usage-plans");
+  let plans;
+  try {
+    plans = await api("/api/usage/plans");
+  } catch {
+    box.hidden = true;
+    return;
+  }
+  const several = plans.agents.length > 1;
+  const at = plans.failover_at;
+  box.replaceChildren(
+    el("h3", { text: "Plans now" }),
+    ...plans.agents.map((agent) => planRow(agent, at, several)),
+    several ? el("small", { class: "plan-foot", text: at ? `New work moves to the next agent at ${at}% of a plan's limit. Change it in Settings → Agents & models.` : "New work moves to the next agent only at a plan's limit. Change it in Settings → Agents & models." }) : "",
+  );
+  box.hidden = !plans.agents.length;
+}
+function planRow(agent, at, several) {
+  const who = el("span", { class: "who" }, el("span", { class: "agent-mark", "data-agent": agent.name, "aria-hidden": "true" }), el("strong", { text: agent.label }));
+  if (agent.usage === null) {
+    const how = several ? "new work moves on only at its limit" : "nothing changes until its limit";
+    return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: `Doesn't say how much of its plan is used: ${how}.` }));
+  }
+  if (agent.unlimited) return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: "No limit on premium requests in your plan." }));
+  const most = Math.max(...agent.usage.map((gauge) => gauge.used));
+  const note = agent.near
+    ? agent.moves_to
+      ? `Past ${at}%: new work goes to ${agent.moves_to} until it resets. Running work stays.`
+      : `Past ${at}%: no other agent can take new work, so it goes on here until its limit.`
+    : most >= 100
+    ? "Used up: its work waits until it resets."
+    : most >= 80
+    ? `Close to its limit${several ? (at ? `: new work moves on at ${at}%` : ": new work moves on at its limit") : ""}.`
+    : "";
+  return el(
+    "div",
+    { class: "plan-row", "data-agent": agent.name },
+    who,
+    el("span", { class: "plan-gauges" }, ...agent.usage.map((gauge) => planGauge(agent, gauge))),
+    note ? el("small", { class: `plan-note${most >= 80 || agent.near ? " warn" : ""}`, text: note }) : "",
+  );
+}
+function planGauge(agent, gauge) {
+  const level = gauge.used >= 100 ? "full" : gauge.used >= 80 ? "high" : "";
+  const filled = el("span", { class: "fill" });
+  filled.style.width = `${Math.min(100, gauge.used)}%`; // (Not a style attribute: the page's CSP.)
+  const resets = gauge.resets_at ? ` · resets ${resetTime(gauge.resets_at * 1000)}` : "";
+  const words = `${gauge.used}% of its ${gauge.label}${resets}`;
+  return el(
+    "span",
+    { class: `plan-meter ${level}`, role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.min(100, gauge.used)), "aria-label": `${agent.label}: ${words}` },
+    el("span", { class: "track", "aria-hidden": "true" }, filled),
+    words,
+  );
 }
 export async function showUsage(range) {
   const form = $("#usage-dialog form");

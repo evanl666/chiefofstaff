@@ -9,7 +9,7 @@ import { openFile } from "./files.js";
 import { waitsForCopilot } from "./agentpick.js";
 import { scheduleHome, showHomeTab } from "./inbox.js";
 import { attachmentBody, bindAttachments, hasAttachments, restoreAttachments, showLength, takeAttachments, tooLong } from "./composer.js";
-import { bindSettings, openSettings, refreshUsageLink, showUsage } from "./settings.js";
+import { bindSettings, openSettings, refreshUsageLink, showPlans, showUsage } from "./settings.js";
 import { bindSplitter } from "./splitter.js";
 import { bindStorage } from "./storage.js";
 import { watchFocus } from "./agentsetup.js";
@@ -211,6 +211,7 @@ function bindUi() {
   bindSettings();
   $("#usage-button").addEventListener("click", () => {
     $("#usage-dialog").showModal();
+    showPlans();
     showUsage("today");
   });
   for (const button of document.querySelectorAll("#usage-dialog [data-range]")) {
