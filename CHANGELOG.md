@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Autopilot answers for you while you're away, from what you said yourself, and accepts only
+what it checked again.
+
+Autopilot, phase 1: while you're away, it answers what you already answered, and leaves the
+rest for you.
+
+- **Autopilot answers for you, from what you said.** Off by default: tick *Autopilot* in
+  Settings → General → *On its own*, then turn it on from Home's *Autopilot* menu (*For 2 hours*,
+  *Until 9:00 AM*, *Until I turn it off*) or tell the Router `autopilot on`. While it runs, a
+  worker's question or decision card is answered only from what you said yourself in the page (a
+  message, your answer to a card, a habit you kept), quoting your words in the worker's chat. A
+  choice several workers asked, a recommendation alone, any permission (pushing, merging,
+  commenting…) and anything irreversible wait for you under *Needs you*, saying why.
+- **A result is accepted only once Autopilot has checked it itself.** It runs the task's checks
+  again at the exact commit, offline, in a private copy; uncommitted work, a weakened test or
+  checks it can't run offline wait for you, saying why (uv before 0.9.29, which crashes in the
+  macOS sandbox, is named with its fix). Nothing goes out in your name: no Slack reply, PR,
+  comment or merge.
+- **Stop, its record, and what it left you.** Home's header says *Autopilot · until 6:00 PM ·
+  4 done · 2 waiting for you*, with **Stop**, which ends it at once. Workers ask first while it
+  runs (an option), and *Credits a day* caps what it spends. When it ends, *While you were away*
+  lists what it did, with *Undo* and *Change*, and what it left for you; every action is in an
+  append-only record the Router answers from.
+- **What it judges is its own until it gives it back.** While it looks at a decision card, its
+  task shows under *Running* as *Autopilot is looking at this*, not counted under *Needs you*;
+  answer it yourself and it stops at once. A worker that asks again what it decided gets that
+  decision while it is on, and your card says what it answered while it is off. A restart while
+  it judges makes the card yours, set aside saying so. Its judge and the turns it starts on Claude
+  or Codex count against *Credits a day* (10,000 tokens a credit).
+
 ## 0.1.62 (2026-11-29)
 
 A fix for 0.1.61's receipts: a test run whose output is redirected verifies a criterion again.

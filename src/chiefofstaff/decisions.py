@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from . import ingress
 from .asks import asks_back, clock
 from .envelope import wrap
 from .ledger import apart, likeness, option_words, related, same_value, topic
@@ -323,6 +324,7 @@ class Decisions:
         subject: dict | None = None
         found: list[dict] = []
         matches: list[dict] = []
+        changes: dict | None = None  # Autopilot's decision the owner's answer changes.
         linked = {d["id"] for d in self.for_task(task["id"])} if task else set()
         if not (params.same_as.strip() or reconsidered):
             same = [card for card in mine if same_words(question, card["target"]["question"])]
@@ -403,6 +405,21 @@ class Decisions:
                     "reconsiders it. Only if yours is another decision that this does not "
                     "settle, ask it again with distinct=true."
                 )
+            autopilot = self.runtime.autopilot
+            earlier = autopilot.decided_before(
+                caller, task, question, [o.choice for o in params.options],
+                {m["subject"]["id"] for m in found},
+            )  # fmt: skip
+            if earlier and task and autopilot.takes(row):
+                # Autopilot decided it already, and is on: its decision, as the owner's is
+                # reused (QA Q9). Not if it says it is another decision, having heard it.
+                if not self.shown(caller, task, [earlier], params.distinct) and (
+                    said := autopilot.decided_again(row, task, earlier, question)
+                ):
+                    return said
+            elif earlier and not params.distinct:
+                # Off: the owner's card says what Autopilot decided; their answer changes it.
+                changes = earlier
             if not params.distinct:
                 subject = next((m["subject"] for m in found if m["joins"]), None)
             if subject and (
@@ -482,6 +499,15 @@ class Decisions:
                 "askers": [asker],
                 "precedents": [p["text"] for p in precedents],
             }
+            if changes:
+                target |= {
+                    "changes": changes["id"],
+                    "previous": changes["choice"],
+                    "autopilot_earlier": {
+                        "choice": changes["choice"], "entry": changes["entry"],
+                        "run": changes["run_id"], "at": changes["created_at"],
+                    },
+                }  # fmt: skip
             if reconsidered:
                 # What it reconsiders, said on its card (why: what changed since).
                 target |= {
@@ -500,17 +526,22 @@ class Decisions:
                 subject=subject["id"] if subject else "",
                 join=False,
             )
-            self.runtime.add_message(
-                caller, "draft", question, {"draft_id": card["id"], "label": "Decision"}
-            )
-            self.bus.publish("draft", card)
-            self.runtime.alert(
-                question,
-                session_id=caller,
-                needs_action=True,
-                title=f"Decision · {row['title']}",
-                draft_id=card["id"],
-            )
+            autopilot = self.runtime.autopilot
+            if autopilot.ticked and autopilot.holds_decision(row):
+                # Autopilot decides it first: not drawn meanwhile (autopilot/answers.py).
+                self.runtime.background(autopilot.decide_decision(row, card))
+            else:
+                self.runtime.add_message(
+                    caller, "draft", question, {"draft_id": card["id"], "label": "Decision"}
+                )
+                self.bus.publish("draft", card)
+                self.runtime.alert(
+                    question,
+                    session_id=caller,
+                    needs_action=True,
+                    title=f"Decision · {row['title']}",
+                    draft_id=card["id"],
+                )
         if task and task["status"] in OPEN:
             self.tasks.move(task["id"], "waiting", progress=f"Needs your decision: {question}")
         self.runtime.update_session(caller, status="waiting")
@@ -672,6 +703,9 @@ class Decisions:
         choice = clean(decision.text, 500)
         if not choice:
             raise ValueError("Pick an option or write your decision.")
+        if channel := ingress.current():
+            # How their answer came in (the page, an away answer): see ingress.py.
+            self.store.set(f"ingress:{card['id']}", channel)
         if kept and target.get("options") and not self.named(target, choice):
             # A reconsideration answered in words that pick none of its options (E154: "try
             # more variants first" replaced the decision in force and reopened six finished
@@ -692,6 +726,9 @@ class Decisions:
             agreed=(choice.lower() == best.lower()) if best else None,
         )
         card = self.close(card["id"], "answered", choice)
+        if changes := target.get("changes"):
+            # Their Change of a decision Autopilot made: theirs now (autopilot/answers.py).
+            self.runtime.autopilot.decision_changed(changes, choice)
         text = f"The owner decided: {choice}"
         short = choice if len(choice) <= 80 else choice[:79].rstrip() + "…"
         await self.tell_askers(
@@ -831,6 +868,8 @@ class Decisions:
     def close(self, card_id: str, status: str, outcome: str) -> dict:
         card = self.store.update_draft(card_id, status=status, outcome=outcome, resolved_at=now())
         self.bus.publish("draft", card)
+        if card_id in self.runtime.autopilot.deciding:
+            self.runtime.autopilot.settled_meanwhile(card_id)  # It judges it no more.
         return card
 
     def drop_asker(self, session_id: str):

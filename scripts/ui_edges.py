@@ -69,6 +69,8 @@ SETTINGS_FIELDS |= {
 # (With Copilot alone, as here: other agents' fields are made only where one is installed or on.)
 # Prepared for you: its switch in General (its tab's fields come only while it is on).
 SETTINGS_FIELDS |= {"proactive"}
+# Autopilot: its line in General (its group's fields come only while it is ticked).
+SETTINGS_FIELDS |= {"autopilot"}
 # (Ask first is worker_yolo the other way round: its field has its own name.)
 FORM_NAMES = SETTINGS_FIELDS - {
     "role_models", "role_efforts", "watches", "watch_hours", "worker_yolo", "model",
@@ -6371,7 +6373,7 @@ async def main():
                           round_router_appears, round_agent_words, round_payload,
                           round_reconnecting, round_self_handle,
                           round_toast_settled, round_typed_agents,
-                          round_qa61_words, round_qa61_needs):  # fmt: skip
+                          round_qa61_words, round_qa61_needs, round_autopilot):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -15653,6 +15655,454 @@ async def round_self_handle(runtime, browser, failures: list[str]):
     log(
         "self-handle: Copilot's Sign in and Install, Update, the sandbox's certificate, MCP Sign in"
     )
+
+
+AUTOPILOT_CREDITS_HELP = (
+    "Its judge and the turns it starts count. On Claude or Codex, 10,000 tokens count as 1 "
+    "credit, and a stretch whose spend isn't known as 5."
+)
+
+
+async def round_autopilot(runtime, browser, failures: list[str]):
+    """Autopilot (autopilot.js): off, one line in Settings → General and nothing else; ticked,
+    its small group before it is saved (Only these… opens its list), saved with its choices;
+    Home's menu by keyboard, its line, Stop in the tab order with its time, the sidebar's line,
+    one polite status for a screen reader; Stop; chat commands answered by Chief of Staff in
+    English and Chinese, a near miss left to the Router; its card's rows opening the record;
+    the record's filters as a radio group (arrows), rows as disclosure buttons, Copy as
+    Markdown, Undo and Change; a long title wraps at 800 px; below 1024 px only its time and
+    Stop; unticked, everything of it goes and its record stays."""
+    from autopilot_world import seed_page
+
+    shots = SHOTS / "autopilot-edges"
+    shots.mkdir(parents=True, exist_ok=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator("#application")).to_be_visible()
+    # Off: nothing of it but its line.
+    assert not runtime.store.settings().autopilot
+    await expect(page.locator("#session-actions .menu-wrap.autopilot")).to_have_count(0)
+    await expect(page.locator(".autopilot-meta, #autopilot-said")).to_have_count(0)
+    found = await page.request.get(f"{BASE}/api/autopilot/record", headers={"x-chief-key": TOKEN})
+    assert found.status == 404, found.status
+    await page.locator("#settings-button").click()
+    await page.locator("#settings-tabs [data-tab=general]").click()
+    line = page.locator("#autopilot-line")
+    await expect(line.locator("label.name")).to_have_text("Autopilot")
+    await expect(line.locator(".help")).to_have_text(
+        "Answers your workers from what you said, and accepts results it checked itself, "
+        "while it's on."
+    )
+    await expect(line.locator("input")).not_to_be_checked()
+    options = page.locator("#autopilot-options")
+    group = page.locator("#autopilot-more")
+    await expect(options).to_be_hidden()
+    await expect(group).to_be_hidden()
+    # Ticked: its Options, with its defaults, by keyboard too; unticked, folded and offered no
+    # more.
+    await line.locator("input").check()
+    await expect(line.locator(".help")).to_have_text(
+        "Home's Autopilot button turns it on, for a while · up to 100 credits a day"
+    )
+    await expect(options).to_be_visible()
+    await expect(options).to_have_attribute("aria-expanded", "false")
+    await options.focus()
+    await page.keyboard.press("Enter")
+    await expect(options).to_have_attribute("aria-expanded", "true")
+    await expect(group).to_be_visible()
+    await expect(group).not_to_contain_text("null")
+    await expect(group.locator("[name=autopilot_credits]")).to_have_value("100")
+    # How other agents count against it (review 2), said where its cap is.
+    credits_help = group.locator("#autopilot-credits-help")
+    await expect(credits_help).to_have_text(AUTOPILOT_CREDITS_HELP)
+    await expect(group.locator("[name=autopilot_credits]")).to_have_attribute(
+        "aria-describedby", "autopilot-credits-help"
+    )
+    await expect(group.locator("[name=autopilot_ask_first]")).to_be_checked()
+    await expect(group.locator("[name=autopilot_repos]")).to_be_hidden()
+    await expect(group.get_by_role("button", name="Autopilot record")).to_have_count(0)
+    await group.locator("[name=autopilot_scope]").select_option("only")
+    repos = group.locator("[name=autopilot_repos]")
+    await expect(repos).to_be_focused()
+    await repos.fill("Acme/API\n\nacme/web")
+    await line.locator("input").uncheck()
+    await expect(group).to_be_hidden()
+    await expect(options).to_be_hidden()
+    await line.locator("input").check()
+    await options.click()
+    await group.locator("[name=autopilot_credits]").fill("40")
+    await expect(line.locator(".help")).to_contain_text("up to 40 credits a day")
+    await group.locator("[name=autopilot_scope]").select_option("only")
+    await group.locator("[name=autopilot_repos]").fill("Acme/API\n\nacme/web")
+    await page.locator("#settings-form footer button[type=submit]").click()
+    await until(lambda: runtime.store.settings().autopilot, 15)
+    saved = runtime.store.settings()
+    assert saved.autopilot_credits == 40, saved.autopilot_credits
+    assert saved.autopilot_repos == ["acme/api", "acme/web"], saved.autopilot_repos
+    assert saved.autopilot_ask_first
+    await expect(page.locator("#settings-dialog")).not_to_be_visible()
+    log("Autopilot: one line in General's On its own while off; its Options once ticked, saved")
+
+    # Home's menu, by keyboard: on for 2 hours (or until the morning, if sooner).
+    menu = page.locator("#session-actions .menu-wrap.autopilot")
+    opener = menu.locator("button.menu-button")
+    await expect(opener).to_have_text("Autopilot")
+    # The header as it stays: drawn again once the Router is told of the line (its rule, its
+    # tool), which can take a moment with many sessions.
+    for _ in range(40):
+        drawn = await opener.element_handle()
+        await quiet_for(page, 500)
+        if await drawn.evaluate("node => node.isConnected"):
+            break
+    # As every menu: Enter opens it on its first item, arrows move, Enter picks.
+    await opener.focus()
+    await page.keyboard.press("Enter")
+    await expect(menu.get_by_role("menuitem")).to_have_count(3)
+    await expect(menu.get_by_role("menuitem", name="For 2 hours")).to_be_focused()
+    await page.keyboard.press("ArrowDown")
+    await expect(menu.get_by_role("menuitem").nth(1)).to_be_focused()
+    await page.keyboard.press("ArrowUp")
+    await expect(menu.get_by_role("menuitem", name="For 2 hours")).to_be_focused()
+    await page.keyboard.press("Enter")
+    await until(lambda: runtime.autopilot.run() is not None, 10)
+    run = runtime.autopilot.run()
+    assert run is not None
+    until_at = datetime.fromisoformat(run["until"])
+    assert until_at <= datetime.now(UTC) + timedelta(hours=2, minutes=1), run["until"]
+    meta = page.locator("#session-meta .autopilot-meta")
+    await expect(meta).to_contain_text(re.compile(r"^Autopilot · until (tomorrow )?\d"))
+    await expect(meta).to_contain_text("0 done")
+    stop = page.locator("#session-actions .autopilot-stop")
+    await expect(stop).to_have_attribute("aria-label", re.compile(r"^Stop Autopilot \(on until "))
+    await expect(page.locator(".toast").last).to_contain_text("Autopilot on until ")
+    await expect(page.locator("#sidebar")).to_contain_text("Autopilot until ")
+    said = page.locator("#autopilot-said[role=status]")
+    await expect(said).to_have_text(re.compile(r"^Autopilot is on until .*: 0 done"))
+    # The captain at the wheel while it is on (unless something needs the owner: it salutes).
+    mood = await page.evaluate(
+        """async () => {
+          const { captainMood } = await import("/static/sidebar.js");
+          return [captainMood({ needs: 0, finished: 0, dots: [], autopilot: true }).join(": "),
+                  captainMood({ needs: 2, finished: 0, dots: [], autopilot: true })[0]];
+        }"""
+    )
+    assert mood[0].startswith("working: Autopilot until ") and mood[1] == "needs", mood
+    # Visually hidden, still read.
+    assert await said.evaluate("node => node.getBoundingClientRect().width") <= 1
+    # Stop is in the tab order, after the menu Focus has.
+    await stop.focus()
+    await expect(stop).to_be_focused()
+    # Below 1024 px: its time and Stop; the counts go.
+    await page.set_viewport_size({"width": 900, "height": 900})
+    await expect(meta.locator(".autopilot-counts").first).to_be_hidden()
+    await expect(stop).to_be_visible()
+    await page.set_viewport_size({"width": 700, "height": 900})
+    await expect(stop).to_be_visible()
+    await quiet_for(page, 400)
+    await page.screenshot(path=shots / "narrow-on.png")
+    await page.set_viewport_size({"width": 1280, "height": 900})
+    await stop.click()
+    await until(lambda: runtime.autopilot.run() is None, 10)
+    await expect(page.locator(".toast").last).to_contain_text("Autopilot stopped.")
+    await expect(opener).to_be_visible()
+    await expect(meta).to_have_count(0)
+    await expect(said).to_have_text("Autopilot is off.")
+    await expect(page.locator("#sidebar")).not_to_contain_text("Autopilot until ")
+    log("Autopilot: Home's menu by keyboard, its line and Stop, below 1024 px, Stop")
+
+    # Chat commands: answered by Chief of Staff, in the language they were written in; a near
+    # miss goes to the Router as any message.
+    composer = page.locator("#composer-input")
+    router = runtime.router_id()
+    await composer.fill("autopilot on")
+    await composer.press("Enter")
+    await until(lambda: runtime.autopilot.run() is not None, 10)
+    await expect(page.locator("#timeline")).to_contain_text(re.compile(r"Autopilot on until "))
+    # A run where nothing came up ended with one quiet line, not a card.
+    await expect(page.locator("#timeline")).to_contain_text("nothing came up")
+    await composer.fill("关 autopilot")
+    await composer.press("Enter")
+    await until(lambda: runtime.autopilot.run() is None, 10)
+    notices = [m["text"] for m in runtime.store.messages(router) if m["kind"] == "notice"]
+    assert any("自动驾驶" in text or "Autopilot" in text for text in notices[-1:]), notices[-3:]
+    owner = [m for m in runtime.store.messages(router) if m["kind"] == "owner"]
+    assert all(m["meta"].get("autopilot_command") for m in owner[-2:]), owner[-2:]
+    await composer.fill("autopilot on, please")
+    await composer.press("Enter")
+    await until(lambda: runtime.store.messages(router)[-1]["text"] == "autopilot on, please", 10)
+    assert runtime.autopilot.run() is None
+    assert not runtime.store.messages(router)[-1]["meta"].get("autopilot_command")
+    log("Autopilot: chat commands in English and Chinese; a near miss goes to the Router")
+    await context.close()
+
+    # A card it judges is its own for that minute (QA Q5): its task says so under Running,
+    # nothing of it under Needs you nor in its count; stopped, the card is the owner's, set
+    # aside with why. (Other rounds' cards may wait there too: its count is theirs.)
+    from chiefofstaff import ingress
+    from chiefofstaff.digest import needs
+
+    made = await call_tool(
+        runtime, "spawn_worker", router, title="Pick the session store",
+        instructions="Pick the session store", why_new="test",
+    )  # fmt: skip
+    asker = json.loads(made.text_result_for_llm)
+    await settle(runtime)
+    scoped = runtime.store.settings()  # (Its worker has no repo: every worker in scope.)
+    runtime.store.save_settings(scoped.model_copy(update={"autopilot_repos": []}))
+    await runtime.autopilot.start(None, by="home")
+    with ingress.through(ingress.PAGE):
+        await runtime.owner_send(asker["session_id"], "Postgres for v1, please.")
+    await settle(runtime)
+    await call_tool(
+        runtime, "ask_decision", asker["session_id"], question="Which store for sessions?",
+        options=[{"choice": "Postgres", "effect": "One database to run"},
+                 {"choice": "Redis", "effect": "Faster; one more service to run"}],
+    )  # fmt: skip
+    await until(lambda: bool(runtime.autopilot.deciding), 10)
+    [judged] = list(runtime.autopilot.deciding)
+    assert not [i for i in needs(runtime).items if i.get("draft", {}).get("id") == judged]
+    counted: str | None = ""
+    for width, scheme in ((1280, "light"), (800, "dark")):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        if width < 1024:  # One part at a time: Needs you's count (others' cards), then Tasks.
+            counted = await page.locator("#home-tabs [data-tab=needs] .count").text_content()
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        row = page.locator(f'#tasks-running .card.task[data-task="{asker["task_id"]}"]')
+        await expect(row).to_be_visible()
+        await expect(row).to_contain_text("Autopilot")
+        await expect(row).to_contain_text("Autopilot is looking at this")
+        await expect(row.get_by_role("button", name="Reply")).to_have_count(0)
+        await expect(page.locator(f'.card.task[data-task="{asker["task_id"]}"]')).to_have_count(1)
+        await expect(page.locator(f'#needs .card.draft[data-id="{judged}"]')).to_have_count(0)
+        await expect(
+            page.locator(f'#needs .card.task[data-task="{asker["task_id"]}"]')
+        ).to_have_count(0)
+        await quiet_for(page, 300)
+        await page.screenshot(path=shots / f"judging-{width}-{scheme}.png")
+        if width == 800:
+            break
+        await context.close()
+    await runtime.autopilot.stop(by="you", why="UI check")
+    # Given back, it is counted: one more than while it was judged.
+    await expect(page.locator("#home-tabs [data-tab=needs] .count")).to_have_text(
+        str(int(counted or 0) + 1)
+    )
+    await page.locator("#home-tabs [data-tab=needs]").click()
+    card = page.locator(f'#needs .card.draft[data-id="{judged}"]')
+    await expect(card).to_have_count(1)
+    await expect(card).to_contain_text("Set aside: Autopilot was stopped before it decided.")
+    await expect(
+        page.locator(f'#tasks-running .card.task[data-task="{asker["task_id"]}"]')
+    ).to_have_count(0)
+    await quiet_for(page, 300)
+    await page.screenshot(path=shots / "judging-stopped-800-dark.png")
+    await context.close()
+    await runtime.task_actions.cancel(asker["task_id"], learn=False)
+    await settle(runtime)
+    runtime.store.save_settings(scoped)
+    log("Autopilot: a card it judges is its own (Running, not counted); stopped, the owner's")
+
+    # A run that ended, and one on: its card, a row opening the record; the record by keyboard.
+    seeded = await seed_page(runtime)
+    long_title = "Accepted “" + "Make the nightly export resilient to partial outages " * 4 + "”"
+    runtime.autopilot.book.append(seeded["run"], "accepted", long_title, why={"rule": "verified"})
+    context = await browser.new_context(viewport={"width": 800, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator("#application")).to_be_visible()
+    # What it accepted says so under Recently finished, its entry a click away; never "you".
+    await page.locator("#home-tabs [data-tab=tasks]").click()
+    recent = page.locator("#tasks-recent")
+    await expect(recent.locator(":scope > summary")).to_have_attribute(
+        "data-tip", re.compile("results you or Autopilot accepted")
+    )
+    row = recent.locator(f'.card.task[data-task="{seeded["login"]["task_id"]}"]')
+    await row.locator(".head .title").click()
+    line = row.locator(".autopilot-accepted")
+    await expect(line).to_contain_text("Accepted by Autopilot")
+    await page.screenshot(path=shots / "accepted-row-800.png")
+    await line.get_by_role("button", name="Why").click()
+    login_entry = runtime.autopilot.accepted_entry(runtime.tasks.get(seeded["login"]["task_id"]))
+    entry_row = page.locator(f'.autopilot-record [data-entry="{login_entry}"]')
+    await expect(entry_row).to_be_visible()
+    await expect(entry_row.locator(".autopilot-line")).to_have_attribute("aria-expanded", "true")
+    await page.locator("#back-home").click()
+    await page.locator("#home-tabs [data-tab=chat]").click()
+    # (The seeded run's: the run stopped above has its own.)
+    card = page.locator(".card.autopilot-summary", has_text="Fix the flaky login test").first
+    await expect(card).to_contain_text("While you were away")
+    await expect(card.locator(".autopilot-group.waiting")).to_contain_text(
+        "“Push the migration to main?”: only you can allow that"
+    )
+    await card.get_by_role("button", name=re.compile("Accepted “Fix the flaky login test”")).click()
+    record = page.locator(".autopilot-record")
+    await expect(page.locator("#session-title")).to_have_text("Autopilot record")
+    first = runtime.autopilot.book.entries(run_id=seeded["earlier"], kinds=("accepted",))[0]
+    await expect(record.locator(f'[data-entry="{first["id"]}"]')).to_be_visible()
+    # Only the entry's run is open; the one on now opens by its summary. A long title wraps
+    # inside its row: nothing wider than the record.
+    await expect(record.locator(".autopilot-run").first).not_to_have_attribute("open", "")
+    await record.locator(".autopilot-run").first.locator("summary").click()
+    now_on = record.locator(".autopilot-run").first
+    await expect(now_on.locator(".autopilot-item", has_text="partial outages")).to_have_count(1)
+    width = await record.evaluate("node => node.scrollWidth - node.clientWidth")
+    assert width <= 0, width
+    await expect(record.locator(".autopilot-run").first).to_contain_text("partial outages")
+    await page.screenshot(path=shots / "record-800-long.png")
+    # Filters: a radio group; arrows move the choice, focus stays on it.
+    filters = record.locator(".autopilot-filters")
+    await expect(filters).to_have_attribute("role", "radiogroup")
+    everything = filters.get_by_role("radio", name="All")
+    await expect(everything).to_have_attribute("aria-checked", "true")
+    await everything.focus()
+    await page.keyboard.press("ArrowRight")
+    filters = record.locator(".autopilot-filters")
+    left = filters.get_by_role("radio", name="Left for you")
+    await expect(left).to_have_attribute("aria-checked", "true")
+    await expect(left).to_be_focused()
+    earlier = record.locator(".autopilot-run").nth(1)
+    await expect(earlier.locator(".autopilot-item")).to_have_count(1)
+    await expect(earlier.locator(".autopilot-item")).to_contain_text("Push the migration to main?")
+    await page.keyboard.press("ArrowLeft")
+    filters = record.locator(".autopilot-filters")
+    await expect(filters.get_by_role("radio", name="All")).to_be_focused()
+    # A row: a disclosure button. The entry it was opened at is unfolded (what, why, evidence);
+    # Enter folds it, and unfolds it again.
+    row = earlier.get_by_role("button", name=re.compile("Accepted “Fix the flaky login test”"))
+    await expect(row).to_have_attribute("aria-expanded", "true")
+    await expect(earlier.locator(".autopilot-detail")).to_contain_text("uv run pytest -q")
+    await row.focus()
+    await page.keyboard.press("Enter")
+    await expect(row).to_have_attribute("aria-expanded", "false")
+    await expect(earlier.locator(".autopilot-detail")).to_have_count(0)
+    await row.focus()
+    await page.keyboard.press("Enter")
+    await expect(row).to_have_attribute("aria-expanded", "true")
+    await expect(earlier.locator(".autopilot-detail")).to_contain_text("Chief's own run, offline")
+    # Copy as Markdown: the run, as text.
+    await earlier.get_by_role("button", name="Copy as Markdown").click()
+    await expect(page.locator(".toast").last).to_contain_text("Copied as Markdown.")
+    copied = await page.evaluate("navigator.clipboard.readText()")
+    assert "Fix the flaky login test" in copied and "Push the migration to main?" in copied, copied
+    # Change: a new decision card for the same question, under Needs you.
+    decided = earlier.locator(".autopilot-item", has_text="Which store for sessions?")
+    await decided.get_by_role("button", name="Change").click()
+    await expect(page.locator(".toast").last).to_be_visible()
+    changed = [
+        draft
+        for draft in runtime.store.drafts()
+        if draft["kind"] == "decision" and (draft["target"] or {}).get("changes")
+    ]
+    assert changed, "Change opened no card"
+    # Undo an acceptance: the task back to review, its row says so.
+    accepted = earlier.locator(".autopilot-item", has_text="Fix the flaky login test").first
+    await accepted.get_by_role("button", name="Undo").click()
+    await expect(page.locator(".toast").last).to_be_visible()
+    await expect(accepted).to_contain_text("(undone)", timeout=5000)
+    assert runtime.tasks.get(seeded["login"]["task_id"])["status"] != "done"
+    await page.locator("#back-home").click()
+    await expect(page.locator("#session-title")).to_have_text("Home")
+    # A link to an entry alone (as the Router's answers have them): that entry's run opens, the
+    # entry unfolded, though a newer run is on.
+    await page.evaluate(
+        """(id) => {
+          const link = Object.assign(document.createElement("a"), { href: `#autopilot/${id}`,
+            id: "autopilot-entry-link", textContent: "its entry" });
+          Object.assign(link.style, { position: "fixed", top: "8px", left: "40%", zIndex: 99 });
+          document.body.append(link);
+        }""",
+        first["id"],
+    )
+    await page.locator("#autopilot-entry-link").click()
+    await page.evaluate("document.querySelector('#autopilot-entry-link').remove()")
+    linked = page.locator(f'.autopilot-record [data-entry="{first["id"]}"]')
+    await expect(linked).to_be_visible()
+    await expect(linked.locator(".autopilot-line")).to_have_attribute("aria-expanded", "true")
+    await page.locator("#back-home").click()
+    log("Autopilot: its card opens its record; filters, rows, Copy, Change and Undo by keyboard")
+
+    # Off, the worker asks again what it decided (QA Q9): the owner's card says what it
+    # answered, its entry a click away; their answer changes it.
+    from autopilot_world import decision_card, spawned
+
+    asker = await spawned(runtime, "Pick the cache store")
+    first = decision_card(runtime, asker, "Which store for the cache?", ["Postgres", "Redis"])
+    book, run_id = runtime.autopilot.book, runtime.autopilot.run()["id"]
+    basis = [{"id": "message:1", "quote": "Postgres for v1"}]
+    decided = book.append(
+        run_id, "decided", "“Which store for the cache?” → Postgres",
+        subject=f"card:{first['id']}", task_id=asker["task_id"],
+        why={"rule": "owner-basis", "basis": basis},
+    )  # fmt: skip
+    book.decide(run_id=run_id, entry_id=decided["id"], card_id=first["id"],
+                question="Which store for the cache?",
+                options=[{"choice": "Postgres"}, {"choice": "Redis"}], choice="Postgres",
+                basis=basis, askers=first["target"]["askers"])  # fmt: skip
+    runtime.store.update_draft(first["id"], status="answered", outcome="Decided by Autopilot")
+    await runtime.autopilot.stop(by="you", why="UI check")
+    await settle(runtime)
+    await call_tool(
+        runtime, "ask_decision", asker["session_id"], question="Cache store: Postgres or Redis?",
+        options=[{"choice": "Postgres", "effect": "One database to run"},
+                 {"choice": "Redis", "effect": "Faster; one more service to run"}],
+    )  # fmt: skip
+    await settle(runtime)
+    [asked] = [d for d in runtime.store.drafts() if d["kind"] == "decision"
+               and d["target"].get("autopilot_earlier")]  # fmt: skip
+    earlier_entry = asked["target"]["autopilot_earlier"]["entry"]
+    for width, scheme in ((800, "light"), (1280, "dark")):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        if width < 1024:
+            await page.locator("#home-tabs [data-tab=needs]").click()
+        card = page.locator(f'#needs .card.draft[data-id="{asked["id"]}"]')
+        line = card.locator(".autopilot-earlier")
+        await expect(line).to_contain_text(
+            re.compile(r"^Autopilot answered this at .+ \(“Postgres”\)\. Your answer changes it\.")
+        )
+        await expect(card.locator(".question")).to_have_text("Cache store: Postgres or Redis?")
+        await quiet_for(page, 300)
+        await card.screenshot(path=shots / f"asked-again-{width}-{scheme}.png")
+        if width == 1280:
+            break
+        await context.close()
+    await line.get_by_role("button", name="Why").click()
+    entry_row = page.locator(f'.autopilot-record [data-entry="{earlier_entry}"]')
+    await expect(entry_row).to_be_visible()
+    await page.locator("#back-home").click()
+    log("Autopilot: off, a choice it decided asked again: the owner's card says what it answered")
+    await runtime.autopilot.start(None, by="home")  # (On again: unticking ends it, below.)
+    await expect(page.locator("#session-meta .autopilot-meta")).to_have_count(1)
+
+    # Unticked: the run ends, everything of it goes from the page, its record stays.
+    old = runtime.store.settings()
+    new = old.model_copy(update={"autopilot": False})
+    runtime.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    await expect(page.locator("#session-actions .menu-wrap.autopilot")).to_have_count(0)
+    await expect(page.locator(".autopilot-meta")).to_have_count(0)
+    await expect(page.locator("#sidebar")).not_to_contain_text("Autopilot until ")
+    assert runtime.autopilot.book.open_runs() == []
+    found = await page.request.get(f"{BASE}/api/autopilot/record", headers={"x-chief-key": TOKEN})
+    assert found.status == 200, found.status
+    await context.close()
+    log("Autopilot: unticked, it ends and goes from the page; its record stays")
 
 
 if __name__ == "__main__":
