@@ -89,6 +89,9 @@ asks you there, takes your replies with no emoji, and posts the outcome.
   `CHIEFOFSTAFF_SLACK_CHANNELS`: Chief of Staff then reads, takes over and posts only in those
   channels (and your own DM). For trying it in a channel of your own.
 
+The docs say it plainer: the README, a concise guide, a restructured reference with a *Security
+details* section, a rewritten ARCHITECTURE.md and a shorter SECURITY.md.
+
 ## 0.1.62 (2026-11-29)
 
 A fix for 0.1.61's receipts: a test run whose output is redirected verifies a criterion again.
