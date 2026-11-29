@@ -340,6 +340,26 @@ def step_host(value: object) -> object:
 StepHost = Annotated[str, BeforeValidator(step_host)]
 
 
+def slack_channel(value: object) -> object:
+    """A Slack conversation by its id ("C0123ABC"), its link (…/archives/C0123ABC…) or its
+    mention ("<#C0123ABC|cos-test>")."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    found = re.search(r"/archives/([CDG][A-Z0-9]{2,})", text) or re.fullmatch(
+        r"<?#?([CDG][A-Z0-9]{2,})(?:\|[^>]*)?>?", text
+    )
+    if not found:
+        raise ValueError(
+            f"Watch only these channels: {value} is not a Slack channel id (like C0123ABCD): "
+            "copy it from the channel's details, or paste a link to the channel."
+        )
+    return found.group(1)
+
+
+SlackChannel = Annotated[str, BeforeValidator(slack_channel)]
+
+
 class RepositoryChoices(StrictModel):
     """What the owner chose for one repository's shepherd steps."""
 
@@ -399,6 +419,17 @@ class Settings(StrictModel):
     # A reply in the thread of a message the owner reacted to with it goes out at once (their
     # own reaction only; any other send still waits for their OK).
     slack_delegate_reply: bool = True
+    # With it, that thread is the owner's conversation with Chief of Staff (conversations.py):
+    # acknowledged, asked in (or in their own DM when others are there), answered; their later
+    # replies there need no emoji.
+    slack_threads: bool = True
+    # Chief of Staff's messages in Slack start with "🤖 Chief of Staff: ": "auto" on messages
+    # to the owner themself (their own DM, a thread only they wrote in), never on replies to
+    # others; "always"; "never".
+    slack_header: Literal["auto", "always", "never"] = "auto"
+    # Watch only these Slack conversations (ids: C…, G…, D…); empty: all of Slack. Nothing is
+    # read, handed over or posted anywhere else (but the owner's own DM).
+    slack_channels: list[SlackChannel] = Field(default_factory=list, max_length=20)
     github_enabled: bool = False
     github_repos: list[Repository] = Field(default_factory=list, max_length=10)
     # More for workers than Copilot finds by itself (the owner's plugins, skills and MCP
@@ -484,7 +515,7 @@ class Settings(StrictModel):
     # Turns it continues run with the Ask-first checks, whatever worker_yolo says.
     autopilot_ask_first: bool = True
 
-    @field_validator("step_hosts")
+    @field_validator("step_hosts", "slack_channels")
     @classmethod
     def unique_hosts(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(value))

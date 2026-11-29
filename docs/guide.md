@@ -232,14 +232,32 @@ arrived.
 4. Settings → Connections → *Slack*: paste the token, turn on *Watch Slack*, save. The token is
    kept in your OS keychain (or set `CHIEFOFSTAFF_SLACK_USER_TOKEN`).
 
+The app's scopes are read-only but for `chat:write`. `reactions:read` lets Chief of Staff see
+who reacted, so a 🤖 is picked up within seconds anywhere. **Installed the app before 0.1.63?**
+Add it: your app's *OAuth & Permissions* → *User Token Scopes* → add `reactions:read` →
+reinstall → paste the new token in Settings if it changed. Without it everything still works: a
+🤖 is picked up within seconds in your own DM (and channels only you are in), and within a few
+minutes elsewhere.
+
 Messages that need a reply get one **drafted in your voice**, on a card with *Send*; nothing goes
 out until you approve it. Messages that need work become tasks.
 
 **Delegate by reaction.** React 🤖 to any Slack message, yours or someone else's, in any channel,
-to hand it over. The Router treats it as your request, and when the author is waiting, the worker
-replies in that thread with the outcome: your reaction is your OK for that one reply (it falls
-back to a card when someone wrote in the thread since, or the reply looks like it holds a
-secret). Write a note to yourself and react to it to delegate from your phone.
+to hand it over. The Router treats it as your request. Write a note to yourself and react to it
+to delegate from your phone. Your own messages are never taken as requests without it. It's
+picked up within seconds.
+
+**The thread is your conversation.** Your reaction is your OK for that thread: once a task is on
+it, Chief of Staff says so there, asks there what the task needs from you (numbered options and
+its recommendation: reply "2", the option's words, or your own words; "B1" when several are
+open), and posts the outcome. Your later replies in the thread need no emoji; only yours count,
+never anyone else's. When others are in the thread, questions come to your own Slack DM instead,
+with a link. An answer settles the same card Home shows, wherever you answer first. What it
+tells you is short and plain; what it posts as you to others is in your own Slack style. Replies
+to others fall back to a card when someone wrote since, or one looks like it holds a secret or
+doesn't read like you.
+*Start Chief of Staff's messages with its name* (Automatic: on messages to you, not on replies to
+others) and *Watch only these channels* are in Settings → Connections → Slack.
 
 No Slack app? A watch can read Slack through a tool your agent already has (see
 [Watches](#watches)). More: [Reference → Slack](reference.md#slack).

@@ -191,16 +191,21 @@ def slack_messages(text: str) -> dict[str, list[str]]:
 # The first line of a Slack event (SlackSource.poll_once): the ts of each new message in it.
 NEW_TS = re.compile(r"\(new ts: ([\d., ]+)\)")
 SLACK_EVENT = re.compile(r'<message from="slack" type="event"[^>]*>\n(.*?)\n</message>', re.DOTALL)
+# The messages the owner handed over with their delegate emoji (SlackSource.poll_delegated).
+SLACK_DELEGATED = re.compile(
+    r'<message from="slack" type="delegated"[^>]*>\n(.*?)\n</message>', re.DOTALL
+)
 
 
-def slack_asked(prompt: str) -> list[dict]:
+def slack_asked(prompt: str, delegated: bool = False) -> list[dict]:
     """The new Slack messages of the Slack events in what the Router received, in order: each
     one's channel, ts, thread ("" for none) and quoted text. Each by its own permalink line, not
     one written in a message's text (quoted there with "> "): one whose ts is linked to two
-    places (Slack's earlier format did not quote it) is left out."""
+    places (Slack's earlier format did not quote it) is left out. `delegated`: those the owner
+    handed over instead."""
     found: dict[str, dict] = {}
     unsure: set[str] = set()
-    for body in SLACK_EVENT.findall(prompt):
+    for body in (SLACK_DELEGATED if delegated else SLACK_EVENT).findall(prompt):
         first = NEW_TS.search(body.split("\n", 1)[0])
         stamps = {stamp.strip() for stamp in first.group(1).split(",")} if first else set()
         current: dict | None = None

@@ -96,9 +96,10 @@ replacement = '](https://github.com/evanl666/chiefofstaff/blob/main/\1)'
 [tool.hatch.build.targets.wheel]
 packages = ["src/chiefofstaff"]
 
-# The README's pictures and clip are shown from GitHub (on PyPI too): not in the source archive.
+# The README's pictures and clip are shown from GitHub (on PyPI too): not in the source archive;
+# nor private design notes kept in a working copy (never committed).
 [tool.hatch.build.targets.sdist]
-exclude = ["docs/images"]
+exclude = ["docs/images", "docs/design"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

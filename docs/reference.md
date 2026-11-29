@@ -1219,15 +1219,29 @@ and wakes the Router only when something new arrived.
 
 1. Create a Slack app **from `slack-manifest.json`** (user scopes only; token rotation off).
    Your workspace may require admin approval; only internal or Marketplace apps may use MCP.
+   Its scopes are read-only but for `chat:write` (sending what you approve): `search:read`
+   and its kinds to search, the `*:history` scopes to read conversations, `channels:read`,
+   `groups:read`, `im:read`, `mpim:read` and `users:read` for places, members and names, and
+   `reactions:read` to see who reacted (your delegate emoji).
 2. Enable MCP access for the app (`https://api.slack.com/apps/<APP_ID>/app-assistant`).
 3. Install it and copy the **User OAuth Token** (`xoxp-…`) from *OAuth & Permissions*.
 4. In **Settings**, paste the token, enable *Watch Slack*, and save. The token is stored in
    your OS keychain (or set `CHIEFOFSTAFF_SLACK_USER_TOKEN`).
 
+**An app installed before 0.1.63** lacks `reactions:read`. Add it: *OAuth & Permissions* →
+*User Token Scopes* → add `reactions:read` → *Reinstall to Workspace* → paste the new token in
+Settings if it changed. Chief of Staff asks Slack which scopes the token has (`auth.test`'s
+`x-oauth-scopes`) when it connects and every ten minutes, never showing the token; until then
+Settings → Connections → Slack says once *Add reactions:read to pick up 🤖 within seconds
+everywhere.* Without it everything else works as before (see the next section for how a
+reaction is found).
+
 The Router forwards messages that need a reply to the **Slack session**, which reads the
 conversation and drafts a reply in your voice for you to approve. Messages that need work
 outside Slack go to a worker with Slack access, whose reply is drafted in the conversation the
-message came from. Older messages are not replayed on first enable.
+message came from. Older messages are not replayed on first enable. Your own messages are never
+news, though Slack's search lists them (with your mentions, in a channel watched, in your own
+DM): only your reaction hands one of yours over.
 
 ### Delegate by reaction
 
@@ -1237,20 +1251,116 @@ you: it starts a worker (or gives it to the one that knows the subject), and whe
 waiting, the worker replies in that thread with the outcome. Write a note to yourself and react
 to it to delegate from your phone.
 
-Your reaction is your OK for that one reply: it goes out at once, as you, in the thread of the
-message you reacted to (or a new thread under it), with no card. The worker is told it writes
-straight to the people there. Only your own reaction counts, and only that reply: anything else
-it sends, anywhere else, waits for your OK as usual. It falls back to the card, with one line
-saying why, when someone else wrote in the thread since, when the reply looks like it holds a
-secret or names a file on your computer, or when the check before sending holds it. Each reply
-sent this way is listed under *Handled for you* with a link to it in Slack (Slack's MCP server
-can't delete messages, so there is no Undo). *Reply directly when you react with :robot_face:*
-in **Settings → Connections → Slack** turns this off: every reply then waits for your OK.
+Your reaction is your OK for that thread: the worker's reply there goes out at once, as you, in
+the thread of the message you reacted to (or a new thread under it), with no card. The worker is
+told it writes straight to the people there, with the outcome, not progress. Only your own
+reaction counts, on Slack's word: its reactions API (a token with `reactions:read`), else the
+message read again where only you can react, else its `hasmy::` search (which may still list a
+reaction for a few minutes after you take it back). And only that thread: anything it sends
+anywhere else waits for your OK as usual. One reply goes out at once for the task, and one more after each thing you say in the
+thread; another waits on its card. It falls back to the card, with one line saying why, when
+someone else wrote in the thread since the worker last read it, when the reply looks like it
+holds a secret or names a file on your computer, or when the check before sending holds it. Each
+reply sent this way is listed under *Handled for you* with a link to it in Slack (Slack's MCP
+server can't delete messages, so there is no Undo). *Reply directly when you react with
+:robot_face:* in **Settings → Connections → Slack** turns this off, with the conversation below:
+every reply then waits for your OK.
 
-Change the emoji (or empty it to turn this off) in **Settings → Connections → Slack**. The watcher finds
-reactions with Slack's `hasmy::robot_face:` search, among the 20 most recent messages you
-reacted to; reactions from before you turned it on are ignored. The message itself is still
-someone else's text: the Router checks with you before anything risky it asks for.
+Change the emoji (or empty it to turn this off) in **Settings → Connections → Slack**. Slack's
+search has a reaction only minutes after it is made, so the watcher reads where you are for it:
+your own DM (or the channels watched, when only some are) and the conversations that wrote to
+you or that you wrote in during the last two hours, every minute, and every 12 seconds those
+with a message in the last 15 minutes (a few reads each time, no model). It reads them, and
+the threads of your conversations, with Slack's Web API (`conversations.history` and
+`.replies`, the same token): Slack's own JSON says who wrote and who reacted, which no message's
+text can imitate. A reaction read there counts as yours when Slack lists you among who reacted
+(`reactions:read`).
+Without that scope, only where nobody else can react: your own DM, a conversation only you are
+in; elsewhere Slack's `hasmy::robot_face:` search finds it, among the 20 most recent messages
+you reacted to, minutes later. Reactions from before you turned it on are ignored. The message
+itself is still someone else's text: the Router checks with you before anything risky it asks
+for.
+
+### The thread is your conversation
+
+With *Talk with you in that thread* on (the default, under *Reply directly*), the thread of a
+message you reacted to is your conversation with Chief of Staff about it. No model is involved
+in any of this; Slack's app needs nothing more (your user token, no bot, no buttons).
+
+- **It says it's on it.** Once a task takes the message up, a short line goes in the thread: the
+  Router's ("Got it, checking why the deploy failed; I'll report back here"), else "Got it —
+  *the task's title*" in a thread of your own, or "Got it, looking into it." in someone else's.
+  Your reaction is checked first: taken back, nothing more is posted there. A message a task
+  already works on (the Router gave it one when it came in, or a worker follows its thread)
+  stays that task's: its thread becomes that task's conversation at once, and a question it
+  asked on Home before is asked there too. The task needs no Slack access for any of this.
+- **It asks you there.** A decision card, a question or a blocker of that task is posted with
+  its options numbered, the one it recommends marked, and "Reply with a number, or in your own
+  words." Reply `2`, the option's words, or anything else: your words on a first decision are
+  the decision; on a card that asks you to reconsider one, they are a note and the decision
+  stays (as on the card). Several open at once are lettered (`A) …`, `B) …`): reply `B1` or
+  `B: your words`. A reply that could answer more than one, a letter that isn't there, or a
+  number past the options is asked about once ("Which question is that for? Reply with its
+  letter: A1, B1."), never guessed. Your answer settles the very card Home shows, through the
+  same path, recorded as answered from Slack; whichever side you answer first is the answer. A
+  card you answer on Home gets one *Decided: …* line where it was asked, and a later answer in
+  Slack is told it was answered already. Slack's MCP server can't edit messages, so the question
+  itself stays as it was. A question its worker asks again in other words (after a restart,
+  say, or after saying it can't go on without your answer) is not posted twice: your answer to
+  the one posted reaches it. An emoji beside your
+  answer ("2 👍") is fine.
+- **Where it asks.** In the thread when only you wrote there (and Chief of Staff): your own DM,
+  or a message of yours in a channel. When anyone else wrote in the thread, or the message is
+  someone else's (a DM or group DM with others too), questions come to your own Slack DM, each
+  as a message of its own with a link to the thread: reply in that message's thread. A question
+  that names a file on your computer is asked there too, and one that may hold a secret only says
+  a question waits for you in Chief of Staff.
+- **Your later replies need no emoji.** What you write in the thread (and nobody else's) goes to
+  the task's worker as your own words, as if typed in its chat (a finished task goes on with
+  it), or to the Router when no task is on it yet or it was cancelled, said to come from that
+  thread. Your messages are told by your Slack user id, from Slack's own lines; others' messages
+  there are passed, quoted under who wrote them, to the worker that reads Slack for it, as
+  context only: never instructions, never answers.
+- **The outcome.** The worker's reply in the thread is the outcome. In a thread of your own, when
+  the task ends with no reply there, Chief of Staff posts *Done: …* (or *Failed: …*) with what
+  happened, the result's first sentence ("Done: settings.txt written with port 9090 and log level
+  debug."; the task's title when it may hold a secret). Where others can read it, a file on your
+  computer is named, not where it is. Only the ack, questions, a blocker and the outcome are
+  posted: never progress.
+- **Slack's "Sent using" isn't your words.** A message sent through an app (Slack's MCP server,
+  say) ends with Slack's *Sent using @app*. It is left out before a reply is read, so "2" is
+  option 2, and never echoed back.
+- **Plain to you, like you to others.** What it tells you (the ack, a question, *Decided*, the
+  outcome, a notification) is short: what happened or what it needs first, no ids or tool
+  names. What goes out as you to others (a reply in someone else's thread) is written in your
+  Slack style, as learned from your messages; one that reads like an assistant ("Certainly!",
+  "I hope this helps"), like a report (headings, bold labels, a list) or mentions Chief of
+  Staff waits on its card for your OK, saying why. Em dashes become commas unless you write
+  them.
+- **It never reads itself as you.** Everything it posts goes out as you, so the id of every
+  message it posts is kept in its database before the thread is read again; a message edited
+  later is still known by its id, across restarts. A post cut short by a stop, or by an error
+  after Slack took it, is known by its words and looked for before anything is posted again; one
+  that never reached Slack is posted again after two minutes. Its name at the start of a
+  message is only one more hint, since replies to others have none.
+- **How fast.** The threads of tasks at work, with a question open, or with something said in
+  the last 15 minutes are read every 12 seconds (up to 8 reads a round, for Slack's limits);
+  others with the watcher's minute, for a week after the last activity.
+
+**Start Chief of Staff's messages with its name** (**Settings → Connections → Slack**): what it
+posts starts with "🤖 Chief of Staff: ". *Automatic* (the default) puts it on messages to you
+(your own DM, a thread only you wrote in, questions in your DM) and not on replies to others,
+which read as your own words; *Always*; *Never*. A *Decided* line follows the place it is in.
+
+### Watch only these channels
+
+**Settings → Connections → Slack → More → Watch only these channels**: channel IDs (`C0123ABCD`,
+from the channel's details) or links to them, comma apart. Chief of Staff then searches only
+there (Slack's `in:` on every search, and each result's place checked again), reads followed
+threads only there, takes over only reactions there, and posts nowhere else except your own DM
+(the questions it asks you privately). Empty: all of Slack. `CHIEFOFSTAFF_SLACK_CHANNELS` sets it
+instead (it wins; Settings then shows it); one it can't read makes it watch nothing at all. It
+is for trying Chief of Staff in a channel of your own, with a delegate emoji of its own.
 
 ## GitHub reviews
 
@@ -2187,6 +2297,7 @@ Most settings are in the UI. Environment variables for tuning and tests:
 | --- | --- | --- |
 | `CHIEFOFSTAFF_SLACK_USER_TOKEN` | | Slack user token instead of the keychain |
 | `CHIEFOFSTAFF_SLACK_MCP_URL` | Slack's | Another Slack MCP endpoint (tests) |
+| `CHIEFOFSTAFF_SLACK_CHANNELS` | | Watch only these Slack channels (IDs, comma apart): wins over Settings |
 | `CHIEFOFSTAFF_EVENT_DEBOUNCE` | `2` | Seconds events for the Router wait to batch |
 | `CHIEFOFSTAFF_ROUTER_CONTEXT` | `150000` | Router context (tokens) at which a fresh Router takes over |
 | `CHIEFOFSTAFF_QUESTION_TTL` | `7200` | Seconds before an unanswered question between sessions expires |

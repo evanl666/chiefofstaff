@@ -105,6 +105,7 @@ class App:
         env = {
             **os.environ,
             "CHIEFOFSTAFF_SLACK_MCP_URL": f"http://127.0.0.1:{SLACK_PORT}/mcp",
+            "CHIEFOFSTAFF_SLACK_API_URL": f"http://127.0.0.1:{SLACK_PORT}/api",
             "CHIEFOFSTAFF_SLACK_USER_TOKEN": SLACK_TOKEN,
             **WATCHDOG_ENV,
             **self.extra_env,
@@ -584,19 +585,23 @@ async def scenario_delegate(app: App, workspace: Workspace):
     assert len(delegated) == 1, messages
 
     # The owner's own reaction asked for no OK (0.1.53): the reply goes out at once, in Bob's
-    # thread, with no card; one line under Handled for you says so.
+    # thread, with no card; one line under Handled for you says so. (Since 0.1.62 the thread is
+    # a conversation: an ack comes first there, the reply with the result after it.)
     async def replied():
         return next(
             (
                 m
                 for m in workspace.sent
-                if m["channel"] == "C0DEPLOYS" and m["thread_ts"] == request["ts"]
+                if m["channel"] == "C0DEPLOYS"
+                and m["thread_ts"] == request["ts"]
+                and "391" in m["text"]
             ),
             None,
         )
 
     sent = await wait_for("the reply to Bob, sent at once in his thread", replied, 600, app)
-    assert "391" in sent["text"], sent["text"]
+    acks = [m for m in workspace.sent if m["thread_ts"] == request["ts"] and m is not sent]
+    assert len(acks) <= 1 and not any(m["text"].startswith("\U0001f916") for m in acks), acks
     assert "/Users/" not in sent["text"] and "~/" not in sent["text"], sent["text"]
     state = await app.get("/api/state")
     cards = [

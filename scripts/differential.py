@@ -1432,6 +1432,94 @@ FEATURES["share_links"] = Feature(
     ],
 )
 
+# Slack thread conversations (0.1.62, conversations.py): a thread the owner reacted in is their
+# conversation with Chief of Staff, on by default with Reply directly, so compared switched off
+# against the baseline. Unconditional: the Router's rule on delegated messages (its `ack` line
+# and the conversation) and its `ack` field of spawn_worker and message_session; the header's
+# menu and Watch only these channels in Settings → Connections → Slack, at their defaults. The
+# script hands no message over, so on, only its line differs. (The rule's line it goes on from,
+# as the baseline wrote it, too: --copilot-alone compares without delegate_reply's allowance.)
+SLACK_THREADS_LINES = (
+    "^(?:"
+    + "|".join(
+        re.escape(line)
+        for line in (
+            "  there (the owner approves it, or it goes out at once when they let it). Pass `ack` with the",
+            "  task: a few words, in the thread's language, that Chief of Staff posts there at once (what",
+            '  will happen: "Got it: asking you the port, then the log level."). In a thread others are in,',
+            "  it goes out as the owner's own words: say it as they would. Its thread is then the owner's",
+            "  conversation about it: what the task",
+            "  asks them reaches them there, and their later messages in it reach its worker (or you,",
+            "  said to come from that thread) as their own words; others' messages there are only context.",
+            "  One a task already works on (asked here, or in Slack before) stays that task's: tell it with",
+            "  message_session, never a new worker for it. Its thread is then that task's conversation, and",
+            "  Chief of Staff posts there for it: no Slack access is needed (only to reply to others).",
+            '- Every word for the owner (a reply, notify_owner, an ack): short sentences, what happened or what you need from them first; no filler, no restating their request, no ids or tool names ("Log level: info or debug?", not "Log level question (separate from the port): info or debug?").',
+            '  arrives as from="owner" type="decision". Word what you ask the owner as they read it at a',
+            '  glance, often in Slack: short sentences, what happened or what you need from them first; no filler, no restating their request, no ids or tool names ("Log level: info or debug?", not "Log level question (separate from the port): info or debug?").',
+            "  there (the owner approves it, or it goes out at once when they let it).",
+            '  arrives as from="owner" type="decision".',
+        )
+    )
+    + ")$"
+)
+FEATURES["slack_threads"] = Feature(
+    off={"slack_threads": False},
+    on={"slack_threads": True},
+    allow_off=[
+        Allow("its setting, off", setting="slack_threads", value=False),
+        Allow(
+            "Chief of Staff's name on its messages: Automatic", setting="slack_header", value="auto"
+        ),
+        Allow("Watch only these channels: all of Slack", setting="slack_channels", value=[]),
+        Allow(
+            "their fields in Settings → Connections → Slack",
+            data=r"^page\.settings\.fields\.slack_(?:threads|header|channels)$",
+        ),
+        Allow(
+            "its line under Reply directly, the header's menu, and Watch only these channels "
+            "(in More) in Settings → Connections → Slack",
+            element="#settings-dialog .slack-threads, #settings-dialog label:has(> "
+            "select[name=slack_header]), #settings-dialog label:has(> input[name=slack_channels])",
+            views=r"^settings-connections-",
+        ),
+        Allow(
+            "the Router's rule on delegated messages (the ack line, the thread as the owner's "
+            "conversation, a task at work keeping it), and words for the owner short and plain "
+            "(the Router's and the workers' rule)",
+            data=r"\.system_message\.content$",
+            lines=SLACK_THREADS_LINES,
+        ),
+        Allow(
+            "the Router's `ack` for a task on a message the owner handed over (spawn_worker, "
+            "message_session)",
+            data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack$",
+        ),
+        Allow(
+            "Watch only these channels, set by CHIEFOFSTAFF_SLACK_CHANNELS: none, in the state",
+            data=r"\./api/state\.slack\.channels_env$",
+            value=[],
+        ),
+        Allow(
+            "whether the token reads who reacted (reactions:read), in the state: not known with "
+            "the script's Slack (no Web API)",
+            data=r"\./api/state\.slack\.reactions_read$",
+            value=None,
+        ),
+        Allow(
+            "the conversations that wrote to the owner lately, kept to read for their reaction",
+            data=r"\.db\.kv\.slack_places$",
+        ),
+    ],
+    allow_on=[
+        Allow(
+            "its line under Reply directly in Settings → Connections → Slack, checked",
+            element="#settings-dialog .slack-threads",
+            views=r"^settings-connections-",
+        ),
+    ],
+)
+
 # What another coding agent would leave if it were used while off: its CLI run, its modules.
 AGENT_MODULES = (
     "chiefofstaff.backend_codex",

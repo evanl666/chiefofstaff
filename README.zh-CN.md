@@ -120,7 +120,7 @@ uv tool install chiefofstaff && chiefofstaff       # 或者：pipx install chief
 
 **要花钱吗？** 它本身不收费。每个 agent 的用量算在你在那边的订阅里：Home 上显示每个任务用了多少 Copilot credits，Usage 里有每个 agent 的用量。
 
-**它会以我的名义发消息或合并吗？** 只在你同意时。回复、review 和合并都要你在卡片上点头才会发生；任何 worker 自己都做不了，在哪个 agent 上都一样。唯一的例外由你自己决定：在 Slack 消息上点 🤖，就等于同意它在那个讨论串里回一条。
+**它会以我的名义发消息或合并吗？** 只在你同意时。回复、review 和合并都要你在卡片上点头才会发生；任何 worker 自己都做不了，在哪个 agent 上都一样。唯一的例外由你自己决定：在 Slack 消息上点 🤖，就等于同意它在那个讨论串里跟进（说一声收到、在那里问你、贴出结果）。
 
 **三个 agent 都要装吗？** 不用，任意一个就够。更多的可以在 Settings → Agents & models 里加，单个任务用 `@codex` 或 `@claude` 指定。
 

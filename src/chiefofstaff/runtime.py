@@ -91,6 +91,7 @@ from .backend import COPILOT as COPILOT_CAPS
 from .bus import Bus
 from .checks import Checks
 from .connector import Connector
+from .conversations import Conversations
 from .decisions import Decisions
 from .delivery import Delivery, TooLargeError
 from .digest import digest, needs, task_words
@@ -1026,6 +1027,8 @@ class Runtime:
         self.watchdog = Watchdog(self)
         self.abilities = Abilities(self)
         self.connector = Connector(self)
+        # A Slack thread the owner handed over is their conversation with it (conversations.py).
+        self.conversations = Conversations(self)
         self.storage = Storage(self)
         # Which Copilot sessions a worker or a script made, not the owner (provenance.py).
         self.provenance = Provenance(
@@ -1105,6 +1108,7 @@ class Runtime:
             self.send.open()
         await self.habits.start()
         await self.connector.start()
+        await self.conversations.start()
         self.background(self.abilities.sync())
         self.task_actions.arm_scheduled()
         if self.store.settings().worker_sandbox and self.sandbox_host:
@@ -1317,6 +1321,7 @@ class Runtime:
             await source.stop()
         await self.habits.stop()
         await self.connector.stop()
+        await self.conversations.stop()
         await self.claude_setup.stop()
         await self.setups.stop()  # (A sign-in, install or update left running: ended.)
         # Every agent's processes end before Chief of Staff does (each in a few seconds; at once,
@@ -11683,8 +11688,10 @@ class Runtime:
                     handed := self.store.get(f"delegated:{key.removeprefix('slack:')}")
                 ):
                     # The thread of a message the owner handed over with their delegate emoji:
-                    # this task's reply there may go out at once (Drafts.handed_over).
+                    # this task's reply there may go out at once (Drafts.handed_over), and the
+                    # thread is its conversation with the owner.
                     self.store.set(f"delegatedtask:{task_id}:{key}", handed)
+                    self.conversations.bind(task_id, session_id, key)
             if key.startswith("slack:"):
                 for prefix in ("slackfail", "slackskip"):
                     self.store.set(f"{prefix}:{key}", "0")
@@ -12741,6 +12748,8 @@ class Runtime:
                 **self.slack.status,
                 "token_saved": bool(self.slack.tokens.get()),
                 "token_source": self.slack.token_source(),
+                # Watch only these channels, when CHIEFOFSTAFF_SLACK_CHANNELS says so (it wins).
+                "channels_env": self.slack.channels_env(),
             },
             "github": self.github.status,
             "closed": [self.view(row) for row in self.workers.recently_closed(20)],

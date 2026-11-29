@@ -19,6 +19,7 @@ from .envelope import short, wrap
 from .learning import SENSITIVE
 from .models import DraftDecision, OkItem
 from .peers import clip
+from .prompts import TO_OWNER_RULE, VOICE_RULE
 from .roles import ROUTER, SLACK, WORKER
 from .sources.github import REVIEW_EVENTS, MergePending, StackBelow, UnsureError, merge_refusal
 from .sources.slack import describe, message_keys, plain
@@ -60,6 +61,40 @@ SECRET = re.compile(
 )
 # Nor a file on this computer ("~/work/notes.md", "/Users/…", "C:\Users\…"): its readers have none.
 LOCAL_PATH = re.compile(r"(?:^|[\s(`'\"])(?:~/|/Users/|/home/|[A-Za-z]:\\Users\\)\S")
+# A reply that would not read like the owner, to others: an assistant's phrases, a report's
+# layout (headings, bold labels, a list), Chief of Staff's own workings.
+AI_PHRASES = re.compile(
+    r"\b(?:certainly|great question|i hope this helps|happy to help|i'd be happy to|as an ai|"
+    r"let me know if you have any (?:other |further |more )?questions|in summary|to summarize)\b",
+    re.IGNORECASE,
+)
+REPORT_LAYOUT = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*\n]+\*\*)", re.MULTILINE)
+LISTED = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S", re.MULTILINE)
+WORKINGS = re.compile(
+    r"\b(?:chief of staff|draft_slack_reply|ask_decision|ask_user|spawn_worker|"
+    r"(?:task|session) [0-9a-f]{6,})\b",
+    re.IGNORECASE,
+)
+DASH = re.compile(r"\s*\u2014\s*")
+
+
+def not_like_the_owner(text: str) -> str:
+    """Why a reply posted as the owner, to others, would not read like them ("" when it does):
+    it waits on its card for their OK then, never posted as a worker wrote it."""
+    if found := AI_PHRASES.search(text):
+        return f"it doesn't read like you (\u201c{found.group(0)}\u201d)"
+    if REPORT_LAYOUT.search(text) or len(LISTED.findall(text)) >= 3:
+        return "it reads like a report, not like you"
+    if WORKINGS.search(text):
+        return "it mentions Chief of Staff's own workings"
+    return ""
+
+
+def undashed(text: str) -> str:
+    """Em dashes as commas, for an owner who writes none (punctuation only)."""
+    return DASH.sub(", ", text)
+
+
 # A message the owner handed over with their delegate emoji is answered at once for a week.
 HANDED_DAYS = 7
 
@@ -487,11 +522,13 @@ class Drafts:
             handed = json.loads(self.store.get(f"delegated:{channel}:{root}") or "{}")
         except ValueError:
             return None
+        conversing = self.runtime.conversations.may_reply(channel, root)
         if (
             not handed
             or handed.get("emoji") != settings.slack_delegate_emoji
-            or handed.get("replied")
-            or time.time() - float(handed.get("at") or 0) > HANDED_DAYS * 86400
+            # One reply; in the owner's conversation there, one more for each thing they said.
+            or (handed.get("replied") and not conversing)
+            or (time.time() - float(handed.get("at") or 0) > HANDED_DAYS * 86400 and not conversing)
         ):
             return None
         task = target.get("task_id") or ""
@@ -540,9 +577,10 @@ class Drafts:
                 or {ts, handed.get("root")} & linked
             ):
                 self.store.set(f"delegatedtask:{task_id}:{thread}", value)
+                if task := self.runtime.tasks.find(task_id):
+                    self.runtime.conversations.bind(task_id, task["session_id"], thread)
 
-    @staticmethod
-    def handed_note(handed: list[dict]) -> str:
+    def handed_note(self, handed: list[dict]) -> str:
         """What a session answering messages the owner handed over is told: its reply there
         goes out at once, as the owner, to the people in that thread."""
         places = "; ".join(
@@ -551,13 +589,33 @@ class Drafts:
             for one in handed
         )
         emoji = handed[0]["emoji"]
+        conversing = (
+            any(self.runtime.conversations.get(one["channel"], one["root"]) for one in handed)
+            and self.runtime.conversations.enabled()
+        )
+        once = (
+            "Reply there with the outcome (or when you are blocked), not with progress: each "
+            "reply that goes out at once answers what was asked there"
+            if conversing
+            else "One reply there"
+        )
+        talks = self.runtime.conversations
+        if any(talks.to_others(one["channel"], one["root"]) for one in handed):
+            # Others read it as the owner's own words.
+            how = (
+                "write it as the owner would, for the people in that thread: in the owner's "
+                "Slack style (<owner_style>, when you have it), their usual length and tone, "
+                "in the thread's language, with what they asked for. It must read like a "
+                f"person: {VOICE_RULE}"
+            )
+        else:
+            how = f"it is for the owner, under Chief of Staff's name: {TO_OWNER_RULE}"
         return (
             f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in its "
             f"thread (draft_slack_reply with {places}) is sent at once, as the owner, without "
-            "waiting for their OK: write it for the people in that thread, in its tone and "
-            "language, with what they asked for. No file paths on this computer, no notes on "
-            "your work, your tools or Chief of Staff. One reply there; anything else you send "
-            "still waits for the owner."
+            f"waiting for their OK: {how} No file paths on this computer, no notes on your "
+            f"work, your tools or Chief of Staff. {once}; anything else you send still waits "
+            "for the owner."
         )
 
     async def send_handed(self, draft: dict, handed: dict) -> tuple[bool, str]:
@@ -575,12 +633,16 @@ class Drafts:
             return False, "it may hold a secret (a token, key or password)"
         if LOCAL_PATH.search(draft["text"]):
             return False, "it names a file on your computer"
-        # Slack's own word that the owner reacted: its reactions API, by user id (never what a
-        # message's text says); a reaction it cannot confirm is not taken for theirs.
-        reacted = await slack.reacted_by(channel, handed["ts"], emoji)
-        if not owner or reacted is None:
+        to_others = self.runtime.conversations.to_others(channel, root)
+        if to_others and (why := not_like_the_owner(draft["text"])):
+            return False, why
+        # Slack's own word that the owner reacted: its reactions API, by user id, else its own
+        # read or search (SlackSource.still_theirs), never what a message's text says; a
+        # reaction it cannot confirm is not taken for theirs.
+        theirs = await slack.still_theirs(channel, handed["ts"], emoji, handed.get("root", ""))
+        if not owner or theirs is None:
             return False, f"Slack couldn't confirm the :{emoji}: is yours"
-        if owner not in reacted:
+        if not theirs:
             return False, f"the :{emoji}: on that message isn't yours"
         try:
             found = await slack.read_conversation(channel, root)
@@ -604,8 +666,18 @@ class Drafts:
         if others:
             who = others[-1]["name"] or slack.display_names().get(others[-1]["user"], "")
             return False, f"{who or 'someone'} wrote in the thread since"
+        # Chief of Staff's name first where the owner reads it as theirs (Settings, conversations).
+        header = self.runtime.conversations.header_for(channel, root)
+        text = draft["text"]
+        if to_others and not self.dashes_are_theirs():
+            text = undashed(text)  # Punctuation only: their words stay theirs.
+        decision = (
+            DraftDecision(action="send", text=header + text)
+            if header or text != draft["text"]
+            else DraftDecision(action="send")
+        )
         try:
-            await self.resolve(draft["id"], DraftDecision(action="send"), handed)
+            await self.resolve(draft["id"], decision, handed)
         except ValueError as exc:
             # Held by the send-time check: its card says who wrote since, or what goes first.
             held = self.store.draft(draft["id"])
@@ -615,12 +687,21 @@ class Drafts:
             return False, ""  # Sending failed: its card says so, to send again.
         return True, ""
 
+    def dashes_are_theirs(self) -> bool:
+        """Whether the owner writes em dashes themself (their Slack style, their own edits)."""
+        styles = self.store.all(
+            "SELECT text FROM style_versions WHERE status='active' AND section LIKE 'slack%'"
+        )
+        said = " ".join(row["text"] for row in styles) + self.store.get("style_examples", "")
+        return "\u2014" in said or "em dash" in said.lower()
+
     def handed_sent(self, draft: dict, handed: dict, outcome: str):
         """After a reply went out for the owner: once per message handed over, one line under
         Handled for you (with the message in Slack), one quiet line in the Router's chat."""
         target = draft["target"]
         key = f"delegated:{target['channel_id']}:{target['thread_ts']}"
         self.store.set(key, json.dumps({**handed, "replied": draft["id"]}))
+        self.runtime.conversations.replied(target["channel_id"], target["thread_ts"], outcome)
         names = self.runtime.slack.display_names()
         channel = target["channel_id"]
         name = names.get(channel, "")

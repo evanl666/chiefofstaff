@@ -22,7 +22,8 @@
         "im:read",
         "mpim:read",
         "users:read",
-        "chat:write"
+        "chat:write",
+        "reactions:read"
       ]
     }
   },

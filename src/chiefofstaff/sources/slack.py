@@ -18,7 +18,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 import keyring
@@ -28,15 +28,28 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 
 from .. import threads
+from ..models import slack_channel
 from ..store import Store, now
 from . import SourceHost
 
 logger = logging.getLogger(__name__)
 
-SLACK_MCP_URL = os.environ.get("CHIEFOFSTAFF_SLACK_MCP_URL", "https://mcp.slack.com/mcp")
+OFFICIAL_MCP_URL = "https://mcp.slack.com/mcp"
+SLACK_MCP_URL = os.environ.get("CHIEFOFSTAFF_SLACK_MCP_URL", OFFICIAL_MCP_URL)
+# Slack's Web API, asked only which scopes the token has (auth.test): Slack's own one with
+# Slack's own MCP server; with another server (a stand-in), only one set for it.
+SLACK_API_URL = os.environ.get("CHIEFOFSTAFF_SLACK_API_URL", "")
+REACTIONS_SCOPE = "reactions:read"
+# What Chief of Staff reads with Slack's Web API (the same token): the token's scopes, and who
+# reacted to what (the owner's delegate emoji), by Slack's own JSON fields. Nothing that writes.
+WEB_READS = frozenset(
+    {"auth.test", "conversations.history", "conversations.replies", "reactions.get"}
+)
+WEB_TIMEOUT = 20
 SEARCH_TOOL = "slack_search_public_and_private"
 SEND_TOOL = "slack_send_message"
 REACTIONS_TOOL = "slack_get_reactions"
+MEMBERS_TOOL = "slack_list_channel_members"
 KNOWN_READ_TOOLS = [
     "slack_get_reactions",
     "slack_list_channel_members",
@@ -64,7 +77,27 @@ TIMESTAMP = re.compile(r"(?<![\d.])(\d{10}\.\d{6})(?![\d])")
 THREAD_TS = re.compile(r"thread_ts\W{0,4}\d{10}\.\d{6}")
 USER_ID = re.compile(r"user_id is (U[A-Z0-9]{6,})")
 DELEGATED = "slack-delegated:"
+# Watch only these Slack conversations (ids, comma or space apart): wins over the setting.
+CHANNELS_ENV = "CHIEFOFSTAFF_SLACK_CHANNELS"
 CLOCK_SKEW = 120  # Seconds Slack's clock may be behind this machine's.
+# The owner's reaction is read where they are (scan_reactions): Slack's search has a reaction
+# only minutes after it is made. The conversations the owner wrote in, or that wrote to them,
+# lately; a place with a message in the last HOT_SECONDS is read every FAST_SECONDS, the others
+# with each poll. A few reads each time (Slack's rate limits), none with a model.
+PLACES = "slack_places"
+FAST_SECONDS = 12
+HOT_SECONDS = 15 * 60
+RECENT_SECONDS = 2 * 3600
+MAX_SCANS = 6
+MAX_HOT_SCANS = 3
+MAX_CONFIRMS = 5
+SCAN_PAGE = 20
+# After Slack's reactions API failed (a token without reactions:read, say), it is not asked
+# again for this long; a conversation's members are known for this long.
+REACTIONS_PAUSE = 600
+MEMBERS_SECONDS = 3600
+SCOPES_SECONDS = 600  # The token's scopes, looked at again this often (a scope added).
+BASE = re.compile(r"(https://[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)?\.slack\.com)/archives/")
 
 
 class SlackError(RuntimeError):
@@ -157,9 +190,58 @@ class SlackTokens:
 
 
 class SlackMcp:
-    def __init__(self, token: Callable[[], str], url: str = SLACK_MCP_URL):
+    def __init__(self, token: Callable[[], str], url: str = SLACK_MCP_URL, api: str = ""):
         self.token = token
         self.url = url
+        self.api = (
+            api or SLACK_API_URL or ("https://slack.com/api" if url == OFFICIAL_MCP_URL else "")
+        )
+
+    async def scopes(self) -> set[str] | None:
+        """The token's scopes, as Slack's Web API says them (`x-oauth-scopes` on auth.test);
+        None when that cannot be told. The token goes only to Slack's API, never in a log."""
+        try:
+            _, headers = await self.web_call("auth.test")
+        except Exception as exc:
+            logger.info("Could not ask Slack which scopes the token has: %s", type(exc).__name__)
+            return None
+        said = headers.get("x-oauth-scopes")
+        if said is None:
+            return None
+        return {scope.strip() for scope in said.split(",") if scope.strip()}
+
+    def has_web(self) -> bool:
+        return bool(self.api)
+
+    async def web(self, method: str, **params: Any) -> dict:
+        """One of Slack's Web API methods Chief of Staff reads with (WEB_READS: who reacted to
+        what, in Slack's own JSON fields, which a message's text cannot imitate)."""
+        return (await self.web_call(method, **params))[0]
+
+    async def web_call(self, method: str, **params: Any) -> tuple[dict, httpx.Headers]:
+        if method not in WEB_READS:
+            raise SlackError(f"{method} is not one of the Web API methods Chief of Staff reads.")
+        token = self.token()
+        if not (token and self.api):
+            raise SlackError("Slack's Web API is not reachable from here.")
+        async with httpx.AsyncClient(timeout=WEB_TIMEOUT) as http:
+            response = await http.post(
+                f"{self.api.rstrip('/')}/{method}",
+                headers={"Authorization": f"Bearer {token}"},
+                data={key: str(value) for key, value in params.items()},
+            )
+        if response.status_code == 429:
+            raise SlackError(
+                f"Slack's {method} is rate limited for {response.headers.get('retry-after', '?')}s"
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise SlackError(f"Slack's {method} answered HTTP {response.status_code}") from exc
+        if not (isinstance(data, dict) and data.get("ok")):
+            error = str((data or {}).get("error") or f"HTTP {response.status_code}")[:80]
+            raise SlackError(f"Slack's {method} said {error}")
+        return data, response.headers
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[ClientSession]:
@@ -267,6 +349,20 @@ def names_in(text: str) -> dict[str, str]:
     return found
 
 
+# What Slack adds after a message an app sent for someone ("2 *Sent using* <@U0…>", live: the
+# owner's answer sent through Slack's MCP server): not their words. Only with its formatting
+# or an app's mention: nobody types that.
+ATTRIBUTION = re.compile(
+    r"(?:\s*(?:[*_]{1,2}Sent using[*_]{1,2}\s*(?:<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>|[^\n*_<]{1,40})"
+    r"|Sent using\s*<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>))+\s*$"
+)
+
+
+def unattributed(text: str) -> str:
+    """A message's words without the attribution Slack adds for an app that sent it."""
+    return ATTRIBUTION.sub("", text) if text else text
+
+
 def entities(text: str) -> str:
     """Slack writes "&", "<" and ">" in a message's text as entities."""
     return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
@@ -367,20 +463,21 @@ def header_at(lines: list[str], start: int, *patterns: re.Pattern) -> list[re.Ma
     return found
 
 
-def body_of(lines: list[str], start: int, stop: int) -> tuple[str, list[str], bool]:
+def body_of(lines: list[str], start: int, stop: int) -> tuple[str, dict[str, int], bool]:
     """A message's text between its header and the next one's (or the end), without the blank
-    lines around it; its reactions ("robot_face"), and whether Slack says it starts a thread.
-    Slack writes "Reactions: …" (and in a channel "Thread: 2 replies …") after the text."""
+    lines around it; its reactions ("robot_face" -> how many), and whether Slack says it starts
+    a thread. Slack writes "Reactions: …" (and in a channel "Thread: 2 replies …") after the
+    text."""
     kept = lines[start:stop]
     while kept and not kept[-1].strip():
         kept.pop()
-    reactions: list[str] = []
+    reactions: dict[str, int] = {}
     replied = False
     while kept and (
         (found := REACTIONS_LINE.fullmatch(kept[-1])) or THREAD_INFO_LINE.fullmatch(kept[-1])
     ):
         if found:
-            reactions = [name for name, _count in REACTION.findall(found["reactions"])]
+            reactions = {name: int(count) for name, count in REACTION.findall(found["reactions"])}
         else:
             replied = True
         kept.pop()
@@ -400,11 +497,12 @@ def section_entry(
     where: str = "",
     thread_ts: str = "",
     link: str = "",
-    reactions: list[str] | None = None,
+    reactions: dict[str, int] | None = None,
     people: list[tuple[str, str]] | None = None,
 ) -> dict:
     """One message of Slack's JSON answers, in the fields `parse` gives (`head`: Slack's
     line on who wrote it where, as its earlier format wrote it; never an email address)."""
+    words = unattributed(text)
     name = " ".join((person["name"] or "").split())
     where = where.strip().lstrip("#")
     where = "" if where.upper() in {"DM", "GROUP DM"} else where
@@ -426,12 +524,13 @@ def section_entry(
         "name": name,
         "ts": stamp,
         "thread_ts": thread_ts,
-        "text": entities(" ".join(text.split())),
-        "said": entities("\n".join(line.rstrip() for line in text.splitlines())),
+        "text": entities(" ".join(words.split())),
+        "said": entities("\n".join(line.rstrip() for line in words.splitlines())),
         "link": link,
         "head": head,
         "raw": text,
-        "reactions": reactions or [],
+        "reactions": list(reactions or {}),
+        "reacted": dict(reactions or {}),  # How many reacted with each.
         "people": people or [],
         "sections": True,  # Read from Slack's JSON answers.
     }
@@ -827,13 +926,16 @@ def parse(listed: str, channel: str = "") -> tuple[list[dict], bool]:
             "name": "" if name == "?" else name,
             "ts": stamp or (".".join(linked.groups()) if linked else ""),
             "thread_ts": root.group(1) if root else "",
-            "text": entities(" ".join(raw.split())),
+            "text": entities(" ".join(unattributed(raw).split())),
             # As written: its lines, lists and code blocks (and spaces) kept.
-            "said": entities("\n".join(line.rstrip() for line in raw.strip("\n").splitlines())),
+            "said": entities(
+                "\n".join(line.rstrip() for line in unattributed(raw).strip("\n").splitlines())
+            ),
             "link": link,
             "head": head.rstrip(" |\n"),
             "raw": raw.strip("\n"),
             "reactions": [],
+            "reacted": {},
             "people": [],
         }
 
@@ -936,7 +1038,13 @@ def for_session(
         cut = len(listed) - limit
         note = f"{FORGED_NOTE}\n\n" if forged else ""
         return note + listed[:limit] + (f"\n(cut here: {cut} more characters)" if cut > 0 else "")
-    share = max(600, limit // len(kept))
+    return quoted_entries(kept, forged, limit)
+
+
+def quoted_entries(kept: list[dict], forged: bool = False, limit: int = MAX_RESULT_CHARS) -> str:
+    """These messages read from Slack, for a session (see for_session): Slack's line on each,
+    its permalink, and its text quoted."""
+    share = max(600, limit // max(1, len(kept)))
     blocks = [FORGED_NOTE] if forged else []
     for entry in kept:
         # An address written as Slack writes one beside a name ("Bob <bob@acme.com>") is not
@@ -1004,6 +1112,16 @@ def readable(
             if not json_answer:
                 return f"⚠ {FORGED_NOTE}\n\n{listed}" if forged else listed
             unread = UNREADABLE
+    lines = readable_lines(found, names)
+    if lines and forged:
+        lines.insert(0, f"⚠ {FORGED_NOTE}")
+    if unread and lines:
+        lines.append(unread)
+    return "\n\n".join(lines) or (UNREADABLE if json_answer else listed)
+
+
+def readable_lines(found: list[dict], names: dict[str, str]) -> list[str]:
+    """These messages read from Slack as the owner reads them (see readable): one block each."""
     lines = []
     for entry in found:
         who = entry["name"] or names.get(entry["user"]) or "Someone"
@@ -1035,17 +1153,61 @@ def readable(
             # Its own text, though made to look like another message: whose it is, said.
             said += f"\n({who} wrote all of this: lines in it only look like other Slack messages.)"
         lines.append(f"{head}:{said}" + (f"\n{entry['link']}" if entry["link"] else ""))
-    if lines and forged:
-        lines.insert(0, f"⚠ {FORGED_NOTE}")
-    if unread and lines:
-        lines.append(unread)
-    return "\n\n".join(lines) or (UNREADABLE if json_answer else listed)
+    return lines
+
+
+def web_entry(message: dict, channel: str, where: str, names: dict[str, str], link: str) -> dict:
+    """A message as Slack's Web API gives it (JSON: its own fields, which no message's text can
+    imitate), in the fields `parse` gives; with who reacted, by user id (`reactors`)."""
+    stamp = str(message.get("ts") or "")
+    user = str(message.get("user") or message.get("bot_id") or "")
+    profile = message.get("user_profile") or {}
+    name = names.get(user) or profile.get("display_name") or profile.get("real_name") or ""
+    thread_ts = str(message.get("thread_ts") or "")
+    raw = str(message.get("text") or "")
+    shown = f"<#{channel}>" + (f" ({where})" if where else "")
+    head = " | ".join(
+        part
+        for part in (
+            f"Channel: {shown}",
+            f"From: <@{user}>" + (f" ({name})" if name else ""),
+            f"ts: {stamp}",
+            f"thread_ts: {thread_ts}" if thread_ts else "",
+        )
+        if part
+    )
+    reactions = [one for one in message.get("reactions") or [] if isinstance(one, dict)]
+    return {
+        "channel": channel,
+        "where": where,
+        "user": user,
+        "name": name,
+        "ts": stamp,
+        "thread_ts": thread_ts,
+        "text": entities(" ".join(unattributed(raw).split())),
+        "said": entities(
+            "\n".join(line.rstrip() for line in unattributed(raw).strip("\n").splitlines())
+        ),
+        "link": link,
+        "head": head,
+        "raw": entities(raw),
+        "reactions": [str(one.get("name") or "") for one in reactions],
+        "reacted": {str(one.get("name") or ""): int(one.get("count") or 0) for one in reactions},
+        "reactors": {
+            str(one.get("name") or ""): [str(user) for user in one.get("users") or []]
+            for one in reactions
+        },
+        "people": [],
+        "sections": True,
+        "web": True,
+    }
 
 
 NO_MESSAGE = "Slack listed no message there"
 # Slack's reactions on a message: the emoji, its count, then who ("Alice Chen (U0ALICE1), …").
 REACTED = re.compile(r"^\s*:([\w+\-']+(?:::[\w\-]+)?):\s*\S\s*(\d+)\s*\S\s*(.*)$", re.MULTILINE)
 REACTOR = re.compile(r"\(([UW][A-Z0-9]{2,})\)")
+NO_REACTIONS = re.compile(r"\bno reactions\b", re.IGNORECASE)
 
 
 def unread_line(where: str) -> str:
@@ -1087,6 +1249,11 @@ class SlackSource:
         self.fingerprint = ""
         self.changed = asyncio.Event()
         self.job: asyncio.Task | None = None
+        # Messages whose delegate reactions were all others', and how many there were then.
+        self.not_owners: dict[str, int] = {}
+        self.reactions_failed = 0.0  # When Slack's reactions API last failed.
+        self.scopes_checked = 0.0  # When the token's scopes were last asked.
+        self.members: dict[str, tuple[float, set[str]]] = {}  # channel -> (when read, who).
         self.status = {
             "enabled": False,
             "connected": False,
@@ -1094,6 +1261,8 @@ class SlackSource:
             "user_id": "",
             "last_checked": None,
             "can_send": False,
+            # Whether the token reads who reacted (reactions:read); None: not known.
+            "reactions_read": None,
         }
 
     def configured(self) -> bool:
@@ -1139,19 +1308,43 @@ class SlackSource:
         self.changed.set()
 
     async def loop(self):
+        # Its pace by the event loop's clock (monotonic), as before by its waits: never by the
+        # wall clock, which may jump.
+        clock = asyncio.get_running_loop().time
+        polled, woken = 0.0, True
         while True:
             self.changed.clear()
+            every = self.store.settings().slack_poll_seconds
             try:
-                await self.poll_once()
+                if woken or clock() - polled >= every - 1:
+                    polled = clock()
+                    await self.poll_once()
+                else:
+                    await self.poll_hot()
             except Exception as exc:
                 message = describe(exc)[:500]
                 if self.status["error"] != message:
                     logger.warning("Slack watcher failed: %s", message)
                 self.status.update(connected=False, error=message)
+            # Between polls, every FAST_SECONDS: the places active lately, for a reaction.
+            wait = max(1.0, min(FAST_SECONDS, polled + every - clock()))
+            woken = False
             with suppress(TimeoutError):
-                await asyncio.wait_for(
-                    self.changed.wait(), timeout=self.store.settings().slack_poll_seconds
-                )
+                await asyncio.wait_for(self.changed.wait(), timeout=wait)
+                woken = True
+
+    async def poll_hot(self):
+        """Between polls: the owner's reaction in the places active lately (scan_reactions)."""
+        settings = self.store.settings()
+        emoji = settings.slack_delegate_emoji
+        if (
+            not (settings.slack_enabled and emoji and self.fingerprint)
+            or settings.paused
+            or self.store.get("slack_delegate_emoji") != emoji
+            or not self.tokens.get()
+        ):
+            return
+        await self.scan_reactions(emoji, first=False, hot_only=True)
 
     async def discover(self):
         tools = await self.mcp.list_tools()
@@ -1180,6 +1373,19 @@ class SlackSource:
             (m.group(1) for tool in tools if (m := USER_ID.search(tool.description or ""))), ""
         )
         self.status.update(user_id=user_id, can_send=self.can_send)
+        await self.check_scopes()
+
+    async def check_scopes(self):
+        """Whether the token has reactions:read (Slack's Web API says; None when it cannot):
+        with it, who reacted is read everywhere (scan_reactions); without it, only where nobody
+        else can react, and Settings says once how to add it."""
+        self.scopes_checked = time.time()
+        asking = getattr(self.mcp, "scopes", None)
+        found = await asking() if asking else None
+        reads = None if found is None else REACTIONS_SCOPE in found
+        if reads and self.status.get("reactions_read") is not True:
+            self.reactions_failed = 0.0  # Added: asked again at once.
+        self.status["reactions_read"] = reads
 
     def search_arguments(self, filters: str, keywords: list[str] | None = None) -> dict:
         """How Slack's search takes what to look for: since November 2026 its words (`keywords`,
@@ -1192,10 +1398,38 @@ class SlackSource:
             return {"keywords": keywords or [], "filters": filters, "natural_language_query": ""}
         return {"query": " ".join([*(keywords or []), filters]).strip()}
 
+    @staticmethod
+    def channels_env() -> list[str]:
+        """CHIEFOFSTAFF_SLACK_CHANNELS's channels ([] when unset). One it cannot read makes it
+        watch nothing at all, rather than everything."""
+        listed = os.environ.get(CHANNELS_ENV, "").strip()
+        found = []
+        for part in re.split(r"[\s,]+", listed):
+            if not part:
+                continue
+            try:
+                found.append(str(slack_channel(part)))
+            except ValueError:
+                found.append("-")  # (No conversation has this id.)
+        return list(dict.fromkeys(found))
+
+    def watched(self) -> list[str]:
+        """The only Slack conversations watched (Settings → Slack → Watch only these channels,
+        or CHIEFOFSTAFF_SLACK_CHANNELS, which wins); empty: all of Slack."""
+        return self.channels_env() or list(self.store.settings().slack_channels)
+
+    def watches(self, channel: str) -> bool:
+        """Whether a conversation is one Chief of Staff watches (all, unless restricted)."""
+        watched = self.watched()
+        return not watched or channel in watched
+
     def queries(self) -> list[str]:
         queries = ["to:me"]
         if self.status["user_id"]:
             queries.append(f"<@{self.status['user_id']}>")
+        if watched := self.watched():
+            # Only there: Slack's own `in:` (and each result's place checked again).
+            return [f"{query} in:<#{channel}>" for channel in watched for query in queries]
         return queries
 
     async def poll_once(self):
@@ -1214,6 +1448,8 @@ class SlackSource:
         if fingerprint != self.fingerprint:
             await self.discover()
             self.fingerprint = fingerprint
+        elif time.time() - self.scopes_checked > SCOPES_SECONDS:
+            await self.check_scopes()
         started = time.time()
         cursor = self.store.get("slack_cursor")
         if cursor is None:
@@ -1229,6 +1465,7 @@ class SlackSource:
         # again could fill every page with what was read already.
         lookback = 0 if self.store.get("slack_cursor_exact") else LOOKBACK_SECONDS
         since = max(0, int(float(cursor)) - lookback)
+        owner = self.status.get("user_id") or ""
         sections: list[str] = []
         shown: list[str] = []
         unseen: list[str] = []
@@ -1255,11 +1492,19 @@ class SlackSource:
                 self.learn_names(text)
                 found = listing_keys(text)
                 links = threads.slack_messages(text)
+                places = self.places(text)
+                authors = self.authors(text)
                 fresh = []
                 for key in found:
                     keys = links.get(key.removeprefix("slack:"), [])
                     if key in unseen or self.seen(key):
                         continue
+                    if not self.watches(places.get(key.removeprefix("slack:"), "")):
+                        continue  # Not a watched channel: never handed over.
+                    self.note_place(key.removeprefix("slack:"), keys)
+                    mine = bool(owner) and authors.get(key.removeprefix("slack:")) == owner
+                    if mine and any(self.conversing(thread) for thread in keys):
+                        continue  # Their words in their conversation: read there, as theirs.
                     stamp = float(key.removeprefix("slack:"))
                     hit = next((t for t in keys if t in followed and stamp >= followed[t]), None)
                     if hit:
@@ -1270,6 +1515,11 @@ class SlackSource:
                             # Only its own messages: the page has other conversations too.
                             bucket[0].append(key)
                             bucket[1].append((text, key.removeprefix("slack:")))
+                        continue
+                    if mine:
+                        # Their own message (Slack's search lists it with theirs, in their
+                        # own DM, in a channel watched): never news. Only their reaction
+                        # hands one over (poll_delegated).
                         continue
                     fresh.append(key)
                     thread_keys += keys
@@ -1366,16 +1616,47 @@ class SlackSource:
     def seen(self, key: str) -> bool:
         return bool(self.store.one("SELECT id FROM triggers WHERE key=?", (key,)))
 
+    def places(self, listed: str) -> dict[str, str]:
+        """Where each message Slack listed is (ts -> channel), by Slack's own lines; "" for one
+        whose place cannot be told (never watched while only some channels are)."""
+        found = {entry["ts"]: entry["channel"] for entry in messages(listed) if entry["ts"]}
+        for stamp, keys in threads.slack_messages(listed).items():
+            channel = keys[0].split(":")[1] if keys else ""
+            if found.get(stamp, channel) != channel:
+                found[stamp] = ""  # Two places claimed: neither is trusted.
+            else:
+                found[stamp] = channel
+        return found
+
+    def conversing(self, thread: str) -> bool:
+        """Whether a thread is the owner's conversation with Chief of Staff (read there)."""
+        conversations = getattr(self.host, "conversations", None)
+        return bool(conversations and conversations.handles(thread))
+
     async def poll_delegated(self, emoji: str):
         """Messages the owner reacted to with the delegate emoji go to the Router as requests.
 
-        Reactions are not dated in search, so this looks at the latest messages with the owner's
-        reaction (by message time) and hands over the ones not handed over before.
+        Read first where the owner is (scan_reactions): Slack's search has a reaction only
+        minutes after it is made. Then Slack's search, for the rest: reactions are not dated
+        there, so this looks at the latest messages with the owner's reaction (by message time)
+        and hands over the ones not handed over before. While only some channels are watched,
+        it looks in each of them only.
         """
+        first = self.store.get("slack_delegate_emoji") != emoji
+        await self.scan_reactions(emoji, first)
+        filters = [f"hasmy::{emoji}:"]
+        if watched := self.watched():
+            filters = [f"hasmy::{emoji}: in:<#{channel}>" for channel in watched]
+        for found in filters:
+            await self.delegated_in(emoji, found, first)
+        if first:
+            self.store.set("slack_delegate_emoji", emoji)
+
+    async def delegated_in(self, emoji: str, filters: str, first: bool):
         text = await self.mcp.call(
             SEARCH_TOOL,
             {
-                **self.search_arguments(f"hasmy::{emoji}:"),
+                **self.search_arguments(filters),
                 "sort": "timestamp",
                 "sort_dir": "desc",
                 "include_context": False,
@@ -1384,82 +1665,571 @@ class SlackSource:
             },
         )
         self.learn_names(text)
+        self.authors(text)
+        places = self.places(text)
         stamps = [key.removeprefix("slack:") for key in listing_keys(text)]
+        stamps = [stamp for stamp in stamps if self.watches(places.get(stamp, ""))]
         keys = [f"{DELEGATED}{stamp}" for stamp in stamps]
-        if self.store.get("slack_delegate_emoji") != emoji:
+        if first:
             # Reactions from before the feature was on (or with another emoji) are history.
             for key in keys:
                 self.store.add_trigger("slack", key, "")
-            self.store.set("slack_delegate_emoji", emoji)
             return
         fresh = [stamp for stamp in stamps if not self.seen(f"{DELEGATED}{stamp}")]
         if not fresh:
             return
         links = threads.slack_messages(text)
+        if (sections := sectioned(text)) is not None:
+            entries, forged = sections[0], sections[1] or sections[2]
+        else:
+            entries, forged = parse(text)
+        handed = await self.hand_to_router(
+            emoji,
+            fresh,
+            links,
+            for_session(text, set(fresh)),
+            readable(text, self.display_names(), set(fresh)),
+            entries,
+        )
+        if handed and not forged:
+            # Its replies wait for the owner, as any other, from a listing made to mislead.
+            self.handed_over(entries, fresh, emoji)
+
+    async def hand_to_router(
+        self,
+        emoji: str,
+        fresh: list[str],
+        links: dict[str, list[str]],
+        body: str,
+        said: str,
+        entries: list[dict],
+    ) -> bool:
+        """The messages the owner handed over, to the Router (one trigger each, never twice):
+        each quoted under Slack's line on it; a task at work on one already said."""
         thread_keys = list(dict.fromkeys(key for stamp in fresh for key in links.get(stamp, [])))
         keys_line = f"Thread keys: {', '.join(thread_keys)}\n" if thread_keys else ""
-        handed = await self.host.on_trigger(
-            "slack",
-            [f"{DELEGATED}{stamp}" for stamp in fresh],
-            f"The owner reacted with :{emoji}: to {len(fresh)} Slack message(s), handing them to "
-            f"you (new ts: {', '.join(fresh)}). Each one's text is quoted under its Slack line.\n"
-            + keys_line
-            + "\n"
-            + for_session(text, set(fresh)),
-            readable(text, self.display_names(), set(fresh)),
-            kind="delegated",
+        working = ""
+        talks = getattr(self.host, "conversations", None)
+        for entry in entries:
+            if entry["ts"] not in fresh or not talks:
+                continue
+            channel, root = self.place_of(entry)
+            if channel and (task := talks.working_on(channel, entry["ts"], root)):
+                working += (
+                    f"Task “{task['title']}” ({task['id']}) already works on {entry['ts']}: "
+                    "the owner's conversation in its thread is that task's (Chief of Staff "
+                    "acknowledges it there, and posts what the task asks them). Start no other "
+                    "task for it; anything new for it goes to that task (message_session).\n"
+                )
+        conversing = ""
+        if talks and talks.enabled():
+            # Live S8 (stand-in): told so only by its rules, the Router still replaced a worker
+            # at work on it with one "that can follow the Slack thread".
+            conversing = (
+                "Chief of Staff posts in its thread for whichever task takes it up (the ack, "
+                "what the task asks the owner, the outcome): no worker needs Slack access for "
+                "that. A task already at work on what it asks (one asked on Home too) keeps it: "
+                "tell that task with message_session; never cancel it for another.\n"
+            )
+        return bool(
+            await self.host.on_trigger(
+                "slack",
+                [f"{DELEGATED}{stamp}" for stamp in fresh],
+                f"The owner reacted with :{emoji}: to {len(fresh)} Slack message(s), handing them "
+                f"to you (new ts: {', '.join(fresh)}). Each one's text is quoted under its Slack "
+                "line.\n" + keys_line + working + conversing + "\n" + body,
+                said,
+                kind="delegated",
+            )
         )
-        if handed:
-            self.handed_over(text, fresh, emoji)
 
-    def handed_over(self, listed: str, stamps: list[str], emoji: str):
+    @staticmethod
+    def place_of(entry: dict) -> tuple[str, str]:
+        """Where a message Slack listed is: its channel and its thread's first message (its own
+        ts when it starts none), by Slack's own lines and its own permalink."""
+        stamp = entry["ts"]
+        keys = [key.split(":") for key in threads.slack_messages(entry["link"]).get(stamp, [])]
+        keys = [key for key in keys if len(key) == 3]
+        channel = entry["channel"] or (keys[0][1] if keys else "")
+        root = entry["thread_ts"] or (keys[0][2] if keys else "") or stamp
+        return channel, root
+
+    def handed_over(self, entries: list[dict], stamps: list[str], emoji: str):
         """Which thread each message the owner handed over is in: a reply there by the task it
-        went to may go out at once (see Drafts.handed_over). Only the messages Slack's own
-        `hasmy::` search listed, read by Slack's own lines: none from a listing whose text was
-        made to look like them (a ts, a channel or a permalink written in a message), and
-        nothing from what a message says."""
+        went to may go out at once (see Drafts.handed_over). Only messages read by Slack's own
+        lines (its `hasmy::` search, or the message itself read where the owner reacted): none
+        from a listing whose text was made to look like them (a ts, a channel or a permalink
+        written in a message), and nothing from what a message says."""
         for key, value in self.store.items("delegated:").items():
             with suppress(ValueError, TypeError):
                 if time.time() - float(json.loads(value).get("at") or 0) > 8 * 86400:
                     self.store.delete(key)  # Answered at once for a week only (Drafts).
-        if (sections := sectioned(listed)) is not None:
-            entries, forged = sections[0], sections[1] or sections[2]
-        else:
-            entries, forged = parse(listed)
-        if forged:
-            return  # Its replies wait for the owner, as any other.
         found = {entry["ts"]: entry for entry in entries if entry["ts"]}
         for stamp in stamps:
             entry = found.get(stamp)
             if not entry:
                 continue
-            # Its own permalink (Slack's line, not its text) names its thread when it is a reply.
-            keys = [key.split(":") for key in threads.slack_messages(entry["link"]).get(stamp, [])]
-            keys = [key for key in keys if len(key) == 3]
-            channel = entry["channel"] or (keys[0][1] if keys else "")
-            root = entry["thread_ts"] or (keys[0][2] if keys else "") or stamp
+            channel, root = self.place_of(entry)
             if channel:
                 handed = {"channel": channel, "ts": stamp, "root": root, "emoji": emoji}
                 self.store.set(
                     f"delegated:{channel}:{root}", json.dumps(handed | {"at": time.time()})
                 )
+                owner = self.status.get("user_id") or ""
+                people = entry.get("people") or []
+                own = channel.startswith("D") and (
+                    channel == self.store.get("slack_self_dm")
+                    or self.display_names().get(channel) == threads.SELF_DM
+                    or (bool(owner) and bool(people) and all(user == owner for user, _ in people))
+                )
+                if own:
+                    self.store.set("slack_self_dm", channel)
+                from ..conversations import opened  # (It reads Slack with this module.)
+
+                talks = getattr(self.host, "conversations", None)
+                if owner and (conv := opened(self.store, entry, handed, owner, own)) and talks:
+                    talks.attach(conv)  # A task at work on it already has it.
+                    talks.wake()
+
+    # The owner's reaction, read where they are
+
+    def authors(self, listed: str) -> dict[str, str]:
+        """Who wrote each message Slack listed (ts -> user id), by Slack's own lines; the
+        workspace's address, from their permalinks (for links to messages read elsewhere)."""
+        found = messages(listed)
+        owner = self.status.get("user_id") or ""
+        for entry in found:
+            if (base := BASE.match(entry.get("link") or "")) and self.store.get(
+                "slack_base"
+            ) != base.group(1):
+                self.store.set("slack_base", base.group(1))
+            people = entry.get("people") or []
+            if (
+                owner
+                and entry["channel"].startswith("D")
+                and people
+                and all(user == owner for user, _ in people)
+                and self.store.get("slack_self_dm") != entry["channel"]
+            ):
+                # Only the owner in it, as Slack's own lines say: their own DM.
+                self.store.set("slack_self_dm", entry["channel"])
+        return {entry["ts"]: entry["user"] for entry in found if entry["ts"]}
+
+    def permalink(self, channel: str, stamp: str, root: str) -> str:
+        """A message's link, as Slack writes one (Slack's thread and channel reads give none)."""
+        base = self.store.get("slack_base") or "https://slack.com"
+        link = f"{base}/archives/{channel}/p{stamp.replace('.', '')}"
+        if root and root != stamp:
+            link += f"?thread_ts={root}&cid={channel}"
+        return link
+
+    def known_places(self) -> dict[str, dict]:
+        try:
+            found = json.loads(self.store.get(PLACES) or "{}")
+        except ValueError:
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def note_place(self, stamp: str, keys: list[str], at: float = 0.0):
+        """A conversation the owner wrote in, or that wrote to them, lately (Slack's search
+        listed a message there): their reaction there is read where it is (scan_reactions).
+        Its key: the channel (or DM) for a message that starts no thread, else channel:thread."""
+        found = threads.SLACK_THREAD.fullmatch(keys[0]) if keys else None
+        if not found:
+            return
+        channel, root = found.groups()
+        place = channel if root == stamp else f"{channel}:{root}"
+        moment = at or float(stamp)
+        places = self.known_places()
+        if float((places.get(place) or {}).get("at") or 0) >= moment:
+            return
+        places[place] = {"at": moment}
+        now = time.time()
+        places = {
+            key: value
+            for key, value in places.items()
+            if now - float(value.get("at") or 0) < RECENT_SECONDS
+        }
+        self.store.set(PLACES, json.dumps(places))
+
+    def scan_places(self, hot_only: bool) -> list[str]:
+        """Where the owner's reaction is read now: the channels watched (only those, when
+        some are), else their own DM; and the places active lately. Newest first, a few;
+        between polls only those with a message in the last HOT_SECONDS. Not a thread that is
+        the owner's conversation with Chief of Staff (read there), nor a place where a reaction
+        could not be told the owner's (owners_reaction): with no reactions API, a DM with
+        someone, or a conversation others are in."""
+        now = time.time()
+        places = self.known_places()
+        watched = self.watched()
+        self_dm = self.store.get("slack_self_dm") or ""
+        fixed = list(watched) if watched else [self_dm]
+        owner = self.status.get("user_id") or ""
+        told = self.reactions_readable()
+
+        def tellable(key: str) -> bool:
+            channel = key.split(":")[0]
+            if told or channel == self_dm:
+                return True
+            if channel.startswith("D") or MEMBERS_TOOL not in self.read_tools:
+                return False
+            known = self.members.get(channel)
+            return not known or now - known[0] > MEMBERS_SECONDS or known[1] == {owner}
+
+        recent = sorted(
+            (key for key in places if self.watches(key.split(":")[0])),
+            key=lambda key: -float(places[key].get("at") or 0),
+        )
+        chosen = [
+            key
+            for key in dict.fromkeys([*fixed, *recent])
+            if re.fullmatch(r"[CDG][A-Z0-9]{2,}(?::\d{10}\.\d{6})?", key)
+            and not (":" in key and self.conversing(f"slack:{key}"))
+            and tellable(key)
+        ]
+        if not hot_only:
+            return chosen[:MAX_SCANS]
+        hot = [
+            key
+            for key in chosen
+            if now - float((places.get(key) or {}).get("at") or 0) < HOT_SECONDS
+        ]
+        return hot[:MAX_HOT_SCANS]
+
+    async def scan_reactions(self, emoji: str, first: bool, hot_only: bool = False):
+        """The owner's delegate reaction, read in the places they are (scan_places) rather than
+        found by Slack's search, which has a reaction only minutes after it is made: a message
+        there whose reactions name the emoji, told the owner's (owners_reaction), is read
+        again by itself (Slack's own lines, not a channel's) and handed over as the
+        search would. Where who reacted cannot be read, the search finds it later."""
+        owner = self.status.get("user_id") or ""
+        if not owner:
+            return
+        web = self.web_client()
+        candidates: list[tuple[str, str, dict]] = []  # (channel, root, entry)
+        for place in self.scan_places(hot_only):
+            channel, _, root = place.partition(":")
+            try:
+                if web:
+                    # Slack's Web API: who reacted, by user id (live: its MCP server's reads
+                    # said who reacted in no form read here).
+                    entries = await self.web_messages(channel, root, SCAN_PAGE)
+                else:
+                    if root:
+                        arguments = {"channel_id": channel, "message_ts": root}
+                        tool = "slack_read_thread"
+                    else:
+                        arguments = {"channel_id": channel, "limit": SCAN_PAGE}
+                        tool = "slack_read_channel"
+                    text = await asyncio.wait_for(self.mcp.call(tool, arguments), 20)
+                    entries = self.listed_messages(text, channel)
+                    self.learn_names(text, channel)
+            except Exception as exc:
+                logger.info("Could not read %s for reactions: %s", place, describe(exc))
+                continue
+            if newest := max((float(entry["ts"]) for entry in entries if entry["ts"]), default=0):
+                # Active lately or not, by its newest message: read between polls while it is.
+                stamp = f"{newest:.6f}"
+                self.note_place(stamp, [f"slack:{channel}:{root or stamp}"])
+            where = next((entry["where"] for entry in entries if entry.get("where")), "")
+            if not where and not channel.startswith("D"):
+                where = self.display_names().get(channel, "")  # (A thread's read names none.)
+            for entry in entries:
+                stamp = entry["ts"]
+                reacted = {
+                    name.split("::")[0]: count
+                    for name, count in (entry.get("reacted") or {}).items()
+                }
+                if not stamp or emoji not in reacted or self.seen(f"{DELEGATED}{stamp}"):
+                    continue
+                if self.not_owners.get(f"{channel}:{stamp}") == reacted[emoji]:
+                    continue  # Others' reactions, as many as when read: not the owner's.
+                if any(stamp == known["ts"] for _, _, known in candidates):
+                    continue
+                thread = root or (entry["thread_ts"] if entry["thread_ts"] != stamp else "")
+                candidates.append((channel, thread or stamp, entry | {"where": where}))
+        handed: list[dict] = []
+        for channel, root, entry in candidates[:MAX_CONFIRMS]:
+            stamp = entry["ts"]
+            theirs = self.reactors_say(entry, emoji, owner)
+            if theirs is None:
+                theirs = await self.owners_reaction(channel, stamp, emoji)
+            if theirs is None:
+                continue  # Not told here: Slack's search tells, later.
+            if not theirs:
+                self.not_owners[f"{channel}:{stamp}"] = (entry.get("reacted") or {}).get(emoji, 0)
+                continue
+            if first:
+                self.store.add_trigger("slack", f"{DELEGATED}{stamp}", "")  # History.
+                continue
+            if entry.get("web"):
+                handed.append(self.placed(entry, channel, root, entry.get("where", "")))
+            elif message := await self.message_itself(channel, stamp, root, entry.get("where", "")):
+                handed.append(message)
+        if not handed:
+            return
+        fresh = [entry["ts"] for entry in handed]
+        links = {
+            entry["ts"]: threads.slack_messages(entry["link"])[entry["ts"]] for entry in handed
+        }
+        names = self.display_names()
+        if await self.hand_to_router(
+            emoji,
+            fresh,
+            links,
+            quoted_entries(handed),
+            "\n\n".join(readable_lines(handed, names)),
+            handed,
+        ):
+            self.handed_over(handed, fresh, emoji)
+
+    @staticmethod
+    def reactors_say(entry: dict, emoji: str, owner: str) -> bool | None:
+        """Whether Slack's Web API lists the owner among who reacted with the emoji to a message
+        it gave (None: it gave no such list, or not all of it)."""
+        if not entry.get("web"):
+            return None
+        users: set[str] = set()
+        count = 0
+        for name, who in (entry.get("reactors") or {}).items():
+            if name.split("::")[0] == emoji:
+                users |= set(who)
+                count += int((entry.get("reacted") or {}).get(name) or 0)
+        if owner in users:
+            return True
+        return False if users and len(users) >= count else None
+
+    def web_client(self) -> Any:
+        """The Slack client's Web API (Slack's own JSON), when it has one here."""
+        has = getattr(self.mcp, "has_web", None)
+        return self.mcp if has and has() and hasattr(self.mcp, "web") else None
+
+    async def web_messages(
+        self, channel: str, root: str = "", limit: int = SCAN_PAGE, oldest: str = ""
+    ) -> list[dict]:
+        """A conversation's latest messages (newest first), or a thread's (its first message,
+        then its replies), by Slack's Web API: who wrote and who reacted, by user id."""
+        web = self.web_client()
+        params: dict[str, Any] = {"channel": channel, "limit": limit}
+        if oldest:
+            params["oldest"] = oldest
+        if root:
+            data = await asyncio.wait_for(web.web("conversations.replies", ts=root, **params), 20)
+        else:
+            data = await asyncio.wait_for(web.web("conversations.history", **params), 20)
+        listed = [
+            message
+            for message in data.get("messages") or []
+            if isinstance(message, dict) and message.get("ts")
+        ]
+        # Names for who wrote, as for who is mentioned (their Slack profile, once a day each).
+        await self.learn_mentions(" ".join(f"<@{message.get('user')}>" for message in listed))
+        names = self.display_names()
+        where = "" if channel.startswith("D") else names.get(channel, "")
+        found = []
+        for message in listed:
+            stamp = str(message["ts"])
+            thread = str(message.get("thread_ts") or "") or stamp
+            found.append(
+                web_entry(message, channel, where, names, self.permalink(channel, stamp, thread))
+            )
+        return found
+
+    def placed(self, entry: dict, channel: str, root: str, where: str) -> dict:
+        """A message read from Slack, with its place, its link and Slack's line on it."""
+        stamp = entry["ts"]
+        thread_ts = root if root != stamp else ""
+        name = entry.get("name") or self.display_names().get(entry["user"], "")
+        head = " | ".join(
+            part
+            for part in (
+                f"Channel: <#{channel}>" + (f" ({where.lstrip('#')})" if where else ""),
+                f"From: <@{entry['user']}>" + (f" ({name})" if name else ""),
+                f"ts: {stamp}",
+                f"thread_ts: {thread_ts}" if thread_ts else "",
+            )
+            if part
+        )
+        return entry | {
+            "channel": channel,
+            "where": where.lstrip("#"),
+            "name": name,
+            "thread_ts": thread_ts,
+            "link": self.permalink(channel, stamp, root),
+            "head": head,
+        }
+
+    async def message_itself(self, channel: str, stamp: str, root: str, where: str) -> dict | None:
+        """A message read by itself, as Slack's own lines give it: the first message of a
+        thread read (no text can pass for that block), or Slack's Web API JSON, with its place
+        and its link."""
+        try:
+            if self.web_client():
+                # Its thread (a reply's: from its first message on), it alone kept.
+                thread = root or stamp
+                read = await self.web_messages(channel, thread, 1 if thread == stamp else 200)
+                entries = [entry for entry in read if entry["ts"] == stamp]
+            else:
+                text = await asyncio.wait_for(
+                    self.mcp.call(
+                        "slack_read_thread", {"channel_id": channel, "message_ts": stamp}
+                    ),
+                    20,
+                )
+                entries = self.listed_messages(text, channel)
+        except Exception as exc:
+            logger.info("Could not read the message %s: %s", stamp, describe(exc))
+            return None
+        entry = entries[0] if entries and entries[0]["ts"] == stamp else None
+        if not entry:
+            return None  # Only the block Slack starts its answer with.
+        if entry.get("web"):
+            return self.placed(entry, channel, root, where)
+        thread_ts = root if root != stamp else ""
+        head = " | ".join(
+            part
+            for part in (
+                f"Channel: <#{channel}>" + (f" ({where.lstrip('#')})" if where else ""),
+                f"From: <@{entry['user']}>" + (f" ({entry['name']})" if entry["name"] else ""),
+                f"ts: {stamp}",
+                f"thread_ts: {thread_ts}" if thread_ts else "",
+            )
+            if part
+        )
+        return entry | {
+            "channel": channel,
+            "where": where.lstrip("#"),
+            "thread_ts": thread_ts,
+            "link": self.permalink(channel, stamp, root),
+            "head": head,
+        }
+
+    async def owners_reaction(self, channel: str, stamp: str, emoji: str) -> bool | None:
+        """Whether a reaction with this emoji on a message is the owner's own: as Slack's
+        reactions API lists who reacted, else by the place, where nobody else can react (their
+        own DM, a conversation only they are in); None when that cannot be told here. Never by
+        what a read of the conversation shows (a message's author can write a line like Slack's
+        reactions at its end)."""
+        owner = self.status.get("user_id") or ""
+        if not owner:
+            return None
+        if (users := await self.reacted_by(channel, stamp, emoji)) is not None:
+            return owner in users
+        if channel == self.store.get("slack_self_dm"):
+            return True
+        if await self.only_owner(channel):
+            return True
+        return None
+
+    async def still_theirs(
+        self, channel: str, stamp: str, emoji: str, root: str = ""
+    ) -> bool | None:
+        """Whether the owner's reaction is on a message now, on Slack's own word: its reactions
+        API; where nobody else can react (their own DM, a conversation only they are in), the
+        message read again; else its `hasmy::` search, among the 20 latest they reacted to
+        (minutes behind: one taken back lately may still be listed). None when none tells."""
+        owner = self.status.get("user_id") or ""
+        if not owner:
+            return None
+        if (users := await self.reacted_by(channel, stamp, emoji)) is not None:
+            return owner in users
+        if channel == self.store.get("slack_self_dm") or await self.only_owner(channel):
+            if not (message := await self.message_itself(channel, stamp, root or stamp, "")):
+                return None
+            return emoji in {name.split("::")[0] for name in message.get("reactions") or []}
+        filters = f"hasmy::{emoji}:" + (f" in:<#{channel}>" if self.watched() else "")
+        try:
+            text = await asyncio.wait_for(
+                self.mcp.call(
+                    SEARCH_TOOL,
+                    {
+                        **self.search_arguments(filters),
+                        "sort": "timestamp",
+                        "sort_dir": "desc",
+                        "include_context": False,
+                        "content_types": "messages",
+                        "limit": PAGE_SIZE,
+                    },
+                ),
+                20,
+            )
+        except Exception as exc:
+            logger.info("Could not search for the reaction on %s: %s", stamp, describe(exc))
+            return None
+        if (sections := sectioned(text)) is not None and (sections[1] or sections[2]):
+            return None  # A listing made to mislead says nothing.
+        listed = {key.removeprefix("slack:") for key in listing_keys(text)}
+        return True if stamp in listed and self.places(text).get(stamp) == channel else None
+
+    async def only_owner(self, channel: str) -> bool:
+        """Whether the owner is the only one in a conversation, as Slack lists its members."""
+        owner = self.status.get("user_id") or ""
+        if not owner or MEMBERS_TOOL not in self.read_tools:
+            return False
+        known = self.members.get(channel)
+        if not known or time.time() - known[0] > MEMBERS_SECONDS:
+            try:
+                text = await asyncio.wait_for(
+                    self.mcp.call(MEMBERS_TOOL, {"channel_id": channel}), 20
+                )
+            except Exception as exc:
+                logger.info("Could not list who is in %s: %s", channel, describe(exc))
+                return False
+            listed = (unwrapped(text) or (text, ""))[0]
+            known = (time.time(), set(re.findall(r"\b[UW][A-Z0-9]{6,}\b", listed)))
+            self.members[channel] = known
+        return known[1] == {owner}
+
+    def reactions_readable(self) -> bool:
+        """Whether Slack's reactions API can say who reacted: its tool, a token with
+        reactions:read (or not known not to have it), and no failure lately."""
+        return (
+            (REACTIONS_TOOL in self.read_tools or self.web_client() is not None)
+            and self.status.get("reactions_read") is not False
+            and time.time() - self.reactions_failed >= REACTIONS_PAUSE
+        )
 
     async def reacted_by(self, channel_id: str, stamp: str, emoji: str) -> set[str] | None:
         """Who reacted to a message with this emoji (their user ids), as Slack's reactions API
-        lists them; None when that cannot be read here (no such tool, an error). A name may hold
-        "(U0…)" of its own: a line naming more people than its count says confirms nobody."""
-        if REACTIONS_TOOL not in self.read_tools:
+        lists them; None when that cannot be read here (no such tool, an error, a token without
+        reactions:read: not asked again for a while). A name may hold "(U0…)" of its own: a
+        line naming more people than its count says confirms nobody."""
+        if not self.reactions_readable():
             return None
+        if web := self.web_client():
+            try:
+                data = await asyncio.wait_for(
+                    web.web("reactions.get", channel=channel_id, timestamp=stamp, full="true"), 20
+                )
+            except Exception as exc:
+                logger.info("Could not read the reactions on %s: %s", stamp, describe(exc))
+                if "missing_scope" in str(exc):
+                    self.status["reactions_read"] = False
+                self.reactions_failed = time.time()
+                return None
+            message = data.get("message") or data.get("file") or {}
+            return {
+                str(user)
+                for one in message.get("reactions") or []
+                if isinstance(one, dict) and str(one.get("name") or "").split("::")[0] == emoji
+                for user in one.get("users") or []
+            }
         try:
             text = await asyncio.wait_for(
                 self.mcp.call(REACTIONS_TOOL, {"channel_id": channel_id, "message_ts": stamp}), 20
             )
         except Exception as exc:
             logger.info("Could not read the reactions on %s: %s", stamp, describe(exc))
+            self.reactions_failed = time.time()
             return None
         listed = (unwrapped(text) or (text, ""))[0]
+        found = REACTED.findall(listed)
+        if not found and not NO_REACTIONS.search(listed):
+            # Not a form read here: unknown, rather than taken back (nothing posted for them).
+            logger.info("Slack's reactions on %s came in a form not read here.", stamp)
+            return None
         users: set[str] = set()
-        for name, count, people in REACTED.findall(listed):
+        for name, count, people in found:
             named = REACTOR.findall(people)
             if name == emoji and len(named) == int(count) == len(set(named)):
                 users |= set(named)
@@ -1469,6 +2239,8 @@ class SlackSource:
         """Read every followed thread and DM; new messages go straight to their followers."""
         for sub in self.host.followed("slack:"):
             thread = sub["thread"]
+            if not self.watches(thread.split(":")[1]) or self.conversing(thread):
+                continue  # Not watched; or the owner's conversation, read there.
             # Read from the newest message already delivered, so long threads stay readable.
             oldest = max(int(sub["since"]), int(float(self.store.get(f"slackhw:{thread}") or 0)))
             if match := threads.SLACK_THREAD.fullmatch(thread):
@@ -1770,7 +2542,24 @@ class SlackSource:
     async def send(self, target: dict, text: str) -> str:
         if self.fingerprint and not self.can_send:
             raise SlackError("This Slack token lacks chat:write; nothing was sent.")
+        channel = target["channel_id"]
+        owner = self.status.get("user_id") or ""
+        if self.watched() and not (
+            self.watches(channel)
+            or (owner and channel == owner)
+            or channel == self.store.get("slack_self_dm")
+        ):
+            # Restricted to some channels: nothing is posted anywhere else (but the owner's own
+            # DM).
+            raise SlackError(
+                f"Chief of Staff watches only {', '.join(self.watched())} in Slack (Settings): "
+                "nothing was sent elsewhere."
+            )
         arguments = {"channel_id": target["channel_id"], "message": text}
         if target.get("thread_ts"):
             arguments["thread_ts"] = target["thread_ts"]
-        return await self.mcp.call(SEND_TOOL, arguments)
+        sent = await self.mcp.call(SEND_TOOL, arguments)
+        if owner and channel == owner and (dm := PERMALINK_CHANNEL.findall(sent)):
+            # Sent to the owner themself: their own DM (D…), as Slack linked it.
+            self.store.set("slack_self_dm", dm[0])
+        return sent

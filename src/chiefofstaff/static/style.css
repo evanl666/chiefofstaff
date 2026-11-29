@@ -1166,6 +1166,10 @@ dialog details.setup-fold summary { justify-self: start; margin: 0; color: var(-
 #settings-pane .schedule-line input[type="number"] { width: 72px; text-align: right; }
 .pause-line { display: grid; padding: 0 2px; }
 .pause-line .help { margin-left: 28px; color: var(--muted); }
+/* Its conversation in the thread: under the reply it goes with. */
+.slack-threads { display: grid; margin: -8px 0 0 24px; }
+.slack-threads .help { margin-left: 28px; color: var(--muted); }
+.slack-threads label.check:has(input:disabled) { color: var(--muted); }
 /* Send to Chief: one line at the end of Connections; its consent, and what it says once on,
    unfold under its words. */
 .send-line { display: grid; gap: 6px; }

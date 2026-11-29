@@ -275,9 +275,27 @@
                   <small>React with it to any Slack message, yours or someone else's, to hand it to your chief of staff. Empty turns it off.</small>
                 </label>
                 <label class="check"><input name="slack_delegate_reply" type="checkbox" /> <span id="slack-delegate-reply">Reply directly when you react with :robot_face:</span></label>
+                <div class="slack-threads">
+                  <label class="check"><input name="slack_threads" type="checkbox" aria-describedby="slack-threads-help" /> Talk with you in that thread</label>
+                  <small class="help" id="slack-threads-help">The thread becomes your conversation with Chief of Staff: it says it's on it, asks there with numbered options (in your own DM when others are in the thread) and posts the outcome. Your later replies there need no emoji; nobody else's count.</small>
+                </div>
+                <label class="short">
+                  <span>Start Chief of Staff's messages with its name</span>
+                  <select name="slack_header" aria-describedby="slack-header-help">
+                    <option value="auto">Automatic</option>
+                    <option value="always">Always</option>
+                    <option value="never">Never</option>
+                  </select>
+                  <small id="slack-header-help">“🤖 Chief of Staff: …” Automatic: on messages to you (your own DM, a thread only you wrote in), not on replies to others.</small>
+                </label>
                 <details class="more-fold" id="slack-more">
                   <summary>More</summary>
                   <label class="short"><span>Check every (s)</span><input name="slack_poll_seconds" type="number" min="20" max="900" /></label>
+                  <label>
+                    <span>Watch only these channels</span>
+                    <input name="slack_channels" placeholder="All of Slack" autocomplete="off" aria-describedby="slack-channels-help" />
+                    <small id="slack-channels-help">Channel IDs (C0123ABCD) or links, comma apart: Chief of Staff reads, takes over and posts only there (and in your own DM). Empty: all of Slack.</small>
+                  </label>
                 </details>
                 <div><button id="slack-activity" type="button" class="link quiet" hidden>View activity</button></div>
               </div>

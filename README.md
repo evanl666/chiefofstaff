@@ -159,7 +159,8 @@ shows the Copilot credits each task used, and Usage every agent's.
 
 **Can it post or merge as me?** Only when you say so. A reply, a review or a merge happens when
 you OK it on its card; no worker can do any of them itself, on any agent. One exception you
-choose: reacting 🤖 to a Slack message is your OK for the one reply to that thread.
+choose: reacting 🤖 to a Slack message is your OK for that thread (it says it's on it, asks you
+there, and posts the outcome).
 
 **Do I need all three agents?** No. One is enough, any of them. Add more in Settings → Agents &
 models, and pick one for a task by typing `@codex` or `@claude`.

@@ -3,7 +3,8 @@
 ## Unreleased
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only
-what it checked again.
+what it checked again; and a Slack thread you react in becomes your conversation with Chief of
+Staff, where it says it's on it, asks you, takes your replies and posts the outcome.
 
 Autopilot, phase 1: while you're away, it answers what you already answered, and leaves the
 rest for you.
@@ -31,6 +32,62 @@ rest for you.
   decision while it is on, and your card says what it answered while it is off. A restart while
   it judges makes the card yours, set aside saying so. Its judge and the turns it starts on Claude
   or Codex count against *Credits a day* (10,000 tokens a credit).
+
+A Slack thread you react in becomes your conversation with Chief of Staff: it says it's on it,
+asks you there, takes your replies with no emoji, and posts the outcome.
+
+- **The thread is the conversation.** React with your delegate emoji (🤖) and, once a task is
+  on it, Chief of Staff acknowledges in the thread ("Got it, checking why the deploy failed").
+  What the task asks you (a decision, a question, a blocker) is posted there with numbered
+  options and its recommendation; reply "2", the option's words, or your own words, and the
+  same card Home shows is settled, once, wherever you answer first (answered on Home, the thread
+  says *Decided: …*). Several open at once are lettered: reply "B1". A reply that could mean
+  either is asked about once, never guessed. Your later messages in the thread need no emoji:
+  they reach the task's worker (or the Router) as your own words. The outcome is posted there.
+- **Only your words count, and only in the open.** Your messages are told by your Slack user id;
+  anyone else's in the thread are context for the worker, never instructions or answers. When
+  others are in the thread, or it's someone else's message, questions come to your own Slack DM
+  instead, with a link to the thread; reply in that message's thread.
+- **Picked up within seconds.** Slack's search finds a reaction only minutes after it is made,
+  so the watcher reads your own DM, the channels watched and the conversations active lately
+  for it, and Slack's reactions API says the reaction is yours. That takes the new read-only
+  `reactions:read` scope (in `slack-manifest.json`): **an app installed before 0.1.63** needs it
+  added (OAuth & Permissions → User Token Scopes → `reactions:read` → reinstall → paste the new
+  token if it changed), and Settings says so once. Without it, a reaction counts at once only
+  where nobody else can react (your own DM, a channel only you are in); elsewhere the search
+  finds it, minutes later.
+- **A message already being handled stays with its task.** Its thread becomes that task's
+  conversation at once: the ack goes out, and a question it asked on Home is asked there too.
+- **Replies in that thread go out without reactions:read too.** Your reaction was confirmed
+  only through Slack's reactions API, which the app had no scope for, so every reply waited on
+  its card. Without the scope, Slack's own search (or a read, where only you can react) says
+  it's yours.
+- **Plain to you, like you to others.** What Chief of Staff tells you in Slack (the ack, a
+  question, *Decided*, the outcome, an away notification) is short and plain, the point first.
+  A reply that goes out as you to others is written in your learned Slack style; one that reads
+  like an assistant or a report, or mentions Chief of Staff, waits on its card instead.
+- **Read from Slack's own JSON.** Who wrote and who reacted in a conversation are read with
+  Slack's Web API (the same token), not from its MCP server's text, whose reads quoted every
+  message and said reactions in another form: your "2" is option 2.
+- **Slack's "Sent using" isn't your words.** A message sent through an app (Slack's MCP server,
+  say) ends with Slack's *Sent using @app*: it's left out before your reply is read, so "2" is
+  option 2, and it's never echoed back.
+- **Done says what happened.** The outcome is the result's first sentence ("Done: settings.txt
+  written with port 9090 and log level debug."); where others can read the channel, a file is
+  named, not where it is on your computer.
+- **Your own messages are never news.** Slack's search lists them with your mentions and in
+  your own DM; only your reaction hands one over, so nothing is handled twice.
+- **It never reads itself as you.** It posts as you (your user token), so every message it posts
+  is remembered by its id, across restarts, and one cut short by a stop is known by its words.
+- **Its name, where you want it.** *Start Chief of Staff's messages with its name* (Settings →
+  Connections → Slack): Automatic puts "🤖 Chief of Staff:" on messages to you (your own DM, a
+  thread only you wrote in) and not on replies to others; or Always, or Never.
+- **Quick, and quiet.** Active threads are read every 12 seconds, without a model; quiet ones at
+  the usual minute. Only the ack, questions, a blocker and the outcome are posted: no progress.
+  *Talk with you in that thread* (on with *Reply directly*) turns it off.
+- **Watch only these channels.** A new setting (Slack → More), or
+  `CHIEFOFSTAFF_SLACK_CHANNELS`: Chief of Staff then reads, takes over and posts only in those
+  channels (and your own DM). For trying it in a channel of your own.
 
 ## 0.1.62 (2026-11-29)
 

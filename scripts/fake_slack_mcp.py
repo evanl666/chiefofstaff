@@ -16,6 +16,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
@@ -24,10 +25,26 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 OWNER = "U0OWNER1"
+APP = "U0COSAPP1"  # Chief of Staff's Slack app, as Slack names it after what it sent.
 NAMES = {OWNER: "Owner", "U0ALICE1": "Alice Chen", "U0BOB001": "Bob Li"}
-CHANNELS = {"C0DEPLOYS": "deploys", "D0ALICE01": "DM with Alice", "D0BOB0001": "DM with Bob"}
-DM_WITH = {"D0ALICE01": "U0ALICE1", "D0BOB0001": "U0BOB001"}
+# The owner's own DM (only they are in it) and a private channel only they are in, as the live
+# runs against the owner's real Slack use (#cos-test).
+SELF_DM = "D0OWNSELF"
+CHANNELS = {
+    "C0DEPLOYS": "deploys",
+    "C0COSTEST": "cos-test",
+    "D0ALICE01": "DM with Alice",
+    "D0BOB0001": "DM with Bob",
+    SELF_DM: "DM with yourself",
+}
+DM_WITH = {"D0ALICE01": "U0ALICE1", "D0BOB0001": "U0BOB001", SELF_DM: OWNER}
+MEMBERS = {
+    "C0DEPLOYS": {OWNER, "U0ALICE1", "U0BOB001"},
+    "C0COSTEST": {OWNER},
+    **{dm: {OWNER, user} for dm, user in DM_WITH.items()},
+}
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+MANIFEST = Path(__file__).resolve().parent.parent / "slack-manifest.json"
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
 
@@ -45,8 +62,34 @@ def when(stamp: str) -> str:
 
 
 class Workspace:
-    def __init__(self, fmt: str = ""):
+    def __init__(
+        self,
+        fmt: str = "",
+        reaction_lag: float | None = None,
+        reactions_read: bool | None = None,
+        attribution: bool | None = None,
+    ):
         self.fmt = fmt or os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_FORMAT", "") or "new"
+        # As Slack's search index: a reaction is found by `hasmy::`/`has::` only this many
+        # seconds after it was made (live: about 6.5 minutes). Reads see it at once.
+        self.reaction_lag = (
+            float(os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_REACTION_LAG") or 0)
+            if reaction_lag is None
+            else reaction_lag
+        )
+        # As Slack keeps a message sent through its MCP server: "<text> *Sent using* <@app>".
+        self.attribution = (
+            os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_ATTRIBUTION", "") == "1"
+            if attribution is None
+            else attribution
+        )
+        # Whether the token may read who reacted (reactions:read, which Chief of Staff's Slack
+        # app asks for since 0.1.62; an app installed before cannot).
+        self.reactions_read = (
+            os.environ.get("CHIEFOFSTAFF_FAKE_SLACK_REACTIONS_READ", "1") != "0"
+            if reactions_read is None
+            else reactions_read
+        )
         self.messages: list[dict] = []
         self.sent: list[dict] = []
         self.calls: list[tuple[str, dict]] = []
@@ -65,13 +108,105 @@ class Workspace:
                 "text": text,
                 "thread_ts": thread_ts,
                 "reactions": {},
+                "reacted_at": {},
             }
             self.messages.append(message)
             return message
 
+    def scopes(self) -> list[str]:
+        """The token's scopes: Chief of Staff's Slack app's (slack-manifest.json), without
+        reactions:read when `reactions_read` is off (an app installed before 0.1.62)."""
+        listed = json.loads(MANIFEST.read_text())["oauth_config"]["scopes"]["user"]
+        return [scope for scope in listed if self.reactions_read or scope != "reactions:read"]
+
+    def web(self, method: str, params: dict) -> dict:
+        """Slack's Web API, as it answers the few methods Chief of Staff reads with (JSON:
+        a conversation's messages with who reacted, by user id; reactions.get with
+        reactions:read only). Reads see a reaction at once (only search lags)."""
+        channel = str(params.get("channel") or "")
+        limit = int(params.get("limit") or 100)
+        oldest = float(params.get("oldest") or 0)
+        if method == "auth.test":
+            return {"ok": True, "user_id": OWNER, "user": "owner"}
+        if method == "conversations.history":
+            with self.lock:
+                found = [
+                    m
+                    for m in self.messages
+                    if m["channel"] == channel
+                    and m["thread_ts"] in ("", m["ts"])
+                    and float(m["ts"]) > oldest
+                ]
+            listed = [self.json_message(m) for m in reversed(found)][:limit]
+            return {"ok": True, "messages": listed, "has_more": len(found) > limit}
+        here = self.find(channel, str(params.get("ts") or params.get("timestamp") or ""))
+        if method == "conversations.replies":
+            if not here:
+                return {"ok": False, "error": "thread_not_found"}
+            root = here["thread_ts"] or here["ts"]
+            thread = self.thread(channel, root)
+            kept = [m for m in thread if m["ts"] == root or float(m["ts"]) > oldest][:limit]
+            return {"ok": True, "messages": [self.json_message(m) for m in kept], "has_more": False}
+        if method == "reactions.get":
+            if not self.reactions_read:
+                return {"ok": False, "error": "missing_scope", "needed": "reactions:read"}
+            if not here:
+                return {"ok": False, "error": "message_not_found"}
+            return {"ok": True, "type": "message", "channel": channel,
+                    "message": self.json_message(here)}  # fmt: skip
+        return {"ok": False, "error": "unknown_method"}
+
+    def find(self, channel: str, stamp: str) -> dict | None:
+        with self.lock:
+            return next(
+                (m for m in self.messages if (m["channel"], m["ts"]) == (channel, stamp)), None
+            )
+
+    def json_message(self, message: dict) -> dict:
+        """A message as Slack's Web API gives it: who reacted listed only with reactions:read."""
+        found = {
+            "type": "message",
+            "user": message["user"],
+            "text": message["text"],
+            "ts": message["ts"],
+        }
+        replies = self.replies(message)
+        if message["thread_ts"]:
+            found["thread_ts"] = message["thread_ts"]
+        elif replies:
+            found |= {"thread_ts": message["ts"], "reply_count": len(replies)}
+        if message["reactions"]:
+            found["reactions"] = [
+                {"name": name, "count": len(users)}
+                | ({"users": sorted(users)} if self.reactions_read else {})
+                for name, users in message["reactions"].items()
+            ]
+        return found
+
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
             message["reactions"].setdefault(emoji, set()).add(user)
+            message.setdefault("reacted_at", {})[(emoji, user)] = time.time()
+
+    def unreact(self, message: dict, user: str, emoji: str):
+        with self.lock:
+            message["reactions"].get(emoji, set()).discard(user)
+            if not message["reactions"].get(emoji):
+                message["reactions"].pop(emoji, None)
+
+    def edit(self, message: dict, text: str):
+        """As Slack edits a message: its words change, its ts stays."""
+        with self.lock:
+            message["text"] = text
+
+    def thread(self, channel: str, root: str) -> list[dict]:
+        """A thread's messages, oldest first (its first message, then its replies)."""
+        with self.lock:
+            return [
+                m
+                for m in self.messages
+                if m["channel"] == channel and root in (m["ts"], m["thread_ts"])
+            ]
 
     @staticmethod
     def permalink(message: dict) -> str:
@@ -183,15 +318,20 @@ class Workspace:
         )
 
 
-def matches(message: dict, query: str) -> bool:
+def matches(message: dict, query: str, lag: float = 0.0) -> bool:
     """Slack-like search: every term must match; supports to:me, in:, from:, has::emoji:,
-    hasmy::emoji: and @mentions."""
+    hasmy::emoji: and @mentions. As Slack's own search: `<@U…>` lists that person's own
+    messages too, `to:me` the owner's own in their own DM, and a reaction only `lag` seconds
+    after it was made."""
     channel, user, text = message["channel"], message["user"], message["text"].lower()
     for term in query.split():
         term = term.strip('"')
         lowered = term.lower()
         if lowered == "to:me":
-            if not (channel.startswith("D") and user != OWNER):
+            if not (channel.startswith("D") and (user != OWNER or channel == SELF_DM)):
+                return False
+        elif lowered.startswith("<@") and lowered.endswith(">"):
+            if lowered not in text and user.lower() != lowered[2:-1].split("|")[0]:
                 return False
         elif lowered.startswith("in:"):
             target = term[3:].strip("<>#").split("|")[0]
@@ -204,7 +344,12 @@ def matches(message: dict, query: str) -> bool:
                 return False
         elif lowered.startswith(("has::", "hasmy::")):
             emoji = lowered.split("::", 1)[1].rstrip(":")
-            users = message.get("reactions", {}).get(emoji, set())
+            made = message.get("reacted_at", {})
+            users = {
+                who
+                for who in message.get("reactions", {}).get(emoji, set())
+                if time.time() - made.get((emoji, who), 0) >= lag
+            }
             if not users or (lowered.startswith("hasmy") and OWNER not in users):
                 return False
         elif lowered.startswith(("after:", "before:", "on:", "during:", "is:", "has:")):
@@ -226,7 +371,8 @@ def build_server(workspace: Workspace) -> FastMCP:
         found = [
             message
             for message in workspace.messages
-            if not (after and float(message["ts"]) < float(after)) and matches(message, query)
+            if not (after and float(message["ts"]) < float(after))
+            and matches(message, query, workspace.reaction_lag)
         ]
         if sort_dir == "desc":
             found.reverse()
@@ -369,6 +515,8 @@ def build_server(workspace: Workspace) -> FastMCP:
     )
     def get_reactions(channel_id: str, message_ts: str) -> str:
         record("slack_get_reactions", {"channel_id": channel_id, "message_ts": message_ts})
+        if not workspace.reactions_read:
+            raise ValueError("missing_scope: reactions:read")
         here = next(
             (m for m in workspace.messages if (m["channel"], m["ts"]) == (channel_id, message_ts)),
             None,
@@ -382,6 +530,19 @@ def build_server(workspace: Workspace) -> FastMCP:
         ]
         said = "Reactions on message:\n\n" + "\n".join(lines) if lines else "No reactions."
         return answer({"result": said})
+
+    @server.tool(
+        name="slack_list_channel_members",
+        description="Lists the user IDs of the members of a Slack channel or conversation.",
+        annotations=READ,
+    )
+    def list_members(channel_id: str, limit: int = 100, cursor: str = "") -> str:
+        record("slack_list_channel_members", {"channel_id": channel_id})
+        people = MEMBERS.get(channel_id)
+        if people is None:
+            raise ValueError("channel_not_found")
+        said = "\n".join(f"{NAMES.get(user, user)} ({user})" for user in sorted(people))
+        return answer({"result": f"Members of {channel_id}:\n{said}"})
 
     @server.tool(
         name="slack_read_user_profile",
@@ -416,6 +577,13 @@ def build_server(workspace: Workspace) -> FastMCP:
         draft_id: str = "",
     ) -> str:
         record("slack_send_message", {"channel_id": channel_id, "thread_ts": thread_ts})
+        if channel_id.startswith(("U", "W")):
+            # To a person: the DM with them (with the owner themself: their own DM).
+            channel_id = next(
+                (dm for dm, user in DM_WITH.items() if user == channel_id), f"D{channel_id[1:]}"
+            )
+        if workspace.attribution:
+            message += f" *Sent using* <@{APP}>"
         posted = workspace.post(channel_id, OWNER, message, thread_ts)
         with workspace.lock:
             workspace.sent.append(posted)
@@ -450,7 +618,19 @@ def build_app(workspace: Workspace, token: str):
                 return JSONResponse({"error": "invalid_auth"}, status_code=401)
             return await call_next(request)
 
+    async def web_api(request):
+        """Slack's Web API (Workspace.web), its token's scopes on every answer, as Slack's."""
+        params = dict(request.query_params) | dict(await request.form())
+        method = request.path_params["method"]
+        with workspace.lock:
+            workspace.calls.append((f"web:{method}", params))
+        return JSONResponse(
+            workspace.web(method, params),
+            headers={"x-oauth-scopes": ",".join(workspace.scopes())},
+        )
+
     app = server.streamable_http_app()
+    app.router.add_route("/api/{method}", web_api, methods=["GET", "POST"])
     app.add_middleware(RequireToken)
     return app
 

@@ -67,6 +67,7 @@ tool allowlist, permission and request callbacks, sandbox, model.
 | `catalog.py` | Keyword ranking that finds the worker that owns a subject. |
 | `watchdog.py` | Cheap checks that decide when a worker deserves a review, and the Watchdog session that reviews it. |
 | `sources/` | Watchers: Slack (MCP search), GitHub (`gh`). |
+| `conversations.py` | A Slack thread the owner handed over is their conversation with Chief of Staff: bound to the task that takes it up, acknowledged, read every 12 s while active (no model); the task's ledger asks posted there (or privately in the owner's own DM when others are in the thread) and settled by the owner's reply through each card's own path; their other words go to the task's worker or the Router; others' are context for its Slack readers. Every post's ts is kept (`slack-sent` triggers), a post in flight matched by its words after a stop. |
 | `store.py` | SQLite: schema, migrations, small helpers. |
 | `bus.py` | Fan-out of UI events to browser tabs. |
 | `pagestate.py` | The snapshot as `/api/state` gives it to the page, which reads it again after each burst of events: session columns the page never reads left out, and a finished task's long result cut to what its row and chips read (its start, its lines with links), its earlier reports to when they were said (`texts_key`); the page asks once for each version of the rest (`GET /api/task-texts`) and keeps it. |

@@ -590,6 +590,9 @@ class Events:
             else ""
         )
         state.turn_slack = threads.slack_asked(content) if row["role"] == ROUTER else []
+        state.turn_delegated = (
+            threads.slack_asked(content, delegated=True) if row["role"] == ROUTER else []
+        )
         state.turn_check_backs = set()
         state.turn_runs = {}
         state.turn_reported = set()

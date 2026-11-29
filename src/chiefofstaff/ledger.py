@@ -450,7 +450,14 @@ class Ledger:
             created_at) VALUES (?,?,?,?,?,?,?,?,?)""",
             (identifier, subject, channel, ref, session_id, task_id, text, chosen, stamp),
         )
+        self.changed()
         return self.store.row("SELECT * FROM asks WHERE id=?", (identifier,))
+
+    def changed(self):
+        """An ask filed or settled: a Slack thread it is asked in says so at once
+        (conversations.py)."""
+        if conversations := getattr(self.runtime, "conversations", None):
+            conversations.wake()
 
     def subject_of(self, channel: str, ref: str) -> dict | None:
         row = self.store.one(
@@ -691,6 +698,7 @@ class Ledger:
                 "UPDATE asks SET status='settled', answer=?, settled_at=? WHERE id=?",
                 (answer.strip()[:2000], stamp, ask["id"]),
             )
+        self.changed()
         return rows, others
 
     async def pass_on(

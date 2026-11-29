@@ -339,6 +339,22 @@ export function bindSettings() {
     const emoji = form.slack_delegate_emoji.value.trim().replace(/^:|:$/g, "") || "robot_face";
     $("#slack-delegate-reply").textContent = `Reply directly when you react with :${emoji}:`;
   });
+  // The conversation in the thread is that reply's: off with it.
+  form.slack_delegate_reply.addEventListener("change", showSlackThreads);
+}
+function showSlackThreads() {
+  const form = $("#settings-form");
+  form.slack_threads.disabled = !form.slack_delegate_reply.checked;
+}
+const SLACK_CHANNELS_ENV = "CHIEFOFSTAFF_SLACK_CHANNELS";
+const SLACK_CHANNELS_HELP = "Channel IDs (C0123ABCD) or links, comma apart: Chief of Staff reads, takes over and posts only there (and in your own DM). Empty: all of Slack.";
+// Watch only these channels: as saved, or as CHIEFOFSTAFF_SLACK_CHANNELS sets them (it wins).
+function showSlackChannels() {
+  const form = $("#settings-form");
+  const env = state.snapshot.slack?.channels_env || [];
+  form.slack_channels.disabled = env.length > 0;
+  form.slack_channels.value = (env.length ? env : state.snapshot.settings.slack_channels || []).join(", ");
+  $("#slack-channels-help").textContent = env.length ? `Set by ${SLACK_CHANNELS_ENV}: change it there.` : SLACK_CHANNELS_HELP;
 }
 // The page's state changed while Settings is open: what it says, not what the owner wrote.
 export function settingsStateChanged() {
@@ -583,6 +599,11 @@ export function slackStatusText() {
   if (slack.error) parts.push(slack.error);
   else if (slack.connected) parts.push(`Watching${slack.last_checked ? `, checked ${since(slack.last_checked)}` : ""}.`);
   if ((slack.token_saved || env) && slack.connected && !slack.can_send) parts.push("This token cannot send messages (chat:write).");
+  // Without reactions:read the delegate emoji is found at once only where nobody else reacts.
+  const emoji = slack.connected && slack.reactions_read === false && state.snapshot.settings?.slack_delegate_emoji;
+  if (emoji) {
+    parts.push(`Add reactions:read to pick up ${emoji === "robot_face" ? "🤖" : `:${emoji}:`} within seconds everywhere.`);
+  }
   return parts.join(" ");
 }
 // Every field of every page, connection and fold, from what is saved: Settings is one form, its
@@ -648,6 +669,10 @@ export function fillSettings() {
   form.slack_delegate_emoji.value = settings.slack_delegate_emoji ? `:${settings.slack_delegate_emoji}:` : "";
   form.slack_delegate_reply.checked = settings.slack_delegate_reply !== false;
   document.getElementById("slack-delegate-reply").textContent = `Reply directly when you react with :${settings.slack_delegate_emoji || "robot_face"}:`;
+  form.slack_threads.checked = settings.slack_threads !== false;
+  showSlackThreads();
+  form.slack_header.value = settings.slack_header || "auto";
+  showSlackChannels();
   form.github_enabled.checked = settings.github_enabled;
   form.github_repos.value = settings.github_repos.join("\n");
   // Agents & models: Copilot's row (its workers' model, effort and limit, its command), each
@@ -1271,6 +1296,9 @@ export function settingsBody() {
     slack_poll_seconds: number("slack_poll_seconds"),
     slack_delegate_emoji: form.slack_delegate_emoji.value.trim(),
     slack_delegate_reply: form.slack_delegate_reply.checked,
+    slack_threads: form.slack_threads.checked,
+    slack_header: form.slack_header.value || "auto",
+    slack_channels: form.slack_channels.disabled ? settings.slack_channels || [] : form.slack_channels.value.split(/[\s,]+/).filter(Boolean),
     github_enabled: form.github_enabled.checked,
     github_repos: lines(form.github_repos.value),
     copilot_command: named("copilot_command") ? named("copilot_command").value.trim() : settings.copilot_command,
