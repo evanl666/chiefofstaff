@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.63 (2026-11-29)
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only
 what it checked again; and a Slack thread you react in becomes your conversation with Chief of
