@@ -290,8 +290,8 @@ name:
   to post yourself, with *Copy*, from the record and, with `gh`, your own PRs.
 - *Release readiness*: weekdays at 4:00 PM, or *Run now*. A repository's open PRs with CI and
   reviews, CI on its default branch, and the commits its changelog misses. Needs `gh`.
-- *New issues on your repos*: each new issue or comment by others goes to the Router, which
-  drafts a reply for you to post. Needs `gh`.
+- *New issues on your repos*: each new issue or comment by others goes to the Router; a worker
+  looks, and a reply is drafted for your OK. Needs `gh`.
 
 More: [Reference → Ready-made watches](reference.md#ready-made-watches).
 

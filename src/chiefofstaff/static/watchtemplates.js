@@ -37,7 +37,7 @@ export const WATCH_TEMPLATES = {
     name: "New issues on your repos",
     kind: "scan",
     checks: "New issues, and comments on issues, by others on your repositories.",
-    does: "Hands each to the Router, which drafts a reply for you to post or starts a task. Never comments.",
+    does: "Hands each to the Router: a worker looks, and a reply is drafted for your OK. Nothing is posted without it.",
     needs: "gh, signed in, that can read them.",
   },
 };
