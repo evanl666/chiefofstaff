@@ -243,6 +243,7 @@ class Peers:
             entry["count"] += 1
             entry["kinds"][f"{rel}:{way}"] = entry["kinds"].get(f"{rel}:{way}", 0) + 1
             entry["last"] = {"rel": rel, "dir": way, "message": row["id"], "at": row["created_at"]}
+        faces = self.runtime.teams.faces(list(found))
         for entry in found.values():
             row = workers[entry["id"]] or {}
             entry |= {
@@ -250,7 +251,7 @@ class Peers:
                 "title": self.runtime.display_title(row),
                 "closed": bool(row.get("closed_at")),
                 "agent": self.runtime.agent(entry["id"]),
-                "face": self.runtime.teams.face(row),
+                "face": faces[entry["id"]],
             }
         return sorted(found.values(), key=lambda entry: entry["last"]["at"], reverse=True)
 

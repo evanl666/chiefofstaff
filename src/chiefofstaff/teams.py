@@ -90,6 +90,7 @@ class Teams:
         self.store = runtime.store
         self.tasks = runtime.tasks
         self.cache: tuple[dict, list[list[str]]] = ({}, [])
+        self.known_faces: dict[str, str] | None = None
 
     def components(self) -> list[list[str]]:
         """The teams' members (2 or more), each oldest first; the oldest team first. Read again
@@ -181,13 +182,23 @@ class Teams:
         seen and kept: those started together never share one (owner, 0.1.64)."""
         if not row.get("id"):
             return ""
-        if found := self.store.get(f"face:{row['id']}"):
-            return found
-        turn = int(self.store.get("facenext") or 0)
-        found = FACES[turn % len(FACES)]
-        self.store.set("facenext", str(turn + 1))
-        self.store.set(f"face:{row['id']}", found)
-        return found
+        return self.faces([row["id"]])[row["id"]]
+
+    def faces(self, ids: list[str], give: bool = True) -> dict[str, str]:
+        """Workers' colors, from memory once read (only this writes them). Those with none yet
+        get theirs in turn, in one write; or none (""), not `give`n, when none of them is shown."""
+        if self.known_faces is None:
+            self.known_faces = self.store.items("face:")
+        known = self.known_faces
+        new = [one for one in dict.fromkeys(ids) if one and one not in known]
+        if give and new:
+            turn = int(self.store.get("facenext") or 0)
+            given = {one: FACES[(turn + n) % len(FACES)] for n, one in enumerate(new)}
+            self.store.set_many(
+                [("facenext", str(turn + len(new))), *((f"face:{k}", v) for k, v in given.items())]
+            )
+            known.update(given)
+        return {one: known.get(one, "") for one in ids}
 
     def set_label(self, session_id: str, text: str) -> str:
         """The owner's short name for a worker ("" gives it back its own)."""

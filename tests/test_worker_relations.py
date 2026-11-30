@@ -177,3 +177,29 @@ def test_the_peers_route_needs_the_key(tmp_path):
         assert http.get(path).status_code == 401
         found = http.get(path, headers={"X-Chief-Key": "key"})
         assert found.status_code == 200 and found.json() == {"peers": []}
+
+
+async def test_a_worker_s_face_is_read_once_and_given_in_one_write(harness, monkeypatch):
+    """The state names every worker's face, each time it is sent: from memory once read, not a
+    read per worker; a new one gets its face and the next turn in one write."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    workers = [await spawn(runtime, router, f"Part {n}") for n in range(3)]
+    faces = [view_of(runtime, worker)["face"] for worker in workers]
+    store = harness.store
+    asked: list[str] = []
+    real = store.get
+    monkeypatch.setattr(store, "get", lambda key, *rest: asked.append(key) or real(key, *rest))
+    state = runtime.snapshot()
+    assert [s["face"] for s in state["sessions"] if s["id"] in workers] == faces
+    assert not [key for key in asked if key.startswith("face")], asked
+    store.create_session("w-new", "worker", "Part new", "idle")
+    statements: list[str] = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        face = runtime.teams.face(store.session("w-new"))
+    finally:
+        store.db.set_trace_callback(None)
+    assert face and face not in faces
+    assert [s for s in statements if s.startswith("BEGIN")] == ["BEGIN "], statements
+    assert runtime.teams.face({"id": "w-new"}) == face == store.get("face:w-new")
