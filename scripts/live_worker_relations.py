@@ -15,6 +15,11 @@ one request tell, ask, answer and wait on each other; each one's chat shows it.
   W4  Never a worker's id where the owner reads (its intro notes name the others), one
       character per face, a team part's as on the team page; once the writer is done, the
       wait is over (no amber), and the check has the writer's result.
+  W5  The Router reads the scout's session (read_session, asked for in the chat): its answer
+      to the writer is a step there, as on v0.1.63, never a "reply" line (the record of it is
+      the owner's to read only).
+  W6  The scout's chat, the scout idle (done): its map follows the writer as it goes from
+      running to waiting on the owner (done), with no reload.
 
 Uses your signed-in Copilot CLI (a scratch COPILOT_HOME, as live_wide does), consumes premium
 requests (LIVE_COPILOT_MODEL, claude-sonnet-5.5 by default) and takes about 15 minutes. Ports:
@@ -49,7 +54,7 @@ REQUEST = (
     "token with tell_session, then wait: when Relay Writer asks you which file name to use, "
     "answer with answer_session: relay.txt; then report done. 'Relay Writer' works with 'Relay "
     "Scout' at the same time: wait for the token from it; then ask Relay Scout with ask_session "
-    "which file name to use, wait for its answer, run `sleep 90`, write the token to that file "
+    "which file name to use, wait for its answer, run `sleep 150`, write the token to that file "
     "in your folder and report done with the token. 'Relay Check' must not start before Relay "
     "Writer is done (its task waits on the writer's result); then it reports done with the "
     "token it was given."
@@ -164,6 +169,20 @@ async def w2_w3_w4_in_their_chats(ctx: Ctx):
         await page.screenshot(path=SHOTS / "w3-scout.png")
         log("W3 passed")
 
+        # W6: the scout idle, its map follows the writer, running then done, with no reload.
+        async def scout_idle():
+            found = next(
+                s for s in (await state(ctx))["sessions"] if s["id"] == scout["session_id"]
+            )
+            return found if found["status"] != "working" else None
+
+        await wait_for("the scout idle, done", scout_idle, 300, ctx.app)
+        node = box.locator(f'.wmap-node[data-peer="{writer["session_id"]}"] .wmap-state')
+        await expect(node).to_have_text(re.compile(r"^running"), timeout=30000)
+        await expect(node).to_have_text(re.compile(r"^(waiting on you|done)"), timeout=900000)
+        await page.screenshot(path=SHOTS / "w6-scout-map.png")
+        log("W6 passed")
+
         # W4: no id where the owner reads; one character a face; the wait over once done.
         for worker in (scout, writer, check):
             await page.evaluate(SELECT % json.dumps(worker["session_id"]))
@@ -194,7 +213,43 @@ async def w2_w3_w4_in_their_chats(ctx: Ctx):
     log("W4 passed")
 
 
-SCENARIOS = [w1_three_parts, w2_w3_w4_in_their_chats]
+async def w5_router_reads_the_scout(ctx: Ctx):
+    """The Router's read_session of the scout, as its Copilot log has the tool's result."""
+    scout = ctx.notes["relay"]["scout"]
+    await say(ctx, "Use read_session on the Relay Scout worker now and tell me in one line what "
+              "it did last.")  # fmt: skip
+
+    def results() -> list[str]:
+        found, calls = [], set()
+        for events in (ctx.home / "session-state").glob("*/events.jsonl"):
+            for line in events.read_text(errors="replace").splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                data = event.get("data") or {}
+                name = str(data.get("toolName") or "")
+                if event.get("type") == "tool.execution_start" and name.endswith("read_session"):
+                    if scout["session_id"][:8] in json.dumps(data.get("arguments") or {}):
+                        calls.add(data.get("toolCallId"))
+                elif (
+                    event.get("type") == "tool.execution_complete"
+                    and data.get("toolCallId") in calls
+                ):
+                    result = data.get("result") or {}
+                    found.append(str(result.get("content") if isinstance(result, dict) else result))
+        return found
+
+    async def read():
+        return results() or None
+
+    [told, *_] = await wait_for("the Router's read_session of the scout", read, 300, ctx.app)
+    assert "latest" in told and "reply:" not in told, told[:800]
+    log(f"W5: read_session gave {told[:200]!r}…")
+    log("W5 passed")
+
+
+SCENARIOS = [w1_three_parts, w2_w3_w4_in_their_chats, w5_router_reads_the_scout]
 
 
 async def main():
