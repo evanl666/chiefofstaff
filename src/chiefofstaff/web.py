@@ -440,6 +440,13 @@ def create_app(
         """How many messages a session has before one (the earlier ones a chat can load)."""
         return {"count": store.count_messages(store.session(session_id)["id"], before)}
 
+    @app.get("/api/sessions/{session_id}/peers")
+    async def peer_exchanges(session_id: str):
+        """What a worker and the others told, asked and answered each other, by worker: the
+        map above its chat (workermap.js)."""
+        row = store.session(session_id)
+        return {"peers": runtime.peers.exchanges(row["id"]) if row["role"] == "worker" else []}
+
     @app.get("/api/workers/closed")
     async def closed_workers():
         """Every closed worker of the owner's, the latest first (the sidebar has the latest)."""

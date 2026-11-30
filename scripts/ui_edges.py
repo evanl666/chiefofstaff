@@ -753,15 +753,15 @@ async def this_round(runtime, browser, failures: list[str]):
     # cards in their timelines.
     await expect(page.locator("#timeline .event", has_text="Filter opt-outs told Opt-out "
                               "client")).to_be_visible(timeout=5000)  # fmt: skip
-    # In a worker's chat (E130): a line in its Work, the card on its Notes tab (Team for a part
-    # of one of the owner's requests: these were started on their own).
+    # In a worker's chat (0.1.64): a line in its Work that opens to the words; no Notes tab.
     await page.locator("#session-list .item", has_text="Opt-out client").click()
-    await expect(page.locator("#timeline .peer-msg > .event", has_text="Filter opt-outs:"))\
-        .to_be_visible()  # fmt: skip
-    await page.locator("#worker-tabs").get_by_role("tab", name=re.compile("^Notes")).click()
-    await expect(page.locator("#timeline .card", has_text="From Filter opt-outs")).to_be_visible()
+    told = page.locator("#timeline > .event.peer-msg", has_text="Filter opt-outs told it:")
+    await expect(told).to_be_visible()
+    await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(["Work", "Tools", "Reports"])
+    await told.locator("button.line").click()
+    await expect(told.locator(".peer-words")).to_be_visible()
     await page.locator("#session-list .item", has_text="Filter opt-outs").click()
-    await expect(page.locator("#timeline .peer-msg > .event", has_text="Told Opt-out client:"))\
+    await expect(page.locator("#timeline > .event.peer-msg", has_text="Told Opt-out client:"))\
         .to_be_visible()  # fmt: skip
     await page.locator("#back-home").click()
     log("workers that work together: who told whom, in the chat and in their timelines")
@@ -5412,7 +5412,8 @@ async def round_teams(runtime, browser, failures: list[str]):
         team = timeline.locator(":scope > .fold.team").last
         await expect(team.locator(".fold-line .what")).to_have_text("5 team messages")
         await expect(team.locator(".fold-line .avatar")).to_have_count(2)
-        await expect(team.locator(".fold-line .avatar").first).to_have_text("TS")
+        # One character a face (0.1.64): Token Scout is T.
+        await expect(team.locator(".fold-line .avatar").first).to_have_text("T")
         await expect(team.locator(".fold-line .waiting")).to_have_text("1 waiting 9 min")
         await expect(team.locator(".fold-items")).to_be_hidden()
         routing = timeline.locator(":scope > .fold.routing").last
@@ -5481,158 +5482,321 @@ async def round_teams(runtime, browser, failures: list[str]):
     log("Home: a run longer than a page is one fold once the earlier messages load")
 
 
-async def relations_seeded(runtime) -> dict:
-    """A request in three parts (E130): the API landed, the UI at work, the tests handed to
-    another worker; release notes that wait on the UI and build on the API; a part split off
-    the UI; their PR (#482) shared. None of them ever messaged."""
+async def worker_relations_seeded(runtime) -> dict:
+    """Owner, 0.1.64: workers that tell, ask and answer each other, and wait on each other. 1:
+    one peer from another request (asked, answered, told), its name in Chinese. 2: a request in
+    four parts, a team: it got the API's word and result, QA asked it something, the release
+    notes wait on it; an intro note from before 0.1.64 with a worker's id in it. 3: six peers,
+    two waits, its messages with them all beyond its chat's first page."""
+    import teams_scene
+
     store = runtime.store
     router = store.get("router_id")
     store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
 
+    async def tool(name, caller, **arguments):
+        return (await call_tool(runtime, name, caller, **arguments)).text_result_for_llm
+
     async def start(title, **extra):
-        result = await call_tool(runtime, "spawn_worker", router, title=title, instructions=title,
-                                 why_new="test", **extra)  # fmt: skip
+        found = json.loads(await tool("spawn_worker", router, title=title, instructions=title,
+                                      why_new="test", **extra))  # fmt: skip
         await settle(runtime)
-        found = json.loads(result.text_result_for_llm)
         return found["session_id"], found["task_id"]
 
-    runtime.add_message(router, "owner", "Ship checkout v2: the API, the UI and its tests.")
+    def working(worker, activity):
+        runtime.tasks.move(runtime.tasks.current(worker)["id"], "running")
+        runtime.update_session(worker, status="working", activity=activity)
+
+    def say(worker, *lines):
+        for line in lines:
+            kind = "tool" if line.startswith("$ ") else "assistant"
+            runtime.add_message(worker, kind, line.removeprefix("$ "))
+
+    async def ask(asker, target, question):
+        asked = await tool("ask_session", asker, session_id=target, question=question)
+        return asked.split("(")[1].split(")")[0]
+
+    # 1. One peer, from another request.
+    teams_scene.owner_request(runtime, "Make the HowBook viewer load shared books.")
+    viewer, _ = await start("HowBook viewer: load shared books")
+    teams_scene.owner_request(runtime, "规划让 HowBook 爆火的增长方案, 先做一个公开的作品画廊。")
+    planner, _ = await start("规划让 HowBook 爆火的增长方案")
+    working(viewer, "Reading the loader")
+    say(viewer, "I'll start with how the viewer reads a book today.", "$ rg -n loadBook src/viewer")
+    question = await ask(planner, viewer, "I'm building a public gallery of shared books. Can "
+                         "the viewer load a share JSON from a same-origin path "
+                         "(/share/<id>.json)?")  # fmt: skip
+    await tool("answer_session", viewer, question_id=question, answer="Yes: any same-origin path "
+               "works (fetch, no CORS); the cover and 3 pages do for a preview.")  # fmt: skip
+    say(viewer, "$ npm test -- viewer", "Tests pass with /share/demo.json.")
+    await tool("tell_session", viewer, session_id=planner, text="The loader in the viewer branch "
+               "now reads /share/<id>.json.")  # fmt: skip
+    working(planner, "Sketching the gallery grid")
+
+    # 2. A request in four parts: a team.
+    teams_scene.owner_request(runtime, "Ship checkout v2: the API, the UI, release notes, QA.")
     api, api_task = await start("Checkout API: the v2 endpoints")
-    ui, ui_task = await start("Checkout UI: the v2 pages", works_with=[api_task])
-    tests, tests_task = await start("Checkout tests: end to end", works_with=[api_task, ui_task])
-    notes, notes_task = await start("Release Notes: checkout v2", after=[ui_task],
-                                    context_from=[api_task])  # fmt: skip
-    e2e, e2e_task = await start("E2E Runner: checkout tests on Linux", replaces=[tests_task])
-    for worker in (api, ui, e2e):
-        session = runtime.states.handle(worker)
-        session.emit("user.message", content=session.sent[-1])  # At work.
+    ui, ui_task = await start("Checkout UI: the v2 pages", after=[api_task])
+    qa, _ = await start("QA checklist: checkout v2", works_with=[ui_task])
+    notes, _ = await start("Release notes: checkout v2", after=[ui_task])
+    working(api, "Freezing the endpoints")
+    await tool("tell_session", api, session_id=ui, text="The v2 endpoints are frozen: the list "
+               "is in docs/api-v2.md; `POST /v2/cart` returns its total.")  # fmt: skip
+    await tool("report", api, status="done", summary="The v2 endpoints are in docs/api-v2.md.")
     await settle(runtime)
-    pr = "https://github.com/acme/checkout/pull/482"
-    store.set(f"prs:{api_task}", json.dumps([pr]))
-    store.set(f"cited:{ui_task}", json.dumps([pr]))
-    await call_tool(runtime, "report", api, status="done",
-                    summary=f"The v2 endpoints are in {pr}.")  # fmt: skip
-    dark = runtime.tasks.create(ui, "Checkout UI: dark mode", "Split off.", status="running")
-    store.set(f"splitoff:{ui_task}", dark["id"])
+    working(ui, "Building the cart page")
+    say(ui, "Starting on the cart page with the frozen endpoints.", "$ npm run dev")
+    await ask(qa, ui, "Which feature flags ship on by default in v2?")
+    # A note from before 0.1.64: its text named the worker by id.
+    runtime.add_message(ui, "notice", f"“QA checklist: checkout v2” (worker:{qa[:8]}) now works "
+                        "at the same time as you, on another part of the same request.",
+                        {"peer": qa, "title": "QA checklist: checkout v2",
+                         "session_id": qa})  # fmt: skip
+    working(qa, "Writing the checklist")
+
+    # 3. Six peers: five drawn, then +1; two waits.
+    teams_scene.owner_request(runtime, "Plan the HowBook beta launch.")
+    launch, launch_task = await start("Launch plan: HowBook beta")
+    landing, _ = await start("Landing page copy: HowBook beta")
+    press, _ = await start("Press kit: HowBook beta")
+    pricing, _ = await start("Pricing research: beta tiers")
+    invites, _ = await start("Beta invite emails", after=[launch_task])
+    analytics, analytics_task = await start("Analytics setup: beta funnel")
+    faq, _ = await start("Support FAQ: beta")
+    for worker in (launch, analytics, press):
+        working(worker, "At work")
+    await ask(landing, launch, "Is the beta date fixed at December 9?")
+    await tool("tell_session", launch, session_id=press, text="Beta date: December 9.")
+    asked = await ask(launch, pricing, "Which tier do most beta users land on?")
+    await tool("answer_session", pricing, question_id=asked, answer="The middle tier: 6 of 9.")
+    await tool("tell_session", faq, session_id=launch, text="The FAQ's draft is in docs/faq.md.")
+    store.execute("INSERT INTO task_deps(task_id, depends_on) VALUES (?, ?)",
+                  (launch_task, analytics_task))  # fmt: skip
+    runtime.tasks.move(runtime.tasks.current(landing)["id"], "review", result="The page copy.")
+    for worker in (pricing, faq):
+        runtime.tasks.move(runtime.tasks.current(worker)["id"], "done", result="Done.")
+    for worker in (landing, pricing, faq):
+        runtime.update_session(worker, status="idle", activity="")
+    # A long day after: its messages with them all before its chat's latest page.
+    for number in range(410):
+        runtime.add_message(launch, "assistant", f"Timeline step {number} drafted.")
     await settle(runtime)
     runtime.publish_state()
-    return {"api": api, "ui": ui, "tests": tests, "notes": notes, "e2e": e2e,
-            "api_task": api_task, "ui_task": ui_task, "tests_task": tests_task,
-            "notes_task": notes_task, "e2e_task": e2e_task, "dark": dark["id"]}  # fmt: skip
+    return {"viewer": viewer, "planner": planner, "api": api, "ui": ui, "qa": qa,
+            "notes": notes, "ui_task": ui_task, "launch": launch, "faq": faq,
+            "analytics": analytics, "invites": invites}  # fmt: skip
 
 
-async def round_relations(runtime, browser, failures: list[str]):
-    """E130, task relationships, as 0.1.56 computes them, in a worker's own tab (Notes, its task
-    in no team of the owner's requests): its task's lineage first (where it came from, what came
-    of it, a caption, a peek); a wait clearing draws its line solid once, then settles; less
-    motion asked, nothing moves. Light and dark, 800, 1280 and 1440 px (browser-shots/relations/).
-    No team: these tasks were made outside an owner's request."""
-    shots = Path(os.environ.get("RELATIONS_SHOTS", SHOTS / "relations"))
+SELECT = "import('/static/session.js').then((m) => m.select(%s))"
+# What moves inside the map now (nothing, ever).
+MAP_MOVES = """() => document.getAnimations()
+  .filter((a) => a.playState === "running" && a.effect?.target?.closest?.("#worker-map"))
+  .map((a) => `${a.animationName || a.constructor.name} on ${a.effect.target.className}`)"""
+FACE_OF = """node => [node.textContent,
+  [...node.classList].find((name) => /^c\d$/.test(name)) || ""]"""
+# Each face's text and color, in order.
+FACES_SEEN = """root => [...root.querySelectorAll(".avatar")].map((node) =>
+  [node.textContent, [...node.classList].find((name) => /^c\d$/.test(name)) || ""])"""
+
+
+async def worker_chat(browser, worker: str, width=1440, scheme="light", **options):
+    height = 900 if width > 600 else 844
+    context = await browser.new_context(viewport={"width": width, "height": height},
+                                        color_scheme=scheme, **options)  # fmt: skip
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_attached(timeout=15000)
+    await page.evaluate(SELECT % json.dumps(worker))
+    await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(["Work", "Tools", "Reports"])
+    return context, page, errors
+
+
+async def round_worker_relations(runtime, browser, failures: list[str]):
+    """Owner, 0.1.64: a worker's chat has no Notes tab. What it and other workers told, asked and
+    answered each other (its own answers too) is a line each in its Work, in its place, opening
+    to the words with Open; never a worker's id. Above its history, folding to one line: who it
+    works with (from any request), it in the middle, each line named for what passed and how
+    many messages did; a wait dashed, amber while it holds one up; +N past five; a line's name
+    shows its latest message (loading earlier ones), a worker opens its chat. Open by default
+    while held up (folded on a phone), then as the owner left it; a new wait never reopens it.
+    Faces are one character, a team part's as on its page, never two colors alike side by side.
+    Nothing moves; with less motion asked neither does the jump. 1440 and 390 px, light and dark
+    (browser-shots/worker-relations/)."""
+    shots = Path(os.environ.get("WORKER_RELATIONS_SHOTS", SHOTS / "worker-relations"))
     shots.mkdir(parents=True, exist_ok=True)
-    seeded = await relations_seeded(runtime)
-    assert not [
-        t for t in runtime.snapshot()["teams"] if t["members"][0]["task"] == seeded["api_task"]
-    ]
-    for width, scheme in itertools.product((1440, 1280, 800), ("light", "dark")):
-        context = await browser.new_context(
-            viewport={"width": width, "height": 1000}, color_scheme=scheme
+    seeded = await worker_relations_seeded(runtime)
+    names = {key: runtime.teams.label(runtime.store.session(seeded[key]))
+             for key in ("viewer", "planner", "api", "qa", "notes", "faq")}  # fmt: skip
+    for width, scheme in itertools.product((1440, 390), ("light", "dark")):
+        stem = f"{width}-{scheme}"
+        # 1: one peer from another request, nothing held up: folded, its name in the summary.
+        context, page, errors = await worker_chat(browser, seeded["viewer"], width, scheme)
+        box = page.locator("#scroller > #worker-map .wmap")  # Scrolls with the chat.
+        toggle = box.locator(".wmap-toggle")
+        await expect(toggle).to_have_attribute("aria-expanded", "false", timeout=10000)
+        await expect(toggle).to_have_text("Works with 1 worker")
+        await expect(box.locator(".wmap-sum")).to_have_text(names["planner"])
+        await expect(box.locator(".wmap-faces .avatar")).to_have_text(["规"])
+        rows = page.locator("#timeline > .event.peer-msg")
+        await expect(rows).to_have_count(3)
+        await expect(rows.locator(".what")).to_have_text([
+            re.compile(rf"^{re.escape(names['planner'])} asked: I'm building"),
+            re.compile(rf"^Answered {re.escape(names['planner'])}: Yes: any same-origin"),
+            re.compile(rf"^Told {re.escape(names['planner'])}: The loader"),
+        ])  # fmt: skip
+        assert {text for text, _ in await page.locator("#timeline").evaluate(FACES_SEEN)} == {"规"}
+        await page.screenshot(path=shots / f"case1-{stem}-folded.png")
+        await toggle.click()
+        await expect(box.locator(".wmap-grid.solo")).to_be_visible()
+        label = box.locator(f'.wmap-label[data-peer="{seeded["planner"]}"]')
+        await expect(label).to_have_text("told · 3")
+        found = await box.evaluate(OVERFLOWS)
+        assert not found, (stem, found)
+        await box.screenshot(path=shots / f"case1-{stem}-map.png")
+        # Its line's name: the latest message, opened and lit; its words, then Open.
+        await label.click()
+        told = rows.nth(2)
+        await expect(told).to_have_class(re.compile(r"\bopen\b"))
+        await expect(told.locator(".peer-words .markdown")).to_have_text(
+            "The loader in the viewer branch now reads /share/<id>.json."
         )
-        page = await context.new_page()
-        errors: list[str] = []
-        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
-        await page.goto(f"{BASE}/#token={TOKEN}")
-        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
-        await page.evaluate(
-            f"import('/static/session.js').then((m) => m.select({json.dumps(seeded['notes'])}))"
-        )
-        tabs = page.locator("#worker-tabs")
-        await expect(tabs.get_by_role("tab")).to_have_text(["Work", "Notes", "Tools", "Reports"])
-        await expect(tabs.locator(".team-link")).to_have_count(0)
-        await tabs.get_by_role("tab", name="Notes").click()
-        strip = page.locator("#timeline > .team-lineage .lineage")
-        await expect(strip.locator(".lnode.self")).to_have_count(1)
-        await expect(strip.locator(".caption")).to_have_text(
-            re.compile(r"^Release Notes waits on Checkout UI · \d+ min$")
-        )
-        await expect(strip.locator(".llink.pending")).to_have_count(1)
-        found = await strip.evaluate(OVERFLOWS)
-        assert not found, (width, found)
-        await page.locator("#main").screenshot(path=shots / f"worker-notes-{width}-{scheme}.png")
-        # Peek at the one it waits on: its title, worker, status and Open.
-        await strip.locator(f'.lnode[data-task="{seeded["ui_task"]}"]').click()
-        strip = page.locator("#timeline > .team-lineage .lineage")
-        await expect(strip.locator(".peek .who")).to_have_text("Checkout UI")
-        await page.locator("#worker-tabs").get_by_role("tab", name="Work").click()
-        await expect(page.locator("#timeline > .team-lineage")).to_be_hidden()
+        await page.mouse.move(2, 400)
+        await page.screenshot(path=shots / f"case1-{stem}-jump.png")
+        await told.locator(".peer-words").get_by_role("button", name=re.compile("^Open ")).click()
+        await expect(page.locator("#session-title")).to_have_text("规划让 HowBook 爆火的增长方案")
         assert not errors, errors
         await context.close()
-    log("Relations: a worker's Notes tab starts with its task's lineage, a peek")
 
-    # The wait clears while it is shown: drawn solid once, then "started once … delivered".
-    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
-    page = await context.new_page()
-    page.on("pageerror", lambda error: failures.append(str(error)))
-    await page.goto(f"{BASE}/#token={TOKEN}")
-    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
-    await page.evaluate(
-        f"import('/static/session.js').then((m) => m.select({json.dumps(seeded['notes'])}))"
-    )
-    await page.locator("#worker-tabs").get_by_role("tab", name="Notes").click()
-    strip = page.locator("#timeline > .team-lineage .lineage")
-    await expect(strip.locator(".llink.pending")).to_have_count(1)
-    for _ in range(2):  # (Once more after the API's result reached it first.)
-        reported = await call_tool(runtime, "report", seeded["ui"], status="done",
-                                   summary="The v2 pages are in acme/checkout#482.",
-                                   task_id=seeded["ui_task"])  # fmt: skip
-        await settle(runtime)
-        if reported.result_type != "failure":
-            break
-    assert runtime.tasks.get(seeded["ui_task"])["status"] == "review", reported
-    strip = page.locator("#timeline > .team-lineage .lineage")
-    await expect(strip.locator(".caption")).to_have_text(
-        "Checkout UI delivered · Release Notes is unblocked", timeout=10000
-    )
-    await expect(strip.locator(".llink.drawing")).to_have_count(1)
-    drawn = await strip.locator(".llink.drawing .ink").evaluate(
-        "node => getComputedStyle(node).animationName"
-    )
-    assert drawn == "draw", drawn
-    await page.locator("#main").screenshot(path=shots / "unblocked-1280-light.png")
-    runtime.store.execute(
-        "UPDATE runs SET ended_at=? WHERE task_id=?",
-        ((datetime.now(UTC) - timedelta(minutes=5)).isoformat(), seeded["ui_task"]),
-    )
-    runtime.relations.memo = None
-    await page.evaluate(
-        f"import('/static/team.js').then((m) => m.workerLineage({json.dumps(seeded['notes'])}))"
-    )
-    await expect(page.locator("#timeline > .team-lineage .caption")).to_have_text(
-        "Release Notes started once Checkout UI delivered"
-    )
-    await context.close()
-    log("Relations: a wait clearing draws its line solid once, then settles")
+        # 2: a team's part, held up: open (folded on a phone), what waits in amber.
+        context, page, errors = await worker_chat(browser, seeded["ui"], width, scheme)
+        box = page.locator("#worker-map .wmap")
+        toggle = box.locator(".wmap-toggle")
+        summary = f"{names['notes']} waits on this worker"
+        await expect(box.locator(".wmap-sum.blocked")).to_have_text(summary, timeout=10000)
+        await expect(toggle).to_have_attribute("aria-expanded", "false" if width < 600 else "true")
+        await page.screenshot(path=shots / f"case2-{stem}-default.png")
+        if width < 600:
+            await toggle.click()
+        await expect(box.locator(f'.wmap-label[data-peer="{seeded["notes"]}"]')).to_have_text(
+            "waits on"
+        )
+        assert await box.locator(".wmap-line.wait").count() == 1
+        await expect(box.locator(f'.wmap-label[data-peer="{seeded["qa"]}"]')).to_have_text("asked")
+        # Its faces as their parts' on the team page; the two near it never look alike.
+        [team] = [t for t in runtime.snapshot()["teams"]
+                  if any(m["session"] == seeded["ui"] for m in t["members"])]  # fmt: skip
+        parts = {m["session"]: (m["avatar"], m["color"]) for m in team["members"]}
+        for key in ("api", "qa", "notes"):
+            node = box.locator(f'.wmap-node[data-peer="{seeded[key]}"] .avatar')
+            seen = await node.evaluate(FACE_OF)
+            assert tuple(seen) == parts[seeded[key]], (key, seen, parts)
+        assert len({parts[seeded[key]][1] for key in ("api", "qa", "notes")}) == 3
+        # No worker's id anywhere it reads.
+        assert "worker:" not in await page.locator("#main").inner_text()
+        found = await box.evaluate(OVERFLOWS)
+        assert not found, (stem, found)
+        await box.screenshot(path=shots / f"case2-{stem}-map.png")
+        await page.screenshot(path=shots / f"case2-{stem}-open.png")
+        assert not errors, errors
+        await context.close()
 
-    # Less motion: nothing breathes or draws; the words alone say it.
-    context = await browser.new_context(viewport={"width": 1280, "height": 1000},
-                                        reduced_motion="reduce")  # fmt: skip
-    page = await context.new_page()
-    page.on("pageerror", lambda error: failures.append(str(error)))
-    await page.goto(f"{BASE}/#token={TOKEN}")
-    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
-    await page.evaluate(
-        f"import('/static/session.js').then((m) => m.select({json.dumps(seeded['e2e'])}))"
-    )
-    await page.locator("#worker-tabs").get_by_role("tab", name="Notes").click()
-    strip = page.locator("#timeline > .team-lineage .lineage")
-    await expect(strip.locator(".caption")).to_have_text(
-        "3 workers, one request · ready when 3 of 3 land"
-    )
-    links = strip.locator(".llink .base")
-    for index in range(await links.count()):
-        moving = await links.nth(index).evaluate("node => getComputedStyle(node).animationName")
-        assert moving == "none", moving
+        # 3: six peers, five drawn, then +1; its messages beyond its chat's first page.
+        context, page, errors = await worker_chat(browser, seeded["launch"], width, scheme)
+        box = page.locator("#worker-map .wmap")
+        toggle = box.locator(".wmap-toggle")
+        await expect(box.locator(".wmap-sum.blocked")).to_have_text(
+            re.compile(r"^waits on Analytics setup · Beta invite emails waits on this worker$"),
+            timeout=10000,
+        )
+        if width < 600:
+            await toggle.click()
+        await expect(box.locator("button.wmap-node")).to_have_count(5)
+        faces = await box.locator(".wmap-faces").evaluate(FACES_SEEN)
+        assert len({color for _, color in faces}) == len(faces), faces
+        await expect(box.locator(".wmap-more")).to_have_text("+1 more")
+        await box.screenshot(path=shots / f"case3-{stem}-map.png")
+        await box.locator(".wmap-more").click()
+        await expect(box.locator("button.wmap-node")).to_have_count(6)
+        await expect(box.locator(".wmap-more")).to_have_text("Show fewer")
+        await box.screenshot(path=shots / f"case3-{stem}-all.png")
+        # Its word with the FAQ is before the latest 400: loaded, then shown.
+        assert not await page.locator("#timeline > .event.peer-msg").count()
+        await box.locator(f'.wmap-label[data-peer="{seeded["faq"]}"]').click()
+        row = page.locator("#timeline > .event.peer-msg.open", has_text="docs/faq.md")
+        await expect(row).to_be_in_viewport(timeout=15000)
+        await page.mouse.move(2, 400)
+        await page.screenshot(path=shots / f"case3-{stem}-jump.png")
+        # A worker on its map opens that worker.
+        await page.locator("#scroller").evaluate("node => { node.scrollTop = 0; }")
+        await box.locator(f'.wmap-node[data-peer="{seeded["analytics"]}"]').click()
+        await expect(page.locator("#session-title")).to_have_text("Analytics setup: beta funnel")
+        assert not errors, errors
+        await context.close()
+    log("Worker relations: its lines in Work, both ways; the map at the top of its chat")
+
+    # A new word from it while the chat is open: a line, counted, its arrow toward this one.
+    context, page, errors = await worker_chat(browser, seeded["viewer"])
+    box = page.locator("#worker-map .wmap")
+    await box.locator(".wmap-toggle").click()
+    label = box.locator(f'.wmap-label[data-peer="{seeded["planner"]}"]')
+    await expect(label).to_have_text("told · 3")
+    assert await box.locator("path.wmap-line[marker-end]").count() == 1
+    await call_tool(runtime, "tell_session", seeded["planner"], session_id=seeded["viewer"],
+                    text="Gallery grid sketched: 3 columns.")  # fmt: skip
+    await expect(label).to_have_text("told · 4", timeout=10000)
+    await expect(page.locator("#timeline > .event.peer-msg")).to_have_count(4)
+    assert await box.locator("path.wmap-line[marker-start]").count() == 1
+    assert not errors, errors
     await context.close()
-    log("Relations: less motion asked, nothing moves; a request's parts in words")
+    log("Worker relations: a new word comes in as a line and is counted at once")
+
+    # The owner's fold holds: folded, a new wait only turns its summary amber; per worker,
+    # after a reload; the other worker's as it was.
+    context, page, errors = await worker_chat(browser, seeded["ui"])
+    box = page.locator("#worker-map .wmap")
+    await expect(box.locator(".wmap-toggle")).to_have_attribute("aria-expanded", "true")
+    await box.locator(".wmap-toggle").click()
+    await call_tool(runtime, "spawn_worker", runtime.store.get("router_id"),
+                    title="Docs: checkout v2", instructions="Docs", why_new="test",
+                    after=[seeded["ui_task"]])  # fmt: skip
+    await settle(runtime)
+    runtime.publish_state()
+    await expect(box.locator(".wmap-sum.blocked")).to_have_text(
+        "2 workers wait on this worker", timeout=10000
+    )
+    await expect(box.locator(".wmap-toggle")).to_have_attribute("aria-expanded", "false")
+    await page.reload()
+    await page.evaluate(SELECT % json.dumps(seeded["ui"]))
+    await expect(page.locator("#worker-map .wmap-toggle")).to_have_attribute(
+        "aria-expanded", "false", timeout=10000
+    )
+    await page.evaluate(SELECT % json.dumps(seeded["launch"]))
+    await expect(page.locator("#worker-map .wmap-toggle")).to_have_attribute(
+        "aria-expanded", "true", timeout=10000
+    )
+    # Home: a run of team messages shows one-character faces too.
+    await page.locator("#back-home").click()
+    await expect(page.locator("#timeline .avatars .avatar").first).to_be_attached(timeout=10000)
+    faces = await page.locator("#timeline").evaluate(FACES_SEEN)
+    assert faces and all(len(text) == 1 for text, _ in faces), faces
+    assert "规" in {text for text, _ in faces}, faces  # Never "规H".
+    assert not errors, errors
+    await context.close()
+    log("Worker relations: the owner's fold holds, per worker; one-character faces on Home")
+
+    # Less motion: nothing in it moves, before or after a jump.
+    context, page, errors = await worker_chat(browser, seeded["launch"], reduced_motion="reduce")
+    box = page.locator("#worker-map .wmap")
+    await expect(box.locator("button.wmap-node")).to_have_count(5, timeout=10000)
+    assert await page.evaluate(MAP_MOVES) == []
+    await box.locator(f'.wmap-label[data-peer="{seeded["faq"]}"]').click()
+    await expect(page.locator("#timeline > .event.peer-msg.open")).to_be_in_viewport(timeout=15000)
+    assert await page.evaluate(MAP_MOVES) == []
+    assert not errors, errors
+    await context.close()
+    log("Worker relations: with less motion asked, nothing in it moves")
 
 
 # Teams lite (teams-v2.md v3.1): the words no part says.
@@ -6363,7 +6527,7 @@ async def main():
                           round_qa8_report,
                           round_layout, round_fresh_start, round_qa8_auth,
                           round_qa8_approvals, round_e125, round_teams,
-                          round_usage, round_relations, round_shepherd, round_kept_rows,
+                          round_usage, round_worker_relations, round_shepherd, round_kept_rows,
                           round_waiting_lines,
                           round_stacked_merge, round_fork, round_needs_dots,
                           round_settings, round_teams_v2,
@@ -8658,32 +8822,22 @@ async def round_fork(runtime, browser, failures: list[str]):
             await expect(nested).to_have_class(re.compile(r"\bselected\b"))
             await context.close()
     log("a second worker: one line, a row with ⑂ in the sidebar, its row and chats linked")
-    # Joined to the worker it came from (the Router's view of teams, as before); its own tab
-    # starts with its task's lineage: with whose context it started (⑂). No team of the owner's.
+    # Joined to the worker it came from (the Router's view of teams, as before). Its chat has no
+    # Notes tab (0.1.64): with whose context it started is its line above (⑂), and nothing
+    # passed between them, so no map. No team of the owner's.
     team = runtime.teams.team_of(worker)
     assert team and {runtime.teams.team_of(other) for other in (second, third)} == {team}
-    [task] = [
-        t["id"] for t in runtime.tasks.for_session(second) if t["title"] == "Export to Parquet"
-    ]
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await context.new_page()
     page.on("pageerror", lambda error: failures.append(str(error)))
     await page.goto(f"{BASE}/#token={TOKEN}")
     await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
     await page.evaluate(f"import('/static/session.js').then((m) => m.select({json.dumps(second)}))")
-    await page.locator("#worker-tabs").get_by_role("tab", name="Notes").click()
-    strip = page.locator("#timeline > .team-lineage .lineage")
-    mine = runtime.teams.label(store.session(second))
-    orc = runtime.teams.label(store.session(third))
-    # Its current task's lineage (its Avro export): its context went on to a third worker.
-    await expect(strip.locator(".caption")).to_have_text(f"{mine}'s context went to {orc}")
-    await expect(strip.locator(".lnode.self")).to_have_count(1)
-    assert task
-    found = await strip.evaluate(OVERFLOWS)
-    assert not found, found
+    await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(["Work", "Tools", "Reports"])
+    await expect(page.locator("#worker-map")).to_be_hidden()
     await page.locator("#main").screenshot(path=SHOTS / "fork-team-1280.png")
     await context.close()
-    log("its tab: its lineage says with whose context it started (⑂)")
+    log("its chat: no Notes tab, no map without a word between them")
     # The switch: one line in Settings → General, on; off when saved off.
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await context.new_page()
@@ -12502,29 +12656,19 @@ async def round_picker_ux(runtime, browser, failures: list[str]):
             await ux_shoot(page, "task-marks", scheme, focus=task)
             assert not errors, errors
             await context.close()
-        # A side's own tab (Notes: no team of the owner's) starts with its task's lineage: the
-        # same task on each agent, the one the owner accepts picked.
+        # A side's own chat (0.1.64): no Notes tab; the same task on each agent is the owner's
+        # to pick on Home, not drawn above its chat (nothing passed between them).
         sides = [worker["task_id"] for worker in made["workers"]]
         context, page, errors, _ = await agents_page(browser, "light")
         await at_home(page)
         await page.evaluate(
             f"import('/static/session.js').then((m) => m.select({json.dumps(pair[0])}))"
         )
-        await page.locator("#worker-tabs").get_by_role("tab", name="Notes").click()
-        lineage = page.locator("#timeline > .team-lineage .lineage")
-        await expect(lineage.locator(".fan.compare .lnode")).to_have_count(1)
-        await expect(lineage.locator(".caption")).to_have_text(
-            "The same task on Copilot and Codex · yours to pick"
+        await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(
+            ["Work", "Tools", "Reports"]
         )
-        # Its peek names it once (its title is its worker's name).
-        await expect(lineage.locator(".peek .what")).to_have_count(0)
+        await expect(page.locator("#worker-map")).to_be_hidden()
         runtime.tasks.move(sides[1], "done")  # The owner accepts Codex's.
-        await page.evaluate(
-            f"import('/static/team.js').then((m) => m.workerLineage({json.dumps(pair[0])}))"
-        )
-        await expect(page.locator("#timeline > .team-lineage .caption")).to_have_text(
-            "The same task on Copilot and Codex · Codex picked", timeout=10000
-        )
         await ux_shoot(page, "compare-team", "light", focus=page.locator("#timeline"))
         assert not errors, errors
         await context.close()

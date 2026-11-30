@@ -163,6 +163,9 @@ one needs another's result.
 - **Progress:** ask the Router. Routine updates stay quiet on the task's card.
 - **Stop:** *Stop* in a worker's chat interrupts it; its task waits for *Go on* or *Cancel*.
   "Stop all my work" to the Router stops every worker.
+- **Workers that work together:** what they tell, ask and answer each other is a line in each
+  one's chat; at its top, *Works with N workers* opens to a small map of who and how (amber
+  while a wait holds one up). More: [Reference → Teams](reference.md#teams).
 
 On a subject a worker already knows, the Router continues its task, gives it a new one, or starts
 a worker that builds on its results. A busy worker's new task can start at once in a **second

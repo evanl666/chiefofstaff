@@ -3,14 +3,13 @@
 // team's parts (state.snapshot.teams); where each stands is Home's own board (teamstate.js).
 // Home's Teams rows (the newest change, the outcome when done, live segments) and Needs you's
 // card per held question; a team's page is teampage.js; never the sidebar, which lists workers
-// only. Workers' own lines and colors in chats (labelOf, avatar) are as before.
+// only. A worker's face (avatar) is one character in its color, the same everywhere.
 
-import { $, api, el, reconcile, toast } from "./dom.js";
+import { api, el, reconcile, toast } from "./dom.js";
 import { firstLine } from "./text.js";
-import { byId, closedWorkers, current, loadState, state } from "./state.js";
+import { byId, closedWorkers, loadState, state } from "./state.js";
 import { select } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
-import { lineageOf } from "./relations.js";
 import { needsYou, scheduleHome } from "./inbox.js";
 import { deliverablesOf } from "./artifacts.js";
 import { duration, latestOf, pendingFor, rowWords, teamState } from "./teamstate.js";
@@ -18,12 +17,15 @@ import { refreshTeam, showTeam } from "./teampage.js";
 
 export { refreshTeam, showTeam };
 
-// A color per worker, from its id: the same on every page and after a reload.
-const COLORS = 8;
-export function colorOf(id = "") {
+// A color per worker: the server gives each its own in turn (`face`: those started together
+// never share one); one it does not know of, from its id. The same on every page.
+const FACES = ["c0", "c3", "c1", "c2", "c5", "c7"];
+export function colorOf(id = "", face = "") {
+  const known = workerOf(id)?.face || face;
+  if (FACES.includes(known)) return known;
   let hash = 0;
   for (const char of id) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
-  return hash % COLORS;
+  return FACES[hash % FACES.length];
 }
 // A worker's short name, from its title: the part before ":", "·", "(" or " - ", cut at a word
 // to 24 characters. (The owner's own name for it, when they gave one, comes from the server.)
@@ -40,15 +42,26 @@ export function labelOf(id, title = "") {
   const worker = workerOf(id);
   return worker?.label || shortLabel(worker?.title || title) || "a worker";
 }
+// Its first letter or character (never two, never two scripts: "规", not "规H").
+const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
 export function initials(label) {
-  const words = label.split(/[\s/_-]+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
-  if (!words.length) return "?";
-  const first = [...words[0]];
-  return (words.length > 1 ? first[0] + [...words[1]][0] : first.slice(0, 2).join("")).toUpperCase();
+  const name = label.replace(/^[^\p{L}\p{N}]+/u, "");
+  const first = graphemes ? graphemes.segment(name)[Symbol.iterator]().next().value?.segment : [...name][0];
+  return (first || "?").toLocaleUpperCase();
 }
-export function avatar(id, title = "") {
+// A worker's face: as its part of a team while it is one (the team page's, the same letter and
+// color), else its own first character in its color.
+export function avatar(id, title = "", face = "") {
   const label = labelOf(id, title);
-  return el("span", { class: `avatar c${colorOf(id)}`, text: initials(label), title: label });
+  const part = partOf(id);
+  return el("span", { class: `avatar ${part?.color || colorOf(id, face)}`, text: part?.avatar || initials(label), title: label });
+}
+function partOf(id) {
+  for (const team of [...teams()].reverse()) {
+    const member = team.members?.find((one) => one.session === id && !one.moved_out);
+    if (member?.avatar && member.color) return member;
+  }
+  return null;
 }
 // What a Router "peer" row says: who told, asked or answered whom, of which question, and the
 // words; the tasks it went between, once stamped (Teams lite). Rows from before these were
@@ -356,74 +369,13 @@ export function heldItem(question) {
 
 let refreshing = 0;
 export function scheduleTeam() {
-  if (refreshing) return;
-  if (!isTeamView()) {
-    if (worker.session && worker.session === current()?.id) {
-      refreshing = setTimeout(() => {
-        refreshing = 0;
-        workerLineage(worker.session);
-      }, 300);
-    }
-    return;
-  }
+  if (refreshing || !isTeamView()) return;
   refreshing = setTimeout(() => {
     refreshing = 0;
     refreshTeam();
   }, 300);
 }
 
-// A worker's Team tab: its current task's lineage at the top (as 0.1.56 computes it: the
-// relations of the Router's team of its worker, its view's `team`).
-const SETTLE_MS = 90_000;
-function takeRelations(view, data) {
-  Object.assign(view, { tasks: data.tasks || [], relations: data.relations || [], groups: data.groups || [], anchors: data.anchors || [], summary: data.summary || {}, earlier: data.earlier || 0, byTask: null });
-  const cleared = new Set();
-  for (const edge of view.relations) {
-    if (edge.kind !== "after") continue;
-    if (view.seen.get(edge.id) === "pending" && edge.state === "resolved") cleared.add(edge.to_task);
-    view.seen.set(edge.id, edge.state);
-  }
-  view.cleared = cleared;
-  const just = view.tasks.filter((row) => row.relation?.just).map((row) => SETTLE_MS - (Date.now() - new Date(row.relation.resolved_at)));
-  clearTimeout(view.settle);
-  if (just.length) view.settle = setTimeout(() => scheduleTeam(), Math.max(1000, Math.min(...just) + 500));
-}
-const worker = { session: "", view: null };
-export async function workerLineage(sessionId) {
-  const timeline = $("#timeline");
-  const session = current();
-  const team = session?.id === sessionId ? session.team : "";
-  const taskId = session?.id === sessionId ? session.task?.task_id : "";
-  worker.session = team && taskId ? sessionId : "";
-  if (!worker.session) {
-    timeline.querySelector(":scope > .team-lineage")?.remove();
-    return;
-  }
-  let data;
-  try {
-    data = await api(`/api/teams/${encodeURIComponent(team)}/thread`);
-  } catch {
-    return;
-  }
-  if (current()?.id !== sessionId) return;
-  const view = worker.view?.session === sessionId ? worker.view : { session: sessionId, open: taskId, peek: "", lit: "", litTasks: [], seen: new Map(), cleared: new Set() };
-  worker.view = view;
-  takeRelations(view, data);
-  const row = view.tasks.find((item) => item.id === taskId);
-  const old = timeline.querySelector(":scope > .team-lineage");
-  if (!row || (!row.lineage && !row.relation)) {
-    old?.remove();
-    return;
-  }
-  const draw = () => {
-    const node = el("section", { class: "team-lineage", "aria-label": "Its task's lineage" }, lineageOf(view, row, draw));
-    view.root = node;
-    const there = timeline.querySelector(":scope > .team-lineage");
-    if (there) there.replaceWith(node);
-    else timeline.prepend(node);
-  };
-  draw();
-}
 // The team a run of team messages on Home is about: all its rows between parts of one team.
 export function teamOfPeers(peers) {
   const found = new Set();

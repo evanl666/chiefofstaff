@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from .runtime import Runtime
 
 LABEL_CHARS = 24
+# The palette's colors in the order workers get them: each next to ones it never looks like.
+FACES = ("c0", "c3", "c1", "c2", "c5", "c7")
 THREAD_ITEMS = 200
 THREAD_CHARS = 2000
 # A question between workers holding its asker's task up this long comes under Needs you, a line
@@ -173,6 +175,19 @@ class Teams:
             "SELECT title FROM tasks WHERE session_id=? ORDER BY created_at LIMIT 1", (row["id"],)
         )
         return short_label(first["title"] if first else row["title"]) or row["title"][:24]
+
+    def face(self, row: dict) -> str:
+        """A worker's color (a class of the page's palette), given in turn as workers are first
+        seen and kept: those started together never share one (owner, 0.1.64)."""
+        if not row.get("id"):
+            return ""
+        if found := self.store.get(f"face:{row['id']}"):
+            return found
+        turn = int(self.store.get("facenext") or 0)
+        found = FACES[turn % len(FACES)]
+        self.store.set("facenext", str(turn + 1))
+        self.store.set(f"face:{row['id']}", found)
+        return found
 
     def set_label(self, session_id: str, text: str) -> str:
         """The owner's short name for a worker ("" gives it back its own)."""

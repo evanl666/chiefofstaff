@@ -541,6 +541,20 @@ FIXES: list[Allow] = [
         element="#settings-dialog label:has(> input[name=other_sessions])",
         views=r"^settings-general-",
     ),
+    # 0.1.64, the worker chat (worker relations): no Notes tab, what workers told, asked and
+    # answered each other a line each in Work, who it works with at the top of its chat (none on
+    # Home, which is all this compares); one face per worker, its color given in turn and kept.
+    # What workers and the Router are given is the same (tests/test_teams_unchanged.py).
+    Allow(
+        "the worker chat: who it works with, at its top (none on Home)",
+        element="#worker-map",
+        views=r"^home",
+    ),
+    Allow(
+        "the worker chat: each worker's face color, given in turn",
+        data=r"/api/(state\.(sessions|closed)\[\d+\]|sessions/[^.]+)\.face$",
+    ),
+    Allow("the worker chat: each worker's face color, kept", data=r"\.db\.kv\.(face:|facenext$)"),
     # 0.1.57 (QA E149): workers' colors (their avatars, a team's parts) are no status's hue.
     Allow(
         "workers' colors, none a status's hue (avatars, a team's parts)",

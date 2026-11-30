@@ -36,7 +36,7 @@ from .envelope import language, short, wrap
 from .peers import same as same_words
 from .tasks import OPEN
 from .team_names import avatars, goal_name, message_title, part_names
-from .teams import BLOCKING_MINUTES, iso, minutes_between, short_label
+from .teams import BLOCKING_MINUTES, FACES, iso, minutes_between, short_label
 
 if TYPE_CHECKING:
     from .runtime import Runtime
@@ -63,7 +63,8 @@ CHUNK = 400
 # folder: the first snapshot reads only the requests it shows).
 WARM_CHUNK = 250
 # Part colors by the order parts joined: neighbours apart, the plainest last (none a status's hue).
-PALETTE = ("c0", "c3", "c5", "c2", "c6", "c7", "c1", "c4")
+# A team's parts take the palette's colors in turn, as workers do.
+PALETTE = FACES
 TEAM_ID = re.compile(r"^team-(\d+)-(t[0-9a-f]{7})$")
 SEEN_KEY = re.compile(r"^[0-9a-z]{1,32}$")
 LINK_KEYS = ("with:", "replacedby:", "supersededby:", "contextfrom:", "setaside:")
@@ -411,6 +412,19 @@ class TeamsLite:
                 teams.append(team)
         return teams
 
+    def colors(self, sessions: list[str]) -> list[str]:
+        """Each part's color: its worker's own (the same everywhere, teams.face), unless an
+        earlier part of the team has it; then the next one none of them has."""
+        used: list[str] = []
+        for index, session_id in enumerate(sessions):
+            row = self.store.find_session(session_id) or {"id": session_id}
+            color = self.runtime.teams.face(row)
+            if color in used or not color:
+                free = [face for face in PALETTE if face not in used]
+                color = free[0] if free else PALETTE[index % len(PALETTE)]
+            used.append(color)
+        return used
+
     def team(
         self,
         entry: Request,
@@ -442,6 +456,7 @@ class TeamsLite:
         goal = goal_name(request_text, titles)
         names = part_names(titles, goal)
         marks = avatars(names)
+        colors = self.colors([tasks[now_on]["session_id"] for now_on, _ in parts])
         part_of = {task: chain[0] for _, chain in parts for task in chain}
         members = []
         for index, (now_on, chain) in enumerate(parts):
@@ -460,7 +475,7 @@ class TeamsLite:
                     "set_aside": bool(links.get(f"setaside:{now_on}")),
                     "name": names[index],
                     "avatar": marks[index],
-                    "color": PALETTE[index % len(PALETTE)],
+                    "color": colors[index],
                     "moved_out": {
                         "task": moved["id"],
                         "title": moved["title"],

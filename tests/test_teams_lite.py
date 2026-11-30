@@ -8,6 +8,7 @@ from pathlib import Path
 from conftest import call_tool, settle
 from test_fork import busy, new_task
 
+from chiefofstaff.teams import FACES
 from chiefofstaff.tools import TURN_REQUEST, MessageSession, SpawnWorker
 
 
@@ -386,7 +387,11 @@ async def test_a_request_split_into_parts_is_one_team_named_from_its_words(harne
     assert team["goal"] == "Ship checkout v2 for acme-shop"
     assert parts(team) == [("Checkout API", "A"), ("Checkout UI", "U"), ("Checkout tests", "T")]
     assert [m["task"] for m in team["members"]] == [api["task_id"], ui["task_id"], tests["task_id"]]
-    assert [m["color"] for m in team["members"]] == ["c0", "c3", "c5"]
+    # Each part its worker's own color, given in turn (0.1.64): never two alike in a team.
+    assert [m["color"] for m in team["members"]] == list(FACES[:3])
+    assert [m["color"] for m in team["members"]] == [
+        runtime.teams.face(runtime.store.session(m["session"])) for m in team["members"]
+    ]
     assert sorted((e["kind"], e["from"], e["to"], e["state"]) for e in team["edges"]) == sorted(
         [
             ("after", api["task_id"], tests["task_id"], "pending"),

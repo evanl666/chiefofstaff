@@ -15,7 +15,8 @@ import { openSettings } from "./settings.js";
 import { showLength } from "./composer.js";
 import { duck } from "./mascot.js";
 import { openShare, sharedEntry } from "./share.js";
-import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords, workerLineage } from "./team.js";
+import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
+import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
 import { leaveTeamPage } from "./teampage.js";
 // A chat loads a page of its messages at a time: its latest, then earlier ones when asked.
 export const PAGE = 400;
@@ -582,11 +583,14 @@ export async function select(sessionId, { task = "" } = {}) {
   const loading = { id: viewed, held: [] };
   if (viewed) {
     state.loading = loading;
+    // Who a worker works with, read with its messages: drawn with them, nothing moves after.
+    const mapped = loadPeers(byId(viewed)?.role === "worker" ? viewed : "");
     try {
       messages = await api(`/api/sessions/${viewed}/messages?limit=${PAGE}`);
     } catch (error) {
       toast(error.message, "error");
     }
+    await mapped;
     if (state.loading === loading) state.loading = null;
     if (state.selected !== sessionId) return;
   }
@@ -838,6 +842,20 @@ function showUnsent(record) {
   line.hidden = !record;
   line.textContent = record ? `Not sent — press Enter to send it${record.images ? " (its images: add them again)" : ""}` : "";
 }
+// A message of this chat (a line of the map above it): in sight, opened and lit a moment; earlier
+// messages, a page at a time, until it is there.
+export async function showMessageInTimeline(messageId) {
+  const find = () => $("#timeline").querySelector(`:scope > [data-id="${messageId}"]`);
+  let node = find();
+  for (let pages = 0; !node && pages < 25 && (await loadEarlier()); pages += 1) node = find();
+  if (!node) return;
+  const toggle = node.querySelector(":scope > .row > button.line");
+  if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+  node.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  node.classList.remove("flash");
+  void node.offsetWidth;  // Restarts the highlight.
+  node.classList.add("flash");
+}
 async function showTaskInTimeline(taskId) {
   const find = () => {
     const nodes = [...$("#timeline").querySelectorAll(`[data-task="${taskId}"]`)];
@@ -1026,7 +1044,23 @@ const slackish = (meta) => meta.source === "slack" || meta.source === "watch" ||
 const readable = (meta, text) => (slackish(meta) ? slackText(text) : text);
 // The Slack session's own timeline reads as Slack does, whoever wrote it (the Router, the session
 // itself): names for ids, no message stamps. Its steps stay as they ran.
-const asShown = (message) => (message.kind !== "tool" && byId(message.session_id)?.role === "slack" ? { ...message, text: slackText(message.text) } : message);
+function asShown(message) {
+  if (message.kind === "tool" || message.kind === "owner") return message;
+  const text = named(byId(message.session_id)?.role === "slack" ? slackText(message.text) : message.text);
+  return text === message.text ? message : { ...message, text };
+}
+// A worker's id where the owner reads (an intro note from before 0.1.64, a line that quotes
+// one): gone after its name, else its name (owner, 0.1.64).
+const RAW_ID = /\s*\(worker:([0-9a-f]{8})\)|\bworker:([0-9a-f]{8})\b/g;
+function named(text) {
+  if (typeof text !== "string" || !text.includes("worker:")) return text;
+  const known = [...(state.snapshot?.sessions || []), ...closedWorkers()];
+  return text.replace(RAW_ID, (all, after, bare) => {
+    if (after) return "";
+    const worker = known.find((item) => item.id.startsWith(bare));
+    return worker ? `“${labelOf(worker.id)}”` : all;
+  });
+}
 // Home's conversation is the owner and the Router. Everything else that reaches the Router is
 // one line: a task's news points at its card beside the chat; the rest opens in place.
 function homeEntry(message) {
@@ -1156,11 +1190,11 @@ function sentEntry(meta, text, time) {
   return node;
 }
 // A worker's chat has tabs (E130): Work (all of it, what it and the workers it works with tell
-// each other in a line each), Team when its task is a part of a team (Notes otherwise: those in
-// full, with a way to its team), Tools (its steps) and Reports. They show parts of the same chat.
-const WORKER_TABS = { work: "Work", team: "Team", tools: "Tools", reports: "Reports" };
-const TAB_PARTS = { team: ".peer-msg", tools: "details.steps", reports: '[data-kind="report"]' };
-const TAB_EMPTY = { team: "Nothing told or asked between it and the workers it works with yet.", tools: "No steps yet.", reports: "No reports yet." };
+// each other in a line each, in their place), Tools (its steps) and Reports. They show parts of
+// the same chat. Who it works with, and how, is drawn above it (workermap.js).
+const WORKER_TABS = { work: "Work", tools: "Tools", reports: "Reports" };
+const TAB_PARTS = { tools: "details.steps", reports: '[data-kind="report"]' };
+const TAB_EMPTY = { tools: "No steps yet.", reports: "No reports yet." };
 let workerTab = { session: "", tab: "work", opened: [] };
 function setWorkerTab(sessionId, tab) {
   const timeline = $("#timeline");
@@ -1173,8 +1207,6 @@ function setWorkerTab(sessionId, tab) {
     workerTab.opened = [...timeline.querySelectorAll(":scope > details.steps:not([open])")];
     for (const group of workerTab.opened) group.open = true;
   }
-  // Team: its current task's lineage at the top (E130).
-  if (tab === "team") workerLineage(sessionId);
   updateWorkerTabs();
 }
 function renderWorkerTabs(session) {
@@ -1192,11 +1224,11 @@ function updateWorkerTabs() {
   const session = current();
   if (nav.hidden || session?.role !== "worker") return;
   const timeline = $("#timeline");
-  const told = timeline.querySelectorAll(":scope > .peer-msg").length;
   const team = teamOfWorker(session.id)?.team;
-  // Its exchanges, and its task's lineage (when its task has relations), as before.
-  const tabs = Object.entries(WORKER_TABS).filter(([tab]) => tab !== "team" || team || told || session.team).map(([tab, label]) => [tab, tab === "team" && !team ? "Notes" : label]);
-  const key = JSON.stringify([session.id, workerTab.tab, told, team?.id || "", tabs]);
+  const tabs = Object.entries(WORKER_TABS);
+  // Its team's link: in the map of who it works with when that is drawn, else here.
+  const mapped = renderWorkerMap(session, team);
+  const key = JSON.stringify([session.id, workerTab.tab, team?.id || "", mapped, tabs]);
   if (nav.dataset.key !== key) {
     nav.dataset.key = key;
     nav.replaceChildren(
@@ -1204,10 +1236,10 @@ function updateWorkerTabs() {
         "div",
         { class: "tabs", role: "tablist", "aria-label": "Parts of its chat" },
         ...tabs.map(([tab, label]) =>
-          el("button", { type: "button", role: "tab", "data-tab": tab, "aria-selected": String(workerTab.tab === tab), onclick: () => setWorkerTab(session.id, tab) }, label, tab === "team" && told ? el("span", { class: "count", text: String(told) }) : null),
+          el("button", { type: "button", role: "tab", "data-tab": tab, "aria-selected": String(workerTab.tab === tab), onclick: () => setWorkerTab(session.id, tab) }, label),
         ),
       ),
-      team ? el("button", { type: "button", class: "link team-link", text: "Open team", title: `${team.goal}: its parts and what they handed each other`, onclick: () => showTeam(team.id) }) : "",
+      team && !mapped ? el("button", { type: "button", class: "link team-link", text: "Open team", title: `${team.goal}: its parts and what they handed each other`, onclick: () => showTeam(team.id) }) : "",
     );
   }
   // What a tab with nothing there says.
@@ -1215,39 +1247,47 @@ function updateWorkerTabs() {
   const part = TAB_PARTS[workerTab.tab];
   if (part && !timeline.querySelector(`:scope > ${part}`)) timeline.append(el("p", { class: "tab-empty empty-hint", text: TAB_EMPTY[workerTab.tab] }));
 }
-// What it and a worker it works with told or asked each other: a line in its work (it opens to
-// the words), the card in full on its Team tab.
+// What it and another worker told, asked or answered each other, in its place in its work: one
+// line ("↔ HowBook launch asked: can the viewer…"), that opens to the words, with Open; its own
+// answers too ("Answered …"). As peers.exchange reads them for the map above (workermap.js).
 function peerLineOf(message) {
   const meta = message.meta || {};
   const text = message.text || "";
   const worker = (id) => byId(id)?.role === "worker" || closedWorker(id);
-  if (message.kind === "tell") return { id: meta.target, mark: "↔", words: `Told ${labelOf(meta.target)}`, card: `Told ${labelOf(meta.target)}`, text };
-  if (message.kind === "ask" && worker(meta.target)) return { id: meta.target, mark: "?", words: `Asked ${labelOf(meta.target)}`, card: `Asked ${labelOf(meta.target)}`, text };
+  // Its words in three parts: before the other's name, the name, after it.
+  const line = (id, dir, rel, pre, post, words = text, more = {}) => ({ id, dir, rel, mark: rel === "delivered" ? "✓" : "↔", pre, post, text: words, ...more });
+  if (message.kind === "tell" && meta.target) return line(meta.target, "out", "told", "Told ", "");
+  if (message.kind === "ask" && worker(meta.target)) return line(meta.target, "out", "asked", "Asked ", "");
+  if (message.kind === "reply" && meta.target) return line(meta.target, "out", "answered", "Answered ", "");
   if (message.kind !== "inbound") return null;
   if (meta.told_by) {
     // A result it finished: its first line names the task, the rest is the result.
     const body = meta.finished ? text.split("\n").slice(1).join("\n") || text : text;
-    const name = labelOf(meta.told_by);
-    return { id: meta.told_by, mark: meta.finished ? "✓" : "↔", words: `${name}${meta.finished ? " finished" : ""}`, card: meta.finished ? `${name} finished` : `From ${name}`, text: body };
+    return meta.finished ? line(meta.told_by, "in", "delivered", "", " finished", body) : line(meta.told_by, "in", "told", "", " told it", body);
   }
-  if (meta.asked_by && worker(meta.asked_by)) return { id: meta.asked_by, mark: "?", words: `${labelOf(meta.asked_by)} asks`, card: `Question from ${labelOf(meta.asked_by)}`, text };
-  if (meta.answered_by && worker(meta.answered_by)) return { id: meta.answered_by, mark: "↩", words: `${labelOf(meta.answered_by)} answered`, card: `Answer from ${labelOf(meta.answered_by)}`, text };
+  if (meta.asked_by && worker(meta.asked_by)) return line(meta.asked_by, "in", "asked", "", " asked", text, { question: meta.question || "" });
+  if (meta.answered_by && worker(meta.answered_by)) return line(meta.answered_by, "in", "answered", "", " answered");
   return null;
 }
 const closedWorker = (id) => (state.snapshot?.closed || []).some((item) => item.id === id);
 function peerMessage(message, full) {
   const found = peerLineOf(message);
   if (!found) return full;
-  const line = eventLine({ mark: found.mark, text: `${found.words}: ${firstLine(found.text)}`, time: message.created_at, body: found.text });
-  line.querySelector(".what").before(avatar(found.id));
-  // Its card by the same short name, with the worker's avatar (its whole title on hover).
-  const label = full.querySelector(":scope > .head .label");
-  if (label) {
-    label.title = label.textContent;
-    label.textContent = found.card;
-    label.before(avatar(found.id));
-  }
-  return el("div", { class: "peer-msg" }, line, full);
+  const name = labelOf(found.id);
+  const said = `${found.post}: ${firstLine(found.text)}`;
+  const content = el(
+    "div",
+    { class: "peer-words" },
+    el("div", { class: "markdown", html: markdown(found.text) }),
+    el("div", { class: "peer-actions" }, el("button", { type: "button", class: "link", text: `Open ${name}`, title: `${workerTitle(byId(found.id) || closedWorkers().find((item) => item.id === found.id)) || name}: its chat`, onclick: () => select(found.id) })),
+  );
+  const line = eventLine({ mark: found.mark, kind: `peer ${found.rel}`, text: `${found.pre}${name}${said}`, time: message.created_at, content });
+  line.classList.add("peer-msg");
+  Object.assign(line.dataset, { peer: found.id, rel: found.rel, dir: found.dir, at: message.created_at || "" });
+  const what = line.querySelector(".what");
+  what.replaceChildren(...[found.pre ? el("span", { class: "pre", text: found.pre }) : null, el("span", { class: "who", text: name }), el("span", { class: "said", text: said })].filter(Boolean));
+  what.before(avatar(found.id));
+  return line;
 }
 function renderMessage(original) {
   const node = renderOne(original);
@@ -1273,6 +1313,8 @@ function renderOne(original) {
       return card({ label: `Asked ${meta.title}`, body: message.text, className: "ask", time, open: () => select(meta.target) });
     case "tell":
       return card({ label: `Told “${meta.title}”`, body: message.text, className: "ask", time, open: () => select(meta.target) });
+    case "reply":
+      return card({ label: `Answered “${meta.title}”`, body: message.text, className: "ask", time, open: () => select(meta.target) });
     case "peer":
       return el("div", { class: "line notice link", title: clock(time), onclick: () => select(meta.peer_to) }, el("span", { text: message.text }));
     case "inbound": {
@@ -1846,6 +1888,7 @@ export function appendMessages(messages) {
   // What is on its way from here stays last: out while what came is added before it.
   const waiting = [...sending.values()].filter((entry) => !entry.id);
   for (const entry of waiting) entry.node.remove();
+  let peered = 0;
   messages.forEach((message, index) => {
     const mine = message.session_id === viewed && sendingFor(message);
     if (mine && !mine.id && timeline.querySelector(`.msg.owner[data-id="${message.id}"]`)) {
@@ -1861,7 +1904,9 @@ export function appendMessages(messages) {
     if (message.id <= state.lastId || message.session_id !== viewed) return;
     state.lastId = message.id;
     place(timeline, message, messages[index + 1], shown);
+    if (shown?.role === "worker" && peerLineOf(asShown(message))) peered = Math.max(peered, message.id);
   });
+  if (peered) peersChanged(viewed, peered);
   for (const entry of waiting) if (!entry.id && entry.session === viewed) timeline.append(entry.node);
   // Nothing said yet: what to ask for (unless Copilot must be set up first).
   if (!timeline.children.length && state.selected === HOME && state.snapshot?.runtime.state !== "error") timeline.append(welcomeCard());
