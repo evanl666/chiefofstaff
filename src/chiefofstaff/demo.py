@@ -326,6 +326,15 @@ class DemoBrain:
         yield Say("Reviewed.")
 
     async def worker(self, session, prompt):
+        # Watch for you: a ready-made watch's report (Run now), from the demo's own story; a
+        # scan finds nothing new (the demo's Slack comes through its own source).
+        if "Report now: the owner's watch" in prompt:
+            text = DEMO_STANDUP if "“Standup”" in prompt else DEMO_RELEASE
+            yield CallTool("report_watch", {"text": text})
+            return
+        if "Scan now. The owner's watches" in prompt:
+            yield CallTool("report_found", {"items": []})
+            return
         for attrs, body in envelopes(prompt):
             sender, kind = attrs.get("from", ""), attrs.get("type", "")
             title = attrs.get("title", "")
@@ -469,6 +478,19 @@ class DemoBrain:
         yield Say("OK.")
 
 
+DEMO_STANDUP = (
+    "**Done**\n- Fixed the flaky login test: the token clock is passed in, 20 runs green\n"
+    "- Compared three feature-flag services; recommended Hosted A\n\n"
+    "**Next**\n- Rate limiting on login, per IP address\n\n"
+    "**Blocked**\n- Nothing"
+)
+DEMO_RELEASE = (
+    "**Not yet**: the rate limiting PR is still open.\n"
+    "- #42 Fix the flaky login test: CI passing, approved\n"
+    "- #43 Rate limiting on login: CI running, review requested\n"
+    "- main: CI passing\n"
+    "- Changelog: covers everything since v1.4.0 but #43"
+)
 TOLD_RATE_LIMITING = (
     "Heads-up: `app/login.py` now takes the clock as a parameter (`now=time.time`). Give the "
     "rate limiter the same parameter, so its tests don't race the real clock."
