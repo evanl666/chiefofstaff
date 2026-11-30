@@ -5648,6 +5648,17 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
             re.compile(rf"^Told {re.escape(names['planner'])}: The loader"),
         ])  # fmt: skip
         assert {text for text, _ in await page.locator("#timeline").evaluate(FACES_SEEN)} == {"规"}
+        # On a phone, "规划… asked: …" in sight; "this worker" read aloud and in its tooltip.
+        asked = rows.first
+        object_width = await asked.locator(".what .object").evaluate(
+            "node => node.getBoundingClientRect().width"
+        )
+        assert (object_width <= 1) == (width < 600), (stem, object_width)
+        await expect(
+            asked.get_by_role("button", name=re.compile(r"^\S.* asked this worker: I'm building"))
+        ).to_have_count(1)
+        tip = await asked.locator(".what").get_attribute("title") or ""
+        assert "asked this worker: I'm building" in tip, tip
         await page.screenshot(path=shots / f"case1-{stem}-folded.png")
         await toggle.click()
         await expect(box.locator(".wmap-grid.solo")).to_be_visible()

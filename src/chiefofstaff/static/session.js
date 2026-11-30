@@ -1286,7 +1286,13 @@ function peerMessage(message, full) {
   line.classList.add("peer-msg");
   Object.assign(line.dataset, { peer: found.id, rel: found.rel, dir: found.dir, at: message.created_at || "" });
   const what = line.querySelector(".what");
-  what.replaceChildren(...[found.pre ? el("span", { class: "pre", text: found.pre }) : null, el("span", { class: "who", text: name }), el("span", { class: "said", text: said })].filter(Boolean));
+  // From another worker: " this worker" a span of its own, read by a screen reader always and
+  // shown but on a narrow window ("Checkout API told: …"; its tooltip says it whole).
+  const [verb, object] = found.post.endsWith(" this worker") ? [found.post.slice(0, -12), " this worker"] : [found.post, ""];
+  const words = el("span", { class: "said" }, verb, object ? el("span", { class: "object", text: object }) : null, `: ${firstLine(found.text)}`);
+  what.replaceChildren(...[found.pre ? el("span", { class: "pre", text: found.pre }) : null, el("span", { class: "who", text: name }), words].filter(Boolean));
+  // Its name for a screen reader: the whole line, the same at every width.
+  line.querySelector(":scope > .row > button.line")?.setAttribute("aria-label", `${found.pre}${name}${said}`);
   what.before(avatar(found.id));
   return line;
 }
