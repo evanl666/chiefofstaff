@@ -189,3 +189,23 @@ def test_copilots_quota_is_its_premium_requests_with_a_reset_only_ahead():
     unlimited = premium | {"isUnlimitedEntitlement": True}
     assert quota_usage({"premium_interactions": unlimited}, now) == []
     assert quota_usage({"chat": chat}, now) == []
+
+
+async def test_an_agent_that_cant_run_shows_no_plan_from_before(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Found by the gate (ui_edges agents_states): Codex's plan read while it was signed in, then
+    signed out: its row's status carried that reading, and the page drew a meter on a row that
+    says Sign in. Its status says the plan only while it can work (ready, or at its limit)."""
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"used": 42}))
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.look_for_agent("codex")
+        assert runtime.agent_status("codex")["usage"][0]["used"] == 42
+        runtime.sign_in_lost("codex", "Not logged in: run codex login")
+        status = runtime.agent_status("codex")
+        assert status["status"] == agents.SIGN_IN and "usage" not in status, status
+    finally:
+        await runtime.stop()

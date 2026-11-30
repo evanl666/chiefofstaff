@@ -639,7 +639,9 @@ function drawRow(name) {
   const on = savedOn(name);
   box.disabled = (!on && !box.checked && !status.works && !status.turnsOn) || (box.checked && agentsOnNow().length === 1);
   box.closest("label").classList.toggle("locked", box.disabled);
-  drawMeter(name, now.status?.usage || now.look?.usage);
+  // Its plan's use while it can work (as it says it now, its running workers' readings too,
+  // else as its look found it): none on a row that can't run, whatever was read before.
+  drawMeter(name, status.works ? now.status?.usage || now.look?.usage : null);
   // Its one action.
   const action = row.querySelector(".action-slot");
   const said = { signin: "Sign in", install: "Install", update: "Update", show: "Show", retry: status.words }[status.action];

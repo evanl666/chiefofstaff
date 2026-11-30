@@ -10954,6 +10954,12 @@ async def agents_states(browser, scheme: str):
             await page.route("**/api/state", with_status(claude_now))
             await page.reload()
             await expect(page.locator("#application")).to_be_visible()
+        else:
+            # The look below is the whole story: not the stand-in's own plan reading (0.1.64: a
+            # status says its agent's plan, which the page shows first).
+            await page.route("**/api/state", statuses_with({"codex": None, "claude": None}))
+            await page.reload()
+            await expect(page.locator("#application")).to_be_visible()
         gate = asyncio.Event()
         answered = agents_answer(answer, gate)
         await page.route("**/api/agents", answered)
@@ -13574,15 +13580,18 @@ def plan_row(box, agent: str):
     return box.locator(f'.plan-row[data-agent="{agent}"]')
 
 
-def statuses_with(usage: dict[str, list[dict]]):
-    """A page's /api/state answered as the server's, these agents' plans in their statuses."""
+def statuses_with(usage: dict[str, list[dict] | None]):
+    """A page's /api/state answered as the server's, these agents' plans in their statuses (None:
+    the agent says none)."""
 
     async def answer(route):
         response = await route.fetch()
         data = await response.json()
         for entry in data.get("agents_status") or []:
             if entry["name"] in usage:
-                entry["usage"] = usage[entry["name"]]
+                entry["usage"] = usage[entry["name"]]  # (None: it says none.)
+                if entry["usage"] is None:
+                    del entry["usage"]
         await route.fulfill(response=response, json=data)
 
     return answer

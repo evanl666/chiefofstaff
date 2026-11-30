@@ -6742,8 +6742,16 @@ class Runtime:
             else (name in agents.turned_on(self.store))
         )
         entry: dict[str, Any] = {"name": name, "label": agents.display(name), "on": on}
-        if (gauges := self.plan_gauges(name)) is not None:
-            entry["usage"] = gauges  # Its plan's use, as it says it (Usage, its meter).
+        found = self.agent_status_now(name, on, entry)
+        # Its plan's use, as it says it (its meter), while it can work: not from a reading
+        # before it was signed out, or uninstalled, or while it starts.
+        working = found.get("status") in {agents.READY, agents.LIMITED}
+        if working and (gauges := self.plan_gauges(name)) is not None:
+            found["usage"] = gauges
+        return found
+
+    def agent_status_now(self, name: str, on: bool, entry: dict) -> dict:
+        """agent_status's entry with where the agent stands now (its plan's use aside)."""
         if name == COPILOT_AGENT:
             return entry | self.copilot_status(on)
         if name not in self.agents_found():
