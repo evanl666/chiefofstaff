@@ -85,6 +85,11 @@ Slack thread conversations keep their task.
   nothing the task asked you was posted there. It now keeps what changed meanwhile, also while
   your reaction is checked before the ack. Python 3.11's timing made it likely (the UI tests
   failed there every time), but it could happen on any version.
+- **Your own thread in a channel is yours from the start.** Right after Chief of Staff started,
+  before Slack's search had your message, a channel no search result had named yet was taken
+  for a group DM: the ack in your own thread there went out without Chief of Staff's name, and
+  its questions would have come to your own DM. Slack's own word on the channel
+  (`conversations.info`, read-only) now says what it is.
 
 ## 0.1.63 (2026-11-29)
 

@@ -17,6 +17,9 @@ S7  the owner's own message in #cos-test is no news (no Router turn, no task) un
 S8  a request the owner gave on Home, at work with its card open: the owner hands over a note
     about it in their own DM; the thread becomes that task's conversation (no second task):
     the ack, its open card asked there, answered there
+S9  watching only #cos-test-2, whose messages Slack's search has not indexed yet (no listing
+    names it): the owner's own thread there is theirs all the same (live r64), the ack and the
+    question with Chief of Staff's name, in the thread, nothing in their own DM
 
 The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
 (`<@me>`, and `to:me` in their own DM) and has a reaction only REACTION_LAG seconds after it is
@@ -61,6 +64,7 @@ MODEL = os.environ.get("LIVE_COPILOT_MODEL", "claude-sonnet-5.5")
 EMOJI = "robot_face"
 HEADER = "\U0001f916 Chief of Staff: "
 CHANNEL = "C0COSTEST"
+UNINDEXED = "C0COSTES2"  # #cos-test-2: Slack's search lists none of its messages (S9).
 REACTION_LAG = float(os.environ.get("LIVE_SLACK_REACTION_LAG", "390"))  # Live RA: 6.5 minutes.
 REACTIONS_READ = os.environ.get("LIVE_SLACK_REACTIONS_READ", "1") != "0"
 OTHER_ACCOUNT = "U0OWNER2"  # The owner's other account, in #cos-test (never writes).
@@ -258,6 +262,7 @@ async def s3_colleague_is_not_the_owner(run: Run):
         a="notes.txt", b="log.txt", file="the file you chose"))  # fmt: skip
     question = await run.posted("the decision, asked in the owner's channel thread", CHANNEL,
                                 message["ts"], is_question)  # fmt: skip
+    assert question["text"].startswith(HEADER), "only the owner wrote there yet: its name first"
     fake_slack_mcp.MEMBERS[CHANNEL].add("U0ALICE1")  # She joins, and writes there.
     run.reply(CHANNEL, message["ts"], "1", user="U0ALICE1")
     await asyncio.sleep(45)  # Several of its rounds (every 12 s).
@@ -383,8 +388,10 @@ async def s7_own_message_then_reaction(run: Run):
     log(f"handed over {took:.0f}s after the reaction; acknowledged "
         f"{float(ack['ts']) - note['reacted']:.0f}s after it")  # fmt: skip
     assert took <= 2 * FAST_SECONDS + 6, f"found {took:.0f}s after the reaction"
+    assert ack["text"].startswith(HEADER), "the owner's own thread: Chief of Staff's name first"
     question = await run.posted("the decision, asked in the thread", CHANNEL, note["ts"],
                                 is_question)  # fmt: skip
+    assert question["text"].startswith(HEADER), question["text"]
     run.reply(CHANNEL, note["ts"], number_of(question["text"], "blue"))
     task = await run.finished(CHANNEL, note["ts"])
     assert "blue" in (task["result"] or "").lower(), task["result"]
@@ -424,6 +431,38 @@ async def s8_already_at_work(run: Run):
     assert "9090" in (task["result"] or ""), task["result"]
 
 
+async def s9_watched_channel_search_has_not_indexed(run: Run):
+    """Live r64 (real #cos-test, watched alone): a fresh start, and Slack's search had not
+    indexed the owner's message, so no listing had named the channel when their reaction was
+    read. Their own thread was taken for a group DM's: the ack had no header (and questions
+    would have gone to their own DM). Slack's own word on the channel says it is one."""
+    state = await run.state()
+    await run.app.post("/api/settings", {**state["settings"], "slack_channels": [UNINDEXED]})
+    run.workspace.unindexed.add(UNINDEXED)
+    fake_slack_mcp.MEMBERS[UNINDEXED] = {OWNER, OTHER_ACCOUNT}  # As live #cos-test.
+    try:
+        # (A choice of its own: one decided before is answered with no card, E152.)
+        note = run.hand_over(UNINDEXED, OWNER, "Pick an editor theme. " + DECIDE.format(
+            a="solarized", b="nord", file="theme.txt"))  # fmt: skip
+        ack = await run.posted("the ack in the thread", UNINDEXED, note["ts"],
+                               lambda text: not is_question(text), 300)  # fmt: skip
+        assert ack["text"].startswith(HEADER), "the owner's own thread: Chief of Staff's name first"
+        question = await run.posted("the decision, asked in the thread", UNINDEXED, note["ts"],
+                                    is_question)  # fmt: skip
+        assert question["text"].startswith(HEADER), question["text"]
+        run.reply(UNINDEXED, note["ts"], number_of(question["text"], "nord"))
+        await run.posted("Decided: nord, in the thread", UNINDEXED, note["ts"],
+                         lambda text: unattributed(text) == f"{HEADER}Decided: nord")  # fmt: skip
+        task = await run.finished(UNINDEXED, note["ts"])
+        assert "nord" in (task["result"] or "").lower(), task["result"]
+        assert not any(UNINDEXED in m["text"] for m in run.workspace.sent
+                       if m["channel"] == SELF_DM), "asked privately"  # fmt: skip
+    finally:
+        state = await run.state()
+        await run.app.post("/api/settings", {**state["settings"], "slack_channels": []})
+        run.workspace.unindexed.discard(UNINDEXED)
+
+
 SCENARIOS = {
     "S1": s1_number_answer,
     "S2": s2_free_text,
@@ -433,6 +472,7 @@ SCENARIOS = {
     "S6": s6_restart,
     "S7": s7_own_message_then_reaction,
     "S8": s8_already_at_work,
+    "S9": s9_watched_channel_search_has_not_indexed,
 }
 
 

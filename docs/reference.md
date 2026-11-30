@@ -1202,7 +1202,9 @@ watcher reads where you are: your own DM (or the channels watched) and conversat
 to you or that you wrote in during the last two hours, every minute, and every 12 seconds those
 with a message in the last 15 minutes (a few reads each, no model), with Slack's Web API
 (`conversations.history` and `.replies`): Slack's own JSON says who wrote and who reacted, which
-no message's text can imitate. Without `reactions:read`, a reaction counts there only where
+no message's text can imitate. A channel no search result named yet (right after you start,
+before Slack's search has your message) is told by `conversations.info`: a channel, or a group
+DM, whose thread is never yours alone. Without `reactions:read`, a reaction counts there only where
 nobody else can react (your own DM, a conversation only you are in); elsewhere the search finds
 it among the 20 most recent messages you reacted to, minutes later.
 
