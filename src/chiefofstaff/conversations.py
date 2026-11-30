@@ -324,6 +324,17 @@ class Conversations:
     def save(self, conv: dict):
         self.store.set(f"slackconv:{conv['channel']}:{conv['root']}", json.dumps(conv))
 
+    def update(self, conv: dict, **fields: Any) -> dict:
+        """Fields set on a conversation as it is now, after Slack was read or posted to: what
+        changed meanwhile stays (the task the Router gave it during its first read: ui_edges
+        on Python 3.11). None is saved once it was forgotten. The conversation as it is now."""
+        found = self.get(conv["channel"], conv["root"])
+        if found is None:
+            return conv | fields
+        found |= fields
+        self.save(found)
+        return found
+
     def of_thread(self, thread: str) -> dict | None:
         """The open conversation of a thread key (slack:<channel>:<ts>), while they are on."""
         found = threads.SLACK_THREAD.fullmatch(thread or "")
@@ -814,16 +825,14 @@ class Conversations:
                     conv["channel"], conv["root"], 50, arguments.get("oldest", "")
                 )
                 if not conv.get("read"):
-                    conv["read"] = True
-                    self.save(conv)
+                    self.update(conv, read=True)
                 self.store.delete(f"slackconvfail:{key}")
                 return found, False, None
             listed = await asyncio.wait_for(slack.mcp.call("slack_read_thread", arguments), 30)
         except Exception as exc:
             said = describe(exc)
             if re.search(r"thread_not_found|not found|message_not_found", said, re.IGNORECASE):
-                conv["gone"] = True  # Deleted: nothing more is posted there.
-                self.save(conv)
+                self.update(conv, gone=True)  # Deleted: nothing more is posted there.
                 return None
             failures = int(self.store.get(f"slackconvfail:{key}") or 0) + 1
             self.store.set(f"slackconvfail:{key}", str(failures))
@@ -835,8 +844,7 @@ class Conversations:
             return None
         slack.learn_names(listed, conv["channel"])
         if not conv.get("read"):
-            conv["read"] = True
-            self.save(conv)
+            self.update(conv, read=True)
         return found, unsure, listed
 
     @staticmethod
@@ -1189,14 +1197,12 @@ class Conversations:
         if time.time() - float(conv.get("bound_at") or 0) < 2 and not conv.get("picked"):
             return  # The Router's line may come with the tool call that bound it.
         slack = self.runtime.slack
-        if (
-            await slack.still_theirs(conv["channel"], conv["ts"], conv["emoji"], conv["root"])
-            is False
-        ):
+        theirs = await slack.still_theirs(conv["channel"], conv["ts"], conv["emoji"], conv["root"])
+        if theirs is False:
             # They took the reaction back: nothing more is posted there for them.
-            conv["gone"] = True
-            self.save(conv)
+            self.update(conv, gone=True)
             return
+        conv = self.get(conv["channel"], conv["root"]) or conv  # (The Router's line meanwhile.)
         own = self.own_place(conv)
         task = self.runtime.tasks.find(conv.get("task") or "")
         line = conv.get("ack_line") or ""
@@ -1220,8 +1226,7 @@ class Conversations:
                 purpose=f"ack:{conv['channel']}:{conv['root']}",
             )
         except ValueError:
-            conv["ack"] = "withheld"  # It may hold a secret: nothing is posted for it.
-            self.save(conv)
+            self.update(conv, ack="withheld")  # It may hold a secret: nothing is posted for it.
             return
         except Exception as exc:
             # Looked for in the thread before it is posted again (reconcile): never twice.
