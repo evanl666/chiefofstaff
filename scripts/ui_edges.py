@@ -13617,10 +13617,14 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
               "usage": None}  # fmt: skip
     close = {**codex, "near": False, "moves_to": None,
              "usage": [{"label": "5-hour limit", "used": 84, "resets_at": later}]}  # fmt: skip
+    # A Copilot plan that counts chat requests only, used up.
+    chat = {**copilot, "near": True, "moves_to": "Codex",
+            "usage": [{"label": "chat requests", "used": 100, "resets_at": week}]}  # fmt: skip
     states = {
         "plans-three": ([copilot, codex, claude], 90),
         "plans-close": ([copilot, close], 90),
         "plans-copilot-alone": ([{**copilot, "usage": [], "unlimited": True}], 90),
+        "plans-copilot-chat": ([chat, {**close, "usage": [{**close["usage"][0], "used": 12}]}], 90),
     }
     for name, (plans, at) in states.items():
         for scheme in ("light", "dark"):
@@ -13658,6 +13662,15 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
                 await expect(plan_row(box, "codex").locator(".plan-note.warn")).to_have_text(
                     "Close to its limit: new work moves on at 90%."
                 )
+            elif name == "plans-copilot-chat":
+                used_up = plan_row(box, "copilot")
+                await expect(used_up.locator(".plan-meter.full")).to_have_text(
+                    re.compile(r"^100% of its chat requests · resets \w")
+                )
+                await expect(used_up.locator(".plan-note.warn")).to_have_text(
+                    "Past 90%: new work goes to Codex until it resets. Running work stays."
+                )
+                await expect(box).not_to_contain_text("No limit")
             else:
                 await expect(rows).to_contain_text("No limit on premium requests in your plan.")
                 await expect(box.locator(".plan-foot")).to_have_count(0)

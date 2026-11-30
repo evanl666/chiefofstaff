@@ -2,6 +2,7 @@ import asyncio
 import json
 import signal
 import socket
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from conftest import (
     settle,
 )
 from fastapi.testclient import TestClient
+from test_roles import saved
 
 from chiefofstaff.__main__ import LAUNCH_FILE, Server, running_instance
 from chiefofstaff.bus import Bus
@@ -1023,3 +1025,16 @@ def test_a_teams_thread_a_workers_short_name_and_a_nudge_from_the_page(app_clien
         f"/api/teams/{team}/nudge", json={"question_id": question}, headers=ORIGIN
     )
     assert again.status_code == 400 and "Nudged already" in again.json()["detail"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
+def test_usage_reads_codexs_plan_when_no_codex_runs(app_client, codex_installed, monkeypatch):
+    """Found in review: after a restart (nothing heard from Codex yet) with no Codex process
+    running, Usage said Codex doesn't say how much of its plan is used: its read waited for a
+    process. Usage reads it with one started for it (no model call)."""
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"used": 37}))
+    sign_in(app_client)
+    runtime = app_client.app.state.runtime
+    app_client.portal.call(lambda: saved(runtime, {"codex": {"enabled": True}}))
+    rows = {row["name"]: row for row in app_client.get("/api/usage/plans").json()["agents"]}
+    assert [gauge["used"] for gauge in rows["codex"]["usage"] or []] == [37], rows["codex"]

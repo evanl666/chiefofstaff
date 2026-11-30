@@ -616,10 +616,11 @@ def create_app(
     async def usage(since: float, until: float | None = None):
         return runtime.usage(since, time.time() + 1 if until is None else until)
 
-    # Each agent's plan, as it says it now (Usage's first part): read again when old.
+    # Each agent's plan, as it says it now (Usage's first part): read again when old (Codex's
+    # with a process started for it when none runs: no model call).
     @app.get("/api/usage/plans")
     async def usage_plans():
-        await runtime.read_plans()
+        await runtime.read_plans(start=True)
         return runtime.plans_view()
 
     # Disk space (see storage.py): its own report, from what was measured; never in /api/state.

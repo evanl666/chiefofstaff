@@ -8,6 +8,7 @@ FAKE_CLAUDE_LIMIT); the harness's own Copilot says none."""
 import json
 import sys
 import time
+from typing import Any
 
 import pytest
 from conftest import FakeClient, Harness, settle
@@ -16,25 +17,48 @@ from test_claude_workers import claude_worker
 from test_roles import saved
 
 from chiefofstaff import agents
-from chiefofstaff.backend import quota_usage
+from chiefofstaff.backend import NotStartedError, quota_usage
+from chiefofstaff.runtime import PLANS_EVERY
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
 
 
 class Quota(FakeClient):
     """A Copilot that says its quota (account.getQuota, as CopilotBackend.quota gives it): its
-    premium requests `used` percent (None: this Copilot can't say)."""
+    premium requests `used` percent until `resets_at` (None: this Copilot can't say); a read
+    that `fails` raises it (timed out, Copilot reconnecting)."""
 
-    def __init__(self, used: int | None = None):
+    def __init__(self, used: int | None = None, resets_at: int = 0):
         super().__init__()
         self.used = used
+        self.resets_at = resets_at
+        self.fails: BaseException | None = None
         self.reads = 0
 
     async def quota(self):
         self.reads += 1
+        if self.fails is not None:
+            raise self.fails
         if self.used is None:
-            raise RuntimeError("Unhandled method account.getQuota")
-        return [{"label": "premium requests", "used": self.used, "resets_at": 0}]
+            return None
+        return [{"label": "premium requests", "used": self.used, "resets_at": self.resets_at}]
+
+
+class Clock:
+    """Chief of Staff's clock moved on (`ahead` seconds), its time and monotonic both."""
+
+    def __init__(self, monkeypatch):
+        self.ahead = 0.0
+        monkeypatch.setattr("chiefofstaff.runtime.time", self)
+
+    def time(self) -> float:
+        return time.time() + self.ahead
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 def notices(harness, session_id) -> list[str]:
@@ -181,14 +205,16 @@ def test_copilots_quota_is_its_premium_requests_with_a_reset_only_ahead():
     premium = {"entitlementRequests": 1000, "usedRequests": 413, "remainingPercentage": 58.7,
                "isUnlimitedEntitlement": False, "resetDate": "2027-01-01T00:00:00Z"}  # fmt: skip
     chat = {"isUnlimitedEntitlement": True, "remainingPercentage": 100.0}
-    [found] = quota_usage({"chat": chat, "premium_interactions": premium}, now)
-    assert found == {"label": "premium requests", "used": 41, "resets_at": 1798761600}
+    assert quota_usage({"chat": chat, "premium_interactions": premium}, now) == [
+        {"label": "premium requests", "used": 41, "resets_at": 1798761600}
+    ]
     # A reset said at or before now (as Copilot 1.0.112 said it) is not known.
     past = premium | {"resetDate": "2020-01-01T00:00:00Z"}
-    assert quota_usage({"premium_interactions": past}, now)[0]["resets_at"] == 0
+    assert quota_usage({"premium_interactions": past}, now) == [
+        {"label": "premium requests", "used": 41, "resets_at": 0}
+    ]
     unlimited = premium | {"isUnlimitedEntitlement": True}
     assert quota_usage({"premium_interactions": unlimited}, now) == []
-    assert quota_usage({"chat": chat}, now) == []
 
 
 async def test_an_agent_that_cant_run_shows_no_plan_from_before(
@@ -209,3 +235,193 @@ async def test_an_agent_that_cant_run_shows_no_plan_from_before(
         assert status["status"] == agents.SIGN_IN and "usage" not in status, status
     finally:
         await runtime.stop()
+
+
+async def test_a_failed_quota_read_keeps_copilots_last_reading_until_it_resets(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Found in review: one quota read that failed (timed out, Copilot reconnecting, a 502)
+    wiped the reading before it, for five minutes: new work went back to Copilot at 95%, Usage
+    said Copilot doesn't say, and the next good read said the Home notice again. A failed read
+    keeps the last one until its reset."""
+    clock = Clock(monkeypatch)
+    resets = int(time.time()) + 3600
+    client = Quota(used=95, resets_at=resets)
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    router = harness.router_id
+    moved = f"Copilot is at 95% of its premium requests until {agents.reset_words(resets)}; "
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.read_plans()
+        assert notices(harness, router).count(f"{moved}new work goes to Codex.") == 1
+        for failure in (TimeoutError(), NotStartedError("Copilot is not running"),
+                        RuntimeError("502 Bad Gateway")):  # fmt: skip
+            client.fails = failure
+            reads = client.reads
+            clock.ahead += PLANS_EVERY + 1
+            await runtime.read_plans()
+            assert client.reads == reads + 1, "read again, and failed"
+            assert runtime.new_workers_view()["now"] == "codex", failure
+            [copilot] = [row for row in runtime.plans_view()["agents"] if row["name"] == "copilot"]
+            assert (
+                copilot["usage"] == [{"label": "premium requests", "used": 95, "resets_at": resets}]
+                and copilot["near"]
+            ), failure
+            assert runtime.store.get("nearlimit:copilot"), "what was said stands"
+        client.fails = None
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans()
+        assert notices(harness, router).count(f"{moved}new work goes to Codex.") == 1, "once"
+        client.used = 4
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans()
+        assert runtime.store.get("nearlimit:copilot") is None, "under the point again"
+        assert notices(harness, router).count(f"{moved}new work goes to Codex.") == 1
+    finally:
+        await runtime.stop()
+
+
+async def test_copilots_reading_past_its_reset_isnt_known_rather_than_no_limit(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Found in review: once its only limit's reset passed, Copilot's reading showed as "No
+    limit on premium requests in your plan". It isn't known until a read says it: new work
+    goes where chosen, Usage says Copilot doesn't say, and the notice said stands."""
+    clock = Clock(monkeypatch)
+    client = Quota(used=95, resets_at=int(time.time()) + 100)
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.read_plans()
+        assert runtime.new_workers_view()["now"] == "codex"
+        clock.ahead += 101
+        await runtime.read_plans()
+        assert client.reads == 1, "read a minute ago: not again yet"
+        [copilot] = [row for row in runtime.plans_view()["agents"] if row["name"] == "copilot"]
+        assert copilot["usage"] is None and not copilot["unlimited"], copilot
+        assert "usage" not in runtime.agent_status("copilot")
+        assert runtime.new_workers_view()["now"] == "copilot"
+        assert runtime.store.get("nearlimit:copilot"), "said once for that window still"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_tick_with_no_codex_running_leaves_new_work_to_read_codexs_plan(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Found in review: the minute's tick marked Codex's plan read while no Codex process ran
+    to read it (the usual case once its workers are let go), so the next new worker didn't read
+    it and started on a Codex at 95% that it last heard at 60%. Only a read that happened counts;
+    new work reads it with a process started for it (no model call), at most each few minutes."""
+    clock = Clock(monkeypatch)
+    resets = int(time.time()) + 3 * 3600
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"used": 60, "resets_at": resets}))
+    log = tmp_path / "codex-log"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    _, runs = codex_installed
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "new_workers": "codex"})
+        first = await spawned(runtime, harness)
+        assert runtime.agent(first) == "codex"
+        await settle(runtime)
+        await runtime.workers.release_idle(time.time() + 86400)
+        await settle(runtime)
+        codex, _ = runtime.connection("codex")
+        processes = getattr(codex, "workers", {}).values()
+        assert codex and not [process for process in processes if process.alive()]
+        monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"used": 95, "resets_at": resets}))
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans()  # The watch loop's tick: nothing runs to read it.
+        later = await spawned(runtime, harness, "Later")
+        assert runtime.agent(later) == "copilot"
+        said = f"Codex is at 95% of its 5-hour limit until {agents.reset_words(resets)}"
+        assert notices(harness, later)[0] == f"Started on Copilot: {said}"
+        # Read just now: the next one starts no process to read it again.
+        started = len(runs.read_text().splitlines())
+        assert runtime.agent(await spawned(runtime, harness, "Again")) == "copilot"
+        assert len(runs.read_text().splitlines()) == started
+        # Its read: a process of its own that asked for its rate limits, and ran no turn.
+        methods = [json.loads(line)["method"] for line in log.read_text().splitlines()]
+        read = methods[len(methods) - 1 - methods[::-1].index("initialize") :]
+        assert "account/rateLimits/read" in read, read
+        assert not {"thread/start", "turn/start"} & set(read), read
+    finally:
+        await runtime.stop()
+
+
+async def test_new_work_tries_codexs_plan_at_most_each_few_minutes_when_it_cant_be_read(
+    tmp_path, codex_installed, monkeypatch
+):
+    """A Codex whose plan can't be read (signed in with a key; its read failing) starts no
+    process per new worker to try: one try each few minutes."""
+    from chiefofstaff.backend_codex import CodexAgent
+
+    clock = Clock(monkeypatch)
+    tries = []
+
+    async def read_limits(self, start: bool = False) -> bool:
+        tries.append(start)
+        return False
+
+    monkeypatch.setattr(CodexAgent, "read_limits", read_limits)
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "new_workers": "codex"})
+        for title in ("One", "Two"):
+            assert runtime.agent(await spawned(runtime, harness, title)) == "codex"
+        assert tries.count(True) == 1, tries
+        clock.ahead += PLANS_EVERY + 1
+        assert runtime.agent(await spawned(runtime, harness, "Three")) == "codex"
+        assert tries.count(True) == 2, tries
+    finally:
+        await runtime.stop()
+
+
+def test_copilot_says_no_limit_only_for_an_unlimited_plan():
+    """Found in review: no premium requests said (a plan with chat only) showed as "No limit
+    on premium requests in your plan". Unlimited only when Copilot says so; a plan with chat
+    requests only and a limit on them says those; else it doesn't say."""
+    now = 1_790_000_000
+    chat = {"entitlementRequests": 50, "usedRequests": 50, "remainingPercentage": 0.0,
+            "isUnlimitedEntitlement": False, "resetDate": "2027-01-01T00:00:00Z"}  # fmt: skip
+    assert quota_usage({"chat": chat}, now) == [
+        {"label": "chat requests", "used": 100, "resets_at": 1798761600}
+    ]
+    unmeasured = chat | {"entitlementRequests": 0, "usedRequests": 0}
+    assert quota_usage({"chat": unmeasured}, now) is None
+    assert quota_usage({"chat": chat | {"isUnlimitedEntitlement": True}}, now) is None
+    assert quota_usage({}, now) is None
+    premium = {"isUnlimitedEntitlement": False, "remainingPercentage": None}
+    assert quota_usage({"premium_interactions": premium, "chat": chat}, now) is None
+    unlimited = premium | {"isUnlimitedEntitlement": True}
+    assert quota_usage({"premium_interactions": unlimited, "chat": chat}, now) == []
+
+
+async def test_copilots_quota_read_says_when_this_copilot_cant_say_and_raises_else():
+    """account.getQuota unknown to this Copilot (an older CLI): it can't say (None). Any other
+    failure is raised: the reading before it stands (read_plans)."""
+    from types import SimpleNamespace
+
+    from chiefofstaff.backend import CopilotBackend
+
+    class UnhandledError(Exception):
+        code = -32601  # (The SDK's JSON-RPC error: method not found.)
+
+    def copilot(failure: BaseException) -> CopilotBackend:
+        async def get_quota(*_, **__):
+            raise failure
+
+        account = SimpleNamespace(get_quota=get_quota)
+        client: Any = SimpleNamespace(rpc=SimpleNamespace(account=account))
+        return CopilotBackend(client)
+
+    for unknown in (UnhandledError("Method not found"), RuntimeError("Unhandled method x.y")):
+        assert await copilot(unknown).quota() is None
+    for failure in (TimeoutError(), NotStartedError("Copilot is not running"), OSError("reset")):
+        with pytest.raises(type(failure)):
+            await copilot(failure).quota()

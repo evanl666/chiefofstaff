@@ -865,6 +865,7 @@ class Runtime:
         self.copilot_quota: tuple[float, list[dict] | None] = (float("-inf"), None)
         self.plan_seen: dict[str, list[dict]] = {}
         self.plans_read: dict[str, float] = {}
+        self.plans_tried: dict[str, float] = {}  # (A process started to read them: when.)
         # The agents seen able to run since they last could not (agent_up: what waited on one
         # goes on), and the words a worker's turn last lost its agent's sign-in with.
         self.ready_seen: set[str] = set()
@@ -3187,12 +3188,15 @@ class Runtime:
         if not (why := await self.worker_agent_why(chosen, row)):
             if named:
                 return chosen, ""  # The owner's choice: there, however much of it is used.
-            await self.read_plans(chosen)
+            await self.read_plans(chosen, start=True)
             if not (near := self.near_limit(chosen)):
                 return chosen, ""
             # Its plan almost used: the next agent ready that isn't (else it, until its limit).
             for other in agents.fallbacks(self.store, chosen):
-                if not self.near_limit(other) and not await self.worker_agent_why(other, row):
+                if self.near_limit(other) or await self.worker_agent_why(other, row):
+                    continue
+                await self.read_plans(other, start=True)  # (Started now: read as it is.)
+                if not self.near_limit(other):
                     self.near_limits_said()
                     said = self.near_words(chosen, near)
                     return other, f"Started on {agents.display(other)}: {said}"
@@ -5696,7 +5700,8 @@ class Runtime:
                 return None
         now = time.time()
         gauges = [gauge for gauge in found if not gauge["resets_at"] or gauge["resets_at"] > now]
-        return gauges if gauges or name == COPILOT_AGENT else None
+        # (Every limit's reset passed: not known until a read says it; none said: no limit.)
+        return gauges if gauges or found == [] else None
 
     def near_limit(self, name: str) -> dict:
         """The limit of its plan used past the point new work moves on (the most used of
@@ -5723,32 +5728,48 @@ class Runtime:
             return other
         return ""
 
-    async def read_plans(self, name: str = "", fresh: bool = False):
+    async def read_plans(self, name: str = "", fresh: bool = False, start: bool = False):
         """Its plan's figures read again where an agent says them without a model call
-        (Copilot's quota; Codex's rate limits, by a process that runs), at most each
-        PLANS_EVERY seconds (`fresh`: now); then a plan past the point said (near_limits_said)."""
+        (Copilot's quota; Codex's rate limits, by a process that runs, or for new work and
+        Usage, `start`, one started for it), at most each PLANS_EVERY seconds (`fresh`: now);
+        then a plan past the point said (near_limits_said). A read that failed keeps the one
+        before (until its reset: plan_gauges); only one that happened counts as read."""
         for agent in [name] if name else agents.usable(self.store):
-            if not fresh and time.monotonic() - self.plans_read.get(agent, float("-inf")) < (
-                PLANS_EVERY
-            ):
+            now = time.monotonic()
+            if not fresh and now - self.plans_read.get(agent, float("-inf")) < PLANS_EVERY:
                 continue
             if agent == COPILOT_AGENT:
                 reader = getattr(self.backend, "quota", None)
                 if reader is None:
                     continue
-                self.plans_read[agent] = time.monotonic()
-                found = None
-                with suppress(Exception):
+                self.plans_read[agent] = now  # (Tried: one that times out isn't tried each tick.)
+                try:
                     found = await reader()
+                except Exception as exc:
+                    logger.debug("Copilot's quota not read now (kept as it was): %s", exc)
+                    continue
                 self.copilot_quota = (time.monotonic(), found)
             else:
                 backend, _ = self.connection(agent)
-                if (reader := getattr(backend, "read_limits", None)) is None:
+                reader = getattr(backend, "read_limits", None)
+                if reader is None and agent != "codex":
                     continue
-                self.plans_read[agent] = time.monotonic()
+                # A process started to read them at most each PLANS_EVERY, read or not, and
+                # none for one that can't run now (signed out, say).
+                tried = self.plans_tried.get(agent, float("-inf"))
+                if starting := start and (fresh or now - tried >= PLANS_EVERY):
+                    starting = not self.agent_unavailable(agent)
+                    self.plans_tried[agent] = now
+                read = False
                 with suppress(Exception):
-                    # For new work (one agent asked for): a process started to read them.
-                    await reader(start=bool(name))
+                    if reader is not None:
+                        read = await reader(start=starting)
+                    elif starting:
+                        # Not started since Chief of Staff did: its look says them (as Agents &
+                        # models' does).
+                        read = "usage" in await self.looked_at_agent(agent)
+                if read:
+                    self.plans_read[agent] = time.monotonic()
         self.near_limits_said()
 
     def plans_view(self) -> dict:
@@ -5784,6 +5805,8 @@ class Runtime:
         used = {agents.new_workers(self.store), *(agents.role_agent(self.store, k) for k in kinds)}
         for name in sorted(used):
             key = f"nearlimit:{name}"
+            if self.plan_gauges(name) is None:
+                continue  # Not known now (a read that failed, a reset passed): as said stands.
             if not (near := self.near_limit(name)):
                 self.store.delete(key)
                 continue
