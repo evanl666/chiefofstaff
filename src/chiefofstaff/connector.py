@@ -67,6 +67,13 @@ GAP_TOLD_SLACK = 60
 MAX_GAPS = 10
 # A fresh conversation once its context is this large: each scan carries what it needs.
 FRESH_AFTER = 120_000
+# What a build before 0.1.64's release kept of a ready-made watch by its words, and where it
+# goes now (Connector.report_key): the day it ran is its scheduled slot's.
+MOVED_KEYS = {
+    "watchreportday": "watchslot",
+    "watchreportsince": "watchreportsince",
+    "watchreport": "watchreport",
+}
 # A report's turn that ended this long ago (seconds) without report_watch failed; Unreviewed
 # agent work looks at the record this often.
 REPORT_GRACE = 120
@@ -1003,6 +1010,11 @@ class Connector:
         # as the messenger copied it): which code a reply names (see place_codeless).
         self.own_dm_read: list[dict] = []
         self.reminded = float("-inf")  # When Unreviewed agent work last looked (monotonic).
+        self.last_job = ""  # The last job a round gave it, "scan" or "report" (see tick).
+
+    def clock(self) -> datetime:
+        """The owner's wall-clock time now (a test sets its own)."""
+        return datetime.now().astimezone()
 
     async def start(self):
         self.job = asyncio.create_task(self.loop())
@@ -1024,10 +1036,16 @@ class Connector:
         settings = self.store.settings()
         if not self.runtime.ready() or settings.paused:
             return
-        if self.due():
-            await self.scan()
-        elif watch := self.report_due():
+        # A due report and a due scan take turns: a scan as long as the watches' pace leaves
+        # one due at every round, and a report waits for none of them; nor do several reports
+        # due at once hold scans back.
+        scan, watch = self.due(), self.report_due()
+        if watch and not (scan and self.last_job == "report"):
+            self.last_job = "report"
             await self.report(watch)
+        elif scan:
+            self.last_job = "scan"
+            await self.scan()
         self.report_ended()
         self.remind_unreviewed()
         if settings.away_notify and await self.away():
@@ -1269,15 +1287,42 @@ class Connector:
         )
         self.runtime.alert(alert, session_id=router, needs_action=False, title=name)
 
+    def report_key(self, watch: Watch) -> str:
+        """A ready-made watch's runs are kept by its template (a second watch of the same one by
+        its place among them too), not its words: edited, it is the same watch. What an earlier
+        build kept by its words is moved over (the later day and time of the two)."""
+        same = [w for w in self.store.settings().watches if w.template == watch.template]
+        place = next((n for n, w in enumerate(same) if w is watch), None)
+        if place is None:
+            place = next((n for n, w in enumerate(same) if w == watch), 0)
+        key = watch.template + (f":{place + 1}" if place else "")
+        old = watch_key(watch.what)
+        for before, after in MOVED_KEYS.items():
+            if (was := self.store.get(f"{before}:{old}")) is None:
+                continue
+            target = f"{after}:{key}"
+            have = self.store.get(target)
+            # A day (ISO) or a time (seconds): the later; a run's record: this build's first.
+            later = before != "watchreport" and (
+                have is None
+                or (float(was) > float(have) if before == "watchreportsince" else was > have)
+            )
+            if have is None or later:
+                self.store.set(target, was)
+            self.store.delete(f"{before}:{old}")
+        return key
+
     def report_due(self) -> Watch | None:
-        """A report watch due now (its weekday time passed, not run today), while the connector
-        is free."""
+        """A report watch due now (its weekday time passed, its scheduled run not made today),
+        while the connector is free. Run now is no scheduled run: it takes no day's."""
         if self.busy():
             return None
-        moment = datetime.now().astimezone()
+        moment = self.clock()
         for watch in self.store.settings().watches:
-            ran = self.store.get(f"watchreportday:{watch_key(watch.what)}") or ""
-            if watchtemplates.report_due(watch, ran, moment):
+            if watchtemplates.kind(watch) != "report":
+                continue
+            slot = self.store.get(f"watchslot:{self.report_key(watch)}") or ""
+            if watchtemplates.report_due(watch, slot, moment):
                 return watch
         return None
 
@@ -1290,9 +1335,12 @@ class Connector:
         async with self.lock:
             if self.busy():
                 raise ValueError("Watch for you is at work: Run now once it is done.")
-            key = watch_key(watch.what)
-            moment = datetime.now().astimezone()
-            self.store.set(f"watchreportday:{key}", moment.date().isoformat())
+            key = self.report_key(watch)
+            moment = self.clock()
+            if not by_owner:
+                # Its scheduled run of the day, made (or tried: one that fails is not tried
+                # again that day, so it never holds the scans back).
+                self.store.set(f"watchslot:{key}", moment.date().isoformat())
             last = float(self.store.get(f"watchreportsince:{key}") or 0)
             since = watchtemplates.report_since(last, moment)
             started = time.time()
@@ -1360,7 +1408,7 @@ class Connector:
         settings = self.store.settings()
         if not force and (
             time.monotonic() - self.reminded < REMIND_EVERY
-            or not in_hours(settings.watch_hours, datetime.now().astimezone())
+            or not in_hours(settings.watch_hours, self.clock())
         ):
             return ""
         self.reminded = time.monotonic()
@@ -1370,7 +1418,7 @@ class Connector:
             if time.time() - at >= watch.waited * 3600
             and self.store.get(f"unreviewed:{task['id']}") != str(at)
         ]
-        key = watch_key(watch.what)
+        key = self.report_key(watch)
         record = json.loads(self.store.get(f"watchreport:{key}") or "{}") | {"checked": now()}
         if late:
             record |= {"told_at": now(), "told": len(late)}
@@ -1418,9 +1466,9 @@ class Connector:
         pending = json.loads(self.store.get("watch_report_pending") or "null") or {}
         shown = {}
         for watch in self.store.settings().watches:
-            if watchtemplates.kind(watch) == "scan":
+            if watchtemplates.kind(watch) not in {"report", "record"}:
                 continue
-            key = watch_key(watch.what)
+            key = self.report_key(watch)
             record = json.loads(self.store.get(f"watchreport:{key}") or "{}")
             shown[watch.what] = {**record, "running": pending.get("key") == key}
         return shown

@@ -1457,8 +1457,11 @@ which runs from the record whatever they say).
   you* searches, with their own way to look; *Replies you owe* searches a window that many hours
   back, so a message counts once it has waited that long and is still unanswered. *Standup* and
   *Release readiness* are reports: *Watch for you* writes one at its time (or as soon after it as
-  Chief of Staff runs that day), once a weekday, or when you click *Run now*, and hands it in
-  with `report_watch`. *Unreviewed agent work* needs no agent: Chief of Staff reads its own record.
+  Chief of Staff runs that day), once a weekday, and whenever you click *Run now*, which doesn't
+  take that day's scheduled run; it hands each in with `report_watch`. A report due and scans due
+  take turns, so long scans don't hold a report back, nor reports the scans. Editing a watch's
+  words doesn't run it again. *Unreviewed agent work* needs no agent: Chief of Staff reads its own
+  record.
 - **Yours only.** A report or a note goes to Home's chat as a card of its own (*Standup*,
   *Release readiness*, *Replies you owe*, *Unreviewed agent work*), with a notification. The
   Router doesn't take it as its own words, it isn't sent where you are when you're away, and

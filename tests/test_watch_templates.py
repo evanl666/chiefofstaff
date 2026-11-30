@@ -212,6 +212,83 @@ def test_one_click_adds_a_ready_made_watch_with_the_owners_repository(tmp_path):
         assert ran.status_code == 400, "only a saved watch runs"
 
 
+async def jobs_of(harness, connector, rounds: int) -> list[str]:
+    """What Watch for you was given at each round, each scan as long as the watches' pace (one
+    is due again at the next round), its turn over before the next."""
+    runtime = connector.runtime
+    jobs = []
+    for _ in range(rounds):
+        harness.store.set("watch_scanned_at", "0")
+        await connector.tick()
+        await settle(runtime)
+        row = connector.session()
+        session = harness.session(row["id"])
+        sent = session.sent[-1] if session.sent else ""
+        jobs.append(
+            "report" if "Report now" in sent else "scan" if "Scan now" in sent else "nothing"
+        )
+        session.sent.clear()
+        session.emit("session.idle")
+        await settle(runtime)
+    return jobs
+
+
+async def test_reports_due_take_turns_with_long_scans(tmp_path, monkeypatch):
+    """Review (high): `tick` ran a due scan before a due report, and a scan as long as the
+    watches' pace (one minute here) left one due at every round: a Standup due at 09:30 came at
+    the end of the workday. A due report and a due scan now take turns, so neither waits for the
+    other to run out."""
+    mine = Watch(what="DMs to me")
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    release = Watch(what="Release readiness of acme/api", template="release", at="09:30")
+    settings = Settings(
+        watches=[mine, standup, release], watch_minutes=1, watch_after_hours_minutes=1,
+        watch_hours="00:00-23:59",
+    )  # fmt: skip
+    harness = Harness(tmp_path / "data", settings)
+    runtime = await harness.connect()
+    connector = runtime.connector
+    monkeypatch.setattr(connector, "clock", lambda: datetime(2026, 11, 30, 10, 0).astimezone())
+    assert await jobs_of(harness, connector, 5) == ["report", "scan", "report", "scan", "scan"]
+
+
+async def test_run_now_keeps_the_days_scheduled_report_and_new_words_do_not_run_it_again(
+    tmp_path, monkeypatch
+):
+    """Review (medium): Run now marked the day's report as run (no 9:30 Standup after a Run now
+    at 9:00), and the mark was the words' (edited, it ran again that day). The scheduled slot is
+    marked by scheduled runs only, by the watch's template, not its words."""
+    from chiefofstaff.connector import watch_key
+
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    harness = Harness(tmp_path / "data", Settings(watches=[standup]))
+    runtime = await harness.connect()
+    connector = runtime.connector
+    now = {"at": datetime(2026, 11, 30, 9, 0).astimezone()}
+    monkeypatch.setattr(connector, "clock", lambda: now["at"])
+
+    async def idle():
+        await settle(runtime)
+        harness.session(connector.session()["id"]).emit("session.idle")
+        await settle(runtime)
+
+    await connector.report(standup, by_owner=True)  # Run now, at 9:00.
+    await idle()
+    assert connector.report_due() is None, "not 9:30 yet"
+    now["at"] = datetime(2026, 11, 30, 9, 45).astimezone()
+    assert connector.report_due() == standup, "Run now did not take 9:30's"
+    await connector.tick()
+    await idle()
+    assert connector.report_due() is None, "9:30's ran"
+    edited = standup.model_copy(update={"what": "My standup, in three lines"})
+    harness.store.save_settings(Settings(watches=[edited]))
+    assert connector.report_due() is None, "the same watch, its words edited: run already"
+    # A day an earlier build marked by the words: taken as this day's, once.
+    now["at"] = datetime(2026, 12, 1, 9, 45).astimezone()
+    harness.store.set(f"watchreportday:{watch_key(edited.what)}", "2026-12-01")
+    assert connector.report_due() is None
+
+
 def test_a_kind_from_a_newer_version_is_kept_and_its_watch_waits(tmp_path):
     """Review (medium): the ready-made watches' kinds were read all or nothing: one a newer
     version wrote (a sixth template, a field this version lacks) dropped every kind, so the
