@@ -1261,11 +1261,14 @@ function peerLineOf(message) {
   if (message.kind === "ask" && worker(meta.target)) return line(meta.target, "out", "asked", "Asked ", "");
   if (message.kind === "reply" && meta.target) return line(meta.target, "out", "answered", "Answered ", "");
   if (message.kind !== "inbound") return null;
-  if (meta.told_by) {
-    // A result it finished: its first line names the task, the rest is the result.
-    const body = meta.finished ? text.split("\n").slice(1).join("\n") || text : text;
-    return meta.finished ? line(meta.told_by, "in", "delivered", "", " finished", body) : line(meta.told_by, "in", "told", "", " told this worker", body);
+  if (meta.told_by && meta.finished) {
+    // A result it finished ("“X” finished “Its task”:" then the result): its line names the
+    // task and says the result's start; open, all of it, as it came.
+    const [head, ...rest] = text.split("\n");
+    const task = head.match(/ finished “(.+)”:\s*$/)?.[1] || "";
+    return line(meta.told_by, "in", "delivered", "", task ? ` finished “${task}”` : " finished", text, { summary: rest.join("\n").trim() || text });
   }
+  if (meta.told_by) return line(meta.told_by, "in", "told", "", " told this worker");
   if (meta.asked_by && worker(meta.asked_by)) return line(meta.asked_by, "in", "asked", "", " asked this worker", text, { question: meta.question || "" });
   if (meta.answered_by && worker(meta.answered_by)) return line(meta.answered_by, "in", "answered", "", " answered this worker");
   return null;
@@ -1275,7 +1278,7 @@ function peerMessage(message, full) {
   const found = peerLineOf(message);
   if (!found) return full;
   const name = labelOf(found.id);
-  const said = `${found.post}: ${firstLine(found.text)}`;
+  const said = `${found.post}: ${firstLine(found.summary ?? found.text)}`;
   const content = el(
     "div",
     { class: "peer-words" },
@@ -1289,7 +1292,7 @@ function peerMessage(message, full) {
   // From another worker: " this worker" a span of its own, read by a screen reader always and
   // shown but on a narrow window ("Checkout API told: …"; its tooltip says it whole).
   const [verb, object] = found.post.endsWith(" this worker") ? [found.post.slice(0, -12), " this worker"] : [found.post, ""];
-  const words = el("span", { class: "said" }, verb, object ? el("span", { class: "object", text: object }) : null, `: ${firstLine(found.text)}`);
+  const words = el("span", { class: "said" }, verb, object ? el("span", { class: "object", text: object }) : null, `: ${firstLine(found.summary ?? found.text)}`);
   what.replaceChildren(...[found.pre ? el("span", { class: "pre", text: found.pre }) : null, el("span", { class: "who", text: name }), words].filter(Boolean));
   // Its name for a screen reader: the whole line, the same at every width.
   line.querySelector(":scope > .row > button.line")?.setAttribute("aria-label", `${found.pre}${name}${said}`);
