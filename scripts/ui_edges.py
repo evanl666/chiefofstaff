@@ -16258,10 +16258,15 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     Home only, with Copy; Unreviewed agent work checks now. Light and dark, 1280 and 800 px."""
     store = runtime.store
     router = store.get("router_id")
+    # Watch for you free (an earlier round's scan never ends on the fake Copilot), and what the
+    # change below tells the Router told before a first run's Router takes its place.
+    if row := runtime.connector.session():
+        runtime.update_session(row["id"], status="idle", activity="")
     old = store.settings()
     empty = old.model_copy(update={"watches": []})
     store.save_settings(empty)
     await runtime.settings_changed(old, empty)
+    await settle(runtime)
     shots = SHOTS / "watch-templates"
     shots.mkdir(parents=True, exist_ok=True)
     context = await browser.new_context(viewport={"width": 1280, "height": 900})

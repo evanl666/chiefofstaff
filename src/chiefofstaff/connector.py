@@ -1294,11 +1294,8 @@ class Connector:
             started = time.time()
             # A scan that never reported is over: this turn's failure is the report's.
             self.store.delete("watch_pending")
-            self.store.set(
-                "watch_report_pending",
-                json.dumps({"key": key, "what": watch.what, "template": template.id,
-                            "started": started}),
-            )  # fmt: skip
+            pending = {"key": key, "what": watch.what, "template": template.id, "started": started}
+            self.store.set("watch_report_pending", json.dumps(pending))
             lines = [
                 f"Report now: the owner's watch “{template.name}”: {watch.what}"
                 + (f" (use: {watch.how})" if watch.how else ""),
@@ -1309,7 +1306,11 @@ class Connector:
             if template.id == "standup":
                 lines.append(watchtemplates.standup_facts(self.runtime, since, started))
             lines.append(prompts.CONNECTOR_REPORT)
-            await self.send("report", "\n\n".join(lines), f"{template.name}: {watch.what}")
+            try:
+                await self.send("report", "\n\n".join(lines), f"{template.name}: {watch.what}")
+            except Exception as exc:
+                self.report_failed(pending, str(exc) or type(exc).__name__)  # Said on its row.
+                raise
         if by_owner:
             self.runtime.publish_state()
 
