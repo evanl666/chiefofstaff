@@ -721,6 +721,7 @@ export function fillSettings() {
 function watchRow(watch) {
   const template = WATCH_TEMPLATES[watch.template];
   if (template) return templateRow(watch, template);
+  if (watchKind(watch) === "newer") return newerRow(watch);
   return el(
     "li",
     { "data-template": "" },
@@ -752,7 +753,7 @@ function templateRow(watch, template) {
   const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
   const row = el(
     "li",
-    { class: `templated ${template.kind}`, "data-template": watch.template, "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "", "data-saved": watch.what },
+    { class: `templated ${template.kind}`, "data-template": watch.template, "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "", "data-saved": watch.what, "data-kept": Object.keys(watch.kept || {}).length ? JSON.stringify(watch.kept) : undefined },
     el(
       "div",
       { class: "watch-main" },
@@ -788,6 +789,26 @@ function templateRow(watch, template) {
   });
   return row;
 }
+// A watch of a kind a newer version made: it waits here, nothing of it runs; kept as it is.
+function newerRow(watch) {
+  return el(
+    "li",
+    { class: "templated newer", "data-template": "", "data-kept": JSON.stringify(watch.kept) },
+    el(
+      "div",
+      { class: "watch-main" },
+      el("div", { class: "watch-head" }, el("strong", { class: "watch-name", text: watch.what })),
+      el("div", { class: "watch-runs" }, el("span", { class: "watch-newer", text: "Made by a newer version; update to use it." })),
+      el("input", { class: "what", value: watch.what, hidden: true, "aria-label": "What to watch for" }),
+      el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
+      el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, hidden: true, "aria-label": "On" }),
+    ),
+    el("span"),
+    removeButton(`Remove ${watch.what}`),
+  );
+}
+// What a row keeps of a newer version's (a field this one doesn't know, or a whole kind).
+const keptOf = (row) => (row.dataset.kept ? { kept: JSON.parse(row.dataset.kept) } : {});
 // A ready-made watch's row as written: its words, template, hours and time.
 function rowWatch(row) {
   const waited = row.querySelector(".waited");
@@ -800,6 +821,7 @@ function rowWatch(row) {
     template: row.dataset.template,
     waited: waited ? numberField(waited, kept) : kept,
     at: at ? at.value : row.dataset.at || "",
+    ...keptOf(row),
   };
 }
 // Its last run, on each ready-made watch that reports or reminds (Connector.reports_view).
@@ -1590,7 +1612,7 @@ function watchFields() {
   return {
     watches: [...document.querySelectorAll("#watch-list li")]
       // A ready-made one with its template, and its hours or time as set on its row.
-      .map((row) => (row.dataset.template ? rowWatch(row) : { what: row.querySelector(".what").value.trim(), how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked }))
+      .map((row) => (row.dataset.template ? rowWatch(row) : { what: row.querySelector(".what").value.trim(), how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked, ...keptOf(row) }))
       .filter((watch) => watch.what),
     watch_hours: `${$("#watch-from").value || "09:00"}-${$("#watch-to").value || "18:00"}`,
     watch_minutes: numberField(form.watch_minutes, settings.watch_minutes ?? 5),
@@ -1608,7 +1630,7 @@ let shown = {};
 function savedHere(fields) {
   shown = { ...shown, ...Object.fromEntries(Object.keys(fields).map((key) => [key, state.snapshot.settings[key]])) };
 }
-const watchParts = ({ what, how, enabled, template, waited, at }) => [what, how || "", enabled !== false, template || "", waited || 0, at || ""];
+const watchParts = ({ what, how, enabled, template, waited, at, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", JSON.stringify(kept || {})];
 const sameWatches = (a, b) => JSON.stringify(a.map(watchParts)) === JSON.stringify(b.map(watchParts));
 // Only the watches, saved: the rest of the form stays as the owner left it, unsaved.
 async function saveAway() {

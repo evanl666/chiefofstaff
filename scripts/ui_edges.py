@@ -16255,7 +16255,10 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     """0.1.64: ready-made watches. A first run's Home offers three, one click each; Settings →
     Watches lists the rest, and each added one says what it checks, when it runs (set on its
     line), what it does and needs, and its last run. A report runs now and reaches the owner's
-    Home only, with Copy; Unreviewed agent work checks now. Light and dark, 1280 and 800 px."""
+    Home only, with Copy; Unreviewed agent work checks now. A kind only a newer version knows
+    waits, saying so, and is kept. Light and dark, 800 to 1440 px."""
+    from chiefofstaff import watchtemplates
+
     store = runtime.store
     router = store.get("router_id")
     # Watch for you free (an earlier round's scan never ends on the fake Copilot), and what the
@@ -16425,12 +16428,36 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
         await page.emulate_media(color_scheme=scheme)
         await card.scroll_into_view_if_needed()
         await card.screenshot(path=shots / f"standup-note-{scheme}.png")
+    log("a report runs now and reaches Home only, with Copy; Unreviewed agent work checks now")
+
+    # A kind a newer version saved (a template this one lacks, a field it doesn't know): its
+    # watch waits, saying so; Save keeps all of it.
+    saved = json.loads(store.one("SELECT value FROM settings WHERE id=1")["value"])
+    saved["watches"].append({"what": "Prepare my meetings", "how": "", "enabled": True})
+    place = str(len(saved["watches"]) - 1)
+    newer = {"template": "meetings", "at": "08:00", "agenda": True}
+    saved["watch_kinds"] = {**saved.get("watch_kinds", {}), place: newer}
+    store.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(saved),))
+    runtime.publish_state()
+    await page.reload()
+    await page.locator("#settings-button").click()
+    await dialog.locator("#settings-tabs [data-tab=connections]").click()
+    await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+    waiting = dialog.locator("#watch-list li.newer")
+    await expect(waiting.locator(".watch-name")).to_have_text("Prepare my meetings")
+    await expect(waiting).to_contain_text("Made by a newer version; update to use it.")
+    await page.locator("#settings-form footer button[type=submit]").click()
+    await expect(dialog).to_be_hidden()
+    kept = json.loads(store.one("SELECT value FROM settings WHERE id=1")["value"])
+    assert kept["watch_kinds"][place] == newer, kept["watch_kinds"]
+    [meetings] = [w for w in store.settings().watches if w.what == "Prepare my meetings"]
+    assert watchtemplates.kind(meetings) == "newer" and not watchtemplates.scans(meetings)
     assert not errors, errors
     await context.close()
     back = store.settings().model_copy(update={"watches": old.watches})
     store.save_settings(back)
     await runtime.settings_changed(store.settings(), back)
-    log("a report runs now and reaches Home only, with Copy; Unreviewed agent work checks now")
+    log("a watch of a kind a newer version made waits, saying so; Save keeps it as it was")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@ Three kinds run them:
 - "report": the connector writes a short report at a time on weekdays (or on Run now), posted
   to the owner only, in Home's chat;
 - "record": from Chief of Staff's own record, without a model (Unreviewed agent work).
-A watch the owner wrote is a scan."""
+A watch the owner wrote is a scan; one of a kind only a newer version knows waits for an update.
+"""
 
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ if TYPE_CHECKING:
     from .runtime import Runtime
     from .store import Store
 
-Kind = Literal["scan", "report", "record"]
+# "newer": a kind a newer version saved that this one can't run (models.with_kind): it waits.
+Kind = Literal["scan", "report", "record", "newer"]
 
 
 @dataclass(frozen=True)
@@ -111,9 +113,12 @@ def of(watch: Watch) -> Template | None:
 
 
 def kind(watch: Watch) -> Kind:
-    """How a watch runs: one the owner wrote is a scan."""
+    """How a watch runs: one the owner wrote is a scan; one of a kind a newer version saved
+    runs not at all here (never as a scan of its words)."""
     template = of(watch)
-    return template.kind if template else "scan"
+    if template:
+        return template.kind
+    return "newer" if watch.kept else "scan"
 
 
 def scans(watch: Watch) -> bool:

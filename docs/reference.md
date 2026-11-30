@@ -1472,7 +1472,9 @@ which runs from the record whatever they say).
   Codex, *Watch for you* runs without a sandbox and asks first, as any worker that reads Slack does
   (see [SECURITY.md](../SECURITY.md)). Where a tool is missing, a report says so in a line.
 - ***Pause watching*** stops them too. An earlier version keeps each ready-made watch as a watch
-  in words (it doesn't know their kind), so a downgrade loses none of your watches.
+  in words (it doesn't know their kind), so a downgrade loses none of your watches. A watch of a
+  kind only a newer version knows waits here, saying *Made by a newer version; update to use it*:
+  it never runs as a search for its words, and saving keeps it as it was.
 
 ## When you are away
 

@@ -210,3 +210,34 @@ def test_one_click_adds_a_ready_made_watch_with_the_owners_repository(tmp_path):
         assert http.get("/api/watches/templates/nope").status_code == 404
         ran = http.post("/api/watches/run", json={"what": "Mail from nobody"})
         assert ran.status_code == 400, "only a saved watch runs"
+
+
+def test_a_kind_from_a_newer_version_is_kept_and_its_watch_waits(tmp_path):
+    """Review (medium): the ready-made watches' kinds were read all or nothing: one a newer
+    version wrote (a sixth template, a field this version lacks) dropped every kind, so the
+    Standup's words were scanned for, and the next save lost them. Each is read on its own; one
+    this version can't run is kept as it is, its watch waiting (not scanned), and saved back."""
+    store = Store(tmp_path / "data")
+    kinds = {
+        "0": {"template": "standup", "waited": 0, "at": "09:30"},
+        "1": {"template": "unreviewed", "waited": 24, "at": "", "tone": "brief"},
+        "2": {"template": "meetings", "waited": 0, "at": "08:00", "agenda": True},
+    }
+    words = ["My standup", "Results waiting", "Prepare my meetings", "DMs to me"]
+    raw = {"watches": [{"what": what, "how": "", "enabled": True} for what in words],
+           "watch_kinds": kinds}  # fmt: skip
+    store.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(raw),))
+    store.cached = None
+    standup, unreviewed, newer, mine = store.settings().watches
+    assert (standup.template, standup.at) == ("standup", "09:30")
+    assert (unreviewed.template, unreviewed.waited) == ("unreviewed", 24)
+    assert watchtemplates.kind(newer) == "newer" and not watchtemplates.scans(newer), (
+        "never scanned for its words"
+    )
+    assert watchtemplates.scans(mine)
+    assert newer.model_dump()["kept"] == kinds["2"], "the page says so"
+    store.save_settings(store.settings())
+    assert (
+        json.loads(store.one("SELECT value FROM settings WHERE id=1")["value"])["watch_kinds"]
+        == kinds
+    ), "saved back as it was"

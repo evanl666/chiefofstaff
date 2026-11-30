@@ -68,8 +68,10 @@ export function watchLine(watch, settings = {}) {
 // Where a repository goes in a template's words until the owner names it.
 export const REPO_PLACEHOLDER = "owner/name";
 
-// How a watch runs: one the owner wrote is a scan.
+// How a watch runs: one the owner wrote is a scan; one of a kind only a newer version knows
+// ("newer": models.with_kind) runs not at all here.
 export function watchKind(watch) {
+  if (!watch?.template && Object.keys(watch?.kept || {}).length) return "newer";
   return WATCH_TEMPLATES[watch?.template]?.kind || "scan";
 }
 // "09:30" as the owner reads it: "9:30 AM".

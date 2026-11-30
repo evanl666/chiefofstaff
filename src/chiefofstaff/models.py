@@ -6,7 +6,7 @@ import socket
 import unicodedata
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Any, Literal, TypeVar, cast, get_origin
+from typing import Annotated, Any, Literal, TypeVar, cast, get_args, get_origin
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -312,6 +313,10 @@ class Watch(StrictModel):
     waited: int = Field(default=0, ge=0, le=720)
     # When a report runs on weekdays (Standup, Release readiness); "": only on Run now.
     at: str = Field(default="", pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")
+    # What a newer version saved of its kind that this one doesn't know (a field, or the whole
+    # kind of a template it lacks: the watch then waits for an update, see with_kind), kept as
+    # it was so that saving keeps it.
+    kept: dict[str, Any] = Field(default_factory=dict, max_length=50)
 
     @model_validator(mode="after")
     def placeholder(self) -> "Watch":
@@ -331,11 +336,33 @@ class Watch(StrictModel):
         if not self.template:
             for key in TEMPLATE_FIELDS:
                 data.pop(key, None)
+        if not self.kept:
+            data.pop("kept", None)
         return data
 
 
 # A ready-made watch's own fields (Watch): kept beside the watches when saved (Settings.stored).
 TEMPLATE_FIELDS = ("template", "waited", "at")
+
+
+def with_kind(watch: Any, own: Any) -> Any:
+    """A watch with its kind as saved beside it (Settings.stored), each read on its own: what
+    this version knows of it on the watch, the rest kept as it was (Watch.kept). A kind it
+    can't run (a template a newer version added, a value outside this version's range) is kept
+    whole: its watch waits for an update (watchtemplates.kind "newer"), never scanned for its
+    words."""
+    if not isinstance(watch, dict) or not isinstance(own, dict) or not own:
+        return watch
+    known = {key: own[key] for key in TEMPLATE_FIELDS if key in own}
+    extra = {key: value for key, value in own.items() if key not in TEMPLATE_FIELDS}
+    try:
+        Watch.model_validate({"what": "its kind", **known})
+        runs = known.get("template") in get_args(WatchTemplate)
+    except ValidationError:
+        runs = False
+    if not runs:
+        return {**watch, "kept": own}
+    return {**watch, **known, **({"kept": extra} if extra else {})}
 
 
 ShepherdKind = Literal["fix-ci", "address-review"]
@@ -589,10 +616,7 @@ class Settings(StrictModel):
         kinds, watches = data.pop("watch_kinds"), data.get("watches")
         if isinstance(kinds, dict) and isinstance(watches, list):
             data["watches"] = [
-                {**watch, **own}
-                if isinstance(watch, dict) and isinstance(own := kinds.get(str(place)), dict)
-                else watch
-                for place, watch in enumerate(watches)
+                with_kind(watch, kinds.get(str(place))) for place, watch in enumerate(watches)
             ]
         return data
 
@@ -607,7 +631,8 @@ class Settings(StrictModel):
             return data
         kinds = {}
         for place, watch in enumerate(data.get("watches") or []):
-            if own := {key: watch.pop(key) for key in TEMPLATE_FIELDS if key in watch}:
+            own = {key: watch.pop(key) for key in TEMPLATE_FIELDS if key in watch}
+            if own := {**watch.pop("kept", {}), **own}:
                 kinds[str(place)] = own
         if kinds:
             data["watch_kinds"] = kinds
