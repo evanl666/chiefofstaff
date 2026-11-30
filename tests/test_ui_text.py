@@ -1646,3 +1646,45 @@ def test_a_check_back_says_its_day_when_not_today():
     today, today_time, tomorrow, tomorrow_time = found
     assert today == f"Checks back at {today_time}: the nightly deploy"
     assert tomorrow == f"Checks back tomorrow at {tomorrow_time}: the nightly deploy"
+
+
+def test_a_worker_it_waits_for_is_its_line_over_a_pr_it_follows():
+    """Review of 0.1.64: a task that opened its PR, then reported it waits for a teammate
+    (E157), was placed as waiting for that worker, yet its row and card said "Waiting for review
+    on api#12"; one whose worker said whom it waits for (E139) was placed by the PR. The worker
+    it waits for is its line, on its row and its card, either way; its PR stays on hover."""
+    found = tasks_js(
+        f"const b = await import({json.dumps((STATIC / 'board.js').as_uri())});\n"
+        + FAKE_DOM
+        + """
+        s.state.snapshot = { settings: { max_workers: 3 }, sessions: [], tasks: [] };
+        const task = (extra) => ({ id: "t", session_id: "w", status: "running",
+          title: "Wire the webhook", created_at: "2026-11-07T11:00:00Z",
+          updated_at: "2026-11-07T11:50:00Z", active_at: "2026-11-07T11:50:00Z",
+          watching: ["github:acme/api#12"], monitoring: [{ key: "github:acme/api#12",
+            kind: "pr", label: "api#12", url: "https://github.com/acme/api/pull/12",
+            waiting_for: "review" }], ...extra });
+        const text = (node) => typeof node === "string" ? node
+          : [node.textContent, ...node.children.map(text)].join(" ").replace(/\\s+/g, " ").trim();
+        const shown = (t, worker) => {
+          const phase = b.taskPhase(t, worker);
+          const words = k.waitWords(t, worker, phase);
+          return { why: phase.why, row: k.rowWhy(t, worker, phase).text, card: words.text,
+            help: words.help, line: text(k.rowLine(t, worker, phase)) };
+        };
+        return {
+          reported: shown(task({ waits_on: "“Build the API”" }), { id: "w", status: "idle" }),
+          said: shown(task({}), { id: "w", status: "idle",
+            activity: "waiting for “Build the API”" }),
+          pr: shown(task({}), { id: "w", status: "idle" }),
+        };
+        """
+    )
+    for how in ("reported", "said"):
+        shown = found[how]
+        assert (shown["why"], shown["row"], shown["card"]) == ("Waiting for “Build the API”",) * 3
+        assert shown["line"].startswith("Waiting for “Build the API”"), shown["line"]
+        assert "api#12" not in shown["line"], shown["line"]
+        assert "api#12: waiting for review" in shown["help"], shown["help"]
+    # Waiting on its PR alone: as before.
+    assert found["pr"]["card"] == "Waiting for review on api#12"

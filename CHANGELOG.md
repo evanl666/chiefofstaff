@@ -15,7 +15,8 @@ A task that waits says why, and until when if that is known, in one short line.
   *Waiting for review*; it now says, for example, *shop#51 · Merges when ready: waiting for an
   approval of this commit*, or that a fix waits for its worker to be free.
 - A task waiting for another worker reads *Waiting for “…”*, however that is known (it said
-  *Waits on “…”* one way and *Waiting for “…”* the other).
+  *Waits on “…”* one way and *Waiting for “…”* the other), also when it follows its own PR too:
+  that said *Waiting for review on api#12* instead. The PR stays on hover and in its chips.
 
 ## 0.1.63 (2026-11-29)
 
