@@ -1154,6 +1154,7 @@ dialog details.setup-fold summary { justify-self: start; margin: 0; color: var(-
 .work-foot .choose { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 #settings-pane .work-foot select { width: auto; min-height: 28px; padding: 0 8px; font-size: var(--small); }
 .work-foot .order { color: var(--muted); }
+.work-foot .before { flex-basis: 100%; }
 #settings-pane .section-label { margin: 2px 0 -12px 2px; color: var(--muted); font-size: var(--small); font-weight: 600; }
 #work-note button.link.quiet { padding: 0; }
 /* Narrow: each row's name on its own line, then where, model and effort. */
@@ -1328,6 +1329,19 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .usage-tables td small.muted { margin-left: 8px; color: var(--muted); font-size: var(--small); }
 .usage-tables td button.link.quiet { margin-left: 4px; }
 .usage-tables tr.sub td { padding: 4px 0; color: var(--soft); font-size: var(--small); }
+/* Each agent's plan now, above the range: a line each, its limits' meters, a calm note under. */
+.usage-plans { display: grid; gap: 8px; margin: 4px 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.usage-plans h3 { margin: 0; font-size: var(--small); color: var(--muted); font-weight: 600; }
+.usage-plans .plan-row { display: grid; grid-template-columns: 112px 1fr; gap: 2px 12px; align-items: start; }
+.usage-plans .who { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; }
+.usage-plans .plan-gauges { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.usage-plans .plan-meter { padding: 0; white-space: normal; }
+.usage-plans .plan-meter .track { flex: none; }
+.usage-plans .plan-none { align-self: center; color: var(--muted); font-size: var(--small); }
+@media (max-width: 520px) { .usage-plans .plan-row { grid-template-columns: 88px 1fr; } }
+.usage-plans .plan-note { grid-column: 2; color: var(--muted); font-size: var(--small); }
+.usage-plans .plan-note.warn { color: var(--amber); }
+.usage-plans .plan-foot { color: var(--muted); font-size: var(--small); }
 .usage-tables tr.sub td:first-child { padding-left: 16px; }
 .usage-tables tr.link:hover td { color: var(--text); }
 .draft-banner { margin: 0; font-size: var(--small); color: var(--soft); background: var(--amber-soft); padding: 4px 12px; border-radius: var(--radius); }

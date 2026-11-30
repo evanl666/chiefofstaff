@@ -2136,6 +2136,8 @@ class CodexAgent:
         # A process for reading the owner's own threads while no worker's runs (reading).
         self.reader: CodexBackend | None = None
         self.reader_lock = asyncio.Lock()
+        # Its plan's limits as last read (read_limits): its processes' own are newer.
+        self.limits_heard: list[dict] = []
         self.reader_timer: asyncio.TimerHandle | None = None
 
     def notes_for(self, ask_first: bool, sandboxed: bool = False) -> list[str]:
@@ -2304,6 +2306,39 @@ class CodexAgent:
 
     async def plan_limit(self) -> dict | None:
         return await self.any_process(lambda process: process.plan_limit())
+
+    def limits_now(self) -> list[dict]:
+        """Its plan's limits as last read (read_limits) or heard by a process that runs
+        (account/rateLimits: the account's, whichever says it), each window's latest ({window,
+        used: percent, resets_at}); none before one said any."""
+        latest = {entry["window"]: entry for entry in self.limits_heard}
+        for process in list(self.workers.values()):
+            if not process.alive():
+                continue
+            for entry in limit_windows(process.rate_limits):
+                kept = latest.get(entry["window"])
+                if kept is None or (entry["resets_at"], entry["used"]) > (
+                    kept["resets_at"],
+                    kept["used"],
+                ):
+                    latest[entry["window"]] = entry
+        return list(latest.values())
+
+    async def read_limits(self, start: bool = False) -> bool:
+        """Its plan's limits read again by a process that runs (`start`: else one started for
+        it, which spends nothing), kept (limits_now): False when none runs and none may start,
+        or it can't say (signed in with an API key)."""
+
+        async def read(process: CodexBackend) -> bool:
+            if not await process.read_rate_limits():
+                return False
+            self.limits_heard = limit_windows(process.rate_limits)
+            return True
+
+        for process in list(self.workers.values()):
+            if process.alive():
+                return await read(process)
+        return await self.any_process(read) if start else False
 
     async def list_models(self) -> list[Any]:
         return await self.any_process(lambda process: process.list_models())

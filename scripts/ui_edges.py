@@ -82,7 +82,7 @@ FORM_NAMES = SETTINGS_FIELDS - {
       for role in ("router", "worker", "slack", "watchdog")),
     # Who does the work (agents-anywhere.md 5): where each kind runs, what one does when its agent
     # can't run it, and Watch for you's and the helpers' own models on Copilot.
-    "agent_new_workers", "work_unavailable",
+    "agent_new_workers", "work_unavailable", "work_failover_at",
     *(f"work_{kind}_agent" for kind in ("router", "watchdog", "slack", "connector", "helpers")),
     *(f"kind_{kind}_copilot_{key}" for kind in ("connector", "helpers")
       for key in ("model", "effort")),
@@ -6636,7 +6636,8 @@ async def main():
                           round_reconnecting, round_self_handle,
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
-                          round_slack_threads, round_watch_templates):  # fmt: skip
+                          round_slack_threads, round_watch_templates,
+                          round_usage_plans):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -11206,6 +11207,12 @@ async def agents_states(browser, scheme: str):
             await page.route("**/api/state", with_status(claude_now))
             await page.reload()
             await expect(page.locator("#application")).to_be_visible()
+        else:
+            # The look below is the whole story: not the stand-in's own plan reading (0.1.64: a
+            # status says its agent's plan, which the page shows first).
+            await page.route("**/api/state", statuses_with({"codex": None, "claude": None}))
+            await page.reload()
+            await expect(page.locator("#application")).to_be_visible()
         gate = asyncio.Event()
         answered = agents_answer(answer, gate)
         await page.route("**/api/agents", answered)
@@ -13800,6 +13807,159 @@ async def round_qa61_needs(runtime, browser, failures: list[str]):
         runtime.bus.publish("draft", rejected)
         runtime.update_seen(note["id"])
     log("qa61 needs: a long Router note reads whole after Show more; Profile has its ⋯")
+
+
+def plans_as(agents: list[dict], failover_at: int = 90):
+    """A page's /api/usage/plans answered with these agents' plans."""
+
+    async def answer(route):
+        await route.fulfill(json={"failover_at": failover_at, "agents": agents})
+
+    return answer
+
+
+def plan_row(box, agent: str):
+    """An agent's line in Usage's Plans now."""
+    return box.locator(f'.plan-row[data-agent="{agent}"]')
+
+
+def statuses_with(usage: dict[str, list[dict] | None]):
+    """A page's /api/state answered as the server's, these agents' plans in their statuses (None:
+    the agent says none)."""
+
+    async def answer(route):
+        response = await route.fetch()
+        data = await response.json()
+        for entry in data.get("agents_status") or []:
+            if entry["name"] in usage:
+                entry["usage"] = usage[entry["name"]]  # (None: it says none.)
+                if entry["usage"] is None:
+                    del entry["usage"]
+        await route.fulfill(response=response, json=data)
+
+    return answer
+
+
+async def round_usage_plans(runtime, browser, failures: list[str]):
+    """0.1.64: Usage says each agent's plan now, above the range: how much of each limit is
+    used and when it resets, close to it calmly (80%), past the point new work moves on where
+    it goes, an agent that doesn't say that its work moves on only at its limit. Agents &
+    models: each row's meter (Copilot's too), where new work moves on (90% of a plan's limit by
+    default, or only at the limit), and New workers' line while their agent is almost used."""
+    from chiefofstaff import agents as agent_config
+
+    later = int(time.time()) + 2 * 3600
+    week = later + 4 * 86400
+    copilot = {"name": "copilot", "label": "Copilot", "near": False, "unlimited": False,
+               "usage": [{"label": "premium requests", "used": 59, "resets_at": 0}]}  # fmt: skip
+    codex = {"name": "codex", "label": "Codex", "near": True, "unlimited": False,
+             "moves_to": "Copilot",
+             "usage": [{"label": "5-hour limit", "used": 92, "resets_at": later},
+                       {"label": "weekly limit", "used": 41, "resets_at": week}]}  # fmt: skip
+    claude = {"name": "claude", "label": "Claude", "near": False, "unlimited": False,
+              "usage": None}  # fmt: skip
+    close = {**codex, "near": False, "moves_to": None,
+             "usage": [{"label": "5-hour limit", "used": 84, "resets_at": later}]}  # fmt: skip
+    states = {
+        "plans-three": ([copilot, codex, claude], 90),
+        "plans-close": ([copilot, close], 90),
+        "plans-copilot-alone": ([{**copilot, "usage": [], "unlimited": True}], 90),
+    }
+    for name, (plans, at) in states.items():
+        for scheme in ("light", "dark"):
+            routes = {"**/api/usage/plans": plans_as(plans, at)}
+            context, page, errors, _, _ = await settings_page(browser, scheme, routes=routes)
+            await page.locator("#usage-button").click()
+            box = page.locator("#usage-plans")
+            await expect(box).to_be_visible()
+            rows = box.locator(".plan-row")
+            await expect(rows).to_have_count(len(plans))
+            if name == "plans-three":
+                codex_row = plan_row(box, "codex")
+                await expect(codex_row.locator(".plan-meter").first).to_have_text(
+                    re.compile(r"^92% of its 5-hour limit · resets (?:tomorrow )?\d")
+                )
+                await expect(codex_row.locator(".plan-meter.high")).to_have_count(1)
+                await expect(codex_row.locator(".plan-meter").nth(1)).to_contain_text(
+                    "41% of its weekly limit · resets"
+                )
+                await expect(codex_row.locator(".plan-note.warn")).to_have_text(
+                    "Past 90%: new work goes to Copilot until it resets. Running work stays."
+                )
+                await expect(plan_row(box, "copilot")).to_contain_text(
+                    "59% of its premium requests"
+                )
+                await expect(plan_row(box, "copilot").locator(".plan-note")).to_have_count(0)
+                await expect(plan_row(box, "claude")).to_contain_text(
+                    "Doesn't say how much of its plan is used: new work moves on only at its limit."
+                )
+                await expect(box.locator(".plan-foot")).to_have_text(
+                    "New work moves to the next agent at 90% of a plan's limit. Change it in "
+                    "Settings → Agents & models."
+                )
+            elif name == "plans-close":
+                await expect(plan_row(box, "codex").locator(".plan-note.warn")).to_have_text(
+                    "Close to its limit: new work moves on at 90%."
+                )
+            else:
+                await expect(rows).to_contain_text("No limit on premium requests in your plan.")
+                await expect(box.locator(".plan-foot")).to_have_count(0)
+            # The range's totals stay under it, as before.
+            await expect(page.locator("#usage-total")).not_to_be_empty()
+            for width in (1280, 400):
+                await shoot(page, f"usage-{name}", scheme, width, target="#usage-dialog",
+                            focus=box)  # fmt: skip
+            assert not errors, errors
+            await context.close()
+    # Agents & models: the meters, where new work moves on, New workers' line.
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    store = runtime.store
+    usage = {"copilot": [{**copilot["usage"][0], "used": 95}], "codex": codex["usage"]}
+    near = "Copilot is at 95% of its premium requests"
+
+    async def looked_near(route):
+        response = await route.fetch()
+        data = await response.json()
+        data["workers"] = {"chosen": "copilot", "now": "codex", "now_model": "",
+                           "why": near, "near": True}  # fmt: skip
+        await route.fulfill(response=response, json=data)
+
+    try:
+        for scheme in ("light", "dark"):
+            routes = {"**/api/state": statuses_with(usage), "**/api/agents": looked_near}
+            context, page, errors, _, posted = await settings_page(browser, scheme, routes=routes)
+            group = await open_agents(page)
+            await expect(group.locator("#agent-copilot .plan-meter.high")).to_have_text(
+                "95% premium requests"
+            )
+            await expect(group.locator("#agent-codex .plan-meter.high")).to_have_text("92% 5-hour")
+            before = group.locator("#work-before")
+            await expect(before).to_be_hidden()  # Copilot alone on: nowhere to move to.
+            await group.locator("#agent-codex input[type=checkbox]").check()
+            await expect(before).to_be_visible()
+            moves = before.locator("select[name=work_failover_at]")
+            await expect(moves).to_have_value("90")
+            await expect(moves.locator("option")).to_have_text(
+                [*(f"{at}% of a plan's limit" for at in (80, 85, 90, 95)), "Only at the limit"]
+            )
+            await expect(group.locator("#work-workers-line")).to_have_text(
+                re.compile(rf"^New workers start on Codex \(.+\): {near}\.$")
+            )
+            await role_shoot(page, "usage-before-limit", scheme, focus=group.locator(".work-grid"))
+            if scheme == "light":
+                await moves.select_option("95")
+                await group.locator("#agent-codex input[type=checkbox]").uncheck()
+                await save_settings_dialog(page)
+                assert posted[-1]["agents"] == {"failover_at": 95}, posted[-1]
+                assert agent_config.failover_at(store) == 95
+                agent_config.save(store, agent_config.planned(store, {"failover_at": 90}))
+            assert not errors, errors
+            await context.close()
+    finally:
+        codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])
+    log("usage plans: each agent's plan now, close calmly, past the point where new work goes")
 
 
 async def round_router_appears(runtime, browser, failures: list[str]):

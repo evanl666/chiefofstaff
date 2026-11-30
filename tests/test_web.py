@@ -387,6 +387,12 @@ def test_models_usage_and_profile_endpoints(app_client):
     bad = app_client.post(f"/api/sessions/{router}/model", json={"model": "nope"}, headers=ORIGIN)
     assert bad.status_code == 400
     assert app_client.get("/api/usage?since=0").json()["total"]["calls"] == 0
+    # Each agent's plan now: this Copilot says none of it (new work moves on at its limit).
+    copilot = {"name": "copilot", "label": "Copilot", "usage": None, "unlimited": False}
+    assert app_client.get("/api/usage/plans").json() == {
+        "failover_at": 90,
+        "agents": [copilot | {"near": False}],
+    }
     saved = app_client.post("/api/profile", json={"text": "- likes short replies"}, headers=ORIGIN)
     assert saved.json()["profile"] == "- likes short replies"
     # Started at once (not left to the Router), and only once while it works.

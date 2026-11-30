@@ -37,6 +37,20 @@ Five ready-made watches, each added in one click.
   Each says what it checks, when it runs, what it does and what it needs; *Run now* runs a report.
   None sends anything in your name: reports and notes are for you only, in Home's chat.
 
+New work moves on before an agent's plan runs out.
+
+- **New work moves on before a plan's limit.** Once an agent's plan is 90% used, as the agent
+  says it (Copilot's premium requests, Codex's 5-hour and weekly limits, Claude Code's limit
+  from its runs), new work starts on the next agent that isn't, and Home says so once: "Codex
+  is at 92% of its 5-hour limit until 2:00 PM; new work goes to Copilot". Running work stays
+  where it is and pauses at the real limit, as before. Work you named an agent for stays on it.
+  Watch for you's and the helpers' next runs move on the same way, never onto an agent whose
+  limit holds them off. Set the point (80–95%) or *Only at the limit* in Settings → Agents &
+  models. An agent that says nothing of its usage moves on at its limit, as before.
+- **Plans now, in Usage.** Usage starts with each agent's plan: how much of each limit is used,
+  when it resets, a calm note at 80%, and where new work goes once it's past the point. Copilot's
+  row in Agents & models has its meter too.
+
 A task that waits says why, and until when if that is known, in one short line.
 
 - **A task paused at its agent's limit says when it goes on, first.** Its row said "Codex's

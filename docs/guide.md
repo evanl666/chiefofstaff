@@ -408,17 +408,24 @@ in its own worktree (⇄ in the sidebar), and the Router gives you both results 
 **When an agent can't run** (signed out, not installed, its plan's limit reached):
 
 - **New work** starts on the next agent that can, in the order Copilot, Codex, Claude Code, and
-  says why. Work you named an agent for waits for it instead, with *Sign in* and *Continue with
-  Copilot* on its card.
+  says why. It moves on *before* the limit too: once an agent's plan is 90% used, new work starts
+  on the next agent that isn't, and Home says so once ("Codex is at 92% of its 5-hour limit until
+  2:00 PM; new work goes to Copilot"). Set the point, or *Only at the limit*, under *Who does the
+  work* → *New work moves to the next agent at*. An agent that doesn't say how much is used moves
+  on only at its limit. Work you named an agent for waits for it instead, with *Sign in* and
+  *Continue with Copilot* on its card.
 - **Work in progress** that hits a usage limit pauses and says until when; it goes on by itself
   when the limit resets, or *Continue with…* moves it now. Nothing switches agents mid-task by
   itself.
 - **Chief of Staff's own sessions** go on with the next agent that can, say so in one line, and
   go back once theirs can.
 
-**Usage.** Each agent's row shows its plan's limits and resets. Copilot work counts in credits,
-Codex and Claude work in tokens, on each worker and in *Usage*. A *Limit per worker* (unfold the
-agent's row) stops a worker once it has spent it.
+**Usage.** Each agent's row shows its plan's limits and resets, as the agent says them: Copilot
+its premium requests (newer Copilot CLIs), Codex its 5-hour and weekly limits, Claude Code its
+limit once a worker's run reports it. *Usage* starts with them (*Plans now*) and notes calmly
+when one is close (80%). Copilot work counts in credits, Codex and Claude work in tokens, on each
+worker and in *Usage*. A *Limit per worker* (unfold the agent's row) stops a worker once it has
+spent it.
 
 **What differs.** Workers on Codex and Claude Code follow the same floor and *Ask first* checks.
 Copilot plugins, premium requests, learning from your past Copilot sessions, *Show where my other
@@ -433,13 +440,13 @@ Settings (the gear at the bottom of the sidebar) has four pages.
 | Page | What is there |
 | --- | --- |
 | **General** | *Code folder*; *Workers at once*; *Ask first* and *Sandbox* (see [Safety](#safety-and-privacy)); *On its own*: *Autopilot*; *Keep my PRs moving*; *A busy worker's new task starts at once*; *Daily summary*; desktop notifications. Under *More*: when finished workers close, *Overdue after*, *Show where my other sessions stand*, update notices, other project folders, where task folders go |
-| **Agents & models** | Each agent's status, sign-in and *Use*; *Who does the work*; what happens when an agent can't run |
+| **Agents & models** | Each agent's status, sign-in, plan meter and *Use*; *Who does the work*; what happens when an agent can't run, and how close to a plan's limit new work moves on |
 | **Connections** | *Slack*, *GitHub reviews*, *Watches*, *When you're away*, *Skills, plugins and MCP servers* (plugins are Copilot's), *Send to Chief from the command line*, and *Pause watching* to stop all of them at once |
 | **You** | *Learn from what I write*, *Learn now*, checks from mistakes; what was learned (writing styles, habits, checks, your profile); *Shared links* |
 
-**Usage** (the chart icon) shows credits and tokens by day, task and agent. **Storage** (the disk
-icon) shows free space and each worker's folder: build output is deleted when a worker closes or
-idles for three days, and you are alerted when the disk runs low.
+**Usage** (the chart icon) shows each agent's plan now, then credits and tokens by day, task and
+agent. **Storage** (the disk icon) shows free space and each worker's folder: build output is
+deleted when a worker closes or idles for three days, and you are alerted when the disk runs low.
 
 Workers load what your own sessions of their agent load: your plugins, skills, MCP servers and
 custom agents, your company's, and a repository's own. An MCP server that needs a sign-in gets a

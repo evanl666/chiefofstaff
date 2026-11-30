@@ -312,8 +312,21 @@ function workGrid() {
       { class: "work-foot", id: "work-foot" },
       el("span", { class: "alone", id: "work-alone", hidden: true }),
       el("span", { class: "choose", id: "work-choose" }, el("span", { text: "If its agent can't run it" }), fallback, el("span", { class: "order", id: "work-order" })),
+      el("span", { class: "choose before", id: "work-before" }, el("span", { text: "New work moves to the next agent at" }), beforeLimit()),
     ),
   );
+}
+// Where new work moves on before a plan's limit: a share of it, or only at the limit (0).
+function beforeLimit() {
+  const select = el(
+    "select",
+    { name: "work_failover_at", "aria-label": "New work moves to the next agent at" },
+    ...[80, 85, 90, 95].map((at) => el("option", { value: String(at), text: `${at}% of a plan's limit` })),
+    el("option", { value: "0", text: "Only at the limit" }),
+  );
+  select.dataset.saved = String(work().failover_at ?? 90);
+  select.value = select.dataset.saved;
+  return select;
 }
 function workRow(kind, name, tip) {
   const saved = work();
@@ -421,6 +434,7 @@ function syncWork() {
   $("#work-alone").hidden = several;
   $("#work-alone").textContent = several ? "" : `If ${short(on[0] || "copilot")} can't run one of these, it waits, and Home says why.`;
   $("#work-choose").hidden = !several;
+  $("#work-before").hidden = !several;
   $("#work-order").textContent = several ? `In this order: ${on.map(label).join(", ")}.` : "";
 }
 // Where a kind runs for now and why, as the look found it: on another agent (its model there,
@@ -431,6 +445,8 @@ function lineOf(kind) {
   if (!view.now) return kind === "workers" ? `New workers wait for ${short(view.chosen)}: ${view.why}` : `Waits for ${short(view.chosen)}: ${view.why}`;
   const pays = paysOf(view.now);
   const there = `${modelName(view.now, view.now_model)}${pays ? `, ${lower(pays)}` : ""}`;
+  // (Its plan almost used: where they start while it is, its reset in the words.)
+  if (kind === "workers" && view.near) return `New workers start on ${short(view.now)} (${there}): ${view.why}.`;
   if (kind === "workers") return `New workers start on ${short(view.now)} (${there}) until then: ${view.why}`;
   if (view.waits) return `Waits for ${short(view.chosen)}: ${view.why}`;
   return `On ${short(view.now)} for now (${there}): ${view.why}`;
@@ -469,7 +485,7 @@ function copilotRow() {
     use = el("label", { class: "check use" }, box, " Use");
   }
   return rowShell("copilot", {
-    aside: [el("span", { class: "action-slot" }), reconnect, use],
+    aside: [el("span", { class: "meter-slot" }), el("span", { class: "action-slot" }), reconnect, use],
     body: [
       el("div", { class: "agent-fields" }, el("label", {}, el("span", { text: "Limit per worker (credits)" }), limit, el("small", { text: "Empty: none. At least 30." }))),
       el(
@@ -508,6 +524,7 @@ function drawCopilot() {
   action.replaceChildren(...(said ? [el("button", { type: "button", class: "setup-action compact", text: said, "aria-label": named, "data-setup": "copilot" })] : []));
   $("#copilot-reconnect").hidden = !problem;
   alertsInto("copilot", problem ? [{ tone: "bad", text: problem }] : []);
+  drawMeter("copilot", known?.usage);
   const warning = $("#copilot-warning");
   warning.textContent = runtime.warning || "";
   warning.hidden = !runtime.warning;
@@ -622,24 +639,9 @@ function drawRow(name) {
   const on = savedOn(name);
   box.disabled = (!on && !box.checked && !status.works && !status.turnsOn) || (box.checked && agentsOnNow().length === 1);
   box.closest("label").classList.toggle("locked", box.disabled);
-  // The meter: where the agent said how much of its plan is used.
-  const meter = usageMeter(now.look?.usage);
-  const slot = row.querySelector(".meter-slot");
-  slot.replaceChildren();
-  if (meter) {
-    const windows = `agent-${name}-usage`;
-    const filled = el("span", { class: "fill" });
-    filled.style.width = `${Math.min(100, meter.used)}%`; // (Not a style attribute: the page's CSP.)
-    slot.append(
-      el(
-        "span",
-        { class: `plan-meter ${meter.level}`, tabindex: "0", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.min(100, meter.used)), "aria-label": `${label(name)}: ${meter.label}`, "aria-describedby": windows, "data-tip": meter.windows.join("\n") },
-        el("span", { class: "track", "aria-hidden": "true" }, filled),
-        meter.words,
-      ),
-      el("span", { id: windows, hidden: true, text: meter.windows.join(". ") }),
-    );
-  }
+  // Its plan's use while it can work (as it says it now, its running workers' readings too,
+  // else as its look found it): none on a row that can't run, whatever was read before.
+  drawMeter(name, status.works ? now.status?.usage || now.look?.usage : null);
   // Its one action.
   const action = row.querySelector(".action-slot");
   const said = { signin: "Sign in", install: "Install", update: "Update", show: "Show", retry: status.words }[status.action];
@@ -690,6 +692,27 @@ function drawRow(name) {
   const note = row.querySelector(".plan-note");
   note.textContent = look?.note || "";
   note.hidden = !look?.note;
+}
+// The meter: where the agent said how much of its plan is used (as it says it now, else as the
+// look found it).
+function drawMeter(name, usage) {
+  const meter = usageMeter(usage);
+  const slot = $(`#agent-${name} .meter-slot`);
+  if (!slot) return;
+  slot.replaceChildren();
+  if (!meter) return;
+  const windows = `agent-${name}-usage`;
+  const filled = el("span", { class: "fill" });
+  filled.style.width = `${Math.min(100, meter.used)}%`; // (Not a style attribute: the page's CSP.)
+  slot.append(
+    el(
+      "span",
+      { class: `plan-meter ${meter.level}`, tabindex: "0", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.min(100, meter.used)), "aria-label": `${label(name)}: ${meter.label}`, "aria-describedby": windows, "data-tip": meter.windows.join("\n") },
+      el("span", { class: "track", "aria-hidden": "true" }, filled),
+      meter.words,
+    ),
+    el("span", { id: windows, hidden: true, text: meter.windows.join(". ") }),
+  );
 }
 function alertsInto(name, alerts) {
   const box = $(`#agent-${name}-alerts`);
@@ -872,6 +895,8 @@ export function agentsBody() {
   if (Object.keys(roles).length) body.roles = roles;
   const how = field("work_unavailable");
   if (how?.dataset.dirty && how.value !== how.dataset.saved && how.value !== "mixed") body.role_unavailable = Object.fromEntries(ROLE_KINDS.map((kind) => [kind, how.value]));
+  const before = field("work_failover_at");
+  if (before?.dataset.dirty && before.value !== before.dataset.saved) body.failover_at = Number(before.value);
   // Each kind's model and effort on an agent that Settings does not hold elsewhere.
   const models = {};
   for (const select of form().querySelectorAll('#agents-page select[name^="kind_"]')) {
