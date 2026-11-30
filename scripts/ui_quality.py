@@ -2564,7 +2564,7 @@ async def watch_template_views(runtime, browser, quality: Quality):
         await page.goto(f"{BASE}/#token={TOKEN}")
         note = page.locator("#timeline .card.watch-note").last
         await expect(note).to_be_visible(timeout=15000)
-        await quality.check(page, f"watch notes {scheme}", "#timeline")
+        await quality.check(page, f"watch notes {scheme}", "#timeline .card.watch-note")
         await page.locator("#settings-button").click()
         dialog = page.locator("#settings-dialog")
         await dialog.locator("#settings-tabs [data-tab=connections]").click()
