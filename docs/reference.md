@@ -1727,6 +1727,7 @@ agents](#workers-on-other-coding-agents)), and its *Model* and *Effort* there.
   one task.
 
 **Usage** (the chart icon, bottom left, with today's Copilot credits and other agents' tokens)
+starts with each agent's plan now ([Usage and requirements](#usage-and-requirements)), then
 totals credits by session, task, model and role for any date range; every task shows its own
 (hover its time).
 
@@ -1905,6 +1906,17 @@ opens the worker it went to.
 - **The agent new workers use** can't run: they start on the next agent on that can (Copilot,
   Codex, Claude Code), and their line and *New workers* in Settings say why ("New workers start on
   Copilot … until then: Codex is not signed in.").
+- **Before a plan's limit.** Once the agent new workers use says its plan is past the point set
+  under *Who does the work* → *New work moves to the next agent at* (80%, 85%, 90% by default,
+  95%, or *Only at the limit*), new workers start on the next agent on that can and isn't past it
+  either, and Home says so once per limit ("Codex is at 92% of its 5-hour limit until 2:00 PM;
+  new work goes to Copilot"); with none, it says new work goes on there. Their line says it too
+  ("Started on Copilot: Codex is at 92% …"). Watch for you's and the helpers' next runs move the
+  same way, never onto an agent one of their holds keeps them off. Running work stays; work you
+  named an agent for (`@codex`, "with Codex") starts there however much is used. An agent that
+  says nothing of its usage (an older Copilot CLI, Claude Code before a run reports it, an API
+  key) moves on only at its limit. The figures are read every five minutes where the agent gives
+  them without a model call (Copilot's quota, Codex's rate limits), and as a worker starts.
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
   tomorrow 11:11 AM", your local time). Where the agent said when, it goes on by itself then, once
@@ -1949,9 +1961,12 @@ In *Who does the work*, each of them runs on any agent on (Copilot by default).
 ### Usage and requirements
 
 **Usage.** Each agent's row says how much of its plan's limits is used and when they reset, where
-the agent says it (Codex reads its own limits; Claude's come from what its workers last heard),
-with a chip from 80%. A worker's spend is in tokens, never credits: in its header (against its
-limit), its tasks' tips and *Usage*; the daily summary adds them on a day with some.
+the agent says it (Copilot its premium requests, from CLIs that answer its quota; Codex reads its
+own limits; Claude's come from what its workers last heard), with a chip from 80%. *Usage* starts
+with *Plans now*: each agent on, each limit's use and reset, a note from 80%, and where new work
+goes once one is past the point (*Before a plan's limit*, above). A worker's spend is in tokens,
+never credits: in its header (against its limit), its tasks' tips and *Usage*; the daily summary
+adds them on a day with some.
 
 **What each needs** (macOS or Linux):
 
