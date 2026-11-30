@@ -17,6 +17,15 @@ A task that waits says why, and until when if that is known, in one short line.
 - A task waiting for another worker reads *Waiting for “…”*, however that is known (it said
   *Waits on “…”* one way and *Waiting for “…”* the other).
 
+The Watchdog asks every stalled worker again.
+
+- **One task whose time can't be read no longer stops the stall check.** A running task whose
+  last-activity time wasn't a time (the UI checks' seeds wrote the word `now`) stopped the
+  Watchdog's pass that asks stalled workers where they stand, every minute, so the stalled
+  tasks after it were never asked; the Router's list of what needs you, and Focus's count of
+  it, failed on it too. Such a task is not called stalled, the value is logged once, and the
+  others are asked. The UI checks' seed now writes real times.
+
 ## 0.1.63 (2026-11-29)
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only

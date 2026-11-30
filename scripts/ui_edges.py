@@ -7838,15 +7838,17 @@ def usage_seeded(runtime) -> dict:
         ("tscan", "wwatch", "Watch for you", "done"),
     ]
     for task, session, title, status in tasks:
+        # Real times: a running task's are read (the Watchdog's stall pass), not the word 'now'.
+        stamp = now()
         store.execute(
             "INSERT INTO tasks(id, session_id, title, status, created_at, updated_at) "
-            "VALUES (?,?,?,?,'now','now')",
-            (task, session, title, status),
+            "VALUES (?,?,?,?,?,?)",
+            (task, session, title, status, stamp, stamp),
         )
         store.execute(
             "INSERT INTO runs(id, task_id, session_id, status, started_at) "
-            "VALUES (?,?,?,'running','now')",
-            ("r" + task, task, session),
+            "VALUES (?,?,?,'running',?)",
+            ("r" + task, task, session, stamp),
         )
     calls = [  # session, run, initiator, credits, input, cache read, cache write
         ("wuse", "rtuse1", "user", 3.1, 48_000, 40_000, 7_900),
