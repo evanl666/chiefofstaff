@@ -29,6 +29,7 @@ export const WATCH_TEMPLATES = {
   release: {
     name: "Release readiness",
     kind: "report",
+    gh: true,
     checks: "A repository's open PRs (CI, reviews), CI on its default branch, and commits since the last release that the changelog misses.",
     does: "Posts a short readiness report to you here. Never comments, merges or tags.",
     needs: "gh, signed in, that can read the repository.",
@@ -36,6 +37,7 @@ export const WATCH_TEMPLATES = {
   issues: {
     name: "New issues on your repos",
     kind: "scan",
+    gh: true,
     checks: "New issues, and comments on issues, by others on your repositories.",
     does: "Hands each to the Router: a worker looks, and a reply is drafted for your OK. Nothing is posted without it.",
     needs: "gh, signed in, that can read them.",

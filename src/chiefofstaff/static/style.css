@@ -990,6 +990,7 @@ dialog ul.watch-list .watch-template input.at { width: 9.5em; }
 dialog ul.watch-list .watch-template input.waited { width: 4.5em; }
 ul.watch-list .watch-last { color: var(--soft); }
 ul.watch-list .watch-last.error { color: var(--red); }
+ul.watch-list .watch-warn { color: var(--amber); }
 .watch-templates { display: grid; gap: 6px; }
 .watch-templates .label { font-size: var(--small); color: var(--soft); }
 .watch-templates ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

@@ -8,7 +8,9 @@ WT1 Standup: added with one click, Run now: Watch for you writes the owner's sta
     record (a result finished this morning) and, with gh, their own PRs; it reaches Home only,
     as a Standup note; nothing is posted, the Router is told nothing.
 WT2 Release readiness of evanl666/chiefofstaff (public): Run now, with gh's read commands only:
-    a report that starts "Ready to release" or "Not yet", on Home only.
+    a report that starts "Ready to release" or "Not yet", on Home only; where gh cannot reach
+    GitHub from the sandbox (this run's Copilot home's certificate is never trusted), it says so
+    and claims nothing.
 WT3 Replies you owe, through the company search: Bob's question of 6 hours ago is handed to the
     Router as waiting on the owner; Ann's of an hour ago is not owed yet; Carol's, which the
     owner answered, is left out; Dan's, which Slack brought already, is a note of what is owed.
@@ -116,9 +118,10 @@ class Run:
         await self.app.post("/api/settings", {"watches": watches})
         return watch
 
-    async def router_messages(self) -> list[dict]:
+    async def router_messages(self, prompts: bool = False) -> list[dict]:
         state = await self.app.get("/api/state")
-        return await self.app.get(f"/api/sessions/{state['router_id']}/messages?limit=200")
+        sent = "&prompts=true" if prompts else ""
+        return await self.app.get(f"/api/sessions/{state['router_id']}/messages?limit=200{sent}")
 
     async def notes(self, template: str) -> list[str]:
         return [
@@ -170,7 +173,13 @@ async def wt2(run: Run):
     text = await run.report(watch, "release")
     log(f"WT2 release readiness:\n{text}")
     first = text.strip().splitlines()[0]
-    assert re.search(r"(?i)ready to release|not yet", first), first
+    trusted = (await run.app.get("/api/state"))["sandbox"]["gh_trusted"]
+    if trusted is False:
+        # This run's Copilot home has its own sandbox certificate, never trusted: gh cannot reach
+        # GitHub from Watch for you's sandbox. Said so, nothing claimed (Settings says why).
+        assert re.search(r"(?i)\bgh\b", text) and not re.search(r"(?i)ready to release", text), text
+    else:
+        assert re.search(r"(?i)ready to release|not yet", first), first
     await run.nothing_sent(first[:60])
 
 
@@ -186,9 +195,10 @@ async def wt3(run: Run):
         return last if last.get("at", "") != before and not snap["connector"]["scanning"] else None
 
     last = await wait_for("the Replies you owe scan", scanned, 900, run.app)
+    # What the Router was sent of each (the chat shows a line of it).
     inbound = [
-        m["text"]
-        for m in await run.router_messages()
+        (m.get("meta") or {}).get("prompt") or m["text"]
+        for m in await run.router_messages(prompts=True)
         if m["kind"] == "inbound" and (m.get("meta") or {}).get("source") == "watch"
     ]
     log(f"WT3: {last}; handed over: {[text[:120] for text in inbound]}")
@@ -248,8 +258,8 @@ async def main() -> int:
         except Exception as exc:
             log(f"cleanup: {exc!r}")
         kept = os.environ.get("LIVE_WATCH_TEMPLATES_KEEP")
-        if kept:
-            shutil.copytree(root / "log", Path(kept) / "log", dirs_exist_ok=True)
+        if kept and (root / "log").exists():
+            shutil.copy2(root / "log", Path(kept) / "app.log")
         shutil.rmtree(root, ignore_errors=True)
     print("\n================ LIVE WATCH TEMPLATES ================")
     for name, ok, seconds, error in results:

@@ -1466,7 +1466,8 @@ which runs from the record whatever they say.
 - **On every agent.** They run on the agent *Watch for you* runs on (Settings → Agents & models →
   *Who does the work*), with its tools. `gh` runs only its read commands there. On Copilot under
   macOS, `gh` works in the sandbox once Copilot's certificate is trusted (Settings → General →
-  Workers → *Trust the sandbox's certificate*); Claude Code's sandbox needs no certificate. On
+  Workers → *Trust the sandbox's certificate*; until then the rows that need `gh` say so);
+  Claude Code's sandbox needs no certificate. On
   Codex, *Watch for you* runs without a sandbox and asks first, as any worker that reads Slack does
   (see [SECURITY.md](../SECURITY.md)). Where a tool is missing, a report says so in a line.
 - ***Pause watching*** stops them too. An earlier version keeps each ready-made watch as a watch

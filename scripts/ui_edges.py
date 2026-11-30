@@ -16334,6 +16334,16 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
         assert chosen == "owner/name", chosen
         await what.fill((await what.input_value()).replace("owner/name", "acme/app"))
     await expect(dialog.locator("#watch-scan")).to_be_hidden()
+    # On Copilot, gh needs the sandbox's certificate trusted: said on the rows that need gh.
+    runtime.sandbox_gh = False
+    runtime.publish_state()
+    warn = release.locator(".watch-warn")
+    await expect(warn).to_be_visible(timeout=10000)
+    await expect(warn).to_contain_text("trust Copilot's certificate")
+    await expect(row.locator(".watch-warn")).to_have_count(0)  # Standup needs no gh.
+    runtime.sandbox_gh = None
+    runtime.publish_state()
+    await expect(warn).to_be_hidden(timeout=10000)
     await row.locator("input.at").fill("10:15")
     await expect(dialog.locator("#watches-summary")).to_contain_text("not saved yet")
     await page.locator("#settings-form footer button[type=submit]").click()

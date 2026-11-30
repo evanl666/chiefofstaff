@@ -754,11 +754,19 @@ function templateLine(watch, template) {
     el("div", {}, el("strong", { text: template.name }), ` · Checks: ${template.checks}`),
     el("div", { class: "watch-runs" }, when, el("span", { class: "watch-last", role: "status" }), run),
     el("div", { class: "muted" }, `Does: ${template.does}`, template.needs ? ` Needs: ${template.needs}` : ""),
+    template.gh
+      ? el("div", { class: "watch-warn", hidden: true }, "gh can't reach GitHub from Watch for you's sandbox here yet: trust Copilot's certificate in ", el("button", { type: "button", class: "link", text: "General → Workers", onclick: () => showSettingsTab("workers", { focus: true }) }), ".")
+      : null,
   );
 }
 // Its last run, on each ready-made watch that reports or reminds (Connector.reports_view).
 function renderWatchLasts() {
   const reports = state.snapshot.connector?.reports || {};
+  // On Copilot, Watch for you runs in its sandbox, where gh needs Copilot's certificate trusted.
+  const sandbox = state.snapshot.sandbox || {};
+  const onCopilot = (state.snapshot.work?.roles?.connector || "copilot") === "copilot";
+  const ghBlocked = Boolean(sandbox.supported && sandbox.gh_trusted === false && onCopilot);
+  for (const warn of document.querySelectorAll("#watch-list .watch-warn")) warn.hidden = !ghBlocked;
   for (const row of document.querySelectorAll("#watch-list li.templated")) {
     const said = row.querySelector(".watch-last");
     if (!said) continue;
