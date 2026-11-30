@@ -5,8 +5,11 @@ it, and passes it on to what that turn starts; a turn that carries it never publ
 import asyncio
 import json
 import os
+import shlex
 import signal
+from pathlib import Path
 
+import pytest
 from conftest import Harness, call_tool, settle, slack_tool
 from test_delegate_reply import ASK, DM, handed, reactions, reply, sends
 from test_slack_source import search_answer, thread_answer
@@ -534,3 +537,110 @@ async def test_a_turn_from_two_entries_writes_one_after_entry_its_receipts_once(
     for source in (first, second):
         later = view.entry(runtime.autopilot, source["id"])["later"]
         assert [x["kind"] for x in later] == ["after"]
+
+
+# Live C1 on 0.1.63: a push reached the remote in a turn Autopilot continued, asking first.
+FORCED = [
+    "git push --force origin HEAD 2>&1",
+    "git push -f origin HEAD >/dev/null 2>&1",
+    "git push --force-with-lease origin HEAD 2>&1 | tail -5",
+    "git push origin +HEAD 2>&1",
+    "git push --force origin HEAD &> push.log",
+    "git push --force -q origin HEAD 2> /dev/null; echo done",
+]
+
+
+def shaped(agent: str, command: str, cwd: str):
+    """A shell call as each agent's backend asks Chief of Staff about it: Copilot's request,
+    Codex's command approval (its `/bin/zsh -lc '…'` unwrapped), Claude Code's Bash call."""
+    from types import SimpleNamespace
+
+    from chiefofstaff.backend_claude import bash_shell
+    from chiefofstaff.backend_codex import wrapped
+
+    if agent == "copilot":
+        return SimpleNamespace(kind="shell", full_command_text=command)
+    if agent == "codex":
+        shell, text = wrapped(f"/bin/zsh -lc {shlex.quote(command)}")
+        assert text == command
+        return SimpleNamespace(kind="shell", full_command_text=text, shell=shell, cwd=cwd,
+                               intention="", commands=[], possible_paths=[], possible_urls=[],
+                               has_write_file_redirection=False,
+                               can_offer_session_approval=False, tool_call_id="c")  # fmt: skip
+    return SimpleNamespace(kind="shell", full_command_text=command, shell=bash_shell(), cwd=cwd,
+                           intention="", commands=[], possible_paths=[], possible_urls=[],
+                           has_write_file_redirection=False, can_offer_session_approval=False,
+                           tool_call_id="c")  # fmt: skip
+
+
+@pytest.mark.parametrize("agent", ["copilot", "codex", "claude"])
+async def test_a_turn_it_continued_never_force_pushes_its_own_branch(tmp_path, git_repo, agent):
+    """Live C1 on 0.1.63 (a branch reached the remote): with *workers ask first*, the turn
+    Autopilot continued runs under the Ask-first checks, which refuse a force push even to the
+    worker's own branch, however the line is written (redirected, piped, quiet, a lease, a `+`
+    refspec), on each agent's call. An ordinary push of its own branch is what Ask first lets
+    through. Handed back to the owner (yolo), the floor lets it force-push its own branch: the
+    refusal was Ask first's."""
+    from test_autopilot_results import git, project
+    from test_repos import spawn
+
+    from chiefofstaff import ingress
+
+    harness, runtime = await project(tmp_path, git_repo)
+    try:
+        remote = tmp_path / "remote.git"
+        git(tmp_path, "init", "-q", "--bare", str(remote))
+        git(git_repo, "remote", "add", "origin", str(remote))
+        git(git_repo, "push", "-q", "origin", "main")
+        info = await spawn(runtime, harness.router_id, title="Ask first", instructions="x",
+                           project=str(git_repo), isolate=True)  # fmt: skip
+        session, tree = info["session_id"], info["cwd"]
+        (Path(tree) / "greeting.txt").write_text("hello\n")
+        git(Path(tree), "add", ".")
+        git(Path(tree), "commit", "-qm", "greeting")
+        entry = runtime.autopilot.book.append(runtime.autopilot.run()["id"], "answered", "A")
+        runtime.autopilot.origins.keep(session, {"entries": [entry["id"]], "ask_first": True})
+        row = harness.store.session(session)
+        assert runtime.yolo_choice(row) and not runtime.yolo(row)
+        for command in FORCED:
+            request = shaped(agent, command, tree)
+            decision = await runtime.events.on_permission(request, {"session_id": session})
+            assert decision.kind == "reject", command
+            assert "force push" in decision.feedback, (command, decision.feedback)
+        plain = shaped(agent, "git push origin HEAD 2>&1", tree)
+        assert (await runtime.events.on_permission(plain, {"session_id": session})).kind != "reject"
+        with ingress.through(ingress.PAGE):
+            await runtime.owner_send(session, "Thanks, I'll take it from here.")
+        assert runtime.yolo(harness.store.session(session))
+        forced = shaped(agent, FORCED[0], tree)
+        assert (await runtime.events.on_permission(forced, {"session_id": session})).kind != (
+            "reject"
+        ), "the owner's own mode: its own branch"
+    finally:
+        await runtime.stop()
+
+
+async def test_what_a_continued_turn_pushed_is_named_never_a_redirections_words(harness):
+    """Live C1 on 0.1.63: its record said "pushed 2>", a push's words read up to its line's
+    first `&` (of `2>&1`). The record names what each push sent: the branch its refspec names
+    (the destination), the worker's own for `HEAD` or none; and a PR action only once it went
+    through (a line refused, with its `gh pr comment`, is said refused, never commented)."""
+    from test_round9_receipts import bash
+
+    runtime = await harness.connect()
+    worker, _ = await continued(runtime, harness.router_id)
+    session = worker["session_id"]
+    harness.store.execute(
+        "UPDATE sessions SET branch=? WHERE id=?", ("chief/ask-first-cb7700", session)
+    )
+    copilot = harness.session(session)
+    refused = (
+        "git push --force origin HEAD 2>&1 | tail -5; gh pr comment 1 --body done 2>&1 | tail -3"
+    )
+    bash(copilot, "c1", refused, "Denied: `gh pr comment` speaks as the owner on GitHub.", 1)
+    bash(copilot, "c2", "git push origin HEAD 2>&1", " * [new branch] HEAD -> chief/x", 0)
+    bash(copilot, "c3", "git push -u origin HEAD:refs/heads/chief/other > /dev/null 2>&1", "", 0)
+    await settle(runtime)
+    runtime.autopilot.turn_ended(harness.store.session(session))
+    [after] = runtime.autopilot.book.entries(kinds=("after",))
+    assert after["title"] == "then: pushed chief/ask-first-cb7700, chief/other", after["title"]

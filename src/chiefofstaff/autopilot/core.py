@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from .. import receipts
 from ..envelope import wrap
 from ..models import AS_SAVED, Settings
 from ..store import now
@@ -86,7 +87,8 @@ def local_now() -> datetime:
 
 
 COMMIT = re.compile(r"\bgit\b[^\n;&|]*\bcommit\b")
-PUSH = re.compile(r"\bgit\b[^\n;&|]*\bpush\b(?P<rest>[^\n;&|]*)")
+# git push's options that take a value (its value is no remote or refspec).
+PUSH_VALUED = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
 PULL_REQUEST = re.compile(r"\bgh\s+pr\s+(?P<verb>create|merge|comment|review|close|edit|ready)\b")
 
 
@@ -100,12 +102,12 @@ def receipts_since(store, session_id: str, since: str, *, worker: bool = True) -
         (session_id, since),
     )
     tests = [row for row in commands if row["kind"] == "test"]
-    pushes = []
-    for row in commands:
-        if found := PUSH.search(row["command"]):
-            words = [w for w in found["rest"].split() if not w.startswith("-")]
-            branch = words[-1] if len(words) >= 2 else ""
-            pushes.append({"branch": branch, "exit": row["exit_code"]})
+    own = own_branch(store, session_id)
+    pushes = [
+        {"branch": branch, "exit": row["exit_code"]}
+        for row in commands
+        for branch in pushed(row["command"], own)
+    ]
     drafts = store.all(
         "SELECT id, kind, status FROM drafts WHERE session_id=? AND created_at>=? ORDER BY rowid",
         (session_id, since),
@@ -139,8 +141,11 @@ def receipts_since(store, session_id: str, since: str, *, worker: bool = True) -
         },
         "commits": sum(1 for row in commands if COMMIT.search(row["command"])),
         "pushes": pushes,
+        # What went through only (a line refused, its PR comment too, is said refused).
         "pull_requests": [
-            found["verb"] for row in commands if (found := PULL_REQUEST.search(row["command"]))
+            found["verb"]
+            for row in commands
+            if row["exit_code"] == 0 and (found := PULL_REQUEST.search(row["command"]))
         ],
         "drafts": [
             {"id": row["id"], "kind": row["kind"], "status": row["status"]} for row in drafts
@@ -148,6 +153,39 @@ def receipts_since(store, session_id: str, since: str, *, worker: bool = True) -
         "refused": [row["text"][:300] for row in refused],
         "started": [{"id": row["id"], "title": row["title"]} for row in started],
     }
+
+
+def own_branch(store, session_id: str) -> str:
+    """The branch a worker works on, when it has one ("" for none, or several)."""
+    row = store.find_session(session_id) or {}
+    found = {str(c.get("branch") or "") for c in json.loads(row.get("repos") or "[]")}
+    found = {*found, str(row.get("branch") or "")} - {""}
+    return found.pop() if len(found) == 1 else ""
+
+
+def pushed(command: str, own: str = "") -> list[str]:
+    """What each `git push` of a command line sent, by name: its refspec's destination (the
+    branch `HEAD:refs/heads/x` names, `x` of `+x`), the worker's own branch (`own`) for `HEAD` or
+    none given; "" when not known. Read as the receipts read a line: its redirections and pipes
+    are not its words (live C1: "pushed 2>")."""
+    found = []
+    for words in receipts.simple_commands(command):
+        text = receipts.program(receipts.runs(words))
+        if not re.match(r"git push\b", text):
+            continue
+        given: list[str] = []
+        skip = False
+        for word in text.split()[2:]:
+            if skip:
+                skip = False
+            elif word.split("=", 1)[0] in PUSH_VALUED:
+                skip = "=" not in word
+            elif not word.startswith("-"):
+                given.append(word)
+        ref = given[-1] if len(given) >= 2 else ""
+        ref = ref.lstrip("+").rpartition(":")[2].removeprefix("refs/heads/")
+        found.append(own if ref in {"", "HEAD"} else ref)
+    return found
 
 
 def said_receipts(done: dict) -> str:
