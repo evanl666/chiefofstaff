@@ -5486,7 +5486,7 @@ async def worker_relations_seeded(runtime) -> dict:
     """Owner, 0.1.64: workers that tell, ask and answer each other, and wait on each other. 1:
     one peer from another request (asked, answered, told), its name in Chinese. 2: a request in
     four parts, a team: it got the API's word and result, QA asked it something, the release
-    notes wait on it; an intro note from before 0.1.64 with a worker's id in it. 3: six peers,
+    notes wait on it; its intro note as stored before 0.1.64 (a worker's id in it). 3: six peers,
     two waits, its messages with them all beyond its chat's first page."""
     import teams_scene
 
@@ -5547,11 +5547,10 @@ async def worker_relations_seeded(runtime) -> dict:
     working(ui, "Building the cart page")
     say(ui, "Starting on the cart page with the frozen endpoints.", "$ npm run dev")
     await ask(qa, ui, "Which feature flags ship on by default in v2?")
-    # A note from before 0.1.64: its text named the worker by id.
-    runtime.add_message(ui, "notice", f"“QA checklist: checkout v2” (worker:{qa[:8]}) now works "
-                        "at the same time as you, on another part of the same request.",
-                        {"peer": qa, "title": "QA checklist: checkout v2",
-                         "session_id": qa})  # fmt: skip
+    # Its intro note as a database from before 0.1.64 holds it: the worker's id in its text.
+    [intro] = [m for m in store.messages(ui) if m["meta"].get("peer") == qa]
+    store.execute("UPDATE messages SET text=? WHERE id=?",
+                  (intro["text"].replace("”", f"” (worker:{qa[:8]})", 1), intro["id"]))  # fmt: skip
     working(qa, "Writing the checklist")
 
     # 3. Six peers: five drawn, then +1; two waits.
@@ -5693,8 +5692,10 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
             seen = await node.evaluate(FACE_OF)
             assert tuple(seen) == parts[seeded[key]], (key, seen, parts)
         assert len({parts[seeded[key]][1] for key in ("api", "qa", "notes")}) == 3
-        # No worker's id anywhere it reads.
+        # No worker's id anywhere it reads; its intro note once (from before 0.1.64, its id gone).
         assert "worker:" not in await page.locator("#main").inner_text()
+        intro = page.locator("#timeline > *", has_text="now works at the same time as you")
+        await expect(intro).to_have_count(1)
         found = await box.evaluate(OVERFLOWS)
         assert not found, (stem, found)
         await box.screenshot(path=shots / f"case2-{stem}-map.png")
