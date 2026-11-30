@@ -10,7 +10,7 @@ import { agentsBody, agentsSaved, agentsShown, agentsStateChanged, modelsArrived
 import { agentsOn, agentsSaid } from "./agentpick.js";
 import { openTrust, setupWords } from "./agentsetup.js";
 import { renderSharedLinks } from "./share.js";
-import { oftenWords, REPO_PLACEHOLDER, TEMPLATE_ORDER, WATCH_TEMPLATES, watchKind } from "./watchtemplates.js";
+import { oftenWords, REPO_PLACEHOLDER, TEMPLATE_ORDER, WATCH_TEMPLATES, watchKind, watchLine } from "./watchtemplates.js";
 
 // Settings' pages (docs/design/settings-v2.md): what each name opens, old names included, so a
 // link, a toast, a timeline line's `meta.settings` and the last page kept in localStorage open
@@ -720,44 +720,87 @@ export function fillSettings() {
 // Connections: what each section has, in its summary line; what runs, as it changes.
 function watchRow(watch) {
   const template = WATCH_TEMPLATES[watch.template];
-  // Unreviewed agent work runs from the record: its words say what it is, they do not steer it.
-  const fixed = template?.kind === "record";
+  if (template) return templateRow(watch, template);
+  return el(
+    "li",
+    { "data-template": "" },
+    el("input", { class: "what", value: watch.what, placeholder: "What to look out for, e.g. “questions about the release in #eng”", "aria-label": "What to watch for" }),
+    el("input", { class: "how", value: watch.how || "", placeholder: "How (optional): e.g. Glean search", "aria-label": "How to look" }),
+    onBox(watch, "On"),
+    removeButton("Remove watch"),
+  );
+}
+const onBox = (watch, name) => el("label", { class: "check", title: "On" }, el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, "aria-label": name }));
+const removeButton = (name) => el("button", { type: "button", class: "link remove", text: "×", title: "Remove", "aria-label": name, onclick: (event) => {
+  event.currentTarget.closest("li").remove();
+  renderConnectionList();
+  renderWatchTemplates();
+} });
+// A ready-made watch: its name, one line of when it runs and what it does, its last run and
+// its switch; what it checks, does and needs, its time or hours and its words under Details.
+function templateRow(watch, template) {
+  const settings = state.snapshot.settings;
+  const hours = { replies: "Counts a message after", unreviewed: "Reminds after" }[watch.template];
+  const when = template.kind === "report"
+    ? el("label", { class: "when" }, "Weekdays at", el("input", { class: "at", type: "time", value: watch.at || "", "aria-label": `${template.name}: weekdays at` }), el("span", { class: "muted", text: "Empty: only Run now" }))
+    : hours
+      ? el("label", { class: "when" }, hours, el("input", { class: "waited", type: "number", min: "0", max: "720", value: String(watch.waited ?? 0), "aria-label": `${template.name}: hours` }), "hours")
+      : null;
+  // Its words steer a scan or a report (rename it, name another repository); Unreviewed agent
+  // work runs from the record, whatever they say.
+  const words = el("label", { class: "words", hidden: template.kind === "record" || undefined }, template.kind === "scan" ? "Looks out for" : "Reports on", el("input", { class: "what", value: watch.what, "aria-label": `${template.name}: what it looks out for` }));
+  const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
   const row = el(
     "li",
-    { class: template ? `templated ${template.kind}` : "", "data-template": watch.template || "", "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "" },
-    el("input", { class: "what", value: watch.what, readonly: fixed || undefined, placeholder: "What to look out for, e.g. “questions about the release in #eng”", "aria-label": template ? `${template.name}: what it looks out for` : "What to watch for" }),
-    el("input", { class: "how", value: watch.how || "", hidden: fixed || undefined, placeholder: "How (optional): e.g. Glean search", "aria-label": "How to look" }),
-    el("label", { class: "check", title: "On" }, el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, "aria-label": "On" })),
-    el("button", { type: "button", class: "link remove", text: "×", title: "Remove", "aria-label": "Remove watch", onclick: (event) => {
-      event.currentTarget.closest("li").remove();
-      renderConnectionList();
-      renderWatchTemplates();
-    } }),
+    { class: `templated ${template.kind}`, "data-template": watch.template, "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "", "data-saved": watch.what },
+    el(
+      "div",
+      { class: "watch-main" },
+      el("div", { class: "watch-head" }, el("strong", { class: "watch-name", text: template.name }), el("span", { class: "watch-line", text: watchLine(watch, settings) })),
+      template.gh
+        ? el("div", { class: "watch-warn", hidden: true }, "gh can't reach GitHub from Watch for you's sandbox here yet: trust Copilot's certificate in ", el("button", { type: "button", class: "link", text: "General → Workers", onclick: () => showSettingsTab("workers", { focus: true }) }), ".")
+        : null,
+      el(
+        "div",
+        { class: "watch-runs" },
+        el("span", { class: "watch-last", role: "status" }),
+        run,
+        el(
+          "details",
+          { class: "watch-details" },
+          el("summary", { text: "Details" }),
+          el("p", { text: `Checks: ${template.checks}` }),
+          el("p", { text: `Does: ${template.does}` }),
+          template.needs ? el("p", { text: `Needs: ${template.needs}` }) : null,
+          when,
+          words,
+          // Not for ready-made watches: their template says how they look.
+          el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
+        ),
+      ),
+    ),
+    onBox(watch, `${template.name}: on`),
+    removeButton(`Remove ${template.name}`),
   );
-  if (template) row.append(templateLine(watch, template));
+  // Its line says what its time or hours now are, as they are written.
+  row.addEventListener("input", () => {
+    row.querySelector(".watch-line").textContent = watchLine(rowWatch(row), settings);
+  });
   return row;
 }
-// A ready-made watch's lines under it: what it checks, when it runs (set here), what it does,
-// what it needs, and its last run.
-function templateLine(watch, template) {
-  const settings = state.snapshot.settings;
-  const hours = { replies: "Counts a message after ", unreviewed: "Reminds after " }[watch.template];
-  const when = template.kind === "report"
-    ? el("label", { class: "when" }, "Weekdays at ", el("input", { class: "at", type: "time", value: watch.at || "", "aria-label": `${template.name}: weekdays at` }), " (empty: only Run now)")
-    : hours
-      ? el("label", { class: "when" }, hours, el("input", { class: "waited", type: "number", min: "0", max: "720", value: String(watch.waited ?? 0), "aria-label": `${template.name}: hours` }), ` hours · ${oftenWords(watch, settings, true)}`)
-      : el("span", { class: "when", text: oftenWords(watch, settings) });
-  const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
-  return el(
-    "div",
-    { class: "watch-template" },
-    el("div", {}, el("strong", { text: template.name }), ` · Checks: ${template.checks}`),
-    el("div", { class: "watch-runs" }, when, el("span", { class: "watch-last", role: "status" }), run),
-    el("div", { class: "muted" }, `Does: ${template.does}`, template.needs ? ` Needs: ${template.needs}` : ""),
-    template.gh
-      ? el("div", { class: "watch-warn", hidden: true }, "gh can't reach GitHub from Watch for you's sandbox here yet: trust Copilot's certificate in ", el("button", { type: "button", class: "link", text: "General → Workers", onclick: () => showSettingsTab("workers", { focus: true }) }), ".")
-      : null,
-  );
+// A ready-made watch's row as written: its words, template, hours and time.
+function rowWatch(row) {
+  const waited = row.querySelector(".waited");
+  const at = row.querySelector(".at");
+  const kept = Number(row.dataset.waited || 0);
+  return {
+    what: row.querySelector(".what").value.trim(),
+    how: row.querySelector(".how").value.trim(),
+    enabled: row.querySelector(".on").checked,
+    template: row.dataset.template,
+    waited: waited ? numberField(waited, kept) : kept,
+    at: at ? at.value : row.dataset.at || "",
+  };
 }
 // Its last run, on each ready-made watch that reports or reminds (Connector.reports_view).
 function renderWatchLasts() {
@@ -770,13 +813,19 @@ function renderWatchLasts() {
   for (const row of document.querySelectorAll("#watch-list li.templated")) {
     const said = row.querySelector(".watch-last");
     if (!said) continue;
-    const last = reports[row.querySelector(".what").value.trim()] || {};
+    // Its last run is of its words as saved.
+    const last = reports[row.dataset.saved] || {};
     const kind = row.classList.contains("record") ? "record" : row.classList.contains("report") ? "report" : "scan";
     said.textContent = kind === "scan" ? "" : lastWords(kind, last);
     said.classList.toggle("error", Boolean(last.failed));
     const run = row.querySelector(".run");
-    // A report waits for Watch for you to be free; a reminder reads the record only.
-    if (run) run.disabled = kind === "report" && Boolean(last.running || state.snapshot.connector?.scanning);
+    if (!run) continue;
+    // A report waits for Watch for you to be free (said on hover, and on a click); a reminder
+    // reads the record only.
+    const busy = kind === "report" && (last.running ? "It is running now." : state.snapshot.connector?.scanning ? "Watch for you is at work: Run now once it is done." : "");
+    if (busy) run.setAttribute("aria-disabled", "true");
+    else run.removeAttribute("aria-disabled");
+    run.title = busy || (kind === "record" ? "Look now for results that waited that long" : "Write it now: it comes to you on Home");
   }
 }
 function lastWords(kind, last) {
@@ -828,6 +877,7 @@ async function addTemplate(name, button) {
   const place = watch.what.indexOf(REPO_PLACEHOLDER);
   if (place >= 0) {
     // No repository known here: the owner names it, then saves.
+    row.querySelector(".watch-details").open = true;
     what.focus();
     what.setSelectionRange(place, place + REPO_PLACEHOLDER.length);
     toast("Name the repository (owner/name), then Save.");
@@ -840,6 +890,11 @@ async function addTemplate(name, button) {
 }
 // Run now (a report) or Check now (Unreviewed agent work), on the watch as saved.
 async function runWatch(row) {
+  const run = row.querySelector(".run");
+  if (run?.getAttribute("aria-disabled") === "true") {
+    toast(run.title);
+    return;
+  }
   if (!(await saveWatches())) return;
   const kind = watchKind({ template: row.dataset.template });
   try {
@@ -1534,15 +1589,8 @@ function watchFields() {
   const settings = state.snapshot.settings;
   return {
     watches: [...document.querySelectorAll("#watch-list li")]
-      .map((row) => {
-        const watch = { what: row.querySelector(".what").value.trim(), how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked };
-        if (!row.dataset.template) return watch;
-        // A ready-made one: its template, and its hours or time as set on its line.
-        const waited = row.querySelector(".waited");
-        const at = row.querySelector(".at");
-        const kept = Number(row.dataset.waited || 0);
-        return { ...watch, template: row.dataset.template, waited: waited ? numberField(waited, kept) : kept, at: at ? at.value : row.dataset.at || "" };
-      })
+      // A ready-made one with its template, and its hours or time as set on its row.
+      .map((row) => (row.dataset.template ? rowWatch(row) : { what: row.querySelector(".what").value.trim(), how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked }))
       .filter((watch) => watch.what),
     watch_hours: `${$("#watch-from").value || "09:00"}-${$("#watch-to").value || "18:00"}`,
     watch_minutes: numberField(form.watch_minutes, settings.watch_minutes ?? 5),
@@ -1629,6 +1677,8 @@ async function saveWatches() {
     state.snapshot = { ...state.snapshot, ...(await api("/api/settings", { method: "POST", body: { ...fields, base: shown } })) };
     savedHere(fields);
     savedNow("[data-conn-detail=watches] [data-dirty]");
+    // Their last runs are of their words as saved now.
+    for (const row of document.querySelectorAll("#watch-list li.templated")) row.dataset.saved = row.querySelector(".what").value.trim();
     renderConnections();
     return true;
   } catch (error) {

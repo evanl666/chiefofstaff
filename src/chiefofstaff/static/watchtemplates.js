@@ -44,6 +44,27 @@ export const WATCH_TEMPLATES = {
   },
 };
 export const TEMPLATE_ORDER = ["replies", "unreviewed", "standup", "release", "issues"];
+// "4 hours", "a day".
+const hoursWords = (hours) => (hours === 24 ? "a day" : hours === 1 ? "an hour" : `${hours} hours`);
+// The repositories a watch's words name (none for the place left to fill in).
+const reposIn = (what) => [...new Set(String(what).match(/[\w.-]+\/[\w.-]+/g) || [])].filter((repo) => repo !== REPO_PLACEHOLDER).join(", ");
+// What a ready-made watch does, in a few words, from its row as written.
+const DOING = {
+  replies: (watch) => `drafts a reply to Slack asks left unanswered for ${hoursWords(watch.waited)}`,
+  unreviewed: (watch) => `reminds you of results waiting over ${hoursWords(watch.waited)}`,
+  standup: () => "writes your standup for you to post",
+  release: (watch) => `checks ${reposIn(watch.what) || "a repository"}'s open PRs, CI and changelog`,
+  issues: (watch) => `brings you new issues by others on ${reposIn(watch.what) || "your repositories"}`,
+};
+// A ready-made watch in one line: when it runs, and what it does ("Weekdays at 10:15 AM ·
+// writes your standup for you to post").
+export function watchLine(watch, settings = {}) {
+  const kind = watchKind(watch);
+  const when = kind === "report"
+    ? watch.at ? `Weekdays at ${clockWords(watch.at)}` : "Only on Run now"
+    : kind === "record" ? "In work hours" : `Every ${settings.watch_minutes ?? 5} min in work hours`;
+  return `${when} · ${DOING[watch.template]?.(watch) || ""}`;
+}
 // Where a repository goes in a template's words until the owner names it.
 export const REPO_PLACEHOLDER = "owner/name";
 

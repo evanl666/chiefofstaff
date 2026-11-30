@@ -1542,6 +1542,11 @@ FEATURES["watch_templates"] = Feature(
             element="#watch-templates",
             views=r"^settings",
         ),
+        Allow(
+            "Settings → Connections → Watches: its line, true of every watch now",
+            element="#conn-watches .watch-intro",
+            views=r"^settings",
+        ),
     ],
 )
 

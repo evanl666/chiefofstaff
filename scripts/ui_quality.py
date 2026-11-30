@@ -2570,12 +2570,21 @@ async def watch_template_views(runtime, browser, quality: Quality):
         await dialog.locator("#settings-tabs [data-tab=connections]").click()
         await dialog.locator(".conn[data-conn=watches] .conn-open").click()
         await expect(dialog.locator("#watch-list li.templated")).to_have_count(5)
-        for width in WIDTHS:
-            await page.set_viewport_size({"width": width, "height": 900})
-            await page.wait_for_timeout(150)
-            await page.screenshot(path=folder / f"quality-{width}-{scheme}-settings.png")
-            await quality.check(page, f"watch templates {width} {scheme}", "#settings-dialog")
-        await quality.contrast(page, f"watch templates {scheme}", "#settings-dialog")
+        # As the owner finds them (Details folded), then Standup's Details open.
+        for opened in (False, True):
+            if opened:
+                await dialog.locator(
+                    "#watch-list li.templated.report .watch-details > summary"
+                ).first.click()
+            for width in WIDTHS:
+                await page.set_viewport_size({"width": width, "height": 900})
+                await page.wait_for_timeout(150)
+                name = f"quality-{width}-{scheme}-settings{'-details' if opened else ''}.png"
+                await page.screenshot(path=folder / name)
+                await quality.check(
+                    page, f"watch templates {width} {scheme} {opened=}", "#settings-dialog"
+                )
+            await quality.contrast(page, f"watch templates {scheme} {opened=}", "#settings-dialog")
         await context.close()
     back = store.settings().model_copy(update={"watches": old.watches})
     store.save_settings(back)

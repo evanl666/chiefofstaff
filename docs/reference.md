@@ -1440,9 +1440,10 @@ Under the list, *Ready-made watches* offers the ones you don't have yet; a first
 three (*Unreviewed agent work*, *Standup*, *Replies you owe*). One click adds one with the words,
 hours or time below, and a repository it knows from your work (GitHub reviews' list, then the PRs
 your workers made or followed); with none known, it selects *owner/name* for you to fill in before
-*Save*. Each row then says what it checks, when it runs (its time or hours, set on its line), what
-it does, what it needs and its last run. You can edit the words, except *Unreviewed agent work*'s,
-which runs from the record whatever they say.
+*Save*. Each row then says in one line when it runs and what it does, with its last run, *Run
+now* (or *Check now*) and its switch; *Details* holds what it checks, does and needs, its time or
+hours, and its words, to rename it or name another repository (not *Unreviewed agent work*'s,
+which runs from the record whatever they say).
 
 | Watch | Checks | When | Does | Needs |
 |---|---|---|---|---|
