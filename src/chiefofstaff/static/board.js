@@ -249,16 +249,27 @@ export function resetTime(at, now = Date.now()) {
   if (days < 7) return `${date.toLocaleDateString([], { weekday: "short" })} ${time}`;
   return `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
-// A task its agent paused for a limit, its reset first: "Codex's weekly limit is used up ·
-// resets tomorrow 11:11 AM"; plainly when its agent did not say (as agents.pause_line says it).
+// A moment as a line says when something happens: "at 3:40 PM" today, "tomorrow at 11:11 AM",
+// "Sat at 11:11 AM" within a week, else "Nov 28 at 11:11 AM" (its day as resetTime says it).
+export function atTime(at, now = Date.now()) {
+  const time = new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = resetTime(at, now).slice(0, -time.length).trim();
+  return day ? `${day} at ${time}` : `at ${time}`;
+}
+// A task its agent paused for a limit, on its row, in a line: who can go on, when (first: a
+// narrow row cuts its end), and which limit ("Claude can go on tomorrow at 11:11 AM · weekly
+// limit"; "Codex continues at 2:00 PM · 5-hour limit" when it goes on by itself then); plainly
+// when its agent did not say. Its worker's chat says it in agents.pause_line's words.
 export function pauseLine(task, now = Date.now()) {
   const paused = task.paused || {};
   const name = paused.agent_name || task.agent_name || "Its agent";
-  const what = paused.rate ? `${name} is refusing requests for a rate limit` : `${name}'s ${paused.window || "usage limit"} is used up`;
-  if (!paused.resets_at) return `${what}; it didn't say ${paused.rate ? "for how long" : "when it resets"}`;
+  const limit = paused.rate ? "rate limit" : paused.window || "usage limit";
+  if (!paused.resets_at) return paused.rate ? `${name} is rate-limited; it didn't say until when` : `${name}'s ${limit} is used up; it didn't say until when`;
+  if (paused.go_on_at) return `${name} continues ${paused.go_on_at * 1000 > now ? atTime(paused.go_on_at * 1000, now) : "now"} · ${limit}`;
   const at = paused.resets_at * 1000;
-  return `${what} · ${at > now ? "resets" : "reset at"} ${resetTime(at, now)}`;
+  return `${name} can go on ${at > now ? atTime(at, now) : "now"} · ${limit}`;
 }
+
 // One task's place: { section, marker, why } (and `word`, its status word where not its marker's). `active`, `activeTitle`, `stoppedTitle`: see
 // workerContext; `onCard`: shown on a card under Needs you already (a draft for it), so not
 // again: in no section, its marker says what that card shows of it (news on it, a result to
@@ -278,7 +289,7 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   // (it waits under Monitoring for that) or to continue it on another agent.
   if (task.status === "waiting" && task.stopped === PLAN_STOP) {
     const goesOn = task.paused?.go_on_at;
-    if (goesOn) return { ...at("monitoring", "resets", `${pauseLine(task, now)} · goes on by itself then`), word: "Paused" };
+    if (goesOn) return { ...at("monitoring", "resets", pauseLine(task, now)), word: "Paused" };
     return { ...at("needs", "stopped", pauseLine(task, now)), word: "Paused" };
   }
   if (task.status === "waiting" && task.stopped) return at("needs", "stopped", task.spend_why || `Stopped by ${task.stopped}: tell it to go on, or cancel it`);
@@ -324,6 +335,9 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
       // All it is monitored for is runs nothing tells of now (bug E56): nothing will come of
       // waiting, the owner says what became of them.
       if (obligationsOf(task).every((item) => item.unknown)) return at("needs", "runs-unknown", unknownWhy(task, now));
+      // Prepared for you: what it waits on as it keeps its PR moving (merging when ready, a fix
+      // queued for its worker) says more than the PR's review.
+      if (task.shepherd?.waits && task.shepherd.line) return { ...at("monitoring", standing?.marker || "delivered", task.shepherd.line), kept: true };
       if (standing) return at("monitoring", standing.marker, standing.why);
       return at("monitoring", "delivered", monitorWhy(task, now));
     }
@@ -341,7 +355,7 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   // Its turn is over, and a command it left running for this task (a dev server) goes on.
   if (worker.background && active === task.id) return at("running", "background", "Waiting for background process");
   // Blocked on workers it works with, not on the owner (E157): their result or message wakes it.
-  if (task.waits_on) return at("monitoring", "watching", `Waits on ${task.waits_on}`);
+  if (task.waits_on) return at("monitoring", "watching", `Waiting for ${task.waits_on}`);
   // Waiting on something registered for this task: whatever its worker does meanwhile.
   if (checkBack) return at("monitoring", "check-back", "");
   // Its worker is on another task: this one waits its turn when it was not taken up yet, or when

@@ -1,7 +1,7 @@
 // Task cards on Home: what runs and what it does now, what waits, what is finished.
 
 import { api, boxed, el, foldable, FRESH_START, freshButton, moreMenu, once, startFresh, submits, toast } from "./dom.js";
-import { monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
+import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
 import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
 import { openFile } from "./files.js";
@@ -280,7 +280,7 @@ function taskMeta(task, phase = {}) {
   ];
   let when = since(task.ended_at || task.updated_at);
   if (phase.section === "running" && task.status === "running") when = ago(task.created_at) === "now" ? "just now" : ago(task.created_at);
-  else if (phase.marker === "check-back" && task.check_back?.at) when = clockTime(task.check_back.at);
+  else if (phase.marker === "check-back" && task.check_back?.at) when = resetTime(Date.parse(task.check_back.at));
   else if (phase.section === "monitoring") when = since(task.active_at || task.updated_at);
   else if (phase.marker === "queued" || phase.marker === "turn") when = "";
   // An update's time is its news's own, not when the task ended (bug QA6-5: news that came
@@ -929,8 +929,12 @@ function taskBody(task, phase = {}) {
   }
   const text = task.progress || (task.blocked ? "It waits for a task that ended without finishing." : "");
   const found = artifacts(task, worker);
-  if (!text && !found) return null;
+  // Stopped (its agent's limit, its token limit, the owner): why, and until when, as its row
+  // says it (shown whole, the row's line is not).
+  const reason = task.status === "waiting" && task.stopped ? waitLine(task, worker, phase) : null;
+  if (!text && !found && !reason) return null;
   const wrapper = el("div", { class: "task-body" });
+  if (reason) wrapper.append(reason);
   if (text) foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { chars: 360, lines: 5, label: "Update" });
   const earlier = earlierFold(task, progressNow(task).earlier, "updates");
   if (earlier) wrapper.append(earlier);
@@ -1227,7 +1231,7 @@ export function waitWords(task, worker, phase) {
   let help = "";
   if (marker === "check-back" && task.check_back) {
     const back = task.check_back;
-    text = `Checks back at ${clockTime(back.at)}: ${back.what}`;
+    text = `Checks back ${atTime(Date.parse(back.at))}: ${back.what}`;
     if (back.error) text += ` · could not wake it last time (${back.error}); trying again`;
     help = "It said when to look again; it is woken then";
   } else if (["watching", "delivered", "mergeable", "runs-unknown"].includes(marker) && obligationsOf(task).length) {
@@ -1287,7 +1291,7 @@ function nextWords(iso) {
 function rowLine(task, worker, phase) {
   const why = rowWhy(task, worker, phase);
   const latest = rowLatest(task, worker, phase);
-  const watched = ["watching", "delivered", "mergeable"].includes(phase.marker) ? monitorBits(task) : null;
+  const watched = !phase.kept && ["watching", "delivered", "mergeable"].includes(phase.marker) ? monitorBits(task) : null;
   const kept = !watched && phase.kept && task.shepherd && why.text ? task.shepherd : null;
   const tip = (text, help) => (help && help !== text ? `${text}\n${help}` : text || undefined);
   const parts = watched
@@ -1298,12 +1302,13 @@ function rowLine(task, worker, phase) {
         watched.quiet ? el("span", { class: "quiet", text: watched.quiet, "data-tip": why.help || watched.quiet }) : "",
       ]
     : kept
-      ? // Prepared for you: its PR named and linked, what happened and what its action does,
-        // whole (it wraps rather than cut what it says off).
-        [el("span", { class: "why" }, ...keptSays(task.shepherd, why.text, phase.section === "needs"))]
+      ? // Prepared for you: its PR named and linked, what happened and what its action does
+        // (under Needs you whole: it wraps rather than cut it off; elsewhere, all of it on hover).
+        [el("span", { class: "why", "data-tip": phase.section === "needs" ? undefined : why.text }, ...keptSays(task.shepherd, why.text, phase.section === "needs"))]
       : [why.text ? el("span", { class: `why${why.warn ? " warn" : ""}`, text: why.text, "data-tip": tip(why.text, why.help) }) : ""];
   const session = worker || closedWorkers().find((item) => item.id === task.session_id);
-  return el("div", { class: `row-line${kept ? " kept" : ""}` }, ...parts, latest.text ? el("span", { class: "latest", text: latest.text, "data-tip": latest.help || latest.text }) : "", workerRef(session, task.title, task.id));
+  // (Under Needs you it is said whole, wrapped: what the owner is to do; elsewhere, one line.)
+  return el("div", { class: `row-line${kept && phase.section === "needs" ? " kept" : ""}` }, ...parts, latest.text ? el("span", { class: "latest", text: latest.text, "data-tip": latest.help || latest.text }) : "", workerRef(session, task.title, task.id));
 }
 // A row's foot: when its watch is looked at, whether what the owner sent from here reached its
 // worker, cards about it under Needs you and what it delivered. Shown whole, the card has
@@ -1328,6 +1333,8 @@ function rowFoot(task, worker, phase, shown = false) {
 export function rowWhy(task, worker, phase) {
   // Paused by its agent's limit: that limit and its reset (the agent's own words on hover).
   if (task.status === "waiting" && task.stopped === PLAN_STOP) return { text: phase.why, help: task.progress || phase.why };
+  // Prepared for you: its one line, said once (no result beside it, no warning mark).
+  if (phase.kept) return { text: phase.why, help: "" };
   if (phase.section === "monitoring") {
     // "Paused: its worker is on …", "Checks back at 3:15 PM: …" beside the status "Paused",
     // "Checks back": said once.
@@ -1336,8 +1343,6 @@ export function rowWhy(task, worker, phase) {
     return { ...words, text: words.text.replace(said, "") };
   }
   if (phase.section === "finished") return { text: finishedWords(task, phase), help: "" };
-  // Prepared for you: its one line, said once (no result beside it, no warning mark).
-  if (phase.kept) return { text: phase.why, help: "" };
   if (phase.section === "needs") {
     // A question is said in full on the row; a result to accept says what it came to (its
     // status says it waits for Accept), and why it needs a look when something does: its PR's

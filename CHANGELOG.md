@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+A task that waits says why, and until when if that is known, in one short line.
+
+- **A task paused at its agent's limit says when it goes on, first.** Its row said "Codex's
+  5-hour limit is used up · resets 2:12 PM · goes on by itself then", cut off in the narrow
+  column before the time. It now says *Codex continues at 2:12 PM · 5-hour limit*, or *Claude
+  can go on tomorrow at 1:12 PM · weekly limit* when it waits for you. Open, its card says it
+  too: before, it showed only the task's progress.
+- **A check-back on another day says its day.** A check-back tomorrow morning said *Checks back
+  at 7:12 AM*; it now says *Checks back tomorrow at 7:12 AM*.
+- **A PR kept moving says what its merge waits for on its row.** Under *Monitoring* it said
+  *Waiting for review*; it now says, for example, *shop#51 · Merges when ready: waiting for an
+  approval of this commit*, or that a fix waits for its worker to be free.
+- A task waiting for another worker reads *Waiting for “…”*, however that is known (it said
+  *Waits on “…”* one way and *Waiting for “…”* the other).
+
 ## 0.1.63 (2026-11-29)
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only

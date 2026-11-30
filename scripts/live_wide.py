@@ -123,6 +123,7 @@ I2  one of a worker's two tasks cancelled mid-step: the other goes on and finish
 I3  thanks for a result in review: it stays in review, nothing starts
 I4  a running task whose worker went quiet: Nudge, and it says where it stands
 I5  Stalled after (h) is saved
+I6  a check-back on another day says its day on its row and card ("Checks back tomorrow at …")
 
 Shard J, round five (one worker, several tasks; artifacts):
 J1  a worker that needs the owner's key asks (question or blocked): under Needs you, not
@@ -140,7 +141,7 @@ J5  the Router renames a task when asked: the new title, the earlier one kept
 All shards:
 W52 no Router reply names a worker by its session id
 
-    uv run python scripts/live_wide.py A|…|J [W1 E1 …]  (E, G, J need --with playwright)
+    uv run python scripts/live_wide.py A|…|J [W1 E1 …]  (E, G, I, J need --with playwright)
 
 LIVE_WIDE_KEEP=<folder> keeps a shard's data (its database, its workers' folders) there.
 """
@@ -3389,6 +3390,50 @@ async def i1_check_back(ctx: Ctx):
     log("I1 passed")
 
 
+async def i6_a_check_back_on_another_day_says_its_day(ctx: Ctx):
+    """0.1.64: a check-back tomorrow said only its time on its row and card ("Checks back at
+    7:12 AM"); it says its day too ("Checks back tomorrow at 7:12 AM: …"), as the sidebar does."""
+    from playwright.async_api import async_playwright, expect
+
+    since = now()
+    await say(
+        ctx,
+        "Start a worker titled 'Morning Report' (no project). Its job: a report is published "
+        "tomorrow. It should not wait for it: it calls check_back with minutes 1500 (what: 'the "
+        "morning report') and ends its turn.",
+    )
+    task = await titled(ctx, since, "morning report")
+
+    async def checking():
+        found = await ctx.app.get(f"/api/tasks/{task['id']}")
+        return found if found.get("check_back") else None
+
+    back = (await wait_for("its check-back", checking, 400, ctx.app))["check_back"]
+    log(f"I6: checks back {back}")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1440, "height": 900})
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.goto(f"{ctx.app_base}/#token={ctx.app.launch_token}")
+        when = await page.evaluate(
+            "at => import('/static/board.js').then((m) => m.atTime(Date.parse(at)))", back["at"]
+        )
+        assert not when.startswith("at "), f"not on another day: {back['at']} ({when})"
+        row = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+        await expect(row.locator(".row-line .why")).to_have_text(
+            f"{when}: {back['what']}", timeout=20000
+        )
+        await row.locator(":scope > .head .title").click()
+        await expect(row.locator(".task-body .reason")).to_have_text(
+            f"Checks back {when}: {back['what']}"
+        )
+        assert not errors, errors
+        await browser.close()
+    await ctx.app.post(f"/api/tasks/{task['id']}/cancel", {"text": "Test over"})
+    log("I6 passed")
+
+
 async def i2_cancel_one_of_two(ctx: Ctx):
     """Cancelling one of a worker's two tasks while it is in a step of the other: that step is
     not stopped, the other task finishes, the cancelled one stays cancelled."""
@@ -5088,7 +5133,7 @@ SCENARIOS = {
     ],
     "I": [
         i5_stall_setting, i1_check_back, i2_cancel_one_of_two, i3_thanks_for_a_result_in_review,
-        i4_nudge_a_quiet_task, w52_no_ids,
+        i4_nudge_a_quiet_task, i6_a_check_back_on_another_day_says_its_day, w52_no_ids,
     ],
     "J": [
         j1_waiting_on_the_owner, j2_second_task_and_a_note, j3_artifacts, j4_superseded,

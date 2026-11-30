@@ -31,7 +31,9 @@ M7  Codex's plan limit used up (the stand-in says nothing of its windows until a
 M8  Codex's limit used up again (after M7): M7's worker paused, set to go on at its reset; Continue
     with Copilot clicked twice at once and once more from a stale card: one new worker (on
     Copilot, real), the paused task leaves Needs you, replaced by the new one's; a stale Go on
-    at… points there; past the reset, nothing goes on in the paused worker
+    at… points there; past the reset, nothing goes on in the paused worker. Set to go on at its
+    reset, its row on Home says who goes on and when, first ("Codex continues at 2:00 PM ·
+    5-hour limit")
 M9  Claude's models, from the stand-in Claude (as Claude Code 2.1.322 lists them: each alias with
     the exact model it stands for now): its Model choices are its aliases and those exact models;
     a worker pinned to one (claude-haiku-5-5) runs its next turn on that very model
@@ -46,7 +48,7 @@ LIVE_COPILOT_MODEL, else claude-sonnet-5.5) and takes about 15 minutes. Ports: C
 LIVE_SMOOTH_PORT (21410), its stand-in Slack on the next one. Its folders are made by `tempfile`
 (LIVE_AGENTS_ROOT to keep them elsewhere); kept for a look when a scenario fails.
 
-    uv run python scripts/live_smooth_agents.py [M1 M2 …]
+    uv run --with playwright python scripts/live_smooth_agents.py [M1 M2 …]  (M8 needs playwright)
 """
 
 import asyncio
@@ -606,6 +608,10 @@ async def m8_continued_once(ctx: Ctx):
 
     task = await wait_for("its turn paused, to go on at its reset", paused, 90, ctx.app)
     assert task["paused"]["go_on_at"] == resets, task["paused"]
+    # Its row on Home (0.1.64): who goes on and when, first (it said "… is used up · resets … ·
+    # goes on by itself then", cut before its time in the narrow column).
+    line, when = await home_line(ctx, task["id"], resets)
+    assert line == f"Codex continues {when} · 5-hour limit", line
 
     def open_workers(snap: dict) -> set[str]:
         return {r["id"] for r in snap["sessions"] if r["role"] == "worker" and not r["closed_at"]}
@@ -646,6 +652,25 @@ async def m8_continued_once(ctx: Ctx):
     assert len(again) == len(handled), "nothing resumed"
     assert open_workers(await ctx.state()) - before == made, "still one"
     log("M8 passed")
+
+
+async def home_line(ctx: Ctx, task_id: str, at: int) -> tuple[str, str]:
+    """A task's row line on Home (its `.why`), and the moment `at` (epoch seconds) as a line
+    says it there ("at 2:00 PM", "tomorrow at 9:00 AM")."""
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1440, "height": 900})
+        await page.goto(f"{live_e2e.BASE}/#token={ctx.app.launch_token}")
+        why = page.locator(f'#panel .card.task[data-task="{task_id}"] .row-line .why')
+        await why.wait_for(timeout=20000)
+        when = await page.evaluate(
+            "at => import('/static/board.js').then((m) => m.atTime(at))", at * 1000
+        )
+        line = await why.inner_text()
+        await browser.close()
+    return line, when
 
 
 async def m9_claude_models(ctx: Ctx):

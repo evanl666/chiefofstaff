@@ -1076,8 +1076,22 @@ async def test_merge_when_ready_waits_for_each_condition(world, blocker, words):
     await runtime.shepherd.read(TARGET)
     await settle(runtime)
     assert not github.merged
-    line = runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]["line"]
+    kept = runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]
+    line = kept["line"]
     assert line.startswith("Merges when ready: ") and words in line and line.endswith("."), line
+    assert kept["waits"] is True  # What its row says it waits on (0.1.64).
+
+
+async def test_a_fix_queued_for_its_busy_worker_is_what_its_row_waits_on(world):
+    """0.1.64: its row said "Waiting for review" of its PR while a fix waited for its worker."""
+    runtime = await claimed(world)
+    step = {"id": "s1", "state": "queued", "why": "", "clicked": 1, "kind": "fix-ci",
+            "level": "prepare", "plan": {}}  # fmt: skip
+    assert runtime.shepherd.step_words(step, "api#12") == {
+        "line": "Waiting for its worker to be free",
+        "rank": 2,
+        "waits": True,
+    }
 
 
 async def test_a_teammates_push_after_accept_is_never_merged(world):
