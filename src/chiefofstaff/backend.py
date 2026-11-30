@@ -917,11 +917,19 @@ class CopilotBackend:
     async def get_auth_status(self) -> Any:
         return await (await self.ready_client()).get_auth_status()
 
-    async def quota(self) -> list[dict]:
-        """Its plan's premium requests as Copilot says them (account.getQuota: no model call),
-        as quota_usage says them; raises where this Copilot can't say."""
+    async def quota(self) -> list[dict] | None:
+        """Its plan's use as Copilot says it (account.getQuota: no model call), as quota_usage
+        says it; None where this Copilot can't say (a CLI without it); raises when it could not
+        be read now (timed out, Copilot reconnecting): the reading before stands then."""
         client = await self.ready_client()
-        answer = await client.rpc.account.get_quota(AccountGetQuotaRequest(), timeout=QUOTA_TIMEOUT)
+        try:
+            answer = await client.rpc.account.get_quota(
+                AccountGetQuotaRequest(), timeout=QUOTA_TIMEOUT
+            )
+        except Exception as error:
+            if getattr(error, "code", None) == -32601 or "Unhandled method" in str(error):
+                return None
+            raise
         return quota_usage({name: snap.to_dict() for name, snap in answer.quota_snapshots.items()})
 
     async def list_models(self) -> list[Any]:
@@ -1175,27 +1183,40 @@ async def stop_background(session: Any) -> int:
     return cancelled
 
 
-# How long Copilot's quota read may take (seconds): none then, as with a Copilot that can't say.
+# How long Copilot's quota read may take (seconds): the reading before stands then.
 QUOTA_TIMEOUT = 10.0
 
 
-def quota_usage(snapshots: dict, now: float | None = None) -> list[dict]:
+def quota_usage(snapshots: dict, now: float | None = None) -> list[dict] | None:
     """Copilot's quota snapshots (account.getQuota's) as a plan's use is said for every agent
-    ({label, used: percent, resets_at}): its premium requests, the work Chief of Staff spends;
-    none with an unlimited entitlement. A reset not ahead of now is not known (said 0)."""
+    ({label, used: percent, resets_at}): its premium requests, the work Chief of Staff spends
+    (none: an unlimited entitlement); a plan without them (Copilot Free), its chat requests
+    when they have a limit. None when it says neither. A reset not ahead of now is not known
+    (said 0)."""
     premium = snapshots.get("premium_interactions")
-    if not isinstance(premium, dict) or premium.get("isUnlimitedEntitlement"):
-        return []
-    left = premium.get("remainingPercentage")
+    if isinstance(premium, dict):
+        if premium.get("isUnlimitedEntitlement") is True:
+            return []
+        label, said = "premium requests", premium
+    else:
+        chat = snapshots.get("chat")
+        chat = chat if isinstance(chat, dict) else {}
+        limit = chat.get("entitlementRequests")
+        if chat.get("isUnlimitedEntitlement") is not False or isinstance(limit, bool):
+            return None
+        if not isinstance(limit, int | float) or limit <= 0:
+            return None  # (No limit it counts: a plan billed by use.)
+        label, said = "chat requests", chat
+    left = said.get("remainingPercentage")
     if isinstance(left, bool) or not isinstance(left, int | float):
-        return []
+        return None
     resets = 0
     with suppress(ValueError, TypeError):
-        when = str(premium.get("resetDate") or "").replace("Z", "+00:00")
+        when = str(said.get("resetDate") or "").replace("Z", "+00:00")
         resets = int(datetime.fromisoformat(when).timestamp()) if when else 0
     now = time.time() if now is None else now
     used = max(0, min(100, round(100 - left)))
-    return [{"label": "premium requests", "used": used, "resets_at": resets if resets > now else 0}]
+    return [{"label": label, "used": used, "resets_at": resets if resets > now else 0}]
 
 
 def copilot_backend(command: str) -> CopilotBackend:

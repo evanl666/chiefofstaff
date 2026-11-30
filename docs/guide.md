@@ -421,8 +421,8 @@ in its own worktree (⇄ in the sidebar), and the Router gives you both results 
   go back once theirs can.
 
 **Usage.** Each agent's row shows its plan's limits and resets, as the agent says them: Copilot
-its premium requests (newer Copilot CLIs), Codex its 5-hour and weekly limits, Claude Code its
-limit once a worker's run reports it. *Usage* starts with them (*Plans now*) and notes calmly
+its premium requests, or chat requests on a plan that counts only those (newer Copilot CLIs),
+Codex its 5-hour and weekly limits, Claude Code its limit once a worker's run reports it. *Usage* starts with them (*Plans now*) and notes calmly
 when one is close (80%). Copilot work counts in credits, Codex and Claude work in tokens, on each
 worker and in *Usage*. A *Limit per worker* (unfold the agent's row) stops a worker once it has
 spent it.
