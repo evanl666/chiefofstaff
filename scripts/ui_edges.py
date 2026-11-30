@@ -6256,6 +6256,13 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     )
 
 
+def summary_sent_today(store):
+    """Today's summary, as sent already: on a fresh store from digest_time (09:00) on, the
+    Watchdog's first tick (a minute in) would post it into the Router's chat, in the middle of
+    whichever round runs then (one counting the Router's messages or its chat's lines)."""
+    store.set("digest_day", datetime.now().astimezone().date().isoformat())
+
+
 async def main():
     from chiefofstaff import machine
 
@@ -6279,6 +6286,7 @@ async def main():
             async def notifier(title, text):
                 pass
 
+            summary_sent_today(store)
             runtime = Runtime(
                 store, bus, backend_factory=lambda settings: FakeClient(), notifier=notifier
             )
