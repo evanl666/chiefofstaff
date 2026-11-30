@@ -248,6 +248,38 @@ async def test_the_owners_thread_in_a_channel_search_has_not_indexed_is_theirs(
     assert world.thread(note)[-1] == f"{HEADER}Decided: 9090"
 
 
+async def test_without_groups_read_a_channel_no_search_named_is_asked_about_privately(
+    tmp_path, monkeypatch
+):
+    """A token without the scope to read what a private channel is (groups:read): Slack's
+    conversations.info says missing_scope. Nothing breaks: the thread is taken as one others
+    read, as before (the ack without the header, the question in the owner's own DM)."""
+    world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
+    world.workspace.reaction_lag = 3600
+    world.workspace.unindexed.add("C0COSTEST")
+    web = world.workspace.web
+
+    def no_scope(method, params):
+        if method == "conversations.info":
+            return {"ok": False, "error": "missing_scope", "needed": "groups:read"}
+        return web(method, params)
+
+    monkeypatch.setattr(world.workspace, "web", no_scope)
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0COSTEST", OWNER, "CoS test A: ask me the port")
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    worker = await world.spawn(note, ack="On it.")
+    await world.round()
+    await world.ask(worker, question="Port?", options=("8080", "9090"))
+    await world.round()
+    assert world.thread(note)[1:] == ["On it."]
+    [asked] = world.posted(SELF_DM)
+    assert asked["text"].startswith(f"{HEADER}About ") and "Port?" in asked["text"]
+
+
 async def test_a_group_dm_is_not_the_owners_own_place(tmp_path):
     """Their own message in a group DM, read the same way (Slack says is_mpim; its search
     names no channel there): others read it, so the ack reads as their own words and the
