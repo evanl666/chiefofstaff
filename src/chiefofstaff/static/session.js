@@ -18,6 +18,7 @@ import { openShare, sharedEntry } from "./share.js";
 import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
 import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
 import { leaveTeamPage } from "./teampage.js";
+import { WATCH_TEMPLATES } from "./watchtemplates.js";
 // A chat loads a page of its messages at a time: its latest, then earlier ones when asked.
 export const PAGE = 400;
 // The chat shown: its first message loaded, and how many come before it (null: not known).
@@ -1108,10 +1109,10 @@ function homeEntry(message) {
       // A worker's answer to what the owner wrote it on Home (@): there too, in a line.
       return answerLine(meta.session_id, meta.from_title, gist(text) || firstLine(text), { time, body: text, view: () => select(meta.session_id, meta.task_id ? { task: meta.task_id } : {}), viewText: "Open" });
     case "update":
-      // The daily summary and Autopilot's card: cards on Home too (a run where nothing came up:
-      // one quiet line).
+      // The daily summary, Autopilot's card and a ready-made watch's note: cards on Home too (a
+      // run where nothing came up: one quiet line).
       if (meta.autopilot_summary?.quiet) return eventLine({ text: meta.autopilot_summary.said, time });
-      if (meta.digest || meta.autopilot_summary) return null;
+      if (meta.digest || meta.autopilot_summary || meta.watch) return null;
       return eventLine({ mark: meta.needs_action || meta.urgent ? "!" : "·", kind: meta.needs_action || meta.urgent ? "waiting" : "", text: firstLine(text), time, body: text.includes("\n") || text.length > 140 ? text : "" });
     case "draft": {
       const node = eventLine({ mark: "✎", text: `${meta.label || "Draft"}: ${firstLine(text)}`, time, body: text });
@@ -1364,6 +1365,14 @@ function renderOne(original) {
       if (meta.autopilot_summary) return summaryCard(meta.autopilot_summary, time);
       if (meta.digest) {
         return card({ label: "Daily summary", body: message.text.replace(/^Daily summary\n/, ""), className: "update", time });
+      }
+      // A ready-made watch's note (watchtemplates.py), to the owner only: a report has Copy,
+      // for them to post it themself.
+      if (meta.watch) {
+        const copy = WATCH_TEMPLATES[meta.watch]?.kind === "report"
+          ? el("button", { type: "button", class: "link", text: "Copy", onclick: () => navigator.clipboard.writeText(message.text).then(() => toast("Copied."), (error) => toast(error.message, "error")) })
+          : null;
+        return card({ label: meta.title || WATCH_TEMPLATES[meta.watch]?.name || "Watch", body: message.text, className: "update watch-note", time, share: copy });
       }
       const label = meta.needs_action ? "Needs you" : "Update";
       return card({ label, body: message.text, className: meta.needs_action ? "update attention" : "update", time });

@@ -319,9 +319,13 @@
               <button type="button" class="back-link" data-back>‹ Connections</button>
               <div class="detail-head"><h3 id="conn-watches-title" tabindex="-1">Watches</h3><span class="state" data-conn-state="watches"></span></div>
               <div class="conn-fields">
-                <small>Uses whatever tools the agent it runs on has here — Slack, Glean, mail. Found items go to the Router, which drafts replies in your voice for you to approve.</small>
+                <small class="watch-intro">Watches check things on a schedule and tell you here. Nothing is sent as you.</small>
                 <ul id="watch-list" class="watch-list"></ul>
                 <div><button id="watch-add" type="button" class="link">+ Add watch</button></div>
+                <div id="watch-templates" class="watch-templates" hidden>
+                  <span class="label">Ready-made watches: one click adds one.</span>
+                  <ul id="watch-template-list"></ul>
+                </div>
                 <div class="schedule-line">
                   <span id="watch-hours-words">In work hours</span>
                   <input id="watch-from" type="time" aria-label="Work hours from" />

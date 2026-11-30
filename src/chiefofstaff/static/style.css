@@ -979,6 +979,37 @@ ul.watch-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px
 ul.watch-list:empty { display: none; }
 ul.watch-list li { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) auto auto; gap: 8px; align-items: center; }
 ul.watch-list .remove { font-size: var(--title); width: 28px; padding: 0; }
+/* A ready-made watch: its name and one line, its last run, its switch; the rest under Details. */
+ul.watch-list li.templated { grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
+ul.watch-list .watch-main { display: grid; gap: 2px; min-width: 0; font-size: var(--small); line-height: 1.45; }
+ul.watch-list .watch-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+ul.watch-list .watch-name { font-size: var(--body); font-weight: 600; color: var(--text); }
+ul.watch-list .watch-line { color: var(--soft); }
+ul.watch-list .watch-runs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 28px; }
+ul.watch-list .watch-last { color: var(--soft); }
+ul.watch-list .watch-last:empty { display: none; }
+ul.watch-list .watch-last.error { color: var(--red); }
+ul.watch-list .watch-runs .run { padding: 0; min-height: 28px; color: var(--text); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+ul.watch-list .watch-runs .run:hover { text-decoration-color: currentColor; }
+ul.watch-list .watch-runs .run[aria-disabled="true"] { color: var(--soft); text-decoration: none; cursor: default; }
+ul.watch-list .watch-warn, ul.watch-list .watch-newer { color: var(--amber); }
+ul.watch-list .watch-details > summary { cursor: pointer; color: var(--soft); width: max-content; min-height: 28px; line-height: 28px; font-size: var(--small); }
+ul.watch-list .watch-details > summary:hover { color: var(--text); }
+ul.watch-list .watch-details:not([open]) > :not(summary) { display: none; }
+/* Open, it takes the row's width under its line. */
+ul.watch-list .watch-details[open] { flex-basis: 100%; display: grid; gap: 6px; padding-bottom: 4px; }
+ul.watch-list .watch-details p { margin: 0; color: var(--soft); }
+dialog ul.watch-list .watch-details[open] label.when { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--small); }
+dialog ul.watch-list .watch-details label.words { font-size: var(--small); }
+dialog ul.watch-list .watch-details label.words[hidden] { display: none; }
+dialog ul.watch-list .watch-details label.when input { width: auto; min-height: 28px; padding: 2px 6px; font-size: var(--small); }
+dialog ul.watch-list .watch-details input.at { width: 9.5em; }
+dialog ul.watch-list .watch-details input.waited { width: 4.5em; }
+.watch-templates { display: grid; gap: 6px; }
+.watch-templates .label { font-size: var(--small); color: var(--soft); }
+.watch-templates ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.watch-templates li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.watch-templates li small { color: var(--soft); }
 label.hours .range { display: flex; align-items: center; gap: 4px; }
 label.hours input { width: 118px; }
 #watch-state, #away-state { font-size: var(--small); color: var(--soft); }
@@ -2283,6 +2314,8 @@ button.receipt.changes:hover { text-decoration: underline; }
 .welcome .examples { display: grid; justify-items: center; gap: 8px; }
 .welcome .examples button { font-weight: 400; color: var(--soft); background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 0 16px; min-height: 36px; box-shadow: var(--shadow); }
 .welcome .examples button:not(:disabled):hover { color: var(--text); border-color: var(--muted); opacity: 1; }
+.welcome .watch-starters { margin-top: 20px; }
+.welcome .watch-starters p { margin: 0 auto 0; font-size: var(--small); }
 
 .card.setup p { margin: 4px 0; color: var(--soft); }
 .card.setup .muted, .card .muted { color: var(--muted); font-size: var(--small); }

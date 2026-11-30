@@ -193,3 +193,31 @@ async def test_settings_shows_the_demos_codex_and_claude_ready(tmp_path, program
         assert row["status"] == "ready" and row["pays"] == demo.SCRIPTED, row
         assert [model["id"] for model in row["models"]] == ["demo-model"], row
     assert set(programs) <= ITS_OWN, f"the demo ran {sorted(set(programs) - ITS_OWN)}"
+
+
+async def test_a_ready_made_watch_runs_in_the_demo(tmp_path, programs):
+    """Run now on a ready-made watch in the demo: its report, from the demo's story, reaches
+    Home, and nothing leaves this machine (no gh)."""
+    from chiefofstaff import watchtemplates
+    from chiefofstaff.models import Watch
+
+    project = demo.make_project(tmp_path / "projects")
+    store = Store(tmp_path / "data")
+    runtime = demo.DemoRuntime(store, Bus(), project, autoplay=False)
+    await runtime.start()
+    try:
+        standup = Watch.model_validate(
+            watchtemplates.filled(watchtemplates.TEMPLATES["standup"], store).model_dump()
+        )
+        store.save_settings(store.settings().model_copy(update={"watches": [standup]}))
+        await runtime.connector.report(standup, by_owner=True)
+        note = await until(
+            lambda: [
+                m for m in store.messages(runtime.router_id())
+                if (m["meta"] or {}).get("watch") == "standup"
+            ]
+        )  # fmt: skip
+        assert note[0]["text"] == demo.DEMO_STANDUP
+    finally:
+        await runtime.stop()
+    assert set(programs) <= ITS_OWN, f"the demo ran {sorted(set(programs) - ITS_OWN)}"

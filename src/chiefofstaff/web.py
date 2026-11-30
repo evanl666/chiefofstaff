@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, ingress
+from . import agents, ingress, watchtemplates
 from .autopilot import view as autopilot_view
 from .bus import Bus
 from .models import (
@@ -60,6 +60,8 @@ from .models import (
     TeamTell,
     Unfollow,
     UpdateRequest,
+    Watch,
+    WatchRun,
 )
 from .pagestate import page_state
 from .runtime import Runtime
@@ -67,6 +69,7 @@ from .shares import ChangedError
 from .sharing import link_alone
 from .storage import StorageDelete, StorageKeep, StorageSession
 from .store import Store
+from .tools import MAX_WATCHES
 from .updates import installed
 
 logger = logging.getLogger(__name__)
@@ -1303,6 +1306,47 @@ def create_app(
             # One toast says how many it stopped, and why.
             snapshot["stopped"] = stopped_text(stopped)
         return snapshot
+
+    @app.get("/api/watches/templates/{name}")
+    async def watch_template(name: str):
+        """A ready-made watch as one click adds it, with the owner's repositories in it."""
+        if not (template := watchtemplates.TEMPLATES.get(name)):
+            raise HTTPException(404, "No such ready-made watch.")
+        return watchtemplates.filled(template, store).model_dump(mode="json")
+
+    @app.post("/api/watches/templates/{name}")
+    async def add_watch_template(name: str):
+        """Home's first run: a ready-made watch added as it comes (edit it in Settings)."""
+        if not (template := watchtemplates.TEMPLATES.get(name)):
+            raise HTTPException(404, "No such ready-made watch.")
+        async with settings_lock:
+            old = store.settings()
+            if any(watch.template == name for watch in old.watches):
+                raise ValueError(f"You have {template.name} already: Settings → Watches.")
+            if len(old.watches) >= MAX_WATCHES:
+                raise ValueError(f"At most {MAX_WATCHES} watches: remove one in Settings first.")
+            added = Watch.model_validate(watchtemplates.filled(template, store).model_dump())
+            settings = old.model_copy(update={"watches": [*old.watches, added]})
+            store.save_settings(settings)
+        await runtime.settings_changed(old, settings)
+        return runtime.snapshot()
+
+    @app.post("/api/watches/run")
+    async def run_watch(payload: WatchRun):
+        """Run now: a report watch writes its report; Unreviewed agent work looks now."""
+        what = " ".join(payload.what.split()).casefold()
+        watch = next(
+            (w for w in store.settings().watches if " ".join(w.what.split()).casefold() == what),
+            None,
+        )
+        if not watch:
+            raise ValueError("Save the watch first.")
+        told = None
+        if watchtemplates.kind(watch) == "record":
+            told = runtime.connector.remind_unreviewed(force=True)
+        else:
+            await runtime.connector.report(watch, by_owner=True)
+        return {**runtime.snapshot(), **({"told": told} if told is not None else {})}
 
     @app.post("/api/slack/token")
     async def save_slack_token(payload: SlackToken):

@@ -325,7 +325,7 @@ TOOLLESS = {
     "judge": ["propose_answer"],
 }
 SPECIALS = HELPER_KINDS
-CONNECTOR_TOOLS = ["report_found", "report_owner_words"]
+CONNECTOR_TOOLS = ["report_found", "report_watch", "report_owner_words"]
 # The messenger sends away notifications and reads the owner's replies to them; through Chief of
 # Staff's Slack connection (when there is one) only to and from the owner's own DM: no Slack
 # tools of its own.
@@ -10156,7 +10156,9 @@ class Runtime:
             (router,),
         ):
             meta = json.loads(message["meta"] or "{}")
-            if meta.get("internal") or message["id"] in unsent:
+            # A ready-made watch's note is the connector's reading of others' words: not the
+            # Router's own.
+            if meta.get("internal") or meta.get("watch") or message["id"] in unsent:
                 continue
             text = clip(message["text"], 3000 if message["kind"] == "owner" else 600)
             if size + len(text) > HANDOVER_CHARS:

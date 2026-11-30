@@ -16,6 +16,7 @@ import { agentName } from "./agentpick.js";
 import { setupAction, setupKind, setupWords, statusFor } from "./agentsetup.js";
 import { heldItem, heldQuestions, peerWaiting, teamsSection } from "./team.js";
 import { folding, subjectVersion } from "./subjects.js";
+import { oftenWords, WATCH_TEMPLATES } from "./watchtemplates.js";
 // What waits for the owner: cards to approve or answer, and the tasks the board puts under
 // Needs you (waiting for an answer, failed, a result to accept, news, no progress); a
 // worker's question whose task does not show it (cancelled, finished, or none); the Router's
@@ -1000,5 +1001,36 @@ export function welcomeCard() {
     el("h2", { text: "Ask for anything" }),
     el("p", { text: "Several things at once is fine. Each task gets its own worker and shows up under Tasks; anything sent in your name waits for your OK." }),
     el("div", { class: "examples" }, ...examples.map((text) => el("button", { type: "button", class: "secondary", text, onclick: () => { $("#composer-input").value = text; $("#composer-input").focus(); } }))),
+    watchStarters(),
   );
+}
+// First run: ready-made watches to start with, one click each (Settings has them all).
+const STARTERS = ["unreviewed", "standup", "replies"];
+function watchStarters() {
+  const snap = state.snapshot;
+  if (!snap?.settings || snap.demo) return null;
+  const have = new Set((snap.settings.watches || []).map((watch) => watch.template).filter(Boolean));
+  const left = STARTERS.filter((name) => !have.has(name));
+  if (!left.length || (snap.settings.watches || []).length >= 10) return null;
+  const box = el("div", { class: "examples watch-starters" }, el("p", { text: "Or have it keep an eye out for you:" }));
+  for (const name of left) {
+    const template = WATCH_TEMPLATES[name];
+    const button = el("button", { type: "button", class: "secondary", text: `+ ${template.name}: ${template.short}`, title: `${template.checks} ${template.does}` });
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const snapshot = await api(`/api/watches/templates/${name}`, { method: "POST" });
+        state.snapshot = { ...state.snapshot, ...snapshot };
+        const watch = (snapshot.settings.watches || []).find((item) => item.template === name) || {};
+        toast(`Added ${template.name}: ${oftenWords(watch, snapshot.settings, true)}. Change it in Settings → Connections → Watches.`);
+        button.remove();
+        if (!box.querySelector("button")) box.remove();
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message, "error");
+      }
+    };
+    box.append(button);
+  }
+  return box;
 }

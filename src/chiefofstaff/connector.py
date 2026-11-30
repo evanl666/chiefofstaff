@@ -28,9 +28,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from . import ingress, prompts, threads
+from . import ingress, prompts, threads, watchtemplates
 from .envelope import UNTRUSTED, wrap
-from .models import DraftDecision, NestedArguments
+from .models import DraftDecision, NestedArguments, Watch
 from .roles import WORKER
 from .sources.slack import PERMALINK_CHANNEL, message_keys, messages
 from .store import hours_ago, now
@@ -67,6 +67,17 @@ GAP_TOLD_SLACK = 60
 MAX_GAPS = 10
 # A fresh conversation once its context is this large: each scan carries what it needs.
 FRESH_AFTER = 120_000
+# What a build before 0.1.64's release kept of a ready-made watch by its words, and where it
+# goes now (Connector.report_key): the day it ran is its scheduled slot's.
+MOVED_KEYS = {
+    "watchreportday": "watchslot",
+    "watchreportsince": "watchreportsince",
+    "watchreport": "watchreport",
+}
+# A report's turn that ended this long ago (seconds) without report_watch failed; Unreviewed
+# agent work looks at the record this often.
+REPORT_GRACE = 120
+REMIND_EVERY = 300
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -495,6 +506,12 @@ def loose_words(text: str) -> str:
     return " ".join(text.lower().split()).strip(" :;,.!?-\u2013\u2014\u00b7|")
 
 
+def owed_hours(watch: Watch) -> int:
+    """How many hours a message waits on the owner before Replies you owe counts it (0: any
+    other watch)."""
+    return watch.waited if watch.template == "replies" else 0
+
+
 def watch_key(what: str) -> str:
     """A watch by what it watches (renumbering or reordering watches does not reset it)."""
     return hashlib.sha256(" ".join(what.lower().split()).encode()).hexdigest()[:16]
@@ -628,6 +645,21 @@ class ReportFound(NestedArguments):
         default_factory=list,
         description="Every watch whose search could not cover all that is new since its time, "
         "and why. A watch left out here counts as fully covered; its next scan starts later.",
+    )
+
+
+class ReportWatch(BaseModel):
+    text: str = Field(
+        default="",
+        max_length=8000,
+        description="The report for the owner, in Markdown, short and plain; empty when there "
+        "is nothing to report",
+    )
+    problems: str = Field(
+        default="",
+        max_length=500,
+        description="What kept you from making it in full (a tool missing, no access), in a "
+        "few words; empty when nothing did",
     )
 
 
@@ -977,6 +1009,12 @@ class Connector:
         # What the owner wrote in their own Slack DM, as Chief of Staff last read it itself (not
         # as the messenger copied it): which code a reply names (see place_codeless).
         self.own_dm_read: list[dict] = []
+        self.reminded = float("-inf")  # When Unreviewed agent work last looked (monotonic).
+        self.last_job = ""  # The last job a round gave it, "scan" or "report" (see tick).
+
+    def clock(self) -> datetime:
+        """The owner's wall-clock time now (a test sets its own)."""
+        return datetime.now().astimezone()
 
     async def start(self):
         self.job = asyncio.create_task(self.loop())
@@ -998,8 +1036,18 @@ class Connector:
         settings = self.store.settings()
         if not self.runtime.ready() or settings.paused:
             return
-        if self.due():
+        # A due report and a due scan take turns: a scan as long as the watches' pace leaves
+        # one due at every round, and a report waits for none of them; nor do several reports
+        # due at once hold scans back.
+        scan, watch = self.due(), self.report_due()
+        if watch and not (scan and self.last_job == "report"):
+            self.last_job = "report"
+            await self.report(watch)
+        elif scan:
+            self.last_job = "scan"
             await self.scan()
+        self.report_ended()
+        self.remind_unreviewed()
         if settings.away_notify and await self.away():
             await self.notify_away()
         if settings.away_notify:
@@ -1038,7 +1086,7 @@ class Connector:
     def interval(self, moment: datetime | None = None) -> int:
         """Minutes between scans now (0: none now)."""
         settings = self.store.settings()
-        if not any(watch.enabled for watch in settings.watches):
+        if not any(map(watchtemplates.scans, settings.watches)):
             return 0
         if not self.after_hours_reason(moment):
             return settings.watch_minutes
@@ -1055,7 +1103,7 @@ class Connector:
         if self.busy():
             return False
         if self.store.get("watch_connection_note"):
-            return any(watch.enabled for watch in self.store.settings().watches)
+            return any(map(watchtemplates.scans, self.store.settings().watches))
         every = self.interval()
         if not every:
             return False
@@ -1066,11 +1114,19 @@ class Connector:
         """Run the owner's watches once."""
         async with self.lock:
             settings = self.store.settings()
-            watches = [watch for watch in settings.watches if watch.enabled]
+            watches = [watch for watch in settings.watches if watchtemplates.scans(watch)]
             if not watches:
-                raise ValueError("Add a watch first.")
+                raise ValueError(
+                    "No watch here scans: Run now runs a report."
+                    if any(watch.enabled for watch in settings.watches)
+                    else "Add a watch first."
+                )
             if self.busy():
-                raise ValueError("A scan is running already.")
+                raise ValueError(
+                    "Watch for you is writing a report: Scan now once it is done."
+                    if self.store.get("watch_report_pending")
+                    else "A scan is running already."
+                )
             self.retell_gaps()
             self.store.set("watch_scanned_at", str(time.time()))  # When the next one is due.
             self.store.set("watch_started_at", str(time.time()))
@@ -1122,7 +1178,8 @@ class Connector:
             oldest = time.time()
             for number, watch in enumerate(watches, 1):
                 since = self.watch_since(watch.what)
-                oldest = min(oldest, since or time.time() - LOOKBACK_HOURS * 3600)
+                lag = owed_hours(watch) * 3600
+                oldest = min(oldest, (since or time.time() - LOOKBACK_HOURS * 3600) - lag)
                 start = (
                     datetime.fromtimestamp(since).astimezone().isoformat(timespec="minutes")
                     if since
@@ -1131,8 +1188,10 @@ class Connector:
                 lines.append(
                     f"{number}. {watch.what}"
                     + (f" (use: {watch.how})" if watch.how else "")
-                    + f": new since {start}"
+                    + (self.owed_window(since, lag) if lag else f": new since {start}")
                 )
+                if (template := watchtemplates.of(watch)) and template.hint:
+                    lines[-1] += f"\n   How: {template.hint}"
                 partly = json.loads(self.store.get(f"watchpartial:{keys[number - 1]}") or "{}")
                 if tries := partly.get("tries"):
                     lines[-1] += (
@@ -1172,8 +1231,247 @@ class Connector:
         where it was last covered (as any scan), `note` first; after the scan under way, if one
         is (see due)."""
         self.store.set("watch_connection_note", note[:600])
-        if not self.busy() and any(watch.enabled for watch in self.store.settings().watches):
+        if not self.busy() and any(map(watchtemplates.scans, self.store.settings().watches)):
             await self.scan(by_owner=True)
+
+    # Ready-made watches (watchtemplates.py): Replies you owe's window, reports, reminders
+
+    def owed_lags(self, scanned: list[str]) -> dict[int, float]:
+        """This scan's Replies you owe watches (by number): how long, in seconds, a message
+        waits on the owner before it counts."""
+        by_key = {watch_key(watch.what): watch for watch in self.store.settings().watches}
+        return {
+            number: owed_hours(watch) * 3600.0
+            for number, key in enumerate(scanned, 1)
+            if (watch := by_key.get(key)) and owed_hours(watch)
+        }
+
+    @staticmethod
+    def owed_window(since: float, lag: float) -> str:
+        """A Replies you owe watch's window: its own, that long before, so a message counts
+        once it has waited that long on the owner."""
+        start = (since or time.time() - LOOKBACK_HOURS * 3600) - lag
+        clock = [
+            datetime.fromtimestamp(moment).astimezone().isoformat(timespec="minutes")
+            for moment in (start, time.time() - lag)
+        ]
+        return (
+            f": written between {clock[0]} and {clock[1]} (so waiting {length_words(lag)} or "
+            "more), and not answered by the owner since"
+        )
+
+    def tell_owed(self, owed: list[FoundItem], lags: dict[int, float]):
+        """Replies you owe, of what Chief of Staff brought the owner already (Slack handed it
+        over, an earlier scan did) and they still have not answered: one note, to them only."""
+        hours = length_words(max(lags.values()))
+        replies = f"{len(owed)} {'reply' if len(owed) == 1 else 'replies'}"
+        lines = [f"{replies} you owe, unanswered for {hours} or more:"]
+        for item in owed[:10]:
+            waited = epoch(item.when)
+            lines.append(
+                f"- {item.sender or item.source}: “{gist(item.text, 140)}”"
+                + (f" ({length_words(time.time() - waited)})" if waited else "")
+                + (f" · [Open]({item.link})" if item.link.startswith("https://") else "")
+            )
+        if len(owed) > 10:
+            lines.append(f"- and {len(owed) - 10} more")
+        self.note("replies", "\n".join(lines), f"{replies} you owe")
+
+    def note(self, template: str, text: str, alert: str):
+        """A ready-made watch's note to the owner, in Home's chat and as a notification: theirs
+        only (the Router never reads it as its own words, nor is it told elsewhere)."""
+        name = watchtemplates.TEMPLATES[template].name
+        router = self.runtime.router_id()
+        self.runtime.add_message(
+            router, "update", text, {"watch": template, "title": name}, unread=True
+        )
+        self.runtime.alert(alert, session_id=router, needs_action=False, title=name)
+
+    def report_key(self, watch: Watch) -> str:
+        """A ready-made watch's runs are kept by its template (a second watch of the same one by
+        its place among them too), not its words: edited, it is the same watch. What an earlier
+        build kept by its words is moved over (the later day and time of the two)."""
+        same = [w for w in self.store.settings().watches if w.template == watch.template]
+        place = next((n for n, w in enumerate(same) if w is watch), None)
+        if place is None:
+            place = next((n for n, w in enumerate(same) if w == watch), 0)
+        key = watch.template + (f":{place + 1}" if place else "")
+        old = watch_key(watch.what)
+        for before, after in MOVED_KEYS.items():
+            if (was := self.store.get(f"{before}:{old}")) is None:
+                continue
+            target = f"{after}:{key}"
+            have = self.store.get(target)
+            # A day (ISO) or a time (seconds): the later; a run's record: this build's first.
+            later = before != "watchreport" and (
+                have is None
+                or (float(was) > float(have) if before == "watchreportsince" else was > have)
+            )
+            if have is None or later:
+                self.store.set(target, was)
+            self.store.delete(f"{before}:{old}")
+        return key
+
+    def report_due(self) -> Watch | None:
+        """A report watch due now (its weekday time passed, its scheduled run not made today),
+        while the connector is free. Run now is no scheduled run: it takes no day's."""
+        if self.busy():
+            return None
+        moment = self.clock()
+        for watch in self.store.settings().watches:
+            if watchtemplates.kind(watch) != "report":
+                continue
+            slot = self.store.get(f"watchslot:{self.report_key(watch)}") or ""
+            if watchtemplates.report_due(watch, slot, moment):
+                return watch
+        return None
+
+    async def report(self, watch: Watch, by_owner: bool = False):
+        """Run a report watch once: the connector writes it from its tools (and, for a
+        Standup, the record's facts) and hands it in with report_watch."""
+        template = watchtemplates.of(watch)
+        if not template or template.kind != "report":
+            raise ValueError("Only a report runs now (Standup, Release readiness).")
+        async with self.lock:
+            if self.busy():
+                raise ValueError("Watch for you is at work: Run now once it is done.")
+            key = self.report_key(watch)
+            moment = self.clock()
+            if not by_owner:
+                # Its scheduled run of the day, made (or tried: one that fails is not tried
+                # again that day, so it never holds the scans back).
+                self.store.set(f"watchslot:{key}", moment.date().isoformat())
+            last = float(self.store.get(f"watchreportsince:{key}") or 0)
+            since = watchtemplates.report_since(last, moment)
+            started = time.time()
+            # A scan that never reported is over: this turn's failure is the report's.
+            self.store.delete("watch_pending")
+            pending = {"key": key, "what": watch.what, "template": template.id, "started": started}
+            self.store.set("watch_report_pending", json.dumps(pending))
+            lines = [
+                f"Report now: the owner's watch “{template.name}”: {watch.what}"
+                + (f" (use: {watch.how})" if watch.how else ""),
+                f"From {datetime.fromtimestamp(since).astimezone().isoformat(timespec='minutes')}"
+                " (the last one) until now.",
+                template.hint,
+            ]
+            if template.id == "standup":
+                lines.append(watchtemplates.standup_facts(self.runtime, since, started))
+            lines.append(prompts.CONNECTOR_REPORT)
+            try:
+                await self.send("report", "\n\n".join(lines), f"{template.name}: {watch.what}")
+            except Exception as exc:
+                self.report_failed(pending, str(exc) or type(exc).__name__)  # Said on its row.
+                raise
+        if by_owner:
+            self.runtime.publish_state()
+
+    def report_ended(self):
+        """A report whose turn ended without report_watch: said on its row."""
+        pending = json.loads(self.store.get("watch_report_pending") or "null")
+        if pending and not self.busy() and time.time() - pending["started"] > REPORT_GRACE:
+            self.report_failed(pending, "It ended without a report.")
+
+    def report_failed(self, pending: dict, reason: str):
+        self.store.delete("watch_report_pending")
+        record = {"at": now(), "posted": False, "failed": " ".join(reason.split())[:300]}
+        self.store.set(f"watchreport:{pending['key']}", json.dumps(record))
+        self.runtime.publish_state()
+
+    async def t_report_watch(self, params: ReportWatch, caller: str):
+        self.check(caller)
+        pending = json.loads(self.store.get("watch_report_pending") or "null")
+        if not pending:
+            raise ValueError("No report was asked for: report_watch answers a Report now job.")
+        self.store.delete("watch_report_pending")
+        text, problems = params.text.strip(), " ".join(params.problems.split())[:300]
+        key = pending["key"]
+        self.store.set(f"watchreportsince:{key}", str(pending["started"]))
+        record = {"at": now(), "posted": bool(text), "problems": problems}
+        self.store.set(f"watchreport:{key}", json.dumps(record))
+        if text:
+            name = watchtemplates.TEMPLATES[pending["template"]].name
+            self.note(pending["template"], text, f"{name} is ready")
+        self.runtime.publish_state()
+        return "Shown to the owner." if text else "Nothing shown: nothing to report."
+
+    def remind_unreviewed(self, force: bool = False) -> str:
+        """Unreviewed agent work: results that waited longer than its hours for the owner's
+        Accept, each told once (a later result of the same task again), in work hours; from
+        the record, every few minutes (`force`: now, whatever the hours). The note told."""
+        watch = next(
+            (w for w in self.store.settings().watches if w.enabled and w.template == "unreviewed"),
+            None,
+        )
+        if not watch:
+            return ""
+        settings = self.store.settings()
+        if not force and (
+            time.monotonic() - self.reminded < REMIND_EVERY
+            or not in_hours(settings.watch_hours, self.clock())
+        ):
+            return ""
+        self.reminded = time.monotonic()
+        late = [
+            (task, at)
+            for task, at in self.results_waiting()
+            if time.time() - at >= watch.waited * 3600
+            and self.store.get(f"unreviewed:{task['id']}") != str(at)
+        ]
+        key = self.report_key(watch)
+        record = json.loads(self.store.get(f"watchreport:{key}") or "{}") | {"checked": now()}
+        if late:
+            record |= {"told_at": now(), "told": len(late)}
+        self.store.set(f"watchreport:{key}", json.dumps(record))
+        if not late:
+            return ""
+        for task, at in late:
+            self.store.set(f"unreviewed:{task['id']}", str(at))
+        listed = ", ".join(
+            f"“{task['title']}” ({length_words(time.time() - at)})" for task, at in late[:6]
+        ) + (f" and {len(late) - 6} more" if len(late) > 6 else "")
+        text = (
+            f"{counted(len(late), 'result')} waited over {length_words(watch.waited * 3600)} "
+            f"for your review: {listed}. {'It is' if len(late) == 1 else 'They are'} under "
+            "Needs you."
+        )
+        self.note("unreviewed", text, text.split(":")[0])
+        return text
+
+    def results_waiting(self) -> list[tuple[dict, float]]:
+        """The results waiting for the owner's Accept (as Home's Needs you has them: on a row,
+        or on their draft's card), each with when it came."""
+        from .digest import needs
+
+        waiting = [
+            item["task"]
+            for item in needs(self.runtime).items
+            if item.get("task")
+            and item["task"]["status"] == "review"
+            and (item["kind"] == "card" or item.get("marker") == "review")
+        ]
+        found = []
+        for task in waiting:
+            row = self.store.one(
+                "SELECT max(ended_at) AS at FROM runs WHERE task_id=? AND status='succeeded'",
+                (task["id"],),
+            )
+            came = str((row["at"] if row else "") or task["updated_at"])
+            found.append((task, epoch(came)))
+        return found
+
+    def reports_view(self) -> dict:
+        """Settings' line on each ready-made watch that reports or reminds: when it last ran
+        and what came of it (none without such a watch)."""
+        pending = json.loads(self.store.get("watch_report_pending") or "null") or {}
+        shown = {}
+        for watch in self.store.settings().watches:
+            if watchtemplates.kind(watch) not in {"report", "record"}:
+                continue
+            key = self.report_key(watch)
+            record = json.loads(self.store.get(f"watchreport:{key}") or "{}")
+            shown[watch.what] = {**record, "running": pending.get("key") == key}
+        return shown
 
     def failed(self, message: str):
         """Its turn failed (Copilot gave up on it). A scan under way failed: Settings and the
@@ -1182,6 +1480,9 @@ class Connector:
         row. What it did not cover is read by the next scan that works, from where the last one
         covered it (as for a partial scan). The next one runs on a fresh conversation (send),
         at once after the first failure."""
+        if pending := json.loads(self.store.get("watch_report_pending") or "null"):
+            self.report_failed(pending, message)  # A report's: said on its row.
+            return
         if not self.store.get("watch_pending"):
             return  # Not a scan (an away notice, the owner's words): said in its timeline.
         self.store.delete("watch_pending")
@@ -1400,17 +1701,31 @@ class Connector:
             self.store.set("watch_methods", params.methods.strip()[:2000])
         new = 0
         answered = 0
+        # Replies you owe: what waited on the owner that long (a message is new to it then).
+        lags = self.owed_lags(scanned)
+        owed: list[FoundItem] = []
         for item in params.items:
             if item.owner_replied or later(item.owner_replied_at, item.when):
                 answered += 1  # The owner answered it already: nothing for them to do.
                 continue
             key = "watch:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
+            lag = lags.get(item.watch, 0)
+            written = epoch(item.when)
+            if lag and written and time.time() - written < lag:
+                continue  # Not owed yet: a later scan's window has it.
+            if lag:
+                if self.store.get(f"owed:{key}"):
+                    continue  # Handed over or told as owed already.
+                self.store.set(f"owed:{key}", now())
             text = "\n".join(
                 part
                 for part in (
                     f"Source: {item.source}" + (f" (watch {item.watch})" if item.watch else ""),
                     f"From: {item.sender}" if item.sender else "",
                     f"When: {item.when}" if item.when else "",
+                    f"Waiting on the owner for {length_words(time.time() - written)}, unanswered"
+                    if lag and written
+                    else "",
                     f"Link: {item.link}" if item.link else "",
                     self.thread_line(item.link),
                     # The watcher's own reading, not checked: the thread is what counts.
@@ -1427,9 +1742,15 @@ class Connector:
             slack_keys = [f"slack:{stamp}" for stamp in threads.slack_messages(item.link)]
             if any(self.store.one("SELECT id FROM triggers WHERE key=?", (k,)) for k in slack_keys):
                 self.store.add_trigger("watch", key, text[:4000])
+                if lag:
+                    owed.append(item)  # Brought to the owner already, still unanswered.
                 continue
             if await self.runtime.on_trigger("watch", [key, *slack_keys], text, display=display):
                 new += 1
+            elif lag:
+                owed.append(item)
+        if owed:
+            self.tell_owed(owed, lags)
         self.store.set(
             "watch_last",
             json.dumps(
@@ -1566,6 +1887,8 @@ class Connector:
             # sidebar say that, not "0 found".
             "connection_needed": self.runtime.accounts.for_watch(),
             "session_id": row["id"] if row else "",
+            # Ready-made watches that report or remind: their last run (only with one).
+            **({"reports": reports} if (reports := self.reports_view()) else {}),
             # What watches could not check, and no scan will: the newest first, for a week after
             # each was told (or grew), however long before that it was.
             "gaps": [
@@ -1771,6 +2094,8 @@ class Connector:
                 asked = asks_owner(m["text"])
             if m["kind"] not in {"assistant", "update"} or m["meta"].get("internal"):
                 continue
+            if m["meta"].get("watch"):
+                continue  # A ready-made watch's note: told already, asks nothing.
             answer = asked and m["kind"] == "assistant"
             if (
                 m["meta"].get("needs_action")
@@ -3328,6 +3653,12 @@ class Connector:
                 "Hand Chief of Staff what the scan found that needs the owner.",
                 ReportFound,
                 self.t_report_found,
+            ),
+            (
+                "report_watch",
+                "Hand Chief of Staff the report a Report now job asked for, for the owner only.",
+                ReportWatch,
+                self.t_report_watch,
             ),
             (
                 "report_owner_words",

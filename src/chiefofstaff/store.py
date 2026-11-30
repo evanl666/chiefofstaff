@@ -632,7 +632,9 @@ class Store:
                 return Settings.model_validate(kept, context=AS_SAVED)
 
     def save_settings(self, settings: Settings):
-        self.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (settings.model_dump_json(),))
+        # As an earlier version can read them too (Settings.stored).
+        value = settings.model_dump_json(context={"stored": True})
+        self.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (value,))
 
     @overload
     def get(self, key: str) -> str | None: ...

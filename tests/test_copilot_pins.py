@@ -302,13 +302,14 @@ async def every_role(machine) -> dict[str, str]:
 SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     "checker, created": (699, "a089fbe5e42c13409b02b96f0c7e30ccde7de55b97d784adb7fd7779bbb5daa5"),
     "checker, resumed": (663, "0fd3f07f25e389254270de251c11b316daef1c8069bf8da005aefd41033ea8e1"),
+    # 0.1.64: its report jobs (ready-made watches) and report_watch.
     "connector, created": (
-        3305,
-        "749debd4b4711a87ea03f7f4675156abe8e5541583afb4b23ba9c3ca08ba630f",
+        3509,
+        "73d6d7dd5583abb905874f4d2e2f79b0e8bc9fe96ece845e7b185fcf8a1c510e",
     ),
     "connector, resumed": (
-        3268,
-        "7de7c7ca881b3433aaf6f3b376e6b3e39294d797b7a426dd97300cbc2bc19dba",
+        3472,
+        "5ce38a4066ce41a1a832dc820096ae02af4f5852bfae1fc3c23e375521ecd9d8",
     ),
     "distill, created": (19394, "be90410d8b1f90d0044c94aa271be9e7a49651438ebc5d695e87728e513b17d0"),
     "distill, resumed": (19357, "738aa629e457b62abeb94d16cd7dd645c5666e5bb800448cd4586c7c6f1339b0"),
@@ -439,6 +440,7 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "rename_task": (677, "f53f147f83bb8cf3c1f82e207ffe1a90db2ba074f7db62c069caf2e006fc7feb"),
     "report": (5886, "5a0c96049013b9a595f5532e2fe398067d9227dd9d9372c3a40d1718ab59ab8c"),
     "report_found": (4054, "d7fa352a708e5d3607db879845609ca4126d2808a41eae4d82bb130b64453d43"),
+    "report_watch": (811, "d1771630d2b65abefa1010660794b16ac38bf95ef0806c27c8619a33096d72e9"),
     "report_notified": (1317, "fd87bcf8fd0eab4cbe3061bf0f2d8db958471602bf960f083873e7655d001e85"),
     "report_owner_replies": (
         1844,

@@ -1,0 +1,320 @@
+"""Ready-made watches (watchtemplates.py): one click adds one, each runs as its template says,
+and what they find reaches the owner only, never sent in their name."""
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from conftest import Harness, call_tool, settle
+from fastapi.testclient import TestClient
+
+from chiefofstaff import watchtemplates
+from chiefofstaff.models import Settings, Watch
+from chiefofstaff.store import Store
+from chiefofstaff.web import create_app
+
+TOKEN = "launch-token"
+ORIGIN = {"origin": "http://127.0.0.1:8765"}
+
+
+def ago(hours: float) -> str:
+    return (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+
+
+def notes(harness, template: str) -> list[str]:
+    return [
+        m["text"]
+        for m in harness.store.messages(harness.router_id)
+        if m["kind"] == "update" and (m["meta"] or {}).get("watch") == template
+    ]
+
+
+def test_ready_made_watches_are_saved_so_an_earlier_version_keeps_every_watch(tmp_path):
+    """0.1.63 refuses a watch with fields it does not know, and so would drop all of them: a
+    ready-made watch's own fields are kept beside the watches, which it leaves out alone."""
+    store = Store(tmp_path / "data")
+    mine = Watch(what="Mail from Acme legal", how="the mail MCP")
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    store.save_settings(Settings(watches=[mine, standup]))
+    saved = json.loads(store.one("SELECT value FROM settings WHERE id=1")["value"])
+    assert [sorted(watch) for watch in saved["watches"]] == [["enabled", "how", "what"]] * 2
+    assert saved["watch_kinds"] == {"1": {"template": "standup", "waited": 0, "at": "09:30"}}
+    store.cached = None
+    assert store.settings().watches == [mine, standup]
+    # The page reads one the owner wrote as before.
+    assert store.settings().model_dump()["watches"][0] == {
+        "what": "Mail from Acme legal", "how": "the mail MCP", "enabled": True,
+    }  # fmt: skip
+    with pytest.raises(ValueError, match="write the repository"):
+        Watch(what="Release readiness of owner/name", template="release")
+
+
+async def test_replies_you_owe_counts_a_message_once_it_waited_and_tells_what_it_brought_already(
+    tmp_path,
+):
+    owed = Watch(what="Slack asks I have not answered", template="replies", waited=4)
+    harness = Harness(tmp_path / "data", Settings(watches=[owed], watch_after_hours_minutes=0))
+    runtime = await harness.connect()
+    connector = runtime.connector
+    await connector.scan()
+    await settle(runtime)
+    row = connector.session()
+    sent = harness.session(row["id"]).sent[-1]
+    window = re.search(r"written between (\S+) and (\S+) \(so waiting 4 hours", sent)
+    assert window, sent
+    end = datetime.fromisoformat(window.group(2))
+    assert abs((datetime.now(UTC) - end).total_seconds() - 4 * 3600) < 120, "4 hours behind"
+    assert "How: In Slack" in sent, "the template's way to look"
+
+    def item(key: str, hours: float, text: str) -> dict:
+        link = f"https://acme.slack.com/archives/D0ANA/p{key}"
+        return {"key": link, "source": "slack", "sender": "Ana", "text": text, "link": link,
+                "when": ago(hours), "watch": 1}  # fmt: skip
+
+    young = item("1712345600000100", 1, "lunch?")
+    waited = item("1712345700000100", 5, "can you review my PR today?")
+    harness.store.add_trigger("slack", "slack:1712345800.000100", "the Slack source had it")
+    brought = item("1712345800000100", 6, "is the release out?")
+    found = await call_tool(runtime, "report_found", row["id"], items=[young, waited, brought])
+    assert found.text_result_for_llm.startswith("1 new item")
+    await settle(runtime)
+    router = harness.session(harness.router_id).sent[-1]
+    assert "can you review my PR today?" in router and "Waiting on the owner for 5 hours" in router
+    assert "lunch?" not in router, "not owed yet: a later window has it"
+    [note] = notes(harness, "replies")
+    assert note.startswith("1 reply you owe, unanswered for 4 hours or more:")
+    assert "Ana: “is the release out?” (6 hours)" in note
+    assert "is the release out?" not in router, "told to the owner, never to the Router"
+    assert not runtime.connector.router_asks(harness.store.messages(harness.router_id)), (
+        "a note asks nothing: not told again when the owner is away"
+    )
+    again = await call_tool(runtime, "report_found", row["id"], items=[waited, brought])
+    assert again.text_result_for_llm.startswith("0 new item")
+    assert len(notes(harness, "replies")) == 1, "each told once"
+
+
+async def test_a_report_runs_on_weekdays_at_its_time_and_reaches_the_owner_only(tmp_path):
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    monday = datetime(2026, 11, 30, 9, 45).astimezone()
+    assert watchtemplates.report_due(standup, "", monday)
+    assert not watchtemplates.report_due(standup, monday.date().isoformat(), monday), "once a day"
+    assert not watchtemplates.report_due(standup, "", monday.replace(hour=9, minute=0))
+    assert not watchtemplates.report_due(standup, "", monday - timedelta(days=1)), "a Sunday"
+    assert watchtemplates.report_since(0, monday) == monday.timestamp() - 3 * 86400, "Friday's"
+
+    harness = Harness(tmp_path / "data", Settings(watches=[standup]))
+    runtime = await harness.connect()
+    worker = json.loads(
+        (await call_tool(runtime, "spawn_worker", harness.router_id, title="Ship the notes",
+                         instructions="Ship the notes", why_new="test")).text_result_for_llm
+    )["session_id"]  # fmt: skip
+    await call_tool(runtime, "report", worker, status="done", summary="Shipped.")
+    connector = runtime.connector
+    assert connector.interval() == 0, "a report is not scanned for"
+    with pytest.raises(ValueError, match="No watch here scans"):
+        await connector.scan()
+    await connector.report(standup, by_owner=True)
+    await settle(runtime)
+    row = connector.session()
+    sent = harness.session(row["id"]).sent[-1]
+    assert "Report now: the owner's watch “Standup”: My standup" in sent
+    assert "- Finished: “Ship the notes”" in sent, "the record's facts"
+    assert "Done, Next and Blocked" in sent and "report_watch" in sent
+    assert connector.view()["reports"]["My standup"]["running"]
+    with pytest.raises(ValueError, match="at work"):
+        await connector.report(standup)
+    mine = Watch(what="DMs to me")
+    harness.store.save_settings(Settings(watches=[standup, mine]))
+    with pytest.raises(ValueError, match="writing a report"):
+        await connector.scan()  # Not "a scan is running".
+    harness.store.save_settings(Settings(watches=[standup]))
+
+    before = list(harness.session(harness.router_id).sent)
+    told = await call_tool(runtime, "report_watch", row["id"], text="**Done**\n- Shipped the notes")
+    assert told.text_result_for_llm == "Shown to the owner."
+    await settle(runtime)
+    assert notes(harness, "standup") == ["**Done**\n- Shipped the notes"]
+    assert harness.session(harness.router_id).sent == before, "the Router is told nothing"
+    assert ("Standup", "Standup is ready") in harness.notifications
+    shown = connector.view()["reports"]["My standup"]
+    assert shown["posted"] and not shown["running"]
+    again = await call_tool(runtime, "report_watch", row["id"], text="again")
+    assert again.result_type == "failure", "one report for each Report now"
+
+    harness.session(row["id"]).emit("session.idle")
+    await settle(runtime)
+    await connector.report(standup)
+    await settle(runtime)
+    runtime.worker_failed(harness.store.session(row["id"]), "The model is unavailable")
+    assert connector.view()["reports"]["My standup"]["failed"] == "The model is unavailable"
+    assert not connector.view()["failed"], "not a scan's failure"
+
+
+async def test_unreviewed_agent_work_reminds_once_for_each_result(tmp_path):
+    watch = Watch(what="Results waiting", template="unreviewed", waited=24)
+    harness = Harness(tmp_path / "data", Settings(watches=[watch]))
+    runtime = await harness.connect()
+    titles = ("Fix the login test", "Bump the SDK")
+    for title in titles:
+        worker = json.loads(
+            (await call_tool(runtime, "spawn_worker", harness.router_id, title=title,
+                             instructions=title, why_new="test")).text_result_for_llm
+        )["session_id"]  # fmt: skip
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+    connector = runtime.connector
+    assert connector.remind_unreviewed(force=True) == "", "not a day yet"
+    harness.store.execute(
+        "UPDATE runs SET ended_at=? WHERE task_id IN (SELECT id FROM tasks WHERE title=?)",
+        (ago(30), titles[0]),
+    )
+    told = connector.remind_unreviewed(force=True)
+    assert told == (
+        "1 result waited over 24 hours for your review: “Fix the login test” (30 hours). It is "
+        "under Needs you."
+    )
+    assert notes(harness, "unreviewed") == [told]
+    assert connector.remind_unreviewed(force=True) == "", "told once"
+    assert connector.view()["reports"]["Results waiting"]["told"] == 1
+
+
+def test_one_click_adds_a_ready_made_watch_with_the_owners_repository(tmp_path):
+    def factory(store, bus):
+        from conftest import FakeClient, FakeSlackMcp, FakeTokens
+
+        from chiefofstaff.runtime import Runtime
+        from chiefofstaff.sources.slack import SlackSource
+
+        async def notifier(title, text):
+            pass
+
+        runtime = Runtime(store, bus, backend_factory=lambda s: FakeClient(), notifier=notifier)
+        runtime.slack = SlackSource(store, runtime, tokens=FakeTokens(""), mcp=FakeSlackMcp())
+        return runtime
+
+    Store(tmp_path / "data").add_trigger(
+        "github", "github:ci:acme/api#7@abc:passed", "CI on acme/api#7 passed"
+    )
+    app = create_app(tmp_path / "data", TOKEN, 8765, runtime_factory=factory)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as http:
+        assert http.post("/api/auth", json={"token": TOKEN}, headers=ORIGIN).status_code == 200
+        http.headers.update({"X-Chief-Key": TOKEN, **ORIGIN})
+        release = http.get("/api/watches/templates/release").json()
+        assert release["what"].startswith("Release readiness of acme/api:")
+        assert (release["template"], release["at"]) == ("release", "16:00")
+        added = http.post("/api/watches/templates/standup").json()
+        [watch] = added["settings"]["watches"]
+        assert (watch["template"], watch["at"]) == ("standup", "09:30")
+        again = http.post("/api/watches/templates/standup")
+        assert again.status_code == 400 and "already" in again.json()["detail"]
+        assert http.get("/api/watches/templates/nope").status_code == 404
+        ran = http.post("/api/watches/run", json={"what": "Mail from nobody"})
+        assert ran.status_code == 400, "only a saved watch runs"
+
+
+async def jobs_of(harness, connector, rounds: int) -> list[str]:
+    """What Watch for you was given at each round, each scan as long as the watches' pace (one
+    is due again at the next round), its turn over before the next."""
+    runtime = connector.runtime
+    jobs = []
+    for _ in range(rounds):
+        harness.store.set("watch_scanned_at", "0")
+        await connector.tick()
+        await settle(runtime)
+        row = connector.session()
+        session = harness.session(row["id"])
+        sent = session.sent[-1] if session.sent else ""
+        jobs.append(
+            "report" if "Report now" in sent else "scan" if "Scan now" in sent else "nothing"
+        )
+        session.sent.clear()
+        session.emit("session.idle")
+        await settle(runtime)
+    return jobs
+
+
+async def test_reports_due_take_turns_with_long_scans(tmp_path, monkeypatch):
+    """Review (high): `tick` ran a due scan before a due report, and a scan as long as the
+    watches' pace (one minute here) left one due at every round: a Standup due at 09:30 came at
+    the end of the workday. A due report and a due scan now take turns, so neither waits for the
+    other to run out."""
+    mine = Watch(what="DMs to me")
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    release = Watch(what="Release readiness of acme/api", template="release", at="09:30")
+    settings = Settings(
+        watches=[mine, standup, release], watch_minutes=1, watch_after_hours_minutes=1,
+        watch_hours="00:00-23:59",
+    )  # fmt: skip
+    harness = Harness(tmp_path / "data", settings)
+    runtime = await harness.connect()
+    connector = runtime.connector
+    monkeypatch.setattr(connector, "clock", lambda: datetime(2026, 11, 30, 10, 0).astimezone())
+    assert await jobs_of(harness, connector, 5) == ["report", "scan", "report", "scan", "scan"]
+
+
+async def test_run_now_keeps_the_days_scheduled_report_and_new_words_do_not_run_it_again(
+    tmp_path, monkeypatch
+):
+    """Review (medium): Run now marked the day's report as run (no 9:30 Standup after a Run now
+    at 9:00), and the mark was the words' (edited, it ran again that day). The scheduled slot is
+    marked by scheduled runs only, by the watch's template, not its words."""
+    from chiefofstaff.connector import watch_key
+
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    harness = Harness(tmp_path / "data", Settings(watches=[standup]))
+    runtime = await harness.connect()
+    connector = runtime.connector
+    now = {"at": datetime(2026, 11, 30, 9, 0).astimezone()}
+    monkeypatch.setattr(connector, "clock", lambda: now["at"])
+
+    async def idle():
+        await settle(runtime)
+        harness.session(connector.session()["id"]).emit("session.idle")
+        await settle(runtime)
+
+    await connector.report(standup, by_owner=True)  # Run now, at 9:00.
+    await idle()
+    assert connector.report_due() is None, "not 9:30 yet"
+    now["at"] = datetime(2026, 11, 30, 9, 45).astimezone()
+    assert connector.report_due() == standup, "Run now did not take 9:30's"
+    await connector.tick()
+    await idle()
+    assert connector.report_due() is None, "9:30's ran"
+    edited = standup.model_copy(update={"what": "My standup, in three lines"})
+    harness.store.save_settings(Settings(watches=[edited]))
+    assert connector.report_due() is None, "the same watch, its words edited: run already"
+    # A day an earlier build marked by the words: taken as this day's, once.
+    now["at"] = datetime(2026, 12, 1, 9, 45).astimezone()
+    harness.store.set(f"watchreportday:{watch_key(edited.what)}", "2026-12-01")
+    assert connector.report_due() is None
+
+
+def test_a_kind_from_a_newer_version_is_kept_and_its_watch_waits(tmp_path):
+    """Review (medium): the ready-made watches' kinds were read all or nothing: one a newer
+    version wrote (a sixth template, a field this version lacks) dropped every kind, so the
+    Standup's words were scanned for, and the next save lost them. Each is read on its own; one
+    this version can't run is kept as it is, its watch waiting (not scanned), and saved back."""
+    store = Store(tmp_path / "data")
+    kinds = {
+        "0": {"template": "standup", "waited": 0, "at": "09:30"},
+        "1": {"template": "unreviewed", "waited": 24, "at": "", "tone": "brief"},
+        "2": {"template": "meetings", "waited": 0, "at": "08:00", "agenda": True},
+    }
+    words = ["My standup", "Results waiting", "Prepare my meetings", "DMs to me"]
+    raw = {"watches": [{"what": what, "how": "", "enabled": True} for what in words],
+           "watch_kinds": kinds}  # fmt: skip
+    store.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(raw),))
+    store.cached = None
+    standup, unreviewed, newer, mine = store.settings().watches
+    assert (standup.template, standup.at) == ("standup", "09:30")
+    assert (unreviewed.template, unreviewed.waited) == ("unreviewed", 24)
+    assert watchtemplates.kind(newer) == "newer" and not watchtemplates.scans(newer), (
+        "never scanned for its words"
+    )
+    assert watchtemplates.scans(mine)
+    assert newer.model_dump()["kept"] == kinds["2"], "the page says so"
+    store.save_settings(store.settings())
+    assert (
+        json.loads(store.one("SELECT value FROM settings WHERE id=1")["value"])["watch_kinds"]
+        == kinds
+    ), "saved back as it was"
