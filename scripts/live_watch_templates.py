@@ -130,8 +130,17 @@ class Run:
             if m["kind"] == "update" and (m.get("meta") or {}).get("watch") == template
         ]
 
+    async def free(self):
+        """Watch for you done with its last job (its turn ends a moment after it reported)."""
+
+        async def idle():
+            return not (await self.app.get("/api/state"))["connector"]["scanning"]
+
+        await wait_for("Watch for you free", idle, 300, self.app)
+
     async def report(self, watch: dict, template: str) -> str:
         """Run now, and the report it hands in (or why it failed)."""
+        await self.free()
         before = len(await self.notes(template))
         await self.app.post("/api/watches/run", {"what": watch["what"]})
 
@@ -185,6 +194,7 @@ async def wt2(run: Run):
 
 async def wt3(run: Run):
     await run.add("replies", how="the glean_search tool of the glean MCP server")
+    await run.free()
     state = await run.app.get("/api/state")
     before = state["connector"]["last"].get("at", "")
     await run.app.post("/api/watch/scan")

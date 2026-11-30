@@ -1104,7 +1104,11 @@ class Connector:
                     else "Add a watch first."
                 )
             if self.busy():
-                raise ValueError("A scan is running already.")
+                raise ValueError(
+                    "Watch for you is writing a report: Scan now once it is done."
+                    if self.store.get("watch_report_pending")
+                    else "A scan is running already."
+                )
             self.retell_gaps()
             self.store.set("watch_scanned_at", str(time.time()))  # When the next one is due.
             self.store.set("watch_started_at", str(time.time()))

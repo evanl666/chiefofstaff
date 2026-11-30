@@ -124,6 +124,11 @@ async def test_a_report_runs_on_weekdays_at_its_time_and_reaches_the_owner_only(
     assert connector.view()["reports"]["My standup"]["running"]
     with pytest.raises(ValueError, match="at work"):
         await connector.report(standup)
+    mine = Watch(what="DMs to me")
+    harness.store.save_settings(Settings(watches=[standup, mine]))
+    with pytest.raises(ValueError, match="writing a report"):
+        await connector.scan()  # Not "a scan is running".
+    harness.store.save_settings(Settings(watches=[standup]))
 
     before = list(harness.session(harness.router_id).sent)
     told = await call_tool(runtime, "report_watch", row["id"], text="**Done**\n- Shipped the notes")
