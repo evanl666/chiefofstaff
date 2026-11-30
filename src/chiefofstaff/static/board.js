@@ -355,7 +355,8 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   // Its turn is over, and a command it left running for this task (a dev server) goes on.
   if (worker.background && active === task.id) return at("running", "background", "Waiting for background process");
   // Blocked on workers it works with, not on the owner (E157): their result or message wakes it.
-  if (task.waits_on) return at("monitoring", "watching", `Waiting for ${task.waits_on}`);
+  // That is what its row and card say (`peer`), over a PR or thread it follows too.
+  if (task.waits_on) return { ...at("monitoring", "watching", `Waiting for ${task.waits_on}`), peer: true };
   // Waiting on something registered for this task: whatever its worker does meanwhile.
   if (checkBack) return at("monitoring", "check-back", "");
   // Its worker is on another task: this one waits its turn when it was not taken up yet, or when
@@ -364,6 +365,8 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   // (it may be delivered, or wait on the owner).
   const on = activeTitle ? `“${activeTitle}”` : "another task";
   if (working(worker) && (task.result || task.follow_up)) return at("monitoring", "turn", `Up next: following up after ${on}`);
+  // Its worker said whom it waits for (E139): that, over a PR or thread it follows too.
+  if (worker.status === "idle" && /^waiting for /i.test(worker.activity || "")) return { ...at("monitoring", "watching", `W${worker.activity.slice(1)}`), peer: true };
   if (watching.length || obligationsOf(task).length) return at("monitoring", "watching", monitorWhy(task, now));
   if (["queued", "starting"].includes(worker.status)) return at("monitoring", "queued", "");
   if (working(worker)) {
@@ -373,7 +376,7 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   // Its worker was stopped on another task: this one comes once the owner says go on there.
   if (task.started === false && stoppedTitle) return at("monitoring", "turn", `Up next: after you say Go on to “${stoppedTitle}”`);
   if (worker.status === "waiting" && active === task.id) return at("monitoring", "waiting", "It waits for your answer on a card under Needs you");
-  if (/^waiting for /i.test(worker.activity || "")) return at("monitoring", "watching", `W${worker.activity.slice(1)}`);
+  if (/^waiting for /i.test(worker.activity || "")) return { ...at("monitoring", "watching", `W${worker.activity.slice(1)}`), peer: true };
   // Its worker is not at work and it waits on nothing: soon a report or a nudge; long quiet,
   // its worker is asked where it stands, and if that brings nothing, the owner decides.
   const quiet = hours(task.active_at || task.updated_at, now);

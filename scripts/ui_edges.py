@@ -14484,7 +14484,8 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
     limit" when it goes on by itself then; "Claude can go on tomorrow at 11:11 AM · weekly
     limit" when the owner decides, said on its card too), a check-back on another day (its day
     said), a worker it waits for, and a PR it keeps moving (what its merge waits on). 1440 and
-    390 px, light and dark (browser-shots/waiting/)."""
+    390 px, light and dark (browser-shots/waiting/). WAITING_CLOCK="22:30": seen at that time of
+    day (tonight, or tomorrow night once it is past), the page's clock set to it."""
     shots = Path(os.environ.get("WAITING_SHOTS", SHOTS / "waiting"))
     shots.mkdir(parents=True, exist_ok=True)
     store = runtime.store
@@ -14495,7 +14496,24 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
     await runtime.settings_changed(old, on)
     shepherd.control.ensure()
     folder = Path(tempfile.mkdtemp(prefix="cos-ui-waiting-", dir=store.directory.parent))
-    now = time.time()
+    # The moment it is seen at; every seed is ahead of the server's own clock (nothing of them
+    # goes on by itself meanwhile).
+    seen = datetime.now(UTC).astimezone()  # (Local time.)
+    if clock := os.environ.get("WAITING_CLOCK", ""):
+        hour, minute = (int(part) for part in clock.split(":"))
+        seen = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if seen < datetime.now(UTC):
+            seen += timedelta(days=1)
+    now = seen.timestamp()
+
+    def local(days: int, hours: int) -> float:
+        """A time of day `days` after the day it is seen on, in local time (from its midnight:
+        "tomorrow at 1:00 PM" at any time of day)."""
+        midnight = seen.replace(hour=0, minute=0, second=0, microsecond=0)
+        return (midnight + timedelta(days=days, hours=hours)).timestamp()
+
+    claude_resets = int(local(1, 13))
+    nightly_at = local(1, 7)
     added_agents = []
     seeded: dict[str, tuple[str, str]] = {}
 
@@ -14511,7 +14529,7 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
     for index, (title, facts, goes_on) in enumerate((
         ("QA64 translate the docs", {"agent": "codex", "resets_at": int(now + 3 * 3600),
                                      "rate": False, "window": "5-hour limit"}, True),
-        ("QA64 draft the release notes", {"agent": "claude", "resets_at": int(now + 26 * 3600),
+        ("QA64 draft the release notes", {"agent": "claude", "resets_at": claude_resets,
                                           "rate": False, "window": "weekly limit"}, False),
     ), start=1):  # fmt: skip
         session_id, task_id = make(index, title, "waiting")
@@ -14525,10 +14543,13 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
             store.set(f"goonat:{task_id}", str(facts["resets_at"]))
         runtime.update_session(session_id, status="waiting")
     _, nightly = make(3, "QA64 watch the nightly deploy")
-    tomorrow = datetime.now(UTC) + timedelta(hours=26)
+    tomorrow = datetime.fromtimestamp(nightly_at, UTC)
     store.set(f"checkback:{nightly}", json.dumps({"at": tomorrow.isoformat(),
                                                    "what": "the nightly deploy"}))  # fmt: skip
-    _, webhook = make(4, "QA64 wire the billing webhook")
+    # It opened its PR, then said it waits for a teammate (E157): the teammate is its line.
+    hooked, webhook = make(4, "QA64 wire the billing webhook")
+    own_pr = "github:acme/shop#52"
+    runtime.follow(hooked, [own_pr], task_id=webhook, asked=[own_pr])
     store.set(f"peerwait:{webhook}", "“QA64 build the API”")
     session_id, kept = make(5, "QA64 speed up the search index", "done")
     target = "github:acme/shop#51"
@@ -14561,18 +14582,19 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
             context = await browser.new_context(
                 viewport={"width": width, "height": 900}, color_scheme=scheme
             )
+            if clock:
+                await context.clock.set_fixed_time(seen)
             page = await context.new_page()
             page.on("pageerror", lambda error: failures.append(str(error)))
             await page.goto(f"{BASE}/#token={TOKEN}")
             await expect(page.locator("#application")).to_be_visible()
             codex = await when(page, now + 3 * 3600)
-            claude = await when(page, now + 26 * 3600)
+            claude = await when(page, claude_resets)
+            nightly_when = await when(page, nightly_at)
             expected = {
                 "QA64 translate the docs": f"Codex continues {codex} · 5-hour limit",
                 "QA64 draft the release notes": f"Claude can go on {claude} · weekly limit",
-                "QA64 watch the nightly deploy": re.compile(
-                    r"^(tomorrow|[A-Z][a-z]{2}) at \d{1,2}:\d{2}\s?[AP]M: the nightly deploy$"
-                ),
+                "QA64 watch the nightly deploy": f"{nightly_when}: the nightly deploy",
                 "QA64 wire the billing webhook": "Waiting for “QA64 build the API”",
                 "QA64 speed up the search index": (
                     "shop#51 · Merges when ready: waiting for an approval of this commit."
@@ -14585,7 +14607,15 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
                     cut = await why.evaluate("n => n.scrollWidth > n.clientWidth + 1")
                     assert not cut, (title, scheme, "its line is cut")
             await expect(row(page, "QA64 translate the docs")).to_contain_text("Paused")
-            assert claude.startswith("tomorrow at "), claude
+            # Its PR is on hover, not its line.
+            webhook_why = row(page, "QA64 wire the billing webhook").locator(".row-line .why")
+            await expect(webhook_why).to_have_attribute(
+                "data-tip", re.compile(r"shop#52: waiting for review")
+            )
+            assert claude.startswith("tomorrow at ") and nightly_when.startswith("tomorrow at "), (
+                claude,
+                nightly_when,
+            )
             # Its card, shown whole: why and until when there too (it said only its progress).
             await tab(page, "needs")
             paused = row(page, "QA64 draft the release notes")
@@ -14593,7 +14623,7 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
             await expect(paused.locator(".task-body .reason")).to_have_text(
                 f"Claude can go on {claude} · weekly limit"
             )
-            resets = await when(page, now + 26 * 3600, "resetTime")
+            resets = await when(page, claude_resets, "resetTime")
             await expect(paused.get_by_role("button", name=f"Go on at {resets}")).to_be_visible()
             for section, name in (("needs", "needs"), ("tasks-monitoring", "tasks")):
                 await tab(page, name)
@@ -14611,6 +14641,7 @@ async def round_waiting_lines(runtime, browser, failures: list[str]):
                 runtime.tasks.move(task_id, "cancelled", progress="Seeded for the round.")
             runtime.update_session(session_id, status="idle")
         store.unfollow(target)
+        store.unfollow(own_pr)
         store.delete(f"mergewhy:{target}")
         for name in added_agents:
             runtime.agents.pop(name, None)

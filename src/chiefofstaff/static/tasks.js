@@ -1238,11 +1238,12 @@ export function waitWords(task, worker, phase) {
     // What it waits for and what wakes it, each thing it waits on (one it cannot read now is
     // said so: its card says why).
     const unreadable = new Set(task.watch_unreadable || []);
-    // On its card, in a line: for what, on what, how long quiet.
+    // On its card, in a line: for what, on what, how long quiet. Waiting for a worker it works
+    // with, that is its line (what it follows, on hover, and its chips).
     const bits = monitorBits(task);
-    if (bits) text = [bits.first.unknown ? `${bits.label}: status unknown` : `${bits.what} ${bits.what === "Following" ? "" : "on "}${bits.label}`, bits.quiet].filter(Boolean).join(" · ");
+    if (bits && !phase.peer) text = [bits.first.unknown ? `${bits.label}: status unknown` : `${bits.what} ${bits.what === "Following" ? "" : "on "}${bits.label}`, bits.quiet].filter(Boolean).join(" · ");
     // The first line says the first one's state: not said again under it (bug E62).
-    const waits = (item) => (item === bits?.first ? "" : item.unknown ? ": status unknown" : item.waiting_for ? `: waiting for ${item.waiting_for}` : "");
+    const waits = (item) => (item === bits?.first && !phase.peer ? "" : item.unknown ? ": status unknown" : item.waiting_for ? `: waiting for ${item.waiting_for}` : "");
     // When GitHub was last read, of a run it cannot be read now (bug E59).
     const read = (item) => (item.read_error && item.last_check ? ` (last read ${spelled(ago(item.last_check))} ago)` : "");
     help = [text, ...obligationsOf(task).map((item) => `${item.label || item.key}${waits(item)}${unreadable.has(item.key) ? " (can't read it now)" : ""}${item.trigger ? `\n  ${item.trigger}${read(item)}` : ""}`)].join("\n");
@@ -1288,10 +1289,10 @@ function nextWords(iso) {
 }
 // A row's second line: its reason (what it waits on, what it came to, why it needs the owner)
 // and its latest progress beside it.
-function rowLine(task, worker, phase) {
+export function rowLine(task, worker, phase) {
   const why = rowWhy(task, worker, phase);
   const latest = rowLatest(task, worker, phase);
-  const watched = !phase.kept && ["watching", "delivered", "mergeable"].includes(phase.marker) ? monitorBits(task) : null;
+  const watched = !phase.kept && !phase.peer && ["watching", "delivered", "mergeable"].includes(phase.marker) ? monitorBits(task) : null;
   const kept = !watched && phase.kept && task.shepherd && why.text ? task.shepherd : null;
   const tip = (text, help) => (help && help !== text ? `${text}\n${help}` : text || undefined);
   const parts = watched
@@ -1316,7 +1317,8 @@ function rowLine(task, worker, phase) {
 function rowFoot(task, worker, phase, shown = false) {
   const delivered = deliveryNote(task) || "";
   if (shown) return el("div", { class: "row-foot" }, workerRef(worker || closedWorkers().find((item) => item.id === task.session_id), task.title, task.id), delivered);
-  const watched = ["watching", "delivered", "mergeable"].includes(phase.marker) ? monitorBits(task) : null;
+  // (When what it follows is read is said beside it: not under a line about a worker it waits for.)
+  const watched = !phase.peer && ["watching", "delivered", "mergeable"].includes(phase.marker) ? monitorBits(task) : null;
   const { list } = deliverableChips(task, phase);
   const extra = list.length > 2 ? el("span", { class: "more-made", text: `+${list.length - 2}`, "data-tip": "Show it all to see every one" }) : "";
   const waiting = ownerChips(task, worker, phase);
