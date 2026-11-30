@@ -292,3 +292,93 @@ def test_every_read_is_by_a_key_or_an_index(harness):
             sql,
             plan,
         )
+
+
+def old_requests(harness, workers: list[str], count: int) -> list[str]:
+    """`count` requests of a month ago in three parts each, on these workers in turn: what the
+    background read reads, a chunk at a time."""
+    store, router = harness.store, harness.router_id
+    old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+    first = (store.value("SELECT max(id) FROM messages") or 0) + 1
+    serial = 0xE000000 + (store.value("SELECT count(*) FROM tasks") or 0)
+    tasks, messages, kv, requests = [], [], {}, []
+    for number in range(count):
+        request = str(first + number)
+        messages.append((first + number, router, "owner", f"Old job {request}.", "{}", old))
+        made = []
+        for index in range(3):
+            task, serial = f"t{serial:07x}", serial + 1
+            worker = workers[(number + index) % len(workers)]
+            tasks.append((task, worker, f"Old job {request} part {index}", "done", old, old, old))
+            kv[f"req:{task}"] = request
+            if made:
+                kv[f"with:{task}"] = json.dumps([made[-1]])
+            made.append(task)
+        kv[f"reqtasks:{request}"] = json.dumps(made)
+        requests.append(request)
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO tasks(id, session_id, title, status, created_at, updated_at, ended_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            tasks,
+        )
+        store.db.executemany(
+            "INSERT INTO messages(id, session_id, kind, text, meta, created_at) VALUES "
+            "(?,?,?,?,?,?)",
+            messages,
+        )
+        store.db.executemany("INSERT INTO kv(key, value) VALUES (?,?)", list(kv.items()))
+    return requests
+
+
+async def test_the_background_read_of_past_teams_reads_no_worker_and_gives_no_face(
+    harness, monkeypatch
+):
+    """0.1.64's CI (a large history): each part of a past team cost the background read its
+    worker's row and its color (two reads), and on its worker's first sight two writes, for
+    workers no page showed; its chunks took half as long again. A chunk now reads as often
+    whatever its parts, and writes nothing; a past team's parts keep their colors apart, and
+    its page gives its workers theirs, the same as everywhere."""
+    from chiefofstaff.teams import FACES
+
+    runtime = await harness.connect()
+    store = harness.store
+    workers = [str(uuid4()) for _ in range(12)]
+    for number, worker in enumerate(workers):
+        store.create_session(worker, "worker", f"Old worker {number}", "idle")
+    few, many = old_requests(harness, workers, 5), old_requests(harness, workers, 25)
+    lite = runtime.teams_lite
+    asked: list[tuple[str, str]] = []
+    for name in ("find_session", "session", "get"):
+        real = getattr(store, name)
+        monkeypatch.setattr(
+            store,
+            name,
+            lambda key, *rest, real=real, name=name: asked.append((name, key)) or real(key, *rest),
+        )
+    statements: list[str] = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        changes = store.db.total_changes
+        lite.read_all(few)
+        read_few, statements[:] = len(statements), []
+        lite.read_all(many)
+        read_many = len(statements)
+        written = store.db.total_changes - changes
+    finally:
+        store.db.set_trace_callback(None)
+    assert read_many == read_few, (read_few, read_many)
+    assert written == 0 and not store.keys("face:")
+    assert not asked, asked[:6]
+    # Past teams: their parts' colors apart, from the palette, none given (no page shows them).
+    shown = lite.past(limit=40)["teams"]
+    assert len(shown) == 30 and store.db.total_changes == changes and not store.keys("face:")
+    for team in shown:
+        colors = [member["color"] for member in team["members"]]
+        assert len(set(colors)) == len(colors) and set(colors) <= set(FACES), colors
+    # Its page shows them: each worker its own color from then on.
+    team = lite.find(shown[0]["id"])
+    assert [m["color"] for m in team["members"]] == [
+        runtime.teams.face({"id": m["session"]}) for m in team["members"]
+    ]
+    assert len(store.keys("face:")) == 3

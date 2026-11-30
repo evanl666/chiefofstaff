@@ -62,8 +62,8 @@ CHUNK = 400
 # Requests read at a time while every request is read (in the background on a large data
 # folder: the first snapshot reads only the requests it shows).
 WARM_CHUNK = 250
-# Part colors by the order parts joined: neighbours apart, the plainest last (none a status's hue).
-# A team's parts take the palette's colors in turn, as workers do.
+# A part's color is its worker's (teams.faces); one an earlier part has, or none, takes the next
+# one free (none a status's hue).
 PALETTE = FACES
 TEAM_ID = re.compile(r"^team-(\d+)-(t[0-9a-f]{7})$")
 SEEN_KEY = re.compile(r"^[0-9a-z]{1,32}$")
@@ -412,18 +412,23 @@ class TeamsLite:
                 teams.append(team)
         return teams
 
-    def colors(self, sessions: list[str]) -> list[str]:
-        """Each part's color: its worker's own (the same everywhere, teams.face), unless an
-        earlier part of the team has it; then the next one none of them has."""
-        used: list[str] = []
-        for index, session_id in enumerate(sessions):
-            row = self.store.find_session(session_id) or {"id": session_id}
-            color = self.runtime.teams.face(row)
-            if color in used or not color:
-                free = [face for face in PALETTE if face not in used]
-                color = free[0] if free else PALETTE[index % len(PALETTE)]
-            used.append(color)
-        return used
+    def paint(self, teams: list[dict], give: bool = True):
+        """Each part's color as a page shows it: its worker's own (teams.faces, the same
+        everywhere) unless an earlier part has it, else the next one free. Only teams shown
+        give workers theirs (`give`): never a read of teams (the background one reads every
+        past request), nor Past teams' rows, which show no colors."""
+        faces = self.runtime.teams.faces(
+            [member["session"] for team in teams for member in team["members"]], give=give
+        )
+        for team in teams:
+            used: list[str] = []
+            for index, member in enumerate(team["members"]):
+                color = faces.get(member["session"], "")
+                if color in used or not color:
+                    free = [face for face in PALETTE if face not in used]
+                    color = free[0] if free else PALETTE[index % len(PALETTE)]
+                used.append(color)
+                member["color"] = color
 
     def team(
         self,
@@ -456,7 +461,6 @@ class TeamsLite:
         goal = goal_name(request_text, titles)
         names = part_names(titles, goal)
         marks = avatars(names)
-        colors = self.colors([tasks[now_on]["session_id"] for now_on, _ in parts])
         part_of = {task: chain[0] for _, chain in parts for task in chain}
         members = []
         for index, (now_on, chain) in enumerate(parts):
@@ -475,7 +479,8 @@ class TeamsLite:
                     "set_aside": bool(links.get(f"setaside:{now_on}")),
                     "name": names[index],
                     "avatar": marks[index],
-                    "color": colors[index],
+                    # (Its color: as a page shows it, paint.)
+                    "color": "",
                     "moved_out": {
                         "task": moved["id"],
                         "title": moved["title"],
@@ -615,6 +620,7 @@ class TeamsLite:
             team["looked"] = marks.get(f"teamlook:{team['id']}") or ""
             team["news"] = news.get(team["id"])
         teams.sort(key=lambda team: int(team["request"]["id"]), reverse=True)
+        self.paint(teams[::-1])
         self.memo = (key, (teams, past))
         return teams, past
 
@@ -837,6 +843,7 @@ class TeamsLite:
         )
         if team is None:
             raise LookupError("No such team.")
+        self.paint([team])
         marks = self.kv([f"teamseen:{team['id']}", f"teamlook:{team['id']}"])
         return {
             **team,
@@ -1304,6 +1311,7 @@ class TeamsLite:
             found += entry.teams
             if len(found) >= limit:
                 break
+        self.paint(found, give=False)
         seen = self.kv([f"teamseen:{team['id']}" for team in found])
         more = len(rows) == PAST_READ or len(found) >= limit
         return {

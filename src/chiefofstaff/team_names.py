@@ -95,7 +95,9 @@ def wide(char: str) -> bool:
 
 
 def columns(text: str) -> int:
-    return sum(2 if wide(char) else 1 for char in text)
+    """Its width: a wide character two columns (counted at once: every past team's names are
+    found in the background read)."""
+    return len(text) + len(WIDE.findall(text))
 
 
 def clusters(text: str) -> list[str]:
