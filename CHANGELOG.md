@@ -7,8 +7,8 @@ line in its history.
 
 - **Who a worker works with, at the top of its chat.** A worker's chat no longer has a *Notes*
   tab (it said little): what it and other workers told, asked and answered each other is a line
-  each in *Work*, in time order, its own answers included (*Answered QA checklist: …*); click it
-  for the words and *Open*. At the top of its history, *Works with 3 workers · Release notes
+  each in *Work*, in time order, both ways (*QA checklist asked this worker: …*, *Answered QA
+  checklist: …*); click it for the words and *Open*. At the top of its history, *Works with 3 workers · Release notes
   waits on this worker* opens to a small map: this worker in the middle, the workers it
   exchanged messages with or waits on (or that wait on it) around it, from any request, five
   and then *+N*, each with its status and agent. Each line is named for what passed last, with

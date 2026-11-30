@@ -47,7 +47,7 @@ from .policy import within
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
 from .sources.github import NO_ACCESS, diff_lines, snippet
 from .sources.slack import unread_line
-from .store import ago_minutes, now
+from .store import RECORD_KINDS, ago_minutes, now
 from .task_actions import (
     RUN_GOING,
     covers,
@@ -3643,7 +3643,8 @@ class Tools:
             return await self.read_terminal_session(params)
         entries = []
         steps, last_step = 0, ""
-        for message in self.store.messages(row["id"])[-200:]:
+        shown = [m for m in self.store.messages(row["id"]) if m["kind"] not in RECORD_KINDS]
+        for message in shown[-200:]:
             if message["kind"] == "tool":
                 steps, last_step = steps + 1, message["text"]
                 continue

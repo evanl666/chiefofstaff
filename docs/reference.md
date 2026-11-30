@@ -366,8 +366,9 @@ other's chats by a short name from their first task (*Token Scout*; change it in
 name*), with a face: its first character in a color of its own (workers started together never
 share one; a team's part has its part's face, as on the team page). A worker's chat has *Work*
 (everything), *Tools* (its steps) and *Reports*. What it and other workers told, asked and
-answered each other, its own answers included, is a line each in *Work*, in its place (*↔ QA
-checklist asked: Which flags ship on by default?*); click it for the words and *Open*. In the
+answered each other is a line each in *Work*, in its place: theirs (*↔ QA checklist asked this
+worker: Which flags ship on by default?*) and its own (*Told …*, *Asked …*, *Answered …*); click
+it for the words and *Open*. In the
 Router chat several such messages in a row are one line (*↔ 5 team messages · 1 waiting 9 min*),
 opening to the last three.
 

@@ -755,7 +755,7 @@ async def this_round(runtime, browser, failures: list[str]):
                               "client")).to_be_visible(timeout=5000)  # fmt: skip
     # In a worker's chat (0.1.64): a line in its Work that opens to the words; no Notes tab.
     await page.locator("#session-list .item", has_text="Opt-out client").click()
-    told = page.locator("#timeline > .event.peer-msg", has_text="Filter opt-outs told it:")
+    told = page.locator("#timeline > .event.peer-msg", has_text="Filter opt-outs told this worker:")
     await expect(told).to_be_visible()
     await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(["Work", "Tools", "Reports"])
     await told.locator("button.line").click()
@@ -5486,7 +5486,7 @@ async def worker_relations_seeded(runtime) -> dict:
     """Owner, 0.1.64: workers that tell, ask and answer each other, and wait on each other. 1:
     one peer from another request (asked, answered, told), its name in Chinese. 2: a request in
     four parts, a team: it got the API's word and result, QA asked it something, the release
-    notes wait on it; an intro note from before 0.1.64 with a worker's id in it. 3: six peers,
+    notes wait on it; its intro note as stored before 0.1.64 (a worker's id in it). 3: six peers,
     two waits, its messages with them all beyond its chat's first page."""
     import teams_scene
 
@@ -5547,11 +5547,10 @@ async def worker_relations_seeded(runtime) -> dict:
     working(ui, "Building the cart page")
     say(ui, "Starting on the cart page with the frozen endpoints.", "$ npm run dev")
     await ask(qa, ui, "Which feature flags ship on by default in v2?")
-    # A note from before 0.1.64: its text named the worker by id.
-    runtime.add_message(ui, "notice", f"“QA checklist: checkout v2” (worker:{qa[:8]}) now works "
-                        "at the same time as you, on another part of the same request.",
-                        {"peer": qa, "title": "QA checklist: checkout v2",
-                         "session_id": qa})  # fmt: skip
+    # Its intro note as a database from before 0.1.64 holds it: the worker's id in its text.
+    [intro] = [m for m in store.messages(ui) if m["meta"].get("peer") == qa]
+    store.execute("UPDATE messages SET text=? WHERE id=?",
+                  (intro["text"].replace("”", f"” (worker:{qa[:8]})", 1), intro["id"]))  # fmt: skip
     working(qa, "Writing the checklist")
 
     # 3. Six peers: five drawn, then +1; two waits.
@@ -5580,14 +5579,25 @@ async def worker_relations_seeded(runtime) -> dict:
     # A long day after: its messages with them all before its chat's latest page.
     for number in range(410):
         runtime.add_message(launch, "assistant", f"Timeline step {number} drafted.")
+    # 4. Two that work beside each other: the draft done, the review gets its result.
+    teams_scene.owner_request(runtime, "Write the v2 guide and review it as it is written.")
+    draft, draft_task = await start("Docs draft: the v2 guide")
+    review, _ = await start("Docs review: the v2 guide", works_with=[draft_task])
+    working(draft, "Writing the guide")
+    working(review, "Reviewing as it goes")
+    await tool("report", draft, status="done", summary="The guide is in docs/v2.md.\n\n"
+               "It covers the new endpoints and the cart page.")  # fmt: skip
     await settle(runtime)
     runtime.publish_state()
     return {"viewer": viewer, "planner": planner, "api": api, "ui": ui, "qa": qa,
             "notes": notes, "ui_task": ui_task, "launch": launch, "faq": faq,
-            "analytics": analytics, "invites": invites}  # fmt: skip
+            "analytics": analytics, "invites": invites, "draft": draft,
+            "review": review}  # fmt: skip
 
 
 SELECT = "import('/static/session.js').then((m) => m.select(%s))"
+# A worker's id as tools take it ("worker:1a2b3c4d"): never where the owner reads.
+RAW_WORKER_ID = re.compile(r"\bworker:[0-9a-f]{8}\b")
 # What moves inside the map now (nothing, ever).
 MAP_MOVES = """() => document.getAnimations()
   .filter((a) => a.playState === "running" && a.effect?.target?.closest?.("#worker-map"))
@@ -5642,11 +5652,22 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
         rows = page.locator("#timeline > .event.peer-msg")
         await expect(rows).to_have_count(3)
         await expect(rows.locator(".what")).to_have_text([
-            re.compile(rf"^{re.escape(names['planner'])} asked: I'm building"),
+            re.compile(rf"^{re.escape(names['planner'])} asked this worker: I'm building"),
             re.compile(rf"^Answered {re.escape(names['planner'])}: Yes: any same-origin"),
             re.compile(rf"^Told {re.escape(names['planner'])}: The loader"),
         ])  # fmt: skip
         assert {text for text, _ in await page.locator("#timeline").evaluate(FACES_SEEN)} == {"规"}
+        # On a phone, "规划… asked: …" in sight; "this worker" read aloud and in its tooltip.
+        asked = rows.first
+        object_width = await asked.locator(".what .object").evaluate(
+            "node => node.getBoundingClientRect().width"
+        )
+        assert (object_width <= 1) == (width < 600), (stem, object_width)
+        await expect(
+            asked.get_by_role("button", name=re.compile(r"^\S.* asked this worker: I'm building"))
+        ).to_have_count(1)
+        tip = await asked.locator(".what").get_attribute("title") or ""
+        assert "asked this worker: I'm building" in tip, tip
         await page.screenshot(path=shots / f"case1-{stem}-folded.png")
         await toggle.click()
         await expect(box.locator(".wmap-grid.solo")).to_be_visible()
@@ -5693,8 +5714,11 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
             seen = await node.evaluate(FACE_OF)
             assert tuple(seen) == parts[seeded[key]], (key, seen, parts)
         assert len({parts[seeded[key]][1] for key in ("api", "qa", "notes")}) == 3
-        # No worker's id anywhere it reads.
-        assert "worker:" not in await page.locator("#main").inner_text()
+        # No worker's id anywhere it reads; its intro note once (from before 0.1.64, its id gone).
+        seen = await page.locator("#main").inner_text()
+        assert not RAW_WORKER_ID.search(seen), RAW_WORKER_ID.search(seen)
+        intro = page.locator("#timeline > *", has_text="now works at the same time as you")
+        await expect(intro).to_have_count(1)
         found = await box.evaluate(OVERFLOWS)
         assert not found, (stem, found)
         await box.screenshot(path=shots / f"case2-{stem}-map.png")
@@ -5785,6 +5809,69 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
     assert not errors, errors
     await context.close()
     log("Worker relations: the owner's fold holds, per worker; one-character faces on Home")
+
+    # Review, 0.1.64. A delivered result names its task on its line, its words whole when open.
+    context, page, errors = await worker_chat(browser, seeded["review"])
+    finished = page.locator("#timeline > .event.peer-msg.delivered")
+    await expect(finished.locator(".what")).to_have_text(
+        "Docs draft finished “Docs draft: the v2 guide”: The guide is in docs/v2.md."
+    )
+    await finished.locator("button.line").click()
+    await expect(finished.locator(".peer-words .markdown")).to_have_text(re.compile(
+        r"^“Docs draft: the v2 guide” finished “Docs draft: the v2 guide”:\s*The guide is in "
+        r"docs/v2\.md\.\s*It covers the new endpoints and the cart page\.$"
+    ))  # fmt: skip
+    # Its map, as its peer stands: the draft goes on with a question for the owner (waiting on
+    # them); told by the task and session events alone, the review idle all along.
+    runtime.update_session(seeded["review"], status="idle", activity="")
+    node = page.locator(f'#worker-map .wmap-node[data-peer="{seeded["draft"]}"] .wmap-state')
+    await page.locator("#worker-map .wmap-toggle").click()
+    await expect(node).to_have_text(re.compile(r"^(done|waiting on you)"))
+    seen = await node.inner_text()
+    task = runtime.tasks.current(seeded["draft"])
+    runtime.task_actions.publish(runtime.tasks.move(task["id"], "running", reason="follow-up"))
+    runtime.update_session(seeded["draft"], status="working", activity="Adding an index")
+    await expect(node).to_have_text(re.compile(r"^running"), timeout=10000)
+    assert seen != await node.inner_text()
+    # Its line's name from Tools: back to Work, the message open in sight.
+    await page.locator("#worker-tabs [role=tab]", has_text="Tools").click()
+    await page.locator(f'#worker-map .wmap-label[data-peer="{seeded["draft"]}"]').click()
+    await expect(page.locator("#worker-tabs [aria-selected=true]")).to_have_text("Work")
+    await expect(finished).to_be_in_viewport(timeout=10000)
+    await expect(finished).to_have_class(re.compile(r"\bopen\b"))
+    assert not errors, errors
+    await context.close()
+    # A closed worker whose words with another are before its chat's latest page: its map with
+    # its chat, drawn as its first messages are (nothing comes in after).
+    for number in range(410):
+        runtime.add_message(seeded["faq"], "assistant", f"FAQ entry {number} written.")
+    await runtime.workers.close(seeded["faq"])
+    await settle(runtime)
+    runtime.publish_state()
+    context, page, errors = await worker_chat(browser, seeded["launch"])
+    first_drawn = await page.evaluate(
+        """(id) => new Promise(async (resolve) => {
+          const timeline = document.querySelector("#timeline");
+          const seen = [];
+          const watch = new MutationObserver(() => {
+            if (timeline.children.length && !seen.length) {
+              seen.push(!document.querySelector("#worker-map").hidden);
+            }
+          });
+          watch.observe(timeline, { childList: true });
+          const m = await import("/static/session.js");
+          await m.select(id);
+          watch.disconnect();
+          resolve([seen, !document.querySelector("#worker-map").hidden]);
+        })""",
+        seeded["faq"],
+    )
+    assert first_drawn == [[True], True], first_drawn
+    await expect(page.locator("#worker-map .wmap-sum")).to_have_text("Launch plan")
+    assert not errors, errors
+    await context.close()
+    log("Worker relations: a result names its task; its map as its peers stand; from any tab; "
+        "a closed worker's too")  # fmt: skip
 
     # Less motion: nothing in it moves, before or after a jump.
     context, page, errors = await worker_chat(browser, seeded["launch"], reduced_motion="reduce")

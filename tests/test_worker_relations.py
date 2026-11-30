@@ -46,6 +46,38 @@ async def test_its_own_answer_is_a_line_in_its_chat_and_the_router_copy_is_one(h
     assert not runtime.store.session(scout)["unread"]
 
 
+async def test_its_own_answer_record_reaches_no_agent(harness):
+    """Review, 0.1.64: the record of its answer is the owner's to read only. The Router's
+    read_session lists it as on v0.1.63 (a step, no "reply"); the Watchdog's packet, a search
+    for a worker and the brief of its work for another agent leave it out; and no agent is
+    given its words but the asker (its answer, as before)."""
+    from chiefofstaff.watchdog import review_packet
+
+    runtime = await harness.connect()
+    router = harness.router_id
+    scout = await spawn(runtime, router, "Token scout")
+    writer = await spawn(runtime, router, "Token writer")
+    question = await question_of(runtime, writer, scout, "Read or write scope?")
+    answer = "Scope zebracorn-read only."
+    await call_tool(runtime, "answer_session", scout, question_id=question, answer=answer)
+    assert [m["kind"] for m in harness.store.messages(scout)].count("reply") == 1
+    read = await call_tool(runtime, "read_session", router, session_id=scout)
+    told = read.text_result_for_llm
+    assert "reply:" not in told and answer not in told, told
+    packet = review_packet(runtime.store.session(scout), harness.store.messages(scout), ["x"], 0)
+    assert answer not in packet, packet
+    assert not runtime.workers.find("zebracorn")
+    brief = await runtime.handoff_summary(runtime.store.session(scout), "codex")
+    assert answer not in brief, brief
+    given = {
+        key: "\n".join(str(sent) for sent in session.sent)
+        for key, session in harness.client.sessions.items()
+    }
+    has_it = [key for key, sent in given.items() if answer in sent]
+    writer_key = harness.store.get(f"copilot:{writer}") or writer
+    assert has_it == [writer_key], (has_it, writer_key)
+
+
 async def test_exchanges_count_every_message_with_each_worker_by_kind_and_latest(harness):
     """By worker, newest first: how many messages passed (both ways), of which kinds, and the
     latest; with a worker of another request too; never the Router's answers."""

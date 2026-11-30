@@ -48,6 +48,9 @@ THREAD_TTL = 3 * 86400
 SETTINGS_FRESH = 2.0
 # A session's newest messages read when no mark or limit is given.
 MESSAGES_SHOWN = 400
+# Messages kept only for the owner to read in a chat, never given to an agent (no prompt) nor
+# read back to one (read_session): a worker's own answer to another's question ("reply").
+RECORD_KINDS = frozenset({"reply"})
 LAST_ID = 2**63 - 1
 
 

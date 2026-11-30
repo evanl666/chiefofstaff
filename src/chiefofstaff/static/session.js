@@ -583,8 +583,9 @@ export async function select(sessionId, { task = "" } = {}) {
   const loading = { id: viewed, held: [] };
   if (viewed) {
     state.loading = loading;
-    // Who a worker works with, read with its messages: drawn with them, nothing moves after.
-    const mapped = loadPeers(byId(viewed)?.role === "worker" ? viewed : "");
+    // Who a worker works with (open or closed), read with its messages: drawn with them,
+    // nothing moves after.
+    const mapped = loadPeers(current()?.role === "worker" ? viewed : "");
     try {
       messages = await api(`/api/sessions/${viewed}/messages?limit=${PAGE}`);
     } catch (error) {
@@ -845,6 +846,8 @@ function showUnsent(record) {
 // A message of this chat (a line of the map above it): in sight, opened and lit a moment; earlier
 // messages, a page at a time, until it is there.
 export async function showMessageInTimeline(messageId) {
+  // From Tools or Reports, where its lines are not shown: on Work, where they are.
+  if (workerTab.tab !== "work" && current()?.role === "worker") setWorkerTab(current().id, "work");
   const find = () => $("#timeline").querySelector(`:scope > [data-id="${messageId}"]`);
   let node = find();
   for (let pages = 0; !node && pages < 25 && (await loadEarlier()); pages += 1) node = find();
@@ -1248,8 +1251,9 @@ function updateWorkerTabs() {
   if (part && !timeline.querySelector(`:scope > ${part}`)) timeline.append(el("p", { class: "tab-empty empty-hint", text: TAB_EMPTY[workerTab.tab] }));
 }
 // What it and another worker told, asked or answered each other, in its place in its work: one
-// line ("↔ HowBook launch asked: can the viewer…"), that opens to the words, with Open; its own
-// answers too ("Answered …"). As peers.exchange reads them for the map above (workermap.js).
+// line ("↔ HowBook launch asked this worker: can the viewer…"; its own "Told …", "Asked …",
+// "Answered …"), that opens to the words, with Open. As peers.exchange reads them for the map
+// above (workermap.js), and in its words ("waits on this worker").
 function peerLineOf(message) {
   const meta = message.meta || {};
   const text = message.text || "";
@@ -1260,13 +1264,16 @@ function peerLineOf(message) {
   if (message.kind === "ask" && worker(meta.target)) return line(meta.target, "out", "asked", "Asked ", "");
   if (message.kind === "reply" && meta.target) return line(meta.target, "out", "answered", "Answered ", "");
   if (message.kind !== "inbound") return null;
-  if (meta.told_by) {
-    // A result it finished: its first line names the task, the rest is the result.
-    const body = meta.finished ? text.split("\n").slice(1).join("\n") || text : text;
-    return meta.finished ? line(meta.told_by, "in", "delivered", "", " finished", body) : line(meta.told_by, "in", "told", "", " told it", body);
+  if (meta.told_by && meta.finished) {
+    // A result it finished ("“X” finished “Its task”:" then the result): its line names the
+    // task and says the result's start; open, all of it, as it came.
+    const [head, ...rest] = text.split("\n");
+    const task = head.match(/ finished “(.+)”:\s*$/)?.[1] || "";
+    return line(meta.told_by, "in", "delivered", "", task ? ` finished “${task}”` : " finished", text, { summary: rest.join("\n").trim() || text });
   }
-  if (meta.asked_by && worker(meta.asked_by)) return line(meta.asked_by, "in", "asked", "", " asked", text, { question: meta.question || "" });
-  if (meta.answered_by && worker(meta.answered_by)) return line(meta.answered_by, "in", "answered", "", " answered");
+  if (meta.told_by) return line(meta.told_by, "in", "told", "", " told this worker");
+  if (meta.asked_by && worker(meta.asked_by)) return line(meta.asked_by, "in", "asked", "", " asked this worker", text, { question: meta.question || "" });
+  if (meta.answered_by && worker(meta.answered_by)) return line(meta.answered_by, "in", "answered", "", " answered this worker");
   return null;
 }
 const closedWorker = (id) => (state.snapshot?.closed || []).some((item) => item.id === id);
@@ -1274,7 +1281,7 @@ function peerMessage(message, full) {
   const found = peerLineOf(message);
   if (!found) return full;
   const name = labelOf(found.id);
-  const said = `${found.post}: ${firstLine(found.text)}`;
+  const said = `${found.post}: ${firstLine(found.summary ?? found.text)}`;
   const content = el(
     "div",
     { class: "peer-words" },
@@ -1285,7 +1292,13 @@ function peerMessage(message, full) {
   line.classList.add("peer-msg");
   Object.assign(line.dataset, { peer: found.id, rel: found.rel, dir: found.dir, at: message.created_at || "" });
   const what = line.querySelector(".what");
-  what.replaceChildren(...[found.pre ? el("span", { class: "pre", text: found.pre }) : null, el("span", { class: "who", text: name }), el("span", { class: "said", text: said })].filter(Boolean));
+  // From another worker: " this worker" a span of its own, read by a screen reader always and
+  // shown but on a narrow window ("Checkout API told: …"; its tooltip says it whole).
+  const [verb, object] = found.post.endsWith(" this worker") ? [found.post.slice(0, -12), " this worker"] : [found.post, ""];
+  const words = el("span", { class: "said" }, verb, object ? el("span", { class: "object", text: object }) : null, `: ${firstLine(found.summary ?? found.text)}`);
+  what.replaceChildren(...[found.pre ? el("span", { class: "pre", text: found.pre }) : null, el("span", { class: "who", text: name }), words].filter(Boolean));
+  // Its name for a screen reader: the whole line, the same at every width.
+  line.querySelector(":scope > .row > button.line")?.setAttribute("aria-label", `${found.pre}${name}${said}`);
   what.before(avatar(found.id));
   return line;
 }
