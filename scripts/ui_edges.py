@@ -5579,11 +5579,20 @@ async def worker_relations_seeded(runtime) -> dict:
     # A long day after: its messages with them all before its chat's latest page.
     for number in range(410):
         runtime.add_message(launch, "assistant", f"Timeline step {number} drafted.")
+    # 4. Two that work beside each other: the draft done, the review gets its result.
+    teams_scene.owner_request(runtime, "Write the v2 guide and review it as it is written.")
+    draft, draft_task = await start("Docs draft: the v2 guide")
+    review, _ = await start("Docs review: the v2 guide", works_with=[draft_task])
+    working(draft, "Writing the guide")
+    working(review, "Reviewing as it goes")
+    await tool("report", draft, status="done", summary="The guide is in docs/v2.md.\n\n"
+               "It covers the new endpoints and the cart page.")  # fmt: skip
     await settle(runtime)
     runtime.publish_state()
     return {"viewer": viewer, "planner": planner, "api": api, "ui": ui, "qa": qa,
             "notes": notes, "ui_task": ui_task, "launch": launch, "faq": faq,
-            "analytics": analytics, "invites": invites}  # fmt: skip
+            "analytics": analytics, "invites": invites, "draft": draft,
+            "review": review}  # fmt: skip
 
 
 SELECT = "import('/static/session.js').then((m) => m.select(%s))"
@@ -5800,6 +5809,69 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
     assert not errors, errors
     await context.close()
     log("Worker relations: the owner's fold holds, per worker; one-character faces on Home")
+
+    # Review, 0.1.64. A delivered result names its task on its line, its words whole when open.
+    context, page, errors = await worker_chat(browser, seeded["review"])
+    finished = page.locator("#timeline > .event.peer-msg.delivered")
+    await expect(finished.locator(".what")).to_have_text(
+        "Docs draft finished “Docs draft: the v2 guide”: The guide is in docs/v2.md."
+    )
+    await finished.locator("button.line").click()
+    await expect(finished.locator(".peer-words .markdown")).to_have_text(re.compile(
+        r"^“Docs draft: the v2 guide” finished “Docs draft: the v2 guide”:\s*The guide is in "
+        r"docs/v2\.md\.\s*It covers the new endpoints and the cart page\.$"
+    ))  # fmt: skip
+    # Its map, as its peer stands: the draft goes on with a question for the owner (waiting on
+    # them); told by the task and session events alone, the review idle all along.
+    runtime.update_session(seeded["review"], status="idle", activity="")
+    node = page.locator(f'#worker-map .wmap-node[data-peer="{seeded["draft"]}"] .wmap-state')
+    await page.locator("#worker-map .wmap-toggle").click()
+    await expect(node).to_have_text(re.compile(r"^(done|waiting on you)"))
+    seen = await node.inner_text()
+    task = runtime.tasks.current(seeded["draft"])
+    runtime.task_actions.publish(runtime.tasks.move(task["id"], "running", reason="follow-up"))
+    runtime.update_session(seeded["draft"], status="working", activity="Adding an index")
+    await expect(node).to_have_text(re.compile(r"^running"), timeout=10000)
+    assert seen != await node.inner_text()
+    # Its line's name from Tools: back to Work, the message open in sight.
+    await page.locator("#worker-tabs [role=tab]", has_text="Tools").click()
+    await page.locator(f'#worker-map .wmap-label[data-peer="{seeded["draft"]}"]').click()
+    await expect(page.locator("#worker-tabs [aria-selected=true]")).to_have_text("Work")
+    await expect(finished).to_be_in_viewport(timeout=10000)
+    await expect(finished).to_have_class(re.compile(r"\bopen\b"))
+    assert not errors, errors
+    await context.close()
+    # A closed worker whose words with another are before its chat's latest page: its map with
+    # its chat, drawn as its first messages are (nothing comes in after).
+    for number in range(410):
+        runtime.add_message(seeded["faq"], "assistant", f"FAQ entry {number} written.")
+    await runtime.workers.close(seeded["faq"])
+    await settle(runtime)
+    runtime.publish_state()
+    context, page, errors = await worker_chat(browser, seeded["launch"])
+    first_drawn = await page.evaluate(
+        """(id) => new Promise(async (resolve) => {
+          const timeline = document.querySelector("#timeline");
+          const seen = [];
+          const watch = new MutationObserver(() => {
+            if (timeline.children.length && !seen.length) {
+              seen.push(!document.querySelector("#worker-map").hidden);
+            }
+          });
+          watch.observe(timeline, { childList: true });
+          const m = await import("/static/session.js");
+          await m.select(id);
+          watch.disconnect();
+          resolve([seen, !document.querySelector("#worker-map").hidden]);
+        })""",
+        seeded["faq"],
+    )
+    assert first_drawn == [[True], True], first_drawn
+    await expect(page.locator("#worker-map .wmap-sum")).to_have_text("Launch plan")
+    assert not errors, errors
+    await context.close()
+    log("Worker relations: a result names its task; its map as its peers stand; from any tab; "
+        "a closed worker's too")  # fmt: skip
 
     # Less motion: nothing in it moves, before or after a jump.
     context, page, errors = await worker_chat(browser, seeded["launch"], reduced_motion="reduce")
