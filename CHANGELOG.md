@@ -51,6 +51,15 @@ The Watchdog asks every stalled worker again.
   it, failed on it too. Such a task is not called stalled, the value is logged once, and the
   others are asked. The UI checks' seed now writes real times.
 
+Slack thread conversations keep their task.
+
+- **A Slack thread given to a task while it was being read stays that task's.** The Router
+  gave the message you reacted to to a task while Chief of Staff was reading its thread; that
+  read, once done, put the conversation back as it was before, with no task: no ack, and
+  nothing the task asked you was posted there. It now keeps what changed meanwhile, also while
+  your reaction is checked before the ack. Python 3.11's timing made it likely (the UI tests
+  failed there every time), but it could happen on any version.
+
 ## 0.1.63 (2026-11-29)
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only

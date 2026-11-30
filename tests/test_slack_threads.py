@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import time
+from typing import Any
 
 import pytest
 from conftest import FakeSlackMcp, Harness, call_tool, settle
@@ -133,6 +134,81 @@ async def make_world(
 
 def sent_to(world: World, session_id: str) -> str:
     return "\n".join(world.harness.session(session_id).sent)
+
+
+def slow_thread_reads(world: World) -> tuple[asyncio.Event, asyncio.Event]:
+    """Slack's reads of a thread wait, once begun (`reading`), until `go` is set."""
+    reading, go = asyncio.Event(), asyncio.Event()
+    mcp: Any = world.harness.mcp
+    web, call = mcp.web, mcp.call
+
+    async def slow_web(method, **params):
+        if method == "conversations.replies":
+            reading.set()
+            await go.wait()
+        return await web(method, **params)
+
+    async def slow_call(name, arguments):
+        if name == "slack_read_thread":
+            reading.set()
+            await go.wait()
+        return await call(name, arguments)
+
+    mcp.web, mcp.call = slow_web, slow_call
+    return reading, go
+
+
+async def test_a_task_given_the_message_while_its_thread_is_read_keeps_it(world):
+    """ui_edges round_slack_threads on Python 3.11: the Router gave the handed-over message to
+    a task while the conversation's first read of its thread was still under way. That read,
+    once done, saved the conversation as it was before: no task, so no ack, and the task's
+    questions were never asked there. A read keeps what changed meanwhile."""
+    reading, go = slow_thread_reads(world)
+    note = world.workspace.post(SELF_DM, OWNER, "Look into why the nightly export is slow")
+    await world.hand_over(note)
+    world.runtime.conversations.next_read.clear()
+    first = asyncio.create_task(world.runtime.conversations.tick())  # Woken by the hand-over.
+    await asyncio.wait_for(reading.wait(), 5)
+    worker = await world.spawn(note, ack="Got it: I'll profile the nightly export.")
+    go.set()
+    await asyncio.wait_for(first, 5)
+    await world.round()
+    conv = world.runtime.conversations.get(SELF_DM, note["ts"])
+    assert conv["task"] == worker["task_id"] and conv["read"], conv
+    assert world.thread(note)[1:] == [f"{HEADER}Got it: I'll profile the nightly export."]
+    await world.ask(worker)
+    await world.round()
+    assert world.thread(note)[-1].startswith(f"{HEADER}Which format?\n1. CSV\n")
+
+
+async def test_what_changed_while_the_reaction_was_checked_is_kept(world, monkeypatch):
+    """The same with the ack: its worker's reply went out in the thread at once while the
+    owner's reaction was being checked again. The ack, posted, kept that, so no "Done" line
+    follows its worker's own reply there."""
+    note = world.workspace.post(SELF_DM, OWNER, "Count the export rows")
+    await world.hand_over(note)
+    slack, checking, go = world.runtime.slack, asyncio.Event(), asyncio.Event()
+    still_theirs = slack.still_theirs
+
+    async def slow(*args, **kwargs):
+        checking.set()
+        await go.wait()
+        return await still_theirs(*args, **kwargs)
+
+    monkeypatch.setattr(slack, "still_theirs", slow)
+    worker = await world.spawn(note, ack="On it.")
+    world.runtime.conversations.next_read.clear()
+    first = asyncio.create_task(world.runtime.conversations.tick())
+    await asyncio.wait_for(checking.wait(), 5)
+    world.runtime.conversations.replied(SELF_DM, note["ts"], "1,204,331 rows.")
+    go.set()
+    await asyncio.wait_for(first, 5)
+    assert world.runtime.conversations.get(SELF_DM, note["ts"])["replied_at"]
+    await call_tool(world.runtime, "report", worker["session_id"], status="done",
+                    summary="1,204,331 rows in last night's export.")  # fmt: skip
+    world.harness.session(worker["session_id"]).emit("session.idle")
+    await world.round(2)
+    assert world.thread(note)[1:] == [f"{HEADER}On it."], "its worker replied there itself"
 
 
 async def test_the_owners_note_is_acknowledged_asked_and_answered_by_number(world):
