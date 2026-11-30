@@ -985,7 +985,7 @@ ul.watch-list .watch-template { grid-column: 1 / -1; display: grid; gap: 4px; fo
 ul.watch-list .watch-template .muted { color: var(--soft); }
 ul.watch-list .watch-runs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 dialog ul.watch-list label.when { display: inline-flex; align-items: center; gap: 6px; font-size: var(--small); }
-dialog ul.watch-list .watch-template input { width: auto; min-height: 26px; padding: 2px 6px; font-size: var(--small); }
+dialog ul.watch-list .watch-template input { width: auto; min-height: 28px; padding: 2px 6px; font-size: var(--small); }
 dialog ul.watch-list .watch-template input.at { width: 9.5em; }
 dialog ul.watch-list .watch-template input.waited { width: 4.5em; }
 ul.watch-list .watch-last { color: var(--soft); }

@@ -46,7 +46,7 @@ def test_ready_made_watches_are_saved_so_an_earlier_version_keeps_every_watch(tm
     assert store.settings().model_dump()["watches"][0] == {
         "what": "Mail from Acme legal", "how": "the mail MCP", "enabled": True,
     }  # fmt: skip
-    with pytest.raises(ValueError, match="name the repository"):
+    with pytest.raises(ValueError, match="write the repository"):
         Watch(what="Release readiness of owner/name", template="release")
 
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Ready-made watches.** Settings → Connections → *Watches*, and a first run's Home, offer five
+  watches you add with one click and edit after: *Replies you owe* (Slack asks unanswered for 4
+  hours: a draft reply, or a note of what you still owe), *Unreviewed agent work* (a reminder
+  for each result waiting over a day for your Accept, from the record, no model), *Standup*
+  (written for you to post yourself, weekdays at 9:30 AM, with *Copy*), *Release readiness* (a
+  repository's open PRs, CI and changelog, weekdays at 4:00 PM) and *New issues on your repos*.
+  Each says what it checks, when it runs, what it does and what it needs; *Run now* runs a report.
+  None sends anything in your name: reports and notes are for you only, in Home's chat.
+
 ## 0.1.63 (2026-11-29)
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only

@@ -8,7 +8,8 @@ sent item's line on Home (browser-shots/send/); Monitoring's runs and Artifacts'
 Watch scans (browser-shots/qa7-life/); Your OK and Handled for you (browser-shots/qa8-approvals/);
 a busy worker's second worker: its line, its place in the sidebar, its row and chat, and its
 switch in Settings (browser-shots/fork/); Autopilot: its Settings line, Home's header, its card,
-its record (browser-shots/autopilot/).
+its record (browser-shots/autopilot/); ready-made watches: a first run's Home, Settings → Watches
+and their notes (browser-shots/watch-templates/).
 
 Fails on: horizontal scrolling; elements overflowing their card or overlapping each other;
 more than one main (filled) button per card or dialog footer; controls under 28 px tall or
@@ -2501,6 +2502,86 @@ async def autopilot_views(runtime, browser, quality: Quality):
     )
 
 
+async def watch_template_views(runtime, browser, quality: Quality):
+    """Ready-made watches (watchtemplates.js): a first run's Home with three to add, Settings →
+    Connections → Watches with all five added (what each checks, when, what it does, its last
+    run) and their notes on Home; 800 to 1440 px, light and dark (browser-shots/watch-templates/)."""
+    from chiefofstaff import watchtemplates
+    from chiefofstaff.models import Watch
+
+    folder = SHOTS / "watch-templates"
+    folder.mkdir(exist_ok=True)
+    store = runtime.store
+    router = store.get("router_id")
+    old = store.settings()
+    fresh = "0f0f0f0f-1111-4222-8333-444444444444"
+    store.create_session(fresh, "router", "Router", "idle")
+    store.set("router_id", fresh)
+    runtime.publish_state()
+    for scheme in ("light", "dark"):
+        context = await browser.new_context(
+            viewport={"width": 1280, "height": 900}, color_scheme=scheme, bypass_csp=True
+        )
+        page = await context.new_page()
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#home-welcome .watch-starters button")).to_have_count(
+            3, timeout=15000
+        )
+        for width in WIDTHS:
+            await page.set_viewport_size({"width": width, "height": 900})
+            await page.wait_for_timeout(150)
+            await page.screenshot(path=folder / f"quality-{width}-{scheme}-first-run.png")
+            await quality.check(page, f"watch starters {width} {scheme}", "#home-welcome")
+        await quality.contrast(page, f"watch starters {scheme}", "#home-welcome")
+        await context.close()
+    store.set("router_id", router)
+    watches = [
+        Watch.model_validate(watchtemplates.filled(template, store).model_dump()
+                             | ({"what": "Release readiness of acme/app: open PRs and CI"}
+                                if template.id == "release" else {})
+                             | ({"what": "New issues by others on acme/app"}
+                                if template.id == "issues" else {}))
+        for template in watchtemplates.TEMPLATES.values()
+    ]  # fmt: skip
+    new = old.model_copy(update={"watches": watches})
+    store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    runtime.connector.note(
+        "standup",
+        "**Done**\n- Fixed the flaky login test\n\n**Next**\n- The export PR",
+        "Standup is ready",
+    )
+    runtime.connector.note(
+        "unreviewed",
+        "1 result waited over 24 hours for your review: “Bump the SDK” (30 hours). It is under Needs you.",
+        "1 result waited",
+    )
+    for scheme in ("light", "dark"):
+        context = await browser.new_context(
+            viewport={"width": 1280, "height": 900}, color_scheme=scheme, bypass_csp=True
+        )
+        page = await context.new_page()
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        note = page.locator("#timeline .card.watch-note").last
+        await expect(note).to_be_visible(timeout=15000)
+        await quality.check(page, f"watch notes {scheme}", "#timeline")
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        await expect(dialog.locator("#watch-list li.templated")).to_have_count(5)
+        for width in WIDTHS:
+            await page.set_viewport_size({"width": width, "height": 900})
+            await page.wait_for_timeout(150)
+            await page.screenshot(path=folder / f"quality-{width}-{scheme}-settings.png")
+            await quality.check(page, f"watch templates {width} {scheme}", "#settings-dialog")
+        await quality.contrast(page, f"watch templates {scheme}", "#settings-dialog")
+        await context.close()
+    back = store.settings().model_copy(update={"watches": old.watches})
+    store.save_settings(back)
+    await runtime.settings_changed(new, back)
+
+
 async def main():
     from chiefofstaff import machine
 
@@ -2547,7 +2628,8 @@ async def main():
             browser = await playwright.chromium.launch()
             # `UI_QUALITY_ONLY=shepherd`: only Prepared for you's views; `=teams`: only Teams';
             # `=share`: only share links'; `=long-report`: only a long report's card;
-            # `=self-handle`: only what the page runs for the owner; `=autopilot`: only Autopilot's.
+            # `=self-handle`: only what the page runs for the owner; `=autopilot`: only Autopilot's;
+            # `=watches`: only ready-made watches'.
             only = os.environ.get("UI_QUALITY_ONLY", "")
             if only == "teams":
                 await teams_views(runtime, browser, quality)
@@ -2561,7 +2643,7 @@ async def main():
                 await import_views(runtime, browser, quality)
             elif only == "self-handle":
                 await self_handle_views(runtime, browser, quality)
-            elif only not in {"shepherd", "autopilot"}:
+            elif only not in {"shepherd", "autopilot", "watches"}:
                 await report_views(runtime, browser, quality)
                 await run(runtime, seeded, browser, quality, phase)
                 log("Home, a worker, Settings and Usage: 800 to 1440 px, light and dark")
@@ -2592,7 +2674,7 @@ async def main():
                 await long_report_views(runtime, browser, quality)
                 log("a 16k-character report open on its card (long-report/)")
                 await self_handle_views(runtime, browser, quality)
-            if only not in {"teams", "share", "long-report", "self-handle", "autopilot"}:
+            if only not in {"teams", "share", "long-report", "self-handle", "autopilot", "watches"}:
                 await shepherd_views(runtime, browser, quality)
             if not only:
                 await share_views(runtime, browser, quality)
@@ -2601,6 +2683,11 @@ async def main():
                 await import_views(runtime, browser, quality)
             if only in {"", "autopilot"}:
                 await autopilot_views(runtime, browser, quality)
+            if only in {"", "watches"}:
+                await watch_template_views(runtime, browser, quality)
+                log(
+                    "ready-made watches: a first run's Home, Settings, their notes (watch-templates/)"
+                )
             await browser.close()
         server.should_exit = True
         await serving

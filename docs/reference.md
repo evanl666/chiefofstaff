@@ -1434,6 +1434,44 @@ told again once it doubles or passes an hour or a day, all of it ("Still could n
 gap an earlier version told shorter than it is, if still open, is told once more in full at the
 first scan after the update (*Told before; the full range is: …*); not one of a removed watch.
 
+### Ready-made watches
+
+Under the list, *Ready-made watches* offers the ones you don't have yet; a first run's Home offers
+three (*Unreviewed agent work*, *Standup*, *Replies you owe*). One click adds one with the words,
+hours or time below, and a repository it knows from your work (GitHub reviews' list, then the PRs
+your workers made or followed); with none known, it selects *owner/name* for you to fill in before
+*Save*. Each row then says what it checks, when it runs (its time or hours, set on its line), what
+it does, what it needs and its last run. You can edit the words, except *Unreviewed agent work*'s,
+which runs from the record whatever they say.
+
+| Watch | Checks | When | Does | Needs |
+|---|---|---|---|---|
+| **Replies you owe** | Slack DMs and mentions that ask you something, unanswered for 4 hours (settable) | With your watches' schedule | A draft reply for your OK, as any watch; for one already brought to you (Slack handed it over, an earlier scan did), one note listing what you still owe, each told once | Slack: connected in Settings (*Watch for you* then reads it with Chief of Staff's own read tools) or a Slack tool your agent has |
+| **Unreviewed agent work** | Results waiting for your *Accept* (on their row or their draft's card) for over 24 hours (settable) | Every few minutes in work hours; *Check now* | One note and a notification for each result, once (a later result of the same task again) | Nothing more: Chief of Staff's own record, no model, any agent |
+| **Standup** | What finished, runs and waits for you since your last standup (Friday's on a Monday), from the record; with `gh`, your own PRs merged, opened or reviewed | Weekdays at 9:30 AM (settable; empty: only *Run now*) | Your standup, Done, Next and Blocked, written for you to post yourself, with *Copy* | Nothing more; `gh` adds your PRs |
+| **Release readiness** | A repository's open PRs (CI, reviews), CI on its default branch, its last release, and the commits since then that the changelog doesn't mention | Weekdays at 4:00 PM (settable); *Run now* | A short report starting *Ready to release* or *Not yet*, and why | `gh`, signed in, that can read the repository |
+| **New issues on your repos** | New issues, and comments on issues, by others (not yours, not bots') | With your watches' schedule | Each goes to the Router like any watch's find: a worker looks, and a reply is drafted for you to post yourself | `gh`, signed in, that can read the repositories |
+
+- **How they run.** *Replies you owe* and *New issues on your repos* are watches that *Watch for
+  you* searches, with their own way to look; *Replies you owe* searches a window that many hours
+  back, so a message counts once it has waited that long and is still unanswered. *Standup* and
+  *Release readiness* are reports: *Watch for you* writes one at its time (or as soon after it as
+  Chief of Staff runs that day), once a weekday, or when you click *Run now*, and hands it in
+  with `report_watch`. *Unreviewed agent work* needs no agent: Chief of Staff reads its own record.
+- **Yours only.** A report or a note goes to Home's chat as a card of its own (*Standup*,
+  *Release readiness*, *Replies you owe*, *Unreviewed agent work*), with a notification. The
+  Router doesn't take it as its own words, it isn't sent where you are when you're away, and
+  nothing is posted anywhere. A report that ran with nothing to say posts nothing; a report that
+  failed, or ended without one, says so on its row.
+- **On every agent.** They run on the agent *Watch for you* runs on (Settings → Agents & models →
+  *Who does the work*), with its tools. `gh` runs only its read commands there. On Copilot under
+  macOS, `gh` works in the sandbox once Copilot's certificate is trusted (Settings → General →
+  Workers → *Trust the sandbox's certificate*); Claude Code's sandbox needs no certificate. On
+  Codex, *Watch for you* runs without a sandbox and asks first, as any worker that reads Slack does
+  (see [SECURITY.md](../SECURITY.md)). Where a tool is missing, a report says so in a line.
+- ***Pause watching*** stops them too. An earlier version keeps each ready-made watch as a watch
+  in words (it doesn't know their kind), so a downgrade loses none of your watches.
+
 ## When you are away
 
 Turn on Settings → Connections → *When you're away* and say how to reach you ("DM me on Slack

@@ -1524,6 +1524,27 @@ FEATURES["slack_threads"] = Feature(
     ],
 )
 
+# Ready-made watches (0.1.64, watchtemplates.py): none until the owner adds one, so nothing of
+# them runs, is read or is sent. Unconditional: a first run's Home offers three under its
+# examples, and Settings → Connections → Watches lists the five under + Add watch.
+FEATURES["watch_templates"] = Feature(
+    off={},
+    on={},
+    ships_in="src/chiefofstaff/watchtemplates.py",
+    allow_off=[
+        Allow(
+            "a first run's Home: three ready-made watches under the examples",
+            element="#home-welcome .watch-starters",
+            views=r"^home",
+        ),
+        Allow(
+            "Settings → Connections → Watches: the ready-made watches under + Add watch",
+            element="#watch-templates",
+            views=r"^settings",
+        ),
+    ],
+)
+
 # What another coding agent would leave if it were used while off: its CLI run, its modules.
 AGENT_MODULES = (
     "chiefofstaff.backend_codex",

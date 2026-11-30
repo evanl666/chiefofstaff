@@ -317,8 +317,8 @@ class Watch(StrictModel):
     def placeholder(self) -> "Watch":
         if self.template and REPO_PLACEHOLDER in self.what:
             raise ValueError(
-                f"Watches: name the repository in “{self.what}” (owner/name, in place of "
-                f"{REPO_PLACEHOLDER})."
+                f"Watches: write the repository (like acme/api) in place of {REPO_PLACEHOLDER} "
+                f"in “{self.what}”."
             )
         if not self.template:
             self.waited, self.at = 0, ""
