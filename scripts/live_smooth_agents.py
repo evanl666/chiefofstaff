@@ -611,7 +611,7 @@ async def m8_continued_once(ctx: Ctx):
     # Its row on Home (0.1.64): who goes on and when, first (it said "… is used up · resets … ·
     # goes on by itself then", cut before its time in the narrow column).
     line, when = await home_line(ctx, task["id"], resets)
-    assert line == f"Codex continues {when} · 5-hour limit", line
+    assert line == f"Codex continues {when} · 5-hour limit", (line, when)
 
     def open_workers(snap: dict) -> set[str]:
         return {r["id"] for r in snap["sessions"] if r["role"] == "worker" and not r["closed_at"]}
@@ -656,7 +656,8 @@ async def m8_continued_once(ctx: Ctx):
 
 async def home_line(ctx: Ctx, task_id: str, at: int) -> tuple[str, str]:
     """A task's row line on Home (its `.why`), and the moment `at` (epoch seconds) as a line
-    says it there ("at 2:00 PM", "tomorrow at 9:00 AM")."""
+    says it there, as the page saw it: "at 2:00 PM", "tomorrow at 9:00 AM", or "now" once it is
+    past (its pause read after its reset)."""
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
@@ -665,12 +666,14 @@ async def home_line(ctx: Ctx, task_id: str, at: int) -> tuple[str, str]:
         await page.goto(f"{live_e2e.BASE}/#token={ctx.app.launch_token}")
         why = page.locator(f'#panel .card.task[data-task="{task_id}"] .row-line .why')
         await why.wait_for(timeout=20000)
-        when = await page.evaluate(
-            "at => import('/static/board.js').then((m) => m.atTime(at))", at * 1000
-        )
         line = await why.inner_text()
+        when, past = await page.evaluate(
+            "at => import('/static/board.js').then((m) => [m.atTime(at), at <= Date.now()])",
+            at * 1000,
+        )
         await browser.close()
-    return line, when
+    # (Its row drawn once its reset passed: it goes on now.)
+    return line, "now" if past and "continues now" in line else when
 
 
 async def m9_claude_models(ctx: Ctx):
