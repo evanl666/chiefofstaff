@@ -583,8 +583,9 @@ export async function select(sessionId, { task = "" } = {}) {
   const loading = { id: viewed, held: [] };
   if (viewed) {
     state.loading = loading;
-    // Who a worker works with, read with its messages: drawn with them, nothing moves after.
-    const mapped = loadPeers(byId(viewed)?.role === "worker" ? viewed : "");
+    // Who a worker works with (open or closed), read with its messages: drawn with them,
+    // nothing moves after.
+    const mapped = loadPeers(current()?.role === "worker" ? viewed : "");
     try {
       messages = await api(`/api/sessions/${viewed}/messages?limit=${PAGE}`);
     } catch (error) {
