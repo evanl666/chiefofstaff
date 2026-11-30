@@ -441,19 +441,20 @@ async def s9_watched_channel_search_has_not_indexed(run: Run):
     run.workspace.unindexed.add(UNINDEXED)
     fake_slack_mcp.MEMBERS[UNINDEXED] = {OWNER, OTHER_ACCOUNT}  # As live #cos-test.
     try:
-        note = run.hand_over(UNINDEXED, OWNER, "Pick a log level. " + DECIDE.format(
-            a="info", b="debug", file="level2.txt"))  # fmt: skip
+        # (A choice of its own: one decided before is answered with no card, E152.)
+        note = run.hand_over(UNINDEXED, OWNER, "Pick an editor theme. " + DECIDE.format(
+            a="solarized", b="nord", file="theme.txt"))  # fmt: skip
         ack = await run.posted("the ack in the thread", UNINDEXED, note["ts"],
                                lambda text: not is_question(text), 300)  # fmt: skip
         assert ack["text"].startswith(HEADER), "the owner's own thread: Chief of Staff's name first"
         question = await run.posted("the decision, asked in the thread", UNINDEXED, note["ts"],
                                     is_question)  # fmt: skip
         assert question["text"].startswith(HEADER), question["text"]
-        run.reply(UNINDEXED, note["ts"], number_of(question["text"], "debug"))
-        await run.posted("Decided: debug, in the thread", UNINDEXED, note["ts"],
-                         lambda text: unattributed(text) == f"{HEADER}Decided: debug")  # fmt: skip
+        run.reply(UNINDEXED, note["ts"], number_of(question["text"], "nord"))
+        await run.posted("Decided: nord, in the thread", UNINDEXED, note["ts"],
+                         lambda text: unattributed(text) == f"{HEADER}Decided: nord")  # fmt: skip
         task = await run.finished(UNINDEXED, note["ts"])
-        assert "debug" in (task["result"] or "").lower(), task["result"]
+        assert "nord" in (task["result"] or "").lower(), task["result"]
         assert not any(UNINDEXED in m["text"] for m in run.workspace.sent
                        if m["channel"] == SELF_DM), "asked privately"  # fmt: skip
     finally:
