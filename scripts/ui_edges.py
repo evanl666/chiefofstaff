@@ -5942,6 +5942,9 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     custom = next(i for g, i in ids.items() if g.startswith("给"))
     [warehouse] = [t["id"] for t in runtime.snapshot()["teams"] if t["goal"].startswith("Export")]
     for width, scheme in itertools.product((1440, 1280, 1024, 800), ("light", "dark")):
+        # Each pass starts with the Autopilot team not looked at: its page, opened below, keeps
+        # the owner's look once in sight for 2 s, which a loaded machine reaches.
+        runtime.store.delete(f"teamlook:{autopilot}")
         context = await browser.new_context(
             viewport={"width": width, "height": 1000}, color_scheme=scheme
         )
@@ -5966,8 +5969,11 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
         row = await team_row(page, autopilot)
         await expect(row.locator(".goal")).to_have_text("设计 Chief of Staff 的 Autopilot 模式")
         # Nothing needs the owner: its newest change (a note between its parts), in stronger
-        # ink until the owner looks at its page.
-        await expect(row.locator(".status")).to_have_text("安全规则 told 点对点直连 · just now")
+        # ink until the owner looks at its page (seeded just now: a minute or more by the later
+        # widths on a loaded machine).
+        await expect(row.locator(".status")).to_have_text(
+            re.compile(r"^安全规则 told 点对点直连 · (just now|\d+ min ago)$")
+        )
         await expect(row.locator(".status")).to_have_class(re.compile(r"\bfresh-news\b"))
         await expect(row.locator(".frac")).to_have_text("1/4")
         row = await team_row(page, custom)
@@ -6171,8 +6177,10 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     await expect(page.locator(f'#session-list .item[data-id="{held["asker"]}"]')).to_have_class(
         re.compile(r"\bselected\b")
     )
-    # Keyboard: a team's row opens it with Enter.
+    # Keyboard: a team's row opens it with Enter (once Home is shown: its chat's composer takes
+    # the focus when its messages are in).
     await page.locator("#back-home").click()
+    await expect(page.locator("#composer-input")).to_be_focused()
     await (await team_row(page, autopilot)).focus()
     await page.keyboard.press("Enter")
     await expect(page.locator("#session-title")).to_have_text(
@@ -6201,7 +6209,9 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     log("Teams: many notes folded, all 11 parts on the plan")
 
     # Done → stays unseen → seen (2 s in sight, focused) → gone 10 min later by the timer, to
-    # Past teams; Past teams · N alone, a page at a time.
+    # Past teams; Past teams · N alone, a page at a time. Unseen to start with: Home's row had it
+    # in sight above, 2 s of it on a loaded machine.
+    runtime.store.delete(f"teamseen:{custom}")
     await teams_scene.past_teams(runtime, 22)
     context = await browser.new_context(viewport={"width": 1280, "height": 1000})
     page = await context.new_page()
