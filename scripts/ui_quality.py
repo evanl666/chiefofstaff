@@ -2518,9 +2518,12 @@ async def main():
         holder: dict = {}
 
         def factory(store, bus):
+            from ui_edges import summary_sent_today
+
             async def notifier(title, text):
                 pass
 
+            summary_sent_today(store)
             client = FakeClient()
             runtime = Runtime(
                 store, bus, backend_factory=lambda settings: client, notifier=notifier
