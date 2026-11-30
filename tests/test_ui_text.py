@@ -1594,11 +1594,10 @@ def test_a_waiting_task_says_why_and_until_when_in_one_short_line():
     continues at 2:00 PM" when it goes on by itself at its reset, "can go on" then when the
     owner decides; a limit that said no time, plainly), a worker it works with ("Waiting for
     …", one wording whichever way it is known)."""
-    now = "2026-11-07T12:00:00Z"
     paused = {"agent": "codex", "agent_name": "Codex", "rate": False}
     found = run_js(
         f"const b = await import({json.dumps((STATIC / 'board.js').as_uri())});\n"
-        f"const now = Date.parse({json.dumps(now)});\n"
+        "const now = new Date(2026, 10, 7, 12, 0).getTime();  // Local noon.\n"
         "const at = (hours) => Math.round((now + hours * 3600000) / 1000);\n"
         f"const paused = {json.dumps(paused)};\n"
         "const task = (id, extra) => ({ id, session_id: 'w', status: 'waiting', title: id,"
@@ -1629,21 +1628,21 @@ def test_a_waiting_task_says_why_and_until_when_in_one_short_line():
 
 def test_a_check_back_says_its_day_when_not_today():
     """0.1.62: "Checks back at 7:12 AM" of a check-back tomorrow morning (the sidebar said its
-    day): its day too, as a limit's reset says it."""
+    day): its day too, as a limit's reset says it. (Moments of today and tomorrow in local time,
+    whatever the time of day the test runs at.)"""
     found = tasks_js(
-        f"const b = await import({json.dumps((STATIC / 'board.js').as_uri())});\n"
-        "const at = (hours) => new Date(Date.now() + hours * 3600000).toISOString();\n"
         "const words = (when) => k.waitWords({ id: 't', status: 'running',"
         " check_back: { at: when, what: 'the nightly deploy' } }, null,"
         " { section: 'monitoring', marker: 'check-back', why: '' }).text;\n"
         "const time = (when) => new Date(when).toLocaleTimeString([], { hour: 'numeric',"
         " minute: '2-digit' });\n"
-        "const [soon, later] = [at(0.5), at(30)];\n"
-        "return [words(soon), time(soon), words(later), time(later),"
-        " b.resetTime(Date.parse(later))];"
+        "const day = new Date();\n"
+        "const today = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59)"
+        ".toISOString();\n"
+        "const tomorrow = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 9, 0)"
+        ".toISOString();\n"
+        "return [words(today), time(today), words(tomorrow), time(tomorrow)];"
     )
-    soon, soon_time, later, later_time, later_reset = found
-    assert soon == f"Checks back at {soon_time}: the nightly deploy"
-    day = later_reset.removesuffix(later_time).strip()
-    assert day, later_reset  # Tomorrow, or a later day.
-    assert later == f"Checks back {day} at {later_time}: the nightly deploy"
+    today, today_time, tomorrow, tomorrow_time = found
+    assert today == f"Checks back at {today_time}: the nightly deploy"
+    assert tomorrow == f"Checks back tomorrow at {tomorrow_time}: the nightly deploy"
