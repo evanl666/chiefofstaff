@@ -7,6 +7,7 @@ import { appendMessages, PAGE, refreshChips, renderHeader, replaceMessage, selec
 import { scheduleHome } from "./inbox.js";
 import { upsertTask } from "./tasks.js";
 import { isTeamView, scheduleTeam } from "./team.js";
+import { scheduleWorkerMap } from "./workermap.js";
 import { isRecordView } from "./autopilot.js";
 import { refreshUsageLink, renderConnections, renderLearning, settingsStateChanged, setupChanged } from "./settings.js";
 import { heardSetup } from "./agentsetup.js";
@@ -316,13 +317,16 @@ function handleEvent({ type, data }) {
     else if (data.session_id === viewedId()) appendMessages([data]);
   } else if (type === "task") {
     upsertTask(data);
-    // A team's view (or a worker's Team tab) shows its tasks and how they are related.
+    // A team's view shows its tasks and how they are related; a worker's map, how its peers
+    // stand.
     scheduleTeam();
+    scheduleWorkerMap();
   } else if (type === "focus_summary") {
     state.focusSummary = data.text;
     scheduleHome();
   } else if (type === "session") {
     upsertSession(data);
+    scheduleWorkerMap();
     // Credits change as sessions work: refresh today's total at most every 5 seconds.
     state.usageTimer ||= setTimeout(() => {
       state.usageTimer = null;

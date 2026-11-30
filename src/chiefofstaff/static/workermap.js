@@ -9,7 +9,7 @@
 import { $, api, el } from "./dom.js";
 import { byId, closedWorkers, current, tasks } from "./state.js";
 import { select, showMessageInTimeline } from "./session.js";
-import { avatar, labelOf, showTeam } from "./team.js";
+import { avatar, labelOf, showTeam, teamOfWorker } from "./team.js";
 import { plural } from "./text.js";
 
 const MOST = 5;
@@ -47,6 +47,17 @@ export function peersChanged(sessionId, newest) {
       renderWorkerMap(session, renderWorkerMap.team);
     }
   }, 400);
+}
+
+// A task or a worker changed (one on its map finished, asked the owner, went to work): the map
+// of the worker shown, again, once for a run of them; drawn only if it changed (its key).
+let soon = 0;
+export function scheduleWorkerMap() {
+  clearTimeout(soon);
+  soon = setTimeout(() => {
+    const session = current();
+    if (session?.role === "worker" && !$("#worker-tabs").hidden) renderWorkerMap(session, teamOfWorker(session.id)?.team || null);
+  }, 250);
 }
 
 // Each worker it has to do with: what passed between them (the server's count, its latest) and
@@ -199,12 +210,16 @@ export function renderWorkerMap(session, team = null) {
   );
   const node = el("div", { class: `wmap${open ? " open" : ""}` }, head);
   if (open) node.append(body(session, team, entries));
-  // At the end of the chat, it stays there as the map above it changes.
+  // The chat stays where it is read as the map above it changes: at its end, at its end;
+  // further up, the same lines in sight (the map's change in height made up for).
   const scroller = $("#scroller");
   const atEnd = scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4;
+  const before = box.offsetHeight;
+  const below = scroller && scroller.scrollTop > box.offsetTop + before;
   box.replaceChildren(node);
   if (open) drawLines(box);
   if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+  else if (below) scroller.scrollTop += box.offsetHeight - before;
   return true;
 }
 function body(session, team, entries) {
