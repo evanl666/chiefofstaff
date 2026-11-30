@@ -6376,7 +6376,7 @@ async def main():
                           round_reconnecting, round_self_handle,
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
-                          round_slack_threads):  # fmt: skip
+                          round_slack_threads, round_watch_templates):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -16249,6 +16249,135 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     assert found.status == 200, found.status
     await context.close()
     log("Autopilot: unticked, it ends and goes from the page; its record stays")
+
+
+async def round_watch_templates(runtime, browser, failures: list[str]):
+    """0.1.64: ready-made watches. A first run's Home offers three, one click each; Settings →
+    Watches lists the rest, and each added one says what it checks, when it runs (set on its
+    line), what it does and needs, and its last run. A report runs now and reaches the owner's
+    Home only, with Copy; Unreviewed agent work checks now. Light and dark, 1280 and 800 px."""
+    store = runtime.store
+    router = store.get("router_id")
+    old = store.settings()
+    empty = old.model_copy(update={"watches": []})
+    store.save_settings(empty)
+    await runtime.settings_changed(old, empty)
+    shots = SHOTS / "watch-templates"
+    shots.mkdir(parents=True, exist_ok=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    first = str(uuid4())
+    try:
+        # A first run: a Router with an empty chat.
+        store.create_session(first, "router", "Router", "idle")
+        store.set("router_id", first)
+        runtime.publish_state()
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        welcome = page.locator("#home-welcome")
+        await expect(welcome).to_be_visible(timeout=15000)
+        starters = welcome.locator(".watch-starters button")
+        await expect(starters).to_have_count(3)
+        await expect(starters.first).to_have_text(
+            "+ Unreviewed agent work: a reminder when a result waits over a day for you"
+        )
+        for scheme in ("light", "dark"):
+            await page.emulate_media(color_scheme=scheme)
+            await shoot(page, "first-run", scheme, 1280, target="#application")
+            await page.screenshot(path=shots / f"first-run-1280-{scheme}.png")
+        await page.emulate_media(color_scheme="light")
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        await starters.filter(has_text="Standup").click()
+        added = page.locator(".toast", has_text="Added Standup: weekdays at 9:30 AM")
+        await expect(added).to_be_visible()
+        await expect(starters).to_have_count(2)
+        [standup] = store.settings().watches
+        assert (standup.template, standup.at) == ("standup", "09:30"), standup
+        log("first run: three ready-made watches on Home, one click adds Standup")
+    finally:
+        store.set("router_id", router)
+        runtime.publish_state()
+    await page.reload()
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+
+    # Settings → Watches: the row of the one added, and the rest a click away.
+    await page.locator("#settings-button").click()
+    dialog = page.locator("#settings-dialog")
+    await dialog.locator("#settings-tabs [data-tab=connections]").click()
+    await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+    row = dialog.locator("#watch-list li.templated", has_text="Standup")
+    await expect(row.locator(".watch-template")).to_contain_text("What finished, runs and waits")
+    await expect(row.locator(".watch-template")).to_contain_text("Shown to you only")
+    await expect(row.locator("input.at")).to_have_value("09:30")
+    await expect(row.locator(".watch-last")).to_have_text("Not run yet")
+    picker = dialog.locator("#watch-template-list li button")
+    await expect(picker).to_have_count(4)
+    await expect(dialog.locator("#watch-scan")).to_be_hidden()  # Nothing here scans.
+    await picker.filter(has_text="Unreviewed agent work").click()
+    await expect(page.locator(".toast", has_text="Added Unreviewed agent work")).to_be_visible()
+    unreviewed = dialog.locator("#watch-list li.templated", has_text="Unreviewed agent work")
+    await expect(unreviewed.locator("input.waited")).to_have_value("24")
+    await expect(unreviewed.locator(".what")).to_have_attribute("readonly", "")
+    await picker.filter(has_text="Release readiness").click()
+    release = dialog.locator("#watch-list li.templated", has_text="Release readiness").last
+    what = release.locator(".what")
+    if "owner/name" in await what.input_value():
+        await expect(page.locator(".toast", has_text="Name the repository")).to_be_visible()
+        chosen = await what.evaluate("n => n.value.slice(n.selectionStart, n.selectionEnd)")
+        assert chosen == "owner/name", chosen
+        await what.fill((await what.input_value()).replace("owner/name", "acme/app"))
+    await expect(dialog.locator("#watch-scan")).to_be_hidden()
+    await row.locator("input.at").fill("10:15")
+    await expect(dialog.locator("#watches-summary")).to_contain_text("not saved yet")
+    await page.locator("#settings-form footer button[type=submit]").click()
+    await expect(dialog).to_be_hidden()
+    saved = {watch.template: watch for watch in store.settings().watches}
+    assert saved["standup"].at == "10:15" and saved["unreviewed"].waited == 24, saved
+    assert "owner/name" not in saved["release"].what, saved["release"]
+    log("settings: each ready-made watch says what it checks, when, what it does; set its time")
+
+    # Run now: the report comes to Home only, with Copy.
+    await page.locator("#settings-button").click()
+    await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+    await row.locator(".run").click()
+    await expect(page.locator(".toast", has_text="Running it now")).to_be_visible()
+    await expect(row.locator(".watch-last")).to_have_text("Running now…", timeout=10000)
+    await settle(runtime)
+    connector = runtime.connector.session()
+    standup_text = "**Done**\n- Shipped the export fix\n\n**Next**\n- Release notes"
+    told = await call_tool(runtime, "report_watch", connector["id"], text=standup_text)
+    assert told.text_result_for_llm == "Shown to the owner.", told.text_result_for_llm
+    await expect(row.locator(".watch-last")).to_contain_text("Posted to you", timeout=10000)
+    await unreviewed.locator(".run").click()
+    await expect(page.locator(".toast", has_text="Nothing waited that long.")).to_be_visible()
+    await expect(unreviewed.locator(".watch-last")).to_contain_text("Checked")
+    for scheme in ("light", "dark"):
+        await page.emulate_media(color_scheme=scheme)
+        for width in (1280, 800):
+            await shoot(page, "watches", scheme, width, focus=row)
+            picture = shots / f"settings-{width}-{scheme}.png"
+            await dialog.locator("#conn-watches").screenshot(path=picture)
+    await page.emulate_media(color_scheme="light")
+    await page.set_viewport_size({"width": 1280, "height": 900})
+    await page.keyboard.press("Escape")
+    card = page.locator("#timeline .card.watch-note", has_text="Shipped the export fix")
+    await expect(card).to_have_count(1, timeout=10000)
+    await expect(card.locator(".head .label")).to_have_text("Standup")
+    await card.get_by_role("button", name="Copy").click()
+    await expect(page.locator(".toast", has_text="Copied.")).to_be_visible()
+    assert await page.evaluate("navigator.clipboard.readText()") == standup_text
+    for scheme in ("light", "dark"):
+        await page.emulate_media(color_scheme=scheme)
+        await card.scroll_into_view_if_needed()
+        await card.screenshot(path=shots / f"standup-note-{scheme}.png")
+    assert not errors, errors
+    await context.close()
+    back = store.settings().model_copy(update={"watches": old.watches})
+    store.save_settings(back)
+    await runtime.settings_changed(store.settings(), back)
+    log("a report runs now and reaches Home only, with Copy; Unreviewed agent work checks now")
 
 
 if __name__ == "__main__":

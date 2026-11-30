@@ -10,6 +10,7 @@ import { agentsBody, agentsSaved, agentsShown, agentsStateChanged, modelsArrived
 import { agentsOn, agentsSaid } from "./agentpick.js";
 import { openTrust, setupWords } from "./agentsetup.js";
 import { renderSharedLinks } from "./share.js";
+import { oftenWords, REPO_PLACEHOLDER, TEMPLATE_ORDER, WATCH_TEMPLATES, watchKind } from "./watchtemplates.js";
 
 // Settings' pages (docs/design/settings-v2.md): what each name opens, old names included, so a
 // link, a toast, a timeline line's `meta.settings` and the last page kept in localStorage open
@@ -698,6 +699,7 @@ export function fillSettings() {
   $("#mcp-error").textContent = mcpNote(servers);
   $("#mcp-error").hidden = !$("#mcp-error").textContent;
   $("#watch-list").replaceChildren(...(settings.watches || []).map(watchRow));
+  renderWatchTemplates();
   const [from, to] = (settings.watch_hours || "09:00-18:00").split("-");
   $("#watch-from").value = from;
   $("#watch-to").value = to;
@@ -717,17 +719,130 @@ export function fillSettings() {
 }
 // Connections: what each section has, in its summary line; what runs, as it changes.
 function watchRow(watch) {
-  return el(
+  const template = WATCH_TEMPLATES[watch.template];
+  // Unreviewed agent work runs from the record: its words say what it is, they do not steer it.
+  const fixed = template?.kind === "record";
+  const row = el(
     "li",
-    {},
-    el("input", { class: "what", value: watch.what, placeholder: "What to look out for, e.g. “questions about the release in #eng”", "aria-label": "What to watch for" }),
-    el("input", { class: "how", value: watch.how || "", placeholder: "How (optional): e.g. Glean search", "aria-label": "How to look" }),
+    { class: template ? `templated ${template.kind}` : "", "data-template": watch.template || "", "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "" },
+    el("input", { class: "what", value: watch.what, readonly: fixed || undefined, placeholder: "What to look out for, e.g. “questions about the release in #eng”", "aria-label": template ? `${template.name}: what it looks out for` : "What to watch for" }),
+    el("input", { class: "how", value: watch.how || "", hidden: fixed || undefined, placeholder: "How (optional): e.g. Glean search", "aria-label": "How to look" }),
     el("label", { class: "check", title: "On" }, el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, "aria-label": "On" })),
     el("button", { type: "button", class: "link remove", text: "×", title: "Remove", "aria-label": "Remove watch", onclick: (event) => {
       event.currentTarget.closest("li").remove();
       renderConnectionList();
+      renderWatchTemplates();
     } }),
   );
+  if (template) row.append(templateLine(watch, template));
+  return row;
+}
+// A ready-made watch's lines under it: what it checks, when it runs (set here), what it does,
+// what it needs, and its last run.
+function templateLine(watch, template) {
+  const settings = state.snapshot.settings;
+  const hours = { replies: "Counts a message after ", unreviewed: "Reminds after " }[watch.template];
+  const when = template.kind === "report"
+    ? el("label", { class: "when" }, "Weekdays at ", el("input", { class: "at", type: "time", value: watch.at || "", "aria-label": `${template.name}: weekdays at` }), " (empty: only Run now)")
+    : hours
+      ? el("label", { class: "when" }, hours, el("input", { class: "waited", type: "number", min: "0", max: "720", value: String(watch.waited ?? 0), "aria-label": `${template.name}: hours` }), ` hours · ${oftenWords(watch, settings, true)}`)
+      : el("span", { class: "when", text: oftenWords(watch, settings) });
+  const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
+  return el(
+    "div",
+    { class: "watch-template" },
+    el("div", {}, el("strong", { text: template.name }), ` · Checks: ${template.checks}`),
+    el("div", { class: "watch-runs" }, when, el("span", { class: "watch-last", role: "status" }), run),
+    el("div", { class: "muted" }, `Does: ${template.does}`, template.needs ? ` Needs: ${template.needs}` : ""),
+  );
+}
+// Its last run, on each ready-made watch that reports or reminds (Connector.reports_view).
+function renderWatchLasts() {
+  const reports = state.snapshot.connector?.reports || {};
+  for (const row of document.querySelectorAll("#watch-list li.templated")) {
+    const said = row.querySelector(".watch-last");
+    if (!said) continue;
+    const last = reports[row.querySelector(".what").value.trim()] || {};
+    const kind = row.classList.contains("record") ? "record" : row.classList.contains("report") ? "report" : "scan";
+    said.textContent = kind === "scan" ? "" : lastWords(kind, last);
+    said.classList.toggle("error", Boolean(last.failed));
+    const run = row.querySelector(".run");
+    // A report waits for Watch for you to be free; a reminder reads the record only.
+    if (run) run.disabled = kind === "report" && Boolean(last.running || state.snapshot.connector?.scanning);
+  }
+}
+function lastWords(kind, last) {
+  if (kind === "record") {
+    if (last.told_at) return `Reminded you ${since(last.told_at)} (${plural(last.told, "result")})`;
+    return last.checked ? `Checked ${since(last.checked)}: nothing waited that long` : "";
+  }
+  if (last.running) return "Running now…";
+  if (last.failed) return `Last run failed ${since(last.at)}: ${last.failed}`;
+  if (!last.at) return "Not run yet";
+  return `${last.posted ? "Posted to you" : "Nothing to report"} ${since(last.at)}${last.problems ? ` · ${last.problems}` : ""}`;
+}
+// The ready-made watches not added yet, each one click away.
+function renderWatchTemplates() {
+  const written = new Set([...document.querySelectorAll("#watch-list li")].map((row) => row.dataset.template).filter(Boolean));
+  const left = TEMPLATE_ORDER.filter((name) => !written.has(name));
+  $("#watch-templates").hidden = !left.length;
+  $("#watch-template-list").replaceChildren(
+    ...left.map((name) => {
+      const template = WATCH_TEMPLATES[name];
+      return el(
+        "li",
+        {},
+        el("button", { type: "button", class: "secondary", text: `+ ${template.name}`, "aria-label": `Add ${template.name}: ${template.checks}`, onclick: (event) => addTemplate(name, event.currentTarget) }),
+        el("small", { text: template.checks }),
+      );
+    }),
+  );
+}
+async function addTemplate(name, button) {
+  if ($("#watch-list").children.length >= 10) {
+    settingsError("At most 10 watches.");
+    return;
+  }
+  button.disabled = true;
+  let watch;
+  try {
+    watch = await api(`/api/watches/templates/${name}`);
+  } catch (error) {
+    button.disabled = false;
+    settingsError(error.message);
+    return;
+  }
+  const row = watchRow(watch);
+  $("#watch-list").append(row);
+  renderWatchTemplates();
+  renderConnectionList();
+  const what = row.querySelector(".what");
+  const place = watch.what.indexOf(REPO_PLACEHOLDER);
+  if (place >= 0) {
+    // No repository known here: the owner names it, then saves.
+    what.focus();
+    what.setSelectionRange(place, place + REPO_PLACEHOLDER.length);
+    toast("Name the repository (owner/name), then Save.");
+    return;
+  }
+  if (await saveWatches()) {
+    toast(`Added ${WATCH_TEMPLATES[name].name}: ${oftenWords(watch, state.snapshot.settings, true)}.`);
+    renderWatchLasts();
+  }
+}
+// Run now (a report) or Check now (Unreviewed agent work), on the watch as saved.
+async function runWatch(row) {
+  if (!(await saveWatches())) return;
+  const kind = watchKind({ template: row.dataset.template });
+  try {
+    const answer = await api("/api/watches/run", { method: "POST", body: { what: row.querySelector(".what").value.trim() } });
+    state.snapshot = { ...state.snapshot, ...answer };
+    if (kind === "record") toast(answer.told ? "Reminded you on Home." : "Nothing waited that long.");
+    else toast("Running it now: it comes to you on Home.");
+  } catch (error) {
+    settingsError(error.message);
+  }
+  renderConnections();
 }
 export function mcpServers() {
   const text = $("#settings-form").mcp_servers.value.trim();
@@ -894,14 +1009,16 @@ export function renderConnections() {
   // After hours (the schedule above): how often it scans now, and why; "not scanning" only when
   // after hours is 0. Nothing to say while it scans, or with no watch on.
   const resting = { weekend: "Weekend", outside_hours: "Outside work hours" }[connector.after_hours_reason];
-  const watching = (settings.watches || []).some((watch) => watch.enabled !== false);
+  const watching = (settings.watches || []).some((watch) => watch.enabled !== false && watchKind(watch) === "scan");
   const pace = Number(settings.watch_after_hours_minutes ?? 30);
   const restingText = !resting || connector.scanning || !watching ? "" : pace > 0 ? `${resting}: every ${pace} min (after-hours setting)` : `Not scanning now: ${resting.toLowerCase()}, and after hours is 0`;
   $("#watch-resting").textContent = restingText;
   $("#watch-resting").hidden = !restingText;
   $("#watch-state").classList.toggle("error", Boolean(connection || problems || uncovered || (failed && !connector.scanning)));
   $("#watch-scan").disabled = Boolean(connector.scanning);
+  $("#watch-scan").hidden = (settings.watches || []).length > 0 && !(settings.watches || []).some((watch) => watchKind(watch) === "scan");
   $("#watch-activity").hidden = !connector.session_id;
+  renderWatchLasts();
   const away = connector.away || {};
   // What away is read from on this system: keyboard and mouse (macOS, Windows), else this page.
   $("#away-after").textContent = away.idle === "app" ? "Away after (minutes without using Chief of Staff)" : "Away after (minutes without keyboard or mouse)";
@@ -961,7 +1078,10 @@ export function connectionStatus(key, snap, { written, unsaved: drafts = false }
     const watches = written || settings.watches || [];
     if (!watches.length) return { text: "None" };
     const on = watches.filter((watch) => watch.enabled !== false).length;
-    const scan = on ? ["scan", "Scan now"] : null;
+    // Reports and reminders run at their times: only a scan is scanned for.
+    const scans = watches.filter((watch) => watch.enabled !== false && watchKind(watch) === "scan").length;
+    const scan = scans ? ["scan", "Scan now"] : null;
+    if (!scans && !drafts) return { text: `${on} on`, tone: on ? "ok" : "" };
     // Written, not saved yet: how many are on (its last scan was of others).
     if (drafts) return { text: `${on} on`, action: scan };
     const connection = connector.connection_needed;
@@ -1406,7 +1526,15 @@ function watchFields() {
   const settings = state.snapshot.settings;
   return {
     watches: [...document.querySelectorAll("#watch-list li")]
-      .map((row) => ({ what: row.querySelector(".what").value.trim(), how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked }))
+      .map((row) => {
+        const watch = { what: row.querySelector(".what").value.trim(), how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked };
+        if (!row.dataset.template) return watch;
+        // A ready-made one: its template, and its hours or time as set on its line.
+        const waited = row.querySelector(".waited");
+        const at = row.querySelector(".at");
+        const kept = Number(row.dataset.waited || 0);
+        return { ...watch, template: row.dataset.template, waited: waited ? numberField(waited, kept) : kept, at: at ? at.value : row.dataset.at || "" };
+      })
       .filter((watch) => watch.what),
     watch_hours: `${$("#watch-from").value || "09:00"}-${$("#watch-to").value || "18:00"}`,
     watch_minutes: numberField(form.watch_minutes, settings.watch_minutes ?? 5),
@@ -1424,7 +1552,8 @@ let shown = {};
 function savedHere(fields) {
   shown = { ...shown, ...Object.fromEntries(Object.keys(fields).map((key) => [key, state.snapshot.settings[key]])) };
 }
-const sameWatches = (a, b) => JSON.stringify(a.map(({ what, how, enabled }) => [what, how || "", enabled !== false])) === JSON.stringify(b.map(({ what, how, enabled }) => [what, how || "", enabled !== false]));
+const watchParts = ({ what, how, enabled, template, waited, at }) => [what, how || "", enabled !== false, template || "", waited || 0, at || ""];
+const sameWatches = (a, b) => JSON.stringify(a.map(watchParts)) === JSON.stringify(b.map(watchParts));
 // Only the watches, saved: the rest of the form stays as the owner left it, unsaved.
 async function saveAway() {
   settingsError("");

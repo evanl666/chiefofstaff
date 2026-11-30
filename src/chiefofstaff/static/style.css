@@ -978,6 +978,23 @@ ul.watch-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px
 ul.watch-list:empty { display: none; }
 ul.watch-list li { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) auto auto; gap: 8px; align-items: center; }
 ul.watch-list .remove { font-size: var(--title); width: 28px; padding: 0; }
+/* A ready-made watch: its words, then what it checks, when, what it does and its last run. */
+ul.watch-list li.templated { padding: 8px 0; border-top: 1px solid var(--line); }
+ul.watch-list li.record .what { grid-column: span 2; color: var(--soft); }
+ul.watch-list .watch-template { grid-column: 1 / -1; display: grid; gap: 4px; font-size: var(--small); line-height: 1.45; color: var(--text); }
+ul.watch-list .watch-template .muted { color: var(--soft); }
+ul.watch-list .watch-runs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+dialog ul.watch-list label.when { display: inline-flex; align-items: center; gap: 6px; font-size: var(--small); }
+dialog ul.watch-list .watch-template input { width: auto; min-height: 26px; padding: 2px 6px; font-size: var(--small); }
+dialog ul.watch-list .watch-template input.at { width: 9.5em; }
+dialog ul.watch-list .watch-template input.waited { width: 4.5em; }
+ul.watch-list .watch-last { color: var(--soft); }
+ul.watch-list .watch-last.error { color: var(--red); }
+.watch-templates { display: grid; gap: 6px; }
+.watch-templates .label { font-size: var(--small); color: var(--soft); }
+.watch-templates ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.watch-templates li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.watch-templates li small { color: var(--soft); }
 label.hours .range { display: flex; align-items: center; gap: 4px; }
 label.hours input { width: 118px; }
 #watch-state, #away-state { font-size: var(--small); color: var(--soft); }
@@ -2218,6 +2235,8 @@ button.receipt.changes:hover { text-decoration: underline; }
 .welcome .examples { display: grid; justify-items: center; gap: 8px; }
 .welcome .examples button { font-weight: 400; color: var(--soft); background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 0 16px; min-height: 36px; box-shadow: var(--shadow); }
 .welcome .examples button:not(:disabled):hover { color: var(--text); border-color: var(--muted); opacity: 1; }
+.welcome .watch-starters { margin-top: 20px; }
+.welcome .watch-starters p { margin: 0 auto 0; font-size: var(--small); }
 
 .card.setup p { margin: 4px 0; color: var(--soft); }
 .card.setup .muted, .card .muted { color: var(--muted); font-size: var(--small); }

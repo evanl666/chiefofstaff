@@ -15,8 +15,11 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -235,6 +238,10 @@ def mcp_name(value: str) -> str:
 PluginSource = Annotated[str, Field(max_length=300), AfterValidator(plugin_source)]
 McpName = Annotated[str, AfterValidator(mcp_name)]
 HourRange = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")]
+# The ready-made watches (watchtemplates.py), and the words a repository's place holds in one
+# until the owner names it.
+WatchTemplate = Literal["replies", "unreviewed", "release", "standup", "issues"]
+REPO_PLACEHOLDER = "owner/name"
 # Validating settings as they were saved (by this version or an earlier one): see mcp_off,
 # copilot_minimum and validate_paths.
 AS_SAVED = {"mcp_saved": True, "saved": True}
@@ -299,6 +306,36 @@ class Watch(StrictModel):
     # Which tool or source to use, when the owner knows ("Glean search", "the Slack MCP").
     how: str = Field(default="", max_length=300)
     enabled: bool = True
+    # A ready-made watch (watchtemplates.py) runs as its template says; "" for one the owner wrote.
+    template: WatchTemplate | Literal[""] = ""
+    # How many hours something waits before it counts (Replies you owe, Unreviewed agent work).
+    waited: int = Field(default=0, ge=0, le=720)
+    # When a report runs on weekdays (Standup, Release readiness); "": only on Run now.
+    at: str = Field(default="", pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")
+
+    @model_validator(mode="after")
+    def placeholder(self) -> "Watch":
+        if self.template and REPO_PLACEHOLDER in self.what:
+            raise ValueError(
+                f"Watches: name the repository in “{self.what}” (owner/name, in place of "
+                f"{REPO_PLACEHOLDER})."
+            )
+        if not self.template:
+            self.waited, self.at = 0, ""
+        return self
+
+    @model_serializer(mode="wrap")
+    def plain(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """One the owner wrote, as before templates: what, how and enabled only."""
+        data = handler(self)
+        if not self.template:
+            for key in TEMPLATE_FIELDS:
+                data.pop(key, None)
+        return data
+
+
+# A ready-made watch's own fields (Watch): kept beside the watches when saved (Settings.stored).
+TEMPLATE_FIELDS = ("template", "waited", "at")
 
 
 ShepherdKind = Literal["fix-ci", "address-review"]
@@ -540,6 +577,41 @@ class Settings(StrictModel):
                         "folders or files, like generated or *.o."
                     )
         return patterns
+
+    @model_validator(mode="before")
+    @classmethod
+    def watch_kinds(cls, data: Any) -> Any:
+        """Settings as saved keep a ready-made watch's own fields beside the watches
+        (`watch_kinds`, by its place in them; see stored): back on each watch."""
+        if not isinstance(data, dict) or "watch_kinds" not in data:
+            return data
+        data = dict(data)
+        kinds, watches = data.pop("watch_kinds"), data.get("watches")
+        if isinstance(kinds, dict) and isinstance(watches, list):
+            data["watches"] = [
+                {**watch, **own}
+                if isinstance(watch, dict) and isinstance(own := kinds.get(str(place)), dict)
+                else watch
+                for place, watch in enumerate(watches)
+            ]
+        return data
+
+    @model_serializer(mode="wrap")
+    def stored(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> dict:
+        """As saved (context `stored`): each watch as an earlier version reads it (what, how,
+        enabled), a ready-made one's own fields beside them in `watch_kinds`, which such a
+        version leaves out alone (Store.read_settings keeps what is valid): a downgrade keeps
+        every watch, the ready-made ones as words to look out for."""
+        data = handler(self)
+        if not (info.context or {}).get("stored"):
+            return data
+        kinds = {}
+        for place, watch in enumerate(data.get("watches") or []):
+            if own := {key: watch.pop(key) for key in TEMPLATE_FIELDS if key in watch}:
+                kinds[str(place)] = own
+        if kinds:
+            data["watch_kinds"] = kinds
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -1033,6 +1105,12 @@ class OpenPr(StrictModel):
 
 class ProfileText(StrictModel):
     text: str = Field(default="", max_length=20000)
+
+
+class WatchRun(StrictModel):
+    """Run now on a ready-made watch that reports or reminds: the saved watch, by its words."""
+
+    what: str = Field(min_length=3, max_length=500)
 
 
 class ShareFile(StrictModel):
