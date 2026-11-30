@@ -1322,7 +1322,8 @@ class Asks:
             meta={"answered_by": caller, "title": title, "question_id": params.question_id},
         )
         if row["role"] == "worker" and asker["role"] == "worker":
-            # In its own chat too, as what it told or asked is (owner, 0.1.64): both ways.
+            # In its own chat too, as what it told or asked is (owner, 0.1.64): both ways. A
+            # record for the owner only (store.RECORD_KINDS): no agent is given or read it.
             self.runtime.add_message(
                 caller,
                 "reply",
