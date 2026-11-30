@@ -24,6 +24,25 @@ GOLDEN = Path(__file__).with_name("teams_day_v0156.json")
 # received an exchange; and (agents-anywhere.md 6) the agent a worker's start line names. No one
 # is given them.
 ADDED_META = {"from_task", "to_task", "agent"}
+# What 0.1.64 adds for the owner only (worker relations): a record of a worker's own answer in
+# its chat ("reply": never given to anyone, no prompt), and an intro note that names the worker
+# without its id where the owner reads it (its prompt, what the worker is given, is unchanged).
+OWNER_ONLY_KINDS = {"reply"}
+SHOWN_ID = re.compile(r" \((?:worker:[^)]*|<id\d+>)\)")  # (As recorded: ids normalized.)
+
+
+def owner_view(messages: dict) -> dict:
+    return {
+        index: [
+            {**m, "text": SHOWN_ID.sub("", m["text"])}
+            if m["kind"] == "notice" and "peer" in m["meta"]
+            else m
+            for m in found
+        ]
+        for index, found in messages.items()
+    }
+
+
 IDS = [
     re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
     re.compile(r"\bt[0-9a-f]{7}\b"),
@@ -146,9 +165,15 @@ async def day(harness) -> dict:
                 "meta": {k: v for k, v in (m["meta"] or {}).items() if k not in ADDED_META},
             }
             for m in harness.store.messages(session)
+            if m["kind"] not in OWNER_ONLY_KINDS
         ]
         for index, session in enumerate(sessions)
     }
+    for session in sessions:
+        assert not [
+            m for m in harness.store.messages(session)
+            if m["kind"] in OWNER_ONLY_KINDS and m["meta"].get("prompt")
+        ]  # fmt: skip
     client = harness.client.sessions
     given = {
         index: list(client[key].sent) if (key := harness.store.get(f"copilot:{s}") or s) in client
@@ -184,6 +209,8 @@ async def test_a_day_of_teams_is_what_the_workers_and_the_router_had_in_0_1_56(h
     expected = recorded(found)
     if expected is None:
         return
+    found["messages"] = owner_view(found["messages"])
+    expected["messages"] = owner_view(expected["messages"])
     for part in expected:
         assert found[part] == expected[part], part
     assert found == expected

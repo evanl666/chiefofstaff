@@ -18,16 +18,17 @@
   --accent-soft: #eaf0fd;
   --red: #b42f27;
   --red-soft: #fbeaea;
-  /* Workers' colors (avatars, a team's parts), from their ids: never a status's hue (blue
-     running, amber needs you, green done, red failed), so a color never reads as a state. */
+  /* Workers' colors (avatars, a team's parts), given in turn (teams.FACES): never a status's
+     hue (blue running, amber needs you, green done, red failed), so a color never reads as a
+     state, and none like another (c4 and c6 are no longer given). */
   --c0: #6a4fc0;
-  --c1: #625d84;
+  --c1: #5e6f2c;
   --c2: #5a6676;
   --c3: #157780;
   --c4: #4b4f58;
   --c5: #9a3f86;
   --c6: #8344a3;
-  --c7: #72675e;
+  --c7: #7f6a59;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   /* Three sizes: small (meta, labels), body, and titles. */
   --small: 12px;
@@ -1363,25 +1364,116 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 #worker-tabs .count { font-size: var(--small); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
 #worker-tabs .team-link { margin-left: auto; min-height: 32px; font-size: var(--small); }
 #worker-tabs .team-link:hover { color: var(--accent); }
-#timeline[data-tab="team"] > :not(.peer-msg, .earlier, .tab-empty, .team-lineage) { display: none; }
-#timeline:not([data-tab="team"]) > .team-lineage { display: none; }
 #timeline[data-tab="tools"] > :not(details.steps, .earlier, .tab-empty, .working-line) { display: none; }
 #timeline[data-tab="reports"] > :not([data-kind="report"], .earlier, .tab-empty) { display: none; }
-#timeline:not([data-tab="team"]) .peer-msg > .card { display: none; }
-#timeline[data-tab="team"] .peer-msg > .event { display: none; }
-#timeline:not([data-tab]) :is(.peer-msg, .event) + .peer-msg, #timeline:not([data-tab]) .peer-msg + .event { margin-top: -8px; }
 .tab-empty { margin: 24px 0; text-align: center; }
+/* What it and another worker told, asked or answered each other: a line in its work, in its
+   place; open, the words and Open. */
+.event.peer-msg .what { display: flex; min-width: 0; color: var(--soft); }
+.event.peer-msg .what > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+/* Who: its name, cut first on a narrow window (never what it said). */
+.event.peer-msg .what .who { flex: 0 1 auto; max-width: 42%; color: var(--text); font-weight: 500; }
+.event.peer-msg .what .said { flex: 1 1 0; }
+.event.peer-msg .what .pre { flex: none; }
+/* Open, its line stays one line: the words are said once, under it. */
+.event.peer-msg.open .what { white-space: nowrap; }
+.event.peer-msg > .peer-words { margin: 4px 0 8px 54px; padding: 8px 12px; font-size: var(--body); color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.peer-words .peer-actions { display: flex; gap: 4px; margin: 6px -6px -4px; }
+.peer-words .peer-actions .link { min-height: 28px; padding: 0 6px; font-size: var(--small); color: var(--accent); border-radius: 6px; }
+.peer-words .peer-actions .link:not(:disabled):hover { background: var(--hover); opacity: 1; }
+/* Who a worker works with, above its chat (workermap.js): a box that folds to one line; open,
+   it in the middle and the others around it, a quiet curve to each, named for what passed (a
+   dashed one: a wait; amber while it holds one up). Nothing in it moves. */
+/* At the top of its chat, before its history: it scrolls away with it. */
+#worker-map { max-width: 760px; margin: 0 auto 16px; }
+#worker-tabs[hidden] ~ #body #worker-map { display: none; }
+.wmap { --ink: color-mix(in srgb, var(--muted) 55%, var(--line)); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.wmap-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; padding: 4px 10px 4px 4px; }
+.wmap-toggle { display: flex; align-items: center; gap: 6px; flex: none; min-height: 32px; padding: 0 8px; background: none; color: var(--text); font-size: var(--small); font-weight: 600; }
+.wmap-toggle:not(:disabled):hover { background: var(--hover); opacity: 1; }
+.wmap-toggle .chev { display: inline-block; width: 7px; height: 7px; margin: 0 3px 0 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); }
+.wmap-toggle[aria-expanded="true"] .chev { margin-top: -3px; transform: rotate(45deg); }
+.wmap-faces { display: flex; flex: none; }
+.wmap-faces .avatar { width: 22px; height: 22px; box-shadow: 0 0 0 2px var(--card); }
+.wmap-faces .avatar + .avatar { margin-left: -5px; }
+.wmap-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--small); color: var(--muted); }
+.wmap-sum::before { content: "· "; }
+.wmap-sum.blocked { color: var(--amber); }
+/* Narrow: what holds whom up on a line of its own, read whole. */
+@media (max-width: 760px) {
+  .wmap-head { flex-wrap: wrap; row-gap: 0; padding-bottom: 8px; }
+  .wmap-team { order: 2; }
+  .wmap-sum { order: 3; flex-basis: 100%; padding-left: 30px; white-space: normal; }
+  .wmap-sum::before { content: none; }
+}
+.wmap-team { flex: none; margin-left: auto; min-height: 28px; padding: 0 6px; font-size: var(--small); color: var(--accent); }
+.wmap-body { border-top: 1px solid var(--line); overflow: hidden; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.wmap-canvas { position: relative; padding: 18px 16px 20px; container-type: inline-size; }
+/* A narrower chat: narrower nodes, so a line's name has room between them. */
+@container (max-width: 720px) {
+  .wmap-canvas:not(.narrow) .wmap-node { width: 148px; }
+  .wmap-canvas:not(.narrow) .wmap-node.self { width: 164px; }
+}
+.wmap-canvas > svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.wmap-labels { position: absolute; inset: 0; pointer-events: none; }
+/* Wide: those that came to it on the left, what it did on the right, it in the middle; the
+   whole of it in the middle of the box. */
+.wmap-grid { display: grid; grid-template-columns: auto minmax(64px, 1fr) auto minmax(64px, 1fr) auto; align-items: center; margin: 0 auto; }
+.wmap-grid.solo { grid-template-columns: auto minmax(96px, 220px) auto; justify-content: center; max-width: none; }
+.wmap-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.wmap-side.left { align-items: flex-end; }
+.wmap-side.right { align-items: flex-start; }
+.wmap-node { display: flex; align-items: center; gap: 9px; width: 172px; min-width: 0; padding: 7px 10px; color: var(--text); text-align: left; font-weight: 400; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+button.wmap-node:not(:disabled):hover { border-color: color-mix(in srgb, var(--muted) 60%, var(--line)); background: var(--card); opacity: 1; }
+.wmap-node .avatar { width: 24px; height: 24px; }
+.wmap-words { display: grid; gap: 1px; min-width: 0; }
+.wmap-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--small); font-weight: 600; line-height: 18px; }
+.wmap-state { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: var(--small); line-height: 16px; color: var(--muted); white-space: nowrap; }
+.wmap-state .agent-mark { width: 6px; height: 6px; margin: 0 0 0 2px; }
+.wmap-state.waiting { color: var(--amber); }
+.wmap .sdot { width: 7px; height: 7px; animation: none; }
+/* This worker: its own card, in the accent's ink, named so. */
+.wmap-node.self { width: 176px; padding: 9px 12px; background: var(--card); border: 1.5px solid var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.wmap-this { font-size: var(--small); font-weight: 600; line-height: 16px; color: var(--accent); }
+.wmap-node.self .wmap-title { font-size: var(--body); line-height: 20px; }
+.wmap-more { align-self: inherit; min-height: 30px; padding: 0 12px; background: var(--bg); color: var(--soft); font-size: var(--small); font-weight: 600; border: 1px dashed var(--ink); border-radius: 15px; }
+.wmap-more:not(:disabled):hover { color: var(--text); border-color: var(--muted); opacity: 1; }
+.wmap-line { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.wmap-line.wait { stroke: var(--amber); stroke-dasharray: 5 4; }
+.wmap-line.waited { stroke-dasharray: 5 4; }
+.wmap-line.more { stroke-dasharray: 1.5 4; stroke-linecap: round; }
+.wmap-joint { fill: var(--ink); }
+.wmap-joint.wait { fill: var(--amber); }
+#wmap-head path { fill: var(--ink); }
+#wmap-head-wait path { fill: var(--amber); }
+/* A line's name: plain words on the line; one that shows its message in the chat says so on
+   hover, quietly. */
+.wmap-label { position: absolute; transform: translate(-50%, -50%); display: inline-flex; align-items: center; min-height: 28px; padding: 0; white-space: nowrap; pointer-events: auto; background: none; border: 0; border-radius: 11px; font-weight: 500; }
+.wmap-label .pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; font-size: var(--small); line-height: 20px; color: var(--soft); background: var(--card); border: 1px solid var(--line); border-radius: 11px; }
+button.wmap-label { cursor: pointer; }
+button.wmap-label:not(:disabled):hover { opacity: 1; }
+button.wmap-label:not(:disabled):hover .pill { color: var(--text); background: var(--hover); border-color: color-mix(in srgb, var(--muted) 50%, var(--line)); }
+.wmap-label.wait .pill { color: var(--amber); background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
+button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft); border-color: var(--amber); }
+/* Narrow: it on top, the others under it on one trunk, each named on its branch. */
+.wmap-canvas.narrow { padding: 12px 12px 14px; }
+.wmap-canvas.narrow .wmap-grid, .wmap-canvas.narrow .wmap-grid.solo { grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; max-width: none; }
+.wmap-canvas.narrow .wmap-gap { display: none; }
+.wmap-canvas.narrow .wmap-me { order: -1; margin-bottom: 4px; }
+.wmap-canvas.narrow .wmap-side { display: contents; }
+.wmap-canvas.narrow .wmap-node { width: auto; margin-left: 124px; padding: 5px 10px; }
+.wmap-canvas.narrow .wmap-node .avatar { width: 22px; height: 22px; }
+.wmap-canvas.narrow .wmap-node.self { width: auto; margin-left: 0; padding: 7px 12px; }
+.wmap-canvas.narrow .wmap-more { justify-self: start; margin-left: 124px; }
+.wmap-canvas.narrow .wmap-label .pill { padding: 0 7px; }
+
 .pill { flex: none; padding: 1px 8px; border-radius: 10px; font-size: var(--small); line-height: 18px; white-space: nowrap; }
 .pill.waiting { color: var(--amber); background: var(--amber-soft); }
 .pill.answered { color: var(--green); background: var(--green-soft); }
 .pill.ended { color: var(--muted); background: var(--bubble); }
-/* How a worker's task is related (E130): its lineage, on its Team or Notes tab. One ink for
-   every verb; color is the worker's and the status's. */
+/* A relation's verb in a glyph (the sidebar's ⑂ and vs): one ink for every verb. */
 .glyph { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .glyph.waits .shaft { stroke-dasharray: 2.2 2; }
-/* Over (done instead by another, the side not picked): quieter, its words still readable. */
-.lnode.over .name { color: var(--muted); }
-.lnode.over .avatar { filter: saturate(0.25); }
 /* A task's status: at work a soft pulse, waiting a ring, finished filled. */
 .sdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .sdot.running { background: var(--accent); animation: softpulse 2.4s ease-in-out infinite; }
@@ -1391,39 +1483,7 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .sdot.failed { background: var(--red); }
 .sdot.cancelled { background: none; border: 1.5px solid var(--muted); opacity: 0.6; }
 @keyframes softpulse { 50% { opacity: 0.5; } }
-/* A lineage: left to right, its own task ringed, its parts under it; one caption; a peek. */
-.lineage { display: grid; gap: 8px; margin: 2px 0 8px 38px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); min-width: 0; }
-.lineage .strip { display: flex; align-items: flex-start; gap: 4px; min-width: 0; overflow-x: auto; padding-bottom: 2px; }
-/* A column takes its tasks' names whole, and gives way (an ellipsis) only when the line is full. */
-.lineage .col { display: grid; justify-items: start; gap: 4px; flex: 0 1 auto; min-width: 0; }
-.lineage .fan { position: relative; display: grid; gap: 4px; margin: 2px 0 0 14px; padding: 4px 0 0 14px; border-left: 1px solid var(--line); }
-.lineage .fan-mark { position: absolute; left: -8px; top: 9px; display: inline-flex; padding: 1px 0; color: var(--muted); background: var(--card); }
-.lnode { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: min(260px, 100%); min-height: 30px; padding: 0 10px 0 4px; border: 1px solid var(--line); border-radius: 15px; background: var(--bg); color: var(--text); font-size: var(--small); font-weight: 400; }
-.lnode .glyph.lead { margin-left: 4px; color: var(--muted); }
-.lnode:hover { background: var(--hover); opacity: 1; }
-.lnode.self { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
-.lnode.peeked { background: var(--active); }
-.lnode .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lineage .beyond { align-self: center; flex: none; padding: 0 4px; font-size: var(--small); color: var(--muted); white-space: nowrap; }
-.llink { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 28px; min-height: 30px; padding: 0 2px; color: var(--muted); }
-.llink .line { width: 28px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.llink.pending .base { stroke-dasharray: 3 3; stroke: var(--amber); animation: breathe 3.2s ease-in-out infinite; }
-.llink.pending .ink { opacity: 0; }
-.llink.pending { color: var(--amber); }
-.llink.drawing .base { stroke-dasharray: 3 3; opacity: 0.4; }
-.llink.drawing .ink { stroke: var(--green); stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 0.4s ease-out forwards; }
-.llink.solid .ink { stroke-dasharray: none; }
-.llink:hover { color: var(--text); }
 @keyframes breathe { 50% { opacity: 0.45; } }
-@keyframes draw { to { stroke-dashoffset: 0; } }
-.lineage .caption { margin: 0; font-size: var(--small); color: var(--soft); }
-.lineage .peek { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--small); color: var(--muted); }
-.lineage .peek .who { flex: none; color: var(--soft); font-weight: 600; }
-.lineage .peek .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.lineage .peek .state { flex: none; white-space: nowrap; }
-.lineage .peek .link { margin-left: auto; flex: none; min-height: 28px; }
-/* A worker's Team tab: its task's lineage first. */
-#timeline > .team-lineage > .lineage { margin: 0 0 4px; }
 /* Teams (teams-v2.md, team-page-v4.md): a team is one request of the owner's that several workers
    do. Every color is a variable above; things move only for events (and nothing with reduced
    motion: the rule at the end). */

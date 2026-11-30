@@ -1,7 +1,7 @@
 """Live test of task relationships (E130) and Teams lite (teams-v2.md) on the real Copilot: a real
 Router run makes the relations; the Router's team thread has them as in 0.1.56 (GET
 /api/teams/<id>/thread); the owner's Teams (the state's `teams`, Home's Teams rows, a team's page,
-a worker's Team or Notes tab) show them.
+who a worker works with at the top of its chat) show them.
 
   R1  Two parts of one request, one passing a token to the other: one team, a fan of two parts
       that lands (2 of 2), each row's one relation its part; one Teams lite team of the two,
@@ -9,16 +9,16 @@ a worker's Team or Notes tab) show them.
   R2  A task that needs another's result before it starts (`after`): while the other runs it
       waits on it (Home's Teams row: "1 working · 1 up next", or its newest change; the team's
       page: the plan's "Starts after …";
-      its Team tab's lineage: "… waits on …"), the two workers one team though they never
+      the top of its chat: "waits on …"), the two workers one team though they never
       message, a chain (no fan of parts; neither told the other works at the same time); once
       the other is done the wait is cleared. Accepted, the team is Done (the calm Done row);
       seen, it stays until its close button takes it off Home.
   R3  Another worker does an open task instead (`replaces`), asked in a later message: an edge
       from the old task to the new; no Teams lite team (one part, the other request's work);
-      the old task's Notes tab has the new one in its lineage.
+      the old task's chat has no Notes tab (0.1.64).
   R4  In the browser: R1's team page (team-page-v4: its request as the goal, "Working · …" or
       "Done · …", the brief, a row a part on the plan, what they told each other in the notes
-      folded at the bottom "A → B"), the part's Team tab with Open team.
+      folded at the bottom "A → B"), the part's chat with Open team.
   R5  One request in three parts, one of them a reused worker's new task (message_session): one
       Teams lite team of three, names of their own; what the workers and the Router were given
       as in 0.1.56 (no Teams lite id anywhere; the Router's team digest in its own words).
@@ -125,10 +125,14 @@ def home_row(page, team: str):
     return page.locator(f'#tasks-teams .team2-row[data-team="{team}"]')
 
 
-async def worker_tab(page, worker: str, tab: str):
-    """A worker's chat on one of its tabs ("Team" for a part of a team, else "Notes")."""
+async def worker_chat(page, worker: str):
+    """A worker's chat: Work, Tools and Reports (no Notes tab since 0.1.64)."""
+    from playwright.async_api import expect
+
     await page.evaluate(f"import('/static/session.js').then((m) => m.select({json.dumps(worker)}))")
-    await page.locator("#worker-tabs").get_by_role("tab", name=re.compile(f"^{tab}")).click()
+    await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(
+        ["Work", "Tools", "Reports"], timeout=15000
+    )
 
 
 async def r1_parts(ctx: Ctx):
@@ -222,14 +226,13 @@ async def r2_waits_on(ctx: Ctx):
         await expect(nodes).to_have_count(2)
         await expect(nodes.nth(1).locator(".status")).to_have_text(re.compile(r"^Starts after "))
         await page.screenshot(path=SHOTS / "r2-team-page.png")
-        await worker_tab(page, note["session_id"], "Team")
-        lineage = page.locator("#timeline > .team-lineage .lineage")
-        await expect(lineage.locator(".caption")).to_have_text(
-            re.compile(r"waits on .*Builder"), timeout=20000
-        )
+        await worker_chat(page, note["session_id"])
+        summary = page.locator("#worker-map .wmap-sum")
+        await expect(summary).to_have_text(re.compile(r"^waits on .*Builder"), timeout=20000)
+        await expect(summary).to_have_class(re.compile(r"\bblocked\b"))
         await page.screenshot(path=SHOTS / "r2-waiting.png")
         await finished(ctx, since, 2, "the builder, then the note", 900)
-        await expect(lineage.locator(".llink.pending")).to_have_count(0, timeout=30000)
+        await expect(page.locator("#worker-map .wmap-sum.blocked")).to_have_count(0, timeout=30000)
         await page.screenshot(path=SHOTS / "r2-cleared.png")
         # Accepted: Done, a calm row; in sight, it is seen (and stays); closed, it is off Home.
         for task in (builder, note):
@@ -310,11 +313,7 @@ async def r3_replaced(ctx: Ctx):
         browser = await playwright.chromium.launch()
         page, errors = await page_of(ctx, browser)
         await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
-        await worker_tab(page, counter["session_id"], "Notes")
-        lineage = page.locator("#timeline > .team-lineage .lineage")
-        await expect(lineage.locator(f'.lnode[data-task="{new["id"]}"]')).to_have_count(
-            1, timeout=20000
-        )
+        await worker_chat(page, counter["session_id"])
         await page.screenshot(path=SHOTS / "r3-handed.png")
         await browser.close()
         assert not errors, errors
@@ -323,7 +322,7 @@ async def r3_replaced(ctx: Ctx):
 
 async def r4_parts_in_the_page(ctx: Ctx):
     """R1's team page: its request, a node a part, their line, what they handed each other;
-    the part's Team tab with Open team."""
+    the part's chat with Open team."""
     from playwright.async_api import async_playwright, expect
 
     lite, writer = ctx.notes["r1"]["lite"], ctx.notes["r1"]["writer"]
@@ -342,8 +341,9 @@ async def r4_parts_in_the_page(ctx: Ctx):
         await notes.locator("summary").click()
         await expect(notes.locator(".who").first).to_have_text(re.compile(r"^.+→.+$"))
         await page.screenshot(path=SHOTS / "r4-team-page.png")
-        await worker_tab(page, writer, "Team")
-        link = page.locator("#worker-tabs .team-link")
+        await worker_chat(page, writer)
+        # In the map of who it works with (it was told something), else beside its tabs.
+        link = page.locator("#worker-map .wmap-team, #worker-tabs .team-link").first
         await expect(link).to_have_text("Open team")
         await link.click()
         await expect(page.locator("#timeline .team-page")).to_be_visible()

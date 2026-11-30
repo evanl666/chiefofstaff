@@ -204,12 +204,55 @@ class Peers:
                 )
             prompt = wrap("system", "peer", text, worker=short(new["id"]))
             meta = {"peer": new["id"], "title": new["title"], "session_id": new["id"]}
+            # Its id is for the worker (it tells it with it), never shown to the owner.
+            shown = text.replace(f" (worker:{short(new['id'])})", "")
             if current and current["status"] in OPEN:
                 await self.delivery.deliver(
-                    row["id"], prompt, kind="notice", display=text, meta=meta, steer=True
+                    row["id"], prompt, kind="notice", display=shown, meta=meta, steer=True
                 )
             else:
-                self.delivery.hold(row["id"], prompt, kind="notice", display=text, meta=meta)
+                self.delivery.hold(row["id"], prompt, kind="notice", display=shown, meta=meta)
+
+    def exchanges(self, session_id: str) -> list[dict]:
+        """What it and each other worker told, asked and answered each other (owner, 0.1.64: a
+        line each in its chat, the map above it): one entry per worker, with how many messages
+        passed between them, how many of each kind, and the latest (the map names its line
+        after it and shows it on a click). Every message it has, not only those its chat has
+        loaded."""
+        rows = self.store.all(
+            """SELECT id, kind, meta, created_at FROM messages WHERE session_id=? AND (
+            kind IN ('tell', 'ask', 'reply') OR (kind='inbound' AND (
+            json_extract(meta, '$.told_by') IS NOT NULL
+            OR json_extract(meta, '$.asked_by') IS NOT NULL
+            OR json_extract(meta, '$.answered_by') IS NOT NULL))) ORDER BY id""",
+            (session_id,),
+        )
+        found: dict[str, dict] = {}
+        workers: dict[str, dict | None] = {}
+        for row in rows:
+            meta = json.loads(row["meta"] or "{}")
+            other, rel, way = exchange(row["kind"], meta)
+            if not other or other == session_id:
+                continue
+            if other not in workers:
+                workers[other] = self.store.find_session(other)
+            worker = workers[other]
+            if not worker or worker["role"] != WORKER:
+                continue  # The Router's answers, a Slack reply: not between workers.
+            entry = found.setdefault(other, {"id": other, "count": 0, "kinds": {}})
+            entry["count"] += 1
+            entry["kinds"][f"{rel}:{way}"] = entry["kinds"].get(f"{rel}:{way}", 0) + 1
+            entry["last"] = {"rel": rel, "dir": way, "message": row["id"], "at": row["created_at"]}
+        for entry in found.values():
+            row = workers[entry["id"]] or {}
+            entry |= {
+                "label": self.runtime.teams.label(row),
+                "title": self.runtime.display_title(row),
+                "closed": bool(row.get("closed_at")),
+                "agent": self.runtime.agent(entry["id"]),
+                "face": self.runtime.teams.face(row),
+            }
+        return sorted(found.values(), key=lambda entry: entry["last"]["at"], reverse=True)
 
     def waiting_on(self, session_id: str, words: str) -> list[dict]:
         """The workers still at their task that it says it waits for, by title. One it does
@@ -399,6 +442,24 @@ class Peers:
                     meta={"peer": row["id"], "session_id": row["id"]},
                     steer=True,
                 )
+
+
+def exchange(kind: str, meta: dict) -> tuple[str, str, str]:
+    """A message between workers as its chat holds it: the other worker, what passed (told,
+    asked, answered, delivered: its result) and which way ("out": this one did it)."""
+    if kind == "tell":
+        return meta.get("target") or "", "told", "out"
+    if kind == "ask":
+        return meta.get("target") or "", "asked", "out"
+    if kind == "reply":
+        return meta.get("target") or "", "answered", "out"
+    if kind == "inbound" and meta.get("told_by"):
+        return meta["told_by"], "delivered" if meta.get("finished") else "told", "in"
+    if kind == "inbound" and meta.get("asked_by"):
+        return meta["asked_by"], "asked", "in"
+    if kind == "inbound" and meta.get("answered_by"):
+        return meta["answered_by"], "answered", "in"
+    return "", "", ""
 
 
 def same(name: str, title: str) -> bool:

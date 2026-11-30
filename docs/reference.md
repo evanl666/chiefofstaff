@@ -358,26 +358,31 @@ A team's state is what Home's own rows say, in the same words. Things move only 
 happens (a result travels down the rail, a changed line brightens), and nothing moves with
 *Reduce motion* on in your system.
 
-**Short names and the worker's tabs.** Workers are named in the Router's lines and each other's
-chats by a short name from their first task (*Token Scout*; change it in **⋯** → *Short name*).
-In a worker's chat, *Work* shows what others told it in a line each; *Team* (with *Open team*) or
-*Notes* shows those in full, *Tools* its steps, *Reports* its reports. In the Router chat several
-such messages in a row are one line (*↔ 5 team messages · 1 waiting 9 min*), opening to the last
-three.
+**Short names, faces and the worker's tabs.** Workers are named in the Router's lines and each
+other's chats by a short name from their first task (*Token Scout*; change it in **⋯** → *Short
+name*), with a face: its first character in a color of its own (workers started together never
+share one; a team's part has its part's face, as on the team page). A worker's chat has *Work*
+(everything), *Tools* (its steps) and *Reports*. What it and other workers told, asked and
+answered each other, its own answers included, is a line each in *Work*, in its place (*↔ QA
+checklist asked: Which flags ship on by default?*); click it for the words and *Open*. In the
+Router chat several such messages in a row are one line (*↔ 5 team messages · 1 waiting 9 min*),
+opening to the last three.
+
+**Who a worker works with.** At the top of a worker's chat (it scrolls away with the history), a
+box shows the workers it told, asked or answered, or waits on (and those that did so to it), from
+any request: folded to one line (*Works with 3 workers · Release notes waits on this worker*,
+amber while a wait holds one up), open, a small map: this worker in the middle, the others around
+it (five, then *+N*), each with its status and agent. Each line is named for what passed last and
+counts the messages between the two (*answered · 2*); a wait is dashed (*waits on*), amber while
+it holds one up. Click a worker to open it, a line's name to show its latest message in this chat.
+It opens by itself while something is held up (folded on a phone); fold or open it and it stays so
+for that worker. A worker in a team has *Open team* there.
 
 **A question held up for half an hour.** A question between workers that holds its asker's task
 up for half an hour comes under *Needs you*, a card per question: *Nudge* tells the one asked
 that its asker waits (once every half hour), *Open* shows the team or the chat. The Router isn't
 handed the messages: its next turn gets a short digest (who told or asked whom, what waits), and
 it reads the thread only when you ask or a question there holds a task up.
-
-**Lineage.** A worker's *Team* or *Notes* tab starts with where its task came from and what came
-of it, in one line with a caption (*3 workers, one request · ready when 3 of 3 land*, *All 3 parts
-landed · 42 min*, *Checkout tests handed this to E2E Runner*, *Release Notes waits on Checkout UI
-· 9 min*): the task it waits
-on, the one that replaced it, the one it continues or branched from, a Compare's other side.
-Click a task for its title, worker, status and *Open*. A wait that clears while you look draws
-itself solid (*Checkout UI delivered · Release Notes is unblocked*).
 
 ### Routing to the right worker
 
@@ -403,8 +408,8 @@ to a **second worker** that starts with its conversation so far (Copilot's sessi
 its last finished turn) and a note on what the first is doing. It works in its own folder and
 branch; the first goes on undisturbed (if you had just rejected its draft, it is told a second
 worker has the new request). The Router chat says *⑂ Started a second worker from “…” (it was
-busy) for “…”*; the sidebar shows ⑂, its row *Worker from “…”*, and its lineage *⑂ forked from
-…*. Work you ask for in parallel goes
+busy) for “…”*; the sidebar shows ⑂, its row *Worker from “…”*, and its chat *Its context went
+to a second worker for “…”*. Work you ask for in parallel goes
 to a second worker at once, busy or not, and a new worker you ask for on a known subject can
 start from that conversation too. With every slot taken, or when only that worker can do it (its
 branch or PR, or you asked for it), the task waits. On Codex or Claude Code (not forked yet), or

@@ -1322,6 +1322,17 @@ class Asks:
             meta={"answered_by": caller, "title": title, "question_id": params.question_id},
         )
         if row["role"] == "worker" and asker["role"] == "worker":
+            # In its own chat too, as what it told or asked is (owner, 0.1.64): both ways.
+            self.runtime.add_message(
+                caller,
+                "reply",
+                params.answer[:4000],
+                {
+                    "target": asker["id"],
+                    "title": asker["title"],
+                    "question_id": params.question_id,
+                },
+            )
             self.runtime.peers.copy_to_router(
                 f"“{self.runtime.display_title(row)}” answered "
                 f"“{self.runtime.display_title(asker)}”: {clip(params.answer, 600)}",

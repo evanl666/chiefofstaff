@@ -92,7 +92,7 @@ E11 tests run by the project's own script are a test run
 E12 a command Copilot refused is no failed test run
 E13 tests fail here, the PR's checks pass after: the card says CI passes now
 E14 a failing run, then the fix in a follow-up: the card turns green by itself
-E15 in the browser: those cards, who told whom, a team's page, a worker's Notes tab, the
+E15 in the browser: those cards, who told whom, a team's page, a worker's lines and map, the
     panel's border, 120 parallel workers
 E16 a quiet finished worker lets go of its Copilot session (its MCP server ends); a follow-up
     resumes it and it remembers (E runs with workers let go after a minute)
@@ -2817,7 +2817,7 @@ async def e15_browser(ctx: Ctx):
         assert await lines.count() >= 1, "who told whom, in the chat"
         # Their teams (Teams lite): a row each above Running for a request in parts (E1's,
         # E7's); a team's page, what its parts handed each other "A → B". The Seeker's
-        # question (E5, two requests): in no team, on its workers' Team or Notes tab.
+        # question (E5, two requests): in no team, a line in its workers' chats (0.1.64).
         teams = (await state(ctx)).get("teams", [])
         log(f"E15: teams {[(t['goal'], [m['name'] for m in t['members']]) for t in teams]}")
         rows = page.locator("#tasks-teams .team2-row")
@@ -2837,12 +2837,8 @@ async def e15_browser(ctx: Ctx):
             await page.evaluate(
                 f"import('/static/session.js').then((m) => m.select({json.dumps(told['id'])}))"
             )
-            await (
-                page.locator("#worker-tabs")
-                .get_by_role("tab", name=re.compile("^(Team|Notes)"))
-                .click()
-            )
-            await expect(page.locator("#timeline .peer-msg > .card").first).to_be_visible()
+            await expect(page.locator("#timeline > .event.peer-msg").first).to_be_visible()
+            await expect(page.locator("#worker-map .wmap")).to_be_visible()
             await page.locator("#back-home").click()
         handle, panel = page.locator("#panel-resizer"), page.locator("#panel")
         before = (await panel.bounding_box())["width"]

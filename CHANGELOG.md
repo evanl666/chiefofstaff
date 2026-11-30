@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- **Who a worker works with, at the top of its chat.** A worker's chat no longer has a *Notes*
+  tab (it said little): what it and other workers told, asked and answered each other is a line
+  each in *Work*, in time order, its own answers included (*Answered QA checklist: …*); click it
+  for the words and *Open*. At the top of its history, *Works with 3 workers · Release notes
+  waits on this worker* opens to a small map: this worker in the middle, the workers it
+  exchanged messages with or waits on (or that wait on it) around it, from any request, five
+  and then *+N*, each with its status and agent. Each line is named for what passed last, with
+  the number of messages between the two (*answered · 2*); a wait is dashed, amber while it
+  holds one up. Click a worker to open it, a line's name to see its latest message in the chat
+  (earlier messages load as needed). It opens by itself while something is held up (folded on a
+  phone), then stays as you leave it, per worker; a team's worker has *Open team* there. Nothing
+  in it moves. The task lineage that topped *Notes* goes with the tab: waits are on the map, a
+  second worker's start is its line in the chat, a Compare is picked on Home.
+- **One face per worker, everywhere.** A worker's avatar is its first character (never two, as
+  "规H" was) in a color of its own, given in turn so that workers started together never share
+  one; a team's part shows its part's face, as on the team page. Two near-alike colors left the
+  palette.
+- **No worker ids where you read.** The note that tells a worker who it works with names the
+  other without its id (“QA checklist” now works at the same time as you…); an id in an older
+  note or a reply shows as the worker's name.
+
 ## 0.1.63 (2026-11-29)
 
 Autopilot answers for you while you're away, from what you said yourself, and accepts only

@@ -12134,7 +12134,11 @@ class Runtime:
             "display_title": self.display_title(row),
             # A worker's short name and its team (E129): the same everywhere.
             **(
-                {"label": self.teams.label(row), "team": self.teams.team_of(row["id"])}
+                {
+                    "label": self.teams.label(row),
+                    "team": self.teams.team_of(row["id"]),
+                    "face": self.teams.face(row),
+                }
                 if row["role"] == WORKER
                 else {}
             ),

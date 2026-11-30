@@ -1248,36 +1248,55 @@ async def teams_views(runtime, browser, quality: Quality):
             await context.close()
 
 
-async def relations_views(runtime, browser, quality: Quality):
-    """E130: a worker's own tab (Notes) starting with its task's lineage, as 0.1.56 computes
-    it; 800 to 1440 px, light and dark (browser-shots/relations/)."""
-    from ui_edges import relations_seeded
+async def worker_map_views(runtime, browser, quality: Quality):
+    """0.1.64: a worker's chat, no Notes tab: its lines with other workers in its Work, and who it
+    works with at the top (folded, open, +N); one peer, a team's part held up, six peers; 390 to
+    1440 px, light and dark (browser-shots/worker-relations/)."""
+    from ui_edges import SELECT, worker_relations_seeded
 
-    folder = SHOTS / "relations"
+    folder = SHOTS / "worker-relations"
     folder.mkdir(exist_ok=True)
-    seeded = await relations_seeded(runtime)
+    seeded = await worker_relations_seeded(runtime)
+    cases = {"case1": seeded["viewer"], "case2": seeded["ui"], "case3": seeded["launch"]}
     for scheme in ("light", "dark"):
         context = await browser.new_context(
-            viewport={"width": 1440, "height": 1000}, color_scheme=scheme, bypass_csp=True
+            viewport={"width": 1440, "height": 900}, color_scheme=scheme, bypass_csp=True
         )
         page = await context.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))  # noqa: B023
         await page.goto(f"{BASE}/#token={TOKEN}")
-        await expect(page.locator(".home-item")).to_be_visible(timeout=15000)
-        await page.evaluate(
-            f"import('/static/session.js').then((m) => m.select({json.dumps(seeded['notes'])}))"
-        )
-        await page.locator("#worker-tabs").get_by_role("tab", name=re.compile("^Notes")).click()
-        await expect(page.locator("#timeline > .team-lineage .lnode.self")).to_be_visible()
-        for width in WIDTHS:
-            await page.set_viewport_size({"width": width, "height": 1000})
-            await page.wait_for_timeout(150)
-            await page.locator("#main").screenshot(
-                path=folder / f"quality-{width}-{scheme}-worker-notes.png"
-            )
-            await quality.check(page, f"relations worker notes tab {width} {scheme}", "#main")
-        await quality.contrast(page, f"relations worker notes tab {scheme}", "#main")
+        await expect(page.locator(".home-item")).to_be_attached(timeout=15000)
+        for name, worker in cases.items():
+            await page.evaluate(SELECT % json.dumps(worker))
+            box = page.locator("#worker-map .wmap")
+            await expect(box).to_be_visible(timeout=10000)
+            for width in (390, *WIDTHS):
+                await page.set_viewport_size(
+                    {"width": width, "height": 900 if width > 600 else 844}
+                )
+                for state in ("folded", "open"):
+                    toggle = box.locator(".wmap-toggle")
+                    if (await toggle.get_attribute("aria-expanded") == "true") != (state == "open"):
+                        await toggle.click()
+                    await page.locator("#scroller").evaluate("node => { node.scrollTop = 0; }")
+                    await page.mouse.move(width - 4, 860 if width > 600 else 800)
+                    await page.wait_for_timeout(150)
+                    where = f"worker map {name} {state} {width} {scheme}"
+                    await page.locator("#main").screenshot(
+                        path=folder / f"quality-{name}-{width}-{scheme}-{state}.png"
+                    )
+                    # (On a phone, the chat: the header's ☰ count, 10px, is not this view's.)
+                    await quality.check(page, where, "#main" if width > 600 else "#scroller")
+            await quality.contrast(page, f"worker map {name} {scheme}", "#main")
+        # A line opened in its Work: its words and Open.
+        await page.set_viewport_size({"width": 1440, "height": 900})
+        await page.evaluate(SELECT % json.dumps(seeded["viewer"]))
+        row = page.locator("#timeline > .event.peer-msg").last
+        await row.locator("button.line").click()
+        await expect(row.locator(".peer-words")).to_be_visible()
+        await page.locator("#main").screenshot(path=folder / f"quality-row-open-{scheme}.png")
+        await quality.check(page, f"worker map row open {scheme}", "#main")
         quality.failures += [f"page error {scheme}: {error}" for error in errors]
         await context.close()
 
@@ -2547,11 +2566,12 @@ async def main():
             browser = await playwright.chromium.launch()
             # `UI_QUALITY_ONLY=shepherd`: only Prepared for you's views; `=teams`: only Teams';
             # `=share`: only share links'; `=long-report`: only a long report's card;
-            # `=self-handle`: only what the page runs for the owner; `=autopilot`: only Autopilot's.
+            # `=self-handle`: only what the page runs for the owner; `=autopilot`: only Autopilot's;
+            # `=worker-map`: only who a worker works with, in its chat.
             only = os.environ.get("UI_QUALITY_ONLY", "")
             if only == "teams":
                 await teams_views(runtime, browser, quality)
-                await relations_views(runtime, browser, quality)
+                await worker_map_views(runtime, browser, quality)
             elif only == "long-report":
                 await long_report_views(runtime, browser, quality)
             elif only == "share":
@@ -2561,6 +2581,8 @@ async def main():
                 await import_views(runtime, browser, quality)
             elif only == "self-handle":
                 await self_handle_views(runtime, browser, quality)
+            elif only == "worker-map":
+                await worker_map_views(runtime, browser, quality)
             elif only not in {"shepherd", "autopilot"}:
                 await report_views(runtime, browser, quality)
                 await run(runtime, seeded, browser, quality, phase)
@@ -2583,8 +2605,8 @@ async def main():
                 log("what workers told each other, folded on Home; Teams lite (teams/)")
                 await usage_views(runtime, browser, quality)
                 log("Usage: as Copilot counts it, by task, a worker's tasks (usage/)")
-                await relations_views(runtime, browser, quality)
-                log("a task's lineage in its worker's tab (relations/)")
+                await worker_map_views(runtime, browser, quality)
+                log("who a worker works with, in its chat (worker-relations/)")
                 await needs_dots_views(runtime, browser, quality)
                 log("Needs you's dots, read or not, and a new result's word (needs-dots/)")
                 await fork_views(runtime, browser, quality)
@@ -2592,7 +2614,14 @@ async def main():
                 await long_report_views(runtime, browser, quality)
                 log("a 16k-character report open on its card (long-report/)")
                 await self_handle_views(runtime, browser, quality)
-            if only not in {"teams", "share", "long-report", "self-handle", "autopilot"}:
+            if only not in {
+                "teams",
+                "share",
+                "long-report",
+                "self-handle",
+                "autopilot",
+                "worker-map",
+            }:
                 await shepherd_views(runtime, browser, quality)
             if not only:
                 await share_views(runtime, browser, quality)
