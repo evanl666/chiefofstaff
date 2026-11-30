@@ -13625,7 +13625,7 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
             if name == "plans-three":
                 codex_row = plan_row(box, "codex")
                 await expect(codex_row.locator(".plan-meter").first).to_have_text(
-                    re.compile(r"^92% of its 5-hour limit · resets \d")
+                    re.compile(r"^92% of its 5-hour limit · resets (?:tomorrow )?\d")
                 )
                 await expect(codex_row.locator(".plan-meter.high")).to_have_count(1)
                 await expect(codex_row.locator(".plan-meter").nth(1)).to_contain_text(
