@@ -845,6 +845,8 @@ function showUnsent(record) {
 // A message of this chat (a line of the map above it): in sight, opened and lit a moment; earlier
 // messages, a page at a time, until it is there.
 export async function showMessageInTimeline(messageId) {
+  // From Tools or Reports, where its lines are not shown: on Work, where they are.
+  if (workerTab.tab !== "work" && current()?.role === "worker") setWorkerTab(current().id, "work");
   const find = () => $("#timeline").querySelector(`:scope > [data-id="${messageId}"]`);
   let node = find();
   for (let pages = 0; !node && pages < 25 && (await loadEarlier()); pages += 1) node = find();
