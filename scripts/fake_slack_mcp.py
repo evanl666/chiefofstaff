@@ -33,14 +33,19 @@ SELF_DM = "D0OWNSELF"
 CHANNELS = {
     "C0DEPLOYS": "deploys",
     "C0COSTEST": "cos-test",
+    "C0COSTES2": "cos-test-2",
     "D0ALICE01": "DM with Alice",
     "D0BOB0001": "DM with Bob",
     SELF_DM: "DM with yourself",
 }
 DM_WITH = {"D0ALICE01": "U0ALICE1", "D0BOB0001": "U0BOB001", SELF_DM: OWNER}
+# Group DMs, by Slack's name for them (none in its search's lines: "Group DM").
+GROUP_DMS = {"C0GROUPDM": "mpdm-owner--alice--bob-1"}
 MEMBERS = {
     "C0DEPLOYS": {OWNER, "U0ALICE1", "U0BOB001"},
     "C0COSTEST": {OWNER},
+    "C0COSTES2": {OWNER},
+    "C0GROUPDM": {OWNER, "U0ALICE1", "U0BOB001"},
     **{dm: {OWNER, user} for dm, user in DM_WITH.items()},
 }
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
@@ -94,6 +99,10 @@ class Workspace:
         self.sent: list[dict] = []
         self.calls: list[tuple[str, dict]] = []
         self.unauthorized = 0
+        # Channels Slack's search has indexed nothing new of yet (live r64: the owner's message
+        # in #cos-test, minutes after it was posted): it lists none of their messages. Reads
+        # see them at once.
+        self.unindexed: set[str] = set()
         self.lock = threading.Lock()
 
     def post(self, channel: str, user: str, text: str, thread_ts: str = "") -> dict:
@@ -128,6 +137,16 @@ class Workspace:
         oldest = float(params.get("oldest") or 0)
         if method == "auth.test":
             return {"ok": True, "user_id": OWNER, "user": "owner"}
+        if method == "conversations.info":
+            if channel.startswith("D"):
+                return {"ok": True, "channel": {"id": channel, "is_im": True}}
+            if channel in GROUP_DMS:
+                return {"ok": True, "channel": {"id": channel, "name": GROUP_DMS[channel],
+                                                "is_mpim": True, "is_private": True}}  # fmt: skip
+            if channel not in CHANNELS:
+                return {"ok": False, "error": "channel_not_found"}
+            return {"ok": True, "channel": {"id": channel, "name": CHANNELS[channel],
+                                            "is_channel": True, "is_mpim": False}}  # fmt: skip
         if method == "conversations.history":
             with self.lock:
                 found = [
@@ -238,6 +257,8 @@ class Workspace:
     def where(channel: str) -> str:
         if channel.startswith("D"):
             return "DM"
+        if channel in GROUP_DMS:
+            return "Group DM"
         return f"#{CHANNELS.get(channel, channel)}"
 
     def thread_answer(self, thread: list[dict]) -> str:
@@ -372,6 +393,7 @@ def build_server(workspace: Workspace) -> FastMCP:
             message
             for message in workspace.messages
             if not (after and float(message["ts"]) < float(after))
+            and message["channel"] not in workspace.unindexed
             and matches(message, query, workspace.reaction_lag)
         ]
         if sort_dir == "desc":

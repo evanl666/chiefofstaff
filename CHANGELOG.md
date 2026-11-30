@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Your own thread in a channel is yours from the start.** Right after Chief of Staff started,
+  before Slack's search had your message, a channel no search result had named yet was taken
+  for a group DM: the ack in your own thread there went out without Chief of Staff's name, and
+  its questions would have come to your own DM. Slack's own word on the channel
+  (`conversations.info`, read-only) now says what it is.
 - **A Slack thread given to a task while it was being read stays that task's.** The Router
   gave the message you reacted to to a task while Chief of Staff was reading its thread; that
   read, once done, put the conversation back as it was before, with no task: no ack, and

@@ -211,6 +211,68 @@ async def test_what_changed_while_the_reaction_was_checked_is_kept(world, monkey
     assert world.thread(note)[1:] == [f"{HEADER}On it."], "its worker replied there itself"
 
 
+async def test_the_owners_thread_in_a_channel_search_has_not_indexed_is_theirs(
+    tmp_path, monkeypatch
+):
+    """Live r64, real Slack: watching only #cos-test (the owner's other account in it too), a
+    fresh start, and Slack's search had not indexed the owner's message there yet, so no
+    listing had named the channel when their 🧪 was read (within seconds, by Slack's Web API).
+    Their own thread was taken for a group DM's: the ack went out without Chief of Staff's
+    name, and its questions would have gone to their own DM. Slack's own word on the channel
+    (conversations.info) says it is one: the ack and the question are headed, in the thread."""
+    monkeypatch.setitem(FAKE.MEMBERS, "C0COSTEST", {OWNER, "U0OWNER2"})
+    world = await make_world(
+        tmp_path, slack_channels=["C0COSTEST"], slack_delegate_emoji="test_tube"
+    )
+    world.workspace.reaction_lag = 3600
+    world.workspace.unindexed.add("C0COSTEST")
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0COSTEST", OWNER, ":test_tube: CoS test A: ask me the port")
+    await slack.poll_once()
+    world.workspace.react(note, OWNER, "test_tube")
+    await slack.poll_hot()
+    await slack.poll_once()
+    worker = await world.spawn(note, ack="Got it: asking you the port.")
+    await world.round()
+    await world.ask(worker, question="Port?", options=("8080", "9090"))
+    await world.round()
+    assert world.thread(note)[1:] == [
+        f"{HEADER}Got it: asking you the port.",
+        f"{HEADER}Port?\n1. 8080\n2. 9090 (recommended)\n"
+        "Recommended: 9090: smaller and typed\nReply with a number, or in your own words.",
+    ]
+    assert world.posted(SELF_DM) == [], "nothing asked privately"
+    world.workspace.post("C0COSTEST", OWNER, "2", note["ts"])
+    await world.round()
+    assert world.thread(note)[-1] == f"{HEADER}Decided: 9090"
+
+
+async def test_a_group_dm_is_not_the_owners_own_place(tmp_path):
+    """Their own message in a group DM, read the same way (Slack says is_mpim; its search
+    names no channel there): others read it, so the ack reads as their own words and the
+    question comes to their own DM."""
+    world = await make_world(tmp_path)
+    world.workspace.reaction_lag = 3600
+    slack = world.runtime.slack
+    await slack.poll_once()
+    world.workspace.post("C0GROUPDM", "U0ALICE1", f"<@{OWNER}> which port for the new service?")
+    await slack.poll_once()  # Listed: a group DM active lately, its reactions read.
+    world.workspace.unindexed.add("C0GROUPDM")
+    note = world.workspace.post("C0GROUPDM", OWNER, "Let's pick it: 8080 or 9090")
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_hot()
+    await slack.poll_once()
+    assert ("web:conversations.info", {"channel": "C0GROUPDM"}) in world.harness.mcp.calls
+    worker = await world.spawn(note, ack="On it.")
+    await world.round()
+    await world.ask(worker, question="Port?", options=("8080", "9090"))
+    await world.round()
+    assert world.thread(note)[1:] == ["On it."]
+    [asked] = world.posted(SELF_DM)
+    assert asked["text"].startswith(f"{HEADER}About ") and "Port?" in asked["text"]
+
+
 async def test_the_owners_note_is_acknowledged_asked_and_answered_by_number(world):
     """Delegated in the owner's own DM: the ack (with the header, the Router's line), the
     worker's decision with numbered options and its recommendation, the owner's "2" settling

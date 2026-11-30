@@ -43,7 +43,13 @@ REACTIONS_SCOPE = "reactions:read"
 # What Chief of Staff reads with Slack's Web API (the same token): the token's scopes, and who
 # reacted to what (the owner's delegate emoji), by Slack's own JSON fields. Nothing that writes.
 WEB_READS = frozenset(
-    {"auth.test", "conversations.history", "conversations.replies", "reactions.get"}
+    {
+        "auth.test",
+        "conversations.history",
+        "conversations.replies",
+        "conversations.info",
+        "reactions.get",
+    }
 )
 WEB_TIMEOUT = 20
 SEARCH_TOOL = "slack_search_public_and_private"
@@ -1962,9 +1968,12 @@ class SlackSource:
             if first:
                 self.store.add_trigger("slack", f"{DELEGATED}{stamp}", "")  # History.
                 continue
+            # A channel by its name (a thread of the owner's own there is theirs to be asked in);
+            # a group DM has none.
+            where = entry.get("where", "") or await self.channel_name(channel)
             if entry.get("web"):
-                handed.append(self.placed(entry, channel, root, entry.get("where", "")))
-            elif message := await self.message_itself(channel, stamp, root, entry.get("where", "")):
+                handed.append(self.placed(entry, channel, root, where))
+            elif message := await self.message_itself(channel, stamp, root, where):
                 handed.append(message)
         if not handed:
             return
@@ -2058,6 +2067,32 @@ class SlackSource:
             "link": self.permalink(channel, stamp, root),
             "head": head,
         }
+
+    async def channel_name(self, channel: str) -> str:
+        """A channel's name: as Slack listed it, else Slack's own word on it (its Web API's
+        conversations.info), for a channel no listing named yet (live r64: a fresh start, and
+        Slack's search had not indexed the owner's message there, so their own thread in
+        #cos-test was taken for a group DM: no header, questions asked privately). "" for a
+        DM or a group DM (others read it), or when Slack doesn't say."""
+        if not channel or channel.startswith("D"):
+            return ""
+        if name := self.display_names().get(channel):
+            return name
+        web = self.web_client()
+        if not web:
+            return ""
+        try:
+            data = await asyncio.wait_for(web.web("conversations.info", channel=channel), 20)
+        except Exception as exc:
+            logger.info("Could not read what Slack's %s is: %s", channel, describe(exc))
+            return ""
+        found = data.get("channel")
+        if not isinstance(found, dict) or found.get("is_im") or found.get("is_mpim"):
+            return ""
+        name = str(found.get("name") or "")
+        if name:
+            self.remember_names({channel: name})
+        return name
 
     async def message_itself(self, channel: str, stamp: str, root: str, where: str) -> dict | None:
         """A message read by itself, as Slack's own lines give it: the first message of a
