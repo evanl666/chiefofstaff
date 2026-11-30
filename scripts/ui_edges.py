@@ -755,7 +755,7 @@ async def this_round(runtime, browser, failures: list[str]):
                               "client")).to_be_visible(timeout=5000)  # fmt: skip
     # In a worker's chat (0.1.64): a line in its Work that opens to the words; no Notes tab.
     await page.locator("#session-list .item", has_text="Opt-out client").click()
-    told = page.locator("#timeline > .event.peer-msg", has_text="Filter opt-outs told it:")
+    told = page.locator("#timeline > .event.peer-msg", has_text="Filter opt-outs told this worker:")
     await expect(told).to_be_visible()
     await expect(page.locator("#worker-tabs [role=tab]")).to_have_text(["Work", "Tools", "Reports"])
     await told.locator("button.line").click()
@@ -5587,6 +5587,8 @@ async def worker_relations_seeded(runtime) -> dict:
 
 
 SELECT = "import('/static/session.js').then((m) => m.select(%s))"
+# A worker's id as tools take it ("worker:1a2b3c4d"): never where the owner reads.
+RAW_WORKER_ID = re.compile(r"\bworker:[0-9a-f]{8}\b")
 # What moves inside the map now (nothing, ever).
 MAP_MOVES = """() => document.getAnimations()
   .filter((a) => a.playState === "running" && a.effect?.target?.closest?.("#worker-map"))
@@ -5641,7 +5643,7 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
         rows = page.locator("#timeline > .event.peer-msg")
         await expect(rows).to_have_count(3)
         await expect(rows.locator(".what")).to_have_text([
-            re.compile(rf"^{re.escape(names['planner'])} asked: I'm building"),
+            re.compile(rf"^{re.escape(names['planner'])} asked this worker: I'm building"),
             re.compile(rf"^Answered {re.escape(names['planner'])}: Yes: any same-origin"),
             re.compile(rf"^Told {re.escape(names['planner'])}: The loader"),
         ])  # fmt: skip
@@ -5693,7 +5695,8 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
             assert tuple(seen) == parts[seeded[key]], (key, seen, parts)
         assert len({parts[seeded[key]][1] for key in ("api", "qa", "notes")}) == 3
         # No worker's id anywhere it reads; its intro note once (from before 0.1.64, its id gone).
-        assert "worker:" not in await page.locator("#main").inner_text()
+        seen = await page.locator("#main").inner_text()
+        assert not RAW_WORKER_ID.search(seen), RAW_WORKER_ID.search(seen)
         intro = page.locator("#timeline > *", has_text="now works at the same time as you")
         await expect(intro).to_have_count(1)
         found = await box.evaluate(OVERFLOWS)

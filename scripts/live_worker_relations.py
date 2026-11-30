@@ -5,9 +5,10 @@ one request tell, ask, answer and wait on each other; each one's chat shows it.
       the writer that asks it which file to write, and a check that waits on the writer's result
       (it starts once the writer is done). One team of the three.
   W2  The writer's chat, while the check waits: no Notes tab; its lines with the scout in its
-      Work (told it, asked); at its top, who it works with: "Relay Check waits on this worker"
-      in amber, the two of them on the map, its line to the scout named for what passed last
-      and how many messages did (the server's count: every message, both ways).
+      Work ("Relay Scout told this worker: …", "Asked Relay Scout: …"); at its top, who it
+      works with: "Relay Check waits on this worker" in amber, the two of them on the map, its
+      line to the scout named for what passed last and how many messages did (the server's
+      count: every message, both ways).
   W3  The scout's chat: the writer's question and its own answer ("Answered …") as lines; the
       map's line to the writer ends where the latest message went; the line's name shows that
       message in the chat, opened.
@@ -142,7 +143,7 @@ async def w2_w3_w4_in_their_chats(ctx: Ctx):
         ]
         assert shown == now_pair["count"] >= pair["count"], (shown, now_pair, pair)
         rows = page.locator("#timeline > .event.peer-msg")
-        await expect(rows.filter(has_text=re.compile(r"told it:"))).not_to_have_count(0)
+        await expect(rows.filter(has_text="told this worker:")).not_to_have_count(0)
         await expect(rows.filter(has_text=re.compile(r"^.*Asked .+:"))).not_to_have_count(0)
         await page.screenshot(path=SHOTS / "w2-writer.png")
         log("W2 passed")
@@ -153,7 +154,7 @@ async def w2_w3_w4_in_their_chats(ctx: Ctx):
         await expect(box).to_be_visible(timeout=15000)
         if await box.locator(".wmap-toggle").get_attribute("aria-expanded") == "false":
             await box.locator(".wmap-toggle").click()
-        await expect(rows.filter(has_text=re.compile(r"asked:"))).not_to_have_count(0)
+        await expect(rows.filter(has_text="asked this worker:")).not_to_have_count(0)
         answered = rows.filter(has_text=re.compile(r"^.*Answered .+:"))
         await expect(answered).not_to_have_count(0)
         await box.locator(f'.wmap-label[data-peer="{writer["session_id"]}"]').click()
@@ -168,7 +169,7 @@ async def w2_w3_w4_in_their_chats(ctx: Ctx):
             await page.evaluate(SELECT % json.dumps(worker["session_id"]))
             await page.wait_for_timeout(800)
             seen = await page.locator("#main").inner_text()
-            assert "worker:" not in seen, (worker["title"], seen[:400])
+            assert not re.search(r"\bworker:[0-9a-f]{8}\b", seen), (worker["title"], seen[:400])
             faces = await page.locator("#main").evaluate(FACES)
             assert all(len(face) == 1 for face in faces), faces
 

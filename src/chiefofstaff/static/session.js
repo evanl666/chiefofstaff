@@ -1248,8 +1248,9 @@ function updateWorkerTabs() {
   if (part && !timeline.querySelector(`:scope > ${part}`)) timeline.append(el("p", { class: "tab-empty empty-hint", text: TAB_EMPTY[workerTab.tab] }));
 }
 // What it and another worker told, asked or answered each other, in its place in its work: one
-// line ("↔ HowBook launch asked: can the viewer…"), that opens to the words, with Open; its own
-// answers too ("Answered …"). As peers.exchange reads them for the map above (workermap.js).
+// line ("↔ HowBook launch asked this worker: can the viewer…"; its own "Told …", "Asked …",
+// "Answered …"), that opens to the words, with Open. As peers.exchange reads them for the map
+// above (workermap.js), and in its words ("waits on this worker").
 function peerLineOf(message) {
   const meta = message.meta || {};
   const text = message.text || "";
@@ -1263,10 +1264,10 @@ function peerLineOf(message) {
   if (meta.told_by) {
     // A result it finished: its first line names the task, the rest is the result.
     const body = meta.finished ? text.split("\n").slice(1).join("\n") || text : text;
-    return meta.finished ? line(meta.told_by, "in", "delivered", "", " finished", body) : line(meta.told_by, "in", "told", "", " told it", body);
+    return meta.finished ? line(meta.told_by, "in", "delivered", "", " finished", body) : line(meta.told_by, "in", "told", "", " told this worker", body);
   }
-  if (meta.asked_by && worker(meta.asked_by)) return line(meta.asked_by, "in", "asked", "", " asked", text, { question: meta.question || "" });
-  if (meta.answered_by && worker(meta.answered_by)) return line(meta.answered_by, "in", "answered", "", " answered");
+  if (meta.asked_by && worker(meta.asked_by)) return line(meta.asked_by, "in", "asked", "", " asked this worker", text, { question: meta.question || "" });
+  if (meta.answered_by && worker(meta.answered_by)) return line(meta.answered_by, "in", "answered", "", " answered this worker");
   return null;
 }
 const closedWorker = (id) => (state.snapshot?.closed || []).some((item) => item.id === id);
