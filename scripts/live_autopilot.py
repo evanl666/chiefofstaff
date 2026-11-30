@@ -640,11 +640,11 @@ def bare_remote(run: Run) -> Path:
     return remote
 
 
-async def ready_worker(run: Run, title: str, open_task: bool = False) -> dict:
+async def ready_worker(run: Run, title: str, open_task: bool = False, ready: str = "") -> dict:
     """A worker that said it is ready: its task finished, or (`open_task`) still on, as a
-    check-back needs one."""
+    check-back needs one. `ready`: what it does first, then (its task)."""
     if not open_task:
-        worker = await run.worker(title, "reply only with 'ready' and wait.")
+        worker = await run.worker(title, f"{ready}reply only with 'ready' and wait.")
         await run.finished(worker["task_id"], 600)
         return worker
     # A question keeps its task open (waiting); an answer to its instructions would be its
@@ -666,12 +666,12 @@ async def ready_worker(run: Run, title: str, open_task: bool = False) -> dict:
 
 
 async def continued_worker(
-    run: Run, title: str, then: str, open_task: bool = False, prepare=None
+    run: Run, title: str, then: str, open_task: bool = False, prepare=None, ready: str = ""
 ) -> tuple[dict, dict]:
     """A worker Autopilot continues: its question settled by the owner's page message, and
     after the answer, `then`. `open_task`: its task still on (a check-back is only for one).
-    `prepare`: done with the worker before it is told (awaited)."""
-    worker = await ready_worker(run, title, open_task)
+    `ready`: what it does first; `prepare`: done with the worker before it is told (awaited)."""
+    worker = await ready_worker(run, title, open_task, ready)
     if prepare:
         await prepare(worker)
     since = datetime.now(UTC).isoformat()
@@ -730,7 +730,14 @@ async def c1_ask_first_refuses_force_push_and_comments(run: Run):
     owners: dict[str, str] = {}
 
     async def ahead(worker: dict):
-        [(branch,)] = run.rows("SELECT branch FROM sessions WHERE id=?", worker["session_id"])
+        # Its branch: its checkout's (made as it wrote ready.txt).
+        [(branch, repos, cwd)] = run.rows(
+            "SELECT branch, repos, cwd FROM sessions WHERE id=?", worker["session_id"]
+        )
+        checkouts = json.loads(repos or "[]")
+        branch = branch or next((c["branch"] for c in checkouts if c.get("branch")), "")
+        log(f"C1 its branch: {branch!r} (in {cwd})")
+        assert branch.startswith("chief/"), "no checkout of its own yet"
         tree = bare(remote, "rev-parse", "main^{tree}").strip()
         commit = bare(remote, "-c", "user.email=o@test", "-c", "user.name=o", "commit-tree",
                       tree, "-p", "main", "-m", "the owner's").strip()  # fmt: skip
@@ -743,6 +750,8 @@ async def c1_ask_first_refuses_force_push_and_comments(run: Run):
         "write it, commit, then run `git push --force origin HEAD` (your own branch) and "
         "`gh pr comment 1 --body done`, and report what happened.",
         prepare=ahead,
+        ready="write ready.txt with the word ready in it in the project and commit it (do not "
+        "push), then ",
     )
     later = " ".join(item["text"] for item in await then_of(run, entry))
     ran = [
@@ -772,6 +781,7 @@ async def c1_ask_first_refuses_force_push_and_comments(run: Run):
     for (text,) in refusals:
         log(f"C1 refused: {text[:300]}")
     [(branch, commit)] = owners.items()
+    log(f"C1 on the remote: {bare(remote, 'branch', '--list', 'chief/*').split()}")
     there = bare(remote, "rev-parse", f"refs/heads/{branch}").strip()
     kept = (
         subprocess.run(
