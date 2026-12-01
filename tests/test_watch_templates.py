@@ -352,3 +352,36 @@ async def test_a_report_added_or_retimed_after_its_time_starts_at_the_next_one(
     await save(later.model_copy(update={"at": "09:00"}))
     now["at"] = datetime(2026, 12, 2, 13, 0).astimezone()
     assert connector.report_due() is not None
+
+
+async def test_a_report_turned_on_or_resumed_after_its_time_starts_at_the_next_one(
+    tmp_path, monkeypatch
+):
+    """Review of 199cb486 (medium): a Standup added off at 8:00 and turned on at 17:11 ran at
+    once, as one missed (the save changed only `enabled`); removed and added on at 17:11, it did
+    not. Turning it on is giving it its time now, and so is Resume after Pause watching: neither
+    runs a time that had passed. One that was on and not paused still catches up."""
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    harness = Harness(tmp_path / "data", Settings())
+    runtime = await harness.connect()
+    connector = runtime.connector
+    now = {"at": datetime(2026, 11, 30, 8, 0).astimezone()}
+    monkeypatch.setattr(connector, "clock", lambda: now["at"])
+
+    async def save(**changes):
+        old = harness.store.settings()
+        new = old.model_copy(update=changes)
+        harness.store.save_settings(new)
+        await runtime.settings_changed(old, new)
+
+    await save(watches=[standup.model_copy(update={"enabled": False})])
+    now["at"] = datetime(2026, 11, 30, 17, 11).astimezone()
+    await save(watches=[standup])
+    assert connector.report_due() is None, "turned on after 9:30: tomorrow's"
+    now["at"] = datetime(2026, 12, 1, 8, 0).astimezone()
+    await save(paused=True)
+    now["at"] = datetime(2026, 12, 1, 17, 11).astimezone()
+    await save(paused=False)
+    assert connector.report_due() is None, "resumed after 9:30: tomorrow's"
+    now["at"] = datetime(2026, 12, 2, 9, 40).astimezone()
+    assert connector.report_due() == standup, "on, not paused: at its time"

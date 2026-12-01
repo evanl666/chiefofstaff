@@ -1328,23 +1328,26 @@ class Connector:
                 return watch
         return None
 
-    def schedules_changed(self, old: list[Watch], new: list[Watch]):
-        """A report added, or given another time, in a save: when (on its clock), so that a
-        time that had passed then is not run for that day (watchtemplates.report_due)."""
+    def schedules_changed(self, old: list[Watch], new: list[Watch], resumed: bool = False):
+        """A report added, given another time or turned on in a save, or every one at Resume
+        after Pause watching (`resumed`): when (on its clock), so that a time that had passed
+        then is not run for that day (watchtemplates.report_due). One that was on, and not
+        paused, keeps its catch-up of a time Chief of Staff missed."""
 
-        def times(watches: list[Watch]) -> dict[str, str]:
+        def times(watches: list[Watch]) -> dict[str, str | None]:
             seen: dict[str, int] = {}
-            found = {}
+            found: dict[str, str | None] = {}
             for watch in watches:
                 if watchtemplates.kind(watch) == "report":
                     place = seen[watch.template] = seen.get(watch.template, 0) + 1
-                    found[watch.template + (f":{place}" if place > 1 else "")] = watch.at
+                    key = watch.template + (f":{place}" if place > 1 else "")
+                    found[key] = watch.at if watch.enabled else None  # Off: no time.
             return found
 
-        before, after = times(old), times(new)
+        before, after = ({} if resumed else times(old)), times(new)
         moment = str(self.clock().timestamp())
         for key, at in after.items():
-            if before.get(key) != at:
+            if at is not None and before.get(key) != at:
                 self.store.set(f"watchtimed:{key}", moment)
 
     async def report(self, watch: Watch, by_owner: bool = False):
