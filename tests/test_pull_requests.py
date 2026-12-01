@@ -78,6 +78,26 @@ async def test_a_fix_is_pushed_on_a_private_repository_without_rulesets(world):
     assert await runtime.github.branch_rules("acme/api", "fix-login") is None
 
 
+async def test_a_fix_in_a_fresh_copy_runs_its_commands_there(world):
+    """Its worker's checkout isn't at the PR's head (the owner's own PR, its branch checked out
+    in their clone; work not pushed): the fix is made in a fresh copy, and the step's commands
+    start there. Live, from the worker's folder (out of the step's sandbox) Copilot started
+    none ("Cannot start sandboxed command: working directory …"): no fix, only a diagnosis."""
+    from shepherd_world import run
+
+    runtime = await claimed(world, auto=True)
+    checkout = world.root / "work" / "fix-login" / "api"
+    (checkout / "notes.md").write_text("mine, not pushed")
+    run("git", "add", "-A", cwd=checkout)
+    run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wip", cwd=checkout)
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    step = runtime.shepherd.control.open_step(TARGET)
+    assert step["tree"] != str(checkout)
+    assert world.session().options["working_directory"] == step["tree"]
+    assert step["tree"] in world.session().options["sandbox_config"].readwrite
+
+
 async def test_a_fix_that_changes_a_test_waits_for_the_owner(world):
     runtime = await claimed(world, auto=True)
     await runtime.shepherd.fix_it(TARGET)

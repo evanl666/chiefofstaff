@@ -425,6 +425,10 @@ class Shepherd(Keeping, Steps):
             | set(base.get("mcp_servers") or {})
         )  # fmt: skip
         options["sandbox_config"] = self.runtime.connected().sandbox(self.step_policy(row, step))
+        if step.get("tree"):
+            # Its commands start in its own tree: the worker's folder is out of its sandbox's
+            # reach when the fix is made in a fresh copy (Copilot then starts none at all).
+            options["working_directory"] = step["tree"]
         options["tools"] = self.runtime.toolset.step_tools()
         options["available_tools"] = list(STEP_TOOLS)
         options["enable_config_discovery"] = False

@@ -208,7 +208,8 @@ async def hand(shepherd: Shepherd, target: str, itself: bool = False) -> dict:
             if project
             else f"add_repo {repo} for a worktree of your own, then in it "
         )
-        + f"check the PR's branch out (`gh pr checkout {number}`) and read what it changes. "
+        + f"check the PR's latest commit out (`gh pr checkout {number} --detach`: its branch may "
+        "be checked out in the owner's own clone) and read what it changes. "
         "Chief of Staff fixes its failing CI and review comments as shepherd steps: don't "
         "change, commit or push anything now. Report done, in two lines: what the PR does and "
         "where it stands."
