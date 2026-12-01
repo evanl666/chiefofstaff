@@ -199,7 +199,8 @@ worker*. A file path in a report or message opens the file when it is in a worke
 
 - **Stop**, next to *Thinking…* (or *Waiting for background process*), interrupts the session
   and any command it left running. Its task waits under *Needs you* as *Stopped* until *Go on*
-  (or *Go on with a note…*), a message in its chat, or *Cancel*; what it was sent during that turn
+  (or *Go on with a note…*), a message in its chat, or *Cancel* (work you typed into a finished
+  task's chat too: *Cancel* ends only that, its result stands); what it was sent during that turn
   goes out again with its next message. "Stop all my work" to the Router does the same (*Stopped
   by the Router*); it cancels only when you say cancel.
 - **Cancel** lets the worker go on with its other tasks at once (also after a restart); its
@@ -308,8 +309,9 @@ that the other uses, a shared schema) are started together and told about each o
 - They pass what the other needs straight to it (`tell_session`, or `ask_session` for a
   question), in their own words, at once, without a Router turn.
 - A worker waiting for another's message waits quietly (*waiting for “…”*, on its card and in the
-  Router's list) and goes on when it arrives; when the other finishes, its result reaches those
-  still at work.
+  Router's list) and goes on when it arrives: one whose question to it is open, or that names it
+  as the one it waits for (*the Build check worker*, *Beta's answer*), is not asked for a report
+  meanwhile. When the other finishes, its result reaches those still at work.
 - A turn that ends without a report is never taken for a finished task: what it said is kept as
   progress and it is asked once whether it is done (or it goes to you, if you asked to see that
   task); still silent, it waits for your *Accept*.
@@ -320,8 +322,8 @@ that the other uses, a shared schema) are started together and told about each o
 ### Teams
 
 When the Router splits one request into parts that work together (or one that starts once
-others are done), those parts are a **team**, named in your own words for the request (*Ship
-checkout v2 for acme-shop*). Only tasks made for that one message and linked on purpose (works
+others are done), those parts are a **team**, named in your own words for what the request asks
+(*Ship checkout v2 for acme-shop*; never only where, as *In the shop repo*). Only tasks made for that one message and linked on purpose (works
 with, waits on, or replaces another) make one; workers that only talk, or work on another
 request, never do. A part the Router replaces when it re-plans stays in its team, and one it
 starts later that waits on or works with the request's parts joins it. Parts have short whole
@@ -362,8 +364,9 @@ happens (a result travels down the rail, a changed line brightens), and nothing 
 *Reduce motion* on in your system.
 
 **Short names, faces and the worker's tabs.** Workers are named in the Router's lines and each
-other's chats by a short name from their first task (*Token Scout*; change it in **⋯** → *Short
-name*), with a face: its first character in a color of its own (workers started together never
+other's chats by one short name: a team's worker by its part's name on the team page, another
+from its first task, ending on a whole phrase (*Token Scout*; change it in **⋯** → *Short name*,
+the team page too), with a face: its first character in a color of its own (workers started together never
 share one; a team's part has its part's face, as on the team page). A worker's chat has *Work*
 (everything), *Tools* (its steps) and *Reports*. What it and other workers told, asked and
 answered each other is a line each in *Work*, in its place: theirs (*↔ QA checklist asked this
@@ -429,7 +432,8 @@ Off: Settings → General → *A busy worker's new task starts at once*.
   unless something of theirs is under *Needs you*.
 - Talk to a closed worker, or press *Reopen*, to continue with its conversation and checkout.
   Closing a worker at work stops it and cancels its open tasks (the Router hears of it); reopening
-  brings back the ones it had started, stopped, waiting for *Go on* or *Cancel*.
+  brings back the ones it had started, stopped, waiting for *Go on* or *Cancel*. What a worker
+  left running (a dev server) ends when you close it, or Chief of Staff.
 - At most *Workers at once* (Settings → General, up to 1000) run together; the rest queue.
 
 **Your computer stays responsive.** An idle session is light (about half a megabyte; one that
@@ -1402,7 +1406,7 @@ repository (*Options* → *Repositories*). Replies you post are learned from, as
 are.
 
 **Merge when ready** (per PR, in its ⋯) merges only the commit you accepted (by accepting the
-task's result, or *Accept this commit…*), or fixes you approved on it, once its checks pass, its
+task's result, also before this was on, or *Accept this commit…*), or fixes you approved on it, once its checks pass, its
 reviews approve and GitHub would merge it. A teammate's push pauses it until you accept the new
 commit. Merge queues aren't supported yet. A PR in a stack on GitHub merges through GitHub's merge
 for stacks at that same commit, and waits while a PR below it is still open.

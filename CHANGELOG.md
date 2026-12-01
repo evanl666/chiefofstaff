@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- **A worker waiting for another's answer waits quietly.** One that asked a worker it works with
+  and ended its turn to wait (*Waiting for the Build check worker's answer…*) was told *It
+  stopped without a report: asked for one*, filed a red *Blocked* report, Home said it *couldn't
+  go on*, and it cost an extra turn. Its open question, or the worker it names as the one it
+  waits for (*the Build check worker*), now says whom it waits for (*waiting for “Run build
+  check”*). Words a teammate's name only shares (*the login page deploy*) still ask for a
+  report.
+- **Stop on work you typed into a finished task's chat leaves a way to go on.** The task waits
+  under *Needs you* as *Stopped*, with *Go on* or *Cancel* (its result stands). It went back to
+  *Done*, with nothing to go on and the half-made edits left in its folder.
+- **A team is named for what you asked, not where.** *In the shop repo, add filtering orders by
+  status…* makes the team *Add filtering orders by status*, not *In the shop repo*.
+- **One short name per worker, a whole one.** A team's worker has its part's name from the team
+  page everywhere: its map, the lines between workers, Home's lines (two parts never share one).
+  A short name no longer ends on a word like *to*, *in* or *the* (*Add status filter*, not *Add
+  status filter to*).
+- **A Claude worker killed while starting goes on.** One stopped before Claude kept any of its
+  conversation (a busy machine) failed for good with *No conversation found*, and so did Retry.
+  It now starts afresh with its task and what it was sent since, as it restarts, on Retry or
+  with its next message.
+- **No extra line after your Stop.** A Claude or Codex worker slow to stop no longer adds
+  *stopped answering: it starts again with the next message* under *Stopped by you*.
+- **Merge when ready on a result you accepted earlier.** A PR whose task you accepted before
+  turning on *Keep my PRs moving* no longer says *Accept it first*: the commit you reviewed
+  counts.
+- **Close ends what a worker left running.** A dev server a worker started and left running
+  stops when you close the worker or Chief of Staff, as a Codex worker's does. It kept running,
+  with nothing showing it.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
