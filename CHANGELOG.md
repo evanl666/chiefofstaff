@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Writing to a worker instead of using its card.** When you write to a worker (in its chat or
+  on its task card) instead of clicking Accept, and it files the same report again, that report
+  no longer comes back as a new result with a second *finished*: its card keeps the one result,
+  with what is new as a line on it (anything it left out stays under *Earlier reports*).
+- **Your answer in words closes its card.** Answered on a worker's task card (*Reply*), its
+  decision card closes too, as it does when you answer in its chat. A question back (*what does
+  B change?*) leaves its question open for your answer instead of closing it; one that names an
+  option (*use 9090?*) answers it. Asked again in the same words a few minutes after you
+  answered it on its card, a question gets your answer, not the same card again.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

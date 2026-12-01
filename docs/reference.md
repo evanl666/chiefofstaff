@@ -241,7 +241,9 @@ worker…*; on Home, the *To* line says *as a new task*).
 - **More asked of a reported result** (*Follow up…*, or the Router continuing it) comes back as
   the whole result, updated: the worker is told its report replaces the result, and one that
   reports only what it added is asked once for the whole. Written from Home with @, the answer
-  shows there too, once.
+  shows there too, once. The same result said again (a line on top of it, its work unchanged) is
+  no new result: its card shows it as said now (still yours to accept), with what is new as an
+  *Update* and anything it left out under *Earlier reports*, and no second *finished*.
 
 **The sidebar.** Home (its count, what needs you, is the only count anywhere), your workers
 (running first), then *Closed* and *Other sessions* (your own sessions of Copilot, Codex or
@@ -833,12 +835,14 @@ notification.
   migration), with why it comes up, the options and what each means, and a recommendation; pick
   one or write your own. Workers that hit the same question share the card, and one answer
   reaches all of them at once, even mid-turn. A worker that asks again in other words updates its
-  card (*updated 10:42*). Answering in the worker's chat answers its card too (a question back,
-  "what does B change?", doesn't). A card whose task ends leaves, and its worker is told; a
+  card (*updated 10:42*). Answering in the worker's chat, or with *Reply* on its task, answers its
+  card too (a question back, "what does B change?", doesn't). A card whose task ends leaves, and its worker is told; a
   closed worker leaves its card, and reopened, waits on it again. See [Decisions](#decisions).
 - **Questions**: a worker reports one when it needs you (asked again, it is the same question,
   updated), or uses the agent's own question tool (Copilot's `ask_user`) for quick facts. Your
-  answer reaches it at once, and the Router hears it too. A worker blocked on a teammate waits
+  answer reaches it at once, and the Router hears it too. A question back in its chat leaves the
+  question open (one that names an option, "use 9090?", answers it). Asked again in the same
+  words a few minutes after you answered it on its card, it gets that answer, not the card again. A worker blocked on a teammate waits
   under *Monitoring* ("Waiting for “…”"), not here. A question-tool ask waits at most an hour; then
   the worker goes on, and the question stays, saying so, until you answer or dismiss it or its
   task ends (a replacing task inherits it). A later answer reaches the worker as a message on its

@@ -4,6 +4,7 @@
 import asyncio
 import json
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,6 +95,212 @@ async def test_an_answer_in_chat_on_finished_work_keeps_the_whole_result(tmp_pat
     whole = f"{RESULT} Pushed r5ws-cpr (1d5d1b9..77c9b15) to origin."
     await call_tool(runtime, "report", session_id, status="done", summary=whole)
     assert runtime.tasks.get(task)["result"] == whole
+
+
+# A result as long as a real one: links, numbers, a table.
+LONG = (
+    "## Result\nPages load in **1.97 s instead of 2.84 s** over 18 pages; the slowest in 3.9 s "
+    "instead of 6.1 s.\nAll fixes are in https://github.com/acme/app/pull/11 (4f2a9c1): `lint`, "
+    "`unit` (212 tests) and `build` pass.\nThe PR is still a draft: mark it Ready for review, "
+    "then merge it.\n\n| Page | Before | After |\n|---|---|---|\n"
+    + "".join(f"| p{n:02d} | 2.{n % 9} | 1.{(n + 3) % 9} |\n" for n in range(1, 19))
+    + "\nThe cost is build time: builds take 4 to 6 minutes now.\n"
+)
+MERGED = "PR #11 was merged already (8d3e7b2); I checked main again: all green."
+
+
+async def reads(harness, session_id: str):
+    """Its worker sees the message sent to it last: a turn of its own on it."""
+    session = harness.session(session_id)
+    session.emit("user.message", content=session.sent[-1])
+    await settle(harness.runtime)
+
+
+def home_lines(harness) -> list[str]:
+    """What workers reported on Home (the Router's chat)."""
+    return [m["text"] for m in harness.store.messages(harness.router_id) if m["kind"] == "inbound"]
+
+
+async def test_its_result_said_again_after_the_owners_message_is_no_new_result(harness):
+    """Owner report (0.1.63): they wrote "merge the pr" to a worker whose result waited for
+    their Accept; it filed that result again with a line on top, and the old report came back
+    as a new one to accept (a second "finished", the whole of it on Home again)."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Page speed", instructions="x")
+    session_id, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "report", session_id, status="done", summary=LONG)
+    await settle(runtime)
+    await runtime.task_actions.follow_up(task, "merge the pr")
+    await reads(harness, session_id)
+    assert runtime.tasks.get(task)["status"] == "running"
+    told = await call_tool(runtime, "report", session_id, status="done",
+                           summary=f"{MERGED}\n\n{LONG}")  # fmt: skip
+    await settle(runtime)
+    assert told.result_type != "failure", told.text_result_for_llm
+    assert "Not a new result" in told.text_result_for_llm
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "review", "its result waits for their Accept, as it did"
+    assert shown["result"] == f"{MERGED}\n\n{LONG}", "as said now"
+    assert shown["news"]["text"] == MERGED, "only what is new"
+    assert not shown["earlier_results"]
+    assert [title for title, _ in harness.notifications].count("Finished") == 1
+    assert home_lines(harness)[-1] == MERGED, "on Home: the news, not the report again"
+    lines = len(home_lines(harness))
+    await call_tool(runtime, "report", session_id, status="done", summary=f"{MERGED}\n\n{LONG}")
+    await settle(runtime)
+    assert [title for title, _ in harness.notifications].count("Finished") == 1, "same turn"
+    assert home_lines(harness)[-1] == MERGED and len(home_lines(harness)) == lines, "same turn"
+    assert runtime.task_actions.view(runtime.tasks.get(task))["news"]["text"] == MERGED
+
+    # Said again word for word: nothing new to show.
+    await runtime.task_actions.follow_up(task, "is it merged?")
+    await reads(harness, session_id)
+    lines = len(home_lines(harness))
+    told = await call_tool(runtime, "report", session_id, status="done", summary=LONG)
+    await settle(runtime)
+    assert "Not a new result" in told.text_result_for_llm
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "review" and shown["result"] == LONG and not shown["news"]
+    assert len(home_lines(harness)) == lines
+
+    # Its result corrected (a number in it changed) is a new result, as before.
+    await runtime.task_actions.follow_up(task, "Measure p07 again")
+    await reads(harness, session_id)
+    corrected = LONG.replace("| p07 | 2.7 | 1.1 |", "| p07 | 2.7 | 1.6 |")
+    assert corrected != LONG
+    await call_tool(runtime, "report", session_id, status="done", summary=corrected)
+    await settle(runtime)
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "review" and shown["result"] == corrected
+    # (The line it left out when it said it again is kept too.)
+    earlier = [item["text"] for item in shown["earlier_results"]]
+    assert earlier == [LONG, f"{MERGED}\n\n{LONG}"]
+    assert [title for title, _ in harness.notifications].count("Finished") == 2
+
+
+async def test_said_again_twice_in_a_turn_on_accepted_work_is_told_once(harness):
+    """Review of the fix: on accepted work, a second report in the same turn made the whole
+    report its Update, and the Router was told it again."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Page speed", instructions="x")
+    session_id, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "report", session_id, status="done", summary=LONG)
+    await settle(runtime)
+    runtime.task_actions.accept(task)
+    await runtime.owner_send(session_id, "merge the pr", typed=True, task_id=task)
+    again = f"{MERGED}\n\n{LONG}"
+    await call_tool(runtime, "report", session_id, status="done", summary=again,
+                    replaces_result=True)  # fmt: skip
+    await settle(runtime)
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "done" and shown["news"]["text"] == MERGED
+    lines = home_lines(harness)
+    await call_tool(runtime, "report", session_id, status="done", summary=again)
+    await settle(runtime)
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "done" and shown["news"]["text"] == MERGED, shown["news"]
+    assert home_lines(harness) == lines, "nothing more on Home, nor to the Router"
+
+
+async def test_its_result_said_again_without_a_line_keeps_the_one_before(harness):
+    """Review of the fix: a re-file that left lines out overwrote the result, and what it
+    dropped was gone."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Page speed", instructions="x")
+    session_id, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "report", session_id, status="done", summary=LONG)
+    await settle(runtime)
+    await runtime.task_actions.follow_up(task, "merge the pr")
+    draft = "The PR is still a draft: mark it Ready for review, then merge it."
+    shorter = LONG.replace(f"{draft}\n", "")
+    assert draft in LONG and draft not in shorter
+    await call_tool(runtime, "report", session_id, status="done",
+                    summary=f"{MERGED}\n\n{shorter}")  # fmt: skip
+    await settle(runtime)
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "review" and shown["news"]["text"] == MERGED
+    assert [item["text"] for item in shown["earlier_results"]] == [LONG], "kept, not lost"
+
+
+async def test_an_update_in_place_waits_to_be_read_before_it_is_accepted_for_the_owner(harness):
+    """Review of the fix: a report-only result updated in place kept the owner's read mark of
+    the one before, so it was accepted for them ("after you read it") and its Update went; one
+    whose acceptance they had undone was accepted again."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Page sizes", instructions="x")
+    session_id, task = worker["session_id"], worker["task_id"]
+    sizes = "## Page sizes\n" + "".join(f"- p{n:02d}: {n * 37} KB\n" for n in range(1, 19))
+    saved = "Saved the list as sizes.md in my folder too."
+    await call_tool(runtime, "report", session_id, status="done", summary=sizes)
+    await settle(runtime)
+    assert runtime.task_actions.view(runtime.tasks.get(task))["report_only"]
+    runtime.task_actions.mark_read(task)
+    await runtime.task_actions.follow_up(task, "save it as a file too")
+    await call_tool(runtime, "report", session_id, status="done",
+                    summary=f"{saved}\n\n{sizes}")  # fmt: skip
+    await settle(runtime)
+    soon = datetime.now(UTC) + timedelta(minutes=11)
+    assert runtime.task_actions.settle_reports(soon) == [], "its Update not seen yet"
+    assert runtime.task_actions.view(runtime.tasks.get(task))["news"]["text"] == saved
+    runtime.task_actions.mark_read(task)
+    later = datetime.now(UTC) + timedelta(minutes=21)
+    assert runtime.task_actions.settle_reports(later) == [task], "read: as before"
+
+
+async def test_a_result_theirs_to_accept_stays_so_updated_in_place(harness):
+    """Review of the fix: a report-only result whose acceptance for them the owner undid was
+    accepted again once its worker said it again (its end time moved)."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Page sizes", instructions="x")
+    session_id, task = worker["session_id"], worker["task_id"]
+    sizes = "## Page sizes\n" + "".join(f"- p{n:02d}: {n * 37} KB\n" for n in range(1, 19))
+    saved = "Saved the list as sizes.md in my folder too."
+    await call_tool(runtime, "report", session_id, status="done", summary=sizes)
+    await settle(runtime)
+    runtime.task_actions.mark_read(task)
+    later = datetime.now(UTC) + timedelta(minutes=11)
+    assert runtime.task_actions.settle_reports(later) == [task]
+    [entry] = [e for e in runtime.handled.view() if e["kind"] == "accepted"]
+    await runtime.handled.undo(entry["id"])
+    await runtime.task_actions.follow_up(task, "is it saved?")
+    await call_tool(runtime, "report", session_id, status="done",
+                    summary=f"{saved}\n\n{sizes}")  # fmt: skip
+    await settle(runtime)
+    assert runtime.tasks.get(task)["status"] == "review"
+    days = datetime.now(UTC) + timedelta(days=3)
+    assert runtime.task_actions.settle_reports(days) == [], "theirs to accept"
+
+
+def test_what_says_a_result_again():
+    """Said again with a line on top, a heading reworded or dated: the same result; a number
+    in it said otherwise, or much of it new: a result of its own."""
+    from chiefofstaff.tools import restates
+
+    assert restates(LONG, f"{MERGED}\n\n{LONG}") == ([MERGED], [])
+    dated = LONG.replace("## Result", "## Result (1 Dec)")
+    assert restates(LONG, f"{MERGED}\n{dated}") == ([MERGED, "## Result (1 Dec)"], ["## Result"])
+    assert restates(LONG, LONG.replace("| p07 | 2.7 | 1.1 |", "| p07 | 2.7 | 1.6 |")) is None
+    more = "".join(f"\nPage p{n:02d} needs a smaller hero image: 2.{n} MB." for n in range(9))
+    assert restates(LONG, f"{LONG}{more}") is None
+
+
+async def test_its_result_said_again_in_chat_shows_only_what_it_adds(harness):
+    """The same, written in its chat: told it replaces the result, the old report became its
+    result again and came on Home whole."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Page speed", instructions="x")
+    session_id, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "report", session_id, status="done", summary=LONG)
+    await settle(runtime)
+    await runtime.owner_send(session_id, "merge the pr", typed=True, task_id=task)
+    told = await call_tool(runtime, "report", session_id, status="done",
+                           summary=f"{MERGED}\n\n{LONG}", replaces_result=True)  # fmt: skip
+    await settle(runtime)
+    assert told.result_type != "failure", told.text_result_for_llm
+    shown = runtime.task_actions.view(runtime.tasks.get(task))
+    assert shown["status"] == "review" and shown["result"] == f"{MERGED}\n\n{LONG}"
+    assert shown["news"]["text"] == MERGED and not shown["earlier_results"]
+    assert home_lines(harness)[-1] == MERGED
 
 
 async def test_news_after_an_answer_on_finished_work_leaves_its_result_alone(harness):

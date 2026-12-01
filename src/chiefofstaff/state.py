@@ -88,6 +88,9 @@ class SessionState:
     turn_runs: dict[str, set[str]] = field(default_factory=dict)
     # Tasks it reported done in its current turn: another done report on one is an amendment.
     turn_reported: set[str] = field(default_factory=set)
+    # Tasks whose result it said again in its current turn, updated in place (Tools.restated):
+    # the result each had before. Said again once more, it is only updated.
+    turn_restated: dict[str, str] = field(default_factory=dict)
     # Open cards for the owner: draft id -> text.
     asking: dict[str, str] = field(default_factory=dict)
     # Messages sent to it that its conversation has not shown it yet (sent while it was

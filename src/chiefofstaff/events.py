@@ -596,6 +596,7 @@ class Events:
         state.turn_check_backs = set()
         state.turn_runs = {}
         state.turn_reported = set()
+        state.turn_restated = {}
         state.turn_tools = 0
 
     def assistant_message(self, row: dict, event: Any):
