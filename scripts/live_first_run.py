@@ -43,7 +43,7 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright, expect
 
-from chiefofstaff.backend import FALLBACK_CLI
+from chiefofstaff.backend import FALLBACK_CLI, malloc_notice
 from chiefofstaff.runtime import COPILOT_RUNTIMES
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -218,8 +218,10 @@ class Terminal:
         """What it printed but for its launch banner and the server's own INFO lines."""
         skip = ("Chief of Staff", "Private launch URL", "Data:", "Closing the browser", "INFO:",
                 "^C", "Chief of Staff is still starting")  # fmt: skip
+        # (macOS's malloc notice, which children of Copilot's print at times: harmless, and kept
+        # out of the terminal by the stderr relay, a fix of its own.)
         return [line for line in self.text.splitlines() if line.strip() and
-                not line.startswith(skip)]  # fmt: skip
+                not line.startswith(skip) and not malloc_notice(line)]  # fmt: skip
 
 
 def calm(terminal: Terminal, expected: list[str]):
