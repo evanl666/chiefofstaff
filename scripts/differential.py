@@ -1181,6 +1181,11 @@ FEATURES["proactive"] = Feature(
             data=r"\.db\.kv\.(?:prwork:read|prfollow:rows)$",
         ),
         Allow(
+            "its look for the PRs the owner reviewed asks gh who is signed in (no one here)",
+            data=r"(?:^|\.)gh\[\d+\]$",
+            value="auth status --json hosts",
+        ),
+        Allow(
             "the Router's rule while it is on",
             data=r"\.system_message\.content$",
             lines=r"^- Pull requests is on: ",
