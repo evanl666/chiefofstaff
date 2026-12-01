@@ -203,3 +203,113 @@ async def test_a_worker_s_face_is_read_once_and_given_in_one_write(harness, monk
     assert face and face not in faces
     assert [s for s in statements if s.startswith("BEGIN")] == ["BEGIN "], statements
     assert runtime.teams.face({"id": "w-new"}) == face == store.get("face:w-new")
+
+
+async def test_a_worker_waiting_for_another_s_word_names_it_for_its_map(harness):
+    """Bug bash WK1, 0.1.64: the Footer writer, to wait until Find footer text told it the
+    text, ended its turn waiting for it. Home said so; its map had no one until a message
+    passed, and the Version writer's own node said running. Whom it waits for is in its view
+    (its map's, and the other's), as long as it waits."""
+    from test_round12_checkbacks import idle, turn
+
+    runtime = await harness.connect()
+    router = harness.router_id
+    finder = await spawn(runtime, router, "Find footer text: notes-site")
+    task = runtime.tasks.current(finder)["id"]
+    writer = await spawn(runtime, router, "Footer writer: notes-site", works_with=[task])
+    session = harness.session(writer)
+    await turn(runtime, session)
+    await idle(runtime, session, "Waiting for Find footer text to tell me the footer text.")
+    assert harness.store.session(writer)["activity"].startswith("waiting for “Find footer")
+    assert view_of(runtime, writer)["waits_for"] == [finder]
+    assert "waits_for" not in view_of(runtime, finder)
+    # Told, it goes on: it waits no more.
+    await call_tool(runtime, "tell_session", finder, session_id=writer, text="Made with care.")
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    assert "waits_for" not in view_of(runtime, writer)
+    # Its report says it is blocked on it (E157): the same, until it reports again.
+    blocked = "Blocked until Find footer text tells me the footer's link."
+    await call_tool(runtime, "report", writer, status="blocked", summary=blocked)
+    await idle(runtime, session)
+    assert view_of(runtime, writer)["waits_for"] == [finder]
+    await call_tool(runtime, "report", writer, status="progress", summary="Footer added.")
+    assert "waits_for" not in view_of(runtime, writer)
+
+
+async def test_a_result_handed_to_a_worker_is_counted_at_both_ends(harness):
+    """Bug bash WK6: the UI worker's map said answered · 4 toward the API worker, the API
+    worker's answered · 3 toward the UI worker: the result one handed the other was counted
+    by the one that got it only. The latest name is the same both ways; a line's name shows
+    the latest message in this chat (the result is in the other's)."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    api = await spawn(runtime, router, "Checkout API: the v2 endpoints")
+    task = runtime.tasks.current(api)["id"]
+    ui = await spawn(runtime, router, "Checkout UI: the v2 pages", works_with=[task])
+    await call_tool(runtime, "tell_session", api, session_id=ui, text="Endpoints frozen.")
+    await call_tool(runtime, "report", api, status="done", summary="The endpoints: docs/api.md.")
+    await settle(runtime)
+    [there] = runtime.peers.exchanges(ui)
+    [here] = runtime.peers.exchanges(api)
+    assert there["kinds"] == {"told:in": 1, "delivered:in": 1}
+    assert here["kinds"] == {"told:out": 1, "delivered:out": 1}
+    assert here["count"] == there["count"] == 2
+    assert here["last"]["rel"] == there["last"]["rel"] == "delivered"
+    assert (here["last"]["dir"], there["last"]["dir"]) == ("out", "in")
+    [told] = [m for m in harness.store.messages(api) if m["kind"] == "tell"]
+    assert here["last"]["message"] == told["id"]
+
+
+async def test_a_wait_stays_on_the_map_once_its_parts_are_accepted(harness, monkeypatch):
+    """Bug bash WK7: the Page editor's map lost the Release note that had waited on it once
+    the owner accepted the parts (and Home no longer lists tasks finished days ago). The
+    waits between its tasks and other workers' come with what passed: still on while one
+    holds the other up, else waited on."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    editor = await spawn(runtime, router, "Page editor: notes-site")
+    task = runtime.tasks.current(editor)["id"]
+    note = await spawn(runtime, router, "Release note: notes-site", after=[task])
+    waiting = runtime.tasks.current(note)["id"]
+    [held] = runtime.peers.exchanges(editor)
+    assert held["id"] == note and held["count"] == 0
+    assert held["waits"] == [{"rel": "waits", "dir": "in", "pending": True, "task": waiting,
+                              "on": task}]  # fmt: skip
+    [holds] = runtime.peers.exchanges(note)
+    assert holds["waits"] == [{"rel": "waits", "dir": "out", "pending": True, "task": waiting,
+                               "on": task}]  # fmt: skip
+    for one in (task, waiting):
+        runtime.tasks.move(one, "done", result="Done.")
+    # Long after: no task of theirs listed on Home.
+    assert not runtime.tasks.listed()
+    [held] = runtime.peers.exchanges(editor)
+    assert held["waits"] == [{"rel": "waits", "dir": "in", "pending": False, "task": waiting,
+                              "on": task}]  # fmt: skip
+    [holds] = runtime.peers.exchanges(note)
+    assert [wait["pending"] for wait in holds["waits"]] == [False]
+
+
+async def test_a_worker_s_id_in_an_agent_s_words_never_reaches_the_owner_s_page(harness):
+    """Bug bash WK8: the Page editor's report read "Asked the Build check worker (worker
+    08f50ec6) which h1 text…": the model wrote its intro note's "(worker:08f50ec6)" again
+    without the colon. Its card and its share show it without; the Router reads it as sent."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    checker = await spawn(runtime, router, "Run build check: notes-site")
+    editor = await spawn(runtime, router, "Change h1: notes-site")
+    task = runtime.tasks.current(editor)["id"]
+    said = (
+        f"Asked the Build check worker (worker {checker[:8]}) which h1 text to use; "
+        f"worker:{checker[:8]} said Hello. worker deadbeef is no worker of ours."
+    )
+    await call_tool(runtime, "report", editor, status="done", summary=said)
+    await settle(runtime)
+    shown = runtime.task_actions.view(runtime.tasks.get(task))["result"]
+    assert shown == (
+        "Asked the Build check worker which h1 text to use; “Run build check” said Hello. "
+        "worker deadbeef is no worker of ours."
+    ), shown
+    assert runtime.tasks.get(task)["result"] == said
+    told = [m for m in harness.store.messages(router) if m["meta"].get("task_id") == task]
+    assert any(said in m["text"] or said in (m["meta"].get("prompt") or "") for m in told)

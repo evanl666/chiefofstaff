@@ -1251,14 +1251,20 @@ async def teams_views(runtime, browser, quality: Quality):
 
 async def worker_map_views(runtime, browser, quality: Quality):
     """0.1.64: a worker's chat, no Notes tab: its lines with other workers in its Work, and who it
-    works with at the top (folded, open, +N); one peer, a team's part held up, six peers; 390 to
-    1440 px, light and dark (browser-shots/worker-relations/)."""
+    works with at the top (folded, open, +N); one peer, a team's part held up, six peers, one
+    waiting for another's word (bug bash WK1); 390 to 1440 px, light and dark
+    (browser-shots/worker-relations/)."""
     from ui_edges import SELECT, worker_relations_seeded
 
     folder = SHOTS / "worker-relations"
     folder.mkdir(exist_ok=True)
     seeded = await worker_relations_seeded(runtime)
-    cases = {"case1": seeded["viewer"], "case2": seeded["ui"], "case3": seeded["launch"]}
+    cases = {
+        "case1": seeded["viewer"],
+        "case2": seeded["ui"],
+        "case3": seeded["launch"],
+        "case5": seeded["footer"],
+    }
     for scheme in ("light", "dark"):
         context = await browser.new_context(
             viewport={"width": 1440, "height": 900}, color_scheme=scheme, bypass_csp=True

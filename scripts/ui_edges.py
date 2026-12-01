@@ -5588,11 +5588,23 @@ async def worker_relations_seeded(runtime) -> dict:
     await tool("report", draft, status="done", summary="The guide is in docs/v2.md.\n\n"
                "It covers the new endpoints and the cart page.")  # fmt: skip
     await settle(runtime)
+    # 5. One told to wait for the other's word, its turn over waiting for it; no word passed yet
+    # (bug bash WK1).
+    teams_scene.owner_request(runtime, "Notes site footer: find its text, then add it.")
+    finder, finder_task = await start("Find footer text: notes-site")
+    footer, _ = await start("Footer writer: notes-site", works_with=[finder_task])
+    working(finder, "Sleeping on it")
+    session = runtime.backend.sessions[runtime.copilot_id(footer)]
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    session.emit("assistant.message", content="Waiting for Find footer text to tell me the text.")
+    session.emit("session.idle")
+    await settle(runtime)
     runtime.publish_state()
     return {"viewer": viewer, "planner": planner, "api": api, "ui": ui, "qa": qa,
             "notes": notes, "ui_task": ui_task, "launch": launch, "faq": faq,
             "analytics": analytics, "invites": invites, "draft": draft,
-            "review": review}  # fmt: skip
+            "review": review, "finder": finder, "footer": footer}  # fmt: skip
 
 
 SELECT = "import('/static/session.js').then((m) => m.select(%s))"
@@ -5638,7 +5650,8 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
     shots.mkdir(parents=True, exist_ok=True)
     seeded = await worker_relations_seeded(runtime)
     names = {key: runtime.teams.label(runtime.store.session(seeded[key]))
-             for key in ("viewer", "planner", "api", "qa", "notes", "faq")}  # fmt: skip
+             for key in ("viewer", "planner", "api", "qa", "notes", "faq", "finder",
+                         "footer")}  # fmt: skip
     for width, scheme in itertools.product((1440, 390), ("light", "dark")):
         stem = f"{width}-{scheme}"
         # 1: one peer from another request, nothing held up: folded, its name in the summary.
@@ -5872,6 +5885,79 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
     await context.close()
     log("Worker relations: a result names its task; its map as its peers stand; from any tab; "
         "a closed worker's too")  # fmt: skip
+
+    # Bug bash, 0.1.64. WK1: one waiting for another's word, none passed yet: whom it waits on is
+    # on its map, held up, open by itself; it is waiting, not running. The other's map says so.
+    context, page, errors = await worker_chat(browser, seeded["footer"])
+    box = page.locator("#worker-map .wmap")
+    await expect(box.locator(".wmap-sum.blocked")).to_have_text(
+        f"waits on {names['finder']}", timeout=10000
+    )
+    await expect(box.locator(".wmap-toggle")).to_have_attribute("aria-expanded", "true")
+    label = box.locator(f'.wmap-label[data-peer="{seeded["finder"]}"]')
+    await expect(label).to_have_text("waits on")
+    assert await box.locator(".wmap-line.wait").count() == 1
+    await expect(box.locator(".wmap-node.self .wmap-state")).to_have_text("waiting on a worker")
+    await box.screenshot(path=shots / "wait-word-1440-light.png")
+    await page.evaluate(SELECT % json.dumps(seeded["finder"]))
+    await expect(page.locator("#worker-map .wmap-sum.blocked")).to_have_text(
+        f"{names['footer']} waits on this worker", timeout=10000
+    )
+    # WK6 and WK8: told, then its result handed over, in words that name the writer by its id
+    # as a model may write it (no colon): the same count and name at both ends; no id in sight.
+    await call_tool(runtime, "tell_session", seeded["finder"], session_id=seeded["footer"],
+                    text="The footer text: Made with care.")  # fmt: skip
+    runtime.backend.sessions[runtime.copilot_id(seeded["footer"])].emit("assistant.turn_start")
+    await call_tool(runtime, "report", seeded["finder"], status="done",
+                    summary=f"Told the Footer writer (worker {seeded['footer'][:8]}) the text: "
+                    "Made with care.")  # fmt: skip
+    await settle(runtime)
+    runtime.publish_state()
+    raw_id = re.compile(r"\bworker[: ][0-9a-f]{7}")
+    for worker in ("finder", "footer"):
+        await page.evaluate(SELECT % json.dumps(seeded[worker]))
+        await expect(page.locator("#session-title")).to_have_text(
+            runtime.store.session(seeded[worker])["title"]
+        )
+        box = page.locator("#worker-map .wmap")
+        if await box.locator(".wmap-toggle").get_attribute("aria-expanded") == "false":
+            await box.locator(".wmap-toggle").click()
+        other = seeded["footer" if worker == "finder" else "finder"]
+        await expect(box.locator(f'.wmap-label[data-peer="{other}"]')).to_have_text(
+            "delivered · 2", timeout=10000
+        )
+        await page.locator("#timeline .event:not(.open) > .row > button.line").evaluate_all(
+            "nodes => nodes.forEach((node) => node.click())"
+        )
+        seen = await page.locator("#main").inner_text()
+        assert not raw_id.search(seen), (worker, raw_id.search(seen))
+    await page.locator("#back-home").click()
+    line = page.locator("#timeline .event", has_text="Told the Footer writer")
+    await expect(line).to_have_count(1, timeout=10000)
+    await line.locator("button.line").click()
+    # (Its card under Needs you too: the result to accept.)
+    await expect(page.locator("#needs", has_text="Told the Footer writer")).to_have_count(1)
+    seen = await page.locator("body").inner_text()
+    assert not raw_id.search(seen), raw_id.search(seen)
+    assert not errors, errors
+    await context.close()
+    # WK7: its part and the one that waited on it accepted (the team goes on: Past teams' count
+    # is round_teams_v2's), the wait is still on its map (waited on).
+    for key in ("ui", "notes"):
+        runtime.tasks.move(runtime.tasks.current(seeded[key])["id"], "done", result="Done.")
+    runtime.publish_state()
+    context, page, errors = await worker_chat(browser, seeded["ui"])
+    box = page.locator("#worker-map .wmap")
+    await expect(box.locator(".wmap-sum")).not_to_have_class(re.compile(r"\bblocked\b"))
+    if await box.locator(".wmap-toggle").get_attribute("aria-expanded") == "false":
+        await box.locator(".wmap-toggle").click()
+    await expect(box.locator(f'.wmap-label[data-peer="{seeded["notes"]}"]')).to_have_text(
+        "waited on", timeout=10000
+    )
+    assert not errors, errors
+    await context.close()
+    log("Worker relations: whom it waits on for a word, on its map; a result counted at both "
+        "ends; no id in sight; a wait kept once accepted")  # fmt: skip
 
     # Less motion: nothing in it moves, before or after a jump.
     context, page, errors = await worker_chat(browser, seeded["launch"], reduced_motion="reduce")
