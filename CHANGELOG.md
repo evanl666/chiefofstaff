@@ -28,20 +28,20 @@ line in its history.
 
 Five ready-made watches, each added in one click.
 
-- **Ready-made watches.** Settings → Connections → *Watches*, and a first run's Home, offer five
-  watches you add with one click and edit after: *Replies you owe* (Slack asks unanswered for 4
+- **Ready-made watches.** Settings → Connections → *Watches* offers five watches you add with one
+  click and edit after (a first run's Home offers *Unreviewed agent work* and *Standup*, and
+  *Replies you owe* once Slack is connected): *Replies you owe* (Slack asks unanswered for 4
   hours: a draft reply, or a note of what you still owe), *Unreviewed agent work* (a reminder
   for each result waiting over a day for your Accept, from the record, no model), *Standup*
   (written for you to post yourself, weekdays at 9:30 AM, with *Copy*), *Release readiness* (a
   repository's open PRs, CI and changelog, weekdays at 4:00 PM) and *New issues on your repos*.
   Each says what it checks, when it runs, what it does and what it needs; *Run now* runs a report.
   None sends anything in your name: reports and notes are for you only, in Home's chat. One whose
-  need isn't met yet (*Replies you owe* without Slack connected) waits, spending nothing, and a
-  first run's Home offers it only once Slack is connected.
+  need isn't met yet (*Replies you owe* without Slack connected) waits, spending nothing.
 - **A watch nothing here can search pauses.** Not searched at all two scans in a row (no Slack
-  tool, say), a watch stops being scanned, a request each time, and no false "may have been
-  missed" is told for it; its row says why, and *Scan now* or connecting what it needs tries it
-  again. A first run's welcome stays when *Watch for you* says something.
+  tool, say), a watch is no longer scanned (each scan was a request), and no false "may have
+  been missed" is told for it; its row says why, and *Scan now* or connecting what it needs tries
+  it again. A first run's welcome stays when *Watch for you* says something.
 - **Settings opened again right after a save shows what you saved.** A state read the page had
   asked for before the save, answered after it, took the save's place: a watch just added was
   missing when Settings was reopened (nothing was lost on the server).

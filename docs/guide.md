@@ -280,14 +280,15 @@ now* checks at once) with the MCP servers, skills and CLIs your agent has, and t
 you into tasks and drafts. Or ask the Router ("watch #deploys for payment failures"): it proposes
 the watch on a card. More: [Reference → Watches](reference.md#watches-what-to-look-out-for).
 
-**Ready-made watches.** *Watches* (and a first run's Home) offers five, one click each; edit any
-after. Each says what it checks, when it runs and what it does, and none sends anything in your
-name:
+**Ready-made watches.** *Watches* offers five, one click each; edit any after. A first run's Home
+offers two of them, *Unreviewed agent work* and *Standup*, and *Replies you owe* too once Slack is
+connected. Each says what it checks, when it runs and what it does, and none sends anything in
+your name:
 
 - *Replies you owe*: Slack DMs and mentions that ask you something and that you haven't answered
   for 4 hours get a draft reply for your OK; one Chief of Staff brought you already is listed in
   a note as still owed. Needs Slack connected in Connections → *Slack*; until then it waits,
-  spending nothing (a first run's Home offers it only once Slack is connected).
+  spending nothing.
 - *Unreviewed agent work*: one reminder for each result that has waited over a day for your
   *Accept*. From Chief of Staff's own record, with no model.
 - *Standup*: weekdays at 9:30 AM, or *Run now*. Your standup (Done, Next, Blocked) written for you
