@@ -595,6 +595,88 @@ async def test_a_peer_waited_for_by_its_name_or_id_under_a_long_title(harness):
     )
 
 
+@pytest.mark.parametrize(
+    ("partner", "said", "asks"),
+    [
+        ("Run build check", "Waiting for the Build check worker's answer…", True),
+        ("Run build check", "I'll continue once it replies.", True),
+        ("Find footer text", "Waiting for the footer text worker to tell me the text.", False),
+        ("Beta", "Still waiting for Beta's south total revenue.", False),
+    ],
+    ids=["open-ask", "open-ask-unnamed", "declared", "short-name"],
+)
+async def test_a_worker_waiting_for_a_teammates_answer_waits_quietly(harness, partner, said, asks):
+    """Bug bash WK2 (and RA-5): a worker that asked a teammate (ask_session) and ended its turn
+    "Waiting for the Build check worker's answer…" was told "It stopped without a report: asked
+    for one", filed a red Blocked report (Home: "couldn't go on"), and spent a turn. Only a
+    teammate named by its exact title counted. Its open question to that teammate, or its words
+    naming the teammate it works with, say it waits: no report is asked for meanwhile."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    build = await spawn(runtime, router, partner)
+    build_task = runtime.tasks.current(build)["id"]
+    editor = await spawn(runtime, router, "Change h1 in site/index.html", works_with=[build_task])
+    if asks:
+        await call_tool(runtime, "ask_session", editor, session_id=build,
+                        question="Which h1 text does the build check expect?")  # fmt: skip
+    session = harness.session(editor)
+    session.emit("assistant.message", content=said)
+    session.emit("session.idle")
+    await settle(runtime)
+    assert not any("report-missing" in sent for sent in session.sent), said
+    notices = [m["text"] for m in harness.store.messages(editor) if m["kind"] == "notice"]
+    assert not any("asked for one" in notice for notice in notices)
+    assert harness.store.session(editor)["activity"] == f"waiting for “{partner}”"
+    assert runtime.peers.word_waits(harness.store.session(editor)) == [build]
+
+
+async def test_a_worker_waiting_on_something_else_beside_a_teammate_is_asked(harness):
+    """WK2's other side: words that wait on no teammate (CI, a deploy), with a teammate at work
+    and no question open to it, still ask for a report; so does a question answered already."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    build = await spawn(runtime, router, "Run build check")
+    checking = runtime.tasks.current(build)["id"]
+    editor = await spawn(runtime, router, "Change h1", works_with=[checking])
+    session = harness.session(editor)
+    asked = await call_tool(runtime, "ask_session", editor, session_id=build, question="Which h1?")
+    question = asked.text_result_for_llm.split("(")[1].split(")")[0]
+    await call_tool(runtime, "answer_session", build, question_id=question, answer="Hello")
+    session.emit("assistant.message", content="Waiting for the deploy to go out.")
+    session.emit("session.idle")
+    await settle(runtime)
+    assert any("report-missing" in sent for sent in session.sent)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Waiting for the login page deploy to finish before I check it.",
+        "Done with the login page tests; waiting for CI on the PR.",
+        "Waiting for the staging login page to come back up.",
+    ],
+    ids=["deploy", "ci", "staging"],
+)
+async def test_a_teammates_subject_words_are_not_whom_a_worker_waits_for(harness, said):
+    """Code review of WK2: teammates share their request's words ("Update login page tests" and
+    "Fix login page layout"); a worker waiting for the login page deploy was taken to wait for
+    its teammate, so never asked for a report, and could sit there while that teammate waited on
+    it. A teammate counts only named as the one waited for ("the X worker", "X's answer", "X to
+    …"), or asked something still open."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    tests = await spawn(runtime, router, "Update login page tests")
+    layout = await spawn(
+        runtime, router, "Fix login page layout", works_with=[runtime.tasks.current(tests)["id"]]
+    )
+    session = harness.session(layout)
+    session.emit("assistant.message", content=said)
+    session.emit("session.idle")
+    await settle(runtime)
+    assert any("report-missing" in sent for sent in session.sent), said
+    assert not (harness.store.session(layout)["activity"] or "").startswith("waiting for")
+
+
 async def went_on(runtime, worker, question="8080 or 9090?", choices=("8080", "9090")):
     """The worker asks on a card that nobody answers in time: what its ask_user gets."""
     request = {"question": question, "choices": list(choices)}

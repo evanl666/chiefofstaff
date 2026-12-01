@@ -41,6 +41,20 @@ RAW_ID = re.compile(r"\s*[(\uff08]worker[: ]([0-9a-f]{8})[)\uff09]|\bworker[: ](
 # The results a worker handed to those it works with (`handed:<its id>`, their messages' ids, in
 # the others' chats): its map counts them as theirs do. The latest these many.
 HANDED_KEPT = 500
+# Words that never tell one worker from another, in its name or in what a worker says of it.
+NAME_FILLER = frozenset(
+    "a an the to in on at of for by with and or from into its it this that my our your "
+    "worker workers task part teammate".split()
+)
+# What says a worker is the one waited for, right after its name: "Beta's answer", "Find footer
+# text to tell me", "Beta answers", "the Find footer text worker"; after two words of it or more
+# in a row, only "the footer text worker" (NAMED_WORKER). Never a teammate's words alone ("the
+# login page deploy", of "Update login page tests": code review of WK2).
+NAMED_WORKER = r"\s+(?:worker|workers|teammate|agent)\b"
+NAMED_AS = (
+    rf"(?:{NAMED_WORKER}|['\u2019]s\b|\s+to\s+\w"
+    r"|\s+(?:answers?|repl(?:y|ies)|tells?|sends?|finish(?:es)?|reports?|delivers?|is\s+done)\b)"
+)
 
 
 class TellSession(BaseModel):
@@ -406,6 +420,33 @@ class Peers:
         self.link(session_id, [other["id"] for other in named])
         return named
 
+    def asked(self, session_id: str) -> list[dict]:
+        """The workers it asked something (ask_session) that has not been answered: their answer
+        starts its next turn (bug bash WK2: waiting for it read as stopping)."""
+        found: dict[str, dict] = {}
+        for question in self.runtime.asks.open_questions(session_id):
+            other = self.store.find_session(question["target"])
+            if other and other["role"] == WORKER and not other["closed_at"]:
+                found.setdefault(other["id"], other)
+        return list(found.values())
+
+    def named_partners(self, session_id: str, words: str) -> list[dict]:
+        """The workers it works with, still at their task, that what it says it waits for names
+        as the one it waits for (named_as: "the Build check worker" for "Run build check",
+        "Beta's" for "Beta": bug bash WK2, RA-5), by a title's head or its short name. `words`:
+        only what it says it waits for."""
+        if not words:
+            return []
+        found = []
+        for other in self.waiting(session_id):
+            names = [
+                re.split(r"\s*[:·|(]\s*|\s+[-\u2013\u2014]\s+", title)[0]
+                for title in (other["title"], self.runtime.display_title(other))
+            ]
+            if any(named_as(words, name) for name in [*names, self.runtime.teams.label(other)]):
+                found.append(other)
+        return found
+
     def waiting(self, session_id: str) -> list[dict]:
         """Workers it works with that are still at their task (it may wait for them)."""
         return [
@@ -612,6 +653,26 @@ def mentions(text: str, title: str, by_name: bool = False) -> bool:
         and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text or "", re.IGNORECASE) is not None
         for name in names
     )
+
+
+def named_as(words: str, name: str) -> bool:
+    """Whether words name a worker as the one waited for: by its name (NAMED_AS), or as "the
+    … worker" by two words of it or more in a row, not all filler (NAMED_WORKER)."""
+    name = " ".join(name.split())
+    if not name:
+        return False
+    if re.search(rf"(?<![\w-]){re.escape(name)}{NAMED_AS}", words, re.IGNORECASE):
+        return True
+    tokens = name.split()
+    for start in range(len(tokens)):
+        for end in range(start + 2, len(tokens) + 1):
+            phrase = tokens[start:end]
+            if all(word.casefold() in NAME_FILLER for word in phrase):
+                continue
+            pattern = rf"(?<![\w-]){re.escape(' '.join(phrase))}{NAMED_WORKER}"
+            if re.search(pattern, words, re.IGNORECASE):
+                return True
+    return False
 
 
 def clip(text: str, limit: int) -> str:

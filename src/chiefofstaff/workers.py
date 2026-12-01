@@ -62,6 +62,14 @@ WAITS = re.compile(
     r"|在等|等待|等着|等候|等\s*[A-Za-z“\"「(\uff08]",
     re.IGNORECASE,
 )
+
+
+def waited_for(text: str) -> str:
+    """What a worker's words say it waits for: their sentences that say it waits (WAITS)."""
+    sentences = re.split(r"(?<=[.!?;\u3002\uff01\uff1f])\s*|\n+", text or "")
+    return " ".join(sentence for sentence in sentences if WAITS.search(sentence))
+
+
 # The note to a busy worker whose draft the owner rejected while a second worker took the new
 # request (Tools.tell_rejected).
 REJECTED_NOTE = '<message from="system" type="draft-rejected"'
@@ -626,17 +634,25 @@ class Workers:
 
     def peer_waits(self, session_id: str, task: dict, asked: dict, answer: str) -> list[dict]:
         """The workers at work that a turn which ended without report() waits for (E139): those
-        its answer names (by worker id or title), whatever its words; else those its task's
-        instructions (the Router's) name as what it waits for. Never one it does not name."""
+        its answer names (by worker id or title), whatever its words; else those it asked
+        something not yet answered (ask_session: their answer starts its next turn; bug bash
+        WK2); else those its task's instructions (the Router's) name as what it waits for; else
+        those it works with that what it says it waits for names as the one it waits for ("the
+        Build check worker" for "Run build check": WK2; never a teammate's words alone, "the
+        login page deploy"). Never one it does not name."""
         peers = self.runtime.peers
         if answer and (named := peers.waiting_on(session_id, answer)):
             return named
+        if questioned := peers.asked(session_id):
+            return questioned
         given = [task["goal"] or ""]
         if asked["kind"] == "router" and asked["meta"].get("task_id") in {task["id"], None}:
             given.append(asked["text"] or "")
         for text in given:
             if WAITS.search(text) and (named := peers.waiting_on(session_id, text)):
                 return named
+        if (waits := waited_for(answer)) and (named := peers.named_partners(session_id, waits)):
+            return named
         return []
 
     @staticmethod
@@ -716,6 +732,7 @@ class Workers:
             or self.runtime.asks.open_questions(session_id)
             or any(d["session_id"] == session_id for d in self.store.drafts("pending"))
             or self.runtime.peers.waiting_on(session_id, report["text"])
+            or self.runtime.peers.named_partners(session_id, waited_for(report["text"]))
         ):
             return
         said = "an answer" if status == "answer" else "a progress report"
