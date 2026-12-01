@@ -109,9 +109,10 @@ export async function refreshTeam() {
   if (page !== view || state.selected !== TEAM + view.id) return;
   // Its id when it grew (a bridge made two groups one).
   if (data.team.id !== view.id) {
+    const was = TEAM + view.id;
     view.id = data.team.id;
     state.selected = TEAM + view.id;
-    noteView(true);
+    noteView(was);
   }
   // Since you looked: from the look before this visit (another tab's, too), kept while here.
   if (view.since === null) view.since = data.team.looked || "";

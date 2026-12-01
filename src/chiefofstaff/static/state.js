@@ -174,7 +174,9 @@ export async function loadState(again = false) {
   // id before it is given up for Home.
   if (!known && othersOn()) known = otherItem(state.selected) || (await findOther(state.selected));
   if (!known) {
-    // The session shown is gone: Home instead (on the first load, the page opens it anyway).
+    // The session shown is gone: Home instead (on the first load, the page opens it anyway), in
+    // its step of the tab's history.
+    if (history.state?.view === state.selected) history.replaceState({ view: HOME }, "");
     state.selected = HOME;
     if (!first) select(HOME);
   }
@@ -481,12 +483,14 @@ export function markRead(sessionId) {
 // The browser's Back and Forward go between the views the owner opened (Home, a chat, a team,
 // the Autopilot record): each one opened is a step in the tab's history, its address staying
 // "/" (bug bash D7: Back in a chat left Chief of Staff). One shown from that history adds none.
-// `replace`: the same view under another id (a team that grew).
-export function noteView(replace = false) {
+// `instead`: the view this one is shown in place of (one that can't be shown again, a team under
+// its earlier id): the step that named it names this one, none is added (else Back came back to
+// it each time, and the tab never got past it).
+export function noteView(instead = "") {
   const view = state.selected;
   const at = history.state?.view;
   if (at === view) return;
-  if (replace && at) history.replaceState({ view }, "");
+  if (at && at === instead) history.replaceState({ view }, "");
   else if (at) history.pushState({ view }, "");
   else {
     // The first: Home under it, so that Back from a chat the page opened at goes Home.

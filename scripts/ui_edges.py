@@ -6736,7 +6736,7 @@ async def main():
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_kept_team_rows, round_chat_end_and_back,
-                          round_paused_rows):  # fmt: skip
+                          round_paused_rows, round_back_past_gone):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -17694,6 +17694,131 @@ async def round_paused_rows(runtime, browser, failures: list[str]):
         assert not errors, errors
         await context.close()
     log("SET-07: Pause watching saved, Connections says Paused (Slack, GitHub, Watches, away)")
+
+
+async def round_back_past_gone(runtime, browser, failures: list[str]):
+    """fix-page's review (D7): Back that landed on a view that can't be shown again (a session
+    gone since, another Copilot session once Other sessions is off) fell back to Home by adding
+    a step: every Back after it landed there again, and the tab never got past it (nor after a
+    reload there). The step names Home instead now: history stays as long, and Back goes on to
+    where the tab came from. Another Copilot session opened with the setting off (as before it
+    existed) is shown again on Back."""
+    store = runtime.store
+    client = runtime.backend
+    was = store.settings().other_sessions
+    client.home = store.directory / "copilot-home"
+    outside = finished(client, "Fresh: notes from another session", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+
+    def delete(worker: str):
+        """Gone from Chief of Staff's data (as a session that failed to be adopted is)."""
+        for table in ("messages", "tasks", "sessions"):
+            column = "id" if table == "sessions" else "session_id"
+            store.execute(f"DELETE FROM {table} WHERE {column}=?", (worker,))  # noqa: S608
+        runtime.publish_state()
+
+    async def steps(page) -> int:
+        return await page.evaluate("history.length")
+
+    async def back_out(page, most: int = 6) -> int:
+        """Back until the page is no longer Chief of Staff's: how many it took (0: never)."""
+        for count in range(1, most + 1):
+            await page.go_back()
+            await page.wait_for_timeout(300)
+            if not page.url.startswith(BASE):
+                return count
+        return 0
+
+    try:
+        await others_setting(runtime, False)
+        first = await fresh_started(runtime, "Fresh: gone after a while")
+        again = await fresh_started(runtime, "Fresh: gone, then reloaded")
+        shown = await fresh_started(runtime, "Fresh: gone while shown")
+        context, page, _ = await fresh_home(browser)
+        home = page.locator(".home-item.selected")
+        title = page.locator("#session-title")
+        # A chat, Home, then the chat's session gone: Back leaves it behind.
+        await page.locator(f'#session-list .item[data-id="{first}"]').click()
+        await expect(title).to_have_text("Fresh: gone after a while")
+        await page.locator(".home-item").click()
+        await expect(home).to_be_visible()
+        before = await steps(page)
+        delete(first)
+        await expect(page.locator(f'#session-list .item[data-id="{first}"]')).to_have_count(0)
+        took = await back_out(page)
+        assert took, "Back never got past the session gone"
+        assert await steps(page) == before, (before, await steps(page))
+        await context.close()
+        # Gone while shown: Home in its place, no step more.
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        await page.locator(f'#session-list .item[data-id="{shown}"]').click()
+        await expect(title).to_have_text("Fresh: gone while shown")
+        before = await steps(page)
+        delete(shown)
+        await expect(home).to_be_visible(timeout=10000)
+        assert await steps(page) == before, (before, await steps(page))
+        assert await back_out(page), "Back never got past the session gone"
+        await context.close()
+        # Reloaded on a chat whose session is gone, the page not told yet (its read of the
+        # state held): no step more, and Back goes on.
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        await page.locator(f'#session-list .item[data-id="{again}"]').click()
+        await expect(title).to_have_text("Fresh: gone, then reloaded")
+        before = await steps(page)
+        async with held_reads(page, before=False):
+            delete(again)
+            await page.wait_for_timeout(500)
+            await page.reload()
+        await expect(home).to_be_visible(timeout=15000)
+        assert page.url == f"{BASE}/", page.url
+        assert await steps(page) == before, (before, await steps(page))
+        assert await back_out(page), "Back never got past the session gone"
+        await context.close()
+        log("D7: Back past a view gone since (shown then, reloaded there) goes on; no step more")
+
+        # With Other sessions off (as before it existed): one opened from the list is shown
+        # again on Back.
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        await page.locator("#external > summary").click()
+        row = page.locator("#external-list button.item", has_text="Fresh: notes from another")
+        await row.click()
+        await expect(title).to_have_text("Fresh: notes from another session")
+        await page.locator(".home-item").click()
+        await expect(home).to_be_visible()
+        before = await steps(page)
+        await page.go_back()
+        await expect(title).to_have_text("Fresh: notes from another session")
+        await page.go_back()
+        await expect(home).to_be_visible()
+        assert await steps(page) == before, (before, await steps(page))
+        await context.close()
+
+        # The review's case: opened with Other sessions on, then the setting turned off.
+        await others_setting(runtime, True)
+        await runtime.workers.refresh_elsewhere()
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        row = page.locator(f'#external-list button.item[data-id="{outside}"]')
+        await expect(row).to_be_visible(timeout=15000)
+        await row.click()
+        await expect(title).to_have_text("Fresh: notes from another session")
+        await page.locator(".home-item").click()
+        await expect(home).to_be_visible()
+        before = await steps(page)
+        await others_setting(runtime, False)
+        await page.wait_for_timeout(1000)
+        assert await back_out(page), "Back never got past it"
+        assert await steps(page) == before, (before, await steps(page))
+        await context.close()
+        log("D7: Back to another Copilot session, the setting off; and once it was turned off")
+    finally:
+        await others_setting(runtime, was)
+        client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+        await runtime.workers.refresh_elsewhere()
 
 
 if __name__ == "__main__":
