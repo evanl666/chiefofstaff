@@ -30,7 +30,7 @@ from test_progress import spawn
 from test_runtime import FALLBACK_PATH, fake_copilot
 
 from chiefofstaff import backend as backend_module
-from chiefofstaff import compat
+from chiefofstaff import compat, stderr_relay
 from chiefofstaff.backend_claude import ClaudeWorker
 from chiefofstaff.delivery import FreshStartError
 from chiefofstaff.models import Settings
@@ -670,6 +670,21 @@ CHILD = (
 RUN_CHILD = f"subprocess.run([sys.executable, '-c', {CHILD!r}], check=True)\n"
 
 
+def output_until_closed(read: int, wait: float = 30) -> bytes:
+    """All a pipe gives until every writer has closed it (at most `wait` seconds)."""
+    got: list[bytes] = []
+
+    def reading():
+        with os.fdopen(read, "rb") as pipe:
+            got.append(pipe.read())
+
+    reader = threading.Thread(target=reading, daemon=True)
+    reader.start()
+    reader.join(wait)
+    assert got, "its stderr never closed"
+    return got[0]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
 @pytest.mark.parametrize("closed", ["<&-", ">&-"], ids=["stdin", "stdout"])
 def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_shows(closed):
@@ -684,6 +699,76 @@ def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_sh
     assert done.returncode == 0, done.stderr
     assert done.stderr.splitlines()[0] == "Copilot runtime failed to start"
     assert done.stderr.splitlines()[-1] == "Error: a child"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_a_write_its_terminal_refuses_for_a_while_loses_nothing_after_it():
+    """Its terminal left non-blocking by another program (macOS's "Errno 35"), or read late:
+    the relay's first refused write (EAGAIN) silenced all that came after it, a crash's
+    traceback too. It waits until it can write, and goes on."""
+    long = "x" * 200_000
+    run = RELAYED + (
+        f"print({long!r}, file=sys.stderr)\n"
+        "print('Traceback (most recent call last): the line after it', file=sys.stderr)\n"
+    )
+    read, write = os.pipe()
+    os.set_blocking(write, False)
+    process = subprocess.Popen(
+        [sys.executable, "-c", run],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write,
+    )  # fmt: skip
+    os.close(write)
+    time.sleep(1)  # Read late: the pipe is full meanwhile.
+    said = output_until_closed(read).decode().splitlines()
+    assert process.wait(30) == 0
+    assert said == [long, "Traceback (most recent call last): the line after it"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_when_the_relay_is_killed_chief_of_staff_writes_straight_there_again():
+    """The relay killed while Chief of Staff runs: Chief of Staff neither hangs nor dies of the
+    pipe nobody reads (SIGPIPE); what it and its children say next goes where it went."""
+    run = (
+        RELAYED
+        + (
+            "import signal\n"
+            "print('before', file=sys.stderr)\n"
+            "sys.stdin.readline()\n"
+            "os.kill(stderr_relay.RELAY.pid, signal.SIGKILL)\n"
+            "assert stderr_relay.RELAY.ended.wait(10)\n"
+            "print('after', file=sys.stderr)\n"
+        )
+        + RUN_CHILD
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", run],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    assert process.stdin and process.stderr
+    assert process.stderr.readline() == b"before\n"
+    process.stdin.write(b"go\n")
+    process.stdin.close()
+    said = output_until_closed(process.stderr.fileno()).decode().splitlines()
+    assert process.wait(30) == 0
+    assert said[0] == "after" and said[-1] == "Error: a child", said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_a_relay_whose_terminal_is_gone_says_so_and_reads_on():
+    """Its terminal closed (EIO) or its reader gone (EPIPE): the relay tells Chief of Staff,
+    which writes there itself again (Relay.watch), and reads on to the end, so that no child
+    that shares the pipe is stopped by a write nobody reads."""
+    source, writer = os.pipe()
+    gone, target = os.pipe()
+    status, told = os.pipe()
+    os.close(gone)
+    os.write(writer, b"Error: one\n")
+    os.write(writer, b"Error: two\n")
+    os.close(writer)
+    stderr_relay.relay(source, target, told)  # Returns once every writer is gone.
+    assert os.read(status, 1) == b"!"
+    for descriptor in (source, target, status, told):
+        os.close(descriptor)
 
 
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):

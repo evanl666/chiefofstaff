@@ -14,16 +14,20 @@ comes on it to where that standard error went (the terminal, a log file) as it c
 lines: what Chief of Staff, and the children that share its standard error, write there otherwise
 is as it was. It runs in a session of its own (Ctrl+C is Chief of Staff's alone) and ends once
 every writer is gone, so what Chief of Staff says last, however it ends (a crash's traceback too),
-is copied first. Should it end before, Chief of Staff writes where its standard error went again.
+is copied first. Should it end before, or find it can't write there any more (a closed
+terminal), Chief of Staff writes there itself again.
 """
 
 from __future__ import annotations
 
 import atexit
+import errno
 import os
 import re
+import select
 import sys
 import threading
+import time
 from contextlib import suppress
 
 NOTICE = re.compile(
@@ -32,8 +36,12 @@ NOTICE = re.compile(
 )
 # One read takes all a pipe holds: a notice, written at once, is never read in two parts.
 CHUNK = 1 << 20
-# The lowest descriptor Chief of Staff keeps its own ends at: never one of the relay's standard
-# ones, whatever standard stream is closed.
+# Where nothing can be written any more: a terminal closed, a reader gone, no such descriptor.
+GONE = {errno.EIO, errno.ENXIO, errno.EPIPE, errno.EBADF}
+# The relay's descriptors as it starts (its stdin, stdout and stderr, and how it says it can't
+# write any more), and the lowest one Chief of Staff keeps its own ends at: never one of those,
+# whatever standard stream is closed.
+SOURCE, TARGET, STATUS = 0, 1, 3
 LOW = 10
 
 
@@ -48,10 +56,12 @@ def without_notices(data: bytes, at_line_start: bool = True) -> bytes:
     )
 
 
-def relay(source: int = 0, target: int = 1) -> None:
-    """`source` copied to `target` less the notice, until every writer has closed it. Once
-    `target` can't be written (its terminal closed), the rest is still read to its end: no writer
-    is stopped by a pipe nobody reads."""
+def relay(source: int = SOURCE, target: int = TARGET, status: int = STATUS) -> None:
+    """`source` copied to `target` less the notice, until every writer has closed it. A write
+    refused for now (EAGAIN: a terminal another program left non-blocking) waits until it can go;
+    one that fails otherwise (a disk full for a while) loses its part only. Once `target` is gone
+    (GONE), the relay says so on `status` (Chief of Staff writes there itself again: Relay.watch)
+    and reads on to the end, so that no writer is stopped by a pipe nobody reads."""
     at_line_start, writable = True, True
     while data := os.read(source, CHUNK):
         kept = memoryview(without_notices(data, at_line_start))
@@ -59,13 +69,20 @@ def relay(source: int = 0, target: int = 1) -> None:
         while writable and kept:
             try:
                 kept = kept[os.write(target, kept) :]
-            except OSError:
+            except BlockingIOError:
+                select.select([], [target], [], 1.0)
+                time.sleep(0.005)  # (Never a busy loop, should it say it can take more anyway.)
+            except OSError as error:
+                if error.errno not in GONE:
+                    break
                 writable = False
+                with suppress(OSError):
+                    os.write(status, b"!")
 
 
 def own(descriptor: int) -> int:
     """A descriptor of Chief of Staff's own for what `descriptor` is (not inherited), at LOW or
-    above: one of the relay's own descriptors (0 to 2) it never is."""
+    above: one of the relay's own descriptors (0 to 3) it never is."""
     if sys.platform == "win32":
         raise NotImplementedError("no relay on Windows")  # (start returns before.)
     import fcntl
@@ -74,12 +91,13 @@ def own(descriptor: int) -> int:
 
 
 class Relay:
-    """The relay Chief of Staff's standard error goes through (its pid), and where that standard
-    error went before (a descriptor of its own, not inherited)."""
+    """The relay (its pid); where Chief of Staff's standard stream it took went before, a
+    descriptor of its own; and where the relay says it can't write any more."""
 
-    def __init__(self, pid: int, terminal: int):
+    def __init__(self, pid: int, saved: dict[int, int], status: int):
         self.pid = pid
-        self.terminal = terminal
+        self.saved = saved
+        self.status = status
         self.lock = threading.Lock()
         self.restored = False
         self.ended = threading.Event()
@@ -90,15 +108,20 @@ class Relay:
             if self.restored:
                 return
             self.restored = True
-            with suppress(ValueError, OSError):
-                sys.stderr.flush()
-            os.dup2(self.terminal, 2)
+            for stream in (sys.stdout, sys.stderr):
+                with suppress(AttributeError, ValueError, OSError):
+                    stream.flush()
+            for standard, original in self.saved.items():
+                os.dup2(original, standard)
 
     def watch(self) -> None:
+        # Its word that it can't write there any more, or its end (killed, or done).
+        with suppress(OSError):
+            os.read(self.status, 1)
+        self.restore()
         with suppress(ChildProcessError):
             os.waitpid(self.pid, 0)
         self.ended.set()
-        self.restore()  # It ended first (killed): what is said goes straight there again.
 
     def stop(self, wait: float = 2.0) -> None:
         """Before Chief of Staff exits, or starts again in its place: standard error as it was,
@@ -122,10 +145,11 @@ def start() -> Relay | None:
             os.fstat(standard)
     except OSError:
         return None
-    terminal = own(2)
-    pipe = os.pipe()
-    read, write = own(pipe[0]), own(pipe[1])
-    for descriptor in pipe:
+    taken = (2,)
+    saved = {standard: own(standard) for standard in taken}
+    pipes = [os.pipe(), os.pipe()]
+    (read, write), (status, told) = [(own(a), own(b)) for a, b in pipes]
+    for descriptor in (end for pair in pipes for end in pair):
         os.close(descriptor)
     try:
         pid = os.posix_spawn(
@@ -134,21 +158,26 @@ def start() -> Relay | None:
             # was found (installed, or on PYTHONPATH, which -I would not read).
             [sys.executable, "-I", "-S", __file__],
             {},  # It needs none of Chief of Staff's (nor its tokens).
-            file_actions=[(os.POSIX_SPAWN_DUP2, read, 0), (os.POSIX_SPAWN_DUP2, terminal, 1),
-                          (os.POSIX_SPAWN_DUP2, terminal, 2)],
+            file_actions=[(os.POSIX_SPAWN_DUP2, read, SOURCE),
+                          (os.POSIX_SPAWN_DUP2, saved[2], TARGET),
+                          (os.POSIX_SPAWN_DUP2, saved[2], 2),
+                          (os.POSIX_SPAWN_DUP2, told, STATUS)],
             setsid=True,  # Ctrl+C, the terminal's signals: Chief of Staff's, not its relay's.
         )  # fmt: skip
     except (OSError, NotImplementedError):
-        os.close(write)
-        os.close(terminal)
+        for descriptor in (write, status, *saved.values()):
+            os.close(descriptor)
         return None
     finally:
         os.close(read)
-    with suppress(ValueError, OSError):
-        sys.stderr.flush()
-    os.dup2(write, 2)
+        os.close(told)
+    for stream in (sys.stdout, sys.stderr):
+        with suppress(AttributeError, ValueError, OSError):
+            stream.flush()
+    for standard in taken:
+        os.dup2(write, standard)
     os.close(write)
-    RELAY = Relay(pid, terminal)
+    RELAY = Relay(pid, saved, status)
     threading.Thread(target=RELAY.watch, name="stderr-relay", daemon=True).start()
     atexit.register(RELAY.stop)
     return RELAY
