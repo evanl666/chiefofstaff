@@ -2403,7 +2403,9 @@ class Tools:
         if note:
             prompt += "\n\n" + wrap("system", "context", note)
         if handed:
-            prompt += "\n\n" + wrap("system", "context", self.runtime.drafts.handed_note(handed))
+            prompt += "\n\n" + wrap(
+                "system", "context", self.runtime.drafts.handed_note(handed, bool(slack))
+            )
         if place:
             prompt += "\n\n" + wrap("system", "context", place)
         if conversation := self.runtime.conversations.note_for(task["id"]):
@@ -3067,7 +3069,9 @@ class Tools:
         ):
             prompt += "\n\n" + wrap("system", "context", conversation)
         if task and (handed := self.runtime.drafts.handed_to(task["id"])):
-            prompt += "\n\n" + wrap("system", "context", self.runtime.drafts.handed_note(handed))
+            prompt += "\n\n" + wrap(
+                "system", "context", self.runtime.drafts.handed_note(handed, bool(target["slack"]))
+            )
         elif (
             task
             and params.task == "new"
@@ -5659,6 +5663,12 @@ class Tools:
                     f"{reply_call(place)}, so it goes there once the owner lets it. draft_reply "
                     "is for a reply the owner sends themself, elsewhere (call it again for that)."
                 )
+            if (
+                self.runtime.slack.configured()
+                and re.search(r"\bslack\b|\.slack\.com/", f"{params.where} {link}", re.IGNORECASE)
+                and (thread := self.runtime.drafts.handed_thread(found))
+            ):
+                return await self.handed_reply(caller, params, text, found, thread)
         draft = self.store.create_draft(caller, "reply", target, text, params.note[:300])
         self.runtime.add_message(
             caller, "draft", text, {"draft_id": draft["id"], "label": f"Reply to {params.to}"}
@@ -5675,6 +5685,45 @@ class Tools:
             f"Draft {draft['id']} is waiting for the owner: they copy it and send it themself. "
             "You will be told what they did."
         )
+
+    async def handed_reply(
+        self, caller: str, params: DraftReply, text: str, task_id: str, thread: tuple[str, str]
+    ) -> str:
+        """A reply to the people of a Slack message the owner handed over, by a worker without
+        Slack access (one that changed code): a Slack reply in that thread, on its card for the
+        owner's OK, never sent at once; their Send posts it there, as them (bug bash SET-02:
+        it was a Copy card only, and the outcome never reached them)."""
+        channel, root = thread
+        place = await self.runtime.slack.reply_place(channel, root, channel.startswith("D"))
+        target = {
+            "channel_id": channel,
+            "thread_ts": place["thread_ts"],
+            "to": params.to.strip()[:200] or self.runtime.drafts.recipient(channel, place),
+            "latest": place.get("quote", ""),
+            "latest_ts": place.get("ts", ""),
+            "task_id": task_id,
+        }
+        if place.get("error"):
+            target["latest_error"] = unread_line(target["to"])
+        draft = self.store.create_draft(caller, "slack", target, text, params.note[:300])
+        replaced = await self.runtime.drafts.supersede(draft)
+        self.runtime.add_message(caller, "draft", text, {"draft_id": draft["id"]})
+        self.bus.publish("draft", draft)
+        self.runtime.alert(
+            params.note or text,
+            session_id=caller,
+            needs_action=True,
+            title="Slack reply to approve",
+            draft_id=draft["id"],
+        )
+        result = (
+            f"Draft {draft['id']} is waiting for the owner's OK: their Send posts it in the Slack "
+            "thread of the message they handed over, as them. You will be told if they edit or "
+            "reject it. Do not send it any other way."
+        )
+        if replaced:
+            result += f" It replaces your earlier draft {', '.join(replaced)} there."
+        return result
 
     async def works_on_pr(self, caller: str, repo: str, number: int, pull: dict) -> bool:
         """A PR this worker was given (by the Router or the owner: to follow, opened with Create

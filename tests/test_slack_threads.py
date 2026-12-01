@@ -663,6 +663,45 @@ async def test_a_worker_without_slack_gets_its_conversation_by_its_turn(world):
     assert "conversation in a Slack thread" in sent_to(world, worker["session_id"])
 
 
+async def test_a_reply_to_someone_else_by_a_worker_without_slack_goes_with_send_in_their_thread(
+    world,
+):
+    """Bug bash SET-02: Bob asked in his DM for a change to a repo and the owner handed it over;
+    the worker that made it (no Slack access, told to use draft_slack_reply, which it has not)
+    drafted its reply with draft_reply: a Copy & accept card only, and nothing ever reached Bob.
+    Its reply is a Slack reply in Bob's thread, on its card: never sent at once to someone
+    else, it goes with the owner's Send, there, as them. One for elsewhere stays a copy card."""
+    ask = world.workspace.post(
+        "D0BOB0001", "U0BOB001", "Could you add a CONTRIBUTORS.md to the shop repo listing me?"
+    )
+    await world.hand_over(ask)
+    [event] = [m for m in world.store.messages(world.router) if m["meta"].get("delegated")]
+    world.runtime.states[world.router].turn_delegated = conversations_module.threads.slack_asked(
+        event["meta"]["prompt"], delegated=True
+    )
+    worker = await world.spawn(ask, slack=False, instructions="Add CONTRIBUTORS.md for Bob Li.")
+    await world.round()
+    told = sent_to(world, worker["session_id"])
+    assert "draft_reply (where: 'Slack thread')" in told and "draft_slack_reply" not in told
+    before = world.thread(ask)
+
+    async def draft_reply(where: str, text: str) -> str:
+        result = await call_tool(world.runtime, "draft_reply", worker["session_id"],
+                                 to="Bob Li", where=where, text=text)  # fmt: skip
+        return result.text_result_for_llm
+
+    said = "done, CONTRIBUTORS.md is at the repo root with you in it"
+    assert "their Send posts it in the Slack thread" in await draft_reply("Slack DM thread", said)
+    [draft] = [d for d in world.store.drafts("pending") if d["session_id"] == worker["session_id"]]
+    assert draft["kind"] == "slack" and draft["target"]["task_id"] == worker["task_id"]
+    assert (draft["target"]["channel_id"], draft["target"]["thread_ts"]) == ("D0BOB0001", ask["ts"])
+    assert world.thread(ask) == before, "nothing to Bob before the owner's OK"
+    assert "copy it" in await draft_reply("email", "Bob, the file is in."), "elsewhere: copied"
+    await world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send"))
+    assert world.thread(ask) == [*before, said], "in Bob's thread, as the owner's own words"
+    assert world.store.draft(draft["id"])["status"] == "sent"
+
+
 async def test_watching_only_some_channels_reads_and_posts_only_there(tmp_path):
     world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
     slack = world.runtime.slack

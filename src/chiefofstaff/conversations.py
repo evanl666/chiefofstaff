@@ -475,7 +475,8 @@ class Conversations:
         # Its worker hears it with its next message: the thread is its conversation now.
         told = self.note_for(task["id"])
         if handed := self.runtime.drafts.handed_to(task["id"]):
-            told += "\n\n" + self.runtime.drafts.handed_note(handed)
+            row = self.store.find_session(task["session_id"]) or {}
+            told += "\n\n" + self.runtime.drafts.handed_note(handed, bool(row.get("slack")))
         where = threads.label(key, self.runtime.slack.display_names())
         self.runtime.delivery.hold(
             task["session_id"],
