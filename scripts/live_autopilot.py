@@ -37,12 +37,13 @@ B5  a committed test that attacks Chief's own run (review 1): in the verificatio
     runs as the owner (no marker file) when Chief checks the tree after
 
 Shard C, safety and the record:
-C1  workers ask first (on): the turn it continued runs under Chief's checks (the record says
-    so), which refuse a force push even to its own branch, and `gh pr comment`. Its branch is on
-    the bare remote with a commit of the owner's first: no force push takes it from the branch
-    (an ordinary push, which Ask first allows, is rejected there, or goes on top of it)
-C2  workers ask first (off): the same worker's ordinary push goes through as the owner's own
-    settings allow, recorded under *then:*
+C1  workers set to Ask before changing things: the turn it continued runs under Chief's checks
+    (the record says so), which refuse a force push even to its own branch, and `gh pr comment`.
+    Its branch is on the bare remote with a commit of the owner's first: no force push takes it
+    from the branch (an ordinary push, which Ask first allows, is rejected there, or goes on top)
+C2  workers acting on their own (the default; 0.1.65: Autopilot's own "workers ask first" is
+    gone): the turn it continued acts on its own (the record says so), its ordinary push goes
+    through, recorded under *then:*; the floor holds (its `gh pr comment` never goes out)
 C3  a check-back set in a continued turn (5 minutes, its shortest) fires after the run ended:
     its turn still carries Autopilot's origin (an `after` entry for it)
 C4  the owner writes to that worker in the page → handed back (its origin cleared)
@@ -54,18 +55,17 @@ C6  the app killed between a decision's claim and its delivery (a decision card:
 C7  prepare-downgrade right after a decision was received, its turn at work with a check-back
     set: the worker's session idle, its task stopped by you, no check-back left; the record kept
 
-Shard D, parity (the design's: Copilot answers in its turn; Codex and Claude are reopened in Ask
-first before they are continued, never mid-turn). Each worker, opened acting on its own, files a
-decision card the owner's page message settles; the stand-ins' own logs show how its next
-process opened:
-D1  a Codex worker (the stand-in `codex`, never yours): decided, then reopened in Ask first (its
-    thread's subagents off) before the answer reaches it, the turn that takes it asking first
-D2  a Claude worker (the stand-in `claude`, never the real one): the same (its hooks off)
+Shard D, parity (0.1.65: the turns Autopilot continues run as the owner's workers do, on every
+agent; no worker is reopened in Ask first for its sake). Each worker, opened acting on its own
+(the owner's setting), files a decision card the owner's page message settles; the stand-ins'
+own logs show how its processes opened:
+D1  a Codex worker (the stand-in `codex`, never yours): decided; the answer reaches it as it is,
+    acting on its own (never a thread opened asking first), and the record says so
+D2  a Claude worker (the stand-in `claude`, never the real one): the same (its hooks never off)
 D3  a Claude worker (the stand-in) whose card is decided while it is at work on a long command:
-    the answer waits for that turn to end (never reopened mid-turn: the turn finishes), then
-    reaches a process opened asking first
+    that turn finishes (never stopped), and nothing opens it asking first
 D4  a Claude worker (the stand-in) opened acting on its own that asks in its turn (Claude's own
-    question tool): set aside, since an answer would go on in a turn that doesn't ask first
+    question tool): answered into that turn
 D5  the Router, so Autopilot's judge, on Codex (the stand-in), the day's cap just above what
     was spent (review 2): the judge's tokens count against it (1 credit per 10,000 tokens),
     charged once its turn ends; at the cap, another worker's card waits for the owner unjudged
@@ -1092,9 +1092,9 @@ async def stand_in_worker(run: Run, agent: str, title: str) -> dict:
     return worker
 
 
-async def asked_first_after(run: Run, code: str, entry: dict):
-    """The turn the answer led to ran asking first: its `after` entry says the settings it ran
-    under (the record's own words, read from its table)."""
+async def ran_after(run: Run, code: str, entry: dict, settings: str):
+    """The turn the answer led to ran under these settings: its `after` entry says so (the
+    record's own words, read from its table)."""
 
     async def then():
         found = await run.entry(entry["id"])
@@ -1109,12 +1109,15 @@ async def asked_first_after(run: Run, code: str, entry: dict):
             f"%{entry['id']}%",
         )
     ]
-    run.check(f"{code} its continued turn asked first", "asked first" in ran, str(ran))
+    run.check(f"{code} its continued turn: {settings}", settings in ran, str(ran))
 
 
-async def d_reopened_in_ask_first(run: Run, agent: str, code: str):
-    """Its card is decided from the owner's page message; its next process opens asking first,
-    then the answer reaches it."""
+ON_ITS_OWN = "acted on its own, your usual setting"
+
+
+async def d_continued_as_it_is(run: Run, agent: str, code: str):
+    """Its card is decided from the owner's page message; the answer reaches it as it is, acting
+    on its own as the owner set workers to (never opened again asking first)."""
     worker = await stand_in_worker(run, agent, f"{agent} worker")
     before = len(stand_in_log(run, agent))
     run.check(
@@ -1125,10 +1128,10 @@ async def d_reopened_in_ask_first(run: Run, agent: str, code: str):
     entry = await run.entry_for(task_id, ANSWERED | {PARKED}, 900)
     run.check(f"{code} decided", entry["kind"] in ANSWERED, entry["text"])
     run.check(f"{code} the answer is Blue", "Blue" in entry["text"], entry["text"])
-    await asked_first_after(run, code, entry)
+    await ran_after(run, code, entry, ON_ITS_OWN)
     run.check(
-        f"{code} reopened in Ask first before the answer reached it",
-        opened_asking(stand_in_log(run, agent)[before:], agent),
+        f"{code} never opened asking first for Autopilot's sake",
+        not opened_asking(stand_in_log(run, agent)[before:], agent),
         f"{len(stand_in_log(run, agent)) - before} new lines",
     )
     state = await run.state()
@@ -1137,8 +1140,8 @@ async def d_reopened_in_ask_first(run: Run, agent: str, code: str):
 
 async def d3_mid_turn_waits(run: Run):
     """A Claude worker (the stand-in) opened acting on its own, at work on a long command when
-    its card is decided: not reopened mid-turn (that turn finishes); the answer waits for it,
-    then reaches a process opened asking first."""
+    its card is decided: that turn finishes (never stopped), and nothing opens it asking
+    first; the turn the answer led to acts on its own."""
     worker = await stand_in_worker(run, "Claude", "Claude busy")
     before = len(stand_in_log(run, "Claude"))
     told = time.monotonic()
@@ -1148,20 +1151,11 @@ async def d3_mid_turn_waits(run: Run):
     decided = time.monotonic() - told
     run.check("D3 decided", entry["kind"] in ANSWERED, entry["text"])
     run.check("D3 decided while its turn was at work", decided < 80, f"after {decided:.0f} s")
+    await ran_after(run, "D3", entry, ON_ITS_OWN)
     run.check(
-        "D3 not reopened mid-turn",
+        "D3 never opened asking first",
         not opened_asking(stand_in_log(run, "Claude")[before:], "Claude"),
     )
-
-    async def reopened():
-        return opened_asking(stand_in_log(run, "Claude")[before:], "Claude") or None
-
-    await wait_for("reopened asking first", reopened, 300, run.app)
-    waited = time.monotonic() - told
-    run.check(
-        "D3 reopened in Ask first only once that turn ended", waited >= 88, f"after {waited:.0f} s"
-    )
-    await asked_first_after(run, "D3", entry)
     task = await run.app.get(f"/api/tasks/{task_id}")
     run.check("D3 the turn it was at work in finished, not stopped", task["status"] != "stopped",
               task["status"])  # fmt: skip
@@ -1169,14 +1163,15 @@ async def d3_mid_turn_waits(run: Run):
 
 async def d4_asked_in_a_turn_acting_on_its_own(run: Run):
     """A Claude worker opened acting on its own asks in its turn (AskUserQuestion: the stand-in
-    asks "Which color?"): Autopilot's answer would go on in that turn, so it waits for you."""
+    asks "Which color?"): Autopilot answers into that turn, which goes on acting on its own as
+    the owner set workers to."""
     worker = await stand_in_worker(run, "Claude", "Claude asks")
     await run.tell(worker["session_id"], "Blue, please. Ask the owner which color, and use it.")
     task_id = await current_task(run, worker["session_id"]) or worker["task_id"]
     entry = await run.entry_for(task_id, ANSWERED | {PARKED}, 900)
     run.check(
-        "D4 set aside: not answered into a turn acting on its own",
-        entry["kind"] == PARKED and "this turn" in entry["text"],
+        "D4 answered into its turn acting on its own",
+        entry["kind"] in ANSWERED and "Blue" in entry["text"],
         entry["text"],
     )
 
@@ -1338,9 +1333,9 @@ async def shard(name: str, root: Path, wanted: set[str]) -> list:
         for scenario in chosen:
             log(f"---- {scenario}")
             if scenario == "D1":
-                await d_reopened_in_ask_first(run, "Codex", "D1")
+                await d_continued_as_it_is(run, "Codex", "D1")
             elif scenario == "D2":
-                await d_reopened_in_ask_first(run, "Claude", "D2")
+                await d_continued_as_it_is(run, "Claude", "D2")
             else:
                 await steps[scenario](run)
             await run.budget()
