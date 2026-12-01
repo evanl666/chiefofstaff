@@ -874,6 +874,32 @@ def test_a_detached_instance_whose_terminal_closed_still_starts_its_relay(tmp_pa
     assert said == ["started", "relay: True", "child out", "Error: a child", "DONE"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS revokes a closed window's terminal")
+def test_an_update_starts_again_a_detached_instance_whose_terminal_closed(tmp_path):
+    """The same instance updated in the app (restart_into): the new version that takes its place
+    (execve) died as Python started ("Fatal Python error: init_sys_streams … Bad file
+    descriptor"), on its stdin, that revoked terminal; nothing ran in its place. It starts, with
+    /dev/null for that stdin, its relay on."""
+    started = (
+        "import sys\nfrom chiefofstaff import stderr_relay\n"
+        "print('started again; relay:', stderr_relay.start() is not None, file=sys.stderr)\n"
+        "print('DONE', file=sys.stderr)\n"
+    )
+    update = (
+        "from pathlib import Path\n"
+        "from chiefofstaff.__main__ import restart_into\n"
+        "from chiefofstaff.updates import Launch\n"
+        f"restart_into(Launch('uvx', 'uvx chiefofstaff', (sys.executable, '-c', {started!r})),"
+        f" 'k' * 43, Path({str(tmp_path)!r}))\n"
+    )
+    relayed = "from chiefofstaff import stderr_relay\nstderr_relay.start()\n"
+    said = after_its_terminal_closed(tmp_path / "chiefofstaff-8766.log", update, before=relayed)
+    assert said == [
+        "started", "Updating Chief of Staff and starting it again…", "started again; relay: True",
+        "DONE",
+    ]  # fmt: skip
+
+
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):
     """A session's history (session.getMessages) failed whole for one event this SDK can't
     read: now that one is of unknown type, the others as they were."""

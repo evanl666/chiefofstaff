@@ -127,6 +127,31 @@ def upgrader(launch: Launch) -> list[str]:
     return []
 
 
+def startable_streams():
+    """Standard streams the Python that takes this one's place can start with. A terminal macOS
+    revoked once its window closed (a detached `nohup chiefofstaff >> log 2>&1 &`'s stdin) stays
+    open, but nothing can be done with it (fstat() fails): on it that Python dies as it starts
+    ("Fatal Python error: init_sys_streams"). Such a one is /dev/null instead; a closed one stays
+    closed (a Python starts without it); any other stays as it is."""
+    if sys.platform == "win32":
+        return
+    import fcntl
+
+    for standard in (0, 1, 2):
+        try:
+            os.fstat(standard)
+            continue
+        except OSError:
+            pass
+        try:
+            fcntl.fcntl(standard, fcntl.F_GETFD)
+            null = os.open(os.devnull, os.O_RDWR)
+        except OSError:
+            continue
+        os.dup2(null, standard)
+        os.close(null)
+
+
 def restart_into(launch: Launch, token: str, directory: Path):
     """Chief of Staff, stopped to update, updated (upgrader) and started again in this
     process's place (its terminal, its arguments, its private link); when that fails, this
@@ -158,6 +183,7 @@ def restart_into(launch: Launch, token: str, directory: Path):
             note.write_text(str(exc))
     sys.stderr.flush()
     stderr_relay.stop()  # The new one starts its own.
+    startable_streams()
     try:
         os.execve(launch.restart[0], list(launch.restart), environment)  # noqa: S606
     except OSError as exc:
