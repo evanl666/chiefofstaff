@@ -1808,9 +1808,12 @@ starts with each agent's plan now ([Usage and requirements](#usage-and-requireme
 totals credits by session, task, model and role for any date range; every task shows its own
 (hover its time).
 
-- Premium requests are counted as Copilot counts them: one per message a session is sent, at its
-  model's multiplier, not for calls the model makes on its own after it. Totals also show
-  compactions and how many tokens were fresh, read from the prompt cache or written to it.
+- A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
+  counts, and a long context or a costly model costs more. **Premium requests** are what your
+  Copilot plan counts, as Copilot counts them: one per message a session is sent, at its model's
+  multiplier, not for calls the model makes on its own after it. So the two differ (a small fix can
+  be 30 credits and 5 premium requests); Usage shows both. Totals also show compactions and how
+  many tokens were fresh, read from the prompt cache or written to it.
 - *Tasks with spend in this range* says what credits went to: tasks finished and accepted (each
   one's cost), tasks in progress, and what no task spent (the Router, Watch for you…). A worker's
   row unfolds to its tasks. It includes what a worker used while open in a terminal, read from

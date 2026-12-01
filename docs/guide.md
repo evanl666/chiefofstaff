@@ -383,7 +383,7 @@ watcher and the helpers), run on any of three coding agents, each with your own 
 
 | Agent | Sign in with | Uses |
 | --- | --- | --- |
-| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot login` | Your Copilot plan (premium requests, shown as credits) |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot login` | Your Copilot plan (its premium requests; Chief of Staff shows credits too, see the [FAQ](#faq)) |
 | [Codex CLI](https://developers.openai.com/codex/cli) | `codex login` | Your ChatGPT sign-in, or an API key |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | `claude auth login` | Your Claude plan, or an API key |
 
@@ -575,6 +575,12 @@ or from the command line.
 
 **What does it cost?** Nothing itself. Each agent's work counts against your plan with it: Home
 shows the Copilot credits each task used, and Usage every agent's.
+
+**What is a credit?** What Copilot says a model call cost. Every call counts, the ones a model
+makes on its own within a turn too, and a long context or a costly model costs more. Your Copilot
+plan counts **premium requests** instead: one for each message a session is sent, at its model's
+multiplier. So a small fix can be 30 credits and 5 premium requests; *Usage* shows both, and how
+much of your plan is used. Codex and Claude Code work shows in tokens.
 
 **Can I keep using my agents directly?** Yes. Sessions you start in a terminal are yours; Chief of
 Staff lists them under *Other sessions* and writes to none that is open elsewhere.
