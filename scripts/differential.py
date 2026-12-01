@@ -779,6 +779,13 @@ FIXES: list[Allow] = [
         "before a plan's limit: its field in Who does the work",
         data=r"^page\.settings\.fields\.work_failover_at$",
     ),
+    # 0.1.64 (live #cos-test): when the delegate emoji counts from here, set once (as it is
+    # turned on, or this version first runs with it): a message from before then, read reacted
+    # to, is left to Slack's search. Nothing is shown.
+    Allow(
+        "the time the delegate emoji counts from, set once",
+        data=r"\.db\.kv\.slack_delegate_since$",
+    ),
 ]
 
 # Where the owner's other Copilot sessions stand (others.py, docs/design/adopt-sessions.md): on
