@@ -318,3 +318,37 @@ def test_a_kind_from_a_newer_version_is_kept_and_its_watch_waits(tmp_path):
         json.loads(store.one("SELECT value FROM settings WHERE id=1")["value"])["watch_kinds"]
         == kinds
     ), "saved back as it was"
+
+
+async def test_a_report_added_or_retimed_after_its_time_starts_at_the_next_one(
+    tmp_path, monkeypatch
+):
+    """0.1.64's final gate: a Standup added (or set to 10:15) at 17:11 on a weekday ran at once,
+    as one Chief of Staff missed while it was not running would: Run now then waited ("It is
+    running now."). The owner gets no report for a time that passed before they set it: it
+    starts at its next one. One Chief of Staff wasn't running for still catches up that day."""
+    standup = Watch(what="My standup", template="standup", at="09:30")
+    harness = Harness(tmp_path / "data", Settings())
+    runtime = await harness.connect()
+    connector = runtime.connector
+    now = {"at": datetime(2026, 11, 30, 17, 11).astimezone()}
+    monkeypatch.setattr(connector, "clock", lambda: now["at"])
+
+    async def save(*watches: Watch):
+        old = harness.store.settings()
+        new = old.model_copy(update={"watches": list(watches)})
+        harness.store.save_settings(new)
+        await runtime.settings_changed(old, new)
+
+    await save(standup)
+    assert connector.report_due() is None, "added after 9:30: tomorrow's"
+    later = standup.model_copy(update={"at": "10:15"})
+    await save(later)
+    assert connector.report_due() is None, "its time set after 10:15: tomorrow's"
+    now["at"] = datetime(2026, 12, 1, 10, 20).astimezone()
+    assert connector.report_due() == later, "the next weekday, at its time"
+    # Set before its time, Chief of Staff not running then: caught up later that day.
+    now["at"] = datetime(2026, 12, 2, 8, 0).astimezone()
+    await save(later.model_copy(update={"at": "09:00"}))
+    now["at"] = datetime(2026, 12, 2, 13, 0).astimezone()
+    assert connector.report_due() is not None

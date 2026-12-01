@@ -16261,6 +16261,9 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
 
     store = runtime.store
     router = store.get("router_id")
+    # Watch for you's clock: a weekday's 17:11 (the release gate's), after every time set here,
+    # whatever time this runs at (its rounds run every minute meanwhile).
+    runtime.connector.clock = lambda: datetime(2026, 11, 30, 17, 11).astimezone()
     # Watch for you free (an earlier round's scan never ends on the fake Copilot), and what the
     # change below tells the Router told before a first run's Router takes its place.
     if row := runtime.connector.session():
@@ -16377,6 +16380,13 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     saved = {watch.template: watch for watch in store.settings().watches}
     assert saved["standup"].at == "10:15" and saved["unreviewed"].waited == 24, saved
     assert "owner/name" not in saved["release"].what, saved["release"]
+    # 0.1.64's final gate: a round of Watch for you's after the save, at 17:11, started the
+    # Standup set to 10:15 a moment before (as one it had missed), so Run now waited. A time
+    # that had passed when it was set starts at its next one.
+    await runtime.connector.tick()
+    await settle(runtime)
+    running = (runtime.connector.view().get("reports") or {}).get(saved["standup"].what, {})
+    assert not running.get("running"), running
     log("settings: a ready-made watch in one line; Details: what it checks, does, needs; its time")
 
     # Run now: the report comes to Home only, with Copy.
@@ -16457,6 +16467,7 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     back = store.settings().model_copy(update={"watches": old.watches})
     store.save_settings(back)
     await runtime.settings_changed(store.settings(), back)
+    del runtime.connector.clock
     log("a watch of a kind a newer version made waits, saying so; Save keeps it as it was")
 
 
