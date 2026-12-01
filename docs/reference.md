@@ -1445,10 +1445,18 @@ told again once it doubles or passes an hour or a day, all of it ("Still could n
 gap an earlier version told shorter than it is, if still open, is told once more in full at the
 first scan after the update (*Told before; the full range is: …*); not one of a removed watch.
 
+**Nothing to search with.** A watch nothing here could search at all, two scans in a row (no Slack
+tool, no access), pauses: its row says *Paused: nothing here could search it (why)*, it isn't
+scanned again (no request spent) and no gap is told for it. *Scan now* tries it once more, and so
+does a change of what *Watch for you* can use (Slack connected, MCP servers, plugins, skills, the
+agent it runs on, the watch's own words). One never searched starts afresh then, as a new watch
+does.
+
 ### Ready-made watches
 
 Under the list, *Ready-made watches* offers the ones you don't have yet; a first run's Home offers
-three (*Unreviewed agent work*, *Standup*, *Replies you owe*). One click adds one with the words,
+two, *Unreviewed agent work* and *Standup*, and *Replies you owe* once Slack is connected. One
+click adds one with the words,
 hours or time below, and a repository it knows from your work (GitHub reviews' list, then the PRs
 your workers made or followed); with none known, it selects *owner/name* for you to fill in before
 *Save*. Each row then says in one line when it runs and what it does, with its last run, *Run
@@ -1458,11 +1466,11 @@ which runs from the record whatever they say).
 
 | Watch | Checks | When | Does | Needs |
 |---|---|---|---|---|
-| **Replies you owe** | Slack DMs and mentions that ask you something, unanswered for 4 hours (settable) | With your watches' schedule | A draft reply for your OK, as any watch; for one already brought to you (Slack handed it over, an earlier scan did), one note listing what you still owe, each told once | Slack: connected in Settings (*Watch for you* then reads it with Chief of Staff's own read tools) or a Slack tool your agent has |
+| **Replies you owe** | Slack DMs and mentions that ask you something, unanswered for 4 hours (settable) | With your watches' schedule | A draft reply for your OK, as any watch; for one already brought to you (Slack handed it over, an earlier scan did), one note listing what you still owe, each told once | Slack, connected in Settings (*Watch for you* reads it with Chief of Staff's own read tools); until then it waits, unscanned, its row saying *Needs Slack* (with a Slack tool of your agent's instead, add your own watch in words) |
 | **Unreviewed agent work** | Results waiting for your *Accept* (on their row or their draft's card) for over 24 hours (settable) | Every few minutes in work hours; *Check now* | One note and a notification for each result, once (a later result of the same task again) | Nothing more: Chief of Staff's own record, no model, any agent |
 | **Standup** | What finished, runs and waits for you since your last standup (Friday's on a Monday), from the record; with `gh`, your own PRs merged, opened or reviewed | Weekdays at 9:30 AM (settable; empty: only *Run now*) | Your standup, Done, Next and Blocked, written for you to post yourself, with *Copy* | Nothing more; `gh` adds your PRs |
 | **Release readiness** | A repository's open PRs (CI, reviews), CI on its default branch, its last release, and the commits since then that the changelog doesn't mention | Weekdays at 4:00 PM (settable); *Run now* | A short report starting *Ready to release* or *Not yet*, and why | `gh`, signed in, that can read the repository |
-| **New issues on your repos** | New issues, and comments on issues, by others (not yours, not bots') | With your watches' schedule | Each goes to the Router like any watch's find: a worker looks, and a reply is drafted for your OK | `gh`, signed in, that can read the repositories |
+| **New issues on your repos** | New issues, and comments on issues, by others (not yours, not bots') | With your watches' schedule | Each goes to the Router like any watch's find: a worker looks, and a reply is drafted for your OK | `gh`, signed in, that can read the repositories (on Copilot, with the sandbox's certificate trusted: until then it waits, unscanned) |
 
 - **How they run.** *Replies you owe* and *New issues on your repos* are watches that *Watch for
   you* searches, with their own way to look; *Replies you owe* searches a window that many hours

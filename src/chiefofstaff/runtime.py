@@ -12975,6 +12975,12 @@ class Runtime:
         resumed = old.paused and not new.paused
         if old.watches != new.watches or resumed:
             self.connector.schedules_changed(old.watches, new.watches, resumed=resumed)
+        # What Watch for you can use changed: a watch paused as nothing here could search it is
+        # tried again (Connector.unstick).
+        tools = ("slack_enabled", "mcp_servers", "mcp_servers_off", "plugins", "skill_folders")
+        how = [(w.what, w.how) for w in old.watches] != [(w.what, w.how) for w in new.watches]
+        if how or any(getattr(old, name) != getattr(new, name) for name in tools):
+            self.connector.unstick()
         if (old.proactive, old.paused) != (new.proactive, new.paused):
             await self.shepherd.settings_changed(old, new)
         if old.proactive != new.proactive:

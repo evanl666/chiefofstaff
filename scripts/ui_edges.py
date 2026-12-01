@@ -16889,10 +16889,24 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
         welcome = page.locator("#home-welcome")
         await expect(welcome).to_be_visible(timeout=15000)
         starters = welcome.locator(".watch-starters button")
-        await expect(starters).to_have_count(3)
+        # Bug bash SET-01: no Slack here, so no Replies you owe (it could only wait).
+        assert not runtime.slack.configured()
+        await expect(starters).to_have_count(2)
         await expect(starters.first).to_have_text(
             "+ Unreviewed agent work: a reminder when a result waits over a day for you"
         )
+        await expect(starters.filter(has_text="Replies you owe")).to_have_count(0)
+        # A line of Watch for you's (a scan that failed) leaves the welcome and its chips.
+        runtime.add_message(first, "notice", "Watch scan failed: the model is unavailable",
+                            {"settings": "connections"})  # fmt: skip
+        runtime.publish_state()
+        notice = page.locator("#timeline .event", has_text="Watch scan failed")
+        await expect(notice).to_be_visible(timeout=10000)
+        await expect(welcome).to_be_visible()
+        await expect(starters).to_have_count(2)
+        await page.reload()  # Read again: the same.
+        await expect(notice).to_be_visible(timeout=15000)
+        await expect(starters).to_have_count(2)
         for scheme in ("light", "dark"):
             await page.emulate_media(color_scheme=scheme)
             await shoot(page, "first-run", scheme, 1280, target="#application")
@@ -16902,10 +16916,11 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
         await starters.filter(has_text="Standup").click()
         added = page.locator(".toast", has_text="Added Standup: weekdays at 9:30 AM")
         await expect(added).to_be_visible()
-        await expect(starters).to_have_count(2)
+        await expect(starters).to_have_count(1)
         [standup] = store.settings().watches
         assert (standup.template, standup.at) == ("standup", "09:30"), standup
-        log("first run: three ready-made watches on Home, one click adds Standup")
+        log("first run: ready-made watches on Home (no Replies you owe without Slack), one click "
+            "adds Standup; a line of Watch for you's leaves them")  # fmt: skip
     finally:
         store.set("router_id", router)
         runtime.publish_state()
@@ -16940,6 +16955,20 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     picker = dialog.locator("#watch-template-list li button")
     await expect(picker).to_have_count(4)
     await expect(dialog.locator("#watch-scan")).to_be_hidden()  # Nothing here scans.
+    # Replies you owe without Slack: it waits, unscanned, saying what it needs (SET-01).
+    await picker.filter(has_text="Replies you owe").click()
+    await expect(
+        page.locator(".toast", has_text="Added Replies you owe: it starts once it has Slack")
+    ).to_be_visible()
+    replies = dialog.locator("#watch-list li.templated", has_text="Replies you owe")
+    await expect(replies.locator(".watch-last")).to_have_text(
+        "Needs Slack: connect it in Connections → Slack."
+    )
+    await expect(dialog.locator("#watch-scan")).to_be_hidden()
+    await expect(dialog.locator("#watches-summary")).to_contain_text("needs Slack")
+    assert runtime.connector.interval() == 0 and not runtime.connector.due()
+    await replies.locator(".remove").click()
+    await expect(picker).to_have_count(4)
     await picker.filter(has_text="Unreviewed agent work").click()
     await expect(page.locator(".toast", has_text="Added Unreviewed agent work")).to_be_visible()
     unreviewed = dialog.locator("#watch-list li.templated", has_text="Unreviewed agent work")
@@ -17038,6 +17067,34 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
         await card.scroll_into_view_if_needed()
         await card.screenshot(path=shots / f"standup-note-{scheme}.png")
     log("a report runs now and reaches Home only, with Copy; Unreviewed agent work checks now")
+
+    # A watch in words nothing here could search, twice: paused, its row says why (SET-01).
+    from chiefofstaff.connector import watch_key
+
+    plain = "Slack DMs and mentions of me"
+    current = store.settings()
+    with_plain = current.model_copy(
+        update={"watches": [*current.watches, current.watches[0].model_validate({"what": plain})]}
+    )
+    store.save_settings(with_plain)
+    await runtime.settings_changed(current, with_plain)
+    store.set(f"watchstuck:{watch_key(plain)}", json.dumps({"reason": "No Slack tool here."}))
+    runtime.publish_state()
+    await page.reload()
+    await page.locator("#settings-button").click()
+    await dialog.locator("#settings-tabs [data-tab=connections]").click()
+    await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+    paused = dialog.locator(f'#watch-list li:not(.templated)[data-saved="{plain}"]')
+    await expect(paused.locator(".watch-stuck")).to_have_text(
+        "Paused: nothing here could search it (No Slack tool here). Scan now tries again; so does "
+        "connecting what it needs."
+    )
+    assert runtime.connector.interval() == 0, "paused: not scanned"
+    await page.keyboard.press("Escape")
+    store.delete(f"watchstuck:{watch_key(plain)}")
+    store.save_settings(current)
+    await runtime.settings_changed(with_plain, current)
+    log("a watch nothing here could search: paused, its row says why and what tries it again")
 
     # A kind a newer version saved (a template this one lacks, a field it doesn't know): its
     # watch waits, saying so; Save keeps all of it.

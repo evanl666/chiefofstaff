@@ -979,6 +979,8 @@ ul.watch-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px
 ul.watch-list:empty { display: none; }
 ul.watch-list li { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) auto auto; gap: 8px; align-items: center; }
 ul.watch-list .remove { font-size: var(--title); width: 28px; padding: 0; }
+ul.watch-list .watch-stuck { grid-column: 1 / -1; color: var(--red); }
+ul.watch-list .watch-stuck[hidden] { display: none; }
 /* A ready-made watch: its name and one line, its last run, its switch; the rest under Details. */
 ul.watch-list li.templated { grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
 ul.watch-list .watch-main { display: grid; gap: 2px; min-width: 0; font-size: var(--small); line-height: 1.45; }

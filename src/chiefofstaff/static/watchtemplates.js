@@ -8,7 +8,7 @@ export const WATCH_TEMPLATES = {
     short: "Slack asks left unanswered for 4 hours, with a draft reply",
     checks: "Slack DMs and mentions that ask you something and that you haven't answered.",
     does: "Drafts a reply in your voice for your OK; one it brought you already is listed as owed. Never sends.",
-    needs: "Slack: connected here, or a Slack tool your agent has.",
+    needs: "Slack, connected in Connections → Slack. Until then it waits, and spends nothing.",
   },
   unreviewed: {
     name: "Unreviewed agent work",
@@ -44,6 +44,10 @@ export const WATCH_TEMPLATES = {
   },
 };
 export const TEMPLATE_ORDER = ["replies", "unreviewed", "standup", "release", "issues"];
+// Slack connected here, as the server reads it (SlackSource.configured): on, with a token.
+export const slackConnected = (snap) => Boolean(snap?.settings?.slack_enabled && (snap.slack?.token_saved || snap.slack?.token_source === "env"));
+// What a watch that waits needs, and where to get it (connector.NEED_WORDS).
+export const NEED_WORDS = { Slack: "connect it in Connections → Slack", gh: "trust Copilot's certificate in General → Workers" };
 // "4 hours", "a day".
 const hoursWords = (hours) => (hours === 24 ? "a day" : hours === 1 ? "an hour" : `${hours} hours`);
 // The repositories a watch's words name (none for the place left to fill in).
