@@ -658,6 +658,34 @@ def test_the_terminals_relay_drops_only_the_notice_and_keeps_even_a_crashs_last_
     ]  # fmt: skip
 
 
+# A Chief of Staff (as its __main__ starts it, its stderr through the relay), and a child of it
+# that writes on the stderr and stdout it inherits.
+RELAYED = MEMORY_PRESSURE + (
+    "import os, subprocess\nfrom chiefofstaff import stderr_relay\nstderr_relay.start()\n"
+)
+CHILD = (
+    "import sys\nif sys.stdout:\n    sys.stdout.write('child out\\n')\n    sys.stdout.flush()\n"
+    f'sys.stderr.write("python3(12345) MallocStackLogging: {MALLOC}\\nError: a child\\n")'
+)
+RUN_CHILD = f"subprocess.run([sys.executable, '-c', {CHILD!r}], check=True)\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+@pytest.mark.parametrize("closed", ["<&-", ">&-"], ids=["stdin", "stdout"])
+def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_shows(closed):
+    """Started with its stdin closed (`chiefofstaff --demo <&-`: no stderr line at all) or its
+    stdout: where stderr went was kept in the free descriptor 0 or 1, which the relay's own
+    redirections took over, and every line, an error too, was lost without a word."""
+    run = RELAYED + "print('Copilot runtime failed to start', file=sys.stderr)\n" + RUN_CHILD
+    done = subprocess.run(
+        ["/bin/sh", "-c", f'exec "$0" -c "$1" {closed}', sys.executable, run],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.splitlines()[0] == "Copilot runtime failed to start"
+    assert done.stderr.splitlines()[-1] == "Error: a child"
+
+
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):
     """A session's history (session.getMessages) failed whole for one event this SDK can't
     read: now that one is of unknown type, the others as they were."""

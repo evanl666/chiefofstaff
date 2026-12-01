@@ -32,6 +32,9 @@ NOTICE = re.compile(
 )
 # One read takes all a pipe holds: a notice, written at once, is never read in two parts.
 CHUNK = 1 << 20
+# The lowest descriptor Chief of Staff keeps its own ends at: never one of the relay's standard
+# ones, whatever standard stream is closed.
+LOW = 10
 
 
 def without_notices(data: bytes, at_line_start: bool = True) -> bytes:
@@ -58,6 +61,16 @@ def relay(source: int = 0, target: int = 1) -> None:
                 kept = kept[os.write(target, kept) :]
             except OSError:
                 writable = False
+
+
+def own(descriptor: int) -> int:
+    """A descriptor of Chief of Staff's own for what `descriptor` is (not inherited), at LOW or
+    above: one of the relay's own descriptors (0 to 2) it never is."""
+    if sys.platform == "win32":
+        raise NotImplementedError("no relay on Windows")  # (start returns before.)
+    import fcntl
+
+    return fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, LOW)
 
 
 class Relay:
@@ -99,16 +112,21 @@ RELAY: Relay | None = None
 
 def start() -> Relay | None:
     """This process's standard error through the relay from now on (once); none where it can't
-    be (no standard error, no Python to run it), which leaves it as it was. The relay is spawned,
-    not forked: no notice of its own start goes where standard error went."""
+    be (a standard stream closed, no Python to run it), which leaves it as it was. The relay is
+    spawned, not forked: no notice of its own start goes where standard error went."""
     global RELAY
     if RELAY is not None or sys.platform == "win32":
         return RELAY
     try:
-        terminal = os.dup(2)
+        for standard in (0, 1, 2):
+            os.fstat(standard)
     except OSError:
         return None
-    read, write = os.pipe()
+    terminal = own(2)
+    pipe = os.pipe()
+    read, write = own(pipe[0]), own(pipe[1])
+    for descriptor in pipe:
+        os.close(descriptor)
     try:
         pid = os.posix_spawn(
             sys.executable,
