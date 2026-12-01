@@ -265,8 +265,10 @@ plus each agent's own session storage. What leaves, and only to where you alread
   terms;
 - Slack and GitHub, reached with your own sign-ins;
 - a share link you make, encrypted before it leaves (its key only in the link);
-- its one request of its own: a daily read of its public PyPI page for a newer version, which
-  sends nothing about you (Settings → General → More turns it off).
+- its own requests, which send nothing about you: a daily read of its public PyPI page for a
+  newer version (Settings → General → More turns it off); and, only while the Router's coding
+  agent can't reach its servers (the network down), a bare request to that server every 15
+  seconds, to know when the connection is back.
 
 *Update and restart* runs only on your click in the page.
 

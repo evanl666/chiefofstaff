@@ -137,7 +137,9 @@ where you already work:
 - Slack and GitHub, reached with your own sign-ins;
 - a share link you make: encrypted before it leaves, its key only in the link;
 - one daily look at PyPI for a newer version, which sends nothing about you (and can be turned
-  off).
+  off);
+- while the network is down, a bare request to your coding agent's server every 15 seconds, to
+  know when it's back.
 
 ## Where it fits
 
