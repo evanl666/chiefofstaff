@@ -277,6 +277,36 @@ async def test_a_turn_its_gate_did_not_admit_marks_its_version_for_good(
         await runtime.stop()
 
 
+async def test_the_first_workers_wait_for_the_check_says_what_it_is(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Bug bash RA-4: the first Claude worker waited 3 to 4 minutes for Chief of Staff's
+    one-time check of Claude Code, with only the Router's Thinking… on Home. While it runs, the
+    Router's line says what it waits for; once it ran, nothing of it stays."""
+    release = asyncio.Event()
+
+    async def check(self, folder):
+        await release.wait()
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    harness, runtime = await started(tmp_path)
+    router = harness.router_id
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        spawn = spawn_on(harness, runtime, title="Fix it", instructions="x.", agent="claude")
+        spawning = asyncio.ensure_future(spawn)
+        words = "Checking Claude Code once before its first worker (a few minutes)"
+        await until(lambda: harness.store.session(router)["activity"] == words)
+        release.set()
+        result = await spawning
+        assert result["session_id"]
+        assert harness.store.session(router)["activity"] == ""
+    finally:
+        release.set()
+        await runtime.stop()
+
+
 async def test_the_check_is_kept_by_the_binary_it_checked(tmp_path, claude_on_path, checked):
     command, _ = claude_on_path
     _, runtime, _, _ = await claude_worker(tmp_path)

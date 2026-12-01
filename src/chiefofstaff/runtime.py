@@ -164,7 +164,7 @@ from .tasks import (
 from .tasks import migrate as migrate_tasks
 from .teams import Teams
 from .teams_lite import TeamsLite
-from .tools import SpawnWorker, Tools
+from .tools import TOOL_CALLER, SpawnWorker, Tools
 from .watchdog import WatchConfig, Watchdog
 from .workers import SETTINGS_STOP, SETTINGS_WAIT, Workers
 from .workspaces import (
@@ -372,6 +372,10 @@ RESUME_WAIT = float(os.environ.get("CHIEFOFSTAFF_RESUME_WAIT", "5"))
 SESSION_RESUME = float(os.environ.get("CHIEFOFSTAFF_SESSION_RESUME", "180"))
 # Set in resume_sessions' own work (what it sends does not wait for itself).
 RESUMING: contextvars.ContextVar[bool] = contextvars.ContextVar("resuming", default=False)
+# An agent's one-time check of a version as a waiting turn's line says it, and how long it takes
+# where that is long (Claude Code's: minutes).
+CHECK_NAMES = {"claude": "Claude Code"}
+CHECK_TAKES = {"claude": " (a few minutes)"}
 # How long Copilot's sessions are given to let go as it disconnects (seconds).
 DISCONNECT_WAIT = 5.0
 # A worker whose Copilot session is too large for Copilot to reopen here (Runtime.too_large):
@@ -2135,7 +2139,19 @@ class Runtime:
         unrun = self.check_unrun(agent)
         if not isinstance(found, dict):
             self.agent_checked_at[agent] = time.monotonic()
-            found = await backend.check(self.work_root / f"{agent}-check")
+            # Said where a turn waits for it (the Router starting its first worker): Claude
+            # Code's takes minutes, under nothing but Thinking… (bug bash RA-4).
+            waiter = TOOL_CALLER.get()
+            named = CHECK_NAMES.get(agent) or agents.display(agent)
+            words = f"Checking {named} once before its first worker{CHECK_TAKES.get(agent, '')}"
+            if waiter and self.store.find_session(waiter):
+                self.update_session(waiter, activity=words)
+            try:
+                found = await backend.check(self.work_root / f"{agent}-check")
+            finally:
+                row = self.store.find_session(waiter) if waiter else None
+                if row and row["activity"] == words:
+                    self.update_session(waiter, activity="")
             self.agent_checked_at[agent] = time.monotonic()
             if found.get("ran"):
                 self.store.set(key, json.dumps(found))

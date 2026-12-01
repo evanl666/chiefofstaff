@@ -100,6 +100,8 @@ logger = logging.getLogger(__name__)
 # around each of its calls: what a task made in it is stamped with. Never read back to change
 # what is done; "" outside a Router tool call (a click, a timer, a replay that says its own).
 TURN_REQUEST: ContextVar[str] = ContextVar("turn_request", default="")
+# The session whose tool call runs now: what that call waits for can be said on its line.
+TOOL_CALLER: ContextVar[str] = ContextVar("tool_caller", default="")
 
 SPAWN_WORKER = "Start a new worker session for one task. Returns its session id."
 CONTINUE_WORKER = (
@@ -1887,7 +1889,7 @@ class Tools:
         async def run(params, invocation):
             caller = self.runtime.row_id(invocation.session_id)
             asked = self.states[caller].turn_request if caller == self.runtime.router_id() else ""
-            mark = TURN_REQUEST.set(asked)
+            mark, calling = TURN_REQUEST.set(asked), TOOL_CALLER.set(caller)
             try:
                 if self.runtime.autopilot.origins.any() or CARRIED.get() is not None:
                     # What it causes carries its turn's origin, and only that (origin.py).
@@ -1901,6 +1903,7 @@ class Tools:
                 )
             finally:
                 TURN_REQUEST.reset(mark)
+                TOOL_CALLER.reset(calling)
             if spoken := self.states[caller].reply_in:
                 # The owner switched language in the message this Router turn answers: said
                 # again where it reads last before its line to them (live M1).
