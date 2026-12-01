@@ -2684,18 +2684,25 @@ class Tools:
             raise ValueError("That is Chief of Staff's own helper, not a worker to give work to.")
         self.runtime.check_follow(target, [threads.normalize(key) for key in params.follow])
         if (
-            params.task == "new"
+            params.task in {"new", "continue"}
             and target["role"] == WORKER
             and caller == self.runtime.router_id()
             and (chip := self.runtime.chosen_agent())
             and chip != (agent := self.runtime.agent(target["id"]))
         ):
-            # The owner's @agent in this turn's message: new work runs there (as spawn_worker
-            # has it), never as a task for a worker on another agent that knows the project.
+            # The owner's @agent in this turn's message: the work it asks runs there (as
+            # spawn_worker has it), never on a worker on another agent that knows the project,
+            # as a task of its own or as more of one it had (0.1.64 live M10: @codex's asked
+            # again what a Claude worker had just been asked, and went on there). A note goes.
+            more = (
+                " (context_from its task, to carry on from what it did)"
+                if params.task == "continue"
+                else ""
+            )
             raise ValueError(
                 f"Not sent: the owner chose {agents.display(chip)} for this (their @{chip} in "
                 f"the message), and this worker runs on {agents.display(agent)}. Start it on "
-                f"{agents.display(chip)} with spawn_worker."
+                f"{agents.display(chip)} with spawn_worker{more}."
             )
         task = self.tasks.current(target["id"]) if target["role"] == WORKER else None
         if params.task_id and params.task != "new":

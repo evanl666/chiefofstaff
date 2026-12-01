@@ -343,6 +343,41 @@ async def test_new_work_the_owner_chose_an_agent_for_is_not_given_to_a_worker_on
         await runtime.stop()
 
 
+async def test_work_the_owner_chose_an_agent_for_is_not_more_of_a_task_on_another(
+    tmp_path, codex_installed
+):
+    """0.1.64 live M10: the owner asked again with @codex what a worker on another agent had
+    just been asked (with @claude), and the Router gave it to that worker as more of its task
+    (message_session task="continue"): only new tasks were held to the owner's pick. Refused the
+    same way; a note to it is not work, and goes."""
+    from conftest import call_tool
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        other = await spawn_on(harness, runtime, title="One", instructions="Report done: x")
+        await runtime.owner_send(harness.router_id, "Count the rows again", agent="codex")
+        refused = await call_tool(
+            runtime, "message_session", harness.router_id, session_id=other["session_id"],
+            text="Count the rows again.", task="continue",
+        )  # fmt: skip
+        assert refused.result_type == "failure"
+        assert refused.error == (
+            "Not sent: the owner chose Codex for this (their @codex in the message), and this "
+            "worker runs on Copilot. Start it on Codex with spawn_worker (context_from its "
+            "task, to carry on from what it did)."
+        )
+        given = [m["text"] for m in harness.store.messages(other["session_id"])]
+        assert not any("Count the rows again" in text for text in given), "nothing sent"
+        noted = await call_tool(
+            runtime, "message_session", harness.router_id, session_id=other["session_id"],
+            text="FYI: the owner is on it with Codex.", task="note",
+        )  # fmt: skip
+        assert noted.result_type != "failure", noted.error
+    finally:
+        await runtime.stop()
+
+
 async def test_the_page_names_each_model_as_its_agent_does_and_last_used(tmp_path, codex_installed):
     harness, runtime = await started(tmp_path)
     try:

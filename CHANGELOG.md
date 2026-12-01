@@ -17,6 +17,9 @@ A task that waits says why, and until when if that is known, in one short line.
 - A task waiting for another worker reads *Waiting for “…”*, however that is known (it said
   *Waits on “…”* one way and *Waiting for “…”* the other), also when it follows its own PR too:
   that said *Waiting for review on api#12* instead. The PR stays on hover and in its chips.
+- Work you ask for with `@codex` (or `@claude`, `@copilot`) stays on that agent also when a
+  worker on another agent was just asked the same: it could go on in that worker's task, on
+  its agent. It now goes to a worker on the one you named.
 
 ## 0.1.63 (2026-11-29)
 
