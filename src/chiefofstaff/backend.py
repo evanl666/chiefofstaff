@@ -415,6 +415,19 @@ class DeadConnection(logging.Filter):
 logging.getLogger("copilot._jsonrpc").addFilter(DeadConnection())
 
 
+class QuotaReadFailed(logging.Filter):
+    """The SDK's warning, with its traceback, for a quota read that failed (account.getQuota:
+    signed out, a token gone bad, the network down): said once for its reason instead, in a
+    line (Runtime.read_plans)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        method, status = getattr(record, "method", ""), getattr(record, "status", "")
+        return not (method == "account.getQuota" and status == "failed")
+
+
+logging.getLogger("copilot._jsonrpc").addFilter(QuotaReadFailed())
+
+
 # A newer Copilot's events this SDK can't read are taken as unknown ones (compat.open_enum: a
 # session.shutdown's "destroy", which Copilot 1.0.112 sends when a session is deleted, failed with
 # a traceback in the log and the event was dropped).
