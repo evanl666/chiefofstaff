@@ -1,4 +1,5 @@
 import argparse
+import atexit
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ from . import claude_setup
 from .store import DatabaseProblemError
 from .updates import UPDATE_NOTE, Launch, own_args
 from .web import create_app
+from .workspaces import GIT_MISSING
 
 # The running instance's private URL, so starting Chief of Staff again opens it.
 LAUNCH_FILE = "launch-url"
@@ -286,8 +288,14 @@ def main():
     if args.demo:
         from . import demo
 
-        args.data_dir = args.data_dir or Path(tempfile.mkdtemp(prefix="chiefofstaff-demo-"))
-        project = demo.make_project(args.data_dir.expanduser().resolve() / "projects")
+        if not args.data_dir:
+            args.data_dir = Path(tempfile.mkdtemp(prefix="chiefofstaff-demo-"))
+            # Its own temporary folder: deleted as it stops (Ctrl+C, or a start that fails).
+            atexit.register(shutil.rmtree, args.data_dir, ignore_errors=True)
+        try:
+            project = demo.make_project(args.data_dir.expanduser().resolve() / "projects")
+        except FileNotFoundError:  # (No git: its project is a repository.)
+            parser.exit(1, f"{GIT_MISSING}\n")
         extra["runtime_factory"] = demo.factory(project)
     args.data_dir = args.data_dir or default_data_dir()
     if not 1024 <= args.port <= 65535:
@@ -357,7 +365,10 @@ def main():
         "Closing the browser does not stop your sessions. Ctrl+C stops Chief of Staff.", flush=True
     )
     if args.demo:
-        print("Demo mode: scripted sessions, no account needed. The scenario plays by itself.")
+        print(
+            "Demo mode: scripted sessions, no account needed. The scenario plays by itself.",
+            flush=True,
+        )
     if not args.no_browser and not restarted:
         threading.Thread(target=open_when_ready, args=(args.port, url), daemon=True).start()
     config = uvicorn.Config(

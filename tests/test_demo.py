@@ -3,7 +3,9 @@
 import asyncio
 import json
 import os
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -221,3 +223,53 @@ async def test_a_ready_made_watch_runs_in_the_demo(tmp_path, programs):
     finally:
         await runtime.stop()
     assert set(programs) <= ITS_OWN, f"the demo ran {sorted(set(programs) - ITS_OWN)}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Ctrl+C as a signal")
+def test_the_demo_says_it_first_and_leaves_no_folder_behind(tmp_path):
+    """Launch bug bash (NU12): `chiefofstaff --demo` left its temporary data folder behind at
+    each run, and, its output piped (`| tee`), its "Demo mode" line came out last, after the
+    server had stopped. Now that line comes with the others, and Ctrl+C deletes the folder."""
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, "-m", "chiefofstaff", "--demo", "--no-browser", "--port", "26111"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env={**os.environ, "TMPDIR": str(scratch), "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
+    )  # fmt: skip
+    lines: list[str] = []
+    try:
+        assert process.stdout
+        for line in process.stdout:
+            lines.append(line.rstrip())
+            if "Application startup complete" in line:
+                break
+        assert any(line.startswith("Demo mode: ") for line in lines), lines
+        assert len(list(scratch.glob("chiefofstaff-demo-*"))) == 1
+        process.send_signal(signal.SIGINT)
+        rest = process.communicate(timeout=60)[0]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    assert process.returncode == 0, rest[-800:]
+    assert "Demo mode: " not in rest, "said at the start, not at the end"
+    assert not list(scratch.glob("chiefofstaff-demo-*")), "its temporary folder is gone"
+
+
+def test_the_demo_without_git_says_git_is_needed(tmp_path):
+    """Launch bug bash (NU2): with no git, the demo's start ended with a traceback (its project
+    is a repository). Now the same plain line as Home's: git is needed, and how to get it."""
+    from agent_paths import without_agents
+
+    hidden = frozenset({"git"})
+    done = subprocess.run(
+        [sys.executable, "-m", "chiefofstaff", "--demo", "--no-browser", "--port", "26112"],
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "PATH": without_agents(os.environ["PATH"], tmp_path / "bin", hidden),
+             "TMPDIR": str(tmp_path), "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
+    )  # fmt: skip
+    assert done.returncode == 1
+    assert "Traceback" not in done.stderr, done.stderr[-600:]
+    assert done.stderr.startswith("Chief of Staff needs git, and git isn't installed here.")
+    assert not list(tmp_path.glob("chiefofstaff-demo-*")), "nor its folder left behind"
