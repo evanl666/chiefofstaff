@@ -54,6 +54,9 @@ New work moves on before an agent's plan runs out.
 - **Plans now, in Usage.** Usage starts with each agent's plan: how much of each limit is used,
   when it resets, a calm note at 80%, and where new work goes once it's past the point. Copilot's
   row in Agents & models has its meter too.
+- Work you ask for with `@codex` (or `@claude`, `@copilot`) stays on that agent also when a
+  worker on another agent was just asked the same: it could go on in that worker's task, on
+  its agent. It now goes to a worker on the one you named.
 
 A task that waits says why, and until when if that is known, in one short line.
 

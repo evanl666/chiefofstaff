@@ -38,9 +38,9 @@ M9  Claude's models, from the stand-in Claude (as Claude Code 2.1.322 lists them
     the exact model it stands for now): its Model choices are its aliases and those exact models;
     a worker pinned to one (claude-haiku-5-5) runs its next turn on that very model
 M10 Codex's effort, set in Settings → Agents & models (settings-v2.md §9.1): its row says it; a
-    new worker on Codex with no effort of its own runs its turns with it; changed in Settings
-    while that worker rests, its next turn takes the new one (each turn's effort as Codex was
-    asked it)
+    worker on Codex (new, or one that worked here before; never one on another agent) with no
+    effort of its own runs its turns with it; changed in Settings while that worker rests, its
+    next turn takes the new one (each turn's effort as Codex was asked it)
 
 Signs in to Copilot with COPILOT_GITHUB_TOKEN, else the gh CLI's token (a Copilot home of its own;
 ~/.copilot is not used). Uses a few premium requests (the Router: LIVE_SMOOTH_MODEL, else
@@ -767,7 +767,13 @@ async def m10_effort(ctx: Ctx):
     )
     (row,) = [a for a in (await ctx.app.get("/api/agents"))["agents"] if a["name"] == "codex"]
     assert row["effort"] == "high", row
-    before = {r["id"] for r in await ctx.workers_on("codex")}
+    # The Router may start a new Codex worker or give it to one that has worked here before
+    # (M2's); either is the owner's pick. Work on another agent is not.
+    marks = {}
+    for row in (await ctx.state())["sessions"]:
+        if row["role"] == "worker":
+            found = await ctx.app.get(f"/api/sessions/{row['id']}/messages")
+            marks[row["id"]] = max((m["id"] for m in found), default=0)
     turns = len(codex_turns(ctx))
     await ctx.say(
         f"In {ctx.project}, how many lines does README.md have? Give the worker this line word "
@@ -776,10 +782,22 @@ async def m10_effort(ctx: Ctx):
     )
 
     async def done():
-        fresh = [r for r in await ctx.workers_on("codex") if r["id"] not in before]
-        return next((r for r in fresh if r["status"] in {"done", "idle"}), None)
+        for row in (await ctx.state())["sessions"]:
+            if row["role"] != "worker":
+                continue
+            found = await ctx.app.get(
+                f"/api/sessions/{row['id']}/messages?after={marks.get(row['id'], 0)}"
+            )
+            if (row.get("agent") or "copilot") != "codex":
+                ask = [m["text"] or "" for m in found if m["kind"] == "router"]
+                assert not any("README" in text for text in ask), (
+                    f"the @codex work went to {row['title']} on {row.get('agent')}"
+                )
+            elif row["status"] in {"done", "idle"} and any(m["kind"] == "report" for m in found):
+                return row
+        return None
 
-    worker = await wait_for("a new worker on Codex reports", done, 300, ctx.app)
+    worker = await wait_for("a worker on Codex reports", done, 300, ctx.app)
     first = codex_turns(ctx)[turns:]
     assert first and all(t.get("effort") == "high" for t in first), first
     thread = first[-1]["threadId"]
@@ -808,11 +826,11 @@ SCENARIOS = [
     m8_continued_once, m9_claude_models, m10_effort,
 ]  # fmt: skip
 # What a scenario needs done before it: Codex installed (M1), signed in with its two workers
-# (M2); M7 the second of them given more work (M6: the owner's message to it then is a task of
-# its own, which pauses, not a chat about its finished one); M8 the worker M7 paused. Chosen
-# alone, those run first, as scenarios of their own.
-NEEDS = {"M2": ("M1",), "M3": ("M2",), "M4": ("M2",), "M6": ("M2",), "M7": ("M6",),
-         "M8": ("M7",), "M10": ("M2",)}  # fmt: skip
+# (M2); Claude signed in (M5); M7 the second of them given more work (M6: the owner's message
+# to it then is a task of its own, which pauses, not a chat about its finished one); M8 the
+# worker M7 paused. Chosen alone, those run first, as scenarios of their own.
+NEEDS = {"M2": ("M1",), "M3": ("M2",), "M4": ("M2",), "M5": ("M2",), "M6": ("M2",),
+         "M7": ("M6",), "M8": ("M7",), "M9": ("M5",), "M10": ("M2",)}  # fmt: skip
 
 
 def with_needs(wanted: set[str]) -> set[str]:
