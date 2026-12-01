@@ -420,7 +420,8 @@ class Steps:
         prepare = step["level"] == "prepare"
         lines = [
             f"A shepherd step on {label} (step {step['id']}). This turn runs restricted: no GitHub "
-            "access and no pushes. Chief of Staff publishes only what the owner approves.",
+            "access and no pushes. Chief of Staff checks your fix and pushes it itself; replies "
+            "go out as the owner chose.",
             f"Work only in {tree} (at {step['h0'][:12]}) and in {folder}.",
         ]
         if step["kind"] == "fix-ci":
