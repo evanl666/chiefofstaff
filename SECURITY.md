@@ -145,6 +145,8 @@ More: [Other coding agents, in detail](docs/reference.md#other-coding-agents-in-
   like it holds a secret, or comes after someone else wrote there waits on its card for your OK.
 - **Watch only these channels** keeps reading, delegation and posting to those channels and your
   own DM.
+- **Your own DM is the one Slack says is yours** (`conversations.info`, by user id), never one
+  guessed from the names Slack lists: a colleague's name can't make their DM look like yours.
 
 ## Sign-ins and credentials
 

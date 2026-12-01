@@ -102,6 +102,7 @@ SCAN_PAGE = 20
 # again for this long; a conversation's members are known for this long.
 REACTIONS_PAUSE = 600
 MEMBERS_SECONDS = 3600
+SELF_DM_RETRY = 300  # A DM Slack could not say anything about is asked about again after this.
 SCOPES_SECONDS = 600  # The token's scopes, looked at again this often (a scope added).
 BASE = re.compile(r"(https://[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)?\.slack\.com)/archives/")
 
@@ -443,7 +444,43 @@ SEARCH_MESSAGES = re.compile(r"## Messages \((?P<total>\d+) results?\)")
 SEARCH_SECTION = re.compile(r"## \w[\w ]* \(\d+ results?\)")
 RESULT_LINE = re.compile(r"### Result (?P<number>\d+) of (?P<total>\d+)")
 PARTICIPANTS_LINE = re.compile(r"Participants: (?P<people>[^\n]*)")
-PARTICIPANT = re.compile(r"([^,()\n][^()\n]*?) \((?:ID: )?([UWB][A-Z0-9]{2,})\)")
+# The id Slack writes after each of a DM's people ("Dana Lee (Contractor) (ID: U0ALICE1)"): the
+# last "(ID: U…)" before ", " or the line's end. A name may hold "(…)" and ", " of its own.
+PARTICIPANT_ID = re.compile(r" \((?:ID: )?([UWB][A-Z0-9]{2,})\)(?=, |\s*$)")
+
+
+def sent_in(sent: str) -> str:
+    """The DM (D…) Slack says a message it sent to someone went to: its answer's own channel
+    field, else the first DM it linked to; "" when it says none."""
+    with suppress(ValueError, TypeError, AttributeError):
+        found = json.loads((unwrapped(sent) or (sent, ""))[0])
+        details = found.get("message_details") if isinstance(found, dict) else None
+        channel = str((details or {}).get("channel_id") or "")
+        if re.fullmatch(r"D[A-Z0-9]{2,}", channel):
+            return channel
+    linked = [one for one in PERMALINK_CHANNEL.findall(sent) if one.startswith("D")]
+    return linked[0] if linked else ""
+
+
+def participants(listed: str) -> list[tuple[str, str]] | None:
+    """A DM's people, (id, name), as Slack's search lists them: each name is all of what comes
+    before the id Slack writes after it (RS-1: "Dana Lee (Contractor)", "Alice Chen (she/her)"
+    were dropped, and the owner left alone in their DM with her). None when the line is not
+    wholly read so: who is in it is then not known from it. A name holding an id of its own
+    only adds someone; it never hides anyone Slack lists."""
+    found: list[tuple[str, str]] = []
+    start = 0
+    for match in PARTICIPANT_ID.finditer(listed):
+        name = " ".join(listed[start : match.start()].split())
+        if not name:
+            return None
+        found.append((match.group(1), name))
+        start = match.end() + (2 if listed.startswith(", ", match.end()) else 0)
+    if not found or listed[start:].strip():
+        return None
+    return found
+
+
 REPLY_COUNT_LINE = re.compile(r"Reply count: \d+")
 PERMALINK_FIELD = re.compile(r"Permalink: (?:\[[^\]\n]*\]\((?P<url>[^)\s]+)\)|(?P<bare>\S+))")
 TEXT_LINE = re.compile(r"Text: ?(?P<first>[^\n]*)")
@@ -813,7 +850,7 @@ def search_listing(lines: list[str]) -> tuple[list[dict], bool, bool] | None:
         thread_ts = root.group(4) if root and root.group(4) else ""
         if not thread_ts and "count" in got:
             thread_ts = stamp  # A thread's first message.
-        people = PARTICIPANT.findall(got["people"]["people"]) if "people" in got else []
+        people = participants(got["people"]["people"]) if "people" in got else []
         found.append(
             section_entry(
                 got["from"],
@@ -824,7 +861,7 @@ def search_listing(lines: list[str]) -> tuple[list[dict], bool, bool] | None:
                 thread_ts=thread_ts,
                 link=link,
                 reactions=reactions,
-                people=[(user, " ".join(name.split())) for name, user in people],
+                people=people,
             )
         )
     numbers = [got["number"] for got in headers.values()]
@@ -1260,6 +1297,14 @@ class SlackSource:
         self.reactions_failed = 0.0  # When Slack's reactions API last failed.
         self.scopes_checked = 0.0  # When the token's scopes were last asked.
         self.members: dict[str, tuple[float, set[str]]] = {}  # channel -> (when read, who).
+        # The owner's own DM, as Slack itself said it is in this run (self_dm); what Slack said
+        # of each DM asked about (channel -> (when, whether it is theirs; None: it didn't say));
+        # DMs Slack's lines suggest may be theirs, asked about at the next look; the DM Slack
+        # put a message to the owner's own id in (unverified: read for that message's replies).
+        self.dm_verified = ""
+        self.dm_checks: dict[str, tuple[float, bool | None]] = {}
+        self.dm_candidates: set[str] = set()
+        self.routed_dm = ""
         self.status = {
             "enabled": False,
             "connected": False,
@@ -1350,6 +1395,7 @@ class SlackSource:
             or not self.tokens.get()
         ):
             return
+        await self.check_self_dm()
         await self.scan_reactions(emoji, first=False, hot_only=True)
 
     async def discover(self):
@@ -1456,6 +1502,7 @@ class SlackSource:
             self.fingerprint = fingerprint
         elif time.time() - self.scopes_checked > SCOPES_SECONDS:
             await self.check_scopes()
+        await self.check_self_dm()  # (One kept by an earlier version Slack says isn't: gone.)
         started = time.time()
         cursor = self.store.get("slack_cursor")
         if cursor is None:
@@ -1607,6 +1654,7 @@ class SlackSource:
             )
             for key, note in crowded:  # Said with them: not again on its own next time.
                 self.store.add_trigger("slack", key, note)
+        await self.check_self_dm()  # A DM its lines listed only the owner in: Slack says.
         if settings.slack_delegate_emoji:
             await self.poll_delegated(settings.slack_delegate_emoji)
         else:
@@ -1699,7 +1747,7 @@ class SlackSource:
         )
         if handed and not forged:
             # Its replies wait for the owner, as any other, from a listing made to mislead.
-            self.handed_over(entries, fresh, emoji)
+            await self.handed_over(entries, fresh, emoji)
 
     async def hand_to_router(
         self,
@@ -1760,7 +1808,7 @@ class SlackSource:
         root = entry["thread_ts"] or (keys[0][2] if keys else "") or stamp
         return channel, root
 
-    def handed_over(self, entries: list[dict], stamps: list[str], emoji: str):
+    async def handed_over(self, entries: list[dict], stamps: list[str], emoji: str):
         """Which thread each message the owner handed over is in: a reply there by the task it
         went to may go out at once (see Drafts.handed_over). Only messages read by Slack's own
         lines (its `hasmy::` search, or the message itself read where the owner reacted): none
@@ -1782,14 +1830,9 @@ class SlackSource:
                     f"delegated:{channel}:{root}", json.dumps(handed | {"at": time.time()})
                 )
                 owner = self.status.get("user_id") or ""
-                people = entry.get("people") or []
-                own = channel.startswith("D") and (
-                    channel == self.store.get("slack_self_dm")
-                    or self.display_names().get(channel) == threads.SELF_DM
-                    or (bool(owner) and bool(people) and all(user == owner for user, _ in people))
-                )
-                if own:
-                    self.store.set("slack_self_dm", channel)
+                # Their own DM only when Slack itself says so (RS-1): never from the names it
+                # lists, which a colleague's name could make look like the owner alone.
+                own = channel.startswith("D") and await self.check_self_dm(channel) == channel
                 from ..conversations import opened  # (It reads Slack with this module.)
 
                 talks = getattr(self.host, "conversations", None)
@@ -1815,10 +1858,11 @@ class SlackSource:
                 and entry["channel"].startswith("D")
                 and people
                 and all(user == owner for user, _ in people)
-                and self.store.get("slack_self_dm") != entry["channel"]
+                and entry["channel"] != self.dm_verified
             ):
-                # Only the owner in it, as Slack's own lines say: their own DM.
-                self.store.set("slack_self_dm", entry["channel"])
+                # Slack's lines list only the owner in it: maybe their own DM, as Slack itself
+                # says or not at the next look (check_self_dm), never from these lines alone.
+                self.dm_candidates.add(entry["channel"])
         return {entry["ts"]: entry["user"] for entry in found if entry["ts"]}
 
     def permalink(self, channel: str, stamp: str, root: str) -> str:
@@ -1868,7 +1912,7 @@ class SlackSource:
         now = time.time()
         places = self.known_places()
         watched = self.watched()
-        self_dm = self.store.get("slack_self_dm") or ""
+        self_dm = self.self_dm()
         fixed = list(watched) if watched else [self_dm]
         owner = self.status.get("user_id") or ""
         told = self.reactions_readable()
@@ -1990,7 +2034,7 @@ class SlackSource:
             "\n\n".join(readable_lines(handed, names)),
             handed,
         ):
-            self.handed_over(handed, fresh, emoji)
+            await self.handed_over(handed, fresh, emoji)
 
     @staticmethod
     def reactors_say(entry: dict, emoji: str, owner: str) -> bool | None:
@@ -2150,7 +2194,7 @@ class SlackSource:
             return None
         if (users := await self.reacted_by(channel, stamp, emoji)) is not None:
             return owner in users
-        if channel == self.store.get("slack_self_dm"):
+        if channel and channel == self.self_dm():
             return True
         if await self.only_owner(channel):
             return True
@@ -2168,7 +2212,7 @@ class SlackSource:
             return None
         if (users := await self.reacted_by(channel, stamp, emoji)) is not None:
             return owner in users
-        if channel == self.store.get("slack_self_dm") or await self.only_owner(channel):
+        if (channel and channel == self.self_dm()) or await self.only_owner(channel):
             if not (message := await self.message_itself(channel, stamp, root or stamp, "")):
                 return None
             return emoji in {name.split("::")[0] for name in message.get("reactions") or []}
@@ -2195,6 +2239,90 @@ class SlackSource:
             return None  # A listing made to mislead says nothing.
         listed = {key.removeprefix("slack:") for key in listing_keys(text)}
         return True if stamp in listed and self.places(text).get(stamp) == channel else None
+
+    # The owner's own DM (RS-1): only ever by Slack's own word, never from names.
+
+    def self_dm(self) -> str:
+        """The owner's own DM (D…), once Slack itself said it is theirs in this run; "" before
+        (and for one Slack said is not). Nothing goes there, and nothing in it counts as only
+        theirs, until then."""
+        stored = self.store.get("slack_self_dm") or ""
+        return stored if stored and stored == self.dm_verified else ""
+
+    async def is_self_dm(self, channel: str) -> bool | None:
+        """Whether a DM is the owner's own (only they are in it), on Slack's own word: its Web
+        API's conversations.info (an IM whose person is the owner), else the list of who is in
+        it (the owner alone, by user id). None when Slack doesn't say; never from a name."""
+        owner = self.status.get("user_id") or ""
+        if not owner or not channel:
+            return None
+        if not channel.startswith("D"):
+            return False
+        if channel == self.dm_verified:
+            return True
+        known = self.dm_checks.get(channel)
+        if known and (known[1] is not None or time.time() - known[0] < SELF_DM_RETRY):
+            return known[1]
+        said: bool | None = None
+        if web := self.web_client():
+            try:
+                data = await asyncio.wait_for(web.web("conversations.info", channel=channel), 20)
+                found = data.get("channel")
+                if isinstance(found, dict) and "is_im" in found:
+                    said = bool(found.get("is_im")) and str(found.get("user") or "") == owner
+            except Exception as exc:
+                logger.info("Could not read what Slack's %s is: %s", channel, describe(exc))
+        if said is None and MEMBERS_TOOL in self.read_tools:
+            try:
+                text = await asyncio.wait_for(
+                    self.mcp.call(MEMBERS_TOOL, {"channel_id": channel}), 20
+                )
+                listed = (unwrapped(text) or (text, ""))[0]
+                ids = set(re.findall(r"\b[UW][A-Z0-9]{6,}\b", listed))
+                said = ids == {owner} if ids else None  # A name only adds ids, never hides one.
+            except Exception as exc:
+                logger.info("Could not list who is in %s: %s", channel, describe(exc))
+        self.dm_checks[channel] = (time.time(), said)
+        return said
+
+    async def check_self_dm(self, also: str = "") -> str:
+        """The owner's own DM as kept (and the DMs Slack's lines suggested, and `also`), asked
+        about once: one Slack says is theirs is kept and named "your notes to yourself"; one
+        it says is not is dropped, as kept by an earlier version from a name read wrong. The
+        owner's own DM now ("" while unknown)."""
+        stored = self.store.get("slack_self_dm") or ""
+        for channel in dict.fromkeys([stored, also, *sorted(self.dm_candidates)]):
+            if not channel or (channel == self.dm_verified and channel == stored):
+                continue
+            self.dm_candidates.discard(channel)
+            said = await self.is_self_dm(channel)
+            if said:
+                self.trust_self_dm(channel)
+                stored = channel
+            elif said is False:
+                self.not_self_dm(channel)
+                if channel == stored:
+                    stored = ""
+        return self.self_dm()
+
+    def trust_self_dm(self, channel: str):
+        """Slack said this DM is the owner's own: kept as such, by its name too."""
+        self.dm_verified = channel
+        if self.store.get("slack_self_dm") != channel:
+            self.store.set("slack_self_dm", channel)
+        self.remember_names({channel: threads.SELF_DM})
+
+    def not_self_dm(self, channel: str):
+        """Slack said this DM is not the owner's own: never kept or named as theirs."""
+        if self.store.get("slack_self_dm") == channel:
+            self.store.delete("slack_self_dm")
+            logger.warning("Slack says %s is not your own DM: no longer taken for it.", channel)
+        if self.dm_verified == channel:
+            self.dm_verified = ""
+        known = self.display_names()
+        if known.get(channel) == threads.SELF_DM:
+            del known[channel]
+            self.store.set("slacknames", json.dumps(known, ensure_ascii=False))
 
     async def only_owner(self, channel: str) -> bool:
         """Whether the owner is the only one in a conversation, as Slack lists its members."""
@@ -2507,8 +2635,8 @@ class SlackSource:
 
     def section_names(self, entries: list[dict]) -> dict[str, str]:
         """Who is who in messages read from Slack's JSON answers: each sender, the people of a
-        DM, a channel by its name; a DM by the one person in it besides the owner, the owner's
-        DM with themself (only they are in it) as their notes to themself."""
+        DM, a channel by its name; a DM by the one person in it besides the owner. The owner's
+        DM with themself is named so only once Slack itself says it is (check_self_dm)."""
         owner = self.status.get("user_id") or ""
         found: dict[str, str] = {}
         others: dict[str, dict[str, str]] = {}
@@ -2523,8 +2651,10 @@ class SlackSource:
                 and people_here
                 and all(user == owner for user, _name in people_here)
             ):
-                # Slack lists only the owner in it: their own DM, their notes to themself.
-                found[channel] = threads.SELF_DM
+                # Slack lists only the owner in it: maybe their own DM, named so once Slack
+                # itself says it is (check_self_dm), never from these names alone (RS-1).
+                if channel != self.dm_verified:
+                    self.dm_candidates.add(channel)
                 continue
             if channel.startswith("D"):
                 if owner:
@@ -2538,6 +2668,13 @@ class SlackSource:
         return found
 
     def remember_names(self, found: dict[str, str]):
+        # "Your notes to yourself" is only ever the DM Slack itself said is the owner's own
+        # (trust_self_dm): never a name read from Slack's lines, which anyone's name can be.
+        found = {
+            key: name
+            for key, name in found.items()
+            if name != threads.SELF_DM or (key and key == self.dm_verified)
+        }
         known = self.display_names()
         if all(known.get(identifier) == name for identifier, name in found.items()):
             return
@@ -2582,7 +2719,7 @@ class SlackSource:
         if self.watched() and not (
             self.watches(channel)
             or (owner and channel == owner)
-            or channel == self.store.get("slack_self_dm")
+            or (channel and channel == self.self_dm())
         ):
             # Restricted to some channels: nothing is posted anywhere else (but the owner's own
             # DM).
@@ -2594,7 +2731,9 @@ class SlackSource:
         if target.get("thread_ts"):
             arguments["thread_ts"] = target["thread_ts"]
         sent = await self.mcp.call(SEND_TOOL, arguments)
-        if owner and channel == owner and (dm := PERMALINK_CHANNEL.findall(sent)):
-            # Sent to the owner themself: their own DM (D…), as Slack linked it.
-            self.store.set("slack_self_dm", dm[0])
+        if owner and channel == owner and (dm := sent_in(sent)):
+            # Sent to the owner themself: Slack put it in their own DM. Kept as theirs once
+            # Slack says that DM is (never from the link alone: RS-1).
+            self.routed_dm = dm
+            await self.check_self_dm(dm)
         return sent

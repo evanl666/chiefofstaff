@@ -1206,7 +1206,10 @@ no message's text can imitate. A channel no search result named yet (right after
 before Slack's search has your message) is told by `conversations.info`: a channel, or a group
 DM, whose thread is never yours alone. Without `reactions:read`, a reaction counts there only where
 nobody else can react (your own DM, a conversation only you are in); elsewhere the search finds
-it among the 20 most recent messages you reacted to, minutes later.
+it among the 20 most recent messages you reacted to, minutes later. Your own DM is only the one
+Slack itself says is yours (`conversations.info`: a DM whose person is you, by user id; else
+Slack's list of who is in it), never one read from the names Slack lists, which anyone's name
+can make look like you alone.
 
 ### The thread is your conversation
 
@@ -1234,7 +1237,8 @@ in any of this, and the Slack app needs nothing more (your user token; no bot, n
   posted question stays as it was.
 - **Where it asks.** In the thread when only you (and Chief of Staff) wrote there. When anyone
   else wrote in it, or the message is someone else's, questions come to your own Slack DM, each
-  with a link to the thread: reply in that message's thread. A question naming a file on your
+  with a link to the thread: reply in that message's thread. They are sent to your own Slack
+  user id until Slack has said which DM is yours, so Slack itself puts them in your own DM. A question naming a file on your
   computer is asked there too, and one that may hold a secret only says a question waits for you
   in Chief of Staff.
 - **Your later replies need no emoji.** What you write in the thread goes to the task's worker as

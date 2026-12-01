@@ -139,7 +139,11 @@ class Workspace:
             return {"ok": True, "user_id": OWNER, "user": "owner"}
         if method == "conversations.info":
             if channel.startswith("D"):
-                return {"ok": True, "channel": {"id": channel, "is_im": True}}
+                if channel not in DM_WITH:
+                    return {"ok": False, "error": "channel_not_found"}
+                # An IM: who the owner talks with in it (themself, in their own DM).
+                return {"ok": True, "channel": {"id": channel, "is_im": True,
+                                                "user": DM_WITH[channel]}}  # fmt: skip
             if channel in GROUP_DMS:
                 return {"ok": True, "channel": {"id": channel, "name": GROUP_DMS[channel],
                                                 "is_mpim": True, "is_private": True}}  # fmt: skip

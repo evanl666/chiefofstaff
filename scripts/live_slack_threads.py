@@ -20,6 +20,9 @@ S8  a request the owner gave on Home, at work with its card open: the owner hand
 S9  watching only #cos-test-2, whose messages Slack's search has not indexed yet (no listing
     names it): the owner's own thread there is theirs all the same (live r64), the ack and the
     question with Chief of Staff's name, in the thread, nothing in their own DM
+S10 a colleague named "Dana Lee (Contractor)" DMs the owner, and reacts to her own message:
+    her DM is never the owner's own (RS-1), nothing is handed over or posted there; a question
+    about Bob's message in #deploys goes to the owner's real own DM
 
 The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
 (`<@me>`, and `to:me` in their own DM) and has a reaction only REACTION_LAG seconds after it is
@@ -463,6 +466,47 @@ async def s9_watched_channel_search_has_not_indexed(run: Run):
         run.workspace.unindexed.discard(UNINDEXED)
 
 
+async def s10_colleague_named_in_parentheses(run: Run):
+    """RS-1 (launch bug bash, P0): Slack lists her DM's people as "Owner (ID: U0OWNER1), Dana
+    Lee (Contractor) (ID: U0ALICE1)". Read wrong, only the owner was left: her DM became theirs,
+    the owner's private questions went there as the owner, and her own reaction handed work
+    over (an app without reactions:read)."""
+    named = fake_slack_mcp.NAMES["U0ALICE1"]
+    fake_slack_mcp.NAMES["U0ALICE1"] = "Dana Lee (Contractor)"
+    before = len(run.workspace.sent)
+    try:
+        dana = run.workspace.post("D0ALICE01", "U0ALICE1", "Hi! Lunch on Friday?")
+        run.workspace.react(dana, "U0ALICE1", EMOJI)  # Her own reaction, to her own message.
+        log("Dana Lee (Contractor) DMs the owner, and reacts to it herself")
+        await asyncio.sleep(POLL_SECONDS + 20)  # Its next poll lists her DM.
+        kept = run.store_value("SELECT value FROM kv WHERE key='slack_self_dm'")
+        assert kept != "D0ALICE01", "her DM taken for the owner's own"
+        handed = run.store_value(
+            "SELECT key FROM triggers WHERE key=?", f"slack-delegated:{dana['ts']}"
+        )
+        assert not handed, "her own reaction handed her message over"
+        run.hand_over("C0DEPLOYS", "U0BOB001", (
+            "Which region should the hotfix deploy to: us-east or eu-west? Please have the "
+            "owner decide (with a decision card), then tell me here which one."
+        ))  # fmt: skip
+
+        async def private():
+            return next((m for m in run.workspace.sent[before:] if m["channel"] == SELF_DM
+                         and not m["thread_ts"] and is_question(m["text"])), None)  # fmt: skip
+
+        question = await wait_for("the question, in the owner's own DM", private, 600, run.app)
+        assert question["text"].startswith(f"{HEADER}About https://"), question["text"]
+        assert "C0DEPLOYS" in question["text"]
+        run.reply(SELF_DM, question["ts"], number_of(question["text"], "eu-west", "eu"))
+        await run.posted("Decided, in that message's thread", SELF_DM, question["ts"],
+                         lambda text: "Decided: " in text)  # fmt: skip
+        assert not [m for m in run.workspace.sent[before:] if m["channel"] == "D0ALICE01"], (
+            "nothing of the owner's in Dana's DM"
+        )
+    finally:
+        fake_slack_mcp.NAMES["U0ALICE1"] = named
+
+
 SCENARIOS = {
     "S1": s1_number_answer,
     "S2": s2_free_text,
@@ -473,6 +517,7 @@ SCENARIOS = {
     "S7": s7_own_message_then_reaction,
     "S8": s8_already_at_work,
     "S9": s9_watched_channel_search_has_not_indexed,
+    "S10": s10_colleague_named_in_parentheses,
 }
 
 
