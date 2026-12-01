@@ -518,3 +518,31 @@ async def test_a_watch_that_cannot_be_searched_here_pauses_and_tells_no_false_ga
     assert "stuck" not in connector.view()
     assert mine.what in await scan_round(harness, connector, items=[])
     assert mine.what in await scan_round(harness, connector, items=[]), "searched: not paused"
+
+
+async def test_a_find_that_names_no_watch_is_the_only_watchs(tmp_path):
+    """Live WT3 (0.1.64 bug bash fix run): the scan's only watch was Replies you owe, and the
+    connector handed in Bob's question of 6 hours ago without its watch's number: it went to the
+    Router as a plain find, not as owed (and one of an hour ago would have gone too, not owed
+    yet). A find that names no watch, in a scan of one, is that watch's."""
+    owed = Watch(what="Slack asks I have not answered", template="replies", waited=4)
+    settings = Settings(watches=[owed], watch_after_hours_minutes=0, slack_enabled=True)
+    harness = Harness(tmp_path / "data", settings)
+    runtime = await harness.connect()
+    connector = runtime.connector
+    await connector.scan()
+    await settle(runtime)
+    row = connector.session()
+
+    def item(stamp: str, hours: float, text: str) -> dict:
+        link = f"https://acme.slack.com/archives/D0BOB/p{stamp}"
+        return {"key": link, "source": "slack", "sender": "Bob", "text": text, "link": link,
+                "when": ago(hours)}  # fmt: skip
+
+    young = item("1712345900000100", 1, "lunch?")
+    waited = item("1712346000000100", 6, "can you review my export PR?")
+    found = await call_tool(runtime, "report_found", row["id"], items=[young, waited])
+    assert found.text_result_for_llm.startswith("1 new item")
+    await settle(runtime)
+    router = harness.session(harness.router_id).sent[-1]
+    assert "Waiting on the owner for 6 hours" in router and "lunch?" not in router

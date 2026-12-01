@@ -1771,7 +1771,7 @@ class Connector:
         if params.problems.strip() and not partial:
             partial = dict.fromkeys(range(1, len(scanned) + 1), params.problems.strip()[:300])
             unsearched = set(partial)
-        unsearched -= {item.watch for item in params.items}
+        unsearched -= {item.watch or int(len(scanned) == 1) for item in params.items}
         reaches = {item.watch: epoch(item.reaches_back_to) for item in params.incomplete}
         before = json.loads(self.store.get("watch_scan_before") or "{}")
         if not partial and (blocked := self.runtime.accounts.watch_failed_since(float(started))):
@@ -1838,6 +1838,8 @@ class Connector:
             if item.owner_replied or later(item.owner_replied_at, item.when):
                 answered += 1  # The owner answered it already: nothing for them to do.
                 continue
+            if not item.watch and len(scanned) == 1:
+                item = item.model_copy(update={"watch": 1})  # A scan of one: that watch's.
             key = "watch:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
             lag = lags.get(item.watch, 0)
             written = epoch(item.when)
