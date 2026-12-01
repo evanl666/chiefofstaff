@@ -1398,6 +1398,17 @@ COPILOT_ALONE = [
         views=r"^settings-models-",
     ),
 ]
+# Pull requests is on by default since 0.1.65 (the baseline's Keep my PRs moving was off), and
+# Copilot alone runs each setting the baseline has at its default: what it does on is declared
+# here too, its settings at their defaults.
+COPILOT_ALONE += [
+    Allow("Pull requests, on by default since 0.1.65: its setting", setting="proactive"),
+    *(
+        dataclasses.replace(allow, name=f"Pull requests, on by default: {allow.name}")
+        for allow in FEATURES["proactive"].allow_off + FEATURES["proactive"].allow_on
+        if allow.setting != "proactive"
+    ),
+]
 
 # A busy worker's new task in a second worker with its context (forks.py,
 # docs/design/worker-fork.md): on by default (the owner asked for it to be automatic), so it is

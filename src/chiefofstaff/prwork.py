@@ -187,8 +187,9 @@ async def followups(shepherd: Shepherd):
     for key in store.keys("prfollow:github:"):
         if key.removeprefix("prfollow:") not in seen:
             store.delete(key)  # No longer open, or no longer the owner's to follow up.
-    store.set("prfollow:rows", json.dumps(rows))
-    shepherd.publish()
+    if rows != list(before.values()):
+        store.set("prfollow:rows", json.dumps(rows))
+        shepherd.publish()
 
 
 def dismiss_followup(shepherd: Shepherd, target: str):
