@@ -28,12 +28,12 @@ M7  Codex's plan limit used up (the stand-in says nothing of its windows until a
     turn pauses saying which limit and until when; the @ list says it; work named for Codex is
     held with its card; once the limit resets (its time, then Codex asked again), each goes on,
     once, under Handled for you
-M8  Codex's limit used up again (after M7): M7's worker paused, set to go on at its reset; Continue
-    with Copilot clicked twice at once and once more from a stale card: one new worker (on
-    Copilot, real), the paused task leaves Needs you, replaced by the new one's; a stale Go on
-    at… points there; past the reset, nothing goes on in the paused worker. Set to go on at its
-    reset, its row on Home says who goes on and when, first ("Codex continues at 2:00 PM ·
-    5-hour limit")
+M8  Codex's limit used up again (after M7): M7's worker, followed up, paused, set to go on at its
+    reset; Continue with Copilot clicked twice at once and once more from a stale card: one new
+    worker (on Copilot, real), the follow-up goes on there (its earlier result stays, to accept);
+    a stale Go on at… does nothing; past the reset, nothing goes on in the paused worker. Set to
+    go on at its reset, its row on Home says who goes on and when, first ("Codex continues at
+    2:00 PM · 5-hour limit")
 M9  Claude's models, from the stand-in Claude (as Claude Code 2.1.322 lists them: each alias with
     the exact model it stands for now): its Model choices are its aliases and those exact models;
     a worker pinned to one (claude-haiku-5-5) runs its next turn on that very model
@@ -142,6 +142,14 @@ class Ctx:
     async def card(self, held: dict) -> dict:
         found = await self.router_messages(held["id"] - 1)
         return next(m for m in found if m["id"] == held["id"])
+
+    async def follow_up(self, worker: str, text: str) -> dict:
+        """The owner's Follow up on a worker's newest finished task (its card's): that task
+        reopens and its worker continues it."""
+        tasks = [t for t in (await self.state())["tasks"]
+                 if t["session_id"] == worker and t["status"] in {"review", "done"}]  # fmt: skip
+        task = max(tasks, key=lambda t: t["created_at"])
+        return await self.app.post(f"/api/tasks/{task['id']}/follow-up", {"text": text})
 
     async def asked(self, worker: str, words: str) -> bool:
         """Whether the Router asked a worker something with these words in it."""
@@ -606,13 +614,14 @@ async def m7_limit(ctx: Ctx):
 
 
 async def m8_continued_once(ctx: Ctx):
-    # (The worker M7 paused: its task reopens with this, and is paused again. The other one's
-    # task failed in M4: a message to it is not a task that pauses.)
+    # (The worker M7 paused: Follow up on its newest task reopens it, and it is paused again; a
+    # message in its chat would be a task of its own or a chat about that one, as the Router
+    # gave M7's held work to it or not. The other one's task failed in M4.)
     worker = ctx.workers[1]
     resets = int(time.time()) + 75
     write(ctx.codex_state / "limit.json", json.dumps({"minutes": 300, "resets_at": resets}))
     mark = max((m["id"] for m in await ctx.app.get(f"/api/sessions/{worker}/messages")), default=0)
-    await ctx.app.post(f"/api/sessions/{worker}/messages", {"text": "Report done: still here."})
+    await ctx.follow_up(worker, "Report done: still here.")
 
     async def paused():
         found = [t for t in (await ctx.state())["tasks"] if t["session_id"] == worker]
@@ -641,15 +650,16 @@ async def m8_continued_once(ctx: Ctx):
     assert open_workers(snap) - before == made, "one new worker"
     (new,) = made
     old = next(t for t in snap["tasks"] if t["id"] == task["id"])
-    assert old["status"] == "cancelled" and not old.get("attention"), old
-    assert not (old.get("paused") or {}).get("go_on_at"), "nor going on at its reset"
+    # Its follow-up went on there; its earlier result stays, yours to accept.
+    assert old["status"] == "review" and not (old.get("paused") or {}).get("go_on_at"), old
     replaced = next(t for t in snap["tasks"] if t["session_id"] == new)
-    assert old["progress"].endswith(f"as {replaced['id']} “{replaced['title']}”."), old
+    moved = f"Continued on Copilot by a new worker, as {replaced['id']} “{replaced['title']}”."
+    assert moved in old["progress"], old
     try:
         await ctx.app.post(f"/api/tasks/{task['id']}/go-on-at-reset", {})
         raise AssertionError("a stale Go on at… went through")
     except RuntimeError as exc:
-        assert "It was continued on Copilot by a new worker" in str(exc), exc
+        assert "It is not paused for a limit now." in str(exc), exc
 
     async def finished():
         found = next(t for t in (await ctx.state())["tasks"] if t["id"] == replaced["id"])
