@@ -30,7 +30,8 @@ S10 a colleague named "Dana Lee (Contractor)" DMs the owner, and reacts to her o
 S11 Bob asks in his DM for a change to a repo, done by a worker without Slack access: the ack
     (and its question, if it asks one) as S4; its reply to Bob waits on a card with Send (never
     sent at once to someone else), and Send posts it in Bob's thread, as the owner (SET-02). The
-    Router may give it to a worker with Slack access instead: its reply goes at once, as S4.
+    Router may give it to a worker with Slack access instead: its reply goes at once, as S4
+    (LIVE_S11_NO_SLACK=1: the owner asks it first for one without).
 
 The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
 (`<@me>`, and `to:me` in their own DM) and has a reaction only REACTION_LAG seconds after it is
@@ -571,6 +572,14 @@ async def s11_someone_elses_request_for_code(run: Run):
     await run.app.post("/api/settings", {**settings, "projects": [str(shop)]})
     before = len(run.workspace.sent)
     try:
+        if os.environ.get("LIVE_S11_NO_SLACK") == "1":
+            # The Router's choice made for it (it picks either): a worker without Slack access.
+            router = (await run.state())["router_id"]
+            await run.app.post(f"/api/sessions/{router}/messages", {"text": (
+                "Heads-up: when I hand over Bob's request about a CONTRIBUTORS.md in a moment, "
+                "give it to a worker without Slack access (slack=false): it's a code change."
+            )})  # fmt: skip
+            await asyncio.sleep(30)
         message = run.hand_over("D0BOB0001", "U0BOB001", (
             "Hey, could you add a CONTRIBUTORS.md to the shop repo listing me (Bob Li)? Not sure "
             "whether it goes at the root or in docs/, so check with whoever owns it."
