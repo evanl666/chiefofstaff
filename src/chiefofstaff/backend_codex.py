@@ -3306,9 +3306,15 @@ class CodexSession:
             error = mapping(turn.get("error"))
             said = str(error.get("message") or "Codex failed.")
             if (limit := limit_failure(error, self.backend.rate_limits)) is not None:
-                if limit["status"] == "rejected" and limit["resets_at"] <= time.time():
-                    # Its limits not said before the failure (or what it said is past: a reset
-                    # gone by, used up again since): read now, for when it resets.
+                windows = limit_windows(self.backend.rate_limits)
+                if limit["status"] == "rejected" and (
+                    limit["resets_at"] <= time.time()
+                    or not any(entry["used"] >= 100 for entry in windows)
+                ):
+                    # Its limits not said before the failure, or what it said is from before it
+                    # was used up (none of it is: read earlier, its plan's figures), or past (a
+                    # reset gone by, used up again since): read now, for which holds it, until
+                    # when.
                     await self.backend.read_rate_limits()
                     limit = limit_failure(error, self.backend.rate_limits) or limit
                 self.emit("session.error", message=said, error_type="plan_limit", limit=limit)

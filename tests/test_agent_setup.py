@@ -948,6 +948,42 @@ async def test_a_codex_limit_used_up_again_after_its_reset_is_read_again(
         await runtime.stop()
 
 
+async def test_a_codex_limit_read_before_it_was_used_up_is_read_again_when_it_refuses(
+    tmp_path, codex_installed, monkeypatch, quick
+):
+    """0.1.64 live M7/M8: its rate limits were read a minute before (its plan's figures, read
+    as workers start: its 5-hour window at 42%), then its weekly limit was used up, and a turn
+    refused. Nothing in what it said before is used up: that is from before, so they are read
+    again. Its line said the 5-hour window and its reset (the most used of what it said),
+    so the task would have gone on hours or days too early."""
+    from test_agent_picker import spawn_on
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        result = await spawn_on(harness, runtime, title="Fix it", agent="codex",
+                                instructions="Report done: Fixed.")  # fmt: skip
+        worker = result["session_id"]
+        await until(lambda: harness.store.session(worker)["status"] in {"done", "idle"}, 30)
+        process = runtime.agents["codex"].backend.workers[worker]
+        assert await process.read_rate_limits()  # Read before: 42% of its 5-hour window.
+        assert not process.rate_limits.get("secondary"), process.rate_limits
+        resets = codex_limit(7 * 24 * 60, 2 * 86400)
+        await runtime.owner_send(worker, "Report done: again.")
+
+        def paused():
+            last = harness.store.messages(worker)[-1]
+            return last if last["text"].startswith("Paused: ") else None
+
+        await until(paused, 30)
+        line = f"Codex's weekly limit is used up · resets {agents.reset_words(resets)}"
+        assert paused()["text"] == f"Paused: {line}"
+        status = runtime.agent_status("codex")
+        assert (status["said"], status["resets_at"]) == ("Weekly limit used up", resets), status
+    finally:
+        await runtime.stop()
+
+
 async def test_work_held_for_a_limit_goes_on_by_itself_once_it_resets_and_only_once(
     tmp_path, codex_installed, monkeypatch, quick
 ):
