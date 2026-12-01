@@ -1589,7 +1589,7 @@ PULL = {
     "state": "open",
     "head": {"sha": "c0ffee", "ref": "feature"},
     "user": {"login": "bob"},
-    "requested_reviewers": [{"login": "Evan-Corp"}],
+    "requested_reviewers": [{"login": "Alex-Work"}],
 }
 FILES = [
     {
@@ -1702,7 +1702,7 @@ async def test_drafting_needs_a_pr_the_task_is_about_or_one_the_owner_reviews(ha
     assert refused.result_type == "failure" and "task is about" in refused.text_result_for_llm
     harness.gh_replies[f"api repos/{repo}/pulls/1529"] = json.dumps(PULL)
     harness.gh_replies["auth status --json hosts"] = json.dumps(
-        {"hosts": {"github.com": [{"login": "evan-corp", "active": False, "state": "success"}]}}
+        {"hosts": {"github.com": [{"login": "alex-work", "active": False, "state": "success"}]}}
     )
     assert (await draft()).result_type == "success", "GitHub asks the owner to review it"
 

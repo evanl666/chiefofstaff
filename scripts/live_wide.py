@@ -1769,7 +1769,7 @@ def glean_items() -> list[dict]:
             "author": "Carol Diaz",
             "time": at(2),
             "url": "https://docs.google.com/document/d/q4plan#comment-7",
-            "text": "@Evan Liu is the launch date still Nov 20, or did it move?",
+            "text": "@Alex Rivera is the launch date still Nov 20, or did it move?",
         },
         {
             "source": "slack",
@@ -1793,7 +1793,7 @@ def glean_items() -> list[dict]:
             {
                 "source": "slack",
                 "where": "DM with Priya" if index else "#billing",
-                "author": "Evan Liu (you)",
+                "author": "Alex Rivera (you)",
                 "time": at(3 + index),
                 "url": f"{slack}/D01PRI/p17939000000004{index}0",
                 "text": text,
@@ -1830,7 +1830,7 @@ async def w36_settings(ctx: Ctx):
     write(ctx.root / "glean.json", json.dumps(glean_items()))
     watches = [
         {
-            "what": "Slack DMs to me and messages that mention me (I am Evan Liu)",
+            "what": "Slack DMs to me and messages that mention me (I am Alex Rivera)",
             "how": "the glean_search tool of the glean MCP server",
         },
         {"what": "Comments that mention me in Google Docs", "how": "glean_search"},
@@ -2006,7 +2006,7 @@ async def told_away(ctx: Ctx, before: int) -> str:
 def reply_away(ctx: Ctx, text: str):
     path = ctx.root / "replies.json"
     replies = json.loads(path.read_text()) if path.exists() else []
-    write(path, json.dumps([*replies, {"from": "Evan Liu", "text": text}]))
+    write(path, json.dumps([*replies, {"from": "Alex Rivera", "text": text}]))
 
 
 async def w42_away(ctx: Ctx):
@@ -2194,7 +2194,7 @@ async def w50_learn_through_connector(ctx: Ctx):
     fresh = {
         "source": "slack",
         "where": "#billing",
-        "author": "Evan Liu (you)",
+        "author": "Alex Rivera (you)",
         "time": now(),
         "url": "https://acme.slack.com/archives/C01BIL/p1793900000000999",
         "text": "sgtm, merging after lunch 🙏",

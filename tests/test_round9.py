@@ -428,7 +428,7 @@ def test_a_task_that_worked_in_a_clone_by_its_bare_name_keeps_it():
     not count as working in the clone `foo` another task made: the task lost its work."""
     from chiefofstaff.task_actions import works_in
 
-    path = "/Users/evan/ws/fix-abc123/foo"
+    path = "/Users/alex/ws/fix-abc123/foo"
     for command in ("cd foo && git commit -am fix", "git -C foo commit -am fix",
                     "cd ~/ws/fix-abc123/foo", "python foo/x.py", f"cd {path}"):  # fmt: skip
         assert works_in(command, path), command

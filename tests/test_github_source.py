@@ -532,7 +532,7 @@ async def test_each_repository_is_reached_with_the_account_that_can_see_it(tmp_p
         if arguments[:2] == ("auth", "status"):
             accounts = [
                 {"login": "evanl666", "active": True, "state": "success"},
-                {"login": "evan-corp", "active": False, "state": "success"},
+                {"login": "alex-work", "active": False, "state": "success"},
                 {"login": "expired", "active": False, "state": "error"},
             ]
             return json.dumps({"hosts": {"github.com": accounts}})
@@ -540,27 +540,27 @@ async def test_each_repository_is_reached_with_the_account_that_can_see_it(tmp_p
             return f"token-of-{arguments[-1]}\n"
         if arguments[1] == "repos/corp/svc/pulls/404":
             raise RuntimeError("GitHub request failed: gh: Not Found (HTTP 404)")
-        if arguments[1].startswith("repos/corp/") and token != "token-of-evan-corp":
+        if arguments[1].startswith("repos/corp/") and token != "token-of-alex-work":
             raise RuntimeError("GitHub request failed: gh: Not Found (HTTP 404)")
         if arguments[1] == "repos/corp/svc/pulls/9/reviews":
             raise RuntimeError("GitHub request timed out.")
         return json.dumps({"number": 1, "by": token or "active"})
 
     source = GitHubSource(store, Host(store), gh_command=gh)
-    assert (await source.pull("corp/svc", 1))["by"] == "token-of-evan-corp"
-    assert store.get("ghaccount:corp") == "evan-corp"
+    assert (await source.pull("corp/svc", 1))["by"] == "token-of-alex-work"
+    assert store.get("ghaccount:corp") == "alex-work"
     assert (await source.pull("acme/app", 1))["by"] == "active", "the active one where it can"
     assert not any(token for arguments, token in calls if "acme/app" in " ".join(arguments))
 
     calls.clear()
-    assert (await source.pull("corp/svc", 2))["by"] == "token-of-evan-corp"
+    assert (await source.pull("corp/svc", 2))["by"] == "token-of-alex-work"
     assert [arguments[1] for arguments, _ in calls if arguments[0] == "api"] == [
         "repos/corp/svc/pulls/2"
     ], "remembered: straight to the company account"
 
     with pytest.raises(RuntimeError, match="404"):  # A missing PR is still missing.
         await source.pull("corp/svc", 404)
-    assert store.get("ghaccount:corp") == "evan-corp", "a missing PR does not forget the account"
+    assert store.get("ghaccount:corp") == "alex-work", "a missing PR does not forget the account"
 
     calls.clear()
     with pytest.raises(RuntimeError, match="timed out"):  # Not an access problem.
@@ -569,7 +569,7 @@ async def test_each_repository_is_reached_with_the_account_that_can_see_it(tmp_p
         )
     posts = [arguments for arguments, _ in calls if "--method=POST" in arguments]
     assert len(posts) == 1, "a write that may have happened is never sent again"
-    assert await source.logins() == {"evanl666", "evan-corp"}
+    assert await source.logins() == {"evanl666", "alex-work"}
 
 
 async def test_review_requests_are_searched_as_each_owners_account(tmp_path):
@@ -593,9 +593,9 @@ async def test_review_requests_are_searched_as_each_owners_account(tmp_path):
 def test_workers_learn_which_github_accounts_they_can_use():
     from chiefofstaff.prompts import worker_context
 
-    accounts = [{"login": "evanl666", "active": True}, {"login": "evan-corp", "active": False}]
+    accounts = [{"login": "evanl666", "active": True}, {"login": "alex-work", "active": False}]
     text = worker_context("/w", "/w", [], False, gh_accounts=accounts)
-    assert "GH_TOKEN=$(gh auth token --user evan-corp) gh" in text
+    assert "GH_TOKEN=$(gh auth token --user alex-work) gh" in text
     assert "Never run gh auth switch" in text
     assert "gh auth token" not in worker_context("/w", "/w", [], False, gh_accounts=accounts[:1])
     # Bug bash 3 (H13): workers opened PRs as the other account, which the line named, though
@@ -603,8 +603,8 @@ def test_workers_learn_which_github_accounts_they_can_use():
     assert "every repository: as evanl666, gh as it is (no GH_TOKEN)" in text
     assert "only when gh says such a repository is not found" in text.lower()
     corp = worker_context("/w", "/w", [], False, gh_accounts=accounts,
-                          gh_acting={"corp": "evan-corp"})  # fmt: skip
-    assert "- corp/… repositories: as evan-corp, GH_TOKEN=$(gh auth token --user evan-corp)" in (
+                          gh_acting={"corp": "alex-work"})  # fmt: skip
+    assert "- corp/… repositories: as alex-work, GH_TOKEN=$(gh auth token --user alex-work)" in (
         corp
     )
     assert "every other repository: as evanl666" in corp

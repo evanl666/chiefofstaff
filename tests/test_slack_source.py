@@ -399,8 +399,8 @@ async def test_the_owners_own_mention_is_shown_by_name(tmp_path):
     runtime = await harness.connect()
     await runtime.slack.discover()
     assert runtime.snapshot()["slack_names"]["U0OWNER1"] == "you"
-    runtime.slack.learn_names("From: <@U0OWNER1> (Evan Li) | Text: hi")
-    assert runtime.snapshot()["slack_names"]["U0OWNER1"] == "Evan Li", "its name, once read"
+    runtime.slack.learn_names("From: <@U0OWNER1> (Alex Rivera) | Text: hi")
+    assert runtime.snapshot()["slack_names"]["U0OWNER1"] == "Alex Rivera", "its name, once read"
 
 
 async def test_a_dm_message_in_no_thread_is_answered_in_the_dm(source):

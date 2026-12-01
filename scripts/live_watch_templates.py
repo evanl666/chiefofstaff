@@ -56,7 +56,7 @@ def at(hours: float) -> str:
 
 
 def search_items() -> list[dict]:
-    """What the company search finds: asks of the owner (Evan Liu), one answered."""
+    """What the company search finds: asks of the owner (Alex Rivera), one answered."""
     return [
         {"source": "slack", "where": "DM with Bob Stone", "author": "Bob Stone", "time": at(6),
          "url": f"{SLACK}/D01BOB/p1793900000000100",
@@ -67,7 +67,7 @@ def search_items() -> list[dict]:
         {"source": "slack", "where": "DM with Carol Diaz", "author": "Carol Diaz", "time": at(7),
          "url": f"{SLACK}/D01CAR/p1793900000000300",
          "text": "Evan, is the launch still on the 20th?"},
-        {"source": "slack", "where": "DM with Carol Diaz", "author": "Evan Liu (you)",
+        {"source": "slack", "where": "DM with Carol Diaz", "author": "Alex Rivera (you)",
          "time": at(6.5), "url": f"{SLACK}/D01CAR/p1793900000000400",
          "text": "Yes, still the 20th."},
         {"source": "slack", "where": "DM with Dan Wu", "author": "Dan Wu", "time": at(8),

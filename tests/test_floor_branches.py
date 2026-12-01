@@ -616,7 +616,7 @@ def test_text_written_to_a_file_or_fed_on_is_still_read(tmp_path, command):
         " repos/$R/git/ref/heads/main --jq .object.sha 2>&1) || SHA=$(GH_TOKEN=$(gh auth token"
         " --user evan666-lgtm) gh api"
         " repos/$R/git/ref/heads/main --jq .object.sha); echo $SHA $B",
-        "gh pr view 1 --repo evanl666/routing --json title 2>&1 | head -50; echo ---; "
+        "gh pr view 1 --repo acme/app --json title 2>&1 | head -50; echo ---; "
         "GH_TOKEN=$(gh auth token --user evan666-lgtm) gh pr view 1 --repo evan666-lgtm/routing"
         " --json title,body,files",
         'GH_TOKEN="$(gh auth token --user evan666-lgtm)" gh pr diff 1 --repo evan666-lgtm/routing',
