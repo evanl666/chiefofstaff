@@ -590,6 +590,22 @@ where), the task folders (`.chief/` in your code folder, unless you moved them) 
 conversations, where each agent keeps its sessions. Stop Chief of Staff and delete the first two
 to remove what it made; your own checkouts were never changed.
 
+**How do I uninstall it?** Stop it (Ctrl+C). If you saved a Slack token, remove it first
+(Settings → Connections → Slack → *Remove*): it is in your keychain as `chiefofstaff-…`, account
+`slack-user`. Then:
+
+1. `uv tool uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`, or delete the virtual
+   environment you installed it in).
+2. Delete the data folder and the task folders (`.chief/`), as above.
+3. Delete the Copilot runtimes it downloaded for itself, about 180 MB each:
+   `~/Library/Caches/github-copilot-sdk` on macOS, `~/.cache/github-copilot-sdk` on Linux. Another
+   program built on Copilot's SDK downloads again what it needs.
+4. If you like, in each repository a worker used: `git worktree prune` forgets the worktrees it
+   made; its `chief/…` branches, and `refs/chiefofstaff/` where checks were learned, are yours to
+   keep or delete. Its conversations stay with each agent (Copilot's as "Chief of Staff · …" in
+   `copilot --resume`); before you uninstall, `chiefofstaff tidy-sessions --apply` moves the
+   sessions its workers' commands made out of your list.
+
 **How do I go back to an earlier version?** Stop Chief of Staff and run `chiefofstaff
 --prepare-downgrade` first if workers ran on Codex or Claude Code or Autopilot was used; then
 install the version you want.

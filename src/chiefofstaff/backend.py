@@ -310,6 +310,82 @@ def prefetch() -> None:
 def prefetched(future: concurrent.futures.Future) -> None:
     if (error := future.exception()) is not None:
         logger.debug("Copilot %s could not be set up ahead: %s", FALLBACK_CLI, error)
+        return
+    tidy_later()
+
+
+# The SDK's Copilot runtimes, one folder a version in its cache (about 180 MB each on disk): once
+# FALLBACK_CLI is set up, those older than the one before it are deleted, once a process, in a
+# thread of its own (tidy_runtimes). Off in tests (conftest). What is left (TIDIED: its folder,
+# size and versions) is counted in Storage.
+TIDY = True
+TIDIED: dict = {}
+TIDYING = threading.Lock()
+# A version's folder moved aside to be deleted: never taken for a runtime meanwhile, and deleted
+# by the next tidy when a stop cut that short.
+ASIDE = ".chiefofstaff-old-"
+
+
+def tidy_later() -> None:
+    if not TIDY or not TIDYING.acquire(blocking=False):
+        return  # (Off, or tidied already in this process.)
+    threading.Thread(target=tidy, name="copilot-runtimes", daemon=True).start()
+
+
+def tidy() -> None:
+    try:
+        TIDIED.update(tidy_runtimes(compat.sdk_cache_root()))
+    except Exception as exc:  # (Tidying is never in the way of anything.)
+        logger.info("Copilot's older runtimes were not tidied: %s", exc)
+
+
+def tidy_runtimes(root: Path | None) -> dict:
+    """The SDK's cached Copilot runtimes thinned out: FALLBACK_CLI (the one Chief of Staff uses),
+    the newest one older than it (offline, it may run that) and any newer one (another Chief of
+    Staff's) stay; older ones are deleted, but for one a program runs now. Returns what is left:
+    {path, size (bytes), versions, deleted}; {} without the cache. Blocking: in a thread."""
+    if root is None or not root.is_dir():
+        return {}
+    for folder in root.glob(f"{ASIDE}*"):
+        shutil.rmtree(folder, ignore_errors=True)
+    # (Not the SDK's downloads under way: ".runtime-bundle-…".)
+    found = {
+        folder.name: parts
+        for folder in root.iterdir()
+        if not folder.name.startswith(".")
+        and (parts := compat.version_parts(folder.name))
+        and folder.is_dir()
+    }
+    ours = compat.version_parts(FALLBACK_CLI)
+    older = sorted((name for name, parts in found.items() if parts < ours), key=found.__getitem__)
+    commands = [command for _, command in process_table().values()]
+    deleted = []
+    for name in older[:-1]:
+        folder = root / name
+        if any(f"{folder}{os.sep}" in command for command in commands):
+            continue  # (Running now.)
+        aside = root / f"{ASIDE}{name}"
+        try:
+            folder.rename(aside)
+        except OSError:
+            continue  # (In use where a running program's files can't be moved: Windows.)
+        shutil.rmtree(aside, ignore_errors=True)
+        deleted.append(name)
+    if deleted:
+        logger.info("Deleted older Copilot runtimes Chief of Staff no longer uses: %s.",
+                    ", ".join(deleted))  # fmt: skip
+    left = sorted((name for name in found if name not in deleted), key=found.__getitem__)
+    return {"path": str(root), "size": folder_size(root), "versions": left, "deleted": deleted}
+
+
+def folder_size(root: Path) -> int:
+    """The bytes the files under a folder take (links not followed)."""
+    total = 0
+    for folder, _, files in os.walk(root):
+        for name in files:
+            with suppress(OSError):
+                total += (Path(folder) / name).lstat().st_size
+    return total
 
 
 def newer_protocol(error: BaseException | str) -> bool:

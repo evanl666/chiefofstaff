@@ -175,6 +175,12 @@ lives (`~/workspace`, say) and type what you need. Optional: `gh auth login` for
 PRs, and a Slack user token in Settings ([how](docs/guide.md#slack)). Update with **Update and
 restart** in the sidebar, or `uv tool upgrade chiefofstaff`.
 
+**Uninstall:** stop it, remove your Slack token in Settings if you saved one, run `uv tool
+uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`), then delete its data folder (the `Data:`
+line at startup), `.chief/` in your code folder and the Copilot runtimes it downloaded
+(`~/Library/Caches/github-copilot-sdk` on macOS, `~/.cache/github-copilot-sdk` on Linux). More in
+the [FAQ](docs/guide.md#faq).
+
 ## Learn more
 
 - [Guide](docs/guide.md): quickstart, concepts, daily use, agents, settings, troubleshooting

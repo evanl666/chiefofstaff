@@ -2724,8 +2724,12 @@ alone. Copilot is watched the same way since 0.1.59.
 on can lag behind. Chief of Staff tells which protocol your CLI speaks before starting it and runs
 it when it can (protocol 4, Copilot 1.0.113 and later, through a small adapter). For a CLI newer
 still it runs Copilot 1.0.112 instead, with the same sign-in, settings and sessions, set up ahead
-in the background (about 100 MB, once); offline, the newest Copilot on your machine that it
-speaks. A line under the status says so while your own CLI isn't the one running.
+in the background (a download of about 100 MB, about 180 MB on disk, once); offline, the newest
+Copilot on your machine that it speaks. A line under the status says so while your own CLI isn't
+the one running. These runtimes are kept in `~/Library/Caches/github-copilot-sdk` (macOS) or
+`~/.cache/github-copilot-sdk` (Linux): once its own is set up, Chief of Staff keeps it and the one
+before it (and a newer one, another Chief of Staff's) and deletes older ones in the background,
+never one running. Storage counts them.
 
 ## Data
 

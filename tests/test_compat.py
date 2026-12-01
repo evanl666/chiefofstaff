@@ -5,6 +5,7 @@ runs, a CLI that updates itself while Chief of Staff runs, a newer Copilot's mis
 events it can't read."""
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import subprocess
@@ -595,6 +596,65 @@ async def test_a_cli_ended_by_ctrl_c_leaves_no_traceback_and_one_that_crashed_do
         "CLI process exited with code 3",
         "JsonRpcClient.request JSON-RPC request finished",
     ]
+
+
+def runtimes(root: Path, versions: list[str]) -> int:
+    """The SDK's cached Copilot runtimes of these versions (a file each); their bytes."""
+    for index, version in enumerate(versions):
+        bundle = root / version / "prebuilds" / "darwin-arm64"
+        bundle.mkdir(parents=True)
+        (bundle / "copilot-runtime").write_bytes(b"x" * (100 + index))
+    return sum(100 + index for index in range(len(versions)))
+
+
+async def test_older_copilot_runtimes_go_and_the_one_before_a_newer_and_a_running_one_stay(
+    tmp_path, monkeypatch
+):
+    """Launch bug bash (NU13; the owner's decision): each Copilot runtime the SDK set up (about
+    180 MB) stayed for good: 827 MB of four versions on the owner's machine, and Storage didn't
+    count them. Now, once its own is set up: it, the one before it, a newer one (another Chief of
+    Staff's) and one a program runs now stay; older ones are deleted, in the background, once a
+    process; Storage counts what is left."""
+    monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    root = tmp_path / "cli"
+    runtimes(root, ["1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112", "1.0.120"])
+    (root / ".runtime-bundle-x1y2").mkdir()  # (The SDK's download under way.)
+    (root / ".chiefofstaff-old-1.0.99").mkdir()  # (A deletion a stop cut short.)
+    running = root / "1.0.104" / "prebuilds" / "darwin-arm64" / "copilot-runtime"
+    monkeypatch.setattr(
+        backend_module, "process_table", lambda: {4242: (1, f"{running} --headless --stdio")}
+    )
+    left = backend_module.tidy_runtimes(root)
+    assert left["deleted"] == ["1.0.105", "1.0.107"]
+    assert left["versions"] == ["1.0.104", "1.0.108", "1.0.112", "1.0.120"]
+    assert sorted(entry.name for entry in root.iterdir()) == [
+        ".runtime-bundle-x1y2", "1.0.104", "1.0.108", "1.0.112", "1.0.120",
+    ]  # fmt: skip
+    assert left["size"] == 100 + 103 + 104 + 105 and left["path"] == str(root)
+    assert backend_module.tidy_runtimes(None) == {}
+
+    # After a start set its own up: in a thread of its own, once a process; Storage counts it.
+    fresh = tmp_path / "fresh"
+    size = runtimes(fresh, ["1.0.107", "1.0.108", "1.0.112"]) - 100
+    monkeypatch.setattr(compat, "sdk_cache_root", lambda: fresh)
+    monkeypatch.setattr(backend_module, "TIDY", True)
+    monkeypatch.setattr(backend_module, "TIDYING", threading.Lock())
+    monkeypatch.setattr(backend_module, "TIDIED", {})
+    set_up: concurrent.futures.Future[str] = concurrent.futures.Future()
+    set_up.set_result(str(fresh / "1.0.112"))
+    backend_module.prefetched(set_up)
+    for _ in range(200):
+        if backend_module.TIDIED:
+            break
+        await asyncio.sleep(0.02)
+    assert backend_module.TIDIED["versions"] == ["1.0.108", "1.0.112"]
+    assert backend_module.TIDIED["size"] == size
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        assert runtime.storage.report()["runtimes"]["size"] == size
+    finally:
+        await runtime.stop()
 
 
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):

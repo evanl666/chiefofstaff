@@ -100,6 +100,7 @@ function render(data) {
   renderWorkers(data);
   renderOthers(data);
   renderUv(data.uv);
+  renderRuntimes(data.runtimes);
   if (data.caches) renderCaches(data.caches);
   renderHistory(data.history || []);
   if (!shown) fillSettings(data.settings);
@@ -263,6 +264,14 @@ function renderUv(uv) {
   $("#storage-uv-path").textContent = shortPath(uv.path);
   $("#storage-uv-size").textContent = uv.measuring ? "Measuring… (it can take minutes)" : uv.size !== null && uv.size !== undefined ? `${sizeText(uv.size)}, measured ${since(uv.at)}` : uv.error || "Not measured";
   $("#storage-uv-measure").disabled = Boolean(uv.measuring);
+}
+// The Copilot runtimes Chief of Staff set up for itself: shown once its start counted them.
+function renderRuntimes(runtimes) {
+  $("#storage-runtimes").hidden = !runtimes;
+  if (!runtimes) return;
+  $("#storage-runtimes-path").textContent = shortPath(runtimes.path);
+  const versions = runtimes.versions || [];
+  $("#storage-runtimes-size").textContent = `${sizeText(runtimes.size)}${versions.length ? ` · ${versions.join(", ")}` : ""}`;
 }
 function renderCaches(caches) {
   $("#storage-caches-path").textContent = shortPath(caches.path);
