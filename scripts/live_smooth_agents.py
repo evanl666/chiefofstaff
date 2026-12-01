@@ -574,7 +574,8 @@ async def m7_limit(ctx: Ctx):
         "5-hour limit used up",
         resets,
     ), codex
-    handled = len([e for e in (await ctx.state()).get("handled", []) if e["kind"] == "resumed"])
+    paused_task = next(t["id"] for t in (await ctx.state())["tasks"]
+                       if t["session_id"] == worker and t["status"] == "waiting")  # fmt: skip
     mark = await ctx.say(
         f"In {ctx.project}, how many rows of data/sales.csv have region north? Give the worker "
         "this line word for word: Report done: 1 north row.",
@@ -592,9 +593,17 @@ async def m7_limit(ctx: Ctx):
     assert said == "Resumed once its limit reset", said
     assert time.time() >= resets, "not before its reset"
 
+    # Its two, by what each is about (the card's held work, the paused task): other work held
+    # meanwhile (the Router's word to a worker of before, say) goes on then too.
+    mine = {held["meta"]["agent_refused"], paused_task}
+
+    async def went_on() -> list[dict]:
+        found = (await ctx.state()).get("handled", [])
+        return [e for e in found if e["kind"] == "resumed" and e["ref"] in mine]
+
     async def receipts():
-        found = [e for e in (await ctx.state()).get("handled", []) if e["kind"] == "resumed"]
-        return found if len(found) >= handled + 2 else None
+        found = await went_on()
+        return found if len(found) >= 2 else None
 
     receipts_now = len(await wait_for("a line each under Handled for you", receipts, 60))
     # (Held as a new worker, or as a message for one the Router gave it to: either goes on.)
@@ -608,8 +617,7 @@ async def m7_limit(ctx: Ctx):
     ]  # fmt: skip
     assert len(goes) == 1, "the paused worker went on once"
     assert {r["id"] for r in await ctx.workers_on("codex")} == after, "once"
-    again = [e for e in (await ctx.state()).get("handled", []) if e["kind"] == "resumed"]
-    assert len(again) == receipts_now, "nothing more went on"
+    assert len(await went_on()) == receipts_now == 2, "nothing more went on"
     log("M7 passed")
 
 
