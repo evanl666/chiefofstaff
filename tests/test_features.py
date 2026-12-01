@@ -882,7 +882,8 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
     """Settings → Workers said that, yolo or not, nothing is force-pushed, pushed to main or
     posted as the owner without their OK, and a yolo worker's commands were not checked at all.
     The floor holds either way now (policy.floor_denial), and the line says it: under Ask first
-    in Settings → General, always shown (settings-v2.md §7.2)."""
+    in Settings → General, always shown (settings-v2.md §7.2); since 0.1.65 under Workers' one
+    choice (Act on their own, Ask before changing things), in calmer words."""
     runtime = await harness.connect()
     worker = (await spawn(runtime, harness.router_id, "Ship"))["session_id"]
     lines = ("git push --force origin chief/ship", "git push origin main", "gh pr comment 7 -b ok")
@@ -897,8 +898,12 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
     await runtime.set_session_yolo(worker, "off")
     assert [await allowed(line) for line in lines] == [False, False, False]
     page = (Path(__file__).parent.parent / "src/chiefofstaff/static/index.html").read_text()
-    found = re.search(r'name="ask_first".*?id="ask-first-floor">(.*?)</small>', page, re.DOTALL)
+    found = re.search(
+        r'name="workers_act" type="radio" value="ask".*?id="workers-floor">(.*?)</small>',
+        page,
+        re.DOTALL,
+    )
     assert found and found.group(1) == (
-        "Either way, no worker posts, reviews or merges on GitHub as you, pushes to main, or "
-        "force-pushes others' branches."
+        "Either way, workers never post, review or merge on GitHub as you, push to main, or "
+        "force-push someone else's branch."
     ), found and found.group(1)

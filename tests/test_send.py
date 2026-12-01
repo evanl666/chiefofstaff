@@ -46,10 +46,10 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # E129; work in place to a worker started in place; 0.1.58: answering a worker's question
 # says so, answers_question=true; 0.1.62: a delegated message's ack line and its thread as the
 # owner's conversation, one a task already works on staying that task's, and words for the
-# owner short and plain): while Send to
-# Chief is off it must not change by a byte. (Change it here only with a deliberate change to
-# the Router's prompt.)
-ROUTER_PROMPT = (28737, "bd43fec55fb7ec2064737562f30e1c676de3931b3af45be408f363d070db3ef0")
+# owner short and plain; 0.1.65: the rule for busy workers' new tasks, always there now): while
+# Send to Chief is off it must not change by a byte. (Change it here only with a deliberate
+# change to the Router's prompt.)
+ROUTER_PROMPT = (30300, "4e7bff6ba95e8fab9c216a79ef235bdc1f8e47d599f91f8b4e95b43b63ffd7ee")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
@@ -118,8 +118,8 @@ def stop(process: subprocess.Popen) -> tuple[float, str]:
 
 
 async def test_the_routers_prompt_is_as_before_while_send_to_chief_is_off(tmp_path):
-    # As before: without the rule for busy workers' new tasks (forks.py) either.
-    harness = Harness(tmp_path / "data", Settings(fork_busy=False))
+    # As before, with the rule for busy workers' new tasks (forks.py, always on since 0.1.65).
+    harness = Harness(tmp_path / "data")
     await harness.connect()
     content = harness.runtime.options(harness.store.session(harness.router_id))["system_message"]
     found = content["content"]
@@ -593,7 +593,7 @@ async def test_sent_items_wait_for_the_router_and_come_as_one_turn(harness, monk
 
 
 async def test_the_socket_and_the_routers_rule_come_and_go_with_the_setting(owned):
-    harness = Harness(owned / "data", Settings(fork_busy=False))  # (As before: see above.)
+    harness = Harness(owned / "data")
     runtime = await harness.connect()
     path = owned / "data" / "send" / "socket"
 

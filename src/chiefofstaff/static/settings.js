@@ -307,9 +307,9 @@ export function bindSettings() {
   });
   $("#send-on").addEventListener("click", () => saveSend(true));
   // Keep my PRs moving: its Options are offered while it is on (before it is saved, to set it
-  // up). What a line says follows its draft: Ask first, Sandbox, Keep my PRs moving's levels.
+  // up). What a line says follows its draft: the sandbox, Keep my PRs moving's levels.
   form.proactive.addEventListener("change", showPrsLine);
-  for (const input of [form.ask_first, form.worker_sandbox]) input.addEventListener("change", generalWords);
+  form.worker_sandbox.addEventListener("change", generalWords);
   $("#prs-more").addEventListener("input", generalWords);
   $("#prs-more").addEventListener("change", generalWords);
   // Autopilot: its Options are offered while its line is ticked (before it is saved too).
@@ -339,7 +339,7 @@ export function bindSettings() {
   });
   form.slack_delegate_emoji.addEventListener("input", () => {
     const emoji = form.slack_delegate_emoji.value.trim().replace(/^:|:$/g, "") || "robot_face";
-    $("#slack-delegate-reply").textContent = `Reply directly when you react with :${emoji}:`;
+    $("#slack-delegate-reply").textContent = `Reply in the thread without asking when you react with :${emoji}:`;
   });
   // The conversation in the thread is that reply's: off with it.
   form.slack_delegate_reply.addEventListener("change", showSlackThreads);
@@ -361,24 +361,34 @@ function showSlackChannels() {
 // The page's state changed while Settings is open: what it says, not what the owner wrote.
 export function settingsStateChanged() {
   agentsStateChanged();
-  generalWords();  // (Which agents are on: their names on General's lines.)
-  drawSandboxTrust();
+  generalWords();  // (Which agents are on: their names on General's lines; the certificate.)
 }
 export function setupChanged() {
   agentSetupChanged();
   drawSandboxTrust();
 }
-// Copilot's sandbox certificate not trusted (gh can't reach GitHub inside the sandbox): one
-// click trusts it (agentsetup.js: what it runs, asked first); "Trusting…" while it runs.
+const SANDBOX_UNSUPPORTED = "This computer cannot run the sandbox (macOS needs sandbox-exec; Linux needs bwrap), so workers run unsandboxed.";
+const SANDBOX_CERTIFICATE = "To let Copilot workers use gh inside the sandbox, trust Copilot's certificate once: copilot sandbox ca create && copilot sandbox ca trust";
+// Copilot's sandbox certificate not trusted (gh can't reach GitHub inside the sandbox): said,
+// with one click that trusts it (agentsetup.js: what it runs, asked first; "Trusting…" while it
+// runs), only while the sandbox is on (as drafted) and Copilot runs workers; gone once trusted
+// (from here, or in a terminal).
+function sandboxNeedsTrust() {
+  const sandbox = state.snapshot?.sandbox || {};
+  const form = $("#settings-form");
+  return Boolean(sandbox.supported && sandbox.gh_trusted === false && form?.worker_sandbox?.checked && agentsOn().includes("copilot"));
+}
 function drawSandboxTrust() {
   const sandbox = state.snapshot?.sandbox || {};
   const button = $("#sandbox-trust");
-  if (!button) return;
-  button.hidden = !(sandbox.supported && sandbox.gh_trusted === false);
-  button.textContent = setupWords("sandbox") || "Trust the sandbox's certificate";
-  // Trusted since (from here, or in a terminal): its line goes too.
   const hint = $("#sandbox-hint");
-  if (button.hidden && hint?.hasAttribute("data-trust")) hint.hidden = true;
+  if (!button || !hint) return;
+  const trust = sandboxNeedsTrust();
+  button.hidden = !trust;
+  button.textContent = setupWords("sandbox") || "Trust the sandbox's certificate";
+  const said = sandbox.supported === false ? SANDBOX_UNSUPPORTED : trust ? SANDBOX_CERTIFICATE : "";
+  hint.textContent = said;
+  hint.hidden = !said;
 }
 function startOfDay(date) {
   const day = new Date(date);
@@ -685,22 +695,11 @@ export function fillSettings() {
   form.scratch_directory.value = settings.scratch_directory;
   form.scratch_directory.placeholder = settings.code_folder ? `${settings.code_folder}/.chief` : `${state.snapshot.data_directory}/work/workspaces`;
   form.max_workers.value = settings.max_workers;
-  form.fork_busy.checked = Boolean(settings.fork_busy);
-  // Ask first: worker_yolo, the other way round (checked: workers ask).
-  form.ask_first.checked = !settings.worker_yolo;
+  // How workers act: worker_yolo (Act on their own), or not (Ask before changing things).
+  form.workers_act.value = settings.worker_yolo ? "own" : "ask";
   form.worker_sandbox.checked = settings.worker_sandbox;
   form.shared_caches.checked = settings.shared_caches;
   form.sandbox_writable.value = (settings.sandbox_writable || []).join("\n");
-  const sandbox = state.snapshot.sandbox || {};
-  const hint = !sandbox.supported
-    ? "This computer cannot run the sandbox (macOS needs sandbox-exec; Linux needs bwrap), so workers run unsandboxed."
-    : sandbox.gh_trusted === false
-      ? "To let Copilot workers use gh inside the sandbox, trust Copilot's certificate once: copilot sandbox ca create && copilot sandbox ca trust"
-      : "";
-  $("#sandbox-hint").textContent = hint;
-  $("#sandbox-hint").hidden = !hint;
-  $("#sandbox-hint").toggleAttribute("data-trust", Boolean(sandbox.supported && sandbox.gh_trusted === false));
-  drawSandboxTrust();
   form.worker_idle_hours.value = settings.worker_idle_hours;
   form.stall_hours.value = settings.stall_hours ?? 4;
   form.mac_notifications.checked = settings.mac_notifications;
@@ -711,11 +710,13 @@ export function fillSettings() {
   form.proactive.checked = Boolean(settings.proactive);
   $("#prs-more").replaceChildren();
   showPrsLine();
-  // Every Options and More folded again, as each opening starts.
+  // Every Options and More folded again, as each opening starts; Advanced too, unless the
+  // sandbox's certificate waits to be trusted.
   setUnfold("sandbox-more", false);
   setUnfold("prs-more", false);
   $("#general-more").open = false;
   generalWords();
+  $("#general-advanced").open = sandboxNeedsTrust();
   form.autopilot.checked = Boolean(settings.autopilot);
   $("#autopilot-more").replaceChildren();
   setUnfold("autopilot-more", false);
@@ -729,7 +730,7 @@ export function fillSettings() {
   form.slack_poll_seconds.value = settings.slack_poll_seconds;
   form.slack_delegate_emoji.value = settings.slack_delegate_emoji ? `:${settings.slack_delegate_emoji}:` : "";
   form.slack_delegate_reply.checked = settings.slack_delegate_reply !== false;
-  document.getElementById("slack-delegate-reply").textContent = `Reply directly when you react with :${settings.slack_delegate_emoji || "robot_face"}:`;
+  document.getElementById("slack-delegate-reply").textContent = `Reply in the thread without asking when you react with :${settings.slack_delegate_emoji || "robot_face"}:`;
   form.slack_threads.checked = settings.slack_threads !== false;
   showSlackThreads();
   form.slack_header.value = settings.slack_header || "auto";
@@ -821,7 +822,7 @@ function templateRow(watch, template) {
       { class: "watch-main" },
       el("div", { class: "watch-head" }, el("strong", { class: "watch-name", text: template.name }), el("span", { class: "watch-line", text: watchLine(watch, settings) })),
       template.gh
-        ? el("div", { class: "watch-warn", hidden: true }, "gh can't reach GitHub from Watch for you's sandbox here yet: trust Copilot's certificate in ", el("button", { type: "button", class: "link", text: "General → Workers", onclick: () => showSettingsTab("workers", { focus: true }) }), ".")
+        ? el("div", { class: "watch-warn", hidden: true }, "gh can't reach GitHub from Watch for you's sandbox here yet: ", el("button", { type: "button", class: "link", text: "trust Copilot's certificate", onclick: openTrust }), ".")
         : null,
       el(
         "div",
@@ -1559,8 +1560,7 @@ export function settingsBody() {
     code_folder: form.code_folder.value.trim(),
     scratch_directory: form.scratch_directory.value.trim(),
     max_workers: number("max_workers"),
-    fork_busy: form.fork_busy.checked,
-    worker_yolo: !form.ask_first.checked,
+    worker_yolo: form.workers_act.value !== "ask",
     worker_sandbox: form.worker_sandbox.checked,
     shared_caches: form.shared_caches.checked,
     sandbox_writable: lines(form.sandbox_writable.value),
@@ -1804,17 +1804,12 @@ function showSlackToken() {
 }
 
 // General's lines say what they do as their draft has them (docs/design/settings-v2.md §4, §7.2).
-// Ask first is worker_yolo the other way round, said as a worker's ⋯ says it; under it, always,
-// what holds either way (#ask-first-floor: 0.1.57's floor).
-// Each says the agents on by name where they differ (Codex has no sandbox Chief of Staff checked).
-const ASK_FIRST = {
-  off: () => `Workers act without asking, as in your own ${agentsSaid()} sessions.`,
-  on: () => "Workers ask before risky commands.",
-};
-const SANDBOX = {
-  off: () => "Workers can change any of your files, as your own sessions can.",
-  on: () => `Workers can change files only in their own folders.${agentsOn().includes("codex") ? " Codex can't run workers while it's on." : ""}`,
-};
+// How workers act (worker_yolo): Act on their own says whose sessions they act like; under the
+// choice, always, what holds either way (#workers-floor: 0.1.57's floor). The sandbox, under
+// Advanced, says the agents on by name where they differ (Codex has no sandbox Chief of Staff
+// checked).
+const ACT_OWN = () => `Like your own ${agentsSaid()} sessions.`;
+const SANDBOX = () => `Keep workers inside their own folders, so they can't change your other files.${$("#settings-form").worker_sandbox.checked && agentsOn().includes("codex") ? " Codex can't run workers while it's on." : ""}`;
 // Workers that read Slack: sandboxed on the agents whose sandbox Chief of Staff checked; on
 // Codex, without one, asking first.
 function slackWords() {
@@ -1826,12 +1821,13 @@ function slackWords() {
 }
 function generalWords() {
   const form = $("#settings-form");
-  $("#ask-first-help").textContent = form.ask_first.checked ? ASK_FIRST.on() : ASK_FIRST.off();
-  $("#sandbox-help").textContent = form.worker_sandbox.checked ? SANDBOX.on() : SANDBOX.off();
+  $("#act-own-help").textContent = ACT_OWN();
+  $("#sandbox-help").textContent = SANDBOX();
   $("#sandbox-slack").textContent = slackWords();
   // Off, its Options still apply: to the workers that read Slack, sandboxed where they run
   // (not on Codex).
   $("#sandbox-when-off").hidden = form.worker_sandbox.checked || !agentsOn().some((name) => name !== "codex");
+  drawSandboxTrust();
   $("#proactive-help").textContent = prsWords();
   $("#autopilot-help").textContent = autopilotWords();
 }
@@ -1926,8 +1922,8 @@ function prsWords() {
   return [what, budget ? `up to ${budget} credits a day without asking` : "", today].filter(Boolean).join(" · ");
 }
 // Autopilot (autopilot.md §8): its line says what it does, and while it is ticked its Options
-// hold its credits a day, where it acts, whether workers ask first, and its record. Made the
-// first time it is ticked (from what is saved); then only shown and hidden as the line goes.
+// hold its credits a day, where it acts, and its record. Made the first time it is ticked (from
+// what is saved); then only shown and hidden as the line goes.
 function showAutopilotLine() {
   const on = $("#settings-form").autopilot.checked;
   if (on && !$("#autopilot-more").childElementCount) renderAutopilotOptions();
@@ -1941,7 +1937,7 @@ function autopilotWords() {
   const settings = state.snapshot.settings;
   const credits = form.autopilot_credits ? Number(form.autopilot_credits.value || 0) : settings.autopilot_credits ?? 100;
   const run = autopilotRun();
-  const head = run ? `On ${untilWords(run)}` : "Home's Autopilot button turns it on, for a while";
+  const head = run ? `On ${untilWords(run)}` : "Turn it on with the Autopilot button on Home";
   return `${head} · up to ${credits} credits a day`;
 }
 function renderAutopilotOptions() {
@@ -1967,15 +1963,9 @@ function renderAutopilotOptions() {
       el("label", { class: "acts-in" }, el("span", { text: "Acts in" }), scope),
       record,
     ),
-    // How its cap counts (autopilot/answers.py TOKENS_PER_CREDIT, UNKNOWN_CREDITS).
-    el("small", { id: "autopilot-credits-help", text: "Its judge and the turns it starts count. On Claude or Codex, 10,000 tokens count as 1 credit, and a stretch whose spend isn't known as 5." }),
+    // How its cap counts is in the reference (autopilot/answers.py TOKENS_PER_CREDIT).
+    el("small", { id: "autopilot-credits-help", text: "A daily limit on what Autopilot spends; it stops for the day when it's reached." }),
     only,
-    el(
-      "div",
-      { class: "ask-first" },
-      el("label", { class: "check" }, el("input", { name: "autopilot_ask_first", type: "checkbox", checked: settings.autopilot_ask_first !== false, "aria-describedby": "autopilot-ask-help" }), " While Autopilot is on, workers ask first"),
-      el("small", { id: "autopilot-ask-help", text: "The turns it continues get Ask first's checks, whatever your setting for workers; your own turns don't." }),
-    ),
     sandbox.supported === false ? el("small", { class: "note", text: "Here it can't verify results offline: this computer has no sandbox for it. It answers and sets questions aside; results wait for you." }) : null,
   ];
   $("#autopilot-more").replaceChildren(...parts.filter(Boolean));
@@ -1988,7 +1978,6 @@ function autopilotFields() {
   return {
     autopilot_credits: numberField(form.autopilot_credits, settings.autopilot_credits ?? 100),
     autopilot_repos: form.autopilot_scope.value === "only" ? lines(form.autopilot_repos.value) : [],
-    autopilot_ask_first: form.autopilot_ask_first.checked,
   };
 }
 function proactiveFields() {

@@ -548,7 +548,8 @@ class Settings(StrictModel):
     # in the data directory only the owner's user can use (see sendsocket.py); none while off.
     send_to_chief: bool = False
     # A new task the Router gives a busy worker goes to a second worker that starts at once with
-    # that worker's conversation so far (see forks.py).
+    # that worker's conversation so far (see forks.py): always, since 0.1.65. Kept for an earlier
+    # version (its settings model forbids unknown keys), always true (always_fork), as it reads it.
     fork_busy: bool = True
     # Prepared for you (shepherd.py): Chief of Staff keeps the owner's PRs moving (failing CI
     # and review comments prepared for their approval, a merge of a head they accepted on PRs
@@ -576,8 +577,17 @@ class Settings(StrictModel):
     autopilot_credits: float = Field(default=100, ge=0, le=10000)
     # Where it acts: all the owner's projects (empty), or only these repositories.
     autopilot_repos: list[Repository] = Field(default_factory=list, max_length=200)
-    # Turns it continues run with the Ask-first checks, whatever worker_yolo says.
+    # Before 0.1.65, turns it continued ran with the Ask-first checks, whatever worker_yolo says.
+    # Now they run as the owner's workers do (worker_yolo, or a worker's own choice): kept, as
+    # saved and unread, for an earlier version (its settings model forbids unknown keys).
     autopilot_ask_first: bool = True
+
+    @field_validator("fork_busy")
+    @classmethod
+    def always_fork(cls, value: bool) -> bool:
+        """Second workers are always on: a false an earlier version saved is read, and saved
+        again, as true."""
+        return True
 
     @field_validator("step_hosts", "slack_channels")
     @classmethod

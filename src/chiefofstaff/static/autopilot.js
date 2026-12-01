@@ -337,11 +337,9 @@ function renderRecord() {
     }
     scroller.append(details);
   }
-  if (data.ask_first !== undefined) {
-    const yolo = state.snapshot.settings.worker_yolo;
-    const usual = yolo ? "act without asking" : "ask first";
-    scroller.prepend(el("p", { class: "autopilot-settings", text: data.ask_first && yolo ? `Workers ask first while Autopilot is on (your usual setting: ${usual}).` : `Workers keep your usual settings while Autopilot is on: ${usual}.` }));
-  }
+  // How workers run while it is on: as the owner's setting for workers has them.
+  const usual = state.snapshot.settings.worker_yolo ? "act on their own" : "ask before changing things";
+  scroller.prepend(el("p", { class: "autopilot-settings", text: `Workers keep your usual setting while Autopilot is on: ${usual}.` }));
   $("#timeline").replaceChildren(scroller);
   if (view.entry) {
     const node = scroller.querySelector(`[data-entry="${view.entry}"]`);

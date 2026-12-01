@@ -3544,9 +3544,9 @@ async def test_a_ready_to_merge_card_comes_back_once_the_pr_is_ready_again(harne
     assert not cards(), "not now: stays so"
 
 
-async def test_two_cancellations_in_a_minute_both_reach_the_worker(harness):
-    harness.store.save_settings(Settings(fork_busy=False))  # Its third task is its own too.
+async def test_two_cancellations_in_a_minute_both_reach_the_worker(harness, monkeypatch):
     runtime = await harness.connect()
+    monkeypatch.setattr(runtime.forks, "reason", lambda *args: "")  # Its third task is its own too.
     worker = await spawn(runtime, harness.router_id, "First")
     tasks = [runtime.tasks.current(worker)]
     for title in ("Second", "Third"):

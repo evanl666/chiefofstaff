@@ -6,8 +6,8 @@ sent item's line on Home (browser-shots/send/); Monitoring's runs and Artifacts'
 (browser-shots/qa-e41/); Settings → Agents & models and a worker on Codex
 (browser-shots/agents-m2/); a task's life: its cards, a failed task out of Needs you, failing
 Watch scans (browser-shots/qa7-life/); Your OK and Handled for you (browser-shots/qa8-approvals/);
-a busy worker's second worker: its line, its place in the sidebar, its row and chat, and its
-switch in Settings (browser-shots/fork/); Autopilot: its Settings line, Home's header, its card,
+a busy worker's second worker: its line, its place in the sidebar, its row and chat
+(browser-shots/fork/); Autopilot: its Settings line, Home's header, its card,
 its record (browser-shots/autopilot/); ready-made watches: a first run's Home, Settings → Watches
 and their notes (browser-shots/watch-templates/).
 
@@ -488,10 +488,14 @@ async def run(runtime, seeded, browser, quality: Quality, phase: str):
         await page.locator("#settings-button").click()
         # Each page, and each connection's details in place of its list, at every width
         # (settings-v2.md §10.3; 900 px and below, the pages are tabs over the page); General's
-        # More and Sandbox's Options unfolded, and You's lists.
+        # More, Workers' Advanced with Sandbox's Options unfolded, and You's lists.
         unfolded = {
             "general-more": ("general", "#general-more > summary", "#general-more"),
-            "general-sandbox": ("general", "#sandbox-options", "#general-workers"),
+            "general-sandbox": (
+                "general",
+                "#general-advanced > summary, #sandbox-options",
+                "#general-workers",
+            ),
             "you-open": ("you", "#settings-page-you details.section", None),
         }
         views = [(tab, None) for tab in ("general", "agents", "connections", "you")]
@@ -506,7 +510,8 @@ async def run(runtime, seeded, browser, quality: Quality, phase: str):
                         "ds => ds.forEach((d) => { d.open = true; })"
                     )
                 else:
-                    await page.locator(opener).click()
+                    for one in opener.split(", "):
+                        await page.locator(one).click()
                 if seen:
                     await page.locator(seen).scroll_into_view_if_needed()
             else:
@@ -1521,7 +1526,7 @@ async def agents_views(runtime, browser, quality: Quality):
 async def self_handle_views(runtime, browser, quality: Quality):
     """What the page runs for the owner instead of telling them a command (0.1.61), each asked
     first: Copilot's Update (its row and dialog), Trust the sandbox's certificate (Settings →
-    Workers, its dialog), Home's setup card with Sign in, an MCP card's Sign in; 800 to 1440 px,
+    General → Workers → Advanced, with the sandbox on; its dialog), Home's setup card with Sign in, an MCP card's Sign in; 800 to 1440 px,
     light and dark (browser-shots/self-handle/). Nothing is run: each is shown, then Not now."""
     from uuid import uuid4
 
@@ -1572,8 +1577,10 @@ async def self_handle_views(runtime, browser, quality: Quality):
             await page.locator("#settings-cancel").click()
             runtime.copilot_older = ""
             runtime.status = dict(kept)
-            # The sandbox's certificate not trusted: one click, asked first.
+            # The sandbox on, its certificate not trusted: one click, asked first.
             runtime.sandbox_host, runtime.sandbox_gh = True, False
+            unboxed = store.settings()
+            store.save_settings(unboxed.model_copy(update={"worker_sandbox": True}))
             runtime.publish_state()
             await expect(page.locator("#status-line")).not_to_contain_text(warning)
             await page.locator("#settings-button").click()
@@ -1588,6 +1595,7 @@ async def self_handle_views(runtime, browser, quality: Quality):
             await dialog.get_by_role("button", name="Not now").click()
             await page.locator("#settings-cancel").click()
             runtime.sandbox_host, runtime.sandbox_gh = kept_sandbox
+            store.save_settings(unboxed)
             # No agent can run: Home's card, each agent's step with its button.
             runtime.copilot_problem = "Copilot is not signed in."
             runtime.status = {
@@ -1625,13 +1633,10 @@ async def fork_views(runtime, browser, quality: Quality):
     (docs/design/worker-fork.md): its line in the Router chat, the second worker's row in the
     sidebar (⑂ after its name), its task's row, its chat's first line; 800 to 1440 px, light and
     dark (browser-shots/fork/)."""
-    from ui_edges import fork_switch
-
     folder = SHOTS / "fork"
     folder.mkdir(exist_ok=True)
     store = runtime.store
     router = store.get("router_id")
-    await fork_switch(runtime, True)
     spawned = await call_tool(
         runtime, "spawn_worker", router, title="Speed up the CSV importer",
         instructions="Profile the CSV importer and make it faster.", why_new="test",
@@ -1697,15 +1702,6 @@ async def fork_views(runtime, browser, quality: Quality):
             await page.screenshot(path=folder / f"chat-{width}-{scheme}.png")
             await quality.check(page, f"fork chat {width} {scheme}")
         await quality.contrast(page, f"fork chat {scheme}")
-        await page.set_viewport_size({"width": 1280, "height": 900})
-        await page.locator("#settings-button").click()
-        await page.locator("input[name=fork_busy]").scroll_into_view_if_needed()
-        for width in WIDTHS:
-            await page.set_viewport_size({"width": width, "height": 900})
-            await page.wait_for_timeout(100)
-            await page.screenshot(path=folder / f"settings-{width}-{scheme}.png")
-            await quality.check(page, f"fork settings {width} {scheme}", "#settings-dialog")
-        await quality.contrast(page, f"fork settings {scheme}", "#settings-dialog")
         await context.close()
     log(
         "a second worker: its line, its place in the sidebar, its row and chat; browser-shots/fork/"

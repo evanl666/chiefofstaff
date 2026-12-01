@@ -4505,12 +4505,9 @@ class Runtime:
 
     def yolo(self, row: dict) -> bool:
         """Whether this worker acts without permission checks (a session choice, else Settings).
-        Never while it is in a shepherd step: its checks apply then, whatever its mode."""
+        Never while it is in a shepherd step: its checks apply then, whatever its mode. A turn
+        Autopilot continued is as the worker's own mode has it (since 0.1.65)."""
         if row["role"] == WORKER and self.shepherd.marked(row["id"]):
-            return False
-        if row["role"] == WORKER and self.autopilot.origins.asks_first(row["id"]):
-            # A turn Autopilot continued, with *workers ask first* on: the Ask-first checks,
-            # whatever the owner's mode, until the owner writes to it in the page.
             return False
         return self.yolo_choice(row)
 
@@ -4973,7 +4970,7 @@ class Runtime:
                 notes=self.cache_plan(row).notes if sandbox else [],
                 held=self.held_shown(row) if sandbox else None,
             )
-        if row["role"] == ROUTER and settings.fork_busy:
+        if row["role"] == ROUTER:
             prompt = prompts.with_fork_rule(prompt)
         if row["role"] == ROUTER and settings.send_to_chief:
             prompt = prompts.with_send_rule(prompt)
@@ -5100,12 +5097,12 @@ class Runtime:
         router = row["role"] == ROUTER
         on = self.agents_on() if router else []
         kept = router and self.shepherd.on()
-        forks = router and self.store.settings().fork_busy
+        forks = router
         if on or kept or forks:
             # Its spawn_worker names the agents on (as without them otherwise); with Prepared
             # for you on, spawn_worker and message_session take a PR to keep moving; with second
-            # workers on (forks.py), spawn_worker can start from a related worker's conversation
-            # (fork_of) and message_session can keep a new task for a busy worker.
+            # workers (forks.py, always on), spawn_worker can start from a related worker's
+            # conversation (fork_of) and message_session can keep a new task for a busy worker.
             chooses = bool(on) and agents.router_chooses(self.store)
             copilot = agents.copilot_on(self.store)
             variants = {
@@ -7547,14 +7544,7 @@ class Runtime:
         what waited for its new session (sent while its sandbox went on) goes to it there."""
         note, self.states[session_id].after_refresh = self.states[session_id].after_refresh, ""
         waited = self.states[session_id].confined
-        reopen, self.states[session_id].reopen_asking = self.states[session_id].reopen_asking, False
         await self.detach(session_id)
-        if reopen:
-            # Held for Autopilot's origin (Delivery.held_to_ask_first): its process ends, and
-            # the next opens asking first.
-            backend, _ = self.connection(self.agent(session_id))
-            if retire := getattr(backend, "retire", None):
-                await retire(session_id)
         row = self.store.find_session(session_id)
         if waited and not note and row and not row["closed_at"]:
             self.background(self.delivery.resume(session_id))
@@ -7576,7 +7566,6 @@ class Runtime:
         state = self.states[session_id]
         state.stale = False
         state.confined = False  # Its next connection is sandboxed from the start.
-        state.reopen_asking = False  # Its next connection opens asking first if it must.
         state.after_refresh = ""  # The next connection has the new options from the start.
         state.steps.clear()  # A disconnected session is in no step.
         state.mcp_calls.clear()
@@ -13017,8 +13006,6 @@ class Runtime:
         if old.worker_sandbox and not new.worker_sandbox:
             # Without the sandbox nothing waits for its folder's settings: held ones go on.
             self.background(self.release_unguarded())
-        if old.fork_busy != new.fork_busy:
-            await self.refresh(ROUTER)  # Its rule and same_worker, from its next turn.
         if self.agents and (
             old.worker_sandbox != new.worker_sandbox or old.worker_yolo != new.worker_yolo
         ):

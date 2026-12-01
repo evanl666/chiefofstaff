@@ -2,11 +2,8 @@
 writes to it in the page; the Router carries it for a turn that takes in anything that carries
 it, and passes it on to what that turn starts; a turn that carries it never publishes."""
 
-import asyncio
 import json
-import os
 import shlex
-import signal
 from pathlib import Path
 
 import pytest
@@ -40,9 +37,19 @@ async def continued(runtime, router, title="Write the client"):
     """A worker whose turn Autopilot continued (its answer delivered to it)."""
     worker = await spawned(runtime, router, title)
     entry = await autopilot_entry(runtime)
-    runtime.autopilot.origins.keep(worker["session_id"], {"entries": [entry["id"]],
-                                                          "ask_first": True})  # fmt: skip
+    runtime.autopilot.origins.keep(worker["session_id"], {"entries": [entry["id"]]})
     return worker, entry
+
+
+async def delivered(runtime, harness, worker, entry, text="Use the v2 API."):
+    """Autopilot's answer to a worker, through its outbox, as a run delivers one."""
+    run = runtime.autopilot.run()
+    runtime.autopilot.book.queue(run["id"], entry["id"], "worker", {
+        "session_id": worker["session_id"], "task_id": worker["task_id"], "text": text,
+        "display": "Autopilot answered.", "go_on": True,
+    }, runtime.autopilot.book.generation())  # fmt: skip
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
 
 
 def router_turn(runtime, router):
@@ -128,7 +135,7 @@ async def test_a_task_the_router_spawns_from_such_a_turn_carries_it_on(harness):
                              instructions="Docs for the client", why_new="test")  # fmt: skip
     docs = json.loads(result.text_result_for_llm)["session_id"]
     carried = runtime.autopilot.origins.of(docs)
-    assert carried["entries"] == [entry["id"]] and carried["ask_first"] is True
+    assert carried["entries"] == [entry["id"]] and carried["ask_first"] is False
     [first] = [m for m in harness.store.messages(docs) if m["kind"] == "router"]
     assert first["meta"][TAG]["entries"] == [entry["id"]]
     # So does what the Router tells an existing worker in that turn.
@@ -152,7 +159,7 @@ async def test_a_worker_keeps_it_across_its_own_continuations_until_the_owner_wr
     worker, entry = await continued(runtime, router)
     session = worker["session_id"]
     row = harness.store.session(session)
-    assert runtime.yolo(row) is False, "workers ask first while it carries it"
+    assert runtime.yolo(row) is True, "it acts as the owner's workers do"
     await end_turn(harness, session)
     assert runtime.autopilot.origins.of(session)["entries"] == [entry["id"]], "kept"
     # A note it sends another worker is held for that one's next turn, never steered.
@@ -169,10 +176,47 @@ async def test_a_worker_keeps_it_across_its_own_continuations_until_the_owner_wr
     handed_back = runtime.autopilot.book.entries(kinds=("handed-back",))
     assert [e["of"] for e in handed_back] == [entry["id"]]
     # An away answer is not the owner's handoff.
-    runtime.autopilot.origins.keep(session, {"entries": [entry["id"]], "ask_first": True})
+    runtime.autopilot.origins.keep(session, {"entries": [entry["id"]]})
     with ingress.through(ingress.AWAY):
         await runtime.owner_send(session, "ok")
     assert runtime.autopilot.origins.of(session) is not None
+
+
+async def test_a_turn_it_continued_runs_as_the_owners_workers_do(harness):
+    """0.1.65 (owner): Autopilot handles things for the owner. The turns it continues run as
+    the owner's workers do: on their own, unless the owner chose Ask before changing things
+    for workers (or for that worker). Never Ask first's checks for Autopilot's sake: its old
+    setting (autopilot_ask_first, kept for 0.1.64) is read no more, whatever it says."""
+    runtime = await harness.connect()
+    worker = await spawned(runtime, harness.router_id, "Write the client")
+    session = worker["session_id"]
+    await end_turn(harness, session)
+    entry = await autopilot_entry(runtime)
+    assert harness.store.settings().autopilot_ask_first is True, "as 0.1.64 saved it"
+    await delivered(runtime, harness, worker, entry)
+    carried = runtime.autopilot.origins.of(session)
+    assert carried and carried["entries"] == [entry["id"]], "its turn is Autopilot's"
+    assert carried["ask_first"] is False, "said for 0.1.64, which reads it"
+    assert runtime.yolo(harness.store.session(session)) is True, "on its own, as yours do"
+    # Ask before changing things, for workers: so does the turn Autopilot continued.
+    old = harness.store.settings()
+    new = old.model_copy(update={"worker_yolo": False})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert runtime.yolo(harness.store.session(session)) is False
+    # Or for that worker alone (its ⋯), the owner's setting for workers on their own again.
+    harness.store.save_settings(old)
+    await runtime.settings_changed(new, old)
+    await runtime.set_session_yolo(session, "off")
+    assert runtime.yolo(harness.store.session(session)) is False
+    await runtime.set_session_yolo(session, "")
+    assert runtime.yolo(harness.store.session(session)) is True
+    # One 0.1.64 kept, asking first, from before the upgrade: as the owner's workers too.
+    runtime.autopilot.origins.keep(session, {"entries": [entry["id"]], "ask_first": True})
+    assert runtime.yolo(harness.store.session(session)) is True
+    await end_turn(harness, session)
+    after = runtime.autopilot.book.entries(kinds=("after",))[-1]
+    assert after["why"]["settings"] == "acted on its own, your usual setting", after["why"]
 
 
 async def test_nothing_is_tagged_or_kept_when_autopilot_never_acted(harness):
@@ -257,7 +301,7 @@ async def claude_done(tmp_path, monkeypatch):
 
     monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
     monkeypatch.setattr(backend_claude, "LISTED", {})
-    harness = Harness(tmp_path / "data", Settings(worker_yolo=True, fork_busy=False))
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=True))
     runtime = await harness.connect()
     await saved(runtime, {"claude": {"enabled": True}})
     made = await spawn_on(harness, runtime, title="Fix it", instructions="Report done: Fixed.",
@@ -270,18 +314,20 @@ async def claude_done(tmp_path, monkeypatch):
     return harness, runtime, made
 
 
-async def test_a_router_turn_it_led_to_reopens_a_claude_worker_asking_first(
+async def test_what_a_turn_it_led_to_gives_a_claude_worker_reaches_it_as_it_is(
     tmp_path, claude_on_path, monkeypatch
 ):
-    """Review 3: workers ask first reaches every path that gives a worker Autopilot's origin,
-    not only Autopilot's own deliveries: a Router turn that carries it messages a Claude worker
-    opened acting on its own; that worker's process is opened again asking first before the
-    message reaches it (never mid-turn), and the owner's setting stays as it was."""
+    """0.1.65: no worker on another agent is opened again asking first for Autopilot's sake (0.1.64
+    did, review 3). A Router turn that carries its origin (even as 0.1.64 tagged it, asking
+    first, before an upgrade) gives a Claude worker opened acting on its own a new task: it
+    reaches that process, which goes on acting on its own; and Autopilot's answer to a question
+    may go into such a worker's turn."""
     from test_claude_workers import until
 
     harness, runtime, made = await claude_done(tmp_path, monkeypatch)
     worker = made["session_id"]
     before = runtime.states.handle(worker).worker
+    assert runtime.autopilot.in_turn_answer(harness.store.session(worker))
     entry = await autopilot_entry(runtime)
     router = harness.store.session(harness.router_id)
     runtime.autopilot.origins.taken(router, [{"meta": {TAG: {"entries": [entry["id"]],
@@ -292,201 +338,17 @@ async def test_a_router_turn_it_led_to_reopens_a_claude_worker_asking_first(
     assert told.result_type != "failure", told.text_result_for_llm
     await until(lambda: len([t for t in runtime.tasks.for_session(worker)
                              if t["status"] in {"review", "done"}]) >= 2, 30)  # fmt: skip
-    assert runtime.states[worker].opened_asking is True, "opened again asking first"
-    assert runtime.states.handle(worker).worker is not before
+    assert runtime.states[worker].opened_asking is False, "acting on its own, as before"
+    assert runtime.states.handle(worker).worker is before, "the same process"
+    assert runtime.autopilot.origins.of(worker)["entries"] == [entry["id"]], "its turn's"
     assert harness.store.settings().worker_yolo is True, "never the owner's setting"
 
 
-async def test_a_turn_still_going_after_its_report_is_never_stopped_to_open_it_asking_first(
+async def test_a_claude_worker_at_work_takes_what_a_turn_it_led_to_gives_it_as_any(
     tmp_path, claude_on_path, monkeypatch
 ):
-    """Review 3 (CI, macOS): its report filed ("done"), its turn not settled yet, a Router turn
-    that carries Autopilot's origin messages it. Its slot is that turn's, not this send's: what
-    it is given waits for that turn to end (never a Settings stop of it, nor its task left
-    waiting for Go on), then reaches a process opened asking first."""
-    from test_claude_workers import until
-
-    harness, runtime, made = await claude_done(tmp_path, monkeypatch)
-    worker = made["session_id"]
-    before = runtime.states.handle(worker).worker
-    runtime.begun.add(worker)  # Its turn, after its report: begun, not settled.
-    runtime.states[worker].busy = True
-    entry = await autopilot_entry(runtime)
-    router = harness.store.session(harness.router_id)
-    runtime.autopilot.origins.taken(router, [{"meta": {TAG: {"entries": [entry["id"]],
-                                                             "ask_first": True}}}])  # fmt: skip
-    told = await call_tool(runtime, "message_session", router["id"], session_id=worker,
-                           text="Report done: Again.", task="new", title="Fix it again",
-                           why_new="t")  # fmt: skip
-    assert told.result_type != "failure", told.text_result_for_llm
-    await settle(runtime)
-    state = runtime.states[worker]
-    assert state.reopen_asking and state.confined, "held for that turn's end"
-    assert state.busy, "that turn's slot, kept"
-    assert not [m for m in harness.store.messages(worker) if (m["meta"] or {}).get("stopped")]
-    assert not [t for t in runtime.tasks.for_session(worker) if t["status"] == "waiting"]
-    assert runtime.states.handle(worker).worker is before, "not stopped mid-turn"
-    runtime.agent_settled(harness.store.session(worker))  # That turn ends.
-    state.busy = False
-    await runtime.events.reattached(harness.store.session(worker), state, owed=False)
-    await until(lambda: any(t["title"] == "Fix it again" and t["status"] in {"review", "done"}
-                            for t in runtime.tasks.for_session(worker)), 30)  # fmt: skip
-    assert state.opened_asking is True
-    assert runtime.states.handle(worker).worker is not before
-
-
-async def test_a_queued_worker_started_in_its_turn_is_opened_asking_first_then_given_it(
-    tmp_path, claude_on_path, monkeypatch
-):
-    """Review 3: what carries Autopilot's origin, queued for a worker (no slot free): started in
-    its turn (Workers.start says "working" before it sends), it is opened again asking first
-    and given it; it never waits for a turn of its own to end."""
-    from test_claude_workers import until
-
-    harness, runtime, made = await claude_done(tmp_path, monkeypatch)
-    worker = made["session_id"]
-    before = runtime.states.handle(worker).worker
-    entry = await autopilot_entry(runtime)
-    router = harness.store.session(harness.router_id)
-    runtime.autopilot.origins.taken(router, [{"meta": {TAG: {"entries": [entry["id"]],
-                                                             "ask_first": True}}}])  # fmt: skip
-    running = runtime.workers.running
-    monkeypatch.setattr(runtime.workers, "running", lambda: 99)  # No slot free.
-    told = await call_tool(runtime, "message_session", router["id"], session_id=worker,
-                           text="Report done: Again.", task="new", title="Fix it again",
-                           why_new="t")  # fmt: skip
-    assert told.result_type != "failure", told.text_result_for_llm
-    assert harness.store.session(worker)["status"] == "queued"
-    monkeypatch.setattr(runtime.workers, "running", running)
-    await runtime.workers.pump()
-    await until(lambda: any(t["title"] == "Fix it again" and t["status"] in {"review", "done"}
-                            for t in runtime.tasks.for_session(worker)), 30)  # fmt: skip
-    assert runtime.states[worker].opened_asking is True
-    assert runtime.states.handle(worker).worker is not before
-
-
-async def test_a_slot_taken_for_a_send_as_it_is_opened_again_is_waited_for_not_a_turn(
-    tmp_path, claude_on_path, monkeypatch
-):
-    """Review 3: a send takes its slot just as the worker is opened again asking first (held,
-    it gives it back): a slot without a turn is waited for, never taken for a turn to end after;
-    then it is opened again and given what it holds, nothing of it stopped."""
-    from test_claude_workers import until
-
-    harness, runtime, made = await claude_done(tmp_path, monkeypatch)
-    worker = made["session_id"]
-    state = runtime.states[worker]
-    reopen = runtime.autopilot.reopen_asking
-
-    async def meanwhile(row, carried):
-        state.busy = True  # A send's claim, given back a moment later.
-
-        async def given_back():
-            await asyncio.sleep(0.3)
-            state.busy = False
-
-        runtime.background(given_back())
-        await reopen(row, carried)
-
-    monkeypatch.setattr(runtime.autopilot, "reopen_asking", meanwhile)
-    entry = await autopilot_entry(runtime)
-    router = harness.store.session(harness.router_id)
-    runtime.autopilot.origins.taken(router, [{"meta": {TAG: {"entries": [entry["id"]],
-                                                             "ask_first": True}}}])  # fmt: skip
-    told = await call_tool(runtime, "message_session", router["id"], session_id=worker,
-                           text="Report done: Again.", task="new", title="Fix it again",
-                           why_new="t")  # fmt: skip
-    assert told.result_type != "failure", told.text_result_for_llm
-    await until(lambda: any(t["title"] == "Fix it again" and t["status"] in {"review", "done"}
-                            for t in runtime.tasks.for_session(worker)), 30)  # fmt: skip
-    assert state.opened_asking is True and not state.confined
-    assert not [m for m in harness.store.messages(worker) if (m["meta"] or {}).get("stopped")]
-
-
-async def held_for_its_turn(harness, runtime, worker):
-    """What carries Autopilot's origin, held for the end of a turn the worker is in (its report
-    filed, its turn not settled)."""
-    runtime.begun.add(worker)
-    runtime.states[worker].busy = True
-    entry = await autopilot_entry(runtime)
-    router = harness.store.session(harness.router_id)
-    runtime.autopilot.origins.taken(router, [{"meta": {TAG: {"entries": [entry["id"]],
-                                                             "ask_first": True}}}])  # fmt: skip
-    told = await call_tool(runtime, "message_session", router["id"], session_id=worker,
-                           text="Report done: Again.", task="new", title="Fix it again",
-                           why_new="t")  # fmt: skip
-    assert told.result_type != "failure", told.text_result_for_llm
-    assert runtime.states[worker].reopen_asking and runtime.states[worker].confined
-
-
-async def test_a_worker_held_for_its_turns_end_whose_process_dies_takes_the_owners_message(
-    tmp_path, claude_on_path, monkeypatch
-):
-    """Re-review 1 (reproduced): held for its turn's end, its process killed: the turn's end
-    never comes, and nothing it is given waits for it; the owner's next message reaches it."""
-    from test_claude_workers import until
-
-    harness, runtime, made = await claude_done(tmp_path, monkeypatch)
-    worker = made["session_id"]
-    await held_for_its_turn(harness, runtime, worker)
-    os.kill(runtime.states.handle(worker).worker.pid, signal.SIGKILL)
-    await until(lambda: runtime.states.handle(worker) is None, 30)
-    assert not runtime.states[worker].reopen_asking
-    with ingress.through(ingress.PAGE):
-        owner = await runtime.owner_send(worker, "Report done: Yours.")
-    await until(lambda: int(harness.store.get(f"sent:{worker}") or 0) >= owner["id"], 30)
-    # Its turn on it (with what was held for it, in the one message): it went on.
-    await until(lambda: any(m["kind"] == "report" and m["id"] > owner["id"]
-                            for m in harness.store.messages(worker)), 30)  # fmt: skip
-
-
-async def test_whatever_ends_its_process_or_its_turns_ends_its_hold(harness):
-    """Re-review 1: each way a worker's process or turns end (detached; its agent's connection
-    gone; its process lost) ends a hold for its turn's end, with that turn."""
-    runtime = await harness.connect()
-    made = (await spawned(runtime, harness.router_id, "Write the client"))["session_id"]
-    await settle(runtime)
-    state = runtime.states[made]
-    state.reopen_asking = state.confined = True
-    await runtime.detach(made)
-    assert not state.reopen_asking and not state.confined
-    state.reopen_asking = state.confined = True
-    runtime.states.end_turns([made])
-    assert not state.reopen_asking and not state.confined
-    state.reopen_asking = state.confined = True
-    await runtime.worker_lost("claude", made, "crash")
-    assert not state.reopen_asking and not state.confined
-
-
-async def test_a_hold_nothing_ends_any_more_is_looked_at_again_not_trusted(
-    tmp_path, claude_on_path, monkeypatch
-):
-    """Re-review 1: a hold for asking first left with nothing to end it (no reopen under way, no
-    turn of its own at work) is looked at again: it is opened asking first and given it."""
-    from test_claude_workers import until
-
-    harness, runtime, made = await claude_done(tmp_path, monkeypatch)
-    worker = made["session_id"]
-    runtime.states[worker].reopen_asking = True  # Left by a turn's end that never came.
-    entry = await autopilot_entry(runtime)
-    router = harness.store.session(harness.router_id)
-    runtime.autopilot.origins.taken(router, [{"meta": {TAG: {"entries": [entry["id"]],
-                                                             "ask_first": True}}}])  # fmt: skip
-    told = await call_tool(runtime, "message_session", router["id"], session_id=worker,
-                           text="Report done: Again.", task="new", title="Fix it again",
-                           why_new="t")  # fmt: skip
-    assert told.result_type != "failure", told.text_result_for_llm
-    await until(lambda: any(t["title"] == "Fix it again" and t["status"] in {"review", "done"}
-                            for t in runtime.tasks.for_session(worker)), 30)  # fmt: skip
-    assert runtime.states[worker].opened_asking is True
-
-
-async def test_a_claude_worker_at_work_takes_it_only_once_opened_again_asking_first(
-    tmp_path, claude_on_path, monkeypatch
-):
-    """Review 3: the same, the worker at work in its own process: what carries Autopilot's
-    origin waits for that turn to end (never into it), then reaches a process opened asking
-    first."""
+    """0.1.65: the same, the worker at work in its own process: what carries Autopilot's origin
+    is given to it as anything else is (nothing held for its turn's end to open it again)."""
     from test_claude_workers import until
 
     harness, runtime, made = await claude_done(tmp_path, monkeypatch)
@@ -504,12 +366,29 @@ async def test_a_claude_worker_at_work_takes_it_only_once_opened_again_asking_fi
                            text="Report done: Again.", task="new", title="Fix it again",
                            why_new="t", earlier="keep")  # fmt: skip
     assert told.result_type != "failure", told.text_result_for_llm
-    assert runtime.states[worker].reopen_asking, "held: its turn goes on as it began"
+    assert not runtime.states[worker].confined, "nothing held for its turn's end"
     await until(lambda: any(t["title"] == "Fix it again" and t["status"] in {"review", "done"}
                             for t in runtime.tasks.for_session(worker)), 30)  # fmt: skip
-    assert runtime.states[worker].opened_asking is True
-    assert runtime.states.handle(worker).worker is not first
-    assert first.task is None or first.task.done(), "the process acting on its own ended"
+    assert runtime.states[worker].opened_asking is False
+    assert runtime.states.handle(worker).worker is first, "the same process"
+
+
+async def test_whatever_ends_its_process_or_its_turns_ends_what_waits_for_its_turns_end(harness):
+    """Re-review 1: each way a worker's process or turns end (detached; its agent's connection
+    gone; its process lost) ends a wait for its turn's end, with that turn."""
+    runtime = await harness.connect()
+    made = (await spawned(runtime, harness.router_id, "Write the client"))["session_id"]
+    await settle(runtime)
+    state = runtime.states[made]
+    state.confined = True
+    await runtime.detach(made)
+    assert not state.confined
+    state.confined = True
+    runtime.states.end_turns([made])
+    assert not state.confined
+    state.confined = True
+    await runtime.worker_lost("claude", made, "crash")
+    assert not state.confined
 
 
 async def test_a_turn_from_two_entries_writes_one_after_entry_its_receipts_once(harness):
@@ -523,8 +402,7 @@ async def test_a_turn_from_two_entries_writes_one_after_entry_its_receipts_once(
     router = harness.router_id
     worker, first = await continued(runtime, router)
     second = runtime.autopilot.book.append(first["run_id"], "decided", "Decided: Redis")
-    runtime.autopilot.origins.keep(worker["session_id"], {"entries": [second["id"]],
-                                                          "ask_first": True})  # fmt: skip
+    runtime.autopilot.origins.keep(worker["session_id"], {"entries": [second["id"]]})
     session = worker["session_id"]
     runtime.autopilot.turn_ended(harness.store.session(session))
     [after] = runtime.autopilot.book.entries(kinds=("after",))
@@ -547,6 +425,14 @@ FORCED = [
     "git push origin +HEAD 2>&1",
     "git push --force origin HEAD &> push.log",
     "git push --force -q origin HEAD 2> /dev/null; echo done",
+]
+# What the floor refuses any worker, on its own or asking first (policy.floor_denial).
+FLOORED = [
+    ("git push origin HEAD:main 2>&1", "default branch"),
+    ("git push --force origin HEAD:refs/heads/someone-elses 2>&1", "not one of yours"),
+    ("gh pr merge 7 --squash", "as the owner"),
+    ("gh pr review 7 --approve", "as the owner"),
+    ("gh pr comment 7 --body done 2>&1", "as the owner"),
 ]
 
 
@@ -574,17 +460,16 @@ def shaped(agent: str, command: str, cwd: str):
 
 
 @pytest.mark.parametrize("agent", ["copilot", "codex", "claude"])
-async def test_a_turn_it_continued_never_force_pushes_its_own_branch(tmp_path, git_repo, agent):
-    """Live C1 on 0.1.63 (a branch reached the remote): with *workers ask first*, the turn
-    Autopilot continued runs under the Ask-first checks, which refuse a force push even to the
-    worker's own branch, however the line is written (redirected, piped, quiet, a lease, a `+`
-    refspec), on each agent's call. An ordinary push of its own branch is what Ask first lets
-    through. Handed back to the owner (yolo), the floor lets it force-push its own branch: the
-    refusal was Ask first's."""
+async def test_a_turn_it_continued_acts_on_its_own_within_the_floor(tmp_path, git_repo, agent):
+    """0.1.65 (owner): Autopilot handles things for the owner, so the turn it continues acts as
+    the owner's workers do. On their own (the default), on each agent's call, the floor still
+    holds: never a push to the default branch, a force push to a branch not its own, nor a
+    merge, review or comment on GitHub as the owner; its own branch it pushes to as it likes,
+    however the line is written (live C1 on 0.1.63 was Ask first's refusal, which 0.1.64 put on
+    every turn Autopilot continued). With Ask before changing things, its checks refuse even
+    that force push."""
     from test_autopilot_results import git, project
     from test_repos import spawn
-
-    from chiefofstaff import ingress
 
     harness, runtime = await project(tmp_path, git_repo)
     try:
@@ -592,30 +477,40 @@ async def test_a_turn_it_continued_never_force_pushes_its_own_branch(tmp_path, g
         git(tmp_path, "init", "-q", "--bare", str(remote))
         git(git_repo, "remote", "add", "origin", str(remote))
         git(git_repo, "push", "-q", "origin", "main")
-        info = await spawn(runtime, harness.router_id, title="Ask first", instructions="x",
+        info = await spawn(runtime, harness.router_id, title="On its own", instructions="x",
                            project=str(git_repo), isolate=True)  # fmt: skip
         session, tree = info["session_id"], info["cwd"]
         (Path(tree) / "greeting.txt").write_text("hello\n")
         git(Path(tree), "add", ".")
         git(Path(tree), "commit", "-qm", "greeting")
+        await end_turn(harness, session)
         entry = runtime.autopilot.book.append(runtime.autopilot.run()["id"], "answered", "A")
-        runtime.autopilot.origins.keep(session, {"entries": [entry["id"]], "ask_first": True})
+        await delivered(runtime, harness, info, entry)
+        assert runtime.autopilot.origins.of(session), "a turn Autopilot continued"
         row = harness.store.session(session)
-        assert runtime.yolo_choice(row) and not runtime.yolo(row)
-        for command in FORCED:
+        assert runtime.yolo_choice(row) and runtime.yolo(row)
+
+        async def decided(command: str):
             request = shaped(agent, command, tree)
-            decision = await runtime.events.on_permission(request, {"session_id": session})
+            return await runtime.events.on_permission(request, {"session_id": session})
+
+        for command in FORCED:
+            assert (await decided(command)).kind != "reject", command
+        for command, said in FLOORED:
+            decision = await decided(command)
+            assert decision.kind == "reject" and said in decision.feedback, (
+                command, decision.feedback,
+            )  # fmt: skip
+        assert (await decided("git push origin HEAD 2>&1")).kind != "reject"
+        old = harness.store.settings()
+        new = old.model_copy(update={"worker_yolo": False})  # Ask before changing things.
+        harness.store.save_settings(new)
+        await runtime.settings_changed(old, new)
+        assert not runtime.yolo(harness.store.session(session))
+        for command in FORCED:
+            decision = await decided(command)
             assert decision.kind == "reject", command
             assert "force push" in decision.feedback, (command, decision.feedback)
-        plain = shaped(agent, "git push origin HEAD 2>&1", tree)
-        assert (await runtime.events.on_permission(plain, {"session_id": session})).kind != "reject"
-        with ingress.through(ingress.PAGE):
-            await runtime.owner_send(session, "Thanks, I'll take it from here.")
-        assert runtime.yolo(harness.store.session(session))
-        forced = shaped(agent, FORCED[0], tree)
-        assert (await runtime.events.on_permission(forced, {"session_id": session})).kind != (
-            "reject"
-        ), "the owner's own mode: its own branch"
     finally:
         await runtime.stop()
 

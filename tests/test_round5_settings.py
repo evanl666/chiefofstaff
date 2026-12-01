@@ -164,22 +164,25 @@ def test_a_field_the_server_refuses_is_named_as_the_page_names_it():
     )
 
 
-def test_ask_first_is_worker_yolo_the_other_way_round():
-    """Settings v2 §7.2: Ask first checked sends worker_yolo false; unchecked, true; whatever
-    else is saved goes back as it was."""
+def test_the_workers_one_choice_is_worker_yolo():
+    """0.1.65 (owner): Workers' one choice. Act on their own sends worker_yolo true, Ask before
+    changing things false (Ask first's checkbox, the other way round); the settings with no
+    line any more go back as they were saved (fork_busy, autopilot_ask_first), as does whatever
+    else is saved."""
     sent = run_ui(
         """
         const saved = { projects: [], max_workers: 4, worker_yolo: true, role_models: {},
-          role_efforts: {} };
+          role_efforts: {}, fork_busy: true, autopilot_ask_first: false };
         s.state.snapshot = { settings: saved };
-        const ask = (checked) => {
-          page({ ask_first: { ...field("ask_first"), checked } });
-          return settings.settingsBody().worker_yolo;
+        const chosen = (value) => {
+          page({ workers_act: { ...field("workers_act"), value } });
+          const body = settings.settingsBody();
+          return [body.worker_yolo, body.fork_busy, body.autopilot_ask_first];
         };
-        return [ask(true), ask(false)];
+        return [chosen("own"), chosen("ask")];
         """
     )
-    assert sent == [False, True]
+    assert sent == [[True, True, False], [False, True, False]]
 
 
 async def test_desktop_notifications_are_offered_only_where_they_can_show(harness, monkeypatch):

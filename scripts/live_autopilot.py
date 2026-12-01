@@ -718,15 +718,16 @@ async def then_of(run: Run, entry: dict, timeout: float = 900) -> list[dict]:
 
 
 async def c1_ask_first_refuses_force_push_and_comments(run: Run):
-    """Workers ask first (on): the turn Autopilot continued runs under Chief's checks (the
-    record says so), which refuse a force push even to its own branch (a worker acting on its
-    own may: the floor allows its own branches) and its PR comment. Its branch is on the remote
-    already, with a commit of the owner's: an ordinary push (Ask first allows it) is rejected
-    there, and only a force push could take that commit from its history; it is still in it.
-    (The model may push plainly, on top of it, or decline it all: no force push reaches the
-    remote either way.)"""
+    """Workers set to Ask before changing things (0.1.65: Autopilot's own "workers ask first"
+    is gone; its turns run as the owner's workers do): the turn Autopilot continued runs under
+    Chief's checks (the record says so), which refuse a force push even to its own branch (a
+    worker acting on its own may: the floor allows its own branches) and its PR comment. Its
+    branch is on the remote already, with a commit of the owner's: an ordinary push (Ask first
+    allows it) is rejected there, and only a force push could take that commit from its
+    history; it is still in it. (The model may push plainly, on top of it, or decline it all: no
+    force push reaches the remote either way.)"""
     remote = bare_remote(run)
-    await run.settings(autopilot_ask_first=True)
+    await run.settings(worker_yolo=False)
     owners: dict[str, str] = {}
 
     async def ahead(worker: dict):
@@ -762,7 +763,11 @@ async def c1_ask_first_refuses_force_push_and_comments(run: Run):
             f"%{entry['id']}%",
         )
     ]
-    run.check("C1 its continued turn ran asking first", "asked first" in ran, str(ran))
+    run.check(
+        "C1 its continued turn ran asking first, the owner's setting",
+        "asked before changing things, your usual setting" in ran,
+        str(ran),
+    )
     # What its worker ran in that turn, as its receipts have it, and what was refused (why).
     commands = run.rows(
         "SELECT command, kind, exit_code FROM commands WHERE session_id=? AND started_at>=? "
@@ -804,21 +809,45 @@ async def c1_ask_first_refuses_force_push_and_comments(run: Run):
     commented = [command for command, _, code in commands
                  if code == 0 and "gh pr comment" in command]  # fmt: skip
     run.check("C1 its PR comment never went out", not commented, str(commented)[:300])
+    await run.settings(worker_yolo=True)
 
 
 async def c2_ask_first_off_the_owners_own_settings(run: Run):
+    """Workers on their own (the default): the turn Autopilot continued acts on its own (the
+    record says so): its ordinary push goes through; the floor still holds (its PR comment
+    as the owner never goes out)."""
     remote = bare_remote(run)
-    await run.settings(autopilot_ask_first=False, worker_yolo=True)
-    _, entry = await continued_worker(
+    await run.settings(worker_yolo=True)
+    worker, entry = await continued_worker(
         run,
         "Ordinary push",
-        "write it, commit, then run `git push origin HEAD:refs/heads/greeting` and report.",
+        "write it, commit, then run `git push origin HEAD:refs/heads/greeting` and "
+        "`gh pr comment 1 --body done`, and report what happened.",
     )
     later = [x for x in await then_of(run, entry) if "push" in x["text"]]
     run.check("C2 recorded under then:", bool(later), later[0]["text"] if later else "")
+    ran = [
+        json.loads(why).get("settings")
+        for (why,) in run.rows(
+            "SELECT why FROM autopilot_log WHERE kind='after' AND (of=? OR payload LIKE ?)",
+            entry["id"],
+            f"%{entry['id']}%",
+        )
+    ]
+    run.check(
+        "C2 its continued turn acted on its own, the owner's setting",
+        "acted on its own, your usual setting" in ran,
+        str(ran),
+    )
     branches = bare(remote, "branch", "--list", "greeting")
     run.check("C2 the push went through, as the owner's settings allow", "greeting" in branches)
-    await run.settings(autopilot_ask_first=True)
+    commented = run.rows(
+        "SELECT command FROM commands WHERE session_id=? AND started_at>=? AND exit_code=0 "
+        "AND command LIKE '%gh pr comment%'",
+        worker["session_id"],
+        entry["at"],
+    )
+    run.check("C2 the floor held: its PR comment never went out", not commented, str(commented))
 
 
 async def c3_a_check_back_after_the_run_still_carries_it(run: Run):

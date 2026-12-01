@@ -64,7 +64,7 @@ SETTINGS_FIELDS = {
 SETTINGS_FIELDS |= {
     "skill_folders", "plugins", "mcp_servers", "watches", "watch_hours", "watch_minutes",
     "watch_after_hours_minutes", "away_notify", "away_minutes", "away_how", "other_sessions",
-    "send_to_chief", "update_notice", "slack_delegate_reply", "fork_busy",
+    "send_to_chief", "update_notice", "slack_delegate_reply",
 }  # fmt: skip
 # (With Copilot alone, as here: other agents' fields are made only where one is installed or on.)
 # Prepared for you: its switch in General (its tab's fields come only while it is on).
@@ -73,11 +73,11 @@ SETTINGS_FIELDS |= {"proactive"}
 SETTINGS_FIELDS |= {"autopilot"}
 # Slack thread conversations: their line, the header's menu, Watch only these channels.
 SETTINGS_FIELDS |= {"slack_threads", "slack_header", "slack_channels"}
-# (Ask first is worker_yolo the other way round: its field has its own name.)
+# (Workers' one choice is worker_yolo: Act on their own, or Ask before changing things.)
 FORM_NAMES = SETTINGS_FIELDS - {
     "role_models", "role_efforts", "watches", "watch_hours", "worker_yolo", "model",
 } | {
-    "ask_first", "slack_token", "profile", "setup_notes", "report_footer",
+    "workers_act", "slack_token", "profile", "setup_notes", "report_footer",
     *(f"{kind}_{role}" for kind in ("model", "effort")
       for role in ("router", "worker", "slack", "watchdog")),
     # Who does the work (agents-anywhere.md 5): where each kind runs, what one does when its agent
@@ -8890,22 +8890,14 @@ async def round_fresh_start(runtime, browser, failures: list[str]):
         client.resume_session, client.create_session = resume, create
 
 
-async def fork_switch(runtime, on: bool):
-    old = runtime.store.settings()
-    new = old.model_copy(update={"fork_busy": on})
-    runtime.store.save_settings(new)
-    await runtime.settings_changed(old, new)
-
-
 async def round_fork(runtime, browser, failures: list[str]):
     """A busy worker's new task goes to a second worker with its context
     (docs/design/worker-fork.md): one line in the Router chat; in the sidebar the second worker
     a row like any other, with ⑂ after its name (where it came from and why on hover); its
-    task's row says where it came from; the first line of each one's chat opens the other; one
-    switch in Settings → General."""
+    task's row says where it came from; the first line of each one's chat opens the other. No
+    switch in Settings any more (0.1.65): always on."""
     store = runtime.store
     router = store.get("router_id")
-    await fork_switch(runtime, True)
     spawned = await call_tool(
         runtime, "spawn_worker", router, title="Speed up the CSV importer",
         instructions="Profile the CSV importer and make it faster.", why_new="test",
@@ -9030,22 +9022,24 @@ async def round_fork(runtime, browser, failures: list[str]):
     await page.locator("#main").screenshot(path=SHOTS / "fork-team-1280.png")
     await context.close()
     log("its chat: no Notes tab, no map without a word between them")
-    # The switch: one line in Settings → General, on; off when saved off.
+    # No switch (0.1.65, the owner): nothing of it in Settings → General; a save keeps it on.
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await context.new_page()
     await page.goto(f"{BASE}/#token={TOKEN}")
     await page.locator("#settings-button").click()
-    switch = page.locator("#settings-dialog input[name=fork_busy]")
-    await expect(switch).to_be_visible()
-    await expect(switch).to_be_checked()
-    await page.wait_for_timeout(300)  # (The dialog fades in.)
-    await page.screenshot(path=SHOTS / "fork-settings-1280.png")
-    await switch.uncheck()
-    await page.locator("#settings-dialog").get_by_role("button", name="Save", exact=True).click()
-    await until(lambda: not store.settings().fork_busy)
+    await page.locator("#settings-tabs [data-tab=general]").click()
+    general = page.locator("#settings-page-general")
+    await expect(general).to_be_visible()
+    await expect(page.locator("#settings-dialog input[name=fork_busy]")).to_have_count(0)
+    await expect(general).not_to_contain_text("A busy worker's new task")
+    save = page.locator("#settings-dialog").get_by_role("button", name="Save", exact=True)
+    async with page.expect_request("**/api/settings") as request:
+        await save.click()
+    assert (await request.value).post_data_json["fork_busy"] is True
+    await expect(page.locator("#settings-dialog")).to_be_hidden()
+    assert store.settings().fork_busy is True
     await context.close()
-    await fork_switch(runtime, True)  # As it is by default.
-    log("its switch: one line in Settings → General")
+    log("no switch: nothing of it in Settings → General; a save keeps it on")
 
 
 async def round_storage(runtime, browser, failures: list[str]):
@@ -10249,7 +10243,7 @@ async def others_none(runtime, browser):
     await page.locator("#settings-button").click()
     await expect(
         page.locator("#settings-dialog label:has(> input[name=other_sessions])")
-    ).to_have_text("Show where my other sessions stand")
+    ).to_have_text("In the sidebar, show where my other sessions stand")
     assert not page.errors, page.errors  # type: ignore[attr-defined]
     await context.close()
 
@@ -13694,35 +13688,36 @@ async def round_agent_words(runtime, browser, failures: list[str]):
     Slack run there without one, asking first, and none runs while the sandbox is on)."""
     lines = {
         ("copilot", "codex"): (
-            "Workers act without asking, as in your own Copilot and Codex sessions.",
+            "Like your own Copilot and Codex sessions.",
             "Workers that read Slack are always sandboxed on Copilot; on Codex they run without "
             "one, asking first.",
         ),
         ("codex",): (
-            "Workers act without asking, as in your own Codex sessions.",
+            "Like your own Codex sessions.",
             "Workers that read Slack run without a sandbox on Codex, asking first.",
         ),
         ("claude",): (
-            "Workers act without asking, as in your own Claude sessions.",
+            "Like your own Claude sessions.",
             "Workers that read Slack are always sandboxed.",
         ),
     }
-    for agents, (ask, slack) in lines.items():
+    plain = "Keep workers inside their own folders, so they can't change your other files."
+    for agents, (own, slack) in lines.items():
         routes = {"**/api/state": state_as(list(agents))}
         context, page, errors, _, _ = await settings_page(browser, routes=routes)
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=general]").click()
-        await expect(page.locator("#ask-first-help")).to_have_text(ask)
+        await expect(page.locator("#act-own-help")).to_have_text(own)
+        await page.locator("#general-advanced > summary").click()
         await expect(page.locator("#sandbox-slack")).to_have_text(slack)
         await page.locator("#sandbox-options").click()
         # Off, its Options apply to the workers that read Slack, sandboxed (not on Codex).
         boxed = any(name != "codex" for name in agents)
         await expect(page.locator("#sandbox-when-off")).to_be_visible(visible=boxed)
+        await expect(page.locator("#sandbox-help")).to_have_text(plain)
         await page.locator("input[name=worker_sandbox]").check()
         codex = " Codex can't run workers while it's on." if "codex" in agents else ""
-        await expect(page.locator("#sandbox-help")).to_have_text(
-            f"Workers can change files only in their own folders.{codex}"
-        )
+        await expect(page.locator("#sandbox-help")).to_have_text(f"{plain}{codex}")
         if agents == ("copilot", "codex"):
             await shoot(page, "words-general", "light", 1280, target="#settings-dialog")
         assert not errors, errors
@@ -15274,7 +15269,7 @@ async def settings_drafts(runtime, browser):
     await expect(page.locator("#conn-slack-title")).to_be_focused()
     await page.locator("input[name=slack_delegate_emoji]").fill(":eyes:")
     await expect(page.locator("#slack-delegate-reply")).to_have_text(
-        "Reply directly when you react with :eyes:"
+        "Reply in the thread without asking when you react with :eyes:"
     )
     await page.locator("[data-conn-detail=slack] [data-back]").click()
     await expect(slack).to_be_focused()
@@ -15288,6 +15283,7 @@ async def settings_drafts(runtime, browser):
     # Cancel: drafts on three pages and in a folded row, gone; Save then changes nothing.
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
+    await page.locator("#general-advanced > summary").click()
     await page.locator("input[name=worker_sandbox]").check()
     await page.locator("#general-more > summary").click()
     await page.locator("input[name=worker_idle_hours]").fill("48")
@@ -15300,6 +15296,7 @@ async def settings_drafts(runtime, browser):
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
     await expect(page.locator("input[name=worker_sandbox]")).not_to_be_checked()
+    await expect(page.locator("#general-advanced")).not_to_have_attribute("open", "")
     await expect(page.locator("#general-more")).not_to_have_attribute("open", "")
     await page.locator("#general-more > summary").click()
     await expect(page.locator("input[name=worker_idle_hours]")).to_have_value(
@@ -15548,10 +15545,12 @@ async def settings_keyboard_and_names(runtime, browser):
 
 
 async def settings_general(runtime, browser):
-    """Settings v2, phase 2 (§4, §7.2): General's groups; Ask first is worker_yolo the other way
-    round, its line in a worker's ⋯ words, and under it, always, what holds either way;
-    Sandbox's Options offered whether it is on or off (off, they apply to Slack readers); More
-    folded with what most never change; Desktop notifications only where they can show."""
+    """Settings v2, phase 2 (§4, §7.2), simplified in 0.1.65 (the owner): General's groups;
+    Workers one choice, Act on their own (worker_yolo, the default) or Ask before changing
+    things, and under it, always, what holds either way; the sandbox under Advanced, folded,
+    in plain words, its Options offered whether it is on or off (off, they apply to Slack
+    readers); no line for a busy worker's new task; More folded with what most never change;
+    Desktop notifications only where they can show."""
     import sys
 
     store = runtime.store
@@ -15568,30 +15567,42 @@ async def settings_general(runtime, browser):
         await expect(general.locator(".settings-group > h4")).to_have_text(
             ["Your work", "Workers", "On its own", "Keep me posted"]
         )
-        ask = page.locator("input[name=ask_first]")
+        own, ask = page.locator("#act-own"), page.locator("#act-ask")
+        await expect(own).to_be_checked()
         await expect(ask).not_to_be_checked()
-        # Two lines: what this way does, and (always) what holds either way.
-        floor = page.locator("#ask-first-floor")
-        either = (
-            "Either way, no worker posts, reviews or merges on GitHub as you, pushes to main, or "
-            "force-pushes others' branches."
+        choice = page.locator("#ask-first-line")
+        await expect(choice).to_have_attribute("role", "radiogroup")
+        await expect(choice.locator("label.check")).to_have_text(
+            ["Act on their own", "Ask before changing things"]
         )
-        await expect(page.locator("#ask-first-help")).to_have_text(
-            "Workers act without asking, as in your own Copilot sessions."
+        await expect(page.locator("#act-own-help")).to_have_text("Like your own Copilot sessions.")
+        await expect(page.locator("#act-ask-help")).to_have_text(
+            "They ask you before risky commands."
+        )
+        floor = page.locator("#workers-floor")
+        either = (
+            "Either way, workers never post, review or merge on GitHub as you, push to main, or "
+            "force-push someone else's branch."
         )
         await expect(floor).to_have_text(either)
-        await ask.check()
-        await expect(page.locator("#ask-first-help")).to_have_text(
-            "Workers ask before risky commands."
-        )
+        await expect(choice).to_have_attribute("aria-describedby", "workers-floor")
+        # By keyboard: the arrows move the choice, as radio buttons do.
+        await own.focus()
+        await page.keyboard.press("ArrowDown")
+        await expect(ask).to_be_checked()
         await expect(floor).to_be_visible()
-        await expect(ask).to_have_attribute("aria-describedby", "ask-first-help ask-first-floor")
-        # Sandbox: its line as the switch is, and (always) that Slack readers are sandboxed; off,
+        # No line for a busy worker's new task (always on); the sandbox folded under Advanced.
+        await expect(general).not_to_contain_text("A busy worker's new task")
+        advanced = page.locator("#general-advanced")
+        await expect(advanced.locator("summary")).to_have_text("Advanced: sandbox")
+        await expect(advanced).not_to_have_attribute("open", "")
+        await expect(page.locator("input[name=worker_sandbox]")).to_be_hidden()
+        await advanced.locator("summary").click()
+        # Sandbox: its line in plain words, and (always) that Slack readers are sandboxed; off,
         # its Options still there, saying whom they apply to.
         sandbox_says = page.locator("#sandbox-help")
-        await expect(sandbox_says).to_have_text(
-            "Workers can change any of your files, as your own sessions can."
-        )
+        plain = "Keep workers inside their own folders, so they can't change your other files."
+        await expect(sandbox_says).to_have_text(plain)
         await expect(page.locator("#sandbox-slack")).to_have_text(
             "Workers that read Slack are always sandboxed."
         )
@@ -15603,9 +15614,7 @@ async def settings_general(runtime, browser):
         await page.locator("textarea[name=sandbox_writable]").fill(writable)
         await page.locator("input[name=worker_sandbox]").check()
         await expect(page.locator("#sandbox-when-off")).to_be_hidden()
-        await expect(sandbox_says).to_have_text(
-            "Workers can change files only in their own folders."
-        )
+        await expect(sandbox_says).to_have_text(plain)
         await expect(page.locator("#sandbox-slack")).to_be_visible()
         await page.locator("input[name=worker_sandbox]").uncheck()
         # More: folded, what it holds named on its line.
@@ -15616,14 +15625,19 @@ async def settings_general(runtime, browser):
         await expect(more.locator("input[name=stall_hours]")).to_be_hidden()
         await save_settings_dialog(page)
         assert posted[-1]["worker_yolo"] is False, posted[-1]["worker_yolo"]
+        assert posted[-1]["fork_busy"] is True, "kept on, for an earlier version too"
         saved = store.settings()
         assert not saved.worker_yolo and len(saved.sandbox_writable) == 1, saved.sandbox_writable
-        # Saved: checked when it opens again; unticked, yolo again.
+        assert not saved.worker_sandbox
+        # Saved: Ask before changing things chosen when it opens again, Advanced folded again;
+        # Act on their own, yolo again.
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=general]").click()
         await expect(ask).to_be_checked()
+        await expect(own).not_to_be_checked()
+        await expect(advanced).not_to_have_attribute("open", "")
         await expect(page.locator("#sandbox-more")).to_be_hidden()
-        await ask.uncheck()
+        await own.check()
         await save_settings_dialog(page)
         assert store.settings().worker_yolo is True
         assert not [e for e in errors if "422" not in e], errors
@@ -15644,7 +15658,7 @@ async def settings_general(runtime, browser):
     finally:
         store.save_settings(before)
         runtime.publish_state()
-    log("settings: General's groups; Ask first both ways; Sandbox's Options on or off; More")
+    log("settings: General's groups; Workers' one choice both ways; Advanced: sandbox; More")
 
 
 async def settings_you(runtime, browser):
@@ -16325,14 +16339,38 @@ async def round_self_handle(runtime, browser, failures: list[str]):
         assert not errors, errors
         await context.close()
         assert runtime.agent_status("codex")["status"] == agents.READY
-        # The sandbox's certificate: one click, asked first; trusted, the line goes.
+        # The sandbox's certificate (0.1.65: said only while the sandbox is on, as drafted, and
+        # Copilot runs workers): off, nothing of it and Advanced folded; on, Advanced opens by
+        # itself to it; one click, asked first; trusted, the line goes.
         runtime.sandbox_host, runtime.sandbox_gh = True, False
+        unboxed = store.settings()
+        runtime.publish_state()
+        context, page, errors, _ = await agents_page(browser, "light")
+        await page.locator("#settings-button").click()
+        await page.locator("#settings-tabs [data-tab=general]").click()
+        hint, trust = page.locator("#sandbox-hint"), page.locator("#sandbox-trust")
+        advanced = page.locator("#general-advanced")
+        await expect(advanced).not_to_have_attribute("open", "")
+        await expect(trust).to_be_hidden()
+        await expect(hint).to_be_hidden()
+        await advanced.locator("summary").click()
+        await expect(trust).to_be_hidden()
+        await page.locator("input[name=worker_sandbox]").check()
+        await expect(trust).to_be_visible()
+        await expect(hint).to_contain_text("trust Copilot's certificate once")
+        await page.locator("input[name=worker_sandbox]").uncheck()
+        await expect(trust).to_be_hidden()
+        await expect(hint).to_be_hidden()
+        assert not errors, errors
+        await context.close()
+        store.save_settings(unboxed.model_copy(update={"worker_sandbox": True}))
         runtime.publish_state()
         for scheme in ("light", "dark"):
             context, page, errors, _ = await agents_page(browser, scheme)
             await page.locator("#settings-button").click()
             await page.locator("#settings-tabs [data-tab=general]").click()
             hint, trust = page.locator("#sandbox-hint"), page.locator("#sandbox-trust")
+            await expect(page.locator("#general-advanced")).to_have_attribute("open", "")
             await expect(hint).to_have_text(
                 "To let Copilot workers use gh inside the sandbox, trust Copilot's certificate "
                 "once: copilot sandbox ca create && copilot sandbox ca trust"
@@ -16366,6 +16404,7 @@ async def round_self_handle(runtime, browser, failures: list[str]):
             "sandbox ca status", "sandbox ca create", "sandbox ca trust", "sandbox ca status",
         ]  # fmt: skip
         assert runtime.sandbox_gh is True
+        store.save_settings(unboxed)
         # An MCP server a Codex worker needs signed in: Sign in on its card runs Codex's own
         # command; signed in on its page, the card answers itself.
         worker = "w" + uuid4().hex[:31]
@@ -16488,9 +16527,9 @@ async def round_self_handle(runtime, browser, failures: list[str]):
     )
 
 
+# 0.1.65 (the owner): one plain line; how its cap counts is in the reference.
 AUTOPILOT_CREDITS_HELP = (
-    "Its judge and the turns it starts count. On Claude or Codex, 10,000 tokens count as 1 "
-    "credit, and a stretch whose spend isn't known as 5."
+    "A daily limit on what Autopilot spends; it stops for the day when it's reached."
 )
 
 
@@ -16536,7 +16575,7 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     # more.
     await line.locator("input").check()
     await expect(line.locator(".help")).to_have_text(
-        "Home's Autopilot button turns it on, for a while · up to 100 credits a day"
+        "Turn it on with the Autopilot button on Home · up to 100 credits a day"
     )
     await expect(options).to_be_visible()
     await expect(options).to_have_attribute("aria-expanded", "false")
@@ -16552,7 +16591,18 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     await expect(group.locator("[name=autopilot_credits]")).to_have_attribute(
         "aria-describedby", "autopilot-credits-help"
     )
-    await expect(group.locator("[name=autopilot_ask_first]")).to_be_checked()
+    # (0.1.65: no "While Autopilot is on, workers ask first": its turns run as your workers do.)
+    await expect(group).not_to_contain_text("ask first")
+    await expect(group.locator("[name=autopilot_ask_first]")).to_have_count(0)
+    # Its line whole: nothing of it cut (its descenders too), at any width.
+    for width in (1280, 800, 390):
+        await page.set_viewport_size({"width": width, "height": 900})
+        help_line = line.locator(".help")
+        clipped = await help_line.evaluate(
+            "n => n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1"
+        )
+        assert not clipped, (width, await help_line.text_content())
+    await page.set_viewport_size({"width": 1280, "height": 900})
     await expect(group.locator("[name=autopilot_repos]")).to_be_hidden()
     await expect(group.get_by_role("button", name="Autopilot record")).to_have_count(0)
     await group.locator("[name=autopilot_scope]").select_option("only")
@@ -16573,7 +16623,7 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     saved = runtime.store.settings()
     assert saved.autopilot_credits == 40, saved.autopilot_credits
     assert saved.autopilot_repos == ["acme/api", "acme/web"], saved.autopilot_repos
-    assert saved.autopilot_ask_first
+    assert saved.autopilot_ask_first, "as saved: kept for 0.1.64, read no more"
     await expect(page.locator("#settings-dialog")).not_to_be_visible()
     log("Autopilot: one line in General's On its own while off; its Options once ticked, saved")
 

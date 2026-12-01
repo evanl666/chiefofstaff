@@ -22,7 +22,7 @@ from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import agents, compat
-from .autopilot.origin import TAG, merged
+from .autopilot.origin import TAG
 from .backend import (
     COPILOT_AGENT,
     NotStartedError,
@@ -512,50 +512,6 @@ class Delivery:
             not m["meta"].get("deferred") for m in self.store.prompts(session_id, after=mark)
         )
 
-    def held_to_ask_first(self, row: dict, pending: list[dict], claimed: bool) -> bool:
-        """Whether what a worker is given waits for its process to open again asking first
-        (autopilot/answers.py reopen_first): what it carries Autopilot's origin, asking first,
-        and its process (another agent's) was opened acting on its own. Not at work: opened
-        again now, then given it; at work: once its turn is over (never mid-turn). `claimed`:
-        this send took its slot (not one joining a turn); held, it gives it back."""
-        autopilot = self.runtime.autopilot
-        carried = None
-        for message in pending:
-            carried = merged(carried, message["meta"].get(TAG))
-        carried = carried or autopilot.origins.sticky.get(row["id"])
-        if not carried:
-            return False
-        state = self.states[row["id"]]
-        if state.reopen_asking:
-            job = autopilot.reopening.get(row["id"])
-            if job and not job.done():
-                self.give_back(row["id"], claimed)
-                return True  # Being opened again now.
-            # Held for its turn's end (confined, which held it until then, went with its
-            # process or that turn): looked at again as it is now.
-            state.reopen_asking = False
-        how = autopilot.reopen_first(row, carried, claimed=claimed)
-        if not how:
-            return False
-        # It carries the origin from now (its next process opens asking first: Runtime.yolo).
-        autopilot.origins.keep(row["id"], carried)
-        state.reopen_asking = True
-        self.give_back(row["id"], claimed)
-        if how == "after":
-            # Kept for its next process (Runtime.reattach, once its turn is over).
-            state.confined = state.stale = True
-            return True
-        autopilot.reopening[row["id"]] = self.runtime.background(
-            autopilot.reopen_asking(row, carried)
-        )
-        return True
-
-    def give_back(self, session_id: str, claimed: bool):
-        """A slot this send took (claimed), nothing sent: free until it is given what it holds."""
-        if claimed and self.states[session_id].busy:
-            self.states[session_id].busy = False
-            self.runtime.background(self.runtime.workers.pump())
-
     async def flush(
         self,
         session_id: str,
@@ -603,8 +559,6 @@ class Delivery:
         if worker["role"] == WORKER and await self.runtime.settings_refusal(worker):
             # No turn starts while its folder's agent settings are changed (see deliver).
             self.runtime.background(self.runtime.settings_stop(session_id))
-            return False
-        if worker["role"] == WORKER and self.held_to_ask_first(worker, pending, not joins):
             return False
         if any(TAG in message["meta"] for message in pending):
             # Messages that carry Autopilot's origin: so does the turn that takes them in.

@@ -134,31 +134,42 @@
                   <div class="control"><input id="code-folder" class="field-wide" name="code_folder" placeholder="/Users/you/workspace" autocomplete="off" aria-describedby="code-folder-help" /></div>
                 </div>
                 <div class="line-row">
-                  <div class="words"><label class="name" for="max-workers">Workers at once</label><small class="help" id="max-workers-help">More tasks wait their turn.</small></div>
+                  <div class="words"><label class="name" for="max-workers">Workers at once</label><small class="help" id="max-workers-help">Tasks beyond this wait their turn.</small></div>
                   <div class="control"><input id="max-workers" class="num" name="max_workers" type="number" min="1" max="1000" aria-describedby="max-workers-help" /></div>
                 </div>
               </div>
             </div>
+            <!-- Workers: one choice (worker_yolo: Act on their own, or Ask before changing things),
+                 what holds either way under it; the sandbox, folded under Advanced. -->
             <div class="settings-group" id="general-workers">
-              <h4>Workers</h4>
+              <h4 id="workers-title">Workers</h4>
               <div class="box">
-                <div class="line-row check-line" id="ask-first-line">
-                  <div class="words"><label class="check name"><input id="ask-first" name="ask_first" type="checkbox" aria-describedby="ask-first-help ask-first-floor" /> Ask first</label><small class="help state" id="ask-first-help"></small><small class="help" id="ask-first-floor">Either way, no worker posts, reviews or merges on GitHub as you, pushes to main, or force-pushes others' branches.</small></div>
-                </div>
-                <div class="line-row check-line" id="sandbox-line">
-                  <div class="words"><label class="check name"><input id="worker-sandbox" name="worker_sandbox" type="checkbox" aria-describedby="sandbox-help sandbox-slack sandbox-hint" /> Sandbox</label><small class="help state" id="sandbox-help"></small><small class="help" id="sandbox-slack">Workers that read Slack are always sandboxed.</small><small class="help warn" id="sandbox-hint" hidden></small><button type="button" class="link" id="sandbox-trust" hidden>Trust the sandbox's certificate</button></div>
-                  <div class="control"><button type="button" class="link options" id="sandbox-options" aria-controls="sandbox-more" aria-expanded="false" aria-label="Sandbox options">Options</button></div>
-                </div>
-                <div class="unfold" id="sandbox-more" hidden>
-                  <small class="when-off" id="sandbox-when-off">Off, these still apply to the workers that read Slack.</small>
-                  <label>
-                    <span>Also writable in the sandbox</span>
-                    <textarea name="sandbox_writable" rows="2" placeholder="One folder per line, e.g. a Copilot plugin's own folder"></textarea>
-                    <small>For tools that must write outside a worker's folders, such as a Copilot plugin hook that keeps a journal.</small>
-                  </label>
-                  <label class="check"><input name="shared_caches" type="checkbox" /> Start workers' caches from yours (read-only to them), so installs are fast</label>
+                <div class="line-row choice-line" id="ask-first-line" role="radiogroup" aria-labelledby="workers-title" aria-describedby="workers-floor">
+                  <div class="words">
+                    <label class="check name"><input id="act-own" name="workers_act" type="radio" value="own" aria-describedby="act-own-help" /> Act on their own</label><small class="help" id="act-own-help"></small>
+                    <label class="check name"><input id="act-ask" name="workers_act" type="radio" value="ask" aria-describedby="act-ask-help" /> Ask before changing things</label><small class="help" id="act-ask-help">They ask you before risky commands.</small>
+                    <small class="help floor" id="workers-floor">Either way, workers never post, review or merge on GitHub as you, push to main, or force-push someone else's branch.</small>
+                  </div>
                 </div>
               </div>
+              <details class="more-fold" id="general-advanced">
+                <summary>Advanced: sandbox</summary>
+                <div class="box">
+                  <div class="line-row check-line" id="sandbox-line">
+                    <div class="words"><label class="check name"><input id="worker-sandbox" name="worker_sandbox" type="checkbox" aria-describedby="sandbox-help sandbox-slack sandbox-hint" /> Sandbox</label><small class="help" id="sandbox-help"></small><small class="help" id="sandbox-slack">Workers that read Slack are always sandboxed.</small><small class="help warn" id="sandbox-hint" hidden></small><button type="button" class="link" id="sandbox-trust" hidden>Trust the sandbox's certificate</button></div>
+                    <div class="control"><button type="button" class="link options" id="sandbox-options" aria-controls="sandbox-more" aria-expanded="false" aria-label="Sandbox options">Options</button></div>
+                  </div>
+                  <div class="unfold" id="sandbox-more" hidden>
+                    <small class="when-off" id="sandbox-when-off">Off, these still apply to the workers that read Slack.</small>
+                    <label>
+                      <span>Also writable in the sandbox</span>
+                      <textarea name="sandbox_writable" rows="2" placeholder="One folder per line, e.g. a Copilot plugin's own folder"></textarea>
+                      <small>For tools that must write outside a worker's folders, such as a Copilot plugin hook that keeps a journal.</small>
+                    </label>
+                    <label class="check"><input name="shared_caches" type="checkbox" /> Start workers' caches from yours (read-only to them), so installs are fast</label>
+                  </div>
+                </div>
+              </details>
             </div>
             <div class="settings-group" id="general-own">
               <h4>On its own</h4>
@@ -168,9 +179,6 @@
                   <div class="control"><button type="button" class="link options" id="prs-options" aria-controls="prs-more" aria-expanded="false" aria-label="Keep my PRs moving: options" hidden>Options</button></div>
                 </div>
                 <div class="unfold" id="prs-more" hidden></div>
-                <div class="line-row check-line" id="fork-line">
-                  <div class="words"><label class="check name"><input id="fork-busy" name="fork_busy" type="checkbox" aria-describedby="fork-help" /> A busy worker's new task starts at once</label><small class="help" id="fork-help">In a second worker with its context, when a slot is free.</small></div>
-                </div>
                 <div class="line-row check-line" id="autopilot-line">
                   <div class="words"><label class="check name"><input id="autopilot-box" name="autopilot" type="checkbox" aria-describedby="autopilot-help" /> Autopilot</label><small class="help" id="autopilot-help"></small></div>
                   <div class="control"><button type="button" class="link options" id="autopilot-options" aria-controls="autopilot-more" aria-expanded="false" aria-label="Autopilot: options" hidden>Options</button></div>
@@ -182,7 +190,7 @@
               <h4>Keep me posted</h4>
               <div class="box">
                 <div class="line-row">
-                  <div class="words"><label class="name" for="digest-time">Daily summary</label><small class="help" id="digest-help">Empty: no summary.</small></div>
+                  <div class="words"><label class="name" for="digest-time">Daily summary</label><small class="help" id="digest-help">A recap of your day on Home at this time. Empty: none.</small></div>
                   <div class="control"><input id="digest-time" name="digest_time" type="time" aria-describedby="digest-help" /></div>
                 </div>
                 <div class="line-row check-line" id="notifications-line">
@@ -198,14 +206,14 @@
                   <div class="control"><input id="idle-hours" class="num" name="worker_idle_hours" type="number" min="1" max="720" aria-describedby="idle-unit" /><span class="unit" id="idle-unit">hours idle</span></div>
                 </div>
                 <div class="line-row">
-                  <div class="words"><label class="name" for="stall-hours">Overdue after</label><small class="help" id="stall-help">A running task with no activity: its worker is asked where it stands.</small></div>
+                  <div class="words"><label class="name" for="stall-hours">Overdue after</label><small class="help" id="stall-help">When a running task has been quiet this long, its worker is asked where it stands.</small></div>
                   <div class="control"><input id="stall-hours" class="num" name="stall_hours" type="number" min="1" max="168" aria-describedby="stall-help stall-unit" /><span class="unit" id="stall-unit">hours</span></div>
                 </div>
                 <div class="line-row check-line" id="others-line">
-                  <div class="words"><label class="check name"><input id="other-sessions" name="other_sessions" type="checkbox" aria-describedby="others-why" /> Show where my other sessions stand</label><small class="help" id="others-why" hidden></small></div>
+                  <div class="words"><label class="check name"><input id="other-sessions" name="other_sessions" type="checkbox" aria-describedby="others-why" /> In the sidebar, show where my other sessions stand</label><small class="help" id="others-why" hidden></small></div>
                 </div>
                 <div class="line-row check-line" id="update-line">
-                  <div class="words"><label class="check name"><input id="update-notice" name="update_notice" type="checkbox" aria-describedby="update-help" /> Say when a newer Chief of Staff is out</label><small class="help" id="update-help">Reads its own PyPI page once a day; sends nothing about you.</small></div>
+                  <div class="words"><label class="check name"><input id="update-notice" name="update_notice" type="checkbox" aria-describedby="update-help" /> Say when a newer Chief of Staff is out</label><small class="help" id="update-help">Checks once a day; sends nothing about you.</small></div>
                 </div>
                 <div class="line-row check-line" id="footer-line">
                   <div class="words"><label class="check name"><input id="report-footer" name="report_footer" type="checkbox" /> Copied reports end with “Orchestrated with Chief of Staff”</label></div>
@@ -213,7 +221,7 @@
                 <div class="line-row wide">
                   <div class="words">
                     <label class="name" for="projects">Other project folders</label>
-                    <small class="help" id="projects-help">Outside the code folder, one per line; a folder you pick when the Router asks is added here.</small>
+                    <small class="help" id="projects-help">Folders outside your code folder that workers may use, one per line. One you pick when asked is added here.</small>
                     <small class="help warn" id="projects-missing" hidden></small>
                     <textarea id="projects" name="projects" rows="2" placeholder="/Users/you/elsewhere/app" aria-describedby="projects-help projects-missing"></textarea>
                   </div>
@@ -275,10 +283,10 @@
                   <input name="slack_delegate_emoji" placeholder=":robot_face:" autocomplete="off" />
                   <small>React with it to any Slack message, yours or someone else's, to hand it to your chief of staff. Empty turns it off.</small>
                 </label>
-                <label class="check"><input name="slack_delegate_reply" type="checkbox" /> <span id="slack-delegate-reply">Reply directly when you react with :robot_face:</span></label>
+                <label class="check"><input name="slack_delegate_reply" type="checkbox" /> <span id="slack-delegate-reply">Reply in the thread without asking when you react with :robot_face:</span></label>
                 <div class="slack-threads">
                   <label class="check"><input name="slack_threads" type="checkbox" aria-describedby="slack-threads-help" /> Talk with you in that thread</label>
-                  <small class="help" id="slack-threads-help">The thread becomes your conversation with Chief of Staff: it says it's on it, asks there with numbered options (in your own DM when others are in the thread) and posts the outcome. Your later replies there need no emoji; nobody else's count.</small>
+                  <small class="help" id="slack-threads-help">The thread becomes your conversation with Chief of Staff: it says it's on it, asks you there (or in your own DM when others are in it) and posts the outcome. Your later replies there need no emoji.</small>
                 </div>
                 <label class="short">
                   <span>Start Chief of Staff's messages with its name</span>
@@ -291,7 +299,7 @@
                 </label>
                 <details class="more-fold" id="slack-more">
                   <summary>More</summary>
-                  <label class="short"><span>Check every (s)</span><input name="slack_poll_seconds" type="number" min="20" max="900" /></label>
+                  <label class="short"><span>Check every (seconds)</span><input name="slack_poll_seconds" type="number" min="20" max="900" /></label>
                   <label>
                     <span>Watch only these channels</span>
                     <input name="slack_channels" placeholder="All of Slack" autocomplete="off" aria-describedby="slack-channels-help" />
