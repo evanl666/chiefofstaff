@@ -7,9 +7,13 @@ events it can't read."""
 import asyncio
 import json
 import logging
+import os
+import signal
+import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -559,12 +563,99 @@ def test_macos_malloc_notice_from_children_is_dropped_and_their_errors_kept(capl
     client._stderr_loop()
     process.wait()
     assert [r.getMessage() for r in caplog.records] == [f"[CLI] {error}"]
-    assert error in client.get_stderr_output(), "a runtime that fails to start says why"
+    # And in the error the SDK raises once the runtime ended, which the log shows (0.1.63:
+    # "CLI process exited with code -15\nstderr: copilot(46627) MallocStackLogging: …").
+    assert client._get_process_exit_error() == f"CLI process exited with code 0\nstderr: {error}"
     claude = SimpleNamespace(stderr=[], worker="w1")
     for line in (error, notice):
         ClaudeWorker.on_stderr(claude, line)  # type: ignore[arg-type]
     assert claude.stderr == [error]
     assert not backend_module.malloc_notice(f"python3(1) MallocStackLogging: {MALLOC} {error}")
+
+
+# What libdispatch hands macOS's allocator when the kernel reports critical memory pressure
+# (NOTE_MEMORYSTATUS_PRESSURE_CRITICAL): from then on, the child of each fork() of this process
+# writes the notice on the stderr it inherited, before its own redirections.
+MEMORY_PRESSURE = (
+    "import ctypes, sys\n"
+    "if sys.platform == 'darwin':\n"
+    "    event = ctypes.CDLL(None).malloc_memory_event_handler\n"
+    "    event.argtypes = [ctypes.c_ulong]\n"
+    "    event(4)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's allocator")
+def test_after_memory_pressure_what_chief_of_staff_runs_puts_no_notice_in_its_terminal(tmp_path):
+    """The owner's terminal (0.1.63, macOS 27): dozens of "python(81215) MallocStackLogging: …"
+    lines right after "Application startup complete.", from no MCP server: once macOS had
+    reported memory pressure to Chief of Staff, each command it ran (ps, git, gh, Copilot, a
+    worker's supervisor) wrote one on its stderr as it started, `stderr=PIPE` or not. None now,
+    and all else it says is there."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    run = MEMORY_PRESSURE + "from chiefofstaff.cli import main\nsys.exit(main())\n"
+    process = subprocess.Popen(
+        [sys.executable, "-c", run, "--demo", "--no-browser", "--port", str(port),
+         "--data-dir", str(tmp_path / "data")],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
+    )  # fmt: skip
+    said: list[str] = []
+    assert process.stderr
+    reader = threading.Thread(target=lambda: said.extend(process.stderr or []), daemon=True)
+    reader.start()
+    try:
+        deadline = time.monotonic() + 60
+        while not any("Application startup complete." in line for line in said):
+            assert time.monotonic() < deadline and process.poll() is None, "".join(said)
+            time.sleep(0.05)
+        time.sleep(1)  # What it runs once started.
+    finally:
+        process.send_signal(signal.SIGINT)
+        try:
+            process.wait(30)
+        finally:
+            if process.poll() is None:
+                process.kill()
+        reader.join(10)
+    assert not [line for line in said if "MallocStackLogging" in line]
+    assert "INFO:     Application shutdown complete.\n" in said, "".join(said)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_the_terminals_relay_drops_only_the_notice_and_keeps_even_a_crashs_last_words():
+    """Chief of Staff's stderr through stderr_relay: the notice of each child it starts as
+    Chief of Staff starts them (ps, git: their output captured; a worker's supervisor, on asyncio;
+    the SDK's Copilot runtime), and of a grandchild that inherits it, dropped; that grandchild's
+    error, Chief of Staff's own log, and what it writes right before dying, kept, in order."""
+    error = "Error: MCP server acme could not start: spawn uvx ENOENT"
+    written = f"python3(12345) MallocStackLogging: {MALLOC}\n{error}\n"
+    grandchild = f"import sys; sys.stderr.write({written!r})"
+    child = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {grandchild!r}])"
+    run = MEMORY_PRESSURE + (
+        "import asyncio, logging, os, subprocess\n"
+        "from chiefofstaff import stderr_relay\n"
+        "stderr_relay.start()\n"
+        "subprocess.run(['/bin/sh', '-c', ':'], capture_output=True, check=True)\n"
+        "async def supervisor():\n"
+        "    process = await asyncio.create_subprocess_exec(\n"
+        "        '/bin/sh', '-c', ':', stdin=-1, stdout=-1, stderr=-1)\n"
+        "    await process.communicate()\n"
+        "asyncio.run(supervisor())\n"
+        "subprocess.Popen(['/bin/sh', '-c', ':'], stdin=-1, stdout=-1, stderr=-1).communicate()\n"
+        f"subprocess.run([sys.executable, '-c', {child!r}], check=True)\n"
+        "logging.getLogger('chiefofstaff').error('Copilot runtime failed to start')\n"
+        "sys.stderr.flush()\n"
+        "os.write(2, b'Fatal Python error: Segmentation fault\\n')\n"
+        "os._exit(70)  # As a crash: nothing flushed, no exit handler.\n"
+    )
+    done = subprocess.run([sys.executable, "-c", run], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 70, done.stderr
+    assert done.stderr.splitlines() == [
+        error, "Copilot runtime failed to start", "Fatal Python error: Segmentation fault"
+    ]  # fmt: skip
 
 
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):

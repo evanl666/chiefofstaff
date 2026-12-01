@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, Protocol
 
 from copilot import CopilotClient, RuntimeConnection
+from copilot._jsonrpc import JsonRpcClient
 from copilot.client import SessionMetadata
 from copilot.generated.rpc import (
     AccountGetQuotaRequest,
@@ -377,10 +378,11 @@ class ExpectedRefusal(logging.Filter):
 logging.getLogger("copilot.client").addFilter(ExpectedRefusal())
 
 
-# What macOS's malloc writes on stderr in a process that turns off its stack logging without
-# having had it on (cf. copilot-cli#4375): a Copilot runtime, Codex, Claude Code, an MCP server
-# or a Python one of them starts, each time one starts. Harmless: dropped wherever Chief of
-# Staff reads its children's stderr, never in the terminal nor taken for their last words.
+# What macOS's malloc writes on stderr in the child of each fork() of a process macOS reported
+# memory pressure to (cf. copilot-cli#4375), before that child starts its program: Chief of
+# Staff's own (stderr_relay.py), a Copilot runtime's, a worker's supervisor's. Harmless: dropped
+# wherever Chief of Staff reads its children's stderr, never in the terminal nor taken for their
+# last words.
 MALLOC_NOTICE = re.compile(
     r"(?:\[CLI\] )?[^\n]{1,200}?\(\d+\) MallocStackLogging: can't turn off malloc stack "
     r"logging because it was not enabled\.?"
@@ -401,6 +403,23 @@ class MallocNotice(logging.Filter):
 
 
 logging.getLogger("copilot._jsonrpc").addFilter(MallocNotice())
+
+
+def without_malloc_notice(told: Callable[[Any], str]) -> Callable[[Any], str]:
+    """The Copilot runtime's stderr as the SDK keeps it, for the error it raises once the runtime
+    has ended ("CLI process exited with code -15\\nstderr: …", in the log), less the notice."""
+
+    @functools.wraps(told)
+    def get_stderr_output(self) -> str:
+        lines = told(self).splitlines(keepends=True)
+        return "".join(line for line in lines if not malloc_notice(line)).strip()
+
+    return get_stderr_output
+
+
+setattr(  # noqa: B010  (the SDK's method, wrapped)
+    JsonRpcClient, "get_stderr_output", without_malloc_notice(JsonRpcClient.get_stderr_output)
+)
 
 
 class DeadConnection(logging.Filter):

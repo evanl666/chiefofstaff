@@ -19,7 +19,7 @@ from pathlib import Path
 import uvicorn
 from platformdirs import user_data_path
 
-from . import claude_setup
+from . import claude_setup, stderr_relay
 from .store import DatabaseProblemError
 from .updates import UPDATE_NOTE, Launch, own_args
 from .web import create_app
@@ -157,6 +157,7 @@ def restart_into(launch: Launch, token: str, directory: Path):
         except (OSError, subprocess.SubprocessError) as exc:
             note.write_text(str(exc))
     sys.stderr.flush()
+    stderr_relay.stop()  # The new one starts its own.
     try:
         os.execve(launch.restart[0], list(launch.restart), environment)  # noqa: S606
     except OSError as exc:
@@ -271,6 +272,10 @@ def main():
     args = parser.parse_args()
     if args.prepare_downgrade:
         sys.exit(prepare_downgrade(parser, args.data_dir or default_data_dir()))
+    if sys.platform == "darwin":
+        # Once macOS reported memory pressure, each command it runs says the malloc notice in its
+        # terminal (stderr_relay.py): dropped there, all else as it was.
+        stderr_relay.start()
     args.port = args.port or (8799 if args.demo else 8765)
     extra = {}
     if args.demo:

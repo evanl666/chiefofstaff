@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+The terminal Chief of Staff runs in shows only what it says.
+
+- **No more *MallocStackLogging* lines in the terminal on a busy Mac (macOS).** Once macOS
+  reported memory pressure to Chief of Staff, each command it ran (`ps`, `git`, Copilot, a
+  worker's supervisor) wrote a line *python(81215) MallocStackLogging: can't turn off malloc stack
+  logging because it was not enabled* in its terminal as it started, before any filter could
+  see it. On macOS what Chief of Staff writes there now goes through a small helper that drops
+  that line; all else shows as before, an error or a crash's last words too.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
