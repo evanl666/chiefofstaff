@@ -1526,8 +1526,9 @@ async def agents_views(runtime, browser, quality: Quality):
 async def self_handle_views(runtime, browser, quality: Quality):
     """What the page runs for the owner instead of telling them a command (0.1.61), each asked
     first: Copilot's Update (its row and dialog), Trust the sandbox's certificate (Settings →
-    General → Workers → Advanced, with the sandbox on; its dialog), Home's setup card with Sign in, an MCP card's Sign in; 800 to 1440 px,
-    light and dark (browser-shots/self-handle/). Nothing is run: each is shown, then Not now."""
+    General → Workers → Advanced, with the sandbox on; its dialog), Home's setup card with Sign
+    in, an MCP card's Sign in; 800 to 1440 px, light and dark (browser-shots/self-handle/).
+    Nothing is run: each is shown, then Not now."""
     from uuid import uuid4
 
     folder = SHOTS / "self-handle"

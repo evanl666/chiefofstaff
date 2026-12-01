@@ -82,10 +82,12 @@ REMIND_EVERY = 300
 # no more scans of it, no coverage gap told, until the owner's Scan now or a change of what it
 # can use (bug bash SET-01: a Slack watch with no Slack tool spent a request every few minutes).
 STUCK_AFTER = 2
-# What a ready-made watch needs that may not be here yet (Connector.needs), as the owner reads it.
+# What a ready-made watch needs that may not be here yet (Connector.needs), as the owner reads it:
+# the certificate is trusted from the watch's own row (General → Workers offers it only while the
+# workers' sandbox is on; Watch for you's doesn't depend on it).
 NEED_WORDS = {
     "Slack": "connect it in Connections → Slack",
-    "gh": "trust Copilot's certificate in General → Workers",
+    "gh": "trust Copilot's certificate from its row in Connections → Watches",
 }
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
