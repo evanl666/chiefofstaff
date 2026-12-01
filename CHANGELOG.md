@@ -1,20 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- **A worker's map shows whom it waits on for a word.** A worker told to wait until another
-  tells it something, its turn over waiting (Home: *Waiting for “Find footer text”*), or blocked
-  on another by its report, has that worker on its map at once, amber (*waits on Find footer
-  text*), and itself *waiting on a worker*, not *running*; the other's map says it waits on it.
-  It had no one there until a message passed.
-- **Both ends of a map line count the same.** A result handed to a worker it works with is
-  counted by the one that handed it too (one said *answered · 4*, the other *answered · 3*).
-- **A wait stays on the map once done.** A part that waited on this worker is still there as
-  *waited on* after you accept the parts, also days later.
-- **No worker ids where you read.** An id an agent wrote again without its colon (*the Build
-  check worker (worker 08f50ec6)*) no longer shows in a chat, on Home, on a task's card, a team's
-  page or a share.
-
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
@@ -23,23 +8,26 @@ line in its history.
 - **Who a worker works with, at the top of its chat.** A worker's chat no longer has a *Notes*
   tab (it said little): what it and other workers told, asked and answered each other is a line
   each in *Work*, in time order, both ways (*QA checklist asked this worker: …*, *Answered QA
-  checklist: …*); click it for the words and *Open*. At the top of its history, *Works with 3 workers · Release notes
-  waits on this worker* opens to a small map: this worker in the middle, the workers it
-  exchanged messages with or waits on (or that wait on it) around it, from any request, five
-  and then *+N*, each with its status and agent. Each line is named for what passed last, with
-  the number of messages between the two (*answered · 2*); a wait is dashed, amber while it
-  holds one up. Click a worker to open it, a line's name to see its latest message in the chat
-  (earlier messages load as needed). It opens by itself while something is held up (folded on a
-  phone), then stays as you leave it, per worker; a team's worker has *Open team* there. Nothing
-  in it moves. The task lineage that topped *Notes* goes with the tab: waits are on the map, a
-  second worker's start is its line in the chat, a Compare is picked on Home.
+  checklist: …*); click it for the words and *Open*. At the top of its history, *Works with 3
+  workers · Release notes waits on this worker* opens to a small map: this worker in the middle,
+  the workers it exchanged messages with or waits on, for a result or a word (or that wait on
+  it), around it, from any request, five and then *+N*, each with its status and agent (one
+  waiting for another's word reads *waiting on a worker*). Each line is named for what passed
+  last, with the number of messages between the two, the same at both ends (*answered · 2*); a
+  wait is dashed, amber while it holds one up, and stays as *waited on* once done. Click a
+  worker to open it, a line's name to see its latest message in the chat (earlier messages load
+  as needed). It opens by itself while something is held up (folded on a phone), then stays as
+  you leave it, per worker; a team's worker has *Open team* there. Nothing in it moves. The task
+  lineage that topped *Notes* goes with the tab: waits are on the map, a second worker's start is
+  its line in the chat, a Compare is picked on Home.
 - **One face per worker, everywhere.** A worker's avatar is its first character (never two, as
   "规H" was) in a color of its own, given in turn so that workers started together never share
   one; a team's part shows its part's face, as on the team page. Two near-alike colors left the
   palette.
 - **No worker ids where you read.** The note that tells a worker who it works with names the
   other without its id (“QA checklist” now works at the same time as you…); an id in an older
-  note or a reply shows as the worker's name.
+  note or a reply, with its colon or without (*worker 08f50ec6*), shows as the worker's name: in
+  a chat, on Home, on a task's card, a team's page or a share.
 
 Five ready-made watches, each added in one click.
 
@@ -71,7 +59,8 @@ New work moves on before an agent's plan runs out.
   limit, as before. Work you named an agent for stays on it. Watch for you's and the helpers'
   next runs move on the same way, never onto an agent whose limit holds them off. Set the point
   (80–95%) or *Only at the limit* in Settings → Agents & models. An agent that says nothing of
-  its usage moves on at its limit, as before; a read that fails keeps the figures before it.
+  its usage moves on at its limit, as before; a read that fails keeps the figures before it and
+  says why in one line in the terminal, once. Copilot's plan isn't read while it's signed out.
 - **Plans now, in Usage.** Usage starts with each agent's plan: how much of each limit is used,
   when it resets, a calm note at 80%, and where new work goes once it's past the point. Copilot's
   row in Agents & models has its meter too.
@@ -104,8 +93,16 @@ The Watchdog asks every stalled worker again.
   it, failed on it too. Such a task is not called stalled, the value is logged once, and the
   others are asked. The UI checks' seed now writes real times.
 
-Slack thread conversations keep their task.
+Slack thread conversations keep their task, and your private questions reach only you.
 
+- **A colleague is never you, whatever their name.** A DM with someone whose Slack name has
+  parentheses ("Dana Lee (Contractor)", "Bob (OOO until Mon)") was taken for your own DM: your
+  private questions were asked there, as you, and (without `reactions:read`) their 🤖 counted as
+  yours. Your own DM is now only the one Slack itself says is yours (`conversations.info`, by
+  user id); one an earlier version kept that Slack says is not is dropped at the next start.
+  Until Slack has said which it is, a private question goes to your own Slack user id, which
+  Slack puts in your own DM. A group DM is told from a channel by Slack's word too, never its
+  name.
 - **A Slack thread given to a task while it was being read stays that task's.** The Router
   gave the message you reacted to to a task while Chief of Staff was reading its thread; that
   read, once done, put the conversation back as it was before, with no task: no ack, and
@@ -117,21 +114,12 @@ Slack thread conversations keep their task.
   for a group DM: the ack in your own thread there went out without Chief of Staff's name, and
   its questions would have come to your own DM. Slack's own word on the channel
   (`conversations.info`, read-only) now says what it is.
-- **A colleague is never you, whatever their name.** A DM with someone whose Slack name has
-  parentheses ("Dana Lee (Contractor)", "Alice Chen (she/her)", "Bob (OOO until Mon)") was
-  taken for your own DM: Chief of Staff then asked your private questions there, as you, and
-  (with an app without `reactions:read`) took their own 🤖 there for yours. Your own DM is now
-  only the one Slack itself says is yours (`conversations.info`, by user id), never one read
-  from the names Slack lists; one an earlier version kept that Slack says is not is dropped at
-  the next start. Until Slack has said which it is, a question for you privately goes to your
-  own Slack user id, which Slack itself puts in your own DM. Names with parentheses are read
-  whole. A group DM is told from a channel the same way: by Slack's word, never its name.
-- **A reaction of days before is never taken as new.** Reactions are not dated: reading a
-  channel where you had reacted with your delegate emoji many times before (a fresh start, or a
-  DM active again), Chief of Staff kept only the first five it read as history, and handed the
-  sixth over as a new request, before you reacted to anything. Read where you are, only a
-  message from after the emoji was turned on is handed over; one from before is Slack's
-  search's to tell, as before.
+- **A reaction of days before is never taken as new.** Slack doesn't date reactions: in a
+  channel where you had used your delegate emoji many times before, a fresh start kept only the
+  first five such messages it read as history and handed the sixth over as a new request,
+  before you reacted to anything. Read there, only a message from after the emoji was turned on
+  (or after this version first ran) is handed over; an older one is left to Slack's search, as
+  before.
 
 ## 0.1.63 (2026-11-29)
 
