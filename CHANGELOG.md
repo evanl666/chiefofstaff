@@ -12,6 +12,10 @@
   view; it stayed below the fold.
 - **Back goes back.** The browser's Back in a worker's chat, a team's page or the Autopilot
   record goes back to where you were (Home), not out of Chief of Staff; Forward returns.
+- **Small fixes.** Shared links no longer show the word "null". With watching paused,
+  Connections says *Paused* for Slack, GitHub, watches and away notices. The Autopilot line in
+  Home's header is no longer cut off at the bottom. The near-limit notice says *until 12:30 AM*,
+  not *until tomorrow 12:30 AM*, which was wrong after midnight.
 
 ## 0.1.64 (2026-12-01)
 

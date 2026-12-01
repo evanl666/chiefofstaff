@@ -661,6 +661,19 @@ def reset_words(at: float, now: float | None = None) -> str:
     return f"{time.strftime('%b', stamp)} {stamp.tm_mday} {hour}"
 
 
+def until_words(at: float, now: float | None = None) -> str:
+    """reset_words for words kept to be read later (a notice in a chat): never "tomorrow",
+    which reads wrong once midnight passed (bug bash SET-04): its time alone within a day, its
+    weekday within a week, else its date."""
+    words = reset_words(at, now)
+    if not words.startswith("tomorrow "):
+        return words
+    hour = words.removeprefix("tomorrow ")
+    if at - (time.time() if now is None else now) < 24 * 3600:
+        return hour
+    return f"{time.strftime('%a', time.localtime(at))} {hour}"
+
+
 def blocked(limit: Any) -> bool:
     """Whether a plan's limit, as last said, refuses its workers' requests: reached, and no
     extra usage carrying them on."""

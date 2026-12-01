@@ -6735,7 +6735,8 @@ async def main():
                           round_slack_threads, round_watch_templates,
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
-                          round_kept_team_rows, round_chat_end_and_back):  # fmt: skip
+                          round_kept_team_rows, round_chat_end_and_back,
+                          round_paused_rows):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -17653,6 +17654,46 @@ async def round_chat_end_and_back(runtime, browser, failures: list[str]):
     await expect(page.locator(".home-item.selected")).to_be_visible()
     await context.close()
     log("D7: Back from a worker's chat goes Home, Forward back to it")
+
+
+async def round_paused_rows(runtime, browser, failures: list[str]):
+    """The launch bug bash, SET-07 (also v0.1.63): with Pause watching saved, Settings →
+    Connections still said Slack "Watching · checked just now" and Watches "1 on · scanned …"
+    with Scan now. What it pauses says Paused (the server's state as the page reads it)."""
+    from chiefofstaff.models import Watch
+
+    at = now()
+    watch = Watch(what="Fresh: mail from Acme legal").model_dump()
+    on = {
+        "settings": {"slack_enabled": True, "github_enabled": True, "github_repos": ["acme/app"],
+                     "away_notify": True, "watches": [watch]},
+        "slack": {"connected": True, "token_saved": True, "error": "", "last_checked": at},
+        "github": {"connected": True, "error": "", "last_checked": at},
+        "connector": {"scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
+                      "connection_needed": None, "scanning": False},
+    }  # fmt: skip
+    for paused, words in (
+        (False, ["Watching · checked just now", "Watching 1 repository · checked just now",
+                 "1 on · scanned just now · 0 found", "On"]),
+        (True, ["Paused", "Paused · 1 repository", "1 on · paused", "Paused"]),
+    ):  # fmt: skip
+        context = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        extra = {**on, "settings": {**on["settings"], "paused": paused}}
+        await patch_state(page, {}, extra)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        await page.locator("#settings-button").click()
+        await page.locator("#settings-tabs [data-tab=connections]").click()
+        for key, said in zip(("slack", "github", "watches", "away"), words, strict=True):
+            await expect(page.locator(f".conn[data-conn={key}] .state")).to_have_text(said)
+        scan = page.locator(".conn[data-conn=watches] .conn-act")
+        await (expect(scan).to_be_hidden() if paused else expect(scan).to_have_text("Scan now"))
+        assert not errors, errors
+        await context.close()
+    log("SET-07: Pause watching saved, Connections says Paused (Slack, GitHub, Watches, away)")
 
 
 if __name__ == "__main__":

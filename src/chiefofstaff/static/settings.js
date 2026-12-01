@@ -1216,11 +1216,15 @@ export function renderConnections() {
 export function connectionStatus(key, snap, { written, unsaved: drafts = false } = {}) {
   const settings = snap.settings || {};
   const connector = snap.connector || {};
+  // Pause watching stops Slack, GitHub, the watches and away notices: their rows say so (bug
+  // bash SET-07: "Watching" with Scan now while paused).
+  const paused = Boolean(settings.paused);
   if (key === "slack") {
     const slack = snap.slack || {};
     if (!settings.slack_enabled) return { text: "Off" };
     if (slack.error) return { text: `Problem: ${slack.error}`, tone: "bad" };
     if (!slack.token_saved && slack.token_source !== "env") return { text: "Token needed", tone: "warn", action: ["setup", "Set up"] };
+    if (paused) return { text: "Paused" };
     if (slack.connected) return { text: `Watching${slack.last_checked ? ` · checked ${since(slack.last_checked)}` : ""}`, tone: "ok" };
     return { text: "On" };
   }
@@ -1230,6 +1234,7 @@ export function connectionStatus(key, snap, { written, unsaved: drafts = false }
     const listed = repos ? `${repos} ${repos === 1 ? "repository" : "repositories"}` : "";
     if (!settings.github_enabled) return { text: ["Off", listed ? `${listed} listed` : ""].filter(Boolean).join(" · ") };
     if (github.error) return { text: `Problem: ${github.error}`, tone: "bad" };
+    if (paused) return { text: ["Paused", listed].filter(Boolean).join(" · ") };
     if (github.connected) return { text: `Watching ${listed || "no repositories"}${github.last_checked ? ` · checked ${since(github.last_checked)}` : ""}`, tone: "ok" };
     return { text: ["On", listed].filter(Boolean).join(" · ") };
   }
@@ -1237,6 +1242,7 @@ export function connectionStatus(key, snap, { written, unsaved: drafts = false }
     const watches = written || settings.watches || [];
     if (!watches.length) return { text: "None" };
     const on = watches.filter((watch) => watch.enabled !== false).length;
+    if (paused && !drafts) return { text: `${on} on · paused` };
     // Reports and reminders run at their times: only a scan is scanned for, not one that
     // waits for what it needs.
     const waiting = connector.waiting || {};
@@ -1261,6 +1267,7 @@ export function connectionStatus(key, snap, { written, unsaved: drafts = false }
     const away = connector.away || {};
     const tried = away.last || {};
     if (!settings.away_notify) return { text: "Off" };
+    if (paused) return { text: "Paused" };
     // Its last notice not delivered (bug E72): said, in red, until one is.
     if (tried.at && !tried.ok) return { text: `Away notice not delivered · ${since(tried.at)}`, tone: "bad", action: ["test", "Send a test"] };
     return { text: ["On", away.where, away.can?.send_only ? "Send only" : ""].filter(Boolean).join(" · "), tone: "ok" };

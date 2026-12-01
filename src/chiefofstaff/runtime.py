@@ -5713,9 +5713,9 @@ class Runtime:
 
     @staticmethod
     def near_words(name: str, near: dict) -> str:
-        """ "Codex is at 92% of its 5-hour limit until 2:00 PM"."""
+        """ "Codex is at 92% of its 5-hour limit until 2:00 PM" (kept in a chat: until_words)."""
         resets = near.get("resets_at") or 0
-        until = f" until {agents.reset_words(resets)}" if resets else ""
+        until = f" until {agents.until_words(resets)}" if resets else ""
         return f"{agents.display(name)} is at {near['used']}% of its {near['label']}{until}"
 
     def next_not_near(self, name: str, role: str = "") -> str:

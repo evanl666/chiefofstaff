@@ -117,7 +117,7 @@ async def test_codexs_rate_limits_move_new_work_to_copilot(tmp_path, codex_insta
         await saved(runtime, {"codex": {"enabled": True}, "new_workers": "codex"})
         worker = await spawned(runtime, harness)
         assert runtime.agent(worker) == "copilot"
-        until_then = agents.reset_words(resets)
+        until_then = agents.until_words(resets)
         said = f"Codex is at 92% of its 5-hour limit until {until_then}"
         assert notices(harness, worker)[0] == f"Started on Copilot: {said}"
         assert f"{said}; new work goes to Copilot." in notices(harness, harness.router_id)
@@ -253,7 +253,7 @@ async def test_a_failed_quota_read_keeps_copilots_last_reading_until_it_resets(
     harness = Harness(tmp_path / "data", client=client)
     runtime = await harness.connect()
     router = harness.router_id
-    moved = f"Copilot is at 95% of its premium requests until {agents.reset_words(resets)}; "
+    moved = f"Copilot is at 95% of its premium requests until {agents.until_words(resets)}; "
     try:
         await saved(runtime, {"codex": {"enabled": True}})
         await runtime.read_plans()
@@ -341,7 +341,7 @@ async def test_a_tick_with_no_codex_running_leaves_new_work_to_read_codexs_plan(
         await runtime.read_plans()  # The watch loop's tick: nothing runs to read it.
         later = await spawned(runtime, harness, "Later")
         assert runtime.agent(later) == "copilot"
-        said = f"Codex is at 95% of its 5-hour limit until {agents.reset_words(resets)}"
+        said = f"Codex is at 95% of its 5-hour limit until {agents.until_words(resets)}"
         assert notices(harness, later)[0] == f"Started on Copilot: {said}"
         # Read just now: the next one starts no process to read it again.
         started = len(runs.read_text().splitlines())
@@ -570,3 +570,26 @@ async def test_codex_and_claude_plan_reads_say_nothing_in_the_terminal(
         assert not terminal(caplog), [record.getMessage() for record in terminal(caplog)]
     finally:
         await runtime.stop()
+
+
+def test_a_near_limit_notice_kept_in_the_chat_never_says_tomorrow():
+    """Bug bash SET-04: the near-limit notice stays in Home's chat, and "until tomorrow 12:30
+    AM" read wrong once midnight passed (Usage, drawn as it opens, said "resets 12:30 AM"). Its
+    reset by its time alone within a day, by its weekday after."""
+    from datetime import datetime
+
+    from chiefofstaff.runtime import Runtime
+
+    def local(at: str) -> float:  # In this computer's time zone.
+        return datetime.fromisoformat(at).timestamp()
+
+    night, soon = local("2026-12-01T23:57"), local("2026-12-02T00:30")
+    assert agents.reset_words(soon, night) == "tomorrow 12:30 AM"  # (Usage's, drawn as it opens)
+    assert agents.until_words(soon, night) == "12:30 AM"
+    morning = local("2026-12-01T10:00")
+    assert agents.until_words(local("2026-12-02T23:58"), morning) == "Wed 11:58 PM"
+    assert agents.until_words(local("2026-12-01T14:00"), morning) == "2:00 PM"
+    tomorrow = local(time.strftime("%Y-%m-%dT00:00")) + 24 * 3600 + 30 * 60
+    said = Runtime.near_words("codex", {"used": 92, "label": "5-hour limit", "resets_at": tomorrow})
+    assert said == f"Codex is at 92% of its 5-hour limit until {agents.until_words(tomorrow)}"
+    assert "tomorrow" not in said

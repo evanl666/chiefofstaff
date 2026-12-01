@@ -1195,6 +1195,13 @@ async def teams_views(runtime, browser, quality: Quality):
                     await page.wait_for_timeout(150)
                 await page.locator(part).screenshot(path=folder / f"{name}-{width}-{scheme}.png")
                 await quality.check(page, f"{name} {width} {scheme}", part, KNOWN_ROW_FINDINGS)
+        # Home's Teams rows on a phone too (each drawn in place as its team changes: 0.1.65).
+        await page.set_viewport_size({"width": 390, "height": 900})
+        await page.locator("#home-tabs [data-tab=tasks]").click()
+        await page.wait_for_timeout(150)
+        await page.locator("#tasks-teams").screenshot(path=folder / f"teams-list-390-{scheme}.png")
+        await quality.check(page, f"teams-list 390 {scheme}", "#tasks-teams", KNOWN_ROW_FINDINGS)
+        await page.locator("#home-tabs [data-tab=chat]").click()
         await quality.contrast(page, f"teams-needs {scheme}", "#needs")
         await quality.contrast(page, f"teams-list {scheme}", "#tasks-teams")
         for name, team in pages.items():
@@ -1914,6 +1921,10 @@ async def share_views(runtime, browser, quality: Quality):
                 section = page.locator("#settings-dialog .shared-links-section")
                 await expect(section.locator("li:not(.off)")).to_have_count(1)
                 row = section.locator("li:not(.off)").first
+                # Its line says nothing that isn't meant (bug bash SET-08: the word "null").
+                said = await row.inner_text()
+                if re.search(r"\b(null|undefined)\b", said):
+                    quality.failures.append(f"{where} shared links: a stray word in {said!r}")
                 await row.get_by_role("button", name="Revoke…").click()
                 await section.scroll_into_view_if_needed()
                 await page.wait_for_timeout(150)
@@ -2371,6 +2382,72 @@ async def shepherd_views(runtime, browser, quality: Quality):
 
 # Home as the views before leave it (KNOWN_HOME_FINDINGS), with a shared card's PR chip from the
 # share views (SHARED_PR_CHIP): neither is Autopilot's.
+async def paused_views(runtime, browser, quality: Quality):
+    """Settings → Connections with Pause watching saved (bug bash SET-07): Slack, GitHub, the
+    watches and away notices say Paused, no Scan now; 390, 800 and 1440 px, light and dark
+    (browser-shots/paused/). The server's state as the page reads it, patched: nothing runs."""
+    from chiefofstaff.models import Watch
+    from chiefofstaff.store import now
+
+    folder = SHOTS / "paused"
+    folder.mkdir(exist_ok=True)
+    at = now()
+    patch = {
+        "settings": {"paused": True, "slack_enabled": True, "github_enabled": True,
+                     "github_repos": ["acme/app"], "away_notify": True,
+                     "watches": [Watch(what="Mail from Acme legal").model_dump()]},
+        "slack": {"connected": True, "token_saved": True, "error": "", "last_checked": at},
+        "github": {"connected": True, "error": "", "last_checked": at},
+        "connector": {"scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
+                      "connection_needed": None, "scanning": False},
+    }  # fmt: skip
+
+    async def paused(route):
+        response = await route.fetch()
+        data = await response.json()
+        for key, value in patch.items():
+            data[key] = {**(data.get(key) or {}), **value}
+        await route.fulfill(response=response, json=data)
+
+    for scheme in ("light", "dark"):
+        context = await browser.new_context(
+            viewport={"width": 1440, "height": 900}, color_scheme=scheme, bypass_csp=True
+        )
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))  # noqa: B023
+        await page.route("**/api/state", paused)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        await page.locator("#settings-button").click()
+        await page.locator("#settings-tabs [data-tab=connections]").click()
+        await expect(page.locator(".conn[data-conn=watches] .state")).to_have_text("1 on · paused")
+        for width in (390, 800, 1440):
+            await page.set_viewport_size({"width": width, "height": 900})
+            await page.wait_for_timeout(150)
+            await page.screenshot(path=folder / f"connections-{width}-{scheme}.png")
+            await quality.check(page, f"paused connections {width} {scheme}", "#settings-dialog")
+        await quality.contrast(page, f"paused connections {scheme}", "#settings-dialog")
+        quality.failures += [f"page error paused {scheme}: {error}" for error in errors]
+        await context.close()
+
+
+# The words of a header line that reach out of its box (overflow hidden there: cut off).
+META_CUT = """box => {
+    const outer = box.getBoundingClientRect();
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const cut = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.textContent.trim() || !node.parentElement.offsetParent) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const at of range.getClientRects()) {
+        if (at.bottom > outer.bottom + 0.5 || at.top < outer.top - 0.5) cut.push(`${node.textContent.trim()} (${Math.round(at.top - outer.top)}..${Math.round(at.bottom - outer.top)} of ${Math.round(outer.height)} px)`);
+      }
+    }
+    return cut;
+}"""
 AUTOPILOT_HOME_FINDINGS = re.compile(rf"{KNOWN_HOME_FINDINGS.pattern}|{SHARED_PR_CHIP.pattern}")
 
 
@@ -2426,6 +2503,10 @@ async def autopilot_views(runtime, browser, quality: Quality):
             name = f"home-{width}-{scheme}"
             await page.screenshot(path=folder / f"{name}.png")
             await quality.check(page, f"autopilot {name}", known=AUTOPILOT_HOME_FINDINGS)
+            # Its line whole in the header's one line (bug bash SET-09: "waitina for vou").
+            cut = await page.locator("#session-meta").evaluate(META_CUT)
+            if cut:
+                quality.failures.append(f"autopilot {name}: its header line is cut off: {cut}")
             if width < 1100:
                 await page.locator("#home-tabs [data-tab=chat]").click()
                 await page.wait_for_timeout(100)
@@ -2434,6 +2515,13 @@ async def autopilot_views(runtime, browser, quality: Quality):
             await page.wait_for_timeout(100)
             await summary.screenshot(path=folder / f"card-{width}-{scheme}.png")
             await quality.check(page, f"autopilot card {width} {scheme}", ".card.autopilot-summary")
+        # On a phone, its line (the counts left out) in the header too.
+        await page.set_viewport_size({"width": 390, "height": 900})
+        await page.wait_for_timeout(150)
+        await page.locator("#session-header").screenshot(path=folder / f"header-390-{scheme}.png")
+        await quality.check(page, f"autopilot header 390 {scheme}", "#session-meta")
+        if cut := await page.locator("#session-meta").evaluate(META_CUT):
+            quality.failures.append(f"autopilot home-390-{scheme}: its header line is cut: {cut}")
         await quality.contrast(page, f"autopilot home {scheme}")
         await page.set_viewport_size({"width": 1280, "height": 900})
         summary = page.locator(".card.autopilot-summary").last
@@ -2668,7 +2756,7 @@ async def main():
             # `=share`: only share links'; `=long-report`: only a long report's card;
             # `=self-handle`: only what the page runs for the owner; `=autopilot`: only Autopilot's;
             # `=worker-map`: only who a worker works with, in its chat; `=watches`: only
-            # ready-made watches'.
+            # ready-made watches'; `=paused`: only Connections with watching paused.
             only = os.environ.get("UI_QUALITY_ONLY", "")
             if only == "teams":
                 await teams_views(runtime, browser, quality)
@@ -2684,6 +2772,8 @@ async def main():
                 await self_handle_views(runtime, browser, quality)
             elif only == "worker-map":
                 await worker_map_views(runtime, browser, quality)
+            elif only == "paused":
+                await paused_views(runtime, browser, quality)
             elif only not in {"shepherd", "autopilot", "watches"}:
                 await report_views(runtime, browser, quality)
                 await run(runtime, seeded, browser, quality, phase)
@@ -2715,6 +2805,8 @@ async def main():
                 await long_report_views(runtime, browser, quality)
                 log("a 16k-character report open on its card (long-report/)")
                 await self_handle_views(runtime, browser, quality)
+                await paused_views(runtime, browser, quality)
+                log("Connections with watching paused, 390 to 1440 px (paused/)")
             if only not in {
                 "teams",
                 "share",
@@ -2723,6 +2815,7 @@ async def main():
                 "autopilot",
                 "worker-map",
                 "watches",
+                "paused",
             }:
                 await shepherd_views(runtime, browser, quality)
             if not only:
