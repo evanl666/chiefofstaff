@@ -104,7 +104,7 @@ Slack thread conversations keep their task.
   from the names Slack lists; one an earlier version kept that Slack says is not is dropped at
   the next start. Until Slack has said which it is, a question for you privately goes to your
   own Slack user id, which Slack itself puts in your own DM. Names with parentheses are read
-  whole.
+  whole. A group DM is told from a channel the same way: by Slack's word, never its name.
 
 ## 0.1.63 (2026-11-29)
 

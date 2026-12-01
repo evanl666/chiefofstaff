@@ -1702,3 +1702,35 @@ async def test_a_self_dm_kept_by_an_earlier_version_that_slack_says_is_not_is_dr
     await slack.poll_once()
     assert world.store.get("slack_self_dm") != "D0ALICE01"
     assert slack.display_names().get("D0ALICE01") != threads.SELF_DM
+
+
+async def test_a_group_dm_slack_names_like_a_channel_is_not_the_owners_own_place(
+    world, monkeypatch
+):
+    """Slack's lines may name a group DM ("mpdm-owner--alice--bob-1") as they name a channel:
+    the owner's own message there is read by others all the same. Slack's own word on it (or
+    a group DM's name) says so: no header, the question in their own DM."""
+    where = FAKE.Workspace.where
+    monkeypatch.setattr(
+        FAKE.Workspace,
+        "where",
+        staticmethod(
+            lambda channel: (
+                "#mpdm-owner--alice--bob-1" if channel == "C0GROUPDM" else where(channel)
+            )
+        ),
+    )
+    world.workspace.reaction_lag = 0
+    slack = world.runtime.slack
+    await slack.poll_once()
+    note = world.workspace.post("C0GROUPDM", OWNER, f"<@{OWNER}> let's pick it: 8080 or 9090")
+    world.workspace.react(note, OWNER, EMOJI)
+    await slack.poll_delegated(EMOJI)
+    conv = world.runtime.conversations.get("C0GROUPDM", note["ts"])
+    assert conv and conv["kind"] == "dm", conv
+    worker = await world.spawn(note, ack="On it.")
+    await world.round()
+    await world.ask(worker, question="Port?", options=("8080", "9090"))
+    await world.round()
+    assert world.thread(note)[1:] == ["On it."]
+    assert any("Port?" in m["text"] for m in world.posted(SELF_DM))

@@ -103,6 +103,7 @@ SCAN_PAGE = 20
 REACTIONS_PAUSE = 600
 MEMBERS_SECONDS = 3600
 SELF_DM_RETRY = 300  # A DM Slack could not say anything about is asked about again after this.
+GROUP_DM_NAME = "mpdm-"  # How Slack names a group DM ("mpdm-ana--bob--owner-1").
 SCOPES_SECONDS = 600  # The token's scopes, looked at again this often (a scope added).
 BASE = re.compile(r"(https://[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)?\.slack\.com)/archives/")
 
@@ -1303,6 +1304,7 @@ class SlackSource:
         # put a message to the owner's own id in (unverified: read for that message's replies).
         self.dm_verified = ""
         self.dm_checks: dict[str, tuple[float, bool | None]] = {}
+        self.infos: dict[str, tuple[float, dict | None]] = {}  # conversations.info, by channel.
         self.dm_candidates: set[str] = set()
         self.routed_dm = ""
         self.status = {
@@ -1833,6 +1835,11 @@ class SlackSource:
                 # Their own DM only when Slack itself says so (RS-1): never from the names it
                 # lists, which a colleague's name could make look like the owner alone.
                 own = channel.startswith("D") and await self.check_self_dm(channel) == channel
+                if not channel.startswith("D"):
+                    # A channel, or a group DM others read, as Slack itself says (not a name).
+                    entry = entry | {
+                        "where": await self.place_where(channel, entry.get("where") or "")
+                    }
                 from ..conversations import opened  # (It reads Slack with this module.)
 
                 talks = getattr(self.host, "conversations", None)
@@ -2120,23 +2127,48 @@ class SlackSource:
         DM or a group DM (others read it), or when Slack doesn't say."""
         if not channel or channel.startswith("D"):
             return ""
-        if name := self.display_names().get(channel):
+        if (name := self.display_names().get(channel)) and not name.startswith(GROUP_DM_NAME):
             return name
-        web = self.web_client()
-        if not web:
-            return ""
-        try:
-            data = await asyncio.wait_for(web.web("conversations.info", channel=channel), 20)
-        except Exception as exc:
-            logger.info("Could not read what Slack's %s is: %s", channel, describe(exc))
-            return ""
-        found = data.get("channel")
-        if not isinstance(found, dict) or found.get("is_im") or found.get("is_mpim"):
+        found = await self.channel_info(channel)
+        if not found or found.get("is_im") or found.get("is_mpim"):
             return ""
         name = str(found.get("name") or "")
         if name:
             self.remember_names({channel: name})
         return name
+
+    async def channel_info(self, channel: str) -> dict | None:
+        """Slack's own word on a conversation (its Web API's conversations.info), asked once a
+        run for each; None when Slack doesn't say (no Web API, an error)."""
+        if channel in self.infos and (
+            self.infos[channel][1] is not None or time.time() - self.infos[channel][0] < 300
+        ):
+            return self.infos[channel][1]
+        web = self.web_client()
+        if not web:
+            return None
+        found = None
+        try:
+            data = await asyncio.wait_for(web.web("conversations.info", channel=channel), 20)
+            found = data.get("channel") if isinstance(data.get("channel"), dict) else None
+        except Exception as exc:
+            logger.info("Could not read what Slack's %s is: %s", channel, describe(exc))
+        self.infos[channel] = (time.time(), found)
+        return found
+
+    async def place_where(self, channel: str, where: str) -> str:
+        """A conversation's name as Slack itself says what it is, for whether a thread there
+        can be the owner's own: a channel's name; "" for a DM or a group DM, which others read
+        (never a channel from a name alone: RS-1). As listed when Slack doesn't say, but for
+        a group DM's name ("mpdm-…")."""
+        if channel.startswith("D"):
+            return ""
+        found = await self.channel_info(channel)
+        if found is not None:
+            if found.get("is_im") or found.get("is_mpim"):
+                return ""
+            return where or str(found.get("name") or "") or channel
+        return "" if where.startswith(GROUP_DM_NAME) else where
 
     async def message_itself(self, channel: str, stamp: str, root: str, where: str) -> dict | None:
         """A message read by itself, as Slack's own lines give it: the first message of a
