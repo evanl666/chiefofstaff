@@ -124,6 +124,50 @@ def test_names_are_cut_by_display_columns_and_never_alike():
     ]
 
 
+@pytest.mark.parametrize(
+    ("request_text", "titles", "goal"),
+    [
+        (
+            "In the shop repo, add filtering orders by status, in three parts: the API, the "
+            "orders page, and a changelog line.",
+            [
+                "Add status filter to list_orders · shop api",
+                "Add status filter to orders page UI",
+                "Add CHANGELOG.md for status filter",
+            ],
+            "Add filtering orders by status",
+        ),
+        (
+            "In acme-api, fix the flaky login test and add rate limiting",
+            ["Fix flaky login test", "Add rate limiting"],
+            "Fix the flaky login test and add rate limiting",
+        ),
+        (
+            "For the checkout page, add a coupon field and check it at payment.",
+            ["Coupon field", "Coupon check at payment"],
+            "Add a coupon field and check it at payment",
+        ),
+        (
+            "On the docs site: fix the broken links, then add a search box.",
+            ["Fix broken links", "Add search box"],
+            "Fix the broken links",
+        ),
+        (
+            "在 shop 仓库里，按状态筛选订单，分三部分",
+            ["订单状态筛选 API", "订单状态筛选页面"],
+            "按状态筛选订单",
+        ),
+        ("In the shop repo.", ["Add status filter", "Add changelog line"], "Add status filter"),
+    ],
+    ids=["in-repo", "in-name", "for-page", "on-site", "zai-li", "only-where"],
+)
+def test_a_team_is_named_for_what_its_request_asks_not_where(request_text, titles, goal):
+    """Bug bash WK4: "In the shop repo, add filtering orders by status, in three parts…" made a
+    team named "In the shop repo" (Home's Teams, its page, Past teams, the Router's line). A
+    clause that only says where (or for what) the work is goes; what is asked names it."""
+    assert goal_name(request_text, titles) == goal
+
+
 # The team-quality corpus: made-up requests as owners write them, in Chinese and English, with
 # their parts' titles as the Router gives them; each named as a person would name it.
 CORPUS = [

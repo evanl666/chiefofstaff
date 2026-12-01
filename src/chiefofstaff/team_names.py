@@ -61,6 +61,13 @@ VAGUE = re.compile(
     re.IGNORECASE,
 )
 DEICTIC = re.compile(r"这个|那个|\b(?:this|that|it)\b", re.IGNORECASE)
+# A clause that only says where (or for what) the work is, not what it is: "In the shop repo",
+# "For the checkout page", "在 shop 仓库里" (bug bash WK4: the team was named "In the shop repo").
+WHERE = re.compile(
+    r"^(?:in|inside|within|on|at|for|across|throughout|under)\s+\S+(?:\s+\S+){0,4}$"
+    r"|^在.{1,20}(?:里面|里|中|上|下|内)$",
+    re.IGNORECASE,
+)
 PASTED = re.compile(
     r"Traceback|^\s*File \"|^\s*at [\w.$<>]+\(|^\s*[\w.]*(?:Error|Exception)\b|^\s*\$ |^\s*>>>"
     r"|^\s*[{\[<]|^\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:|^\s*\[\w+\]",
@@ -235,9 +242,10 @@ def clauses(text: str) -> list[str]:
 
 def goal_name(request: str, titles: list[str]) -> str:
     """A team's name: the owner's own name for the request (its first clause that says what,
-    without fillers, pastes and links), or the words of it all its parts' titles share; when
-    that is too long, what the titles share, its first part (to "and", "then"…), the first
-    part's head, whole words of it; cut only when nothing fits."""
+    without fillers, pastes and links, nor one that only says where: "In the shop repo"), or
+    the words of it all its parts' titles share; when that is too long, what the titles share,
+    its first part (to "and", "then"…), the first part's head, whole words of it; cut only
+    when nothing fits."""
     first = ""
     for clause in clauses(own_words(request)):
         clause = unfilled(clause)
@@ -246,6 +254,8 @@ def goal_name(request: str, titles: list[str]) -> str:
             continue
         if DEICTIC.search(lead) and columns(lead) <= 16 and titles:
             continue  # "这个报错", "fix it": its parts say what.
+        if WHERE.match(clause):
+            continue
         first = clause
         break
     shared = TRAILING.sub("", shared_start(titles)).strip(" :：·-–—")
