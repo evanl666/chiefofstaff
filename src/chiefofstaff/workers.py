@@ -507,6 +507,7 @@ class Workers:
             # waits for it: E139, before any wording): that worker's message starts its next
             # turn. Home and the Router see whom it waits for.
             names = ", ".join(f"“{self.runtime.display_title(peer)}”" for peer in peers)
+            self.runtime.peers.waited(session_id, peers, activity=f"waiting for {names}")
             self.runtime.update_session(session_id, activity=f"waiting for {names}")
             return
         if self.acknowledges_open(asked, answer):

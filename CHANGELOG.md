@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **A worker's map shows whom it waits on for a word.** A worker told to wait until another
+  tells it something, its turn over waiting (Home: *Waiting for “Find footer text”*), or blocked
+  on another by its report, has that worker on its map at once, amber (*waits on Find footer
+  text*), and itself *waiting on a worker*, not *running*; the other's map says it waits on it.
+  It had no one there until a message passed.
+- **Both ends of a map line count the same.** A result handed to a worker it works with is
+  counted by the one that handed it too (one said *answered · 4*, the other *answered · 3*).
+- **A wait stays on the map once done.** A part that waited on this worker is still there as
+  *waited on* after you accept the parts, also days later.
+- **No worker ids where you read.** An id an agent wrote again without its colon (*the Build
+  check worker (worker 08f50ec6)*) no longer shows in a chat, on Home, on a task's card, a team's
+  page or a share.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

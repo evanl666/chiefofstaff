@@ -35,6 +35,12 @@ MAX_TELLS_PER_HOUR = 12
 OPEN = {"queued", "running", "waiting"}
 ROUTER_COPY_CHARS = 600
 RESULT_CHARS = 3000
+# A worker's id as an agent may write it where the owner reads: its intro note's "(worker:1a2b3c4d)"
+# quoted, or written again without the colon ("(worker 1a2b3c4d)", bug bash WK8).
+RAW_ID = re.compile(r"\s*[(\uff08]worker[: ]([0-9a-f]{8})[)\uff09]|\bworker[: ]([0-9a-f]{8})\b")
+# The results a worker handed to those it works with (`handed:<its id>`, their messages' ids, in
+# the others' chats): its map counts them as theirs do. The latest these many.
+HANDED_KEPT = 500
 
 
 class TellSession(BaseModel):
@@ -54,6 +60,8 @@ class Peers:
         self.store = runtime.store
         self.tasks = runtime.tasks
         self.delivery = runtime.delivery
+        # Whom each worker last waited on (`waitsfor:<its id>`), read once and kept (waited).
+        self.waits_kept: dict[str, dict] | None = None
 
     def of(self, session_id: str) -> list[str]:
         """The workers it works with (ids), open or not."""
@@ -220,29 +228,53 @@ class Peers:
         after it and shows it on a click). Every message it has, not only those its chat has
         loaded."""
         rows = self.store.all(
-            """SELECT id, kind, meta, created_at FROM messages WHERE session_id=? AND (
+            """SELECT id, session_id, kind, meta, created_at FROM messages WHERE session_id=? AND (
             kind IN ('tell', 'ask', 'reply') OR (kind='inbound' AND (
             json_extract(meta, '$.told_by') IS NOT NULL
             OR json_extract(meta, '$.asked_by') IS NOT NULL
             OR json_extract(meta, '$.answered_by') IS NOT NULL))) ORDER BY id""",
             (session_id,),
         )
+        # The results it handed over: in the others' chats, counted here as there (bug bash
+        # WK6: "answered · 4" one way, "answered · 3" the other).
+        if handed := json.loads(self.store.get(f"handed:{session_id}") or "[]"):
+            rows += self.store.all(
+                f"SELECT id, session_id, kind, meta, created_at FROM messages WHERE id IN "  # noqa: S608
+                f"({','.join('?' * len(handed))}) AND kind='inbound'",
+                tuple(handed),
+            )
+            rows.sort(key=lambda row: row["id"])
         found: dict[str, dict] = {}
         workers: dict[str, dict | None] = {}
-        for row in rows:
-            meta = json.loads(row["meta"] or "{}")
-            other, rel, way = exchange(row["kind"], meta)
-            if not other or other == session_id:
-                continue
+
+        def worker_entry(other: str) -> dict | None:
             if other not in workers:
                 workers[other] = self.store.find_session(other)
             worker = workers[other]
             if not worker or worker["role"] != WORKER:
-                continue  # The Router's answers, a Slack reply: not between workers.
-            entry = found.setdefault(other, {"id": other, "count": 0, "kinds": {}})
+                return None  # The Router's answers, a Slack reply: not between workers.
+            return found.setdefault(other, {"id": other, "count": 0, "kinds": {}})
+
+        for row in rows:
+            meta = json.loads(row["meta"] or "{}")
+            here = row["session_id"] == session_id
+            if here:
+                other, rel, way = exchange(row["kind"], meta)
+            elif meta.get("told_by") == session_id and meta.get("finished"):
+                other, rel, way = row["session_id"], "delivered", "out"
+            else:
+                continue
+            if not other or other == session_id or not (entry := worker_entry(other)):
+                continue
             entry["count"] += 1
             entry["kinds"][f"{rel}:{way}"] = entry["kinds"].get(f"{rel}:{way}", 0) + 1
-            entry["last"] = {"rel": rel, "dir": way, "message": row["id"], "at": row["created_at"]}
+            # Its line's name shows the latest message in this chat (a result handed over is
+            # in the other's).
+            shown = row["id"] if here else (entry.get("last") or {}).get("message")
+            entry["last"] = {"rel": rel, "dir": way, "message": shown, "at": row["created_at"]}
+        for other, wait in self.waits(session_id):
+            if entry := worker_entry(other):
+                entry.setdefault("waits", []).append(wait)
         faces = self.runtime.teams.faces(list(found))
         for entry in found.values():
             row = workers[entry["id"]] or {}
@@ -253,7 +285,103 @@ class Peers:
                 "agent": self.runtime.agent(entry["id"]),
                 "face": faces[entry["id"]],
             }
-        return sorted(found.values(), key=lambda entry: entry["last"]["at"], reverse=True)
+        return sorted(
+            found.values(), key=lambda entry: (entry.get("last") or {}).get("at", ""), reverse=True
+        )
+
+    def waits(self, session_id: str) -> list[tuple[str, dict]]:
+        """Its tasks' waits on other workers' tasks and theirs on its, by the other worker: on
+        while the one that waits is at its task and the other's result has not come, else past
+        (waited on; bug bash WK7: gone once the parts were accepted). Not a task that was
+        cancelled or failed."""
+        mine = {
+            row["id"]: row
+            for row in self.store.all(
+                "SELECT id, session_id, status FROM tasks WHERE session_id=?", (session_id,)
+            )
+        }
+        if not mine:
+            return []
+        marks = ",".join("?" * len(mine))
+        deps = self.store.all(
+            f"SELECT task_id, depends_on FROM task_deps WHERE task_id IN ({marks}) "  # noqa: S608
+            f"OR depends_on IN ({marks})",
+            (*mine, *mine),
+        )
+        others = {dep["depends_on"] for dep in deps} | {dep["task_id"] for dep in deps}
+        tasks = dict(mine)
+        if others := [task for task in others if task not in mine]:
+            tasks |= {
+                row["id"]: row
+                for row in self.store.all(
+                    f"SELECT id, session_id, status FROM tasks WHERE id IN "  # noqa: S608
+                    f"({','.join('?' * len(others))})",
+                    tuple(others),
+                )
+            }
+        found = []
+        for dep in deps:
+            waiting, on = tasks.get(dep["task_id"]), tasks.get(dep["depends_on"])
+            if not waiting or not on or waiting["status"] in {"cancelled", "failed"}:
+                continue
+            if (waiting["session_id"] == session_id) == (on["session_id"] == session_id):
+                continue  # Both its own, or neither.
+            way = "out" if waiting["session_id"] == session_id else "in"
+            pending = waiting["status"] in OPEN and on["status"] not in {"review", "done"}
+            other = on["session_id"] if way == "out" else waiting["session_id"]
+            wait = {"rel": "waits", "dir": way, "pending": pending, "task": waiting["id"]}
+            found.append((other, wait | {"on": on["id"]}))
+        return found
+
+    def shown(self, text: str) -> str:
+        """An agent's words as the owner reads them: never a worker's id (gone after its name,
+        else its name when it is one of theirs). What agents are given is as it was."""
+        if not text or not RAW_ID.search(text):
+            return text
+
+        def name(found: re.Match) -> str:
+            if found.group(1):
+                return ""
+            short_id = found.group(2)
+            rows = self.store.all(
+                "SELECT * FROM sessions WHERE id >= ? AND id < ? LIMIT 2",
+                (short_id, short_id + "\uffff"),
+            )
+            if len(rows) != 1 or rows[0]["role"] != WORKER:
+                return found.group(0)
+            return f"“{self.runtime.teams.label(rows[0])}”"
+
+        return RAW_ID.sub(name, text)
+
+    def word_waits(self, row: dict) -> list[str]:
+        """The workers a worker waits on, as long as it does: its turn ended waiting for their
+        word (Workers.peer_waits; its activity says whom), or its report said it is blocked on
+        them (E157). Its map's (bug bash WK1: Home said "Waiting for “Find footer text”", its
+        map had no one until a message passed). From memory: read for every worker shown."""
+        if self.waits_kept is None:
+            self.waits_kept = {
+                key: json.loads(value) for key, value in self.store.items("waitsfor:").items()
+            }
+        found = self.waits_kept.get(row["id"])
+        if not found:
+            return []
+        if "activity" in found:
+            holds = row.get("status") == "idle" and (row.get("activity") or "") == found["activity"]
+        else:
+            task = self.store.one("SELECT status FROM tasks WHERE id=?", (found.get("task"),))
+            holds = bool(task and task["status"] == "running") and bool(
+                self.store.get(f"peerwait:{found.get('task')}")
+            )
+        return [one for one in found.get("ids") or [] if one != row["id"]] if holds else []
+
+    def waited(self, session_id: str, peers: list[dict], *, activity: str = "", task: str = ""):
+        """Whom it waits on: its turn ended waiting for them (`activity`, as it then says it),
+        or its report on `task` said it is blocked on them (E157)."""
+        found: dict = {"ids": [peer["id"] for peer in peers]}
+        found |= {"task": task} if task else {"activity": activity}
+        self.store.set(f"waitsfor:{session_id}", json.dumps(found))
+        if self.waits_kept is not None:
+            self.waits_kept[session_id] = found
 
     def waiting_on(self, session_id: str, words: str) -> list[dict]:
         """The workers still at their task that it says it waits for, by title. One it does
@@ -378,13 +506,17 @@ class Peers:
             if task["id"] in {dep["id"] for dep in self.tasks.deps(peer["task_row"]["id"])}:
                 continue
             text = f"“{row['title']}” finished “{task['title']}”:\n{clip(summary, RESULT_CHARS)}"
-            await self.delivery.deliver(
+            message = await self.delivery.deliver(
                 peer["id"],
                 wrap(sender(row), "peer-done", text, title=row["title"], task=task["id"]),
                 kind="inbound",
                 display=text,
                 meta={"told_by": session_id, "title": row["title"], "finished": True},
                 steer=True,
+            )
+            handed = json.loads(self.store.get(f"handed:{session_id}") or "[]")
+            self.store.set(
+                f"handed:{session_id}", json.dumps([*handed, message["id"]][-HANDED_KEPT:])
             )
 
     async def stopped(self, task: dict):

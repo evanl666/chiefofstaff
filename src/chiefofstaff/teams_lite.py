@@ -877,7 +877,7 @@ class TeamsLite:
         }
         views = []
         for row in rows:
-            result = row.pop("result")
+            result = self.runtime.peers.shown(row.pop("result") or "")
             lead, rest = message_title(result) if result else ("", "")
             views.append(
                 {
@@ -953,16 +953,16 @@ class TeamsLite:
                 "from": one,
                 "to": other,
                 "at": row["created_at"],
-                "text": row["text"],
+                "text": self.runtime.peers.shown(row["text"]),
             }
             if row["kind"] == "tell":
-                title, rest = message_title(row["text"])
+                title, rest = message_title(item["text"])
                 items.append({**item, "kind": "tell", "title": title, "rest": rest})
                 continue
             question = questions.get(meta.get("question_id", ""))
             if not question:
                 continue
-            title, rest = message_title(question["text"], question=True)
+            title, rest = message_title(self.runtime.peers.shown(question["text"]), question=True)
             asked = iso(question["asked"])
             answered = iso(question["closed"]) if question["status"] == "answered" else ""
             waited = (
@@ -978,7 +978,7 @@ class TeamsLite:
                     "title": title,
                     "rest": rest,
                     "status": question["status"],
-                    "answer": question["answer"],
+                    "answer": question["answer"] and self.runtime.peers.shown(question["answer"]),
                     "answered_at": answered,
                     "minutes": waited,
                     **(

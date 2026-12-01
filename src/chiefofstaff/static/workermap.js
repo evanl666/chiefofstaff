@@ -7,7 +7,7 @@
 // window), then as the owner left it, per worker. It scrolls with the chat; nothing in it moves.
 
 import { $, api, el } from "./dom.js";
-import { byId, closedWorkers, current, tasks } from "./state.js";
+import { byId, closedWorkers, current, sessions, tasks } from "./state.js";
 import { select, showMessageInTimeline } from "./session.js";
 import { avatar, labelOf, showTeam, teamOfWorker } from "./team.js";
 import { plural } from "./text.js";
@@ -60,29 +60,45 @@ export function scheduleWorkerMap() {
   }, 250);
 }
 
-// Each worker it has to do with: what passed between them (the server's count, its latest) and
-// its tasks' waits on theirs, and theirs on its (Home's tasks: as they stand now).
+// Each worker it has to do with: what passed between them (the server's count, its latest), its
+// tasks' waits on theirs and theirs on its (the server's, past ones too; Home's tasks as they
+// stand now), and whom it waits on for a word, or who waits on it so (their views, as they
+// stand now).
 function related(me) {
   const found = new Map();
-  if (known.session === me.id) for (const peer of known.peers) found.set(peer.id, { ...peer, waits: [] });
+  if (known.session === me.id) for (const peer of known.peers) found.set(peer.id, { ...peer, waits: (peer.waits || []).map((wait) => ({ ...wait })) });
   const entry = (id) => found.get(id) || found.set(id, { id, count: 0, kinds: {}, waits: [] }).get(id);
+  const wait = (id, one) => {
+    const item = entry(id);
+    const same = item.waits.find((other) => other.dir === one.dir && other.task === one.task && other.on === one.on);
+    if (same) Object.assign(same, one);
+    else item.waits.push(one);
+  };
   const all = tasks();
   const mine = all.filter((task) => task.session_id === me.id);
   const delivered = (task) => !task || ["review", "done"].includes(task.status);
+  // On while the one that waits is at its task; once done, waited on (bug bash WK7: gone once
+  // the parts were accepted). Not one cancelled or failed.
+  const gone = (task) => ["cancelled", "failed"].includes(task.status);
+  const holds = (task, other) => !["done", "review"].includes(task.status) && !delivered(other);
   for (const task of mine) {
-    if (["done", "cancelled", "failed"].includes(task.status)) continue;
+    if (gone(task)) continue;
     for (const id of task.after || []) {
       const other = all.find((item) => item.id === id);
-      if (other && other.session_id !== me.id) entry(other.session_id).waits.push({ rel: "waits", dir: "out", pending: !delivered(other) });
+      if (other && other.session_id !== me.id) wait(other.session_id, { rel: "waits", dir: "out", pending: holds(task, other), task: task.id, on: id });
     }
   }
   for (const task of all) {
-    if (task.session_id === me.id || ["done", "cancelled", "failed"].includes(task.status)) continue;
+    if (task.session_id === me.id || gone(task)) continue;
     for (const id of task.after || []) {
       const own = mine.find((item) => item.id === id);
-      if (own) entry(task.session_id).waits.push({ rel: "waits", dir: "in", pending: !delivered(own) });
+      if (own) wait(task.session_id, { rel: "waits", dir: "in", pending: holds(task, own), task: task.id, on: id });
     }
   }
+  // Its turn over waiting for another's word, or blocked on it (bug bash WK1: none on its map
+  // until a message passed).
+  for (const id of me.waits_for || []) if (id !== me.id) wait(id, { rel: "waits", dir: "out", pending: true, word: true });
+  for (const other of sessions()) if (other.id !== me.id && (other.waits_for || []).includes(me.id)) wait(other.id, { rel: "waits", dir: "in", pending: true, word: true });
   for (const item of found.values()) {
     // Its line: a wait still on first (it holds one of them up), else what passed last.
     item.blocked = item.waits.some((wait) => wait.pending);
@@ -103,6 +119,8 @@ function standing(id, entry = null) {
   if (entry?.closed || closedWorkers().some((item) => item.id === id) || !worker) return ["cancelled", "closed"];
   const own = tasks().filter((task) => task.session_id === id).sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))[0];
   if (["review", "failed"].includes(own?.status) || own?.question || (own?.status === "waiting" && !own?.waits_on)) return ["waiting", "waiting on you"];
+  // Its turn over waiting for another's word (or blocked on one): not at work (bug bash WK1).
+  if (worker.waits_for?.length && worker.status !== "working") return ["queued", "waiting on a worker"];
   if (worker.status === "working" || own?.status === "running") return ["running", "running"];
   if (own?.status === "queued") return ["queued", own.after?.length ? "waiting to start" : "queued"];
   if (own?.status === "done") return ["done", "done"];
@@ -117,7 +135,10 @@ function history(entry) {
     const [rel, way] = key.split(":");
     return way === "out" ? `This worker ${KIND_WORDS[rel] || rel} ${name}${times(count)}` : `${name} ${KIND_WORDS[rel] || rel} this worker${times(count)}`;
   });
-  for (const wait of entry.waits) said.push(wait.dir === "out" ? `This worker ${wordOf(wait)} ${name}'s result` : `${name} ${wordOf(wait)} this worker's result`);
+  for (const wait of entry.waits) {
+    const what = wait.word ? "word" : "result";
+    said.push(wait.dir === "out" ? `This worker ${wordOf(wait)} ${name}'s ${what}` : `${name} ${wordOf(wait)} this worker's ${what}`);
+  }
   return [...new Set(said)].join("\n");
 }
 function agentGlyph(worker, entry = null) {

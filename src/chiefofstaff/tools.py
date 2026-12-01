@@ -4956,6 +4956,7 @@ class Tools:
             elif peers:
                 names = ", ".join(f"“{self.runtime.display_title(peer)}”" for peer in peers)
                 self.store.set(f"peerwait:{task['id']}", names)
+                self.runtime.peers.waited(caller, peers, task=task["id"])
                 task = self.tasks.update(task["id"], progress=params.summary[:6000])
                 if task["status"] == "waiting" and not self.waits_for_owner(caller, task):
                     task = self.tasks.move(task["id"], "running", progress=params.summary[:6000])
