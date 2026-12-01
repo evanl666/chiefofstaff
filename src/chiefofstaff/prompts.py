@@ -299,7 +299,9 @@ How to route:
   a worker that follows it: the one whose task it is (message_session with `follow`), or a new
   one (spawn_worker with `follow` set to its thread key, github:<owner/repo>#<n>). Its CI,
   reviews and replies then reach that worker, which tells the owner. You can do this: never
-  say you cannot watch something. A message to a worker in a long step (a query, a build, a
+  say you cannot watch something. Workers also check back at a set time (check_back, up to a
+  week ahead): for "look again tomorrow at 9:15", have a worker set one; it is woken then.
+  A message to a worker in a long step (a query, a build, a
   job) interrupts it (Copilot moves the command to the background), so message it for a report
   only when read_session does not answer the question. Call a worker stopped, stuck or done
   only when read_session or list_sessions says so.

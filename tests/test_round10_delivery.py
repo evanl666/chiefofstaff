@@ -168,3 +168,81 @@ async def test_a_message_sent_again_carries_its_image(harness, monkeypatch):
             break
     assert session.raw_sent.count(sent) == 2
     assert session.attachments[-1] and session.attachments[-1] == session.attachments[-2]
+
+
+@pytest.mark.parametrize("says_taken", [True, False], ids=["copilot-says", "host-silent"])
+async def test_a_message_taken_for_the_next_turn_is_not_sent_again(harness, says_taken):
+    """Bug bash D6: one owner message reached the Router twice. Sent while it was busy, Copilot
+    took it from its queue for the Router's next turn just as the echo check looked: no longer
+    queued, not in its conversation yet (Copilot writes it down a moment later, as that turn
+    starts), so it went again, and the Router read it twice ("That message (the same one, ref
+    …) is already handled"). Copilot names the turn message it holds so; where it does not, a
+    message found missing is looked at again before it goes twice."""
+    from types import SimpleNamespace
+
+    runtime = await echoing(harness)
+    await runtime.owner_send(harness.router_id, "Start a worker for each line below")
+    router = harness.session(harness.router_id)
+    router.emit("user.message", content=router.raw_sent[-1])
+    router.emit("assistant.turn_start")
+    await settle(runtime)
+    shown = list(router.raw_sent)
+
+    async def conversation():
+        return [SimpleNamespace(type=SimpleNamespace(value="user.message"),
+                                data=SimpleNamespace(content=text)) for text in shown]  # fmt: skip
+
+    router.get_events = conversation
+    await runtime.owner_send(harness.router_id, "Report done: one\nReport done: two")
+    sent = router.raw_sent[-1]
+
+    async def taken_for_its_turn():
+        # Out of the queue, its turn starting: written down (and shown) right after this look.
+        def starts():
+            shown.append(sent)
+            router.emit("user.message", content=sent)
+
+        asyncio.get_running_loop().call_soon(starts)
+        return SimpleNamespace(
+            items=[], steering_messages=[], in_flight_steering_count=0,
+            withdrawable_turn_message_id="m2" if says_taken else None,
+        )  # fmt: skip
+
+    router.rpc.queue.pending_items = taken_for_its_turn
+    await wait(runtime, 0.1)
+    assert router.raw_sent.count(sent) == 1, "once"
+    assert (
+        states(runtime, harness, harness.router_id)["Report done: one\nReport done: two"]
+        == "received"
+    )
+
+
+async def test_the_routers_words_for_the_owner_carry_no_refs_of_their_messages(harness):
+    """Bug bash D6: the Router's reply named an owner's message by its ref ("ref oa9c2cd"),
+    which is only for passing a message on. Its replies and notes show none; other words that
+    look like one stay."""
+    from conftest import call_tool
+
+    runtime = await harness.connect()
+    message = await runtime.owner_send(harness.router_id, "Start 8 workers")
+    ref = message["meta"]["ref"]
+    router = harness.session(harness.router_id)
+    router.emit("user.message", content=router.raw_sent[-1])
+    said = (
+        f"That message (the same one, ref {ref}) is already handled; I passed {{owner:{ref}}} "
+        f"on. (ref {ref}) Offaced: ok."
+    )
+    router.emit("assistant.message", content=said)
+    await settle(runtime)
+    said = harness.kinds(harness.router_id)[-1]
+    assert said == (
+        "assistant",
+        "That message (the same one) is already handled; I passed your message on. Offaced: ok.",
+    )
+    await call_tool(runtime, "notify_owner", harness.router_id, text=f"Ref {ref}, the 8 lines: "
+                    "resend them.", urgent=True)  # fmt: skip
+    assert harness.kinds(harness.router_id)[-1] == ("update", "the 8 lines: resend them.")
+    chinese = f"这条消息\uff08ref {ref}\uff09已处理\uff0c同一条\uff0cref {ref}。"
+    await call_tool(runtime, "notify_owner", harness.router_id, text=chinese, urgent=True)
+    said = harness.kinds(harness.router_id)[-1]
+    assert said == ("update", "这条消息已处理\uff0c同一条。")

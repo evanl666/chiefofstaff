@@ -119,8 +119,10 @@ export function whenNearScreen(node, callback) {
 // read asked for before one of them came back may be older than it (state.js loadState).
 let written = 0;
 export const writes = () => written;
-export async function api(path, { method = "GET", body } = {}) {
+export async function api(path, { method = "GET", body, keepalive = false } = {}) {
   const init = { method, headers: { "X-Chief-Key": launchKey() }, credentials: "omit" };
+  // Sent as the page goes away: it still gets there.
+  if (keepalive) init.keepalive = true;
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);

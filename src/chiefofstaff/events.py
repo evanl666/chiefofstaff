@@ -21,7 +21,7 @@ from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecis
 from . import agents, prompts, receipts, settings_guard, threads
 from .autopilot.origin import CARRIED
 from .backend import COPILOT_AGENT, running_background, stop_background
-from .delivery import digest
+from .delivery import digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     OWNERS_CHECKOUT,
@@ -589,6 +589,10 @@ class Events:
             if row["role"] == ROUTER and owner
             else ""
         )
+        if row["role"] == ROUTER and (theirs := self.runtime.owner_messages_in(content)):
+            # What it does from now is for these, with the agents chosen with them.
+            state.turn_owner = [message["id"] for message in theirs]
+            state.turn_picks |= {owner_pick(message) or () for message in theirs}
         state.turn_slack = threads.slack_asked(content) if row["role"] == ROUTER else []
         state.turn_delegated = (
             threads.slack_asked(content, delegated=True) if row["role"] == ROUTER else []
@@ -603,6 +607,7 @@ class Events:
         content = (getattr(data, "content", "") or "").strip()
         if row["role"] == ROUTER and content:
             self.store.delete(f"rotated:{row['id']}")  # The fresh session answers: it stays.
+            content = self.runtime.plain_refs(content)
         if not content or getattr(data, "parent_tool_call_id", None):
             return
         # Said on the way to its next steps: narration, shown with the steps, not as an answer.
@@ -947,6 +952,7 @@ class Events:
         state.steps.clear()
         state.output_at.clear()
         state.retuned = False
+        state.turn_owner, state.turn_picks = [], set()
         last = self.store.value("SELECT max(id) FROM messages WHERE session_id=?", (session_id,))
         self.store.set(f"idle:{session_id}", str(last or 0))
         status = row["status"]

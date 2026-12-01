@@ -305,6 +305,14 @@ ROUTER_ANSWER_AFTER = (
     "under the owner's Needs you already: do not ask it again (notify_owner refuses it); when they",
     "answer you, relay it the same way. When they answer or dismiss it on its card, you hear so",
 )
+# 0.1.65 (bug bash WK14): the Router refused "check back tomorrow at 9:15" (workers don't wake
+# themselves at a set time); its rule on watching PRs now says workers check back (check_back).
+ROUTER_CHECK_BACK = (
+    "say you cannot watch something. A message to a worker in a long step (a query, a build, a",
+    "say you cannot watch something. Workers also check back at a set time (check_back, up to a",
+    'week ahead): for "look again tomorrow at 9:15", have a worker set one; it is woken then.',
+    "A message to a worker in a long step (a query, a build, a",
+)
 FIXES: list[Allow] = [
     # E126: tasks replaced before their replacedby: link was kept get it once, read back from
     # their progress words; the mark that this ran is in the store. Nothing is shown.
@@ -785,6 +793,11 @@ FIXES: list[Allow] = [
     Allow(
         "the time the delegate emoji counts from, set once",
         data=r"\.db\.kv\.slack_delegate_since$",
+    ),
+    Allow(
+        "the Router's rule: workers check back at a set time (check_back)",
+        data=r"^backend\.sessions\.router:.*\.system_message\.content$",
+        lines=r"^\s*(?:" + "|".join(map(re.escape, ROUTER_CHECK_BACK)) + ")$",
     ),
 ]
 

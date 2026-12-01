@@ -285,6 +285,114 @@ async def test_the_owners_chip_wins_over_the_agent_the_router_gives(
         await runtime.stop()
 
 
+async def test_an_agent_chosen_for_one_message_is_not_the_next_ones(tmp_path, codex_installed):
+    """Bug bash D1 (also v0.1.63): @codex on one message, then another without a pick sent while
+    the Router was still on the first: the newest message with a pick held for the whole turn,
+    so the worker for the second started on Codex too, though the Router named no agent. Each
+    pick is its own message's: the second waits for the first's turn (queued, not steered into
+    it), and what the Router starts for it runs where the Router puts it."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.owner_send(harness.router_id, "In notes: report done", agent="codex")
+        router = harness.session(harness.router_id)
+        router.emit("user.message", content=router.raw_sent[-1])
+        router.emit("assistant.turn_start")
+        await settle(runtime)
+        first = await spawn_on(harness, runtime, title="Notes", instructions="Report done: x")
+        assert runtime.agent(first["session_id"]) == "codex"
+        await runtime.owner_send(harness.router_id, "Separately, count the files in app/")
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        carried = await spawn_on(harness, runtime, title="Count", instructions="Report done: 3",
+                                 agent="codex")  # fmt: skip
+        assert carried.result_type == "failure", "the Router carrying the pick over itself"
+        assert carried.error.startswith("Not started: the owner chose no agent for this message")
+        second = await spawn_on(harness, runtime, title="Count", instructions="Report done: 3")
+        assert runtime.agent(second["session_id"]) == "copilot", "no pick: not the first one's"
+        assert router.modes[-1] == "enqueue", "after the first's turn, not steered into it"
+        await runtime.owner_send(harness.router_id, "And the tests too")
+        assert router.modes[-1] == "enqueue", "in the order sent"
+        router.emit("session.idle")
+        await runtime.owner_send(harness.router_id, "Have Codex count the tests")
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        named = await spawn_on(harness, runtime, title="Tests", instructions="Report done: 2",
+                               agent="codex")  # fmt: skip
+        assert runtime.agent(named["session_id"]) == "codex", "named in their words: theirs"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("on", ["message", "report"])
+async def test_an_agent_chosen_for_a_message_sent_mid_turn_is_kept_for_it(
+    tmp_path, codex_installed, on
+):
+    """The other way round (0.1.64 live M10): @codex on a message sent while the Router was on
+    another message (or a report); that turn ended (its idle mark went past the new message)
+    before the Router took the message up, and the worker for it started without the pick."""
+    from conftest import call_tool
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        if on == "message":
+            await runtime.owner_send(harness.router_id, "What is open?")
+        else:
+            other = await spawn_on(harness, runtime, title="List", instructions="Report done: 2")
+            await call_tool(runtime, "report", other["session_id"], status="done", summary="2.")
+            await settle(runtime)
+        router = harness.session(harness.router_id)
+        router.emit("user.message", content=router.raw_sent[-1])
+        router.emit("assistant.turn_start")
+        await settle(runtime)
+        await runtime.owner_send(harness.router_id, "Count the files", agent="codex")
+        assert router.modes[-1] == "enqueue", "after the turn it is on, not steered into it"
+        router.emit("session.idle")
+        await settle(runtime)
+        router.emit("user.message", content=router.raw_sent[-1])
+        router.emit("assistant.turn_start")
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="Count", instructions="Report done: 3")
+        assert runtime.agent(made["session_id"]) == "codex"
+    finally:
+        await runtime.stop()
+
+
+async def test_messages_of_different_picks_waiting_together_go_one_pick_at_a_time(
+    tmp_path, codex_installed
+):
+    """Several messages waiting for the Router at once (it was reconnecting, say) go as one:
+    with different picks, each pick goes in a turn of its own, in the order sent."""
+    from chiefofstaff.envelope import wrap
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        router_id = harness.router_id
+        router = await runtime.session_for(router_id)
+        waiting = (("A", "o0000a1", "codex"), ("B", "o0000b2", ""), ("C", "o0000c3", ""))
+        for text, ref, pick in waiting:
+            prompt = wrap("owner", "message", text, ref=ref)
+            meta = {"prompt": prompt, "ref": ref, **({"agent": pick} if pick else {})}
+            runtime.add_message(router_id, "owner", text, meta)
+        await runtime.delivery.flush(router_id, router)
+        assert 'ref="o0000a1"' in router.raw_sent[-1] and "o0000b2" not in router.raw_sent[-1]
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="A", instructions="Report done: a")
+        assert runtime.agent(made["session_id"]) == "codex"
+        router.emit("session.idle")
+        await settle(runtime)
+        assert "o0000b2" in router.raw_sent[-1] and "o0000c3" in router.raw_sent[-1]
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="B", instructions="Report done: b")
+        assert runtime.agent(made["session_id"]) == "copilot"
+    finally:
+        await runtime.stop()
+
+
 async def test_last_used_starts_new_workers_on_the_agent_the_owner_last_chose(
     tmp_path, codex_installed
 ):

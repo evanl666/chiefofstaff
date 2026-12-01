@@ -2118,6 +2118,15 @@ class Tools:
             and not agent
             and not fork
             and caller == self.runtime.router_id()
+            and (unpicked := self.runtime.unpicked_agent(named))
+        ):
+            raise ValueError(unpicked)
+        if (
+            self.runtime.agents
+            and not special
+            and not agent
+            and not fork
+            and caller == self.runtime.router_id()
             and (chip := self.runtime.chosen_agent())
         ):
             # The owner's @agent in this turn's message: always theirs, over the Router's pick
@@ -3414,12 +3423,11 @@ class Tools:
             if getattr(params, "owner_named", None) is not False
             else ""
         )
-        if (
-            self.runtime.agents
-            and caller == self.runtime.router_id()
-            and (chip := self.runtime.chosen_agent())
-        ):
-            named = chip
+        if self.runtime.agents and caller == self.runtime.router_id():
+            if unpicked := self.runtime.unpicked_agent(named):
+                raise ValueError(unpicked)
+            if chip := self.runtime.chosen_agent():
+                named = chip
         title = deliverable_title(params.title)
         if (
             self.store.settings().fork_busy
@@ -4237,6 +4245,7 @@ class Tools:
 
     async def t_notify_owner(self, params: NotifyOwner, caller: str):
         self.caller(caller, ROUTER)
+        params = params.model_copy(update={"text": self.runtime.plain_refs(params.text)})
         if self.states[caller].owner_reply and not params.urgent:
             # One message per answer: the owner reads the reply of this turn (a decision they
             # must make too: said there, it is not said twice).

@@ -38,6 +38,13 @@ SETTINGS_WAIT = "waiting for you: its folder's settings changed"
 # Who stopped a task its worker was at when they changed ("Stopped by …"): the owner's "Use
 # these settings" goes on with it.
 SETTINGS_STOP = "Chief of Staff, for its folder's settings"
+# The Router hears with its next message, whatever wakes it, that the owner stopped its turn
+# (bug bash D4: the next turn answered what was stopped, a question left open in its history).
+ROUTER_STOPPED = (
+    "The owner stopped your last turn. Leave what it was on (their messages before this note): "
+    "do not answer or do it now, nor say that you stopped, unless they ask for it again. Go on "
+    "with what comes after this note as usual."
+)
 # A final answer at least this long, left in a worker's chat without report(), is filed: as
 # progress on its task (never as its result: only the worker says it is done, E139), or for
 # the owner's review when the task needs their acceptance.
@@ -1389,6 +1396,9 @@ class Workers:
         self.runtime.update_session(session_id, status="idle", activity="")
         said = notice or f"Stopped by {by}."
         meta = {"stopped": True, **({"full": full} if full else {})}
+        if row["role"] == ROUTER and by == "you":
+            # Not a turn of its own: it goes with the next one.
+            meta |= {"prompt": wrap("system", "stopped", ROUTER_STOPPED), "deferred": True}
         self.runtime.add_message(session_id, "notice", said, meta)
         on = self.runtime.working_on(session_id) if row["role"] == WORKER else ""
         stopped = [self.tasks.find(on)] if on else []

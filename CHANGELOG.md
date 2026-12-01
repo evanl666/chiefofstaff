@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **An @codex or @claude pick is that message's only.** A message sent while the Router was still
+  on one with a pick, or any later one, no longer starts its work on that agent too: without a
+  pick, or the agent's name in your words, it runs on the agent Settings chose. A pick on a
+  message sent mid-turn is no longer lost when the Router takes it up after that turn.
+- **Stop on the Router sticks.** What you stopped is no longer answered on its next turn (each
+  a premium request) unless you ask again.
+- **A message reaches the Router once.** One sent just as the Router started on it could go
+  twice, and the Router said so with an internal ref (*ref oa9c2cd*). It goes once, and the
+  Router's replies and notes show no such refs.
+- **"Check back tomorrow at 9:15" works.** The Router hands it to a worker, which sets a
+  check-back for then; it no longer says workers can't wake at a set time.
+- **Not now on a decision says what happens.** It said *Left for later.* while the worker went
+  on at once with its own pick. It now says the worker goes on with its pick if that's easy to
+  undo, or asks you again; *Undo* brings the card back before the worker hears.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

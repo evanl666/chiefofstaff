@@ -93,7 +93,7 @@ from .checks import Checks
 from .connector import Connector
 from .conversations import Conversations
 from .decisions import Decisions
-from .delivery import Delivery, TooLargeError
+from .delivery import Delivery, TooLargeError, owner_pick
 from .digest import digest, needs, task_words
 from .drafts import Drafts
 from .envelope import (
@@ -163,7 +163,7 @@ from .tasks import (
 )
 from .tasks import migrate as migrate_tasks
 from .teams import Teams
-from .teams_lite import TeamsLite
+from .teams_lite import OWNER_REF, RECENT_OWNER, TeamsLite
 from .tools import SpawnWorker, Tools
 from .watchdog import WatchConfig, Watchdog
 from .workers import SETTINGS_STOP, SETTINGS_WAIT, Workers
@@ -316,6 +316,18 @@ IMAGE_EXTENSIONS = {
 }
 MAX_ATTACHMENT = 5 * 1024 * 1024
 ATTACHMENT_NAME = re.compile(r"\b([0-9a-f]{32}\.(?:png|jpg|gif|webp))\b")
+# The ref of an owner's message (owner_send), as the Router may write one for them (bug bash
+# D6: "That message (the same one, ref oa9c2cd) is already handled"): in brackets, after a
+# comma, after "ref", as {owner:<ref>} (said "your message"), or alone. Only the owner's own
+# refs are taken out (plain_refs).
+REF_SAID = re.compile(
+    r"\s*[(\uff08]\s*(?:ref\s*[:=]?\s*)?(o[0-9a-f]{6})\s*[)\uff09]"
+    r"|[ \t]*[,;\uff0c][ \t]*ref[ \t]*[:=]?[ \t]*(o[0-9a-f]{6})\b"
+    r"|\bref[ \t]*[:=]?[ \t]*(o[0-9a-f]{6})\b(?:[ \t]*[,;\uff0c])?[ \t]*"
+    r"|\{owner:[ \t]*(o[0-9a-f]{6})\}"
+    r"|[ \t]?\b(o[0-9a-f]{6})\b",
+    re.IGNORECASE,
+)
 # Workers Chief of Staff starts for itself that have nothing but their own tools: they read
 # quoted data (the owner's words, test output) and propose; they run nothing.
 TOOLLESS = {
@@ -3259,33 +3271,103 @@ class Runtime:
             if message["kind"] == "owner" and not (message["meta"] or {}).get("to")
         )
 
-    def chosen_agents(self) -> list[str]:
-        """The agents the owner chose in the composer for what the Router does now: one
-        (@codex), or several to compare (@codex @claude); those on only."""
+    def owner_messages_in(self, content: str) -> list[dict]:
+        """The owner's messages to the Router a message it received brought (by the ref each
+        carries), oldest first."""
+        refs = set(OWNER_REF.findall(content))
+        if not refs:
+            return []
+        rows = self.store.all(
+            "SELECT * FROM messages WHERE session_id=? AND kind='owner' ORDER BY id DESC LIMIT ?",
+            (self.store.get("router_id"), RECENT_OWNER),
+        )
+        found = [row | {"meta": json.loads(row["meta"] or "{}")} for row in reversed(rows)]
+        return [message for message in found if message["meta"].get("ref") in refs]
+
+    def plain_refs(self, text: str) -> str:
+        """The Router's words for the owner without the refs of the owner's messages: those
+        are for passing a message on ({owner:<ref>}), and mean nothing to them."""
+        known: dict[str, bool] = {}
+
+        def ours(ref: str) -> bool:
+            if ref not in known:
+                known[ref] = bool(
+                    self.store.one(
+                        "SELECT 1 FROM messages WHERE session_id=? AND kind='owner' "
+                        "AND json_extract(meta, '$.ref')=?",
+                        (self.store.get("router_id"), ref),
+                    )
+                )
+            return known[ref]
+
+        def plain(match: re.Match) -> str:
+            ref = next(found for found in match.groups() if found)
+            if not ours(ref):
+                return match.group(0)
+            return "your message" if match.group(4) else ""
+
+        return REF_SAID.sub(plain, text)
+
+    def turn_owner(self) -> list[dict]:
+        """The owner's messages what the Router does now is for: those the latest message it
+        received from them in this turn brought (none in a turn on events only), not those
+        before it nor those sent since and not taken up yet (bug bash D1). A connection that
+        shows nothing it receives (tests' stand-in): their newest since its last turn ended."""
         router = self.router_id()
+        state = self.states[router]
+        if state.echoes or self.backend_echoes(router):
+            found = []
+            for message_id in state.turn_owner:
+                with suppress(LookupError):
+                    found.append(self.store.message(message_id))
+            return found
         since = int(self.store.get(f"idle:{router}") or 0)
-        on = {COPILOT_AGENT, *self.agents_on()}
         for message in reversed(self.store.messages(router, after=since, limit=20)):
-            meta = message["meta"] or {}
-            if message["kind"] == "owner" and (meta.get("agents") or meta.get("agent")):
-                chosen = meta.get("agents") or [meta["agent"]]
-                return [name for name in chosen if name in on]
+            if owner_pick(message) is not None:
+                return [message]
         return []
 
+    def chosen_agents(self) -> list[str]:
+        """The agents the owner chose in the composer for what the Router does now: one
+        (@codex), or several to compare (@codex @claude); those on only. Each message's own
+        (turn_owner): none for one without, whatever the one before chose."""
+        on = {COPILOT_AGENT, *self.agents_on()}
+        picks = {owner_pick(message) for message in self.turn_owner()}
+        if len(picks) != 1:
+            return []
+        return [name for name in picks.pop() or () if name in on]
+
+    def unpicked_agent(self, named: str) -> str:
+        """Why the Router may not name this agent for a worker of the owner's message it is on
+        (turn_owner), "" when it may: that message chose none, in the composer or in its words,
+        and it is not the one Settings chose (bug bash D1: the Router carried an earlier
+        message's @codex over to the next ones). Its own pick, where the owner lets it choose,
+        is not this (owner_named false)."""
+        theirs = self.turn_owner()
+        if not named or not theirs or any(owner_pick(message) for message in theirs):
+            return ""
+        settled = agents.new_workers(self.store)
+        said = " ".join(message["text"] for message in theirs).lower()
+        if named == settled or named in said or agents.display(named).lower() in said:
+            return ""
+        return (
+            "Not started: the owner chose no agent for this message (a pick on an earlier "
+            "message was for that one only) and named none in its words: leave agent empty, "
+            f"for the one Settings chose ({agents.display(settled)})."
+        )
+
     def chosen_agent(self) -> str:
-        """The agent the owner chose in the composer (@codex) for what the Router does now:
-        on the owner's message since its last turn, if it is on (none for several: Compare)."""
+        """The agent the owner chose in the composer (@codex) for what the Router does now: on
+        the owner's message it is on (turn_owner), if it is on (none for several: Compare)."""
         chosen = self.chosen_agents()
         return chosen[0] if len(chosen) == 1 else ""
 
     def chip_model(self, agent: str) -> dict:
         """The model and effort the owner chose with that agent in the composer (its chip's
         popover), for the Router's workers on it now."""
-        router = self.router_id()
-        since = int(self.store.get(f"idle:{router}") or 0)
-        for message in reversed(self.store.messages(router, after=since, limit=20)):
+        for message in reversed(self.turn_owner()):
             meta = message["meta"] or {}
-            if message["kind"] == "owner" and meta.get("agent") == agent:
+            if meta.get("agent") == agent:
                 return {
                     key: meta[f"agent_{key}"]
                     for key in ("model", "effort")

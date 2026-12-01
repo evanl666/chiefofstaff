@@ -362,6 +362,8 @@ function decisionCard(draft) {
   );
   // Asked again by its worker with what it found since: the same card, saying when.
   if (target.updated_at) node.querySelector(":scope > .head").append(el("span", { class: "updated", text: `updated ${clock(target.updated_at)}` }));
+  // Drawn again while its Not now can still be undone: out of sight still.
+  if (state.leaving.has(`draft:${draft.id}`)) node.classList.add("leaving");
   const decide = decider(draft, node, error);
   // On a reconsideration, words that name none of its options are a note to the worker, not a
   // decision (the server says which it was).
@@ -409,9 +411,49 @@ function decisionCard(draft) {
   // A reconsideration's one main action keeps the answer in force; Not now keeps it too, for
   // now (never the change it recommends).
   const keep = answered ? el("button", { type: "button", text: "Keep", "data-tip": `Keep your answer (“${kept}”): the worker goes on with it`, onclick: () => decide({ action: "choose", choice: "keep" }, "Kept your answer.") }) : null;
-  const notNow = { text: "Not now", onclick: () => decide({ action: "reject" }, answered ? "Kept your answer for now." : "Left for later.") };
+  const notNow = { text: "Not now", onclick: () => (answered ? decide({ action: "reject" }, "Kept your answer for now.") : notDecided(draft, node, decide, best?.choice)) };
   node.append(actionRow(error, keep, [notNow], ...[open].flat()));
   return node;
+}
+// Not now on a first decision: its worker goes on with its own pick only if that is easy to
+// undo, else it asks again (decisions.py), as the note says (bug bash D3: "Left for later." while
+// it went on at once). The worker hears it once the note's Undo is gone (or the page closes);
+// Undo brings the card back, nothing said to it.
+const NOT_DECIDED_UNDO = 12000;
+function notDecided(draft, node, decide, pick) {
+  const key = `draft:${draft.id}`;
+  const shown = (leaving) => {
+    if (leaving) state.leaving.add(key);
+    else state.leaving.delete(key);
+    // (This card, or the one drawn in its place meanwhile.)
+    for (const each of new Set([node, ...document.querySelectorAll(`#needs .card.draft[data-id="${CSS.escape(draft.id)}"]`)])) each.classList.toggle("leaving", leaving);
+    renderSidebar();
+    scheduleHome();
+  };
+  let over = false;
+  const go = (closing = false) => {
+    if (over) return;
+    over = true;
+    clearTimeout(timer);
+    window.removeEventListener("pagehide", closed);
+    // Settled meanwhile (answered in its chat, withdrawn): nothing more to say.
+    if (!pendingDrafts().some((item) => item.id === draft.id)) return;
+    if (closing) api(`/api/drafts/${draft.id}`, { method: "POST", body: { action: "reject" }, keepalive: true }).catch(() => {});
+    else decide({ action: "reject" });
+  };
+  const closed = () => go(true);
+  const undo = () => {
+    if (over) return;
+    over = true;
+    clearTimeout(timer);
+    window.removeEventListener("pagehide", closed);
+    shown(false);
+  };
+  shown(true);
+  const timer = setTimeout(go, NOT_DECIDED_UNDO);
+  window.addEventListener("pagehide", closed);
+  const said = `Not decided. The worker goes on with ${pick ? `“${pick}”` : "its own pick"} if that's easy to undo; if not, it asks you again.`;
+  toast(said, "", null, { text: "Undo", onclick: undo }).dataset.draft = draft.id;
 }
 // The owner changed a decision: which tasks it affects, and which workers confirmed.
 function changeCard(draft) {
