@@ -2543,8 +2543,9 @@ async def watch_template_views(runtime, browser, quality: Quality):
         )
         page = await context.new_page()
         await page.goto(f"{BASE}/#token={TOKEN}")
+        # No Slack here: Unreviewed agent work and Standup (Replies you owe needs Slack).
         await expect(page.locator("#home-welcome .watch-starters button")).to_have_count(
-            3, timeout=15000
+            2, timeout=15000
         )
         for width in WIDTHS:
             await page.set_viewport_size({"width": width, "height": 900})

@@ -1900,9 +1900,12 @@ export function dropSending(clientId) {
   showDeliveries();
 }
 
+// Watch for you's own lines in Home's chat (a scan that failed, what it could not check, a
+// ready-made watch's note): they leave a first run's welcome in place (bug bash SET-01).
+const watchLine = (message) => (message.kind === "notice" && message.meta?.settings === "connections") || (message.kind === "update" && Boolean(message.meta?.watch));
 export function appendMessages(messages) {
   const timeline = $("#timeline");
-  timeline.querySelector(".empty")?.remove();
+  timeline.querySelector(".empty:not(#home-welcome)")?.remove();
   timeline.querySelector(".working-line")?.remove();
   timeline.querySelector(":scope > .tab-empty")?.remove();
   const shown = state.selected === HOME ? byId(routerId()) : current();
@@ -1930,8 +1933,12 @@ export function appendMessages(messages) {
   });
   if (peered) peersChanged(viewed, peered);
   for (const entry of waiting) if (!entry.id && entry.session === viewed) timeline.append(entry.node);
-  // Nothing said yet: what to ask for (unless Copilot must be set up first).
-  if (!timeline.children.length && state.selected === HOME && state.snapshot?.runtime.state !== "error") timeline.append(welcomeCard());
+  // Nothing said yet (but Watch for you's lines): what to ask for, first (unless Copilot must be
+  // set up first).
+  const welcome = timeline.querySelector("#home-welcome");
+  const quiet = state.selected === HOME && state.snapshot?.runtime.state !== "error" && [...timeline.children].every((node) => node === welcome || node.dataset?.watchLine);
+  if (!quiet) welcome?.remove();
+  else if (!welcome) timeline.prepend(welcomeCard());
   updateWorkingLine();
   updateDraftRecords();
   showDeliveries();
@@ -1952,6 +1959,7 @@ function place(container, message, next, shown) {
     node.dataset.id = message.id;
     node.dataset.kind = message.kind;
     if (message.meta?.task_id) node.dataset.task = message.meta.task_id;
+    if (state.selected === HOME && watchLine(message)) node.dataset.watchLine = "1";
   }
   const kind = node?.dataset && foldOf(message);
   if (kind) foldInto(container, kind, node, message);

@@ -16,7 +16,7 @@ import { agentName } from "./agentpick.js";
 import { setupAction, setupKind, setupWords, statusFor } from "./agentsetup.js";
 import { heldItem, heldQuestions, peerWaiting, teamsSection } from "./team.js";
 import { folding, subjectVersion } from "./subjects.js";
-import { oftenWords, WATCH_TEMPLATES } from "./watchtemplates.js";
+import { oftenWords, slackConnected, WATCH_TEMPLATES } from "./watchtemplates.js";
 // What waits for the owner: cards to approve or answer, and the tasks the board puts under
 // Needs you (waiting for an answer, failed, a result to accept, news, no progress); a
 // worker's question whose task does not show it (cancelled, finished, or none); the Router's
@@ -1010,7 +1010,8 @@ function watchStarters() {
   const snap = state.snapshot;
   if (!snap?.settings || snap.demo) return null;
   const have = new Set((snap.settings.watches || []).map((watch) => watch.template).filter(Boolean));
-  const left = STARTERS.filter((name) => !have.has(name));
+  // Replies you owe only with Slack connected: without it, it could only wait (bug bash SET-01).
+  const left = STARTERS.filter((name) => !have.has(name) && (name !== "replies" || slackConnected(snap)));
   if (!left.length || (snap.settings.watches || []).length >= 10) return null;
   const box = el("div", { class: "examples watch-starters" }, el("p", { text: "Or have it keep an eye out for you:" }));
   for (const name of left) {

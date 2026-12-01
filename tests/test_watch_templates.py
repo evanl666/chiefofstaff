@@ -54,7 +54,8 @@ async def test_replies_you_owe_counts_a_message_once_it_waited_and_tells_what_it
     tmp_path,
 ):
     owed = Watch(what="Slack asks I have not answered", template="replies", waited=4)
-    harness = Harness(tmp_path / "data", Settings(watches=[owed], watch_after_hours_minutes=0))
+    settings = Settings(watches=[owed], watch_after_hours_minutes=0, slack_enabled=True)
+    harness = Harness(tmp_path / "data", settings)  # Slack connected (its stand-in token).
     runtime = await harness.connect()
     connector = runtime.connector
     await connector.scan()
@@ -419,3 +420,101 @@ async def test_a_report_that_could_not_be_made_tells_the_owner_why(tmp_path):
     assert len(notes(harness, "release")) == 2, "Run now: always"
     assert await run(False, text="") == "Nothing shown: nothing to report."
     assert len(notes(harness, "release")) == 2
+
+
+async def scan_round(harness, connector, **said) -> str:
+    """One scan, as due, answered with `said` (report_found's arguments): its prompt ("" when
+    none was started)."""
+    runtime = connector.runtime
+    harness.store.set("watch_scanned_at", "0")
+    if not connector.due():
+        return ""
+    await connector.scan()
+    await settle(runtime)
+    row = connector.session()
+    session = harness.session(row["id"])
+    sent = session.sent[-1]
+    await call_tool(runtime, "report_found", row["id"], **said)
+    session.emit("session.idle")
+    await settle(runtime)
+    return sent
+
+
+async def test_replies_you_owe_waits_for_slack_and_spends_nothing(tmp_path):
+    """Bug bash SET-01 (P1): Replies you owe, added from a first run's Home with no Slack, was
+    scanned every few minutes (a premium request each) by a Watch for you with no Slack tool,
+    then the owner was told 24 hours of Slack may have been missed. Without Slack connected it
+    waits, unscanned, saying what it needs; once Slack is connected it runs."""
+    owed = Watch(what="Slack asks I have not answered", template="replies", waited=4)
+    settings = Settings(watches=[owed], watch_after_hours_minutes=1, watch_minutes=1)
+    harness = Harness(tmp_path / "data", settings)
+    harness.tokens.token = ""  # No Slack token.
+    runtime = await harness.connect()
+    connector = runtime.connector
+    assert connector.interval() == 0 and not connector.due(), "nothing to scan"
+    with pytest.raises(ValueError, match="Slack"):
+        await connector.scan(by_owner=True)
+    assert connector.view()["waiting"] == {owed.what: "Slack"}
+    assert connector.session() is None, "no turn of Watch for you's: nothing spent"
+    harness.tokens.token = "xoxp-test"
+    old = harness.store.settings()
+    new = old.model_copy(update={"slack_enabled": True})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert "waiting" not in connector.view()
+    assert owed.what in await scan_round(harness, connector, items=[])
+    # New issues on your repos, while gh can't reach GitHub from Watch for you's sandbox (on
+    # Copilot, its certificate not trusted): it waits too, as its row says.
+    issues = Watch(what="New issues by others on acme/api", template="issues")
+    old, runtime.sandbox_gh = harness.store.settings(), False
+    new = old.model_copy(update={"watches": [issues]})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert connector.view()["waiting"] == {issues.what: "gh"} and connector.interval() == 0
+    runtime.sandbox_gh = True
+    assert connector.interval() == 1
+
+
+async def test_a_watch_that_cannot_be_searched_here_pauses_and_tells_no_false_gap(tmp_path):
+    """SET-01, a watch in words (as in v0.1.63): one Watch for you can't search at all here (no
+    Slack tool) was scanned again and again, a request each, and after four scans the owner was
+    told a day of it may have been missed, for a watch added minutes before. Not searched twice
+    in a row, it pauses, saying why: no more scans of it, no gap told. Scan now tries it once
+    again; so does a change of what it can use (Slack connected, MCP servers)."""
+    mine = Watch(what="Slack DMs and mentions of me")
+    settings = Settings(watches=[mine], watch_after_hours_minutes=1, watch_minutes=1)
+    harness = Harness(tmp_path / "data", settings)
+    runtime = await harness.connect()
+    connector = runtime.connector
+    why = "No Slack access in this session (no MCP server or CLI); nothing was searched."
+    for _ in range(2):
+        assert mine.what in await scan_round(harness, connector, items=[], problems=why)
+    for _ in range(4):
+        assert await scan_round(harness, connector, items=[], problems=why) == "", "paused"
+    assert not json.loads(harness.store.get("watch_gaps") or "[]"), "no gap told"
+    assert not [
+        m for m in harness.store.messages(harness.router_id) if "may have been missed" in m["text"]
+    ]
+    assert connector.view()["stuck"] == {mine.what: why}
+    # Scan now: one more try; still not searched, paused again at once.
+    await connector.scan(by_owner=True)
+    await settle(runtime)
+    row = connector.session()
+    await call_tool(runtime, "report_found", row["id"], items=[], problems=why)
+    harness.session(row["id"]).emit("session.idle")
+    await settle(runtime)
+    assert await scan_round(harness, connector, items=[], problems=why) == ""
+    # What it can use changed: tried again, and searched, it goes on as before.
+    old = harness.store.settings()
+    new = old.model_copy(
+        update={
+            "mcp_servers": {
+                "search": {"type": "http", "url": "https://s.example/mcp", "tools": ["*"]}
+            }
+        }
+    )
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert "stuck" not in connector.view()
+    assert mine.what in await scan_round(harness, connector, items=[])
+    assert mine.what in await scan_round(harness, connector, items=[]), "searched: not paused"

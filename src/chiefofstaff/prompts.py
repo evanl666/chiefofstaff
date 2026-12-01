@@ -990,8 +990,9 @@ key (its permalink or id), who wrote it, its exact
 text, a link and the context it is in; with [] when nothing is new. When a watch's search could
 not cover everything since its time (the tool returns only the newest few threads, a query
 failed, a source is out of reach), list it in incomplete with why: its window is then read
-again next time, and the owner sees that coverage was partial. Do not call a partial search
-complete.
+again next time, and the owner sees that coverage was partial; when nothing of it could be
+searched at all here (no tool reaches its source), set searched=false. Do not call a partial
+search complete.
 Chief of Staff skips what it was given before. Also, when you come across messages the owner
 themself wrote (theirs only, not others'), pass up to 20 with report_owner_words: Chief of
 Staff learns how they write from them."""

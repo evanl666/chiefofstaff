@@ -78,6 +78,15 @@ MOVED_KEYS = {
 # agent work looks at the record this often.
 REPORT_GRACE = 120
 REMIND_EVERY = 300
+# A watch that no tool here could search this many scans in a row pauses (Connector.stuck):
+# no more scans of it, no coverage gap told, until the owner's Scan now or a change of what it
+# can use (bug bash SET-01: a Slack watch with no Slack tool spent a request every few minutes).
+STUCK_AFTER = 2
+# What a ready-made watch needs that may not be here yet (Connector.needs), as the owner reads it.
+NEED_WORDS = {
+    "Slack": "connect it in Connections → Slack",
+    "gh": "trust Copilot's certificate in General → Workers",
+}
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -617,6 +626,11 @@ class Incomplete(BaseModel):
         description="What it could not cover: a search that returns only some results (the "
         "newest few threads), a tool that failed, a source it cannot reach"
     )
+    searched: bool = Field(
+        default=True,
+        description="False when nothing of it could be searched at all here (no tool reaches "
+        "its source: no Slack tool, no access)",
+    )
     reaches_back_to: str = Field(
         default="",
         description="Only when the source cannot search as far back as the watch's time at all "
@@ -1083,10 +1097,57 @@ class Connector:
 
     # Watches
 
+    def needs(self, watch: Watch) -> str:
+        """What a ready-made watch needs that is not here ("" when nothing): Replies you owe,
+        Slack connected in Settings; New issues on your repos, gh reaching GitHub from Watch for
+        you's sandbox (on Copilot, its certificate trusted). Until then it waits, unscanned."""
+        if not watch.enabled:
+            return ""
+        if watch.template == "replies" and not self.runtime.slack.configured():
+            return "Slack"
+        if watch.template == "issues" and self.gh_blocked():
+            return "gh"
+        return ""
+
+    def gh_blocked(self) -> bool:
+        """gh can't reach GitHub from Watch for you's sandbox: on Copilot, its certificate not
+        trusted (as Settings says beside the watches that need gh)."""
+        runtime = self.runtime
+        return bool(
+            runtime.sandbox_host
+            and runtime.sandbox_gh is False
+            and runtime.role_target(SPECIAL)[0] == "copilot"
+        )
+
+    def stuck_reason(self, watch: Watch) -> str:
+        """Why a watch is paused (no tool here could search it, STUCK_AFTER scans in a row);
+        "" when it is not."""
+        found = self.store.get(f"watchstuck:{watch_key(watch.what)}")
+        return str(json.loads(found).get("reason", "")) if found else ""
+
+    def scannable(self, watch: Watch) -> bool:
+        return (
+            watchtemplates.scans(watch) and not self.needs(watch) and not self.stuck_reason(watch)
+        )
+
+    def unstick(self):
+        """Every paused watch is tried again (the owner's Scan now; what it can use changed: Slack
+        connected, its MCP servers, plugins, skills or agent, its words): once more, as it is not
+        searched again it pauses at once. One never searched here starts afresh, as a new watch
+        does: no coverage gap of a time it never could search."""
+        for key in self.store.items("watchstuck:"):
+            self.store.delete(f"watchstuck:{key}")
+            record = json.loads(self.store.get(f"watchpartial:{key}") or "{}")
+            if record:
+                self.store.set(f"watchpartial:{key}", json.dumps({**record, "tries": 0}))
+            if not self.store.get(f"watchdone:{key}"):
+                fresh = time.time() - LOOKBACK_HOURS * 3600
+                self.store.set(f"watchfrom:{key}", str(fresh))
+
     def interval(self, moment: datetime | None = None) -> int:
         """Minutes between scans now (0: none now)."""
         settings = self.store.settings()
-        if not any(map(watchtemplates.scans, settings.watches)):
+        if not any(map(self.scannable, settings.watches)):
             return 0
         if not self.after_hours_reason(moment):
             return settings.watch_minutes
@@ -1103,7 +1164,7 @@ class Connector:
         if self.busy():
             return False
         if self.store.get("watch_connection_note"):
-            return any(map(watchtemplates.scans, self.store.settings().watches))
+            return any(map(self.scannable, self.store.settings().watches))
         every = self.interval()
         if not every:
             return False
@@ -1114,8 +1175,15 @@ class Connector:
         """Run the owner's watches once."""
         async with self.lock:
             settings = self.store.settings()
-            watches = [watch for watch in settings.watches if watchtemplates.scans(watch)]
+            if by_owner:
+                self.unstick()  # The owner's Scan now tries a paused one again.
+            watches = [watch for watch in settings.watches if self.scannable(watch)]
             if not watches:
+                waits = [w for w in settings.watches if watchtemplates.scans(w) and self.needs(w)]
+                if waits:
+                    need = self.needs(waits[0])
+                    name = getattr(watchtemplates.of(waits[0]), "name", waits[0].what)
+                    raise ValueError(f"{name} waits for {need}: {NEED_WORDS[need]}.")
                 raise ValueError(
                     "No watch here scans: Run now runs a report."
                     if any(watch.enabled for watch in settings.watches)
@@ -1165,6 +1233,13 @@ class Connector:
                         "tries": {
                             key: json.loads(self.store.get(f"watchpartial:{key}") or "{}").get(
                                 "tries", 0
+                            )
+                            for key in keys
+                        },
+                        # Scans in a row that could not search it at all (see stuck).
+                        "misses": {
+                            key: json.loads(self.store.get(f"watchpartial:{key}") or "{}").get(
+                                "misses", 0
                             )
                             for key in keys
                         },
@@ -1231,7 +1306,7 @@ class Connector:
         where it was last covered (as any scan), `note` first; after the scan under way, if one
         is (see due)."""
         self.store.set("watch_connection_note", note[:600])
-        if not self.busy() and any(map(watchtemplates.scans, self.store.settings().watches)):
+        if not self.busy() and any(map(self.scannable, self.store.settings().watches)):
             await self.scan(by_owner=True)
 
     # Ready-made watches (watchtemplates.py): Replies you owe's window, reports, reminders
@@ -1691,8 +1766,12 @@ class Connector:
         scanned = json.loads(self.store.get("watch_scan") or "[]")
         # A watch it could not run (problems) and said nothing more about: not covered.
         partial = {item.watch: item.reason.strip()[:300] for item in params.incomplete}
+        # Not searched at all (no tool here reaches its source): said so, or a problem alone.
+        unsearched = {item.watch for item in params.incomplete if not item.searched}
         if params.problems.strip() and not partial:
             partial = dict.fromkeys(range(1, len(scanned) + 1), params.problems.strip()[:300])
+            unsearched = set(partial)
+        unsearched -= {item.watch for item in params.items}
         reaches = {item.watch: epoch(item.reaches_back_to) for item in params.incomplete}
         before = json.loads(self.store.get("watch_scan_before") or "{}")
         if not partial and (blocked := self.runtime.accounts.watch_failed_since(float(started))):
@@ -1721,14 +1800,26 @@ class Connector:
                     tries = counted.get(key, 0) + 1
                 else:
                     tries = earlier.get("tries", 1) if earlier else record.get("tries", 0) + 1
-                tries = self.give_up(
-                    key, before, reason, reaches.get(number, 0), tries, started, waiting
-                )
+                # Not searched at all, this many scans in a row (this one counted once): it
+                # pauses, before any gap is told of a window it never could search.
+                missed = number in unsearched or bool(earlier.get("missed"))
+                had = (before.get("misses") or {}).get(key, record.get("misses", 0))
+                misses = had + 1 if missed else 0
+                stuck = misses >= STUCK_AFTER and not waiting
+                if not stuck:
+                    tries = self.give_up(
+                        key, before, reason, reaches.get(number, 0), tries, started, waiting
+                    )
+                else:
+                    self.store.set(f"watchstuck:{key}", json.dumps({"reason": reason, "at": now()}))
                 self.store.set(
                     f"watchpartial:{key}",
-                    json.dumps({"reason": reason, "at": now(), "scan": started, "tries": tries}),
+                    json.dumps({"reason": reason, "at": now(), "scan": started, "tries": tries,
+                                "missed": missed, "misses": misses}),
+                )  # fmt: skip
+                incomplete.append(
+                    {"watch": number, "reason": reason, **({"searched": False} if missed else {})}
                 )
-                incomplete.append({"watch": number, "reason": reason})
             else:
                 self.store.set(f"watchdone:{key}", started)
                 self.store.delete(f"watchpartial:{key}")
@@ -1928,6 +2019,22 @@ class Connector:
             "session_id": row["id"] if row else "",
             # Ready-made watches that report or remind: their last run (only with one).
             **({"reports": reports} if (reports := self.reports_view()) else {}),
+            # Watches that wait for what they need (Slack, gh), and those paused as no tool
+            # here could search them: why, by their words (only with one).
+            **(
+                {"waiting": waiting}
+                if (waiting := {w.what: need for w in settings.watches if (need := self.needs(w))})
+                else {}
+            ),
+            **(
+                {"stuck": stuck}
+                if (
+                    stuck := {
+                        w.what: why for w in settings.watches if (why := self.stuck_reason(w))
+                    }
+                )
+                else {}
+            ),
             # What watches could not check, and no scan will: the newest first, for a week after
             # each was told (or grew), however long before that it was.
             "gaps": [
