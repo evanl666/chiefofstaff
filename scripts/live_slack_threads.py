@@ -20,6 +20,10 @@ S8  a request the owner gave on Home, at work with its card open: the owner hand
 S9  watching only #cos-test-2, whose messages Slack's search has not indexed yet (no listing
     names it): the owner's own thread there is theirs all the same (live r64), the ack and the
     question with Chief of Staff's name, in the thread, nothing in their own DM
+S0  (first) #cos-test holds days of earlier runs: seven of the owner's messages with their
+    reaction, which Slack's search does not list (real #cos-test, 0.1.64). The owner's own new
+    message there is no news, and nothing of days before is handed over: no Router turn, no
+    task, until they react
 S10 a colleague named "Dana Lee (Contractor)" DMs the owner, and reacts to her own message:
     her DM is never the owner's own (RS-1), nothing is handed over or posted there; a question
     about Bob's message in #deploys goes to the owner's real own DM
@@ -202,6 +206,42 @@ DECIDE = (
     "two options: {a} or {b}. Then write the chosen one into {file} in your folder, and report "
     "done saying which."
 )
+
+
+def earlier_runs(workspace: Workspace):
+    """#cos-test as days of earlier live runs left it (S0): the owner's requests there, each
+    with their reaction then, which Slack's search no longer lists."""
+    for day in range(7):
+        old = workspace.post_old(CHANNEL, OWNER, f"CoS test A: write port and log level "
+                                 f"({day})", 4 - day / 2)  # fmt: skip
+        workspace.react(old, OWNER, EMOJI)
+        old["unindexed_reactions"] = True
+
+
+async def s0_days_of_earlier_runs(run: Run):
+    """Real #cos-test (0.1.64, 3 runs of 3): a fresh start's first look kept five of the owner's
+    days-old reactions there as history (MAX_CONFIRMS), the next look handed the sixth over as
+    new: the Router started "Write port and log level into settings.txt" before the owner
+    reacted to anything. The owner's own new message is never news either."""
+    note = run.workspace.post(CHANNEL, OWNER, "Write a size file. " + DECIDE.format(
+        a="small", b="large", file="size.txt"))  # fmt: skip
+    log("the owner wrote in #cos-test (with days of earlier runs); no reaction yet")
+    await asyncio.sleep(2 * POLL_SECONDS + 20)  # Its polls list it, and read #cos-test.
+    state = await run.state()
+    assert not state["tasks"], [task["title"] for task in state["tasks"]]
+    told = run.store_value(
+        "SELECT count(*) AS n FROM messages WHERE session_id=? AND kind='inbound'",
+        state["router_id"],
+    )
+    assert not told, "the Router was told of Slack messages (news, or a reaction of days before)"
+    run.react(note)
+    await run.posted("the ack in the thread", CHANNEL, note["ts"],
+                     lambda text: not is_question(text), 300)  # fmt: skip
+    question = await run.posted("the decision, asked in the thread", CHANNEL, note["ts"],
+                                is_question)  # fmt: skip
+    run.reply(CHANNEL, note["ts"], number_of(question["text"], "large"))
+    task = await run.finished(CHANNEL, note["ts"])
+    assert "large" in (task["result"] or "").lower(), task["result"]
 
 
 async def s1_number_answer(run: Run):
@@ -509,6 +549,7 @@ async def s10_colleague_named_in_parentheses(run: Run):
 
 
 SCENARIOS = {
+    "S0": s0_days_of_earlier_runs,
     "S1": s1_number_answer,
     "S2": s2_free_text,
     "S3": s3_colleague_is_not_the_owner,
@@ -560,6 +601,7 @@ async def main() -> int:
     )
     if REACTIONS_READ:
         fake_slack_mcp.MEMBERS[CHANNEL].add(OTHER_ACCOUNT)  # As live #cos-test.
+    earlier_runs(workspace)
     serve_in_thread(workspace, SLACK_TOKEN, SLACK_PORT)
     parent = os.environ.get("LIVE_SLACK_THREADS_ROOT") or None
     root = Path(tempfile.mkdtemp(prefix="cos-slackthreads-", dir=parent)).resolve()

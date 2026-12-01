@@ -105,6 +105,12 @@ Slack thread conversations keep their task.
   the next start. Until Slack has said which it is, a question for you privately goes to your
   own Slack user id, which Slack itself puts in your own DM. Names with parentheses are read
   whole. A group DM is told from a channel the same way: by Slack's word, never its name.
+- **A reaction of days before is never taken as new.** Reactions are not dated: reading a
+  channel where you had reacted with your delegate emoji many times before (a fresh start, or a
+  DM active again), Chief of Staff kept only the first five it read as history, and handed the
+  sixth over as a new request, before you reacted to anything. Read where you are, only a
+  message from after the emoji was turned on is handed over; one from before is Slack's
+  search's to tell, as before.
 
 ## 0.1.63 (2026-11-29)
 

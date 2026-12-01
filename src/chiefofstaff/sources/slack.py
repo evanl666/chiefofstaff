@@ -83,6 +83,10 @@ TIMESTAMP = re.compile(r"(?<![\d.])(\d{10}\.\d{6})(?![\d])")
 THREAD_TS = re.compile(r"thread_ts\W{0,4}\d{10}\.\d{6}")
 USER_ID = re.compile(r"user_id is (U[A-Z0-9]{6,})")
 DELEGATED = "slack-delegated:"
+# When the delegate emoji was turned on here (or this version first ran with it): a message
+# from before then that the scan finds reacted to is left to Slack's search, whose first look
+# keeps what it lists as history (real #cos-test: days-old 🧪 were taken as new).
+DELEGATE_SINCE = "slack_delegate_since"
 # Watch only these Slack conversations (ids, comma or space apart): wins over the setting.
 CHANNELS_ENV = "CHIEFOFSTAFF_SLACK_CHANNELS"
 CLOCK_SKEW = 120  # Seconds Slack's clock may be behind this machine's.
@@ -1699,6 +1703,8 @@ class SlackSource:
         it looks in each of them only.
         """
         first = self.store.get("slack_delegate_emoji") != emoji
+        if first or not self.store.get(DELEGATE_SINCE):
+            self.store.set(DELEGATE_SINCE, str(time.time()))
         await self.scan_reactions(emoji, first)
         filters = [f"hasmy::{emoji}:"]
         if watched := self.watched():
@@ -1962,6 +1968,10 @@ class SlackSource:
         owner = self.status.get("user_id") or ""
         if not owner:
             return
+        # Only messages since the emoji was turned on here: a reaction is not dated, and one on
+        # an older message read now (a fresh start in a channel the owner delegated in before,
+        # a DM that is active again) may be days old. Slack's search hands those over, once.
+        since = float(self.store.get(DELEGATE_SINCE) or time.time()) - CLOCK_SKEW
         web = self.web_client()
         candidates: list[tuple[str, str, dict]] = []  # (channel, root, entry)
         for place in self.scan_places(hot_only):
@@ -1999,6 +2009,8 @@ class SlackSource:
                 }
                 if not stamp or emoji not in reacted or self.seen(f"{DELEGATED}{stamp}"):
                     continue
+                if float(stamp) < since:
+                    continue  # From before: Slack's search tells whether it is a new one.
                 if self.not_owners.get(f"{channel}:{stamp}") == reacted[emoji]:
                     continue  # Others' reactions, as many as when read: not the owner's.
                 if any(stamp == known["ts"] for _, _, known in candidates):

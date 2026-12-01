@@ -206,6 +206,14 @@ class Workspace:
             ]
         return found
 
+    def post_old(self, channel: str, user: str, text: str, days: float) -> dict:
+        """A message posted that many days ago (kept in time order)."""
+        message = self.post(channel, user, text)
+        with self.lock:
+            message["ts"] = f"{float(message['ts']) - days * 86400:.6f}"
+            self.messages.sort(key=lambda m: float(m["ts"]))
+        return message
+
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
             message["reactions"].setdefault(emoji, set()).add(user)
@@ -368,6 +376,8 @@ def matches(message: dict, query: str, lag: float = 0.0) -> bool:
             if target != user and target.lower() not in NAMES.get(user, "").lower():
                 return False
         elif lowered.startswith(("has::", "hasmy::")):
+            if message.get("unindexed_reactions"):
+                return False  # (Real #cos-test: days-old reactions its search did not list.)
             emoji = lowered.split("::", 1)[1].rstrip(":")
             made = message.get("reacted_at", {})
             users = {

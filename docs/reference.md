@@ -1206,7 +1206,9 @@ no message's text can imitate. A channel no search result named yet (right after
 before Slack's search has your message) is told by `conversations.info`: a channel, or a group
 DM, whose thread is never yours alone. Without `reactions:read`, a reaction counts there only where
 nobody else can react (your own DM, a conversation only you are in); elsewhere the search finds
-it among the 20 most recent messages you reacted to, minutes later. Your own DM is only the one
+it among the 20 most recent messages you reacted to, minutes later. Read where you are, only a
+message from after the emoji was turned on is handed over (reactions are not dated: one on an
+older message may be days old); Slack's search tells about an older one. Your own DM is only the one
 Slack itself says is yours (`conversations.info`: a DM whose person is you, by user id; else
 Slack's list of who is in it), never one read from the names Slack lists, which anyone's name
 can make look like you alone.

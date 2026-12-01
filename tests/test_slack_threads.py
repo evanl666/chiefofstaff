@@ -1734,3 +1734,49 @@ async def test_a_group_dm_slack_names_like_a_channel_is_not_the_owners_own_place
     await world.round()
     assert world.thread(note)[1:] == ["On it."]
     assert any("Port?" in m["text"] for m in world.posted(SELF_DM))
+
+
+def old_message(world: World, channel: str, user: str, text: str, days: float) -> dict:
+    """A message that many days old, reacted to (or not) back then."""
+    message = world.workspace.post(channel, user, text)
+    message["ts"] = f"{float(message['ts']) - days * 86400:.6f}"
+    with world.workspace.lock:
+        world.workspace.messages.sort(key=lambda m: float(m["ts"]))
+    return message
+
+
+async def test_a_fresh_start_hands_over_no_reaction_of_days_before(world, monkeypatch):
+    """Real #cos-test (0.1.64, 3 runs of 3): days of earlier live runs left six of the owner's
+    messages there with their 🧪, and Slack's search listed none of them. A fresh start's first
+    look kept the first five it confirmed (MAX_CONFIRMS) as history; the next one handed the
+    sixth over as new: the Router started "Write port and log level into settings.txt", the
+    first run's request, before the owner reacted to anything. A reaction read on a message
+    from before the emoji was on here is Slack's search's to hand over, once."""
+    monkeypatch.setitem(FAKE.MEMBERS, "C0COSTEST", {OWNER, "U0OWNER2"})
+    original = FAKE.matches
+    monkeypatch.setattr(  # Slack's search lists none of them.
+        FAKE, "matches", lambda m, query, lag=0.0: "hasmy" not in query and original(m, query, lag)
+    )
+    for day in range(7):
+        old = old_message(world, "C0COSTEST", OWNER, f"CoS test A: write port {day}", 4 - day / 2)
+        world.workspace.react(old, OWNER, "test_tube")
+    store, slack = world.store, world.runtime.slack
+    store.save_settings(
+        store.settings().model_copy(
+            update={"slack_channels": ["C0COSTEST"], "slack_delegate_emoji": "test_tube"}
+        )
+    )
+    for key in ("slack_cursor", "slack_delegate_emoji", "slack_delegate_since"):
+        store.delete(key)  # A fresh start, with the test emoji.
+    await slack.poll_once()
+    note = world.workspace.post("C0COSTEST", OWNER, "CoS test A: ask me three decisions")
+    for _ in range(3):
+        await slack.poll_once()
+        await slack.poll_hot()
+        await world.round()
+    assert not inbound(world, delegated=True), "a reaction of days before handed over"
+    assert not inbound(world, delegated=False), "the owner's own message taken as news"
+    world.workspace.react(note, OWNER, "test_tube")
+    await slack.poll_hot()
+    [delegated] = inbound(world, delegated=True)
+    assert note["ts"] in delegated["meta"]["prompt"]
