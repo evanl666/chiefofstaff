@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- **A calm terminal on a first start.** With no coding agent ready yet (Copilot not installed,
+  or not signed in), the terminal says so in one line, and what to do, instead of Python
+  tracebacks; again once Copilot is installed but not signed in. Ctrl+C no longer prints
+  Copilot's tracebacks. A data folder Chief of Staff can't write ends the start with one plain
+  line, and a second start beside one that isn't answering says so without the command's usage.
+- **git is needed, and it says so.** Without git, *Add* under *Where is your code?* (and
+  `--demo`) says Chief of Staff needs git and how to install it, instead of "Request failed
+  (500)" or a traceback. git is now listed among the requirements.
+- **The private link pasted into the sign-in tab signs in.** Pasting the link from the terminal
+  into a tab that says "Open the private launch URL…" opens Home at once, no reload needed.
+- **One repository given, its folder offered.** Answering *Where is your code?* (or a folder
+  question) with a single repository now asks whether your other repositories are in the folder
+  it is in, filled in for one click. Before, the card went away and every other repository there
+  asked again.
+- **Learning waits for your first request.** A fresh start reads nothing of yours (your past
+  Copilot prompts, what you wrote elsewhere) and spends nothing on learning until you ask for
+  something; then it starts two minutes later, as before.
+- **What a credit is.** Usage says it beside the premium requests your Copilot plan counts (a
+  credit is what Copilot says a model call cost, and every call counts); so does the guide.
+- **Older Copilot runtimes are deleted.** Chief of Staff keeps the Copilot version it set up
+  for itself and the one before (about 180 MB each), deletes older ones in the background, and
+  Storage counts them. The README and the guide's FAQ say how to uninstall.
+- **The demo leaves nothing behind.** `--demo` deletes its temporary folder when it stops, and
+  its *Demo mode* line comes at the start when its output is piped.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
