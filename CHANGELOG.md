@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
 line in its history.
