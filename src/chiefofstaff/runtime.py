@@ -1323,6 +1323,7 @@ class Runtime:
             self.mirror_job,
             self.alive_job,
             self.update_job,
+            self.delivery.offline_watch,
         ):
             if job:
                 job.cancel()
@@ -11465,6 +11466,12 @@ class Runtime:
         stopped and holds it for its next message. Not while memory or the disk is short, nor
         before the task it is given waits for another: that is said, and it waits on."""
         row = self.store.session(session_id)
+        if self.delivery.release_offline(session_id) or (
+            row["role"] != WORKER and self.store.get(f"offline:{session_id}")
+        ):
+            # Kept while its model could not be reached (Delivery.hold_offline): Retry, or on
+            # its way already.
+            return self.view(row)
         if row["role"] != WORKER or row["closed_at"]:
             raise ValueError("Only an open worker's messages wait to be sent.")
         if session_id in self.settings_held:

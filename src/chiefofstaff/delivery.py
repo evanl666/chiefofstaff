@@ -17,9 +17,13 @@ import hashlib
 import json
 import logging
 import os
+import re
+import time
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
+
+import httpx
 
 from . import agents, compat
 from .autopilot.origin import TAG, merged
@@ -74,6 +78,41 @@ HELD_STOPPED = (
 # Errors of a send to a Copilot CLI that stopped (crashed, killed): the connection is gone; or
 # that did not start.
 CONNECTION_LOST = (BrokenPipeError, ConnectionResetError, EOFError, NotStartedError)
+
+# A turn whose agent could not reach its model at all: this machine's network (or its proxy) is
+# down (bug bash RS-3: "error sending request for url (…): client error (Connect): tunnel error:
+# … proxy CONNECT failed"). Not an answer of the model's servers (a 5xx, a rate limit).
+OFFLINE = re.compile(
+    r"error sending request for url|client error \(connect\)|tunnel error|proxy connect|"
+    r"dns error|failed to lookup address|getaddrinfo|\benotfound\b|\beai_again\b|"
+    r"\beconnrefused\b|\benetunreach\b|\behostunreach\b|network is unreachable|"
+    r"no route to host|could not resolve host|name or service not known|"
+    r"nodename nor servname|temporary failure in name resolution",
+    re.IGNORECASE,
+)
+# While it is down, whether the connection is back is looked at every OFFLINE_LOOK seconds
+# (reachable: its model's server answers anything, through the proxy this environment sets, as
+# the agent's own CLI reaches it). What waits is tried again OFFLINE_RETRY seconds after the last
+# try all the same: a look can be wrong (a proxy only the agent's own settings name).
+OFFLINE_LOOK = 15.0
+OFFLINE_RETRY = 300.0
+OFFLINE_TIMEOUT = 10.0
+# Where an agent's model is served, where its error names none.
+MODEL_HOSTS = {
+    "copilot": "https://api.githubcopilot.com",
+    "codex": "https://chatgpt.com",
+    "claude": "https://api.anthropic.com",
+}
+
+
+async def reachable(url: str) -> bool:
+    """Whether this machine reaches `url`'s server now: any answer counts."""
+    try:
+        async with httpx.AsyncClient(timeout=OFFLINE_TIMEOUT) as client:
+            await client.head(url)
+    except httpx.HTTPError:
+        return False
+    return True
 
 
 def reason(error: BaseException) -> str:
@@ -138,6 +177,11 @@ class Delivery:
         # What each big Copilot session's log showed it received (conversation): Copilot
         # session id -> (where that read ended, its user messages).
         self.logs_read: dict[str, tuple[int, list[dict]]] = {}
+        # Sessions whose turns could not reach their model (offline): what they are given
+        # waits until the connection is back (watch_offline, the URL looked at), or Retry.
+        self.offline_held: dict[str, str] = {}
+        self.offline_tried = 0.0
+        self.offline_watch: asyncio.Task | None = None
 
     async def conversation(self, session_id: str, session, latest: bool = False) -> list:
         """A session's history as get_events gives it, of which its user messages are read
@@ -411,6 +455,78 @@ class Delivery:
                 "message", self.store.update_message_text(message_id, text) | {"amended": True}
             )
 
+    def unhandled(self, session_id: str):
+        """What a failed turn was given and goes again (Events.turn_again) is not handled: its
+        chat says so until a turn of it ends (it said Handled while that turn was tried again)."""
+        sent = int(self.store.get(f"sent:{session_id}") or 0)
+        last = 0
+        for key in (f"seen:{session_id}", f"handled:{session_id}"):
+            if (mark := int(self.store.get(key) or 0)) > sent:
+                self.store.set(key, str(sent))
+                last = max(last, mark)
+        if last:
+            self.publish_range(session_id, sent + 1, last)
+
+    def hold_offline(self, session_id: str, error: str):
+        """Its turn could not reach its model (OFFLINE): what it was given waits, said once in
+        a plain line (with Retry), and goes out once the connection is back."""
+        agent = self.runtime.agent(session_id)
+        found = re.search(r"https?://[^\s/()'\"]+", error)
+        self.offline_held[session_id] = (
+            found.group(0) if found else MODEL_HOSTS.get(agent, MODEL_HOSTS["copilot"])
+        )
+        self.offline_tried = time.monotonic()
+        if not self.store.get(f"offline:{session_id}"):
+            mark = int(self.store.get(f"sent:{session_id}") or 0)
+            owner = any(m["kind"] == "owner" for m in self.store.prompts(session_id, after=mark))
+            kept = "your message is" if owner else "what was waiting is"
+            note = self.runtime.add_message(
+                session_id,
+                "notice",
+                f"Couldn't reach {agents.display(agent)}: {kept} kept and goes out once the "
+                "connection is back.",
+                {"offline": True, "back": "your message" if owner else "what was waiting"},
+            )
+            self.store.set(f"offline:{session_id}", str(note["id"]))
+        if self.offline_watch is None or self.offline_watch.done():
+            self.offline_watch = asyncio.ensure_future(self.watch_offline())
+
+    async def watch_offline(self):
+        """Until the connection is back (or the last try is OFFLINE_RETRY ago): then what
+        waits goes out."""
+        while self.offline_held and not self.runtime.stopping:
+            await asyncio.sleep(OFFLINE_LOOK)
+            due = time.monotonic() - self.offline_tried >= OFFLINE_RETRY
+            looked = dict.fromkeys(self.offline_held.values(), False)
+            if not due:
+                for url in looked:
+                    looked[url] = await reachable(url)
+            for session_id, url in list(self.offline_held.items()):
+                if due or looked.get(url):
+                    self.release_offline(session_id)
+
+    def release_offline(self, session_id: str) -> bool:
+        """What waited for the connection goes out now (it is back, or the owner's Retry)."""
+        if self.offline_held.pop(session_id, None) is None:
+            return False
+        self.schedule_flush(session_id, 0)
+        return True
+
+    def offline_over(self, session_id: str):
+        """A turn of it ended with its model reached: the line that said it waited says it went."""
+        noted = self.store.get(f"offline:{session_id}")
+        if not noted or session_id in self.offline_held:
+            return
+        self.store.delete(f"offline:{session_id}")
+        with suppress(LookupError, ValueError):
+            message = self.store.message(int(noted))
+            meta = {**message["meta"], "resolved": True}
+            text = f"Connection back: {meta.get('back') or 'your message'} went out."
+            self.store.update_message_meta(message["id"], meta)
+            self.runtime.bus.publish(
+                "message", self.store.update_message_text(message["id"], text) | {"amended": True}
+            )
+
     def hold(
         self, session_id: str, prompt: str, *, kind: str, display: str, meta: dict | None = None
     ) -> dict:
@@ -600,6 +716,8 @@ class Delivery:
         if self.runtime.role_waiting(worker):
             # Its role waits for the owner (its agent can't run it; Ask me): kept until then.
             return False
+        if session_id in self.offline_held:
+            return False  # Its model can't be reached: kept until the connection is back.
         if worker["role"] == WORKER and await self.runtime.settings_refusal(worker):
             # No turn starts while its folder's agent settings are changed (see deliver).
             self.runtime.background(self.runtime.settings_stop(session_id))

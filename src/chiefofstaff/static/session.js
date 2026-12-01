@@ -1066,6 +1066,9 @@ function named(text) {
     return worker ? `“${labelOf(worker.id)}”` : all;
   });
 }
+// What waits while its model can't be reached (the network down): Retry sends it now (else it
+// goes once the connection is back); none once it went.
+const offlineRetry = (message, meta) => (meta.offline && !meta.resolved ? () => post(`/api/sessions/${message.session_id}/send-now`, "Trying again…") : null);
 // Home's conversation is the owner and the Router. Everything else that reaches the Router is
 // one line: a task's news points at its card beside the chat; the rest opens in place.
 function homeEntry(message) {
@@ -1127,6 +1130,7 @@ function homeEntry(message) {
       return sharedEntry(message, time);
     case "notice": {
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
+      if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
       if (meta.agent_refused) return refusalCard(text, meta, time);
       if (meta.role_wait) return roleWaitCard(text, meta, time);
@@ -1409,7 +1413,9 @@ function renderOne(original) {
       if (meta.autopilot) return el("div", { class: "line notice autopilot-notice", title }, ...autopilotNotice(meta, message.text));
       // Handled for the owner (E123, a folder picked): Change, while it can still be.
       const handled = meta.handled && (state.snapshot?.handled || []).some((entry) => entry.id === meta.handled.id && entry.status === "done") ? handledButton(meta.handled) : null;
-      return el("div", { class: `line notice${open ? " link" : ""}${settings || handled ? " wide" : ""}`, title, onclick: open }, el("span", { text: message.text }), settings, handled);
+      const retry = offlineRetry(message, meta);
+      const again = retry ? el("button", { type: "button", class: "link", text: "Retry", onclick: (event) => { event.stopPropagation(); retry(); } }) : null;
+      return el("div", { class: `line notice${open ? " link" : ""}${settings || handled || again ? " wide" : ""}`, title, onclick: open }, el("span", { text: message.text }), settings, handled, again);
     }
     case "error":
       // Sent after all (on a retry, or once Copilot was back): no longer an error.
