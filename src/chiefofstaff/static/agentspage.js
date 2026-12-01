@@ -803,10 +803,11 @@ function clicked(event) {
     document.getElementById(fold.getAttribute("aria-controls")).hidden = !open;
     return;
   }
+  // As its row shows it (its look), which the page's snapshot may not say yet (bug bash SET-03).
   const setup = event.target.closest("[data-setup]");
-  if (setup) return openSetup(setup.dataset.setup);
+  if (setup) return openSetup(setup.dataset.setup, { seen: nowOf(setup.dataset.setup).look });
   const again = event.target.closest("[data-again]");
-  if (again) return openSetup(again.dataset.again, { again: true });
+  if (again) return openSetup(again.dataset.again, { again: true, seen: nowOf(again.dataset.again).look });
   const retry = event.target.closest("[data-retry]");
   if (retry) return retrySetup(retry.dataset.retry, agentsStateChanged);
   const copySetup = event.target.closest("[data-copy-setup]");

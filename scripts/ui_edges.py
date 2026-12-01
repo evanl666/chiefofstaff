@@ -16312,6 +16312,23 @@ async def round_self_handle(runtime, browser, failures: list[str]):
         await expect(row.locator(".status")).to_have_text("Can't run here")
         await expect(row.locator(".action-slot .setup-action")).to_have_text("Update")
         await role_shoot(page, "self-codex-update-row", "light", focus=row)
+        # Clicked while the page's own status still says Checking… (bug bash SET-03): Update,
+        # asked first, never Codex's sign-in (which signs you out first).
+        await page.evaluate(
+            "() => import('/static/state.js').then(({ state }) => {"
+            " const codex = state.snapshot.agents_status.find((agent) => agent.name === 'codex');"
+            " Object.assign(codex, { status: 'checking', said: 'Checking…' });"
+            " delete codex.update; })"
+        )
+        await row.locator(".action-slot .setup-action").click()
+        dialog = page.locator("dialog.agent-setup")
+        await expect(dialog.locator("h2")).to_have_text("Update Codex")
+        await expect(dialog.locator(".setup-command")).to_have_text("codex update")
+        await dialog.get_by_role("button", name="Not now").click()
+        await expect(dialog).to_have_count(0)
+        runs = (folder / "runs").read_text().splitlines() if (folder / "runs").exists() else []
+        signed_out = (codex_home / "signed-out").exists()
+        assert not signed_out and not [r for r in runs if r.startswith("login")], runs
         await row.locator(".action-slot .setup-action").click()
         dialog = page.locator("dialog.agent-setup")
         await expect(dialog.locator(".setup-command")).to_have_text("codex update")

@@ -531,13 +531,17 @@ class Setups:
         path = shutil.which(self.command(name))
         if not path:
             raise ValueError(f"{agents.display(name)} is not installed: install it first.")
+        # Only a sign-in its status says it needs runs at once: ready, or still being checked,
+        # or unable to run for another reason (too old), it may be signed in, and `codex login`
+        # signs you out first (bug bash SET-03): asked first.
         status = self.runtime.agent_status(name)
-        if status.get("status") == agents.READY and not confirm:
+        if status.get("status") != agents.SIGN_IN and not confirm:
+            surely = "You're" if status.get("status") == agents.READY else "You may be"
             first = {
                 "codex": "This signs you out of Codex first: its workers stop until you're "
                 "signed in again.",
-                "claude": "You're signed in to Claude already.",
-            }.get(name, "You're signed in to Copilot already.")
+                "claude": f"{surely} signed in to Claude already.",
+            }.get(name, f"{surely} signed in to Copilot already.")
             raise SignInAgainError(first)
         argv = [path, *SIGN_IN[name][method]]
         run = SetupRun(name, "signin", method, " ".join([self.command(name), *argv[1:]]))

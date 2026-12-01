@@ -128,9 +128,13 @@ function opened(key, extra = {}) {
   return setupOf(key);
 }
 const firstWay = (status) => status.ways?.[0]?.method || "browser";
-export function openSetup(name, { again = false } = {}) {
-  const status = statusFor(name) || { name };
-  const run = opened(name);
+// `seen`: the agent as the row clicked showed it (Settings' look, newer than the page's snapshot
+// while that still says Checking…): Update there is Update here, never a sign-in (bug bash
+// SET-03: Codex's sign-in signs you out first). A sign-in runs only where it is what the agent
+// needs, or Sign in again was asked for (the server asks first then).
+export function openSetup(name, { again = false, seen = null } = {}) {
+  const status = { ...(statusFor(name) || { name }), ...(seen || {}) };
+  const run = opened(name, { seen });
   if (run?.state === "running") return draw();
   const kind = setupKind(status);
   if (kind === "install" || kind === "update") {
@@ -138,8 +142,11 @@ export function openSetup(name, { again = false } = {}) {
     dialog.kind = kind;
     return draw();
   }
-  if (status.status === "ready" && !again) return draw();
-  signIn(name, firstWay(status), { confirm: false });
+  if (kind === "signin" || status.status === "signin" || again) return signIn(name, firstWay(status), { confirm: false });
+  // Ready: says so (Sign in again there). Else nothing to run for it from here (still being
+  // checked, or it can't run for another reason): what it says.
+  if (status.status !== "ready") Object.assign(dialog, { mode: "said", kind: "said" });
+  draw();
 }
 // Trust the sandbox's certificate (Settings → Workers → Sandbox): what it runs, asked first.
 export function openTrust() {
@@ -254,6 +261,7 @@ function tick() {
 function headingOf(kind, agent) {
   if (kind === "trust") return [agentMark("copilot"), " Trust the sandbox's certificate"];
   if (kind === "mcp") return [agentMark(agent), ` Sign in to ${dialog.mcp?.server || "it"}`];
+  if (kind === "said") return [agentMark(agent), ` ${title(agent)}`];
   return [agentMark(agent), ` ${{ install: "Install", update: "Update" }[kind] || "Sign in to"} ${title(agent)}`];
 }
 function startingText(kind, agent) {
@@ -267,7 +275,9 @@ function draw() {
   const key = dialog.agent;
   const run = setupOf(key);
   const name = run?.agent || dialog.mcp?.agent || (dialog.kind === "trust" ? "copilot" : key);
-  const status = statusFor(name) || { name };
+  // As the page says it now; what it does not say yet (Update's command, while it says
+  // Checking…), as the row clicked showed it.
+  const status = { ...(dialog.seen || {}), ...(statusFor(name) || { name }) };
   const active = document.activeElement;
   const focusKey = dialog.contains(active) ? active.dataset.key : "";
   // A fold the owner opened (Other ways, Show output) stays open as what it shows is drawn again.
@@ -292,6 +302,9 @@ function draw() {
   else if (!run && status.status === "ready" && kind === "signin") {
     body.append(el("p", { text: `${title(name)} is ready.${status.pays ? ` ${status.pays}.` : ""}` }));
     footer.append(close, el("button", { type: "button", class: "secondary", text: "Sign in again", "data-key": "again", onclick: () => signIn(name, firstWay(status)) }));
+  } else if (dialog.mode === "said") {
+    body.append(el("p", { text: status.said || `Nothing to set up for ${title(name)} now.` }));
+    footer.append(close);
   } else if (run) runView(body, footer, run, status, close);
   for (const fold of body.querySelectorAll("details")) if (opened.has(fold.className)) fold.open = true;
   dialog.replaceChildren(heading, body, footer);
