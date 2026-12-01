@@ -10,9 +10,9 @@ sees, and Ctrl+C reaches its whole process group, Copilot's CLI too).
       before the first request: no credit and no *Watch for you* session two minutes and more
       after the start. One repository given to *Where is your code?*: the folder it is in is
       offered; added, it is the code folder. The first request gets its result; Usage says what
-      a credit is. Older Copilot runtimes of the SDK's cache are deleted (the one before stays)
-      and Storage counts them. Two minutes after the request, learning starts. Ctrl+C: no
-      traceback anywhere in the terminal.
+      a credit is. An old Copilot runtime it downloaded is deleted (never another program's,
+      the SDK's own default or the one before), and Storage counts them. Two minutes after the
+      request, learning starts. Ctrl+C: no traceback anywhere in the terminal.
   F3  No git on the PATH: *Add* says Chief of Staff needs git, and how to get it; nothing in
       the terminal but that line.
 
@@ -44,6 +44,7 @@ import httpx
 from playwright.async_api import async_playwright, expect
 
 from chiefofstaff.backend import FALLBACK_CLI
+from chiefofstaff.runtime import COPILOT_RUNTIMES
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("LIVE_FIRST_RUN_PORT", "21180"))
@@ -95,13 +96,15 @@ class Terminal:
     """Chief of Staff run in a pseudo-terminal of its own, as a user's terminal runs it: all it
     prints is kept (`text`); ctrl_c() presses Ctrl+C there."""
 
-    def __init__(self, name: str, root: Path, port: int, path: str, home: Path, env: dict):
+    def __init__(
+        self, name: str, root: Path, port: int, path: str, home: Path, env: dict, kv: dict
+    ):
         self.name, self.port = name, port
         self.data = root / "data"
         copilot_home = root / "copilot"
         for folder in (self.data.parent, copilot_home, root / "codex", root / "claude"):
             folder.mkdir(parents=True, exist_ok=True)
-        self.seed()
+        self.seed(kv)
         self.env = {
             "HOME": str(home), "PATH": path, "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
             "TMPDIR": str(root / "tmp"), "COPILOT_HOME": str(copilot_home),
@@ -115,14 +118,16 @@ class Terminal:
         self.master = -1
         self.reader: asyncio.Task | None = None
 
-    def seed(self):
-        """Desktop notifications off before the first start (the store made, nothing else)."""
+    def seed(self, kv: dict):
+        """Desktop notifications off before the first start (the store made, nothing else but
+        `kv`)."""
         code = (
-            "import sys; from pathlib import Path; from chiefofstaff.store import Store; "
+            "import json, sys; from pathlib import Path; from chiefofstaff.store import Store; "
             "s = Store(Path(sys.argv[1])); t = s.settings(); s.save_settings(t.model_copy("
-            "update={'mac_notifications': False, 'digest_time': ''})); s.close()"
+            "update={'mac_notifications': False, 'digest_time': ''})); "
+            "[s.set(k, v) for k, v in json.loads(sys.argv[2]).items()]; s.close()"
         )
-        subprocess.run([sys.executable, "-c", code, str(self.data)], check=True)
+        subprocess.run([sys.executable, "-c", code, str(self.data), json.dumps(kv)], check=True)
 
     async def start(self):
         master, slave = os.openpty()
@@ -225,7 +230,7 @@ def calm(terminal: Terminal, expected: list[str]):
 
 async def f1_no_agent(root: Path, home: Path, browser):
     path = scratch_path(root / "bin", AGENTS - {"git"}, {})
-    terminal = Terminal("F1", root, PORT, path, home, {})
+    terminal = Terminal("F1", root, PORT, path, home, {}, {})
     await terminal.start()
     state: dict = {}
     for _ in range(60):
@@ -278,11 +283,13 @@ def repository(folder: Path, failing: bool = False):
 
 
 def old_runtimes(home: Path) -> Path:
-    """Older Copilot runtimes in the SDK's cache of this HOME, as earlier versions left them."""
+    """Older Copilot runtimes in the SDK's cache of this HOME: 1.0.107 one an earlier Chief of
+    Staff downloaded (its store says so: Runtime.tidy_runtimes), 1.0.105 the SDK's own default
+    (kept), 1.0.106 another program's (kept), 1.0.108 the one before its own (kept)."""
     root = home / "Library" / "Caches" / "github-copilot-sdk" / "cli"
     if sys.platform != "darwin":
         root = home / ".cache" / "github-copilot-sdk" / "cli"
-    for version in ("1.0.105", "1.0.107", "1.0.108"):
+    for version in ("1.0.105", "1.0.106", "1.0.107", "1.0.108"):
         bundle = root / version / "prebuilds" / "any"
         bundle.mkdir(parents=True, exist_ok=True)
         (bundle / "copilot-runtime").write_bytes(b"\0" * 1_000_000)
@@ -296,7 +303,9 @@ async def f2_fresh(root: Path, home: Path, browser):
             repository(code / name, failing=name == "acme-calc")
     cache = old_runtimes(home)
     path = scratch_path(root / "bin", AGENTS - {"git", "copilot"}, {})
-    terminal = Terminal("F2", root, PORT + 1, path, home, {"COPILOT_GITHUB_TOKEN": token()})
+    recorded = {COPILOT_RUNTIMES: json.dumps(["1.0.105", "1.0.107"])}
+    env = {"COPILOT_GITHUB_TOKEN": token()}
+    terminal = Terminal("F2", root, PORT + 1, path, home, env, recorded)
     await terminal.start()
     started = time.monotonic()
     state: dict = {}
@@ -338,15 +347,18 @@ async def f2_fresh(root: Path, home: Path, browser):
             break
         await asyncio.sleep(1)
     assert runtimes, "Copilot's runtime set up and tidied"
-    assert runtimes["versions"] == ["1.0.108", FALLBACK_CLI], runtimes
-    assert runtimes["deleted"] == ["1.0.105", "1.0.107"], runtimes
+    assert runtimes["versions"] == ["1.0.105", "1.0.106", "1.0.108", FALLBACK_CLI], runtimes
+    assert runtimes["deleted"] == ["1.0.107"], runtimes
     left = sorted(entry.name for entry in cache.iterdir() if not entry.name.startswith("."))
-    assert left == ["1.0.108", FALLBACK_CLI], left
+    assert left == ["1.0.105", "1.0.106", "1.0.108", FALLBACK_CLI], left
     await page.locator("#storage-button").click()
     await expect(page.locator("#storage-runtimes")).to_be_visible()
     await page.locator("#storage-runtimes").screenshot(path=SHOTS / "f2-storage-runtimes.png")
     await page.keyboard.press("Escape")
-    log(f"F2: older Copilot runtimes deleted, {runtimes['size'] // 10**6} MB counted in Storage")
+    log(
+        f"F2: an old Copilot runtime it downloaded deleted, others kept; Storage counts "
+        f"{runtimes['size'] // 10**6} MB"
+    )
 
     asked = time.monotonic()
     box = page.locator("#composer-input")
@@ -387,7 +399,7 @@ async def f3_no_git(root: Path, home: Path, browser):
     if not (code / "notes-site").exists():
         repository(code / "notes-site")
     path = scratch_path(root / "bin", AGENTS - {"copilot"}, {})
-    terminal = Terminal("F3", root, PORT + 2, path, home, {"COPILOT_GITHUB_TOKEN": token()})
+    terminal = Terminal("F3", root, PORT + 2, path, home, {"COPILOT_GITHUB_TOKEN": token()}, {})
     await terminal.start()
     for _ in range(240):
         if (await terminal.state())["runtime"]["state"] == "ready":

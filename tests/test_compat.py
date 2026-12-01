@@ -8,6 +8,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -607,52 +608,124 @@ def runtimes(root: Path, versions: list[str]) -> int:
     return sum(100 + index for index in range(len(versions)))
 
 
-async def test_older_copilot_runtimes_go_and_the_one_before_a_newer_and_a_running_one_stay(
-    tmp_path, monkeypatch
-):
-    """Launch bug bash (NU13; the owner's decision): each Copilot runtime the SDK set up (about
-    180 MB) stayed for good: 827 MB of four versions on the owner's machine, and Storage didn't
-    count them. Now, once its own is set up: it, the one before it, a newer one (another Chief of
-    Staff's) and one a program runs now stay; older ones are deleted, in the background, once a
-    process; Storage counts what is left."""
+def program(root: Path, version: str) -> Path:
+    """A version's runtime as a program that runs (it waits)."""
+    path = root / version / "prebuilds" / "darwin-arm64" / "copilot-runtime"
+    path.write_text("#!/bin/sh\nsleep 30\n")
+    path.chmod(0o755)
+    return path
+
+
+def left_there(root: Path) -> list[str]:
+    return sorted(entry.name for entry in root.iterdir() if not entry.name.startswith("."))
+
+
+async def test_only_old_runtimes_chief_of_staff_set_up_go(tmp_path, monkeypatch):
+    """Launch bug bash (NU13; the owner's decision): each Copilot runtime set up in the SDK's
+    cache (about 180 MB) stayed for good: 827 MB of four versions on the owner's machine. The
+    cache is every SDK program's, though (code review of the first fix): only versions Chief of
+    Staff set up itself (`ours`) go, once older than the one before its own; never the SDK's own
+    default (another program, or its library in another program's process, runs it), one not
+    Chief of Staff's, one a program runs, nor a newer one."""
+    import copilot._cli_version as cli_version
+
     monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    monkeypatch.setattr(cli_version, "CLI_VERSION", "1.0.105")
     root = tmp_path / "cli"
-    runtimes(root, ["1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112", "1.0.120"])
+    versions = ["1.0.103", "1.0.104", "1.0.105", "1.0.106", "1.0.107", "1.0.108", "1.0.112",
+                "1.0.120"]  # fmt: skip
+    runtimes(root, versions)
     (root / ".runtime-bundle-x1y2").mkdir()  # (The SDK's download under way.)
     (root / ".chiefofstaff-old-1.0.99").mkdir()  # (A deletion a stop cut short.)
     running = root / "1.0.104" / "prebuilds" / "darwin-arm64" / "copilot-runtime"
-    monkeypatch.setattr(
-        backend_module, "process_table", lambda: {4242: (1, f"{running} --headless --stdio")}
-    )
-    left = backend_module.tidy_runtimes(root)
-    assert left["deleted"] == ["1.0.105", "1.0.107"]
-    assert left["versions"] == ["1.0.104", "1.0.108", "1.0.112", "1.0.120"]
-    assert sorted(entry.name for entry in root.iterdir()) == [
-        ".runtime-bundle-x1y2", "1.0.104", "1.0.108", "1.0.112", "1.0.120",
-    ]  # fmt: skip
-    assert left["size"] == 100 + 103 + 104 + 105 and left["path"] == str(root)
-    assert backend_module.tidy_runtimes(None) == {}
+    table = {1: (0, "/sbin/launchd"), 4242: (1, f"{running} --headless --stdio")}
+    monkeypatch.setattr(backend_module, "process_table", lambda: table)
+    ours = {"1.0.103", "1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"}  # (Not 1.0.106.)
+    left = backend_module.tidy_runtimes(root, ours)
+    assert left["deleted"] == ["1.0.103", "1.0.107"]
+    assert left_there(root) == ["1.0.104", "1.0.105", "1.0.106", "1.0.108", "1.0.112", "1.0.120"]
+    assert left["versions"] == left_there(root) and left["path"] == str(root)
+    assert sorted(entry.name for entry in root.iterdir() if entry.name.startswith(".")) == [
+        ".runtime-bundle-x1y2"
+    ], "a cut-short deletion of its own goes; the SDK's download under way stays"
+    assert left["size"] == sum(100 + versions.index(name) for name in left["versions"])
+    assert backend_module.tidy_runtimes(None, ours) == {}
+    assert backend_module.tidy_runtimes(root)["deleted"] == [], "none of its own: none goes"
 
-    # After a start set its own up: in a thread of its own, once a process; Storage counts it.
-    fresh = tmp_path / "fresh"
-    size = runtimes(fresh, ["1.0.107", "1.0.108", "1.0.112"]) - 100
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ps, and a shell script as the runtime")
+async def test_no_runtime_goes_while_what_runs_cant_be_read(tmp_path, monkeypatch):
+    """Code review of the first fix: `ps` missing (or failing) read as "nothing runs", so a
+    running runtime was deleted. Now nothing goes then; and what runs is read again before each
+    deletion (one that started meanwhile stays)."""
+    import copilot._cli_version as cli_version
+
+    monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    monkeypatch.setattr(cli_version, "CLI_VERSION", "1.0.100")
+    root = tmp_path / "cli"
+    runtimes(root, ["1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"])
+    ours = {"1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"}
+    runs = await asyncio.to_thread(subprocess.Popen, [str(program(root, "1.0.104"))])
+    path = os.environ["PATH"]
+    try:
+        monkeypatch.setenv("PATH", str(tmp_path / "no-ps"))
+        assert backend_module.process_table() == {}
+        assert backend_module.tidy_runtimes(root, ours)["deleted"] == []
+        assert left_there(root) == ["1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"]
+        monkeypatch.setenv("PATH", path)
+        # Read again before each: 1.0.107 starts while 1.0.105 is deleted.
+        real, reads = backend_module.process_table, []
+
+        def table():
+            reads.append(1)
+            found = real()
+            if len(reads) > 2:
+                found[1] = (0, f"{root / '1.0.107' / 'prebuilds'} --headless")
+            return found
+
+        monkeypatch.setattr(backend_module, "process_table", table)
+        left = backend_module.tidy_runtimes(root, ours)
+        assert left["deleted"] == ["1.0.105"], "1.0.104 runs; 1.0.107 started meanwhile"
+        assert left_there(root) == ["1.0.104", "1.0.107", "1.0.108", "1.0.112"]
+    finally:
+        runs.kill()
+        await asyncio.to_thread(runs.wait)
+
+
+async def test_chief_of_staff_records_its_own_runtime_and_tidies_once(tmp_path, monkeypatch):
+    """Once its own runtime (FALLBACK_CLI) is set up in this process, Chief of Staff records it
+    in its store as one it set up, deletes old ones it recorded (in the background, once a
+    process), and Storage counts what is left."""
+    from chiefofstaff import runtime as runtime_module
+
+    monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    fresh = tmp_path / "cli"
+    runtimes(fresh, ["1.0.106", "1.0.107", "1.0.108", "1.0.112"])
     monkeypatch.setattr(compat, "sdk_cache_root", lambda: fresh)
+    monkeypatch.setattr(backend_module, "process_table", lambda: {1: (0, "/sbin/launchd")})
     monkeypatch.setattr(backend_module, "TIDY", True)
     monkeypatch.setattr(backend_module, "TIDYING", threading.Lock())
     monkeypatch.setattr(backend_module, "TIDIED", {})
     set_up: concurrent.futures.Future[str] = concurrent.futures.Future()
-    set_up.set_result(str(fresh / "1.0.112"))
-    backend_module.prefetched(set_up)
-    for _ in range(200):
-        if backend_module.TIDIED:
-            break
-        await asyncio.sleep(0.02)
-    assert backend_module.TIDIED["versions"] == ["1.0.108", "1.0.112"]
-    assert backend_module.TIDIED["size"] == size
+    monkeypatch.setattr(backend_module, "PROVISIONED", {"1.0.112": set_up})
     harness = Harness(tmp_path / "data")
+    harness.store.set(runtime_module.COPILOT_RUNTIMES, json.dumps(["1.0.107"]))
     runtime = await harness.connect()
     try:
-        assert runtime.storage.report()["runtimes"]["size"] == size
+        tidying = asyncio.ensure_future(runtime.tidy_runtimes())
+        await asyncio.sleep(0.1)
+        assert not tidying.done() and left_there(fresh)[0] == "1.0.106", "not before it is set up"
+        set_up.set_result(str(fresh / "1.0.112"))
+        await tidying
+        assert left_there(fresh) == ["1.0.106", "1.0.108", "1.0.112"]
+        assert json.loads(harness.store.get(runtime_module.COPILOT_RUNTIMES) or "") == [
+            "1.0.107", "1.0.112"
+        ]  # fmt: skip
+        assert backend_module.TIDIED["deleted"] == ["1.0.107"]
+        assert runtime.storage.report()["runtimes"]["versions"] == ["1.0.106", "1.0.108", "1.0.112"]
+        backend_module.TIDIED.clear()
+        await runtime.tidy_runtimes()
+        assert backend_module.TIDIED == {}, "once a process"
     finally:
         await runtime.stop()
 

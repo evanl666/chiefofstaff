@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -310,14 +310,19 @@ def prefetch() -> None:
 def prefetched(future: concurrent.futures.Future) -> None:
     if (error := future.exception()) is not None:
         logger.debug("Copilot %s could not be set up ahead: %s", FALLBACK_CLI, error)
-        return
-    tidy_later()
 
 
-# The SDK's Copilot runtimes, one folder a version in its cache (about 180 MB each on disk): once
-# FALLBACK_CLI is set up, those older than the one before it are deleted, once a process, in a
-# thread of its own (tidy_runtimes). Off in tests (conftest). What is left (TIDIED: its folder,
-# size and versions) is counted in Storage.
+def provisioned() -> concurrent.futures.Future | None:
+    """FALLBACK_CLI's set-up started in this process (prefetch, start_fallback), if one was."""
+    with PROVISIONING:
+        return PROVISIONED.get(FALLBACK_CLI)
+
+
+# The SDK's Copilot runtimes, one folder a version in its cache (about 180 MB each on disk),
+# shared with every program built on Copilot's SDK. Once FALLBACK_CLI is set up, the old ones
+# Chief of Staff set up itself (its store keeps which: Runtime.tidy_runtimes) are deleted, once a
+# process, in a thread; when unsure, kept (tidy_runtimes). Off in tests (conftest). What is left
+# (TIDIED: its folder, size and versions) is counted in Storage.
 TIDY = True
 TIDIED: dict = {}
 TIDYING = threading.Lock()
@@ -326,28 +331,31 @@ TIDYING = threading.Lock()
 ASIDE = ".chiefofstaff-old-"
 
 
-def tidy_later() -> None:
-    if not TIDY or not TIDYING.acquire(blocking=False):
-        return  # (Off, or tidied already in this process.)
-    threading.Thread(target=tidy, name="copilot-runtimes", daemon=True).start()
-
-
-def tidy() -> None:
+def sdk_default() -> str:
+    """The Copilot runtime this SDK runs by itself (its pinned version), and so may any program
+    built on it, in its own process too (the runtime's library loaded there)."""
     try:
-        TIDIED.update(tidy_runtimes(compat.sdk_cache_root()))
-    except Exception as exc:  # (Tidying is never in the way of anything.)
-        logger.info("Copilot's older runtimes were not tidied: %s", exc)
+        from copilot._cli_version import CLI_VERSION
+    except ImportError:
+        return ""
+    return CLI_VERSION or ""
 
 
-def tidy_runtimes(root: Path | None) -> dict:
-    """The SDK's cached Copilot runtimes thinned out: FALLBACK_CLI (the one Chief of Staff uses),
-    the newest one older than it (offline, it may run that) and any newer one (another Chief of
-    Staff's) stay; older ones are deleted, but for one a program runs now. Returns what is left:
-    {path, size (bytes), versions, deleted}; {} without the cache. Blocking: in a thread."""
+def running_commands() -> list[str] | None:
+    """Every process's command line; None when they can't be read (ps missing, failing or too
+    slow): then nothing is deleted."""
+    return [command for _, command in process_table().values()] or None
+
+
+def tidy_runtimes(root: Path | None, ours: Collection[str] = ()) -> dict:
+    """The SDK's cached Copilot runtimes thinned out, conservatively: only versions Chief of
+    Staff set up itself (`ours`) are deleted, and of those only ones older than the newest
+    before FALLBACK_CLI (offline, that one may run), never the SDK's own default (sdk_default),
+    nor one a program runs (the processes, read again before each), nor any while the
+    processes can't be read. Returns what is left: {path, size (bytes), versions, deleted}; {}
+    without the cache. Blocking: in a thread."""
     if root is None or not root.is_dir():
         return {}
-    for folder in root.glob(f"{ASIDE}*"):
-        shutil.rmtree(folder, ignore_errors=True)
     # (Not the SDK's downloads under way: ".runtime-bundle-…".)
     found = {
         folder.name: parts
@@ -356,11 +364,13 @@ def tidy_runtimes(root: Path | None) -> dict:
         and (parts := compat.version_parts(folder.name))
         and folder.is_dir()
     }
-    ours = compat.version_parts(FALLBACK_CLI)
-    older = sorted((name for name, parts in found.items() if parts < ours), key=found.__getitem__)
-    commands = [command for _, command in process_table().values()]
+    used = compat.version_parts(FALLBACK_CLI)
+    older = sorted((name for name, parts in found.items() if parts < used), key=found.__getitem__)
+    kept = {sdk_default(), *older[-1:]}
     deleted = []
-    for name in older[:-1]:
+    for name in [name for name in older if name in ours and name not in kept]:
+        if (commands := running_commands()) is None:
+            break  # (What runs can't be told: kept.)
         folder = root / name
         if any(f"{folder}{os.sep}" in command for command in commands):
             continue  # (Running now.)
@@ -371,8 +381,13 @@ def tidy_runtimes(root: Path | None) -> dict:
             continue  # (In use where a running program's files can't be moved: Windows.)
         shutil.rmtree(aside, ignore_errors=True)
         deleted.append(name)
+    # (One whose deleting a stop cut short.)
+    if (asides := list(root.glob(f"{ASIDE}*"))) and (commands := running_commands()) is not None:
+        for aside in asides:
+            if not any(f"{aside}{os.sep}" in command for command in commands):
+                shutil.rmtree(aside, ignore_errors=True)
     if deleted:
-        logger.info("Deleted older Copilot runtimes Chief of Staff no longer uses: %s.",
+        logger.info("Deleted old Copilot runtimes Chief of Staff downloaded: %s.",
                     ", ".join(deleted))  # fmt: skip
     left = sorted((name for name in found if name not in deleted), key=found.__getitem__)
     return {"path": str(root), "size": folder_size(root), "versions": left, "deleted": deleted}

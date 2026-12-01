@@ -2727,9 +2727,10 @@ still it runs Copilot 1.0.112 instead, with the same sign-in, settings and sessi
 in the background (a download of about 100 MB, about 180 MB on disk, once); offline, the newest
 Copilot on your machine that it speaks. A line under the status says so while your own CLI isn't
 the one running. These runtimes are kept in `~/Library/Caches/github-copilot-sdk` (macOS) or
-`~/.cache/github-copilot-sdk` (Linux): once its own is set up, Chief of Staff keeps it and the one
-before it (and a newer one, another Chief of Staff's) and deletes older ones in the background,
-never one running. Storage counts them.
+`~/.cache/github-copilot-sdk` (Linux), which other programs built on Copilot's SDK share. Once its
+own is set up, Chief of Staff deletes old versions it downloaded itself, in the background: never
+the one it uses or the one before it, the SDK's own default version, one another program put
+there, or one running (nor any while it can't tell what runs). Storage counts them.
 
 ## Data
 

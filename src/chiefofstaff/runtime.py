@@ -58,6 +58,7 @@ from . import (
     threads,
     updates,
 )
+from . import backend as backend_module
 from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
@@ -572,6 +573,10 @@ COPILOT_OFF = "Copilot is turned off in Settings → Agents & models."
 COPILOT_STARTING = "Copilot is starting."
 # The folder a repository the owner added is in, offered as the code folder (code_folder_for).
 CODE_FOLDER_OFFER = "codefolder_offer"
+# The versions of Copilot's runtime Chief of Staff set up itself in the SDK's cache, which other
+# programs share (its FALLBACK_CLI, at each start): of all there, only those are ever deleted
+# once old (tidy_runtimes).
+COPILOT_RUNTIMES = "copilotruntimes"
 
 
 class OpenElsewhereError(RuntimeError):
@@ -1500,6 +1505,8 @@ class Runtime:
         self.copilot_starting = True
         await self.backend.start()
         self.copilot_starting = False
+        if isinstance(self.backend, CopilotBackend):
+            self.background(self.tidy_runtimes())  # (Once its own runtime is set up.)
         auth = await self.backend.get_auth_status()
         # It answered: its processes run now. Remembered, so they never count as the owner's
         # terminal (even orphaned) and are stopped when they outlive it: with what tells them
@@ -1515,6 +1522,36 @@ class Runtime:
             workspaces_module.ABSENT_HELD = not older(version, ABSENT_HELD_CLI)
         self.sandbox_gh = await self.backend.gh_works_in_sandbox()
         return warning
+
+    async def tidy_runtimes(self):
+        """Once Copilot's own runtime (FALLBACK_CLI) is set up in this process: recorded as one
+        Chief of Staff set up (COPILOT_RUNTIMES), and those it recorded, grown old, deleted
+        (backend.tidy_runtimes, in a thread: when unsure, kept); Storage counts what is left.
+        Once a process (TIDYING); never in tests (TIDY)."""
+        setting_up = backend_module.provisioned()
+        if setting_up is None or not backend_module.TIDY:
+            return
+        if not backend_module.TIDYING.acquire(blocking=False):
+            return  # (Tidied, or tidying, in this process.)
+        try:
+            if not await asyncio.shield(asyncio.wrap_future(setting_up)):
+                return  # (This SDK sets up no version of its own.)
+        except Exception:
+            backend_module.TIDYING.release()  # (Not set up: again at Copilot's next start.)
+            return
+        ours: set[str] = set()
+        with suppress(ValueError, TypeError):
+            ours = set(json.loads(self.store.get(COPILOT_RUNTIMES) or "[]"))
+        if backend_module.FALLBACK_CLI not in ours:
+            ours.add(backend_module.FALLBACK_CLI)
+            self.store.set(COPILOT_RUNTIMES, json.dumps(sorted(ours)))
+        try:
+            root = compat.sdk_cache_root()
+            left = await asyncio.to_thread(backend_module.tidy_runtimes, root, ours)
+        except Exception as exc:  # (Tidying is never in the way of anything.)
+            logger.info("Copilot's old runtimes were not tidied: %s", exc)
+            return
+        backend_module.TIDIED.update(left)
 
     async def copilot_resumes(self):
         """Copilot runs (at start, or again): its sessions that were at work or mid-send are

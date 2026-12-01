@@ -21,9 +21,10 @@
   something; then it starts two minutes later, as before.
 - **What a credit is.** Usage says it beside the premium requests your Copilot plan counts (a
   credit is what Copilot says a model call cost, and every call counts); so does the guide.
-- **Older Copilot runtimes are deleted.** Chief of Staff keeps the Copilot version it set up
-  for itself and the one before (about 180 MB each), deletes older ones in the background, and
-  Storage counts them. The README and the guide's FAQ say how to uninstall.
+- **Old Copilot runtimes are deleted.** Chief of Staff deletes old versions of Copilot's runtime
+  it downloaded itself (about 180 MB each) in the background, keeping the one it uses and the one
+  before, and never touching one another program put there or one running. Storage counts them.
+  The README and the guide's FAQ say how to uninstall.
 - **The demo leaves nothing behind.** `--demo` deletes its temporary folder when it stops, and
   its *Demo mode* line comes at the start when its output is piped.
 
