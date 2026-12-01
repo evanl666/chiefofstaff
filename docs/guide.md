@@ -262,6 +262,8 @@ checkout-service PR #1529". A draft has a verdict (approve, request changes or c
 comments on lines of the diff. It is published only when you approve it, and only if the PR
 hasn't changed since. More: [Reference → GitHub reviews](reference.md#github-reviews).
 
+<a id="prepared-for-you-keeping-your-prs-moving"></a>
+
 ### Pull requests: keeping your PRs moving
 
 Settings → General → *Pull requests* is on by default. When one of your PRs, or one a worker

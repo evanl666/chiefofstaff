@@ -4977,6 +4977,9 @@ class Runtime:
             )
         if row["role"] == ROUTER and settings.fork_busy:
             prompt = prompts.with_fork_rule(prompt)
+        # (On by default too: its rule comes before those of what the owner turns on.)
+        if row["role"] == ROUTER and self.shepherd.on():
+            prompt = prompts.with_shepherd_rule(prompt)
         if row["role"] == ROUTER and settings.send_to_chief:
             prompt = prompts.with_send_rule(prompt)
         if row["role"] == ROUTER:
@@ -4990,8 +4993,6 @@ class Runtime:
                     chooses=agents.router_chooses(self.store),
                     default=agents.display(default),
                 )
-        if row["role"] == ROUTER and self.shepherd.on():
-            prompt = prompts.with_shepherd_rule(prompt)
         if row["role"] == ROUTER and settings.autopilot:
             prompt = prompts.with_autopilot_rule(prompt)
         if (profile := self.store.get("profile", "")) and row["role"] != WATCHDOG:

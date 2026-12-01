@@ -1323,6 +1323,8 @@ opened, follows or was given, or one GitHub asks you to review.
 Workers commit on their branch but don't push unless the task asks: you open the PR with *Create
 PR*. Analyses and research need no branch at all.
 
+<a id="prepared-for-you-keeping-your-prs-moving"></a>
+
 ## Pull requests: keeping your PRs moving
 
 On by default: Settings → General → *Pull requests*. Its line says what it does; while it is on,
@@ -2509,6 +2511,8 @@ see):
   program able to read a key file runs as you and could connect anyway. With yolo on and the
   sandbox off (the defaults), text sent along that persuades a worker reaches what your account
   can; curl and other HTTP clients don't check who answers at the socket.
+
+<a id="prepared-for-you-in-detail"></a>
 
 ### Pull requests, in detail
 
