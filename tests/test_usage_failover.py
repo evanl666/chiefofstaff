@@ -6,15 +6,18 @@ limit, as before. Stand-ins say their plans: Copilot's quota (Quota, below), Cod
 FAKE_CLAUDE_LIMIT); the harness's own Copilot says none."""
 
 import json
+import logging
 import sys
 import time
 from typing import Any
 
 import pytest
 from conftest import FakeClient, Harness, settle
+from copilot._jsonrpc import JsonRpcError
 from test_agents import spawn_on
 from test_claude_workers import claude_worker
 from test_roles import saved
+from test_without_copilot import SignedOut
 
 from chiefofstaff import agents
 from chiefofstaff.backend import NotStartedError, quota_usage
@@ -425,3 +428,145 @@ async def test_copilots_quota_read_says_when_this_copilot_cant_say_and_raises_el
     for failure in (TimeoutError(), NotStartedError("Copilot is not running"), OSError("reset")):
         with pytest.raises(type(failure)):
             await copilot(failure).quota()
+
+
+class SaysQuota(SignedOut):
+    """A Copilot CLI that says its quota once signed in, as the SDK reads it: a request that
+    fails (signed out, `fails`) is logged by the SDK as a warning with its traceback
+    (copilot._jsonrpc's request timing), then raised."""
+
+    def __init__(self, signed_in: bool = False):
+        super().__init__(signed_in)
+        self.fails: BaseException | None = None
+        self.reads = 0
+
+    async def quota(self):
+        self.reads += 1
+        failure = self.fails or (
+            None
+            if self.signed_in
+            else JsonRpcError(-32603, "Request account.getQuota failed with message: Not "
+                              "authenticated. Please authenticate first.")
+        )  # fmt: skip
+        if failure is None:
+            return [{"label": "premium requests", "used": 95, "resets_at": 0}]
+        try:
+            raise failure
+        except Exception:
+            said = {"method": "account.getQuota", "request_id": "7", "status": "failed"}
+            logging.getLogger("copilot._jsonrpc").warning(
+                "JsonRpcClient.request JSON-RPC request finished", extra=said, exc_info=True
+            )
+            raise
+
+
+def terminal(caplog) -> list[logging.LogRecord]:
+    """What reaches the terminal: warnings and above (no handler of Chief of Staff's own)."""
+    return [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+async def test_signed_out_copilots_plan_isnt_read_and_the_terminal_stays_quiet(
+    tmp_path, monkeypatch, caplog
+):
+    """Found in the launch bug bash (RS-2): Copilot signed out (or its token bad), the terminal
+    showed the SDK's traceback for each quota read, every five minutes. Signed out, its plan
+    isn't read (Copilot's row says why); signed in again, it is."""
+    caplog.set_level(logging.DEBUG)
+    clock = Clock(monkeypatch)
+    harness = Harness(tmp_path / "data")
+    await (await harness.connect()).stop()
+    client = SaysQuota()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        assert runtime.status["error"] == "Copilot is not signed in."
+        caplog.clear()
+        for _ in range(5):  # Twenty-five minutes of the minute's tick.
+            clock.ahead += PLANS_EVERY + 1
+            await runtime.read_plans()
+        assert client.reads == 0
+        assert not terminal(caplog), [record.getMessage() for record in terminal(caplog)]
+        assert not [record for record in caplog.records if record.exc_info]
+        client.signed_in = True
+        await runtime.recover_now()
+        await settle(runtime)
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans()
+        assert client.reads == 1 and runtime.plan_gauges("copilot")
+    finally:
+        await runtime.stop()
+
+
+async def test_a_quota_read_that_fails_is_said_once_in_a_line_for_its_reason(
+    tmp_path, monkeypatch, caplog
+):
+    """RS-2: a read that fails while Copilot runs (its token gone bad since, the network down,
+    timed out) is one line, no traceback, said once for its reason (not each five minutes);
+    the reading before stands. Read again, a later failure is said again."""
+    caplog.set_level(logging.DEBUG)
+    clock = Clock(monkeypatch)
+    client = SaysQuota(signed_in=True)
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        await runtime.read_plans()
+        assert runtime.near_limit("copilot")
+        failures = [
+            JsonRpcError(-32603, "Request account.getQuota failed with message: Not "
+                         "authenticated. Please authenticate first."),
+            TimeoutError(),
+            OSError("Network is unreachable"),
+        ]  # fmt: skip
+        said = []
+        for failure in failures:
+            caplog.clear()
+            client.fails = failure
+            for _ in range(3):
+                clock.ahead += PLANS_EVERY + 1
+                await runtime.read_plans()
+                assert runtime.near_limit("copilot"), "the reading before stands"
+            assert not [record for record in caplog.records if record.exc_info]
+            lines = [record.getMessage() for record in terminal(caplog)]
+            assert len(lines) == 1 and "\n" not in lines[0], lines
+            said.append(lines[0])
+        assert said == [
+            "Copilot's plan could not be read (Not authenticated. Please authenticate first.); "
+            "its last reading stands.",
+            "Copilot's plan could not be read (it timed out); its last reading stands.",
+            "Copilot's plan could not be read (Network is unreachable); its last reading stands.",
+        ]
+        client.fails = None
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans()
+        caplog.clear()
+        client.fails = TimeoutError()
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans()
+        assert [record.getMessage() for record in terminal(caplog)] == [said[1]]
+    finally:
+        await runtime.stop()
+
+
+async def test_codex_and_claude_plan_reads_say_nothing_in_the_terminal(
+    tmp_path, codex_installed, claude_on_path, monkeypatch, caplog
+):
+    """RS-2, the other agents: Codex signed out, Claude Code (whose plan only its runs say):
+    reading their plans for Usage and new work, ticks after, puts nothing in the terminal."""
+    caplog.set_level(logging.DEBUG)
+    clock = Clock(monkeypatch)
+    monkeypatch.setenv("FAKE_CODEX_SIGNED_OUT", "1")
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "claude": {"enabled": True}})
+        caplog.clear()
+        for _ in range(3):
+            clock.ahead += PLANS_EVERY + 1
+            await runtime.read_plans(start=True)  # Usage open.
+            await runtime.read_plans("codex", start=True)  # A new worker.
+            await runtime.read_plans()  # The tick.
+        assert runtime.plan_gauges("codex") is None and runtime.plan_gauges("claude") is None
+        assert not [record for record in caplog.records if record.exc_info]
+        assert not terminal(caplog), [record.getMessage() for record in terminal(caplog)]
+    finally:
+        await runtime.stop()
