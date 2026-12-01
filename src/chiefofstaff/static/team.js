@@ -162,6 +162,19 @@ export function watchLook(node, team, st) {
   looking.set(node, { team: team.id, key: st.key, inSight: false, timer: 0 });
   lookObserver.observe(node);
 }
+// A row drawn again in place: its look goes on (its time in sight with it), for the team as it
+// is now; none once it is not done, or seen as it is.
+function keepLook(node, team, st) {
+  const look = looking.get(node);
+  if (!look) return watchLook(node, team, st);
+  if (!st.done || (st.seen && st.seen.key === st.key)) {
+    clearTimeout(look.timer);
+    looking.delete(node);
+    lookObserver?.unobserve(node);
+    return;
+  }
+  look.key = st.key;
+}
 export async function postSeen(look, dismissed = false) {
   const team = teamById(look.team);
   if (!dismissed && team?.seen?.key === look.key) return;
@@ -223,35 +236,76 @@ function mergedOf(team) {
 // Segments as they were last drawn, by team: one that just filled (its part finished) fills
 // in, from the left; a working part's has a slow sheen (style.css).
 const drawnSegments = new Map();
+// A row is kept while its team is shown, and drawn again in place as it changes: a click on it
+// or on its × (Dismiss) always lands, however often the team changes on a busy page (0.1.64's
+// gate: a row made anew as a part's task changed took the × away mid-click).
 function teamRow({ team, st }) {
   const frac = st.done ? "" : `${st.finished}/${st.total}`;
   const { words, tone } = rowWords(team, st, { merged: st.done ? mergedOf(team) : 0 });
-  return {
-    key: JSON.stringify(["team", team.id, team.goal, st.state, words, tone, st.segments, frac, st.key]),
-    id: `team:${team.id}`,
-    build: () => {
-      const label = `${team.goal}: ${words}${frac ? `, ${st.finished} of ${st.total} parts done` : ""}`;
-      const before = drawnSegments.get(team.id) || [];
-      drawnSegments.set(team.id, st.segments);
-      const moving = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const row = el(
-        "button",
-        { type: "button", class: "team2-row", "data-team": team.id, "aria-label": label, onclick: () => showTeam(team.id) },
-        stateMark(st),
-        el("span", { class: "goal", text: team.goal }),
-        el("span", { class: "frac", text: frac }),
-        el("span", { class: `status${tone ? ` ${tone}` : ""}`, text: words, title: words }),
-        el("span", { class: "segs", "aria-hidden": "true" }, ...st.segments.map((segment, index) => el("i", { class: `${segment}${moving && before.length && before[index] !== "done" && segment === "done" ? " filled" : ""}` }))),
-      );
-      row.style.setProperty("--sync", `-${Date.now() % 2400}ms`);
-      const wrap = el("div", { class: `team2-wrap${st.done ? " done" : ""}` }, row);
-      if (st.done) {
-        wrap.append(el("button", { type: "button", class: "dismiss", text: "×", "aria-label": `Dismiss ${team.goal}`, title: "Dismiss: it goes to Past teams", onclick: () => postSeen({ team: team.id, key: st.key }, true) }));
-        watchLook(row, team, st);
-      }
-      return wrap;
-    },
+  const draw = (wrap) => {
+    const label = `${team.goal}: ${words}${frac ? `, ${st.finished} of ${st.total} parts done` : ""}`;
+    const before = drawnSegments.get(team.id) || [];
+    drawnSegments.set(team.id, st.segments);
+    const moving = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const fresh = el(
+      "button",
+      { type: "button", class: "team2-row", "data-team": team.id, "aria-label": label },
+      stateMark(st),
+      el("span", { class: "goal", text: team.goal }),
+      el("span", { class: "frac", text: frac }),
+      el("span", { class: `status${tone ? ` ${tone}` : ""}`, text: words, "data-tip": words }),
+      el("span", { class: "segs", "aria-hidden": "true" }, ...st.segments.map((segment, index) => el("i", { class: `${segment}${moving && before.length && before[index] !== "done" && segment === "done" ? " filled" : ""}` }))),
+    );
+    const row = wrap.querySelector(":scope > .team2-row");
+    if (row) inPlace(row, fresh);
+    else {
+      fresh.addEventListener("click", () => showTeam(team.id));
+      wrap.prepend(fresh);
+    }
+    // A working part's sheen in step with every other's, from when its segment is drawn as it is
+    // (one drawn before runs on as it was).
+    for (const segment of (row || fresh).querySelectorAll(":scope > .segs > i")) {
+      if (segment.drawnAs === segment.className) continue;
+      segment.drawnAs = segment.className;
+      segment.style.setProperty("--sync", `-${Date.now() % 2400}ms`);
+    }
+    wrap.className = `team2-wrap${st.done ? " done" : ""}`;
+    let dismiss = wrap.querySelector(":scope > .dismiss");
+    if (st.done) {
+      dismiss ||= wrap.appendChild(el("button", { type: "button", class: "dismiss", text: "×", "data-tip": "Dismiss: it goes to Past teams" }));
+      dismiss.setAttribute("aria-label", `Dismiss ${team.goal}`);
+      dismiss.onclick = () => postSeen({ team: team.id, key: st.key }, true);
+    } else {
+      dismiss?.remove();
+    }
+    keepLook(row || fresh, team, st);
+    return wrap;
   };
+  return {
+    key: `team:${team.id}`,
+    id: `team:${team.id}`,
+    version: JSON.stringify([team.goal, st.state, words, tone, st.segments, frac, st.key, st.done]),
+    build: () => draw(el("div", { class: "team2-wrap" })),
+    refresh: draw,
+  };
+}
+// `node` made to be as `fresh` is, keeping every node of it that stays the same kind (a press
+// on it lands). Its style is the page's own (set as it is drawn: never an attribute).
+function inPlace(node, fresh) {
+  if (node.nodeType !== fresh.nodeType || node.nodeName !== fresh.nodeName) {
+    node.replaceWith(fresh);
+    return;
+  }
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (node.data !== fresh.data) node.data = fresh.data;
+    return;
+  }
+  for (const { name } of [...node.attributes]) if (!fresh.hasAttribute(name) && name !== "style") node.removeAttribute(name);
+  for (const { name, value } of [...fresh.attributes]) if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  const olds = [...node.childNodes];
+  const news = [...fresh.childNodes];
+  news.forEach((child, index) => (olds[index] ? inPlace(olds[index], child) : node.append(child)));
+  for (const extra of olds.slice(news.length)) extra.remove();
 }
 // Past teams: those that left (seen, then 10 min; or dismissed), and older ones a page at a time.
 const past = { teams: [], next: "", loaded: false, loading: false, open: false };

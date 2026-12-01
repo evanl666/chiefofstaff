@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **What you just did stays on the page.** An Undo, a worker you closed or a card that was
+  settled no longer comes back as it was a moment later, when the page was reading everything
+  again at the same time (an undone report said again that it would be accepted for you).
+  Settings, left open, shows a choice saved meanwhile (the Router's agent).
+- **A team's row takes your click.** Clicking a team on Home, or its × to dismiss it, works
+  while its workers are busy; a click while the row changed did nothing.
+- **A long answer comes into view.** At the end of the chat, a long Router answer scrolls into
+  view; it stayed below the fold.
+- **Back goes back.** The browser's Back in a worker's chat, a team's page or the Autopilot
+  record goes back to where you were (Home), not out of Chief of Staff; Forward returns.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

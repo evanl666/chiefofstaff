@@ -767,7 +767,30 @@ export function agentsStateChanged() {
   if (looked && !looking && others.some(staleLook)) lookAtAgents();
   for (const name of others) drawRow(name);
   drawCopilot();
+  savedAgain();
   syncWork();
+}
+// Who does the work as saved now (saved since Settings opened: by another tab, or before the
+// state that had it came): each menu says it, a value the owner changed here staying (round_roles:
+// the Router's menu kept the agent it had when Settings opened).
+function savedAgain() {
+  const saved = work();
+  for (const [kind] of KINDS) {
+    const select = form().querySelector(`#agents-page .work-row[data-kind="${kind}"] select[data-kind]`);
+    if (select) select.dataset.saved = (kind === "workers" ? saved.new_workers : saved.roles?.[kind] || saved.default) || "copilot";
+  }
+  const before = field("work_failover_at");
+  if (before) {
+    before.dataset.saved = String(saved.failover_at ?? 90);
+    if (!before.dataset.dirty) before.value = before.dataset.saved;
+  }
+  const how = new Set(ROLE_KINDS.map((kind) => saved.unavailable?.[kind] || "next"));
+  const fallback = field("work_unavailable");
+  const now = how.size > 1 ? "mixed" : [...how][0];
+  if (fallback && [...fallback.options].some((option) => option.value === now)) {
+    fallback.dataset.saved = now;
+    if (!fallback.dataset.dirty) fallback.value = now;
+  }
 }
 
 // The owner's drafts -------------------------------------------------------------------------
