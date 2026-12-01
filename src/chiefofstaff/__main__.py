@@ -272,6 +272,8 @@ def main():
     args = parser.parse_args()
     if args.prepare_downgrade:
         sys.exit(prepare_downgrade(parser, args.data_dir or default_data_dir()))
+    # Uvicorn's colors as for this stdout, which the relay may take (a terminal's).
+    colors = sys.stdout is not None and sys.stdout.isatty()
     if sys.platform == "darwin":
         # Once macOS reported memory pressure, each command it runs says the malloc notice in its
         # terminal (stderr_relay.py): dropped there, all else as it was.
@@ -349,8 +351,9 @@ def main():
     if not args.no_browser and not restarted:
         threading.Thread(target=open_when_ready, args=(args.port, url), daemon=True).start()
     config = uvicorn.Config(
-        app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=3
-    )
+        app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=3,
+        use_colors=colors,
+    )  # fmt: skip
     server = Server(config, app.state.bus, app.state.store)
     app.state.runtime.restarter = server.restart
     try:

@@ -12,10 +12,11 @@ Copilot, a worker's supervisor, a check) put a line in its terminal, every few s
 So, on macOS, Chief of Staff's standard error is a pipe to this small program, which copies what
 comes on it to where that standard error went (the terminal, a log file) as it comes, less those
 lines: what Chief of Staff, and the children that share its standard error, write there otherwise
-is as it was. It runs in a session of its own (Ctrl+C is Chief of Staff's alone) and ends once
-every writer is gone, so what Chief of Staff says last, however it ends (a crash's traceback too),
-is copied first. Should it end before, or find it can't write there any more (a closed
-terminal), Chief of Staff writes there itself again.
+is as it was. Where its standard output goes to that same file (a terminal, `>> log 2>&1`), it
+takes that pipe too, so that the two keep their order. It runs in a session of its own (Ctrl+C
+is Chief of Staff's alone) and ends once every writer is gone, so what Chief of Staff says last,
+however it ends (a crash's traceback too), is copied first. Should it end before, or find it
+can't write there any more (a closed terminal), Chief of Staff writes there itself again.
 """
 
 from __future__ import annotations
@@ -91,8 +92,9 @@ def own(descriptor: int) -> int:
 
 
 class Relay:
-    """The relay (its pid); where Chief of Staff's standard stream it took went before, a
-    descriptor of its own; and where the relay says it can't write any more."""
+    """The relay (its pid); where Chief of Staff's standard streams it took went before (its
+    stderr's, and its stdout's when that is the same file), each a descriptor of its own; and
+    where the relay says it can't write any more."""
 
     def __init__(self, pid: int, saved: dict[int, int], status: int):
         self.pid = pid
@@ -103,7 +105,7 @@ class Relay:
         self.ended = threading.Event()
 
     def restore(self) -> None:
-        """Standard error straight to where it went again (once)."""
+        """Standard error (and output) straight to where they went again (once)."""
         with self.lock:
             if self.restored:
                 return
@@ -124,8 +126,8 @@ class Relay:
         self.ended.set()
 
     def stop(self, wait: float = 2.0) -> None:
-        """Before Chief of Staff exits, or starts again in its place: standard error as it was,
-        and the relay given the time to copy what is left (it ends once it has)."""
+        """Before Chief of Staff exits, or starts again in its place: its standard streams as they
+        were, and the relay given the time to copy what is left (it ends once it has)."""
         self.restore()
         self.ended.wait(wait)
 
@@ -134,18 +136,19 @@ RELAY: Relay | None = None
 
 
 def start() -> Relay | None:
-    """This process's standard error through the relay from now on (once); none where it can't
-    be (a standard stream closed, no Python to run it), which leaves it as it was. The relay is
-    spawned, not forked: no notice of its own start goes where standard error went."""
+    """This process's standard error (and its stdout, where it is the same file) through the
+    relay from now on (once); none where it can't be (a standard stream closed, no Python to run
+    it), which leaves them as they were. The relay is spawned, not forked: no notice of its own
+    start goes where standard error went."""
     global RELAY
     if RELAY is not None or sys.platform == "win32":
         return RELAY
     try:
-        for standard in (0, 1, 2):
-            os.fstat(standard)
+        streams = [os.fstat(standard) for standard in (0, 1, 2)]
     except OSError:
         return None
-    taken = (2,)
+    same = (streams[1].st_dev, streams[1].st_ino) == (streams[2].st_dev, streams[2].st_ino)
+    taken = (1, 2) if same else (2,)
     saved = {standard: own(standard) for standard in taken}
     pipes = [os.pipe(), os.pipe()]
     (read, write), (status, told) = [(own(a), own(b)) for a, b in pipes]

@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -591,37 +592,50 @@ def test_after_memory_pressure_what_chief_of_staff_runs_puts_no_notice_in_its_te
     lines right after "Application startup complete.", from no MCP server: once macOS had
     reported memory pressure to Chief of Staff, each command it ran (ps, git, gh, Copilot, a
     worker's supervisor) wrote one on its stderr as it started, `stderr=PIPE` or not. None now,
-    and all else it says is there."""
+    and all else it says is there, in its order, in color as before (a terminal: a pty here)."""
+    import pty
+
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     run = MEMORY_PRESSURE + "from chiefofstaff.cli import main\nsys.exit(main())\n"
+    terminal, its_side = pty.openpty()
     process = subprocess.Popen(
         [sys.executable, "-c", run, "--demo", "--no-browser", "--port", str(port),
          "--data-dir", str(tmp_path / "data")],
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        stdin=its_side, stdout=its_side, stderr=its_side, start_new_session=True,
         env={**os.environ, "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
     )  # fmt: skip
-    said: list[str] = []
-    assert process.stderr
-    reader = threading.Thread(target=lambda: said.extend(process.stderr or []), daemon=True)
-    reader.start()
+    os.close(its_side)
+    shown = b""
+
+    def read(until: bytes, seconds: float) -> None:
+        nonlocal shown
+        deadline = time.monotonic() + seconds
+        while until not in shown and time.monotonic() < deadline:
+            if select.select([terminal], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(terminal, 65536)
+                except OSError:  # (Every writer gone: EIO on macOS.)
+                    return
+                if not chunk:
+                    return
+                shown += chunk
+
     try:
-        deadline = time.monotonic() + 60
-        while not any("Application startup complete." in line for line in said):
-            assert time.monotonic() < deadline and process.poll() is None, "".join(said)
-            time.sleep(0.05)
-        time.sleep(1)  # What it runs once started.
+        read(b"Application startup complete.", 60)
+        read(b"\xff", 1)  # What it runs once started.
     finally:
         process.send_signal(signal.SIGINT)
-        try:
-            process.wait(30)
-        finally:
-            if process.poll() is None:
-                process.kill()
-        reader.join(10)
-    assert not [line for line in said if "MallocStackLogging" in line]
-    assert "INFO:     Application shutdown complete.\n" in said, "".join(said)
+        read(b"Finished server process", 30)
+        if process.poll() is None:
+            process.kill()
+        process.wait(10)
+        os.close(terminal)
+    said = shown.decode(errors="replace").replace("\r\n", "\n")
+    assert "MallocStackLogging" not in said
+    assert said.index("Private launch URL") < said.index("Started server process"), said
+    assert "\x1b[32mINFO\x1b[0m:     Application shutdown complete.\n" in said, said
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
@@ -722,6 +736,31 @@ def test_a_write_its_terminal_refuses_for_a_while_loses_nothing_after_it():
     said = output_until_closed(read).decode().splitlines()
     assert process.wait(30) == 0
     assert said == [long, "Traceback (most recent call last): the line after it"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_detached_into_a_log_with_2_1_its_lines_keep_their_order(tmp_path):
+    """The owner's detached instance (`>> ~/.cache/chiefofstaff-8766.log 2>&1`), and a
+    terminal: stdout straight there and stderr through the relay, a line on stderr came a hop
+    late, after the stdout lines that followed it (the "Private launch URL" banner). Where they
+    are one file, both go through it, in the order written; nothing lost but the notice."""
+    log = tmp_path / "chiefofstaff-8766.log"
+    log.write_text("an earlier run\n")
+    lines = [f"{'stdout' if n % 2 else 'stderr'} {n}" for n in range(40)]
+    run = (
+        RELAYED
+        + "".join(f"print({line!r}, file=sys.{line.split()[0]}, flush=True)\n" for line in lines)
+        + RUN_CHILD
+        + "print('Finished server process', file=sys.stderr)\n"
+    )
+    done = subprocess.run(
+        ["/bin/sh", "-c", 'exec "$0" -c "$1" >> "$2" 2>&1', sys.executable, run, str(log)],
+        timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, log.read_text()
+    assert log.read_text().splitlines() == [
+        "an earlier run", *lines, "child out", "Error: a child", "Finished server process"
+    ]  # fmt: skip
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
