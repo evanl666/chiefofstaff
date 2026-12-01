@@ -1324,13 +1324,10 @@ SETTINGS_V2 = [
 # (forks.py: on by default before, so compared at that default on both sides: its rule, fields
 # and loads as the baseline has them; fork_busy kept true for an earlier version); Autopilot's
 # "workers ask first" gone from its Options (its turns run as the owner's workers do; the
-# setting stays as saved, read no more). Settings is compared by its fields (SETTINGS_V2), so
-# its new words show nowhere here; Save sends and stores what it did.
+# setting stays as saved, read no more). Settings is compared by its fields (SETTINGS_V2: the
+# choice read as worker_yolo, as Ask first's checkbox was, see FIELDS), so its new words show
+# nowhere here; Save sends and stores what it did.
 SIMPLE_SETTINGS = [
-    Allow(
-        "0.1.65: Workers' one choice (workers_act), Ask first's checkbox (ask_first) gone",
-        data=r"^page\.settings\.fields\.(?:ask_first|workers_act)$",
-    ),
     Allow(
         "0.1.65: no switch for a busy worker's new task (fork_busy, always on)",
         data=r"^page\.settings\.fields\.fork_busy$",
@@ -2739,12 +2736,16 @@ AGENTS_LOOKED = """() => {
 }"""
 # Every named control of Settings, by name: its kind and its value (checked, for a checkbox).
 # Ask first (settings-v2.md §7.2) is read as what it saves: worker_yolo, the other way round.
+# Ask first's checkbox (to 0.1.64) and Workers' one choice (0.1.65, its radio buttons: the one
+# chosen) are both worker_yolo, read as the setting they show.
 FIELDS = """() => Object.fromEntries([...document.querySelector("#settings-form").elements]
-  .filter((field) => field.name)
+  .filter((field) => field.name && (field.type !== "radio" || field.checked))
   .map((field) => field.name === "ask_first"
     ? ["worker_yolo", `input:checkbox:${!field.checked}`]
-    : [field.name, `${field.tagName.toLowerCase()}:${field.type}:${
-      field.type === "checkbox" ? field.checked : field.value}`]))"""
+    : field.name === "workers_act"
+      ? ["worker_yolo", `input:checkbox:${field.value === "own"}`]
+      : [field.name, `${field.tagName.toLowerCase()}:${field.type}:${
+        field.type === "checkbox" ? field.checked : field.value}`]))"""
 # Each page, connection, agent's row and fold of Settings shown once (all its fields mounted, as
 # they would be by an owner going through it).
 VISIT = """async () => {
