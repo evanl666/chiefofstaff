@@ -65,6 +65,10 @@ LINE_COMMENTS = (
 )
 COLLECT_EVERY = 2 * 3600
 FIRST_COLLECT_DELAY = 120  # After a start: not while it is busy starting sessions.
+# Before the owner's first request nothing is read or learned (nor spent on it): a new user's
+# past prompts are not read, nor credits spent, before they asked for anything. Looked at this
+# often until then; their first request is given FIRST_COLLECT_DELAY to start, too.
+FIRST_REQUEST_EVERY = 30
 # After a start, what was queued from sessions learning takes no words from is dropped (once
 # Copilot is connected): before the first collect, as a learning run can come first.
 FIRST_FORGET_DELAY = 15
@@ -282,9 +286,22 @@ class Habits:
 
     async def loop(self):
         await asyncio.sleep(FIRST_COLLECT_DELAY)
+        if not self.owner_asked():
+            # (Looked at in the store: a request comes in many ways, the page, Slack, `send`.)
+            while not self.owner_asked():  # noqa: ASYNC110
+                await asyncio.sleep(FIRST_REQUEST_EVERY)
+            await asyncio.sleep(FIRST_COLLECT_DELAY)
         while True:
             await self.catch_up()
             await asyncio.sleep(COLLECT_EVERY)
+
+    def owner_asked(self) -> bool:
+        """Whether the owner ever asked for anything here: a message of theirs (to the Router or
+        a worker), or a task (one handed over from Slack, say)."""
+        return bool(
+            self.store.one("SELECT 1 AS x FROM messages WHERE kind='owner' LIMIT 1")
+            or self.store.one("SELECT 1 AS x FROM tasks LIMIT 1")
+        )
 
     async def catch_up(self):
         """Read what is new; learn once enough is (see Learning.maybe_learn)."""

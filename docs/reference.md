@@ -996,7 +996,8 @@ you would.
 messages you sent, your PR reviews and review comments (on the account active in `gh`; not what
 Chief of Staff posted for you), commit messages in your projects (not those a worker or Copilot
 made), what you asked your own Copilot sessions, and what you told the Router. Only your own
-words; others' are never kept.
+words; others' are never kept. Nothing is read before your first request: the first read comes
+two minutes after it.
 
 - A short-lived worker, which can only propose, describes how you write in each place: answers
   and reports to you, Slack DMs, Slack channels, PR reviews, commit messages (language, length,

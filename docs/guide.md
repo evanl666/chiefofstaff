@@ -354,7 +354,8 @@ conversation so far. While it is open in a terminal, Chief of Staff only reads i
 
 ### How it learns you
 
-- **How you write.** Every two hours (or *Learn now* in Settings → You) it reads your own words:
+- **How you write.** Every two hours, from two minutes after your first request (or *Learn now*
+  in Settings → You), it reads your own words:
   Slack messages, PR reviews, commit messages, what you asked your own Copilot sessions and told
   the Router. Your writing style applies to drafts at once.
 - **How you work.** Instructions you keep giving ("run a small smoke job first") become

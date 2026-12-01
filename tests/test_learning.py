@@ -1,7 +1,9 @@
+import asyncio
 import json
 
 from conftest import Harness, call_tool, settle
 
+from chiefofstaff import habits as habits_module
 from chiefofstaff import learning as learning_module
 from chiefofstaff.models import DraftDecision, Settings
 
@@ -166,3 +168,57 @@ async def test_a_lessons_evidence_is_quoted_once_and_cut_with_an_ellipsis(harnes
     [because] = runtime.learning.card_item("l1")["because"]
     assert len(because["owner"]) == 300 and because["owner"].endswith("\u2026")
     assert because["owner"].startswith("Run the smoke job before the full one")
+
+
+async def test_nothing_is_read_or_learned_before_the_owners_first_request(tmp_path, monkeypatch):
+    """Launch bug bash (NU3, D14; the owner's decision): two minutes after a first start, before
+    the owner asked for anything, learning read their past Copilot prompts and *Watch for you*
+    looked for what they wrote: about ten credits on day one, unasked. Now it waits for their
+    first request, then gives that the same two minutes; a store where they asked before (an
+    update) goes on as ever."""
+    monkeypatch.setattr(habits_module, "FIRST_COLLECT_DELAY", 0.2)
+    monkeypatch.setattr(habits_module, "FIRST_REQUEST_EVERY", 0.05)
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    looked: list[float] = []
+    catch_up = runtime.habits.catch_up
+
+    async def counted():
+        looked.append(asyncio.get_running_loop().time())
+        await catch_up()
+
+    monkeypatch.setattr(runtime.habits, "catch_up", counted)
+    try:
+        await runtime.habits.start()
+        await asyncio.sleep(1)
+        assert looked == [] and not harness.store.get("words_asked_at"), "nothing yet"
+        assert runtime.connector.session() is None, "no Watch for you session was started"
+        asked = asyncio.get_running_loop().time()
+        await runtime.owner_send(harness.router_id, "Fix the failing test in acme-calc")
+        for _ in range(100):
+            if looked:
+                break
+            await asyncio.sleep(0.05)
+        assert looked and looked[0] - asked >= 0.2, "its first request is given time to start"
+        await settle(runtime)
+        assert harness.store.get("words_asked_at"), "then it reads what the owner wrote"
+    finally:
+        await runtime.habits.stop()
+        await runtime.stop()
+
+    # A later start where the owner asked before: as ever, after its first delay.
+    again = Harness(tmp_path / "data")
+    runtime = await again.connect()
+    looked.clear()
+    monkeypatch.setattr(runtime.habits, "catch_up", counted)
+    try:
+        started = asyncio.get_running_loop().time()
+        await runtime.habits.start()
+        for _ in range(100):
+            if looked:
+                break
+            await asyncio.sleep(0.05)
+        assert looked and looked[0] - started < 0.6
+    finally:
+        await runtime.habits.stop()
+        await runtime.stop()
