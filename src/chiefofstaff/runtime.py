@@ -866,6 +866,7 @@ class Runtime:
         self.plan_seen: dict[str, list[dict]] = {}
         self.plans_read: dict[str, float] = {}
         self.plans_tried: dict[str, float] = {}  # (A process started to read them: when.)
+        self.plans_unread: dict[str, str] = {}  # (Why its last read failed, as said: plan_unread.)
         # The agents seen able to run since they last could not (agent_up: what waited on one
         # goes on), and the words a worker's turn last lost its agent's sign-in with.
         self.ready_seen: set[str] = set()
@@ -5740,14 +5741,15 @@ class Runtime:
                 continue
             if agent == COPILOT_AGENT:
                 reader = getattr(self.backend, "quota", None)
-                if reader is None:
-                    continue
+                if reader is None or self.copilot_down():
+                    continue  # (Signed out, say: its row says why; read once it runs.)
                 self.plans_read[agent] = now  # (Tried: one that times out isn't tried each tick.)
                 try:
                     found = await reader()
                 except Exception as exc:
-                    logger.debug("Copilot's quota not read now (kept as it was): %s", exc)
+                    self.plan_unread(agent, exc)
                     continue
+                self.plans_unread.pop(agent, None)
                 self.copilot_quota = (time.monotonic(), found)
             else:
                 backend, _ = self.connection(agent)
@@ -5771,6 +5773,19 @@ class Runtime:
                 if read:
                     self.plans_read[agent] = time.monotonic()
         self.near_limits_said()
+
+    def plan_unread(self, agent: str, failed: BaseException):
+        """A plan's read that failed, said once for its reason in a line (until a read works):
+        the reading before stands (plan_gauges)."""
+        lines = str(getattr(failed, "message", "") or failed).strip().splitlines()
+        why = re.sub(r"^Request [\w.]+ failed with message: ", "", lines[0] if lines else "")[:200]
+        if not why:
+            why = "it timed out" if isinstance(failed, TimeoutError) else type(failed).__name__
+        if self.plans_unread.get(agent) == why:
+            return
+        self.plans_unread[agent] = why
+        name = agents.display(agent)
+        logger.warning("%s's plan could not be read (%s); its last reading stands.", name, why)
 
     def plans_view(self) -> dict:
         """Each agent on with its plan's use as it says it (Usage): its limits (None: it gives

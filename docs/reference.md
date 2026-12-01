@@ -1977,7 +1977,8 @@ opens the worker it went to.
   says nothing of its usage (an older Copilot CLI, Claude Code before a run reports it, an API
   key) moves on only at its limit. The figures are read every five minutes where the agent gives
   them without a model call (Copilot's quota, Codex's rate limits), as a worker starts and as
-  *Usage* opens. A read that fails keeps the figures before it until their reset; once a limit
+  *Usage* opens; Copilot's not while it's signed out. A read that fails keeps the figures before
+  it until their reset (the terminal says why in one line, once for each reason); once a limit
   has reset, its use isn't known until the next read.
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
