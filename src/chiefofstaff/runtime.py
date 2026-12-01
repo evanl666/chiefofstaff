@@ -570,6 +570,8 @@ class NoAgentError(RuntimeError):
 # it starts.
 COPILOT_OFF = "Copilot is turned off in Settings → Agents & models."
 COPILOT_STARTING = "Copilot is starting."
+# The folder a repository the owner added is in, offered as the code folder (code_folder_for).
+CODE_FOLDER_OFFER = "codefolder_offer"
 
 
 class OpenElsewhereError(RuntimeError):
@@ -4869,7 +4871,32 @@ class Runtime:
         )
         self.store.save_settings(new)
         await self.settings_changed(old, new)
+        if not new.code_folder and (parent := await asyncio.to_thread(self.code_folder_for, path)):
+            self.store.set(CODE_FOLDER_OFFER, str(parent))
         return str(path)
+
+    def code_folder_for(self, repo: Path) -> Path | None:
+        """A repository added while there is no code folder (Home's "Where is your code?", a
+        folder question): the folder it is in, to offer as the code folder (its other
+        repositories then need no question each); None where that would not be one (home, the
+        root, inside a repository, holding Chief of Staff's data)."""
+        parent = repo.parent
+        if parent in {Path.home(), Path(parent.anchor)} or self.store.directory.is_relative_to(
+            parent
+        ):
+            return None
+        if any((folder / ".git").exists() for folder in (parent, *parent.parents)):
+            return None
+        return parent
+
+    def code_folder_offer(self) -> str:
+        """The code folder Home offers after one repository was added (code_folder_for), while
+        none is set and it is still there."""
+        offer = self.store.get(CODE_FOLDER_OFFER, "")
+        if offer and self.store.settings().code_folder:
+            self.store.delete(CODE_FOLDER_OFFER)  # (Set since: offered no more.)
+            return ""
+        return offer if offer and os.path.isdir(offer) else ""  # noqa: PTH112
 
     async def open_folder(self, session_id: str, app: str):
         row = self.store.session(session_id)
@@ -12972,6 +12999,8 @@ class Runtime:
             ),
             # Configured projects and the code folder's repositories (where a habit applies).
             "projects": self.workspaces.projects(),
+            # One repository added, no code folder: the folder it is in, offered on Home.
+            **({"code_folder_offer": offer} if (offer := self.code_folder_offer()) else {}),
             # Configured projects whose folder is gone: Settings says so.
             "missing_projects": [
                 project
