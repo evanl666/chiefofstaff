@@ -19,6 +19,9 @@
 - **One cap for what it does on its own:** 100 credits a day, shown in *Usage*. The levels, the
   credits field, the extra hosts and the per-repository choices are gone from Settings; an
   earlier version still reads your settings as before.
+- **Fixes go out in more places.** A fix on a private repository on GitHub's free plan was never
+  pushed ("protection unknown"); and one made in a fresh copy of the PR (its worker's checkout
+  elsewhere) could run no command at all. Both work now.
 
 ## 0.1.64 (2026-12-01)
 
