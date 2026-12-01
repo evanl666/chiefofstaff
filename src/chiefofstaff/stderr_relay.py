@@ -137,17 +137,24 @@ RELAY: Relay | None = None
 
 def start() -> Relay | None:
     """This process's standard error (and its stdout, where it is the same file) through the
-    relay from now on (once); none where it can't be (a standard stream closed, no Python to run
-    it), which leaves them as they were. The relay is spawned, not forked: no notice of its own
-    start goes where standard error went."""
+    relay from now on (once); none where it can't be (no standard error, no Python to run it),
+    which leaves them as they were. Its stdin it never needs: closed, or a terminal macOS revoked
+    once its window closed (a detached `nohup chiefofstaff >> log 2>&1 &`'s), it starts all the
+    same. The relay is spawned, not forked: no notice of its own start goes where standard error
+    went."""
     global RELAY
     if RELAY is not None or sys.platform == "win32":
         return RELAY
+    import fcntl
+
     try:
-        streams = [os.fstat(standard) for standard in (0, 1, 2)]
+        fcntl.fcntl(2, fcntl.F_GETFD)
     except OSError:
         return None
-    same = (streams[1].st_dev, streams[1].st_ino) == (streams[2].st_dev, streams[2].st_ino)
+    try:
+        same = os.path.samestat(os.fstat(1), os.fstat(2))
+    except OSError:
+        same = False  # Stdout closed, or a revoked terminal: it stays as it is.
     taken = (1, 2) if same else (2,)
     saved = {standard: own(standard) for standard in taken}
     pipes = [os.pipe(), os.pipe()]

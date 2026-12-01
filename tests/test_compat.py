@@ -681,7 +681,9 @@ CHILD = (
     "import sys\nif sys.stdout:\n    sys.stdout.write('child out\\n')\n    sys.stdout.flush()\n"
     f'sys.stderr.write("python3(12345) MallocStackLogging: {MALLOC}\\nError: a child\\n")'
 )
-RUN_CHILD = f"subprocess.run([sys.executable, '-c', {CHILD!r}], check=True)\n"
+RUN_CHILD = (
+    f"subprocess.run([sys.executable, '-c', {CHILD!r}], stdin=subprocess.DEVNULL, check=True)\n"
+)
 
 
 def output_until_closed(read: int, wait: float = 30) -> bytes:
@@ -704,15 +706,15 @@ def output_until_closed(read: int, wait: float = 30) -> bytes:
 def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_shows(closed):
     """Started with its stdin closed (`chiefofstaff --demo <&-`: no stderr line at all) or its
     stdout: where stderr went was kept in the free descriptor 0 or 1, which the relay's own
-    redirections took over, and every line, an error too, was lost without a word."""
+    redirections took over, and every line, an error too, was lost without a word. Its relay
+    needs neither: the notice is dropped there too."""
     run = RELAYED + "print('Copilot runtime failed to start', file=sys.stderr)\n" + RUN_CHILD
     done = subprocess.run(
         ["/bin/sh", "-c", f'exec "$0" -c "$1" {closed}', sys.executable, run],
         capture_output=True, text=True, timeout=60,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
-    assert done.stderr.splitlines()[0] == "Copilot runtime failed to start"
-    assert done.stderr.splitlines()[-1] == "Error: a child"
+    assert done.stderr.splitlines() == ["Copilot runtime failed to start", "Error: a child"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
@@ -808,6 +810,68 @@ def test_a_relay_whose_terminal_is_gone_says_so_and_reads_on():
     assert os.read(status, 1) == b"!"
     for descriptor in (source, target, status, told):
         os.close(descriptor)
+
+
+def after_its_terminal_closed(log: Path, code: str, before: str = "") -> list[str]:
+    """`code` run as a detached Chief of Staff runs (`nohup chiefofstaff >> log 2>&1 &` from
+    Terminal: its stdin that terminal, its stdout and stderr the log, SIGHUP ignored), once its
+    window has closed (the terminal's session leader, its shell, exits) and macOS has revoked that
+    terminal: fd 0 stays open, but fstat() on it fails (EBADF). `before` runs before that. The
+    log's lines once one says "DONE" (60 s at most: a loaded machine)."""
+    import pty
+
+    terminal, its_side = pty.openpty()
+    name = os.ttyname(its_side)
+    os.close(its_side)
+    detached = (
+        "import os, sys, time\n" + before + "print('started', flush=True)\n"
+        "deadline = time.monotonic() + 20\n"
+        "while time.monotonic() < deadline:\n"
+        "    try:\n"
+        "        os.fstat(0)\n"
+        "    except OSError:\n"
+        "        break\n"
+        "    time.sleep(0.02)\n"
+    ) + code
+    shell = (
+        "import fcntl, os, signal, subprocess, sys, termios, time\n"
+        f"terminal = os.open({name!r}, os.O_RDWR)\n"
+        "fcntl.ioctl(terminal, termios.TIOCSCTTY, 0)\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        f"log = open({str(log)!r}, 'ab')\n"
+        f"subprocess.Popen([sys.executable, '-c', {detached!r}], stdin=terminal, stdout=log,"
+        " stderr=log)\n"
+        "deadline = time.monotonic() + 60\n"
+        f"while b'started' not in open({str(log)!r}, 'rb').read():\n"
+        "    assert time.monotonic() < deadline\n"
+        "    time.sleep(0.02)\n"
+    )
+    log.write_text("")
+    try:
+        subprocess.run(
+            [sys.executable, "-c", shell], start_new_session=True, check=True, timeout=120
+        )
+        deadline = time.monotonic() + 60
+        while "DONE" not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        os.close(terminal)
+    return log.read_text().splitlines()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS revokes a closed window's terminal")
+def test_a_detached_instance_whose_terminal_closed_still_starts_its_relay(tmp_path):
+    """`nohup chiefofstaff >> log 2>&1 &` from Terminal, its window closed since: its stdin, that
+    terminal, is revoked (open, but fstat() fails), and a new start's relay (an update's:
+    restart_into) refused to start for that stdin, which it never uses: the notices came back."""
+    code = (
+        RELAYED.replace("stderr_relay.start()\n", "")
+        + "print('relay:', stderr_relay.start() is not None, file=sys.stderr)\n"
+        + RUN_CHILD
+        + "print('DONE', file=sys.stderr)\n"
+    )
+    said = after_its_terminal_closed(tmp_path / "chiefofstaff-8766.log", code)
+    assert said == ["started", "relay: True", "child out", "Error: a child", "DONE"]
 
 
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):
