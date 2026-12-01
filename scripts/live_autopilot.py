@@ -1171,7 +1171,7 @@ async def d4_asked_in_a_turn_acting_on_its_own(run: Run):
     entry = await run.entry_for(task_id, ANSWERED | {PARKED}, 900)
     run.check(
         "D4 answered into its turn acting on its own",
-        entry["kind"] in ANSWERED and "Blue" in entry["text"],
+        entry["kind"] in ANSWERED and "blue" in entry["text"].lower(),
         entry["text"],
     )
 

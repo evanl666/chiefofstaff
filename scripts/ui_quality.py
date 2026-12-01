@@ -2435,7 +2435,7 @@ async def autopilot_views(runtime, browser, quality: Quality):
         await page.set_viewport_size({"width": 1280, "height": 900})
         summary = page.locator(".card.autopilot-summary").last
         await expect(summary).to_contain_text("While you were away")
-        await expect(summary).to_contain_text("Workers asked first while Autopilot was on")
+        await expect(summary).to_contain_text("Workers kept your usual setting: act on their own.")
         await expect(summary.locator(".autopilot-then").first).to_contain_text("then: ")
         await quality.contrast(page, f"autopilot card {scheme}", ".card.autopilot-summary")
         # What it accepted, under Recently finished: said so, with its entry.

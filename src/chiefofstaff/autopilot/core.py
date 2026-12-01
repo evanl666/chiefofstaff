@@ -204,7 +204,9 @@ def said_receipts(done: dict) -> str:
     if done["drafts"]:
         parts.append(f"drafted {len(done['drafts'])} for you")
     if done["refused"]:
-        parts.append(f"{len(done['refused'])} refused (asked first)")
+        # Refused by the floor, or by Ask first's checks where the owner chose them (since 0.1.65
+        # its turns ask first only so).
+        parts.append(f"{len(done['refused'])} refused")
     if done["started"]:
         parts.append("started " + ", ".join(f"“{t['title']}”" for t in done["started"][:3]))
     if not parts and (count := len(done["commands"])):

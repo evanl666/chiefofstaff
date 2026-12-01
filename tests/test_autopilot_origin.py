@@ -502,6 +502,10 @@ async def test_a_turn_it_continued_acts_on_its_own_within_the_floor(tmp_path, gi
                 command, decision.feedback,
             )  # fmt: skip
         assert (await decided("git push origin HEAD 2>&1")).kind != "reject"
+        await end_turn(harness, session)
+        then = runtime.autopilot.book.entries(kinds=("after",))[-1]
+        assert then["why"]["settings"] == "acted on its own, your usual setting", then["why"]
+        assert then["title"].endswith(f"{len(FLOORED)} refused"), then["title"]
         old = harness.store.settings()
         new = old.model_copy(update={"worker_yolo": False})  # Ask before changing things.
         harness.store.save_settings(new)
