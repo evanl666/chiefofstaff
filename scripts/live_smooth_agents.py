@@ -49,6 +49,9 @@ LIVE_SMOOTH_PORT (21410), its stand-in Slack on the next one. Its folders are ma
 (LIVE_AGENTS_ROOT to keep them elsewhere); kept for a look when a scenario fails.
 
     uv run --with playwright python scripts/live_smooth_agents.py [M1 M2 …]  (M8 needs playwright)
+
+A scenario chosen alone runs first what it needs (NEEDS): M7 runs M1, M2 and M6 first, M8 those
+and M7.
 """
 
 import asyncio
@@ -139,6 +142,11 @@ class Ctx:
     async def card(self, held: dict) -> dict:
         found = await self.router_messages(held["id"] - 1)
         return next(m for m in found if m["id"] == held["id"])
+
+    async def asked(self, worker: str, words: str) -> bool:
+        """Whether the Router asked a worker something with these words in it."""
+        found = await self.app.get(f"/api/sessions/{worker}/messages")
+        return any(m["kind"] == "router" and words in (m["text"] or "") for m in found)
 
     async def workers_on(self, agent: str) -> list[dict]:
         rows = (await self.state())["sessions"]
@@ -351,7 +359,11 @@ async def m2_sign_in(ctx: Ctx):
     assert len(handled) == 2, handled
     workers = await ctx.workers_on("codex")
     assert len(workers) == 2, workers
-    ctx.workers = [row["id"] for row in workers]
+    # In the order the scenarios after rely on (as the state lists them in a whole run): the one
+    # that explained textkit/money.py first (M4 fails its task), the one counting rows of
+    # data/sales.csv second (M6 gives it more; M7 and M8 pause it).
+    explained = {row["id"]: await ctx.asked(row["id"], "money.py") for row in workers}
+    ctx.workers = sorted(explained, key=lambda worker: not explained[worker])
     assert "agent_refusals" not in await ctx.state()
     ctx.no_real_agent()
     log("M2 passed")
@@ -777,6 +789,20 @@ SCENARIOS = [
     m1_install, m2_sign_in, m3_once, m4_no_replay, m5_claude_live, m6_in_place, m7_limit,
     m8_continued_once, m9_claude_models, m10_effort,
 ]  # fmt: skip
+# What a scenario needs done before it: Codex installed (M1), signed in with its two workers
+# (M2); M7 the second of them given more work (M6: the owner's message to it then is a task of
+# its own, which pauses, not a chat about its finished one); M8 the worker M7 paused. Chosen
+# alone, those run first, as scenarios of their own.
+NEEDS = {"M2": ("M1",), "M3": ("M2",), "M4": ("M2",), "M6": ("M2",), "M7": ("M6",),
+         "M8": ("M7",), "M10": ("M2",)}  # fmt: skip
+
+
+def with_needs(wanted: set[str]) -> set[str]:
+    """The scenarios chosen and all they need first ("M7" -> M1, M2, M6, M7)."""
+    found = set(wanted)
+    while more := {need for name in found for need in NEEDS.get(name, ())} - found:
+        found |= more
+    return found
 
 
 def label(scenario) -> str:
@@ -795,7 +821,10 @@ async def dump(ctx: Ctx):
 
 
 async def main() -> int:
-    wanted = {name.upper() for name in sys.argv[1:]}
+    chosen = {name.upper() for name in sys.argv[1:]}
+    wanted = with_needs(chosen)
+    if first := sorted(wanted - chosen, key=lambda name: int(name[1:])):
+        log(f"{', '.join(first)} first: {', '.join(sorted(chosen))} need what they set up")
     token = (
         os.environ.get("COPILOT_GITHUB_TOKEN")
         or subprocess.run(
