@@ -33,7 +33,7 @@ decision, a Slack reply and a PR review get drafted, and the Watchdog nudges a s
 Answer the card, open a report, accept a result, share it. Anything you type gets a scripted run.
 
 **2. Install it.** You need macOS or Linux (Windows is experimental, on Copilot only), Python
-3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding
+3.11+, git, [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding
 agent signed in: the GitHub Copilot CLI, the Codex CLI or Claude Code.
 
 ```bash

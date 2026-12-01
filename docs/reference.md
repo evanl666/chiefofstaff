@@ -2645,7 +2645,7 @@ their commands run in.
 
 ## Installing and running
 
-You need macOS, Linux or Windows (experimental), Python 3.11+,
+You need macOS, Linux or Windows (experimental), Python 3.11+, git,
 [uv](https://docs.astral.sh/uv/getting-started/installation/) (or pipx) and one coding agent,
 signed in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli), the
 [Codex CLI](https://developers.openai.com/codex/cli) or

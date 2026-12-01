@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import signal
 import socket
 import sys
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import uvicorn
+from agent_paths import without_agents
 from conftest import (
     FakeClient,
     FakeSession,
@@ -82,6 +84,21 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     router = state["router_id"]
     response = app_client.post(f"/api/sessions/{router}/messages", json={"text": "hi"})
     assert response.status_code == 403, "writes without a same-origin header are refused"
+
+
+def test_adding_a_code_folder_without_git_says_git_is_needed(app_client, tmp_path, monkeypatch):
+    """Launch bug bash (NU2): with no git installed, Add on Home's "Where is your code?" got
+    "Request failed (500)" and a traceback in the terminal. Now a plain sentence: git is
+    needed, and how to get it."""
+    sign_in(app_client)
+    (tmp_path / "code" / "app").mkdir(parents=True)
+    hidden = frozenset({"git"})
+    monkeypatch.setenv("PATH", without_agents(os.environ["PATH"], tmp_path / "bin", hidden))
+    added = app_client.post("/api/projects", json={"path": str(tmp_path / "code")}, headers=ORIGIN)
+    assert added.status_code == 409
+    assert added.json()["detail"].startswith("Chief of Staff needs git, and git isn't installed")
+    assert "xcode-select --install" in added.json()["detail"]
+    assert not app_client.get("/api/state").json()["settings"]["code_folder"]
 
 
 def test_owner_talks_to_the_router(app_client):

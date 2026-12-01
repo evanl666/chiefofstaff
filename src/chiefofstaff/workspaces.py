@@ -38,6 +38,20 @@ class TimedOutError(ValueError):
     """A command stopped for taking too long (not one that failed by itself)."""
 
 
+# Said where git is needed and not installed (on minimal Linux, say): what to do, plainly.
+GIT_MISSING = (
+    "Chief of Staff needs git, and git isn't installed here. Install it (on macOS: "
+    "xcode-select --install; on Linux: your package manager, such as sudo apt install git), "
+    "then try again."
+)
+
+
+class GitMissingError(FileNotFoundError, RuntimeError):
+    """git isn't installed (or not on the PATH Chief of Staff was started with): GIT_MISSING.
+    A FileNotFoundError still, as it was where a caller takes that in its stride; the page gets
+    its words (a RuntimeError's answer, web.py)."""
+
+
 # What Chief of Staff's own git never does in a worker's tree: look into its submodules' work
 # trees. A submodule's git folder in a worktree of Chief of Staff's is in that worktree's own
 # folder (.git/worktrees/<it>/modules/), which its worker can write: a filter or a file-system
@@ -155,14 +169,19 @@ async def command(
     env = {**own, **(env or {}), **fixed, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
     # ssh asks for passphrases and host keys on the terminal, not stdin: make it fail instead.
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-    process = await asyncio.create_subprocess_exec(
-        *arguments,
-        stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-        start_new_session=True,  # No controlling terminal to prompt on.
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *arguments,
+            stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            start_new_session=True,  # No controlling terminal to prompt on.
+        )
+    except FileNotFoundError as exc:
+        if arguments[0] == "git":
+            raise GitMissingError(GIT_MISSING) from exc
+        raise
     deadline = asyncio.get_running_loop().time() + limit
     try:
         async with asyncio.timeout_at(deadline):

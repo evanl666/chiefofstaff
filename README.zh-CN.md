@@ -118,7 +118,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 ## 安装
 
-Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
+Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
 
 ```bash
 npm install -g @github/copilot && copilot login   # 或者：codex login，或者：claude auth login

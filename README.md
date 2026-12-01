@@ -157,7 +157,7 @@ no phone app.
 ## Install
 
 Chief of Staff is a Python package on PyPI, installed and run on your own computer. You need macOS
-or Linux (Windows is experimental, on Copilot only), Python 3.11+,
+or Linux (Windows is experimental, on Copilot only), Python 3.11+, git,
 [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding agent signed
 in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli), the
 [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://docs.claude.com/en/docs/claude-code).
