@@ -76,11 +76,18 @@ class SessionState:
     # the tasks it makes in this turn come from (Teams); "" in a turn on an event.
     turn_request: str = ""
     # The owner's messages (row ids) the Router's latest message from them in its current turn
-    # brought: what it does now is for them, with the agent they chose for them.
+    # brought (with those before it, when it was steered in): what it does now is for them,
+    # with the agent they chose for them.
     turn_owner: list[int] = field(default_factory=list)
     # The agents chosen with the owner's messages given to the Router since its last turn
     # ended (each a tuple, () for none): one of another pick waits for the next turn.
     turn_picks: set[tuple[str, ...]] = field(default_factory=set)
+    # The owner's messages (row ids) sent into the Router's turn while it worked (steered): what
+    # it does once it reads them is for those before them too.
+    steered: set[int] = field(default_factory=set)
+    # The agents the Router named for workers in its current turn that the owner chose nowhere
+    # it is on, and was asked about once (Runtime.unpicked_agent).
+    turn_asked: set[str] = field(default_factory=set)
     # The new Slack messages that came to the Router in its current turn (threads.slack_asked):
     # where a worker it gives one of them to replies, when it does not say (Tools.slack_place).
     turn_slack: list[dict] = field(default_factory=list)

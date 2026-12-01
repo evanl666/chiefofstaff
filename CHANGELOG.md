@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **An @codex or @claude pick is that message's only.** A message sent while the Router was still
-  on one with a pick, or any later one, no longer starts its work on that agent too: without a
-  pick, or the agent's name in your words, it runs on the agent Settings chose. A pick on a
-  message sent mid-turn is no longer lost when the Router takes it up after that turn.
+- **An @codex or @claude pick is that message's only.** Another request, sent while the Router
+  was still on one with a pick or later, no longer starts its work on that agent too; your answer
+  to the Router's question about it (*Which test?*) still does. A pick on a message sent
+  mid-turn is no longer lost when the Router takes it up after that turn.
 - **Stop on the Router sticks.** What you stopped is no longer answered on its next turn (each
   a premium request) unless you ask again.
 - **A message reaches the Router once.** One sent just as the Router started on it could go

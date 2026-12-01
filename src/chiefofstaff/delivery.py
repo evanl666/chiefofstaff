@@ -62,6 +62,8 @@ START_CHECK = float(os.environ.get("CHIEFOFSTAFF_START_CHECK", "90"))
 # session quiet meanwhile), was lost: it is sent again, up to ECHO_RESENDS times.
 ECHO_CHECK = float(os.environ.get("CHIEFOFSTAFF_ECHO_CHECK", "20"))
 ECHO_RESENDS = 2
+# What a turn cut short is given again with (Delivery.settle_cut, Runtime.continue_working).
+RESTART_NOTE = '<message from="system" type="restart"'
 # Kinds of messages whose delivery the chats show as it changes (the owner's and the Router's
 # words to a session; not every event batched to the Router).
 TRACKED = {"owner", "router"}
@@ -564,7 +566,9 @@ class Delivery:
         if not picks:
             return pending, mode
         first = picks[0][1]
-        if cut := next((at for at, pick in picks if pick != first), None):
+        # A turn cut short goes again as it was given, with its note (settle_cut): never split.
+        again = any(m["meta"]["prompt"].startswith(RESTART_NOTE) for m in pending)
+        if not again and (cut := next((at for at, pick in picks if pick != first), None)):
             pending = pending[:cut]
         taken = self.states[session_id].turn_picks
         if mode == "immediate" and taken and taken != {first}:
@@ -697,9 +701,10 @@ class Delivery:
         self.runtime.ledger.given(session_id, given)
         if worker["role"] == ROUTER:
             # (A turn on events alone is on no pick.)
-            state.turn_picks |= {pick for m in pending if (pick := owner_pick(m)) is not None} or {
-                ()
-            }
+            picks = {pick for m in pending if (pick := owner_pick(m)) is not None}
+            state.turn_picks |= picks or {()}
+            if mode == "immediate" and busy:
+                state.steered |= {m["id"] for m in pending if owner_pick(m) is not None}
         if starts:
             asyncio.get_running_loop().call_later(
                 START_CHECK,

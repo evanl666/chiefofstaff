@@ -13,8 +13,10 @@ R4  Right after a restart, two messages a second apart, twice (D6): the Router's
     each once, and its replies name no ref of the owner's messages
 R5  "Have a worker check back tomorrow at 9:15" (WK14): not refused; a worker sets a check-back
     for then
+R6  @codex on a request the Router asks about first ("which test?"): the work for the owner's
+    answer runs on Codex (the pick is the conversation's, not only its first message's)
 
-Signs in to Copilot with COPILOT_GITHUB_TOKEN, else the gh CLI's token. Uses about 15 premium
+Signs in to Copilot with COPILOT_GITHUB_TOKEN, else the gh CLI's token. Uses about 18 premium
 requests (the Router: LIVE_ROUTER_MODEL, else LIVE_COPILOT_MODEL, else claude-sonnet-5.5) and
 takes about 15 minutes. Ports: Chief of Staff on LIVE_ROUTER_PORT (21430), its stand-in Slack on
 the next one. Its folders are made by `tempfile` (LIVE_ROUTER_ROOT to keep them elsewhere); kept
@@ -94,6 +96,16 @@ def environment(root: Path) -> dict[str, str]:
     if (runtime := SDK_CACHE / FALLBACK_CLI).is_dir():
         env["COPILOT_CLI_EXTRACT_DIR"] = str(runtime)
     return env
+
+
+async def stopped(app: App):
+    """Chief of Staff stopped; on a loaded machine its stop can outlast App.stop's wait: then its
+    process is ended, so the port is free for the next start."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        await app.stop()
+    if app.process and app.process.poll() is None:
+        app.process.kill()
+        await asyncio.to_thread(app.process.wait, 30)
 
 
 class Run:
@@ -225,7 +237,7 @@ async def r3_stop_sticks(run: Run):
 async def r4_once_after_restart(run: Run):
     router = await run.router()
     for round_ in (1, 2):
-        await run.app.stop()
+        await stopped(run.app)
         await run.app.start()
         mark = await run.mark()
         await run.say(f"R4.{round_}: reply with just the word ALPHA.")
@@ -276,12 +288,35 @@ async def r5_check_back(run: Run):
     log(f"R5: not refused; its worker checks back {at:%a %H:%M}")
 
 
+async def r6_answer_keeps_pick(run: Run):
+    router = await run.router()
+    mark = await run.mark()
+    await run.say(
+        "In billing, fix the flaky test. Before you start anything, ask me which one, test_a or "
+        "test_b, and wait for my answer.",
+        agent="codex",
+    )
+
+    async def asked():
+        said = await run.messages(router, mark)
+        return [m for m in said if m["kind"] in {"assistant", "update"} and "?" in m["text"]]
+
+    await wait_for("the Router asks which test", asked, 180, run.app)
+    await run.idle("the Router's question asked")
+    await run.say("test_b. Pass this to the worker word for word: Report done: R6 fixed test_b.")
+    worker = await given_to(run, "R6 fixed test_b")
+    assert worker.get("agent") == "codex", f"the answer's work on {worker.get('agent')!r}"
+    log("R6: the answer to the Router's question: its work on Codex, as picked")
+    await run.idle("the Router done with R6")
+
+
 SCENARIOS = [
     r1_pick_is_its_own,
     r2_pick_mid_turn_kept,
     r3_stop_sticks,
     r4_once_after_restart,
     r5_check_back,
+    r6_answer_keeps_pick,
 ]
 
 
@@ -309,6 +344,10 @@ async def main() -> int:
             | {"README.md": "API.\n"},
         ),
         "shop": repo(work / "shop", {"api/orders.py": 'ORDERS = ["a", "b"]\n'}),
+        "billing": repo(
+            work / "billing",
+            {f"tests/test_{name}.py": f"def test_{name}():\n    assert True\n" for name in "ab"},
+        ),
     }
     os.environ["COPILOT_HOME"] = env["COPILOT_HOME"]  # (cleanup's, as Chief of Staff's.)
     os.environ["COPILOT_GITHUB_TOKEN"] = token
@@ -343,7 +382,7 @@ async def main() -> int:
                 if not (app.process and app.process.poll() is None):
                     await app.start()
     finally:
-        await app.stop()
+        await stopped(app)
         with contextlib.suppress(Exception):
             await cleanup(live_e2e.data_dir(root))
         if results and all(ok for _, ok, _, _ in results):

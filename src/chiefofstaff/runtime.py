@@ -328,6 +328,10 @@ REF_SAID = re.compile(
     r"|[ \t]?\b(o[0-9a-f]{6})\b",
     re.IGNORECASE,
 )
+# A reply of the Router's that asks the owner something: what they say next follows it up.
+ASKS = re.compile(r"[?\uff1f]")
+# How far back the Router's conversation with the owner is read for what it follows up.
+FOLLOWED_UP = 12
 # Workers Chief of Staff starts for itself that have nothing but their own tools: they read
 # quoted data (the owner's words, test output) and propose; they run nothing.
 TOOLLESS = {
@@ -3310,9 +3314,10 @@ class Runtime:
 
     def turn_owner(self) -> list[dict]:
         """The owner's messages what the Router does now is for: those the latest message it
-        received from them in this turn brought (none in a turn on events only), not those
-        before it nor those sent since and not taken up yet (bug bash D1). A connection that
-        shows nothing it receives (tests' stand-in): their newest since its last turn ended."""
+        received from them in this turn brought, with those it was on when that one was steered
+        in (none in a turn on events only); not those it answered before, nor those sent since
+        and not taken up yet (bug bash D1). A connection that shows nothing it receives (tests'
+        stand-in): their newest since its last turn ended."""
         router = self.router_id()
         state = self.states[router]
         if state.echoes or self.backend_echoes(router):
@@ -3338,23 +3343,59 @@ class Runtime:
         return [name for name in picks.pop() or () if name in on]
 
     def unpicked_agent(self, named: str) -> str:
-        """Why the Router may not name this agent for a worker of the owner's message it is on
-        (turn_owner), "" when it may: that message chose none, in the composer or in its words,
-        and it is not the one Settings chose (bug bash D1: the Router carried an earlier
-        message's @codex over to the next ones). Its own pick, where the owner lets it choose,
+        """Why the Router is asked, once, about an agent it names for a worker ("" when it is
+        not): the owner chose it nowhere in what the Router is on now (agents_said), and it is
+        not the one Settings chose (bug bash D1: the Router carried an earlier message's @codex
+        over to the next, unrelated ones). Asked again as it was, it stands: the Router is never
+        kept from what the owner said elsewhere. Its own pick, where the owner lets it choose,
         is not this (owner_named false)."""
         theirs = self.turn_owner()
         if not named or not theirs or any(owner_pick(message) for message in theirs):
             return ""
         settled = agents.new_workers(self.store)
-        said = " ".join(message["text"] for message in theirs).lower()
-        if named == settled or named in said or agents.display(named).lower() in said:
+        state = self.states[self.router_id()]
+        if named == settled or named in state.turn_asked or named in self.agents_said(theirs):
             return ""
+        state.turn_asked.add(named)
+        name = agents.display(named)
         return (
-            "Not started: the owner chose no agent for this message (a pick on an earlier "
-            "message was for that one only) and named none in its words: leave agent empty, "
-            f"for the one Settings chose ({agents.display(settled)})."
+            "Not started: the owner chose no agent for the message this is for. If this work "
+            f"follows up one where they chose {name} (their @{named}, or their words), call "
+            "spawn_worker again as it is; if it is other work, leave agent empty for the one "
+            f"Settings chose ({agents.display(settled)})."
         )
+
+    def agents_said(self, theirs: list[dict]) -> set[str]:
+        """The agents the owner chose for what the Router does now: picked in the composer or
+        named in the words of the owner's messages it is on (theirs), or of the conversation
+        those follow up: while the Router's reply before them asked something (which test? run
+        it on Codex?), that reply and the owner's messages it asked about, back to a reply that
+        asked nothing."""
+        said = [message["text"] for message in theirs]
+        picked = {name for message in theirs for name in owner_pick(message) or ()}
+        asked = False
+        for row in self.store.all(
+            "SELECT * FROM messages WHERE session_id=? AND id<? "
+            "AND kind IN ('owner', 'assistant', 'update') ORDER BY id DESC LIMIT ?",
+            (self.router_id(), min(message["id"] for message in theirs), FOLLOWED_UP),
+        ):
+            message = row | {"meta": json.loads(row["meta"] or "{}")}
+            if message["kind"] == "owner":
+                if message["meta"].get("to"):
+                    continue
+                if not asked:
+                    break  # Before them with no word of the Router's between: other work.
+                said.append(message["text"])
+                picked |= set(owner_pick(message) or ())
+            elif not (message["meta"].get("internal") or message["meta"].get("narration")):
+                if not ASKS.search(message["text"]):
+                    break
+                asked = True
+                said.append(message["text"])
+        words = " ".join(said).lower()
+        return picked | {
+            name for name in agents.AGENTS if name in words or agents.display(name).lower() in words
+        }
 
     def chosen_agent(self) -> str:
         """The agent the owner chose in the composer (@codex) for what the Router does now: on

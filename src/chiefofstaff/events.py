@@ -590,8 +590,16 @@ class Events:
             else ""
         )
         if row["role"] == ROUTER and (theirs := self.runtime.owner_messages_in(content)):
-            # What it does from now is for these, with the agents chosen with them.
-            state.turn_owner = [message["id"] for message in theirs]
+            # What it does from now is for these, with the agents chosen with them; steered into
+            # its turn, for those it was on too.
+            ids = [message["id"] for message in theirs]
+            how = getattr(getattr(event.data, "delivery", None), "value", "")
+            steered = how == "steering" or (not how and set(ids) <= state.steered)
+            state.steered -= set(ids)
+            if steered and state.turn_owner:
+                state.turn_owner = [*state.turn_owner, *ids]
+            else:
+                state.turn_owner, state.turn_asked = ids, set()
             state.turn_picks |= {owner_pick(message) or () for message in theirs}
         state.turn_slack = threads.slack_asked(content) if row["role"] == ROUTER else []
         state.turn_delegated = (
@@ -952,7 +960,8 @@ class Events:
         state.steps.clear()
         state.output_at.clear()
         state.retuned = False
-        state.turn_owner, state.turn_picks = [], set()
+        state.turn_owner, state.turn_picks, state.turn_asked = [], set(), set()
+        state.steered.clear()
         last = self.store.value("SELECT max(id) FROM messages WHERE session_id=?", (session_id,))
         self.store.set(f"idle:{session_id}", str(last or 0))
         status = row["status"]
