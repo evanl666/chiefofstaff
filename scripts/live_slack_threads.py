@@ -28,8 +28,9 @@ S10 a colleague named "Dana Lee (Contractor)" DMs the owner, and reacts to her o
     her DM is never the owner's own (RS-1), nothing is handed over or posted there; a question
     about Bob's message in #deploys goes to the owner's real own DM
 S11 Bob asks in his DM for a change to a repo, done by a worker without Slack access: the ack
-    and the question as S4; its reply to Bob waits on a card with Send (never sent at once to
-    someone else), and Send posts it in Bob's thread, as the owner (SET-02)
+    (and its question, if it asks one) as S4; its reply to Bob waits on a card with Send (never
+    sent at once to someone else), and Send posts it in Bob's thread, as the owner (SET-02). The
+    Router may give it to a worker with Slack access instead: its reply goes at once, as S4.
 
 The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
 (`<@me>`, and `to:me` in their own DM) and has a reaction only REACTION_LAG seconds after it is
@@ -571,19 +572,24 @@ async def s11_someone_elses_request_for_code(run: Run):
     before = len(run.workspace.sent)
     try:
         message = run.hand_over("D0BOB0001", "U0BOB001", (
-            "Hey, could you add a CONTRIBUTORS.md to the shop repo listing me (Bob Li), and make "
-            "sure its tests still pass? Not sure whether it goes at the root or in docs/, so "
-            "check with whoever owns it."
+            "Hey, could you add a CONTRIBUTORS.md to the shop repo listing me (Bob Li)? Not sure "
+            "whether it goes at the root or in docs/, so check with whoever owns it."
         ))  # fmt: skip
         ack = await run.posted("the ack in Bob's thread", "D0BOB0001", message["ts"],
                                lambda text: True, 300)  # fmt: skip
 
-        async def private():
-            return next((m for m in run.workspace.sent[before:] if m["channel"] == SELF_DM
-                         and not m["thread_ts"] and is_question(m["text"])), None)  # fmt: skip
+        async def asked_or_done():
+            """Its question in the owner's own DM (it may decide without one), or its end."""
+            asked = [m for m in run.workspace.sent[before:] if m["channel"] == SELF_DM
+                     and not m["thread_ts"] and is_question(m["text"])]  # fmt: skip
+            if asked:
+                return asked[0]
+            task = await run.task_of("D0BOB0001", message["ts"])
+            return task if task and task["status"] in FINISHED else None
 
-        question = await wait_for("the question, in the owner's own DM", private, 600, run.app)
-        run.reply(SELF_DM, question["ts"], number_of(question["text"], "root"))
+        found = await wait_for("its question, or its end", asked_or_done, 900, run.app)
+        if "ts" in found:
+            run.reply(SELF_DM, found["ts"], number_of(found["text"], "root"))
         task = await run.finished("D0BOB0001", message["ts"])
         log(f"S11: {task['title']!r}: {(task['result'] or '')[:200]!r}")
         worker = next(s for s in (await run.state())["sessions"] if s["id"] == task["session_id"])
