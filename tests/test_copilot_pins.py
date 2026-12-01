@@ -439,7 +439,8 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "record_setup": (822, "54b61514390daf8546f36c21eb89328e9db18d4b6bafe9b06f2f82e74fc815c5"),
     "rename_task": (677, "f53f147f83bb8cf3c1f82e207ffe1a90db2ba074f7db62c069caf2e006fc7feb"),
     "report": (5886, "5a0c96049013b9a595f5532e2fe398067d9227dd9d9372c3a40d1718ab59ab8c"),
-    "report_found": (4054, "d7fa352a708e5d3607db879845609ca4126d2808a41eae4d82bb130b64453d43"),
+    # 0.1.64 (bug bash SET-01): `searched` on an incomplete watch (one nothing could search).
+    "report_found": (4295, "221bc70e963266669c2982f0e713c0607182b45ec2331d28d9779fcc8e25efcd"),
     "report_watch": (811, "d1771630d2b65abefa1010660794b16ac38bf95ef0806c27c8619a33096d72e9"),
     "report_notified": (1317, "fd87bcf8fd0eab4cbe3061bf0f2d8db958471602bf960f083873e7655d001e85"),
     "report_owner_replies": (

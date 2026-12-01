@@ -11,7 +11,8 @@ WT2 Release readiness of evanl666/chiefofstaff (public): Run now, with gh's read
     a report that starts "Ready to release" or "Not yet", on Home only; where gh cannot reach
     GitHub from the sandbox (this run's Copilot home's certificate is never trusted), the owner
     is told so on Home (in the report, or as one that couldn't be made), and nothing is claimed.
-WT3 Replies you owe, through the company search: Bob's question of 6 hours ago is handed to the
+WT3 Replies you owe: without Slack connected it waits, unscanned (no turn, Scan now refused);
+    connected, through the company search: Bob's question of 6 hours ago is handed to the
     Router as waiting on the owner; Ann's of an hour ago is not owed yet; Carol's, which the
     owner answered, is left out; Dan's, which Slack brought already, is a note of what is owed.
 
@@ -196,9 +197,19 @@ async def wt2(run: Run):
 
 
 async def wt3(run: Run):
-    await run.add("replies", how="the glean_search tool of the glean MCP server")
+    watch = await run.add("replies", how="the glean_search tool of the glean MCP server")
     await run.free()
+    # Slack not connected yet: it waits, unscanned, spending nothing (bug bash SET-01).
     state = await run.app.get("/api/state")
+    assert state["connector"].get("waiting") == {watch["what"]: "Slack"}, state["connector"]
+    assert state["connector"]["every"] == 0
+    refused = await run.app.http.post("/api/watch/scan")
+    assert refused.status_code == 400 and "waits for Slack" in refused.text, refused.text
+    assert not (await run.app.get("/api/state"))["connector"]["scanning"], "no turn started"
+    # Slack connected (the stand-in's token is in the environment): it runs.
+    await run.app.post("/api/settings", {"slack_enabled": True})
+    state = await run.app.get("/api/state")
+    assert "waiting" not in state["connector"], state["connector"]
     before = state["connector"]["last"].get("at", "")
     await run.app.post("/api/watch/scan")
 

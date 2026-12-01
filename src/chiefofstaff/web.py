@@ -1308,6 +1308,7 @@ def create_app(
         stopped = await runtime.settings_changed(old, settings)
         if changed:
             stopped += await runtime.agents_saved(before, chose, models)
+            runtime.connector.unstick()  # Watch for you may run elsewhere, with other tools.
         snapshot = runtime.snapshot()
         if stopped:
             # One toast says how many it stopped, and why.
@@ -1358,6 +1359,7 @@ def create_app(
     @app.post("/api/slack/token")
     async def save_slack_token(payload: SlackToken):
         await asyncio.to_thread(runtime.slack.tokens.save, payload.token)
+        runtime.connector.unstick()  # A watch paused for want of Slack is tried again.
         runtime.slack.fingerprint = ""
         await runtime.refresh_slack()
         runtime.slack.wake()

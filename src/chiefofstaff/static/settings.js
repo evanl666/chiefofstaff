@@ -11,7 +11,7 @@ import { agentsBody, agentsSaved, agentsShown, agentsStateChanged, modelsArrived
 import { agentsOn, agentsSaid } from "./agentpick.js";
 import { openTrust, setupWords } from "./agentsetup.js";
 import { renderSharedLinks } from "./share.js";
-import { oftenWords, REPO_PLACEHOLDER, TEMPLATE_ORDER, WATCH_TEMPLATES, watchKind, watchLine } from "./watchtemplates.js";
+import { NEED_WORDS, oftenWords, REPO_PLACEHOLDER, TEMPLATE_ORDER, WATCH_TEMPLATES, watchKind, watchLine } from "./watchtemplates.js";
 
 // Settings' pages (docs/design/settings-v2.md): what each name opens, old names included, so a
 // link, a toast, a timeline line's `meta.settings` and the last page kept in localStorage open
@@ -784,11 +784,13 @@ function watchRow(watch) {
   if (watchKind(watch) === "newer") return newerRow(watch);
   return el(
     "li",
-    { "data-template": "" },
+    { "data-template": "", "data-saved": watch.what },
     el("input", { class: "what", value: watch.what, placeholder: "What to look out for, e.g. “questions about the release in #eng”", "aria-label": "What to watch for" }),
     el("input", { class: "how", value: watch.how || "", placeholder: "How (optional): e.g. Glean search", "aria-label": "How to look" }),
     onBox(watch, "On"),
     removeButton("Remove watch"),
+    // Paused, when nothing here could search it (renderWatchLasts).
+    el("small", { class: "watch-stuck", role: "status", hidden: true }),
   );
 }
 const onBox = (watch, name) => el("label", { class: "check", title: "On" }, el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, "aria-label": name }));
@@ -892,14 +894,23 @@ function renderWatchLasts() {
   const onCopilot = (state.snapshot.work?.roles?.connector || "copilot") === "copilot";
   const ghBlocked = Boolean(sandbox.supported && sandbox.gh_trusted === false && onCopilot);
   for (const warn of document.querySelectorAll("#watch-list .watch-warn")) warn.hidden = !ghBlocked;
+  const { waiting = {}, stuck = {} } = state.snapshot.connector || {};
+  // A watch in words paused: why, and what tries it again.
+  for (const line of document.querySelectorAll("#watch-list li:not(.templated) .watch-stuck")) {
+    const why = stuck[line.closest("li").dataset.saved];
+    line.textContent = why ? `Paused: nothing here could search it (${why.replace(/[.\s]+$/, "")}). Scan now tries again; so does connecting what it needs.` : "";
+    line.hidden = !why;
+  }
   for (const row of document.querySelectorAll("#watch-list li.templated")) {
     const said = row.querySelector(".watch-last");
     if (!said) continue;
     // Its last run is of its words as saved.
     const last = reports[row.dataset.saved] || {};
     const kind = row.classList.contains("record") ? "record" : row.classList.contains("report") ? "report" : "scan";
-    said.textContent = kind === "scan" ? "" : lastWords(kind, last);
-    said.classList.toggle("error", Boolean(last.failed || (last.made === false && last.problems)));
+    const need = waiting[row.dataset.saved];
+    const why = stuck[row.dataset.saved];
+    said.textContent = need ? `Needs ${need}: ${NEED_WORDS[need]}.` : why ? `Paused: nothing here could search it (${why.replace(/[.\s]+$/, "")}). Scan now tries again.` : kind === "scan" ? "" : lastWords(kind, last);
+    said.classList.toggle("error", Boolean(need || why || last.failed || (last.made === false && last.problems)));
     const run = row.querySelector(".run");
     if (!run) continue;
     // A report waits for Watch for you to be free (said on hover, and on a click); a reminder
@@ -968,7 +979,8 @@ async function addTemplate(name, button) {
     return;
   }
   if (await saveWatches()) {
-    toast(`Added ${WATCH_TEMPLATES[name].name}: ${oftenWords(watch, state.snapshot.settings, true)}.`);
+    const need = state.snapshot.connector?.waiting?.[watch.what];
+    toast(need ? `Added ${WATCH_TEMPLATES[name].name}: it starts once it has ${need} (${NEED_WORDS[need]}).` : `Added ${WATCH_TEMPLATES[name].name}: ${oftenWords(watch, state.snapshot.settings, true)}.`);
     renderWatchLasts();
   }
 }
@@ -1163,7 +1175,7 @@ export function renderConnections() {
   $("#watch-resting").hidden = !restingText;
   $("#watch-state").classList.toggle("error", Boolean(connection || problems || uncovered || (failed && !connector.scanning)));
   $("#watch-scan").disabled = Boolean(connector.scanning);
-  $("#watch-scan").hidden = (settings.watches || []).length > 0 && !(settings.watches || []).some((watch) => watchKind(watch) === "scan");
+  $("#watch-scan").hidden = (settings.watches || []).length > 0 && !(settings.watches || []).some((watch) => watchKind(watch) === "scan" && !connector.waiting?.[watch.what]);
   $("#watch-activity").hidden = !connector.session_id;
   renderWatchLasts();
   const away = connector.away || {};
@@ -1225,10 +1237,13 @@ export function connectionStatus(key, snap, { written, unsaved: drafts = false }
     const watches = written || settings.watches || [];
     if (!watches.length) return { text: "None" };
     const on = watches.filter((watch) => watch.enabled !== false).length;
-    // Reports and reminders run at their times: only a scan is scanned for.
-    const scans = watches.filter((watch) => watch.enabled !== false && watchKind(watch) === "scan").length;
+    // Reports and reminders run at their times: only a scan is scanned for, not one that
+    // waits for what it needs.
+    const waiting = connector.waiting || {};
+    const scans = watches.filter((watch) => watch.enabled !== false && watchKind(watch) === "scan" && !waiting[watch.what]).length;
     const scan = scans ? ["scan", "Scan now"] : null;
-    if (!scans && !drafts) return { text: `${on} on`, tone: on ? "ok" : "" };
+    const needs = [...new Set(Object.values(waiting))];
+    if (!scans && !drafts) return { text: [`${on} on`, needs.length ? `needs ${needs.join(" and ")}` : ""].filter(Boolean).join(" · "), tone: needs.length ? "warn" : on ? "ok" : "" };
     // Written, not saved yet: how many are on (its last scan was of others).
     if (drafts) return { text: `${on} on`, action: scan };
     const connection = connector.connection_needed;
@@ -1762,7 +1777,7 @@ async function saveWatches() {
     savedHere(fields);
     savedNow("[data-conn-detail=watches] [data-dirty]");
     // Their last runs are of their words as saved now.
-    for (const row of document.querySelectorAll("#watch-list li.templated")) row.dataset.saved = row.querySelector(".what").value.trim();
+    for (const row of document.querySelectorAll("#watch-list li")) row.dataset.saved = row.querySelector(".what").value.trim();
     renderConnections();
     return true;
   } catch (error) {
