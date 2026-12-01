@@ -504,6 +504,47 @@ async def test_a_task_runs_on_the_agent_the_owner_named(tmp_path, codex_on_path)
         await runtime.stop()
 
 
+@pytest.mark.parametrize("slow", ["once", "always"])
+async def test_a_codex_start_not_answered_in_time_is_tried_once_more(
+    tmp_path, codex_on_path, monkeypatch, slow
+):
+    """Bug bash RA-2: Codex sometimes did not answer a new worker's thread/start within its
+    time (its start stuck on the network), and the worker failed at once. It is tried once
+    more, in a process of its own; still unanswered, its error says so plainly."""
+    from chiefofstaff import backend_codex
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        first = await spawn_on(
+            harness, runtime, title="First", instructions="Report done: First.", agent="codex"
+        )
+        await until(lambda: harness.store.session(first["session_id"])["status"] == "done", 30)
+        # Codex checked (its first worker's start): from now on its thread/start is slow.
+        monkeypatch.setattr(backend_codex, "REQUEST_TIMEOUT", 1.0)
+        monkeypatch.setenv("FAKE_CODEX_SLOW_START", "30")
+        if slow == "once":
+            monkeypatch.setenv("FAKE_CODEX_SLOW_STARTS", "1")
+        log = tmp_path / "codex-log"
+        monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+        result = await spawn_on(
+            harness, runtime, title="Fix it", instructions="Report done: Fixed it.", agent="codex"
+        )
+        worker = result["session_id"]
+        ended = "done" if slow == "once" else "failed"
+        await until(lambda: harness.store.session(worker)["status"] in {"done", "failed"}, 30)
+        assert harness.store.session(worker)["status"] == ended
+        methods = [json.loads(line)["method"] for line in log.read_text().splitlines()]
+        assert methods.count("thread/start") == 2, "tried once more, and only once"
+        if slow == "always":
+            [error] = [m["text"] for m in harness.store.messages(worker) if m["kind"] == "error"]
+            assert error == (
+                "Could not start: Codex didn't answer in time, twice. Try again in a minute."
+            )
+    finally:
+        await runtime.stop()
+
+
 async def test_a_named_agent_that_cannot_run_is_an_error_not_copilot(
     tmp_path, codex_on_path, monkeypatch
 ):
