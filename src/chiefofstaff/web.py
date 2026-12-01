@@ -119,6 +119,7 @@ HOLDS = {
     "projects": "other project folders",
     "sandbox_writable": "folders writable in the sandbox",
     "github_repos": "GitHub repositories",
+    "pr_review_repos": "repositories whose PRs it reviews",
     "skill_folders": "skill folders",
     "plugins": "plugins",
     "mcp_servers": "MCP servers",

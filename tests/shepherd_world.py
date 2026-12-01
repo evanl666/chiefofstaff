@@ -99,7 +99,7 @@ class FakeGitHub:
             }
         ]
         self.protected: bool | None = False
-        self.rules: list | None = []
+        self.rules: list | str | None = []
         self.base_rules: list | None = []
         self.base_protected: bool | None = True
         self.stacked = 0
@@ -243,6 +243,11 @@ class FakeGitHub:
         if text.startswith(f"api repos/{REPO}/rules/branches/"):
             if self.rules is None:
                 raise RuntimeError("GitHub request failed: HTTP 403")
+            if self.rules == "free":  # A private repository on GitHub Free: no rulesets.
+                raise RuntimeError(
+                    "GitHub request failed: gh: Upgrade to GitHub Pro or make this repository "
+                    "public to enable this feature. (HTTP 403)"
+                )
             return json.dumps(self.rules)
         if text.startswith(f"api repos/{REPO}/git/ref/heads/"):
             if self.fail_push_reads:
@@ -575,8 +580,9 @@ TEST_COMMAND = f"{PYTHON} -m pytest -q -p no:cacheprovider"
 async def seed_page(runtime, root: Path) -> dict:
     """Prepared for you as the page shows it (scripts/ui_edges.py, ui_quality.py): a worker PR
     with a fix prepared for review (made the real way: an attempt in its worker, checked on
-    frozen commits), one paused by a teammate's push, one its computer can't run steps for, and
-    three of the owner's other PRs found, two more under All found."""
+    frozen commits), one paused by a teammate's push, one its computer can't run steps for,
+    three of the owner's other PRs found, two more under All found, and two PRs the owner
+    reviewed with new commits since."""
     from test_shepherd import fixed
 
     from chiefofstaff.control import PREPARED
@@ -644,6 +650,17 @@ async def seed_page(runtime, root: Path) -> dict:
     ]
     seen = {"read": time.time(), "rows": found, "others": others, "scope": ["acme/api", "acme/web"]}
     store.set("prepared:found", json.dumps(seen))
+    # A PR the owner reviewed, with new commits since (prwork.followups).
+    followups = [
+        pr("acme/web", 41, "Retry the export job when the queue is full", author="maya",
+           head="c" * 40, addressed=3, total=4, open=[],
+           what="3 of 4 of your comments are addressed; 1 not: \u201cHandle the empty list "
+           "before the retry loop\u201d"),
+        pr("acme/billing", 7, "Round invoice totals once, at the end", author="sam",
+           head="d" * 40, addressed=2, total=2, open=[],
+           what="Both your comments are addressed"),
+    ]  # fmt: skip
+    store.set("prfollow:rows", json.dumps(followups))
     shepherd.publish()
     for task_id in (world.task, paused_task, refused_task):
         runtime.task_actions.publish(runtime.tasks.get(task_id))

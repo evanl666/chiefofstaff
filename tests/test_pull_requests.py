@@ -63,6 +63,21 @@ async def test_a_checked_fix_is_pushed_without_the_owners_ok(world):
     assert not view["action"]
 
 
+async def test_a_fix_is_pushed_on_a_private_repository_without_rulesets(world):
+    """GitHub Free has no rulesets for a private repository, and says so when they are read:
+    none apply there, so the fix still goes (the e2e repository, live)."""
+    runtime = await claimed(world, auto=True)
+    world.github.rules = "free"
+    assert await runtime.github.branch_rules("acme/api", "fix-login") == []
+    world.github.checks[world.h0] = world.github.default_checks
+    world.github.default_checks = [{"name": "ci / test", "status": "IN_PROGRESS", "conclusion": ""}]
+    step, sha = await fixed(world, runtime)
+    await settle(runtime)
+    assert world.github.head() == sha, runtime.shepherd.control.actions(step["id"])
+    world.github.rules = None  # Unreadable for any other reason: never pushed.
+    assert await runtime.github.branch_rules("acme/api", "fix-login") is None
+
+
 async def test_a_fix_that_changes_a_test_waits_for_the_owner(world):
     runtime = await claimed(world, auto=True)
     await runtime.shepherd.fix_it(TARGET)

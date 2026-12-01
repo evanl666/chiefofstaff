@@ -384,6 +384,8 @@ MERGE_REFUSALS = (
 # (GraphQL's mergePullRequest) and the REST merge refuse it. That merge runs in the background,
 # and merges (or queues) the open PRs below it in its stack with it.
 STACKED = re.compile(r"part of a stack|merging stacked PRs", re.IGNORECASE)
+# GitHub's answer for rulesets on a private repository whose plan has none (GitHub Free).
+NO_RULESETS = re.compile(r"Upgrade to GitHub Pro or make this repository public", re.IGNORECASE)
 MERGE_REQUEST = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 STACK_STATE = re.compile(r"Invalid stack state:\s*(.*)", re.IGNORECASE | re.DOTALL)
 # How long the owner's click waits for a stack's merge (then it is followed in the background),
@@ -1990,11 +1992,15 @@ class GitHubSource:
         return value if isinstance(value, bool) else None
 
     async def branch_rules(self, repo: str, branch: str) -> list[dict] | None:
-        """The rules of rulesets that apply to the branch ([] for none); None when unreadable."""
+        """The rules of rulesets that apply to the branch ([] for none); None when unreadable.
+        None either on a private repository whose plan has no rulesets (GitHub Free): GitHub
+        answers that the feature needs another plan, so no ruleset applies there."""
         path = f"repos/{repo}/rules/branches/{quote(branch, safe='')}"
         try:
             found = json.loads(await self.gh("api", path))
-        except (RuntimeError, ValueError):
+        except RuntimeError as exc:
+            return [] if NO_RULESETS.search(str(exc)) else None
+        except ValueError:
             return None
         return (
             [rule for rule in found if isinstance(rule, dict)] if isinstance(found, list) else None

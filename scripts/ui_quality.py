@@ -2265,10 +2265,11 @@ CUT_LINES = r"""
 
 
 async def shepherd_views(runtime, browser, quality: Quality):
-    """Prepared for you (shepherd.py): Home with its section (three rows, then All found), a
-    worker PR's row with a fix ready (its line, Review fix), one paused, one that can't run
-    steps here; the fix's review (checked on frozen commits, its diff); the switch in Settings →
-    General and its tab; 800 to 1440 px, light and dark (browser-shots/shepherd/)."""
+    """Pull requests (shepherd.py): Home with its section (two PRs the owner reviewed, three of
+    theirs, then All found), a worker PR's row with a fix waiting (its line, Review fix), one
+    paused, one that can't run steps here; the fix's review (checked on frozen commits, its
+    diff); its section in Settings → General (its line and its two choices); 390 to 1440 px,
+    light and dark (browser-shots/shepherd/)."""
     from shepherd_world import seed_page
 
     folder = SHOTS / "shepherd"
@@ -2283,17 +2284,30 @@ async def shepherd_views(runtime, browser, quality: Quality):
             await page.goto(f"{BASE}/#token={TOKEN}")
             await expect(page.locator("#application")).to_be_visible()
             prepared = page.locator("#prepared")
-            await expect(prepared.locator(".prepared-row")).to_have_count(3, timeout=10000)
+            await expect(prepared.locator(".prepared-row:not(.followup)")).to_have_count(
+                3, timeout=10000
+            )
+            await expect(prepared.locator(".prepared-row.followup")).to_have_count(2)
             await expect(prepared.locator(".prepared-foot button")).to_have_text(
                 "1 more · All found…"
             )
             row = page.locator("#needs .card.task", has_text="Fix the login timeout")
             await expect(row.get_by_role("button", name="Review fix")).to_be_visible()
-            for width in WIDTHS:
+            for width in (390, *WIDTHS):
                 await page.set_viewport_size({"width": width, "height": 900})
                 if width < 1100:
                     await page.locator("#home-tabs [data-tab=needs]").click()
                 await page.wait_for_timeout(150)
+                if width == 390:
+                    # Narrow: the follow-ups and rows whole, their actions under their words.
+                    cut = await page.evaluate(CUT_LINES)
+                    quality.failures += [f"shepherd 390 {scheme}: cut off: {text}" for text in cut]
+                    await page.locator("#prepared").scroll_into_view_if_needed()
+                    await page.screenshot(path=folder / f"prepared-390-{scheme}.png")
+                    await quality.check(
+                        page, f"shepherd prepared 390 {scheme}", "#prepared", KNOWN_HOME_FINDINGS
+                    )
+                    continue
                 if width == 800:
                     # Its lines are whole at 800 px: nothing of their meaning cut off.
                     cut = await page.evaluate(CUT_LINES)
@@ -2351,22 +2365,19 @@ async def shepherd_views(runtime, browser, quality: Quality):
             await page.locator("#settings-button").click()
             await page.locator("#settings-tabs [data-tab=general]").click()
             await page.screenshot(path=folder / f"settings-general-1280-{scheme}.png")
-            await page.locator("#prs-options").click()
-            await page.locator("#prs-hosts > summary").click()
-            await page.locator("#proactive-line").scroll_into_view_if_needed()
-            for width in (800, 1280):
+            await page.locator("#pr-review-repos").fill("acme/web\nacme/billing")
+            for width in (390, 800, 1280, 1440):
                 await page.set_viewport_size({"width": width, "height": 900})
                 await page.wait_for_timeout(100)
-                await page.screenshot(path=folder / f"settings-tab-{width}-{scheme}.png")
+                await page.locator("#prs-more").scroll_into_view_if_needed()
+                await page.screenshot(path=folder / f"settings-prs-{width}-{scheme}.png")
                 await quality.check(page, f"shepherd settings {width} {scheme}", "#settings-dialog")
-                await page.locator("#settings-pane .repo-list").scroll_into_view_if_needed()
-                await page.screenshot(path=folder / f"settings-repos-{width}-{scheme}.png")
-                await quality.check(page, f"shepherd repos {width} {scheme}", "#settings-dialog")
             await quality.contrast(page, f"shepherd settings {scheme}", "#settings-dialog")
+            await page.set_viewport_size({"width": 1280, "height": 900})
             await page.locator("#settings-cancel").click()
             await context.close()
         assert seeded["step"]
-    log("Prepared for you: Home, a fix's review, its Options in Settings (browser-shots/shepherd/)")
+    log("Pull requests: Home, a fix's review, its section in Settings (browser-shots/shepherd/)")
 
 
 # Home as the views before leave it (KNOWN_HOME_FINDINGS), with a shared card's PR chip from the

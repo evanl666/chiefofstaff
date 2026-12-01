@@ -1110,46 +1110,64 @@ FEATURES["codex_on_claude_never"] = Feature(
     ],
 )
 
-# Prepared for you (shepherd.py, docs/guide.md): off by default. Off, its keys are in the
-# settings at their off values and one line in Settings → General is new; nothing else (no
-# table, no read of GitHub, no session's options). On, with no PR of the owner's in scope: that
-# line checked, its tab in Settings (left out of the views: a tab the baseline has not), the
-# `shepherd` part of the state (its section on Home stays empty), its tables, the day's
-# retention mark, and the Router's rule and the `shepherd` field of spawn_worker and
-# message_session.
+# Pull requests (shepherd.py, prwork.py, docs/guide.md), "Prepared for you" and "Keep my PRs moving"
+# before 0.1.65: on by default since then (a new install, and an upgrade but where the owner had
+# turned it off after use). Off, its keys are in the settings at their off values (the old ones
+# kept for an earlier version to read, and its two choices at Ask me first) and its line in
+# Settings → General says what it does, its choices folded away under it; the upgrade's mark
+# (kv pullrequests:upgraded, set once at start); nothing else (no table, no read of GitHub, no session's
+# options). On, with no PR of the owner's in scope: that line checked, its two choices shown (left
+# out of the views: the baseline has none), the `shepherd` part of the state (its section on Home
+# stays empty), its tables, the day's retention mark and its scans' marks (the PRs the owner
+# reviewed, the repositories they chose: none), and the Router's rule and the `shepherd` field of
+# spawn_worker and message_session.
 SHEPHERD_TABLES = r"(pr_claims|shepherd_steps|actions|ledger_events|verdicts)"
 FEATURES["proactive"] = Feature(
     off={"proactive": False},
     on={"proactive": True},
     allow_off=[
         Allow("its setting, off", setting="proactive", value=False),
-        Allow("PRs my workers made, its default", setting="proactive_worker_prs", value=True),
-        Allow("my other PRs, its default", setting="proactive_my_prs", value=True),
-        Allow("no kind's level chosen", setting="proactive_levels", value={}),
-        Allow("no credits it may spend a day without asking", setting="proactive_budget", value=0),
-        Allow("no other hosts fixes may download from", setting="step_hosts", value=[]),
-        Allow("no repository's choices", setting="proactive_repos", value={}),
+        Allow("PRs my workers made, its old default", setting="proactive_worker_prs", value=True),
+        Allow("my other PRs, its old default", setting="proactive_my_prs", value=True),
         Allow(
-            "its switch line in Settings → General",
+            "no kind's level chosen (an earlier version's)", setting="proactive_levels", value={}
+        ),
+        Allow("no old credits a day (an earlier version's)", setting="proactive_budget", value=0),
+        Allow("no other hosts fixes may download from", setting="step_hosts", value=[]),
+        Allow("no repository's old choices", setting="proactive_repos", value={}),
+        Allow("replies: Ask me first", setting="pr_replies", value="ask"),
+        Allow("reviews of others' PRs: Ask me first", setting="pr_reviews", value="ask"),
+        Allow("no repository whose PRs it reviews", setting="pr_review_repos", value=[]),
+        Allow("its upgrade's mark, once at start", data=r"\.db\.kv\.pullrequests:upgraded$"),
+        Allow(
+            "its line in Settings → General (Pull requests, what it does)",
             element="#settings-dialog #proactive-line",
             views=r"^settings-general-",
+        ),
+        Allow(
+            "its two choices under its line, folded away while off",
+            element="#settings-dialog #prs-more",
+            views=r"^settings-",
+        ),
+        Allow(
+            "its choices' fields in Settings → General",
+            data=r"^page\.settings\.fields\.(?:pr_replies|pr_reviews|pr_review_repos)$",
         ),
     ],
     allow_on=[
         Allow(
-            "its switch line in Settings → General, checked",
+            "its line in Settings → General, checked",
             element="#settings-dialog #proactive-line",
             views=r"^settings-general-",
         ),
         Allow(
-            "its Options in Settings → General (not photographed: the baseline has none)",
-            element="#settings-dialog #prs-options, #settings-dialog #prs-more",
+            "its two choices under its line (not photographed: the baseline has none)",
+            element="#settings-dialog #prs-more",
             views=r"^settings-",
         ),
         Allow(
-            "its Options' fields in Settings → General",
-            data=r"^page\.settings\.fields\.(?:proactive_worker_prs|proactive_my_prs|level_[\w-]+"
-            r"|proactive_budget|step_hosts)$",
+            "its choices' fields in Settings → General",
+            data=r"^page\.settings\.fields\.(?:pr_replies|pr_reviews|pr_review_repos)$",
         ),
         Allow("its part of the state", data=r"\./api/state\.shepherd$"),
         Allow("its tables", data=rf"\.db\.{SHEPHERD_TABLES}$"),
@@ -1159,9 +1177,13 @@ FEATURES["proactive"] = Feature(
         ),
         Allow("the day its old plans were last pruned", data=r"\.db\.kv\.proactive:pruned$"),
         Allow(
+            "its scans' marks (the PRs the owner reviewed: none here)",
+            data=r"\.db\.kv\.(?:prwork:read|prfollow:rows)$",
+        ),
+        Allow(
             "the Router's rule while it is on",
             data=r"\.system_message\.content$",
-            lines=r"^- Prepared for you is on: ",
+            lines=r"^- Pull requests is on: ",
         ),
         Allow(
             "the `shepherd` field of spawn_worker and message_session",

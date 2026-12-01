@@ -532,9 +532,9 @@ class Shepherd(Keeping, Steps):
         them): Pull requests is on by default now. It stays off only where the owner turned
         Keep my PRs moving off after using it (its tables were made then); turned on here, the
         Router's chat says so once (tell_turned_on). A new install is on already."""
-        if self.store.get("prs:simple"):
+        if self.store.get("pullrequests:upgraded"):
             return
-        self.store.set("prs:simple", now())
+        self.store.set("pullrequests:upgraded", now())
         row = self.store.one("SELECT value FROM settings WHERE id=1")
         try:
             saved = json.loads(row["value"]) if row else {}
@@ -545,12 +545,12 @@ class Shepherd(Keeping, Steps):
         settings = self.store.settings()
         if not settings.proactive:
             self.store.save_settings(settings.model_copy(update={"proactive": True}))
-            self.store.set("prs:turnedon", now())
+            self.store.set("pullrequests:turnedon", now())
 
     def tell_turned_on(self):
-        if not self.store.get("prs:turnedon") or not self.store.get("router_id"):
+        if not self.store.get("pullrequests:turnedon") or not self.store.get("router_id"):
             return
-        self.store.delete("prs:turnedon")
+        self.store.delete("pullrequests:turnedon")
         if self.on():
             self.runtime.add_message(
                 self.runtime.router_id(), "notice",

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **Pull requests, simpler, and on by default.** Settings → General → *Pull requests* replaces
+  *Keep my PRs moving* and its options. When one of your PRs, or one a worker opened for you,
+  fails CI or gets review comments, its worker fixes it and Chief of Staff pushes the fix to the
+  PR's branch itself, once its tests pass with it. Never to main, never merging; a fix that
+  changes tests or CI, or that couldn't be checked, waits for your OK as before. CI that failed
+  for GitHub's own reasons is simply run again.
+- **Replies to review comments: Ask me first or Fully automatic.** Ask me first (the default)
+  keeps each reply on a card for your OK; Fully automatic posts them as you. Replies never say
+  they were drafted with AI.
+- **PRs you reviewed.** When new commits come on a PR you reviewed, *Prepared for you* on Home
+  says how many of your comments are addressed ("3 of 4 … 1 not: …"), with *Draft follow-up*.
+- **Review others' PRs in repositories you choose.** List them under *Pull requests*; new or
+  updated PRs there get a review drafted, waiting for your OK or posted (Fully automatic). It
+  never approves or merges on its own.
+- **One cap for what it does on its own:** 100 credits a day, shown in *Usage*. The levels, the
+  credits field, the extra hosts and the per-repository choices are gone from Settings; an
+  earlier version still reads your settings as before.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
