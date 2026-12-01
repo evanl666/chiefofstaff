@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Settings is simpler for a new user.
+
+- **Workers: one choice.** *Act on their own* (the default, like your own Copilot sessions) or
+  *Ask before changing things*. Under it, one line says what always holds: workers never post,
+  review or merge on GitHub as you, push to main, or force-push someone else's branch.
+- **The sandbox moves under *Advanced*,** off by default as before, in plain words (*Keep workers
+  inside their own folders…*). Its certificate line and *Trust* button show only while the
+  sandbox is on and Copilot runs workers; a watch that needs `gh` offers *trust Copilot's
+  certificate* itself.
+- **A busy worker's new task always starts at once** in a second worker with its context, when a
+  slot is free. Its switch is gone.
+- **Autopilot works as your workers do.** *While Autopilot is on, workers ask first* is gone: the
+  turns it keeps going act on their own, unless you chose *Ask before changing things*. The floor
+  and its daily credit limit still hold, and *Credits a day* says plainly what it is.
+- **Plainer words** on a few other rows: *Workers at once*, *Daily summary*, *Overdue after*,
+  where your other sessions stand, update notices, other project folders, the Watchdog, Copilot's
+  limit per worker, and Slack's reply and check-interval lines.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

@@ -420,7 +420,8 @@ to a second worker at once, busy or not, and a new worker you ask for on a known
 start from that conversation too. With every slot taken, or when only that worker can do it (its
 branch or PR, or you asked for it), the task waits. On Codex or Claude Code (not forked yet), or
 when a fork fails, the second worker gets a brief instead: tasks, findings, folders and files.
-Off: Settings → General → *A busy worker's new task starts at once*.
+Always on since 0.1.65 (its switch is gone; `fork_busy` stays `true` in the saved settings for an
+earlier version).
 
 ### Closing, reopening and limits
 
@@ -480,8 +481,8 @@ styles or habits learned from them stay until you remove them in Settings → *Y
 stored or sent): amber when it asks you or it's your turn, a pulsing ring while it works, dashed
 after 15 minutes without progress, a ring when idle, green when finished; for a wait, how long
 replaces *open*. Hover for the question or last answer. At most five rows show, those waiting for
-you first (*N more*). A row whose status can't be told looks as before and says why. Off: *Show
-where my other sessions stand* (Settings → General → More).
+you first (*N more*). A row whose status can't be told looks as before and says why. Off: *In the
+sidebar, show where my other sessions stand* (Settings → General → More).
 
 **Continue one here** by sending it a message: it becomes a worker with its conversation so far,
 working in its own folder (nothing moved or copied). *Copy resume command* gives `copilot
@@ -617,18 +618,20 @@ With the **sandbox** off (the default), a worker's commands run as you on any ag
 change or delete any file you can (Chief of Staff refuses only a few outright, such as `rm -r`
 of your home or root, a push to the default branch or `sudo`).
 
-With it **on** (Settings → General; always for workers that read Slack, except on Codex):
+With it **on** (Settings → General → Workers → *Advanced*, off by default; always for workers
+that read Slack, except on Codex):
 
 - Shell commands write only to the worker's workspace, checkouts and repositories' `.git` (not
   their hooks or config, your checkout's `HEAD` and index, or files git would read in their place
   such as `.git/commondir`), never see your GitHub token, and can't read `~/.ssh`. They can't use
   your keychain, Docker or Kerberos tickets, or read your home and other repositories.
-- On macOS, Copilot workers use `gh` in it once Copilot's certificate is trusted: Settings → General
-  → Workers offers *Trust the sandbox's certificate*, which shows what it runs (`copilot sandbox ca
-  create`, then `copilot sandbox ca trust`; `rotate` when one must change first), asks first, and
-  runs them (macOS asks for your password); if it fails, *Try again* and the commands under
-  *Details*. Claude Code's sandbox needs no certificate. Codex can't run workers while the sandbox
-  is on.
+- On macOS, Copilot workers use `gh` in it once Copilot's certificate is trusted: while the sandbox
+  is on, Copilot runs workers and the certificate isn't trusted, Settings → General → Workers →
+  *Advanced* opens by itself with a line saying so and *Trust the sandbox's certificate*, which
+  shows what it runs (`copilot sandbox ca create`, then `copilot sandbox ca trust`; `rotate` when
+  one must change first), asks first, and runs them (macOS asks for your password); if it fails,
+  *Try again* and the commands under *Details*. Claude Code's sandbox needs no certificate. Codex
+  can't run workers while the sandbox is on.
 - It needs macOS or Linux (`bwrap`); on Windows commands run unsandboxed. On Linux it can't hold
   a file that doesn't exist yet, so Chief of Staff looks for new git files that change what git
   runs (`.git/commondir`, a new `hooks/`, a `config.worktree`) after each turn and before it runs
@@ -1061,9 +1064,8 @@ how many things need you, counted as *Needs you* counts them.
 ## Autopilot
 
 Off by default. Tick *Autopilot* in Settings → General, under *On its own*. Its *Options*:
-*Credits a day* (100 by default), *Acts in* (*All your projects*, or *Only these…*: one
-`owner/name` per line), *While Autopilot is on, workers ask first* (on), and *Autopilot record*
-once it has run.
+*Credits a day* (100 by default: a daily limit on what it spends), *Acts in* (*All your
+projects*, or *Only these…*: one `owner/name` per line), and *Autopilot record* once it has run.
 
 **Turning it on.** Home's *Autopilot* menu: *For 2 hours*, *Until 9:00 AM* (your daily summary's
 time) or *Until I turn it off*. Or write one of its commands to the Router, exactly: `autopilot
@@ -1113,21 +1115,23 @@ and the sidebar *Autopilot until 6:00 PM*.
   continued would send (a reply you handed over, a note to another session) waits for you as a
   card.
 
-**Workers ask first.** On (the default), every turn Autopilot continues runs with *Ask first*,
-whatever your setting, until that turn ends (after Stop too), and so does every turn its work
-leads to (a message the Router sends from it, a note from another worker). A Codex or Claude
-worker is reopened in *Ask first* before any of it reaches it, never mid-turn. Your own turns are
-as you set them; writing to a worker yourself hands it back to you. Off, workers keep your usual
-settings.
+**How workers act.** Autopilot handles things for you: every turn it continues, and every turn
+its work leads to (a message the Router sends from it, a note from another worker), runs as you
+set workers to act: on their own, or asking before changing things (Settings → General →
+*Workers*, or a worker's own **⋯**). The floor holds either way, and nothing goes out in your name.
+Writing to a worker yourself hands it back to you. (Before 0.1.65 its own *While Autopilot is on,
+workers ask first* put those turns under *Ask first*; that setting is gone, and is kept in the
+saved settings only for an earlier version.)
 
 **Stop** ends it at once: nothing it queued goes out, the turns it continued (and the Router's,
 when one carries its work) stop, their tasks waiting with *Go on*, and what it was deciding or
 checking is yours again (a card it was judging is drawn for you; an answer that hadn't gone out
 yet comes back under *Needs you*, saying so).
 
-**Spend.** Its judge and the turns it starts count against *Credits a day*, each turn once it
-ends (on Claude or Codex, 10,000 tokens count as 1 credit; a stretch whose spend isn't known, 5).
-At the cap it pauses until the next day and says so.
+**Spend.** *Credits a day* is a daily limit on what Autopilot spends. Its judge and the turns it
+starts count against it, each turn once it ends (Copilot's credits as Copilot counts them; on
+Claude or Codex, 10,000 tokens count as 1 credit, and a stretch whose spend isn't known as 5). At
+the limit it stops for the day and says so.
 
 **When it ends**, one card at the end of the Router's chat, *While you were away*, says what it
 did and left you: each row opens its entry in the record, with *Undo* on an acceptance and
@@ -1190,8 +1194,8 @@ the outcome, not progress. Only that thread: anything sent elsewhere waits for y
   thread since the worker last read it, when the reply looks like it holds a secret or names a
   file on your computer, or when the check before sending holds it.
 - Each reply sent this way is listed under *Handled for you* with a link (Slack's MCP server can't
-  delete messages, so there is no Undo). *Reply directly when you react with :robot_face:* off
-  makes every reply wait for your OK, and turns off the conversation below.
+  delete messages, so there is no Undo). *Reply in the thread without asking when you react with
+  :robot_face:* off makes every reply wait for your OK, and turns off the conversation below.
 
 **Only your own reaction counts**, on Slack's word: its reactions API (with `reactions:read`), else
 the message read again where only you can react, else its `hasmy::robot_face:` search (which may
@@ -1212,9 +1216,10 @@ it among the 20 most recent messages you reacted to, minutes later.
 
 ### The thread is your conversation
 
-With *Talk with you in that thread* on (the default, under *Reply directly*), the thread of a
-message you reacted to is your conversation with Chief of Staff about it. No model is involved
-in any of this, and the Slack app needs nothing more (your user token; no bot, no buttons).
+With *Talk with you in that thread* on (the default, under *Reply in the thread without asking*),
+the thread of a message you reacted to is your conversation with Chief of Staff about it. No
+model is involved in any of this, and the Slack app needs nothing more (your user token; no bot,
+no buttons).
 
 - **It says it's on it.** Once a task takes the message up: the Router's line ("Got it, checking
   why the deploy failed; I'll report back here"), else "Got it — *the task's title*" in a thread
@@ -1494,8 +1499,9 @@ which runs from the record whatever they say).
   report, says so on its row.
 - **On every agent.** They run on the agent *Watch for you* runs on (Settings → Agents & models →
   *Who does the work*), with its tools. `gh` runs only its read commands there. On Copilot under
-  macOS, `gh` works in the sandbox once Copilot's certificate is trusted (Settings → General →
-  Workers → *Trust the sandbox's certificate*; until then the rows that need `gh` say so);
+  macOS, `gh` works in the sandbox once Copilot's certificate is trusted (until then the rows that
+  need `gh` say so, with *trust Copilot's certificate*, which runs Copilot's two commands after
+  asking);
   Claude Code's sandbox needs no certificate. On
   Codex, *Watch for you* runs without a sandbox and asks first, as any worker that reads Slack does
   (see [SECURITY.md](../SECURITY.md)). Where a tool is missing, a report says so in a line.
@@ -1755,16 +1761,17 @@ command name the shell makes as it runs, code piped into a shell, git configurat
 command, gh or git copied or renamed). The same on Codex (whose ChatGPT apps are off for that
 reason) and Claude Code.
 
-**With *Ask first*** (yolo off), Chief of Staff also refuses, and the worker asks you: writes
-outside its folders, `sudo`, any force push, system-level destructive commands and `gh issue
-delete`. Workers that read Slack can't fetch URLs, and their network reaches only GitHub when
-sandboxed. These checks read commands as text, which can't be fully parsed: they are a best
-effort (a line too long or complex to check is refused, saying so; see [Known
-limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
+**With *Ask before changing things*** (*Ask first*, yolo off), Chief of Staff also refuses, and the
+worker asks you: writes outside its folders, `sudo`, any force push, system-level destructive
+commands and `gh issue delete`. Workers that read Slack can't fetch URLs, and their network
+reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully
+parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
+[Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 
-**Yolo** is on by default: workers act without asking, as in your own sessions. Tick *Ask first*
-in Settings → General (its line says which way it is and what holds either way), or per worker in
-its header's **⋯** (*Yolo (acts without asking)* or *Ask first (asks before risky commands)*).
+**Yolo** is on by default: workers act on their own, as in your own sessions. Choose *Ask before
+changing things* under *Workers* in Settings → General (under the choice, a line says what holds
+either way), or per worker in its header's **⋯** (*Yolo (acts without asking)* or *Ask first (asks
+before risky commands)*). Turns Autopilot continues run the same way.
 Workers that read Slack keep the checks unless you choose yolo for them. Either way the sandbox
 applies when on, a worker stays out of a checkout given to read and out of Chief of Staff's
 private files, a *Prepared for you* step can't reach GitHub, and the Router never asks a worker to
@@ -2170,10 +2177,11 @@ the model.
   but it is a best effort, not a sandbox, and an agent determined to evade it can. What a command
   does through another program (`curl` to GitHub's API with a token, a script), or a Codex rule of
   yours that lets a command run unasked, is not read.
-- **Ask first** (yolo off; on by default only for workers that read Slack) also refuses any force
-  push, a recursive delete of home or root, `sudo` and `curl | sh`, and file edits outside a
-  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a
-  best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
+- **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
+  workers that read Slack) also refuses any force push, a recursive delete of home or root,
+  `sudo` and `curl | sh`, and file edits outside a worker's folders through its agent's edit tool
+  (Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by default since
+  0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to merge or force-push. With the

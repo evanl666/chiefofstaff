@@ -120,12 +120,12 @@ message with who sent it, so a Slack message can't pass itself off as you.
 | Works in its own folder and git worktree; your checkouts stay untouched | Sends a Slack reply or posts a PR review in your name | Comment on, review, merge or close a PR as you, write to issues, or write anything else through `gh` |
 | Runs tests and builds; pushes its own `chief/…` branches and opens PRs | Merges a PR (one click on its card) | Push to `main` or `master` |
 | Reads what you let it: your code, Slack, the tools your agents have | Turns on a check or profile it learned, or a habit you said fewer than three times | Force-push or delete a branch that isn't its own |
-| Asks you instead of guessing | With *Ask first* on: writes outside its folders, `sudo`, any force push | Get your Slack token (no agent ever does) |
+| Asks you instead of guessing | With *Ask before changing things*: writes outside its folders, `sudo`, any force push | Get your Slack token (no agent ever does) |
 
-Workers otherwise run like your own sessions of their agent; turn on *Ask first* or the OS
-sandbox (Settings → General) for more. The floor in the last column holds either way, on every
-agent. [SECURITY.md](SECURITY.md) says what the sandbox, Chief of Staff and the model each
-enforce.
+Workers otherwise act on their own, like your own sessions of their agent; choose *Ask before
+changing things* or turn on the OS sandbox (Settings → General) for more. The floor in the last
+column holds either way, on every agent. [SECURITY.md](SECURITY.md) says what the sandbox, Chief
+of Staff and the model each enforce.
 
 **Your data stays on your computer.** Chief of Staff is a Python package that runs entirely on
 your machine: no server, no account, no telemetry, no cloud of its own. Its data (chats, tasks,

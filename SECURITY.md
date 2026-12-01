@@ -3,7 +3,7 @@
 Chief of Staff runs AI coding agents on your machine with your accounts. This page says what
 keeps them in bounds and how firmly: some boundaries are enforced by the operating system, some
 by Chief of Staff's own checks, and some only by the agents' instructions. Read it before you
-connect Slack or GitHub, or leave workers running without *Ask first*. Each boundary's mechanism,
+connect Slack or GitHub, or leave workers acting on their own. Each boundary's mechanism,
 and exactly where it stops, is in [Reference → Security details](docs/reference.md#security-details).
 
 ## Reporting a vulnerability
@@ -27,14 +27,14 @@ service.
 
 ## Who enforces what
 
-- **The OS sandbox** (Settings → General → *Sandbox*, off by default; macOS and Linux) confines a
-  worker's commands: where they write, what they read, which hosts they reach. It is the boundary
-  for files and the network. Sessions that read Slack are always sandboxed on Copilot and Claude
-  Code.
+- **The OS sandbox** (Settings → General → Workers → *Advanced*, off by default; macOS and Linux)
+  confines a worker's commands: where they write, what they read, which hosts they reach. It is
+  the boundary for files and the network. Sessions that read Slack are always sandboxed on Copilot
+  and Claude Code.
 - **Chief of Staff** checks every command, edit and MCP call of every worker before the agent
   runs it. **The floor** (below) holds always, in any mode, on every agent. *Ask first* adds
-  checks on risky commands when you turn it on. These checks read commands as text: a line they
-  can't read is refused, but they are guardrails, not isolation.
+  checks on risky commands when you choose it (*Ask before changing things*). These checks read
+  commands as text: a line they can't read is refused, but they are guardrails, not isolation.
 - **The model** follows instructions: treat outside content as data, stay on task, confirm risky
   requests. That holds only as far as the model follows them.
 
@@ -66,11 +66,11 @@ git](docs/reference.md#your-checkouts-and-git).
 
 ## Ask first, the sandbox and folder settings
 
-**Ask first** (Settings → General, or per worker in its header's **⋯**) is off by default, as
-your own agent sessions usually run; workers that read Slack keep it on unless you choose
-otherwise for one. If workers read content you don't trust (PR comments from strangers, say),
-turn it on. Off, it removes only those checks: the floor still holds, a checkout given to read
-stays read-only, and the Router never asks a worker to merge or force-push.
+**Ask first** (*Ask before changing things* in Settings → General, or per worker in its header's
+**⋯**) is off by default, as your own agent sessions usually run; workers that read Slack keep it
+on unless you choose otherwise for one. If workers read content you don't trust (PR comments from
+strangers, say), turn it on. Off, it removes only those checks: the floor still holds, a checkout
+given to read stays read-only, and the Router never asks a worker to merge or force-push.
 
 **The sandbox.** With it on, the OS boundaries above hold, and a sandboxed worker's `git` and
 `gh` still reach GitHub as you, through the proxy. With it off (or unsupported, as on Windows),
@@ -228,6 +228,8 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   in a private copy, offline (no network, no credentials, no keychain).
 - **Nothing goes out in your name.** Every turn Autopilot continued carries its origin, and what
   that turn would send waits for you as a card.
+- **The workers it keeps going act as you set workers to act** (on their own, or *Ask first*),
+  within the floor.
 - **Every action is recorded** in an append-only, hash-chained log, checked when you open it.
 
 ## Share links
