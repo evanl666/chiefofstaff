@@ -1412,7 +1412,25 @@ class Workers:
         if row["status"] in {"queued", "starting"} and row["role"] == WORKER:
             stopped += [t for t in self.tasks.for_session(session_id) if t["status"] == "queued"]
         for task in {t["id"]: t for t in stopped if t}.values():
-            if task["status"] in {"queued", "running"}:
+            # Work typed into a finished task's chat, stopped by the owner (or the Router for
+            # them; bug bash WK3: Stop left it Done, its edits half made): it waits as a stopped
+            # follow-up does, for Go on, or Cancel (its result stands). Only the owner's words
+            # in its chat this turn, not a note of the Router's on finished work; not a stop to
+            # switch its settings (its message goes again, as one alone).
+            chat = (
+                by in {"you", "the Router"}
+                and task["status"] in {"review", "done"}
+                and self.store.get(f"followup:{task['id']}") == "chat"
+                and self.store.one(
+                    "SELECT id FROM messages WHERE session_id=? AND id>? AND kind='owner' "
+                    "AND json_extract(meta, '$.task_id')=? LIMIT 1",
+                    (session_id, int(self.store.get(f"idle:{session_id}") or 0), task["id"]),
+                )
+                is not None
+            )
+            if chat:
+                self.store.set(f"reopened:{task['id']}", task["status"])
+            if chat or task["status"] in {"queued", "running"}:
                 self.store.set(f"stopped:{task['id']}", by)
                 self.store.delete(f"goingon:{task['id']}")
                 self.tasks.move(task["id"], "waiting", progress=said)

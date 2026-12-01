@@ -4216,6 +4216,82 @@ async def test_a_chat_about_finished_work_is_news_not_a_new_result(harness):
     assert len([m for m in harness.store.messages(harness.router_id) if m["kind"] == "answer"]) == 1
 
 
+async def test_stop_on_work_typed_into_a_finished_tasks_chat_waits_for_go_on_or_cancel(harness):
+    """Bug bash WK3: work typed into an accepted task's chat ("New task: add format_price…"),
+    then Stop: the task went back to Done, with no Stopped card, Go on or Cancel, and the half-
+    done edits sat in its worktree. A stopped follow-up says it stopped and waits under Needs
+    you; Go on takes the chat up again (what it reports is news on the task, or its new result
+    once it changed its code, as before); Cancel ends the follow-up, its result stands."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Fix discount bug")
+    task = runtime.tasks.current(worker)
+    await call_tool(runtime, "report", worker, status="done", summary="Discount fixed.")
+    runtime.task_actions.accept(task["id"])
+    session = harness.session(worker)
+
+    async def chat_and_stop():
+        await runtime.owner_send(worker, "New task: add format_price(cents). Run sleep 100 first.")
+        session.emit("user.message", content=session.sent[-1])
+        session.emit("assistant.turn_start")
+        session.emit("tool.execution_start", tool_call_id="s1", tool_name="bash",
+                     arguments={"command": "sleep 100"})  # fmt: skip
+        await settle(runtime)
+        runtime.update_session(worker, status="working")
+        await runtime.workers.interrupt(worker)
+        session.emit("session.idle")
+        await settle(runtime)
+        return runtime.task_actions.view(runtime.tasks.get(task["id"]))
+
+    stopped = await chat_and_stop()
+    assert (stopped["status"], stopped["stopped"]) == ("waiting", "you")
+    assert stopped["result"] == "Discount fixed."
+    assert not [m for m in harness.store.messages(worker) if m["meta"].get("report_nudge")]
+    await runtime.task_actions.follow_up(task["id"], "Go on where you stopped.")
+    assert "Go on where you stopped." in session.sent[-1]
+    going = runtime.task_actions.view(runtime.tasks.get(task["id"]))
+    assert (going["status"], going["stopped"], going["follow_up"]) == ("done", "", True)
+    result = await call_tool(runtime, "report", worker, status="done", summary="Not started yet.")
+    assert "update" in result.text_result_for_llm, "news on it: no code changed"
+    assert runtime.tasks.get(task["id"])["result"] == "Discount fixed."
+
+    # Stopped again, then a word in its chat: once it works, the chat goes on as before.
+    await chat_and_stop()
+    await runtime.owner_send(worker, "Sorry, keep going.")
+    session.emit("user.message", content=session.sent[-1])
+    session.emit("assistant.turn_start")
+    session.emit("tool.execution_start", tool_call_id="s2", tool_name="bash",
+                 arguments={"command": "sleep 100"})  # fmt: skip
+    await settle(runtime)
+    going = runtime.task_actions.view(runtime.tasks.get(task["id"]))
+    assert (going["status"], going["stopped"], going["follow_up"]) == ("done", "", True)
+    assert going["result"] == "Discount fixed."
+    runtime.update_session(worker, status="idle")
+    session.emit("session.idle")
+    await settle(runtime)
+
+    stopped = await chat_and_stop()
+    assert (stopped["status"], stopped["stopped"]) == ("waiting", "you")
+    cancelled = await runtime.task_actions.cancel(task["id"])
+    assert cancelled["status"] == "done" and cancelled["result"] == "Discount fixed."
+    assert "Follow-up cancelled" in cancelled["progress"]
+
+    # A turn on it that no word of the owner's started (the Router's note on finished work, an
+    # old chat's mark left): stopped, it stays as it was.
+    session.emit("session.idle")
+    await settle(runtime)
+    harness.store.set(f"followup:{task['id']}", "chat")
+    await runtime.delivery.deliver(
+        worker, '<message from="router" type="note">Check the docs.</message>', kind="router",
+        meta={"task_id": task["id"]},
+    )  # fmt: skip
+    session.emit("user.message", content=session.sent[-1])
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    runtime.update_session(worker, status="working")
+    await runtime.workers.interrupt(worker)
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+
+
 async def test_a_pr_opened_as_asked_in_chat_is_followed(harness):
     """Code review: the chat's update returned before following the PR it opened."""
     runtime = await harness.connect()

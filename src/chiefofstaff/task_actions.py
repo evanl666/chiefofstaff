@@ -1876,15 +1876,36 @@ class TaskActions:
     def resume_stopped(self, session_id: str):
         """Its worker is at work again on a task it was stopped on: one it was told to go on
         with since (in its chat, by the Router, a nudge: an instruction naming it, see
-        `Runtime.took_up`) runs again. Work on anything else (another task, PR news) leaves
-        a stopped task stopped."""
+        `Runtime.took_up`) runs again (a chat on finished work goes on as such). Work on
+        anything else (another task, PR news) leaves a stopped task stopped."""
         for task in self.tasks.for_session(session_id):
             if (
                 task["status"] == "waiting"
                 and self.store.get(f"stopped:{task['id']}")
                 and self.store.get(f"goingon:{task['id']}")
             ):
-                self.publish(self.tasks.move(task["id"], "running", progress=""))
+                if was := self.chat_stopped(task["id"]):
+                    self.publish(self.chat_goes_on(task["id"], was))
+                else:
+                    self.publish(self.tasks.move(task["id"], "running", progress=""))
+
+    def chat_stopped(self, task_id: str) -> str:
+        """Where a stopped task goes back to as it goes on when it was work typed into its chat
+        on finished work ("review" or "done": bug bash WK3, stopped as a follow-up is), else
+        ""."""
+        if not self.store.get(f"stopped:{task_id}"):
+            return ""
+        if self.store.get(f"followup:{task_id}") != "chat":
+            return ""
+        return self.reopened(task_id)
+
+    def chat_goes_on(self, task_id: str, was: str) -> dict:
+        """A stopped chat on finished work goes on: the task back where it was, as before it
+        stopped (what its worker reports is news on it, or its new result once it changed its
+        code)."""
+        task = self.tasks.move(task_id, was, progress="")
+        self.store.set(f"followup:{task_id}", "chat")
+        return task
 
     def touched(self, task_id: str, paths: list[str]):
         """Files a worker's edits wrote for a task (in a folder of the owner's, only those are
@@ -4556,10 +4577,17 @@ class TaskActions:
             task["session_id"], task_id, went_on=not going_on, text="" if going_on else text
         )
         before = task["status"]
-        # How it waits (stopped, by whom; asked after its result), for if this never reaches it.
+        # How it waits (stopped, by whom; asked after its result; a follow-up of finished work),
+        # for if this never reaches it.
         marks = {
             key: value
-            for key in (f"stopped:{task_id}", f"goingon:{task_id}", f"askedafter:{task_id}")
+            for key in (
+                f"stopped:{task_id}",
+                f"goingon:{task_id}",
+                f"askedafter:{task_id}",
+                f"reopened:{task_id}",
+                f"followup:{task_id}",
+            )
             if (value := self.store.get(key)) is not None
         }
         self.runtime.learning.record(
@@ -4577,12 +4605,15 @@ class TaskActions:
             with suppress(RuntimeError):
                 self.drop_cancelled_note(self.runtime.router_id(), task_id)
         self.store.delete(f"setaside:{task_id}")  # Wanted after all.
+        chatted = self.chat_stopped(task_id) if before == "waiting" else ""
         if before in {"review", "done", "failed", "cancelled"}:
             if before in {"review", "done"}:
                 # Cancelling this follow-up gives the finished result back (not a failed or
                 # cancelled task's state: bug E83).
                 self.store.set(f"reopened:{task_id}", before)
             task = self.tasks.move(task_id, "running", reason="follow-up")
+        elif chatted:
+            task = self.chat_goes_on(task_id, chatted)
         elif before == "waiting" and self.store.get(f"askedafter:{task_id}"):
             # Finished work it asked the owner about: answered, it is back where it was. What
             # its worker says next is news on it, unless it changes the task's code from here
@@ -4624,9 +4655,13 @@ class TaskActions:
         if switched := self.runtime.switched_language(row["id"], spoken):
             # A conversation in one language pulls the answer back into it.
             prompt += "\n\n" + wrap("system", "context", switched)
-        if task["result"] and (
-            before in {"review", "done"}
-            or (before == "waiting" and task["status"] in {"review", "done"})
+        if (
+            task["result"]
+            and not chatted
+            and (
+                before in {"review", "done"}
+                or (before == "waiting" and task["status"] in {"review", "done"})
+            )
         ):
             # More on a result it reported (or its answer): its next report replaces that
             # result, its criteria too.
@@ -4648,7 +4683,11 @@ class TaskActions:
                 prompt,
                 kind="owner",
                 display=shown,
-                meta={"task_id": task_id, **(extra_meta or {})}
+                meta={
+                    "task_id": task_id,
+                    **({"chat": True} if chatted else {}),
+                    **(extra_meta or {}),
+                }
                 | (
                     {"answers": asked["id"], "asked": asked["text"][:300], "answer": text}
                     if asked and asked.get("id")
