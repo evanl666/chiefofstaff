@@ -179,7 +179,21 @@ class Keeping:
         if any(rule.get("type") == "merge_queue" for rule in rules):
             raise ValueError("Its base merges through a queue: not yet.")
         due = self.store.get(f"acceptdue:{claim['holder']}")  # Recorded in a moment.
+        held = self.runtime.tasks.find(claim["holder"] or claim["origin_task"] or "")
+        accepted = bool(
+            held and held["status"] == "done" and not self.store.get(f"setaside:{held['id']}")
+        )
+        if not (claim.get("accepted") or {}).get("sha") and not due and held and accepted:
+            # Its result accepted before Keep my PRs moving was on (bug bash WK11: "Accept it
+            # first" on a task with no Accept left): the head it reviewed, as an Accept now.
+            self.accepted(held)
+            claim = self.control.claim(target) or claim
         if not (claim.get("accepted") or {}).get("sha") and not due:
+            if accepted:
+                raise ValueError(
+                    "The PR changed after the result you accepted: Accept this commit… in its "
+                    "menu first."
+                )
             raise ValueError(
                 "Accept it first: Accept on its task, or Accept this commit in its menu."
             )

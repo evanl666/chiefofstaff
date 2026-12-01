@@ -1422,3 +1422,38 @@ async def test_ci_github_never_started_is_nothing_to_fix_and_merges_once_it_runs
     assert failing(details) == []
     claim = {"accepted": {"sha": "abc"}, "state": IDLE, "holder_kind": "task"}
     assert await merge_blockers(None, claim, details) == [f"CI to run (it didn't: {why})"]
+
+
+@pytest.mark.parametrize("since", ["same", "moved"])
+async def test_merge_when_ready_on_a_result_accepted_before_keep_moving_was_on(world, since):
+    """Bug bash WK11: a task with an open PR accepted, then Keep my PRs moving turned on: Merge
+    when ready said "Accept it first: Accept on its task…" on a task already accepted (no Accept
+    left to press). The head its accepted result showed is taken as accepted then; a PR that
+    changed since is said so."""
+    runtime = await world.start(proactive=False)
+    if since == "moved":
+        run_id = runtime.store.value("SELECT id FROM runs WHERE task_id=?", (world.task,))
+        evidence = json.loads(
+            runtime.store.value("SELECT evidence FROM runs WHERE id=?", (run_id,))
+        )
+        evidence["prs"][0]["head"] = "e" * 40
+        runtime.store.execute(
+            "UPDATE runs SET evidence=? WHERE id=?", (json.dumps(evidence), run_id)
+        )
+    runtime.task_actions.accept(world.task)
+    assert runtime.tasks.get(world.task)["status"] == "done"
+    old = runtime.store.settings()
+    new = old.model_copy(update={"proactive": True})
+    runtime.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    await runtime.shepherd.tick()
+    await settle(runtime)
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert claim and claim["holder"] == world.task and not claim["accepted"].get("sha")
+    if since == "moved":
+        with pytest.raises(ValueError, match="The PR changed after the result you accepted"):
+            await runtime.shepherd.merge_when_ready(TARGET, True)
+        return
+    await runtime.shepherd.merge_when_ready(TARGET, True)
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert claim["accepted"]["sha"] == world.h0 and claim["merge_when_ready"], claim
