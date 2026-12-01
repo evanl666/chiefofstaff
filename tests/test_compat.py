@@ -567,6 +567,36 @@ def test_macos_malloc_notice_from_children_is_dropped_and_their_errors_kept(capl
     assert not backend_module.malloc_notice(f"python3(1) MallocStackLogging: {MALLOC} {error}")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+async def test_a_cli_ended_by_ctrl_c_leaves_no_traceback_and_one_that_crashed_does(caplog):
+    """Launch bug bash (RS-4): Ctrl+C in the terminal reaches Copilot's CLI too (the same process
+    group), so the requests Chief of Staff makes as it stops failed, and the SDK printed each
+    one's traceback ("ProcessExitedError: CLI process exited with code -2"). Now none for a CLI
+    ended by a signal; one that exits by itself keeps them."""
+    caplog.set_level(logging.WARNING, logger="copilot._jsonrpc")
+
+    async def asked_after(ending: str) -> list[str]:
+        process = await asyncio.to_thread(
+            subprocess.Popen, [sys.executable, "-c", ending],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        await asyncio.to_thread(process.wait)
+        client = JsonRpcClient(process)
+        client._loop = asyncio.get_running_loop()  # (No reader: its write finds the CLI ended.)
+        caplog.clear()
+        with pytest.raises(Exception, match="CLI process exited") as failed:
+            await client.request("session.destroy", {"sessionId": "s1"})
+        return [str(failed.value), *[r.getMessage() for r in caplog.records if r.exc_info]]
+
+    interrupted = "import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+    interrupted += "os.kill(os.getpid(), signal.SIGINT)"
+    assert await asked_after(interrupted) == ["CLI process exited with code -2"]
+    assert await asked_after("raise SystemExit(3)") == [
+        "CLI process exited with code 3",
+        "JsonRpcClient.request JSON-RPC request finished",
+    ]
+
+
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):
     """A session's history (session.getMessages) failed whole for one event this SDK can't
     read: now that one is of unknown type, the others as they were."""

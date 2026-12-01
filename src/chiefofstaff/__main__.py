@@ -15,6 +15,7 @@ import urllib.request
 import webbrowser
 from importlib import metadata
 from pathlib import Path
+from typing import NoReturn
 
 import uvicorn
 from platformdirs import user_data_path
@@ -249,6 +250,15 @@ def prepare_downgrade(parser: argparse.ArgumentParser, data_dir: Path) -> int:
     return 0
 
 
+def unwritable(parser: argparse.ArgumentParser, directory: Path, error: OSError) -> NoReturn:
+    """A data folder it can't write (read-only, someone else's): said plainly, no traceback."""
+    parser.exit(
+        1,
+        f"Chief of Staff can't write its data folder ({directory}): {error.strerror or error}. "
+        "Make sure the folder is yours and writable, or choose another --data-dir.\n",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=(
@@ -285,7 +295,10 @@ def main():
     os.umask(0o077)
     directory = args.data_dir.expanduser().resolve()
     created = not directory.exists()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        unwritable(parser, directory, exc)
     if created and sys.platform == "win32":
         # Only when made: icacls goes through everything already in a folder (seconds for a
         # data directory with worktrees).
@@ -293,7 +306,10 @@ def main():
             make_private(directory)
         except (OSError, subprocess.SubprocessError) as exc:
             print(f"Could not make {directory} private: {exc}", file=sys.stderr, flush=True)
-    data_lock = (directory / "service.lock").open("a")
+    try:
+        data_lock = (directory / "service.lock").open("a")
+    except OSError as exc:
+        unwritable(parser, directory, exc)
     try:
         lock_data_file(data_lock)
     except BlockingIOError:
@@ -303,9 +319,10 @@ def main():
             if not args.no_browser:
                 webbrowser.open(url)
             return
-        parser.error(
+        parser.exit(
+            2,
             "Another Chief of Staff process is using this data directory and is not answering. "
-            "Stop it (Ctrl+C in its terminal), or choose another --data-dir."
+            "Stop it (Ctrl+C in its terminal), or choose another --data-dir.\n",
         )
     token, restarted = launch_token()
     url = f"http://127.0.0.1:{args.port}/#token={token}"

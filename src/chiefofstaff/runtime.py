@@ -70,6 +70,7 @@ from .backend import (
     REFUSED_CLI,
     AgentBackend,
     CopilotBackend,
+    NotReadyError,
     SandboxPolicy,
     UnavailableError,
     big_log,
@@ -945,6 +946,8 @@ class Runtime:
         # able to run Chief of Staff (it waits for one); why each other agent could not.
         self.copilot_starting = self.agent_waits = False
         self.hosts_failed: dict[str, str] = {}
+        # Why no agent was ready, as last said in the terminal (waiting_said).
+        self.waiting_why = ""
         self.models_cache: tuple[float, list[dict]] = (0.0, [])
         # Copilot workers that wait for the owner to say to use their folder's changed agent
         # settings (settings_stop): not started from the queue meanwhile; and why, in words.
@@ -1375,11 +1378,11 @@ class Runtime:
             self.copilot_starting = self.agent_waits = False
             self.status = {"state": "starting", "error": ""}
             self.publish_state()
+            failed: Exception | None = None
             try:
                 if self.own_code_paths is None:
                     self.own_code_paths = await asyncio.to_thread(own_code)
                 self.find_cache_facts()
-                failed: Exception | None = None
                 warning = ""
                 if agents.copilot_on(self.store):
                     try:
@@ -1387,7 +1390,7 @@ class Runtime:
                     except Exception as exc:
                         failed = exc
                 else:
-                    failed = RuntimeError(COPILOT_OFF)
+                    failed = NotReadyError(COPILOT_OFF)
                 if failed is not None:
                     # Copilot can't run (off, not installed, signed out, it would not start):
                     # Chief of Staff runs on another agent on that can, Copilot tried again by
@@ -1420,6 +1423,7 @@ class Runtime:
                         f"The Slack session could not start: {describe(exc)[:200]}"
                     )
                 self.status = {"state": "ready", "error": "", "warning": warning}
+                self.waiting_why = ""
             except OpenElsewhereError as exc:
                 # The Router waits until the owner exits it there: connecting again then.
                 self.status = {"state": "error", "error": str(exc)}
@@ -1427,6 +1431,8 @@ class Runtime:
             except Exception as exc:
                 if isinstance(exc, UnavailableError):
                     logger.error("Copilot did not start: %s", exc)  # (Said: no traceback.)
+                elif self.agent_waits and isinstance(failed, NotReadyError):
+                    self.waiting_said(describe(exc))
                 else:
                     logger.exception("Copilot runtime failed to start")
                 error = describe(exc)[:500]
@@ -1462,6 +1468,18 @@ class Runtime:
             # Installed, signed in, never asked: a card (`offering`: until it has looked).
             self.offering = self.background(self.offer_agents())
 
+    def waiting_said(self, why: str):
+        """No agent ready yet, as expected (a first start, Copilot not installed or signed out):
+        one calm line in the terminal, once for each reason; Home's card says what to do."""
+        if why == self.waiting_why:
+            return
+        self.waiting_why = why
+        logger.warning(
+            "No coding agent is ready yet: %s Set one up on the page; Chief of Staff goes on by "
+            "itself once one is ready.",
+            why if why.endswith(".") else why + ".",
+        )
+
     async def start_copilot(self) -> str:
         """Copilot's CLI started and signed in (`backend`): raises with why not. Returns a note
         for the owner on its version (version_warning)."""
@@ -1488,7 +1506,7 @@ class Runtime:
         records = await asyncio.to_thread(copilot_records, pids, directory)
         self.store.set("copilot_pids", json.dumps(records))
         if not auth.isAuthenticated:
-            raise RuntimeError("Copilot is not signed in.")
+            raise NotReadyError("Copilot is not signed in.")
         warning = await self.version_warning()
         with suppress(Exception):
             version = await self.backend.version()

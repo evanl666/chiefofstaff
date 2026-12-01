@@ -7,11 +7,14 @@ Copilot the harness's fake client."""
 
 import asyncio
 import json
+import logging
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from agent_paths import without_agents
 from conftest import FakeClient, Harness, call_tool, settle
 from test_roles import saved, until
 
@@ -450,5 +453,75 @@ async def test_waiting_for_an_agent_the_one_recovery_task_looks_and_connects_onc
         assert reconnects == [1] and runtime.recovery is task
         assert runtime.agent(harness.router_id) == "codex"
         await until(task.done)
+    finally:
+        await runtime.stop()
+
+
+def terminal(caplog) -> list[logging.LogRecord]:
+    """What reaches the terminal: warnings and above (no handler of Chief of Staff's own)."""
+    return [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+async def test_a_start_with_no_agent_ready_says_why_in_a_line_and_a_fault_its_traceback(
+    tmp_path, monkeypatch, caplog
+):
+    """Launch bug bash (NU1, RS-5): a first start with no agent ready printed two chained
+    tracebacks ("Copilot runtime failed to start", RuntimeError, then NoAgentError), again once
+    Copilot was installed and still signed out, and a signed-out later start one more. Those are
+    expected: one calm line each, saying why and what to do. Copilot failing to start for
+    another reason still logs its traceback."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    harness = Harness(tmp_path / "data")
+    harness.runtime.backend_factory = runtime_module.default_backend  # (Its own: none on PATH.)
+    runtime = await harness.connect()
+    calm = "Set one up on the page; Chief of Staff goes on by itself once one is ready."
+    try:
+        assert runtime.status.get("setup") and runtime.status.get("waits"), runtime.status
+        said = [record.getMessage() for record in terminal(caplog)]
+        assert said == [f"No coding agent is ready yet: {NOT_FOUND} {calm}"], said
+        assert not [record for record in caplog.records if record.exc_info]
+        # Installed now (from the page), signed out: why, once more, in a line.
+        caplog.clear()
+        runtime.backend_factory = lambda settings: SignedOut()
+        await runtime.reconnect()
+        said = [record.getMessage() for record in terminal(caplog)]
+        assert said == [f"No coding agent is ready yet: Copilot is not signed in. {calm}"], said
+        caplog.clear()
+        await runtime.reconnect()
+        assert not terminal(caplog), "the same reason is said once"
+    finally:
+        await runtime.stop()
+
+    # A later start, Copilot alone and signed out: one line too.
+    caplog.clear()
+    later = Harness(tmp_path / "later")
+    await (await later.connect()).stop()
+    later = Harness(tmp_path / "later", client=SignedOut())
+    runtime = await later.connect()
+    try:
+        assert runtime.status["error"] == "Copilot is not signed in."
+        said = [record.getMessage() for record in terminal(caplog)]
+        assert said == [f"No coding agent is ready yet: Copilot is not signed in. {calm}"], said
+        assert not [record for record in caplog.records if record.exc_info]
+    finally:
+        await runtime.stop()
+
+    # A fault, not a state the owner sets right: its traceback, as before.
+    caplog.clear()
+    broken = Harness(tmp_path / "broken")
+    await (await broken.connect()).stop()
+
+    class Breaks(FakeClient):
+        async def start(self):
+            raise KeyError("session_id")
+
+    broken = Harness(tmp_path / "broken", client=Breaks())
+    runtime = await broken.connect()
+    try:
+        faults = [record for record in terminal(caplog) if record.exc_info]
+        assert [record.getMessage() for record in faults] == ["Copilot runtime failed to start"]
     finally:
         await runtime.stop()

@@ -365,6 +365,11 @@ class UnavailableError(RuntimeError):
     traceback."""
 
 
+class NotReadyError(RuntimeError):
+    """Copilot can't run for a reason the owner puts right on Home's card (not installed, signed
+    out, turned off): expected, so said in one line, no traceback (Runtime.connect)."""
+
+
 class ExpectedRefusal(logging.Filter):
     """The SDK's warning, with its traceback, when it refuses a CLI that speaks a newer protocol:
     expected (FALLBACK_CLI runs then), and said in one line instead (CopilotBackend.start)."""
@@ -426,6 +431,27 @@ class QuotaReadFailed(logging.Filter):
 
 
 logging.getLogger("copilot._jsonrpc").addFilter(QuotaReadFailed())
+
+
+# The SDK's words for a CLI ended by a signal (a negative exit code): Ctrl+C in the terminal
+# reaches Copilot's CLI too (it runs in the same process group), as does a stop of the machine.
+ENDED_BY_SIGNAL = re.compile(r"^CLI process exited with code -\d+")
+
+
+class EndedBySignal(logging.Filter):
+    """The SDK's warning, with its traceback, for each request that failed because Copilot's
+    CLI was ended by a signal (Ctrl+C in the terminal, mostly, as Chief of Staff stops): what
+    matters is said once instead (Runtime.watch_process), or nothing while it stops. A CLI that
+    exits by itself still has its tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        return not (
+            type(error).__name__ == "ProcessExitedError" and ENDED_BY_SIGNAL.match(str(error))
+        )
+
+
+logging.getLogger("copilot._jsonrpc").addFilter(EndedBySignal())
 
 
 # A newer Copilot's events this SDK can't read are taken as unknown ones (compat.open_enum: a
@@ -1235,7 +1261,7 @@ def quota_usage(snapshots: dict, now: float | None = None) -> list[dict] | None:
 def copilot_backend(command: str) -> CopilotBackend:
     path = shutil.which(command) if command else None
     if not path:
-        raise RuntimeError(
+        raise NotReadyError(
             f"Copilot CLI '{command}' not found. Install it and sign in, or fix the command in "
             "Settings."
         )
