@@ -5051,6 +5051,23 @@ class TaskActions:
         return updates[:PROGRESS_KEPT]
 
     def view(self, task: dict) -> dict:
+        """A task as the owner's page shows it: its worker's and the Router's words without a
+        worker's id (Peers.shown)."""
+        found = self.task_view(task)
+        shown = self.runtime.peers.shown
+        for key in ("result", "progress", "goal"):
+            if isinstance(found.get(key), str):
+                found[key] = shown(found[key])
+        for key in ("progress_updates", "earlier_results"):
+            for item in found.get(key) or []:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    item["text"] = shown(item["text"])
+        for key in ("question", "news"):
+            if isinstance(found.get(key), dict) and isinstance(found[key].get("text"), str):
+                found[key] = {**found[key], "text": shown(found[key]["text"])}
+        return found
+
+    def task_view(self, task: dict) -> dict:
         row = self.store.find_session(task["session_id"]) or {}
         follows = self.store.follows(row["id"]) if row else []
         shown_receipts = self.receipts(task)

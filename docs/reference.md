@@ -377,8 +377,10 @@ box shows the workers it told, asked or answered, or waits on (and those that di
 any request: folded to one line (*Works with 3 workers · Release notes waits on this worker*,
 amber while a wait holds one up), open, a small map: this worker in the middle, the others around
 it (five, then *+N*), each with its status and agent. Each line is named for what passed last and
-counts the messages between the two (*answered · 2*); a wait is dashed (*waits on*), amber while
-it holds one up. Click a worker to open it, a line's name to show its latest message in this chat.
+counts the messages between the two, the same at both ends (*answered · 2*; a result handed over
+counts too). A wait is dashed (*waits on*), amber while it holds one up: on a task's result, or on
+a worker's word (its worker reads *waiting on a worker*); once done it stays as *waited on*.
+Click a worker to open it, a line's name to show its latest message in this chat.
 It opens by itself while something is held up (folded on a phone); fold or open it and it stays so
 for that worker. A worker in a team has *Open team* there.
 

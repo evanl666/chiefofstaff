@@ -12333,6 +12333,8 @@ class Runtime:
                     "label": self.teams.label(row),
                     "team": self.teams.team_of(row["id"]),
                     "face": self.teams.face(row),
+                    # The workers it waits on, while it does (its map's).
+                    **({"waits_for": waits} if (waits := self.peers.word_waits(row)) else {}),
                 }
                 if row["role"] == WORKER
                 else {}
