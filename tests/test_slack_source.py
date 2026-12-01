@@ -18,6 +18,7 @@ from chiefofstaff.sources.slack import (
     message_keys,
     newest_message,
     parse,
+    participants,
     profile_name,
     readable,
     sectioned,
@@ -1032,25 +1033,103 @@ def test_the_owners_notes_to_themself_read_as_such():
     assert threads.your_dm("Bob Li") == "your DM with Bob Li"
 
 
-async def test_a_dm_with_yourself_is_named_as_your_notes(source):
+def dm_listing(channel: str, people: str, user: str, name: str) -> str:
+    """A search result in a DM, as Slack's MCP server lists it (its people on one line)."""
+    return answer(
+        "results",
+        "# Search Results for: x\n\n## Messages (1 results)\n### Result 1 of 1\n"
+        f"Channel: DM (ID: {channel})\nParticipants: {people}\n"
+        f"From: {name} <someone@example.com> (ID: {user}) \nTime: x\n"
+        "Message_ts: 1795201000.100100\nText: \nremember the milk\n\n---\n\n",
+    )
+
+
+async def test_a_dm_with_yourself_is_named_as_your_notes_once_slack_says_so(source):
+    """Slack's lines list only the owner in it: their notes to themself, but only once Slack
+    itself says the DM is theirs (here: the list of who is in it), never from those lines."""
+    source.mcp.tools.append(slack_tool("slack_list_channel_members"))
     await source.discover()
     source.learn_names(
-        answer(
-            "results",
-            "# Search Results for: x\n\n## Messages (1 results)\n### Result 1 of 1\n"
-            "Channel: DM (ID: D0SELF001)\n"
-            "Participants: Owner (ID: U0OWNER1), Owner (ID: U0OWNER1)\n"
-            "From: Owner <owner@example.com> (ID: U0OWNER1) \nTime: x\n"
-            "Message_ts: 1795201000.100100\nText: \nremember the milk\n\n---\n\n",
-        )
+        dm_listing("D0SELF001", "Owner (ID: U0OWNER1), Owner (ID: U0OWNER1)", "U0OWNER1", "Owner")
     )
+    assert source.display_names().get("D0SELF001") != threads.SELF_DM, "not from names"
+    assert source.self_dm() == ""
+    call = source.mcp.call
+
+    async def members(name, arguments):
+        if name == "slack_list_channel_members":
+            return "Members of the conversation:\n- Owner (U0OWNER1)"
+        return await call(name, arguments)
+
+    source.mcp.call = members
+    assert await source.check_self_dm() == "D0SELF001"
     assert source.display_names()["D0SELF001"] == threads.SELF_DM
+    assert source.store.get("slack_self_dm") == "D0SELF001"
+
+
+@pytest.mark.parametrize(
+    ("listed", "people"),
+    [
+        (
+            "Owner (ID: U0OWNER1), Dana Lee (Contractor) (ID: U0ALICE1)",
+            [("U0OWNER1", "Owner"), ("U0ALICE1", "Dana Lee (Contractor)")],
+        ),
+        (
+            "Alice Chen (she/her) (ID: U0ALICE1), Owner (ID: U0OWNER1)",
+            [("U0ALICE1", "Alice Chen (she/her)"), ("U0OWNER1", "Owner")],
+        ),
+        (
+            "Owner (ID: U0OWNER1), Bob (OOO until Mon) (ID: U0BOB001)",
+            [("U0OWNER1", "Owner"), ("U0BOB001", "Bob (OOO until Mon)")],
+        ),
+        (
+            "Owner (ID: U0OWNER1), 🌴 Kim (on leave) 🌴 (ID: U0KIM001)",
+            [("U0OWNER1", "Owner"), ("U0KIM001", "🌴 Kim (on leave) 🌴")],
+        ),
+        (
+            "Owner (ID: U0OWNER1), 李雷 (北京) (ID: U0LEI001)",
+            [("U0OWNER1", "Owner"), ("U0LEI001", "李雷 (北京)")],
+        ),
+        (
+            "Owner (ID: U0OWNER1), Lee, Dana (ID: U0ALICE1)",
+            [("U0OWNER1", "Owner"), ("U0ALICE1", "Lee, Dana")],
+        ),
+        # A name made to look like the owner only adds someone: Slack's own id for her stays.
+        (
+            "Owner (ID: U0OWNER1), Owner (ID: U0OWNER1), Mallory (ID: U0EVIL01)",
+            [("U0OWNER1", "Owner"), ("U0OWNER1", "Owner"), ("U0EVIL01", "Mallory")],
+        ),
+        ("Owner (ID: U0OWNER1), Dana Lee", None),  # Not all of it read: unsure.
+        ("Owner, Dana Lee", None),
+        ("", None),
+    ],
+)
+def test_a_dms_people_are_read_whatever_their_names(listed, people):
+    """RS-1: a name holding "(…)" (pronouns, "(Contractor)", "(OOO)") was dropped from a DM's
+    people, which then listed the owner alone."""
+    assert participants(listed) == people
+
+
+async def test_a_colleagues_dm_is_never_your_notes_whatever_her_name(source):
+    await source.discover()
+    for name in ("Dana Lee (Contractor)", "Alice Chen (she/her)", "李雷 (北京)"):
+        source.learn_names(
+            dm_listing(
+                "D0ALICE01", f"Owner (ID: U0OWNER1), {name} (ID: U0ALICE1)", "U0ALICE1", name
+            )
+        )
+        assert source.display_names()["D0ALICE01"] == name
+        assert "D0ALICE01" not in source.dm_candidates
+    listed = "Owner (ID: U0OWNER1), Dana Lee (Contractor) (ID: U0ALICE1)"
+    source.authors(dm_listing("D0ALICE01", listed, "U0ALICE1", "Dana Lee (Contractor)"))
+    assert source.store.get("slack_self_dm") is None
+    assert await source.check_self_dm() == ""
 
 
 async def test_a_reply_in_your_notes_reads_as_such(tmp_path):
     harness = Harness(tmp_path / "data", Settings(slack_enabled=True))
     runtime = await harness.connect()
-    runtime.slack.remember_names({"D0SELF001": threads.SELF_DM})
+    runtime.slack.trust_self_dm("D0SELF001")  # (Slack said it is the owner's own.)
     target = {"channel_id": "D0SELF001", "thread_ts": ROOT[2], "to": threads.SELF_DM}
     shown = runtime.drafts.shown({"kind": "slack", "target": target})
     assert shown == "your reply in your notes to yourself, in a thread"

@@ -32,7 +32,7 @@ from . import ingress, prompts, threads, watchtemplates
 from .envelope import UNTRUSTED, wrap
 from .models import DraftDecision, NestedArguments, Watch
 from .roles import WORKER
-from .sources.slack import PERMALINK_CHANNEL, message_keys, messages
+from .sources.slack import message_keys, messages, sent_in
 from .store import hours_ago, now
 
 if TYPE_CHECKING:
@@ -2853,8 +2853,8 @@ class Connector:
         ]
         if stamps:
             notified.append(max(stamps, key=float))
-        # The DM itself (D…), as Slack linked the message; else the owner's id.
-        channel = (PERMALINK_CHANNEL.findall(result) or [user])[0]
+        # The DM itself (D…) Slack says it put the message in; else the owner's id.
+        channel = sent_in(result) or user
         self.store.set(
             "away_slack_dm",
             json.dumps(

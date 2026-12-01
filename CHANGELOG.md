@@ -96,6 +96,21 @@ Slack thread conversations keep their task.
   for a group DM: the ack in your own thread there went out without Chief of Staff's name, and
   its questions would have come to your own DM. Slack's own word on the channel
   (`conversations.info`, read-only) now says what it is.
+- **A colleague is never you, whatever their name.** A DM with someone whose Slack name has
+  parentheses ("Dana Lee (Contractor)", "Alice Chen (she/her)", "Bob (OOO until Mon)") was
+  taken for your own DM: Chief of Staff then asked your private questions there, as you, and
+  (with an app without `reactions:read`) took their own 🤖 there for yours. Your own DM is now
+  only the one Slack itself says is yours (`conversations.info`, by user id), never one read
+  from the names Slack lists; one an earlier version kept that Slack says is not is dropped at
+  the next start. Until Slack has said which it is, a question for you privately goes to your
+  own Slack user id, which Slack itself puts in your own DM. Names with parentheses are read
+  whole. A group DM is told from a channel the same way: by Slack's word, never its name.
+- **A reaction of days before is never taken as new.** Reactions are not dated: reading a
+  channel where you had reacted with your delegate emoji many times before (a fresh start, or a
+  DM active again), Chief of Staff kept only the first five it read as history, and handed the
+  sixth over as a new request, before you reacted to anything. Read where you are, only a
+  message from after the emoji was turned on is handed over; one from before is Slack's
+  search's to tell, as before.
 
 ## 0.1.63 (2026-11-29)
 

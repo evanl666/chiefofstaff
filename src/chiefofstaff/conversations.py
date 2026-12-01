@@ -565,8 +565,9 @@ class Conversations:
         )
 
     def self_dm(self) -> str:
-        """The owner's own DM (D…), once known; "" before."""
-        return self.store.get("slack_self_dm") or ""
+        """The owner's own DM (D…), once Slack itself said it is theirs (SlackSource.self_dm);
+        "" before: never one taken for it from the names Slack lists (RS-1)."""
+        return self.runtime.slack.self_dm()
 
     # Posting
 
@@ -1464,6 +1465,8 @@ class Conversations:
         if own:
             channel, thread = conv["channel"], conv["root"]
         else:
+            # Their own DM as Slack said it is; else to their own user id, which Slack itself
+            # puts in their own DM (as with away notifications): never a DM named from names.
             channel, thread = self.self_dm() or conv["owner"], ""
         # In the thread, each open question has a letter (shown once two are open); in the
         # owner's DM each is a message of its own, answered in its own thread.
@@ -1543,7 +1546,9 @@ class Conversations:
             logger.warning("Could not ask in Slack: %s", describe(exc))
             return
         if not own:
-            channel = self.self_dm() or channel
+            # Read for its answer where Slack put it (their own DM), whether or not Slack has
+            # said yet that DM is theirs: only the owner's own replies there are answers.
+            channel = self.self_dm() or getattr(self.runtime.slack, "routed_dm", "") or channel
         posted |= {"ts": stamp, "channel": channel}
         if not own:
             posted["thread"] = stamp

@@ -139,7 +139,11 @@ class Workspace:
             return {"ok": True, "user_id": OWNER, "user": "owner"}
         if method == "conversations.info":
             if channel.startswith("D"):
-                return {"ok": True, "channel": {"id": channel, "is_im": True}}
+                if channel not in DM_WITH:
+                    return {"ok": False, "error": "channel_not_found"}
+                # An IM: who the owner talks with in it (themself, in their own DM).
+                return {"ok": True, "channel": {"id": channel, "is_im": True,
+                                                "user": DM_WITH[channel]}}  # fmt: skip
             if channel in GROUP_DMS:
                 return {"ok": True, "channel": {"id": channel, "name": GROUP_DMS[channel],
                                                 "is_mpim": True, "is_private": True}}  # fmt: skip
@@ -201,6 +205,14 @@ class Workspace:
                 for name, users in message["reactions"].items()
             ]
         return found
+
+    def post_old(self, channel: str, user: str, text: str, days: float) -> dict:
+        """A message posted that many days ago (kept in time order)."""
+        message = self.post(channel, user, text)
+        with self.lock:
+            message["ts"] = f"{float(message['ts']) - days * 86400:.6f}"
+            self.messages.sort(key=lambda m: float(m["ts"]))
+        return message
 
     def react(self, message: dict, user: str, emoji: str):
         with self.lock:
@@ -364,6 +376,8 @@ def matches(message: dict, query: str, lag: float = 0.0) -> bool:
             if target != user and target.lower() not in NAMES.get(user, "").lower():
                 return False
         elif lowered.startswith(("has::", "hasmy::")):
+            if message.get("unindexed_reactions"):
+                return False  # (Real #cos-test: days-old reactions its search did not list.)
             emoji = lowered.split("::", 1)[1].rstrip(":")
             made = message.get("reacted_at", {})
             users = {
