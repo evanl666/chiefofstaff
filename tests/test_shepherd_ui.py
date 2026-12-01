@@ -116,7 +116,7 @@ def test_its_one_action_and_its_menu():
     assert found["line"] == (
         "api#12 · A fix for the failing CI is ready: test_timeout passes now. Review fix to see "
         "exactly what would be published, and approve it. Accepted, but the PR changed after "
-        "what you reviewed Nothing is published until you approve it."
+        "what you reviewed Nothing of it is published until you approve it."
     )
     assert found["noLine"] is None
     # (Focus and screen readers too.)
@@ -163,7 +163,7 @@ def test_a_kept_rows_words_name_its_pr_and_say_what_its_action_does():
     assert found["fix"] == [
         "CI failing on ",
         link,
-        " Fix it to have its worker prepare a fix for your approval.",
+        " Fix it to have its worker fix it; a checked fix is pushed.",
     ]
     assert found["look"][-1] == " Look to see what was tried, and why it stopped."
     assert found["merged"] == [link, " merged."]
@@ -209,7 +209,7 @@ def test_homes_section_shows_three_rows_then_all_found():
         + """
         const prepared = { rows: rows.slice(0, 3), more: 1, read: 0,
           all: [...rows, { ...rows[0], target: "github:acme/web#9", label: "web#9", what: undefined,
-            why: "from a fork: not yet" }] };
+            why: "from a fork, where Chief of Staff can't push" }] };
         s.state.snapshot = { shepherd: { on: true, prepared } };
         const items = p.preparedItems();
         const built = items.map((item) => text(item.build()));
@@ -221,7 +221,7 @@ def test_homes_section_shows_three_rows_then_all_found():
         """
     )
     assert len(found["keys"]) == 4 and found["keys"][-1] == "prepared-more:2"
-    assert found["built"][0] == "Change 1 CI failing since Tue · web#1 Hand to a worker"
+    assert found["built"][0] == "Change 1 CI failing since Tue · web#1 Fix it"
     assert found["built"][-1] == "1 more · All found…"
     assert found["off"] == 0 and found["empty"] == 0
 

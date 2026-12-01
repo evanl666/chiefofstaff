@@ -550,23 +550,34 @@ class Settings(StrictModel):
     # A new task the Router gives a busy worker goes to a second worker that starts at once with
     # that worker's conversation so far (see forks.py).
     fork_busy: bool = True
-    # Prepared for you (shepherd.py): Chief of Staff keeps the owner's PRs moving (failing CI
-    # and review comments prepared for their approval, a merge of a head they accepted on PRs
-    # they opt in) and lists what it finds on their other PRs. Off: nothing of it runs or shows.
-    proactive: bool = False
-    # What it looks at while on: PRs the owner's workers made, and the owner's other open PRs in
-    # the repositories they work in.
+    # Pull requests (shepherd.py; Settings → General): Chief of Staff keeps the owner's PRs and
+    # their workers' moving: it fixes failing CI and review comments and pushes the fix to the
+    # PR's own branch itself (a fix that changes tests or checks, or that it couldn't check,
+    # waits for them), never to a default branch, never merging. On by default. Off: nothing
+    # of it runs or shows.
+    proactive: bool = True
+    # Kept as an earlier version saved them (it reads them still): this one looks at both kinds
+    # of PRs, always prepares, spends within one cap of its own (shepherd.DAY_CREDITS), never
+    # adds a line saying a reply was drafted with AI, and lets fixes' tests reach this
+    # computer's own servers (as a sandboxed worker's do).
     proactive_worker_prs: bool = True
     proactive_my_prs: bool = True
-    # Each kind's level; a kind not listed is at Suggest.
     proactive_levels: dict[ShepherdKind, Level] = Field(default_factory=dict)
-    # Credits a day for steps nobody clicked (0: none; a click is charged, never held back).
     proactive_budget: float = Field(default=0, ge=0, le=10000)
-    # Package registries and the like that steps may reach (never GitHub's hosts).
+    # Package registries and the like that fixes may reach besides the built-in ones (never
+    # GitHub's hosts). No field in Settings: as saved (an earlier version's Settings set it).
     step_hosts: list[StepHost] = Field(default_factory=list, max_length=30)
     proactive_repos: dict[Repository, RepositoryChoices] = Field(
         default_factory=dict, max_length=200
     )
+    # Replies to review comments on the owner's PRs: wait on a card for their OK ("ask"), or
+    # Chief of Staff posts them itself, as the owner ("auto").
+    pr_replies: Literal["ask", "auto"] = "ask"
+    # Also review others' PRs, new or updated, in these repositories; the reviews (and a
+    # follow-up of the owner's own review) wait for their OK ("ask"), or Chief of Staff posts
+    # them ("auto"). An approval always waits for the owner; nothing is ever merged.
+    pr_review_repos: list[Repository] = Field(default_factory=list, max_length=30)
+    pr_reviews: Literal["ask", "auto"] = "ask"
     # Autopilot (autopilot/): while the owner turns it on (Home's button, or a command to the
     # Router), Chief of Staff answers its workers from what the owner said in the page, accepts
     # results it verified itself and starts what waited on them, writing every action down.
@@ -794,6 +805,7 @@ class Settings(StrictModel):
             self.scratch_directory = str(scratch)
         self.github_repos = list(dict.fromkeys(repo.lower() for repo in self.github_repos))
         self.autopilot_repos = list(dict.fromkeys(repo.lower() for repo in self.autopilot_repos))
+        self.pr_review_repos = list(dict.fromkeys(repo.lower() for repo in self.pr_review_repos))
         if self.github_enabled and not self.github_repos:
             raise ValueError("Choose repositories before enabling review-request monitoring.")
         return self

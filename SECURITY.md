@@ -191,31 +191,36 @@ Chief](docs/reference.md#sign-ins-the-page-and-send-to-chief).
   can read `launch-url` and the database; Home shows where each item came from. Sandboxed workers
   can't reach it.
 
-## Prepared for you
+## Pull requests
 
-Off by default (Settings → General, *Keep my PRs moving*). On, Chief of Staff prepares fixes and
-replies for your PRs in their worker and publishes only what you approve.
+On by default (Settings → General, *Pull requests*). Chief of Staff fixes failing CI and review
+comments on your PRs in their worker, and pushes the fix itself; replies, reviews of others' PRs
+and follow-ups go out as you chose (*Ask me first*, the default, or *Fully automatic*).
 
-- **The preparing turn is restricted:** always sandboxed, no GitHub host, no `git` or `gh`
-  sign-in, no SSH keys, keychain or registry and cloud credentials, no MCP servers or Slack; the
-  network only for its project's package registries and the hosts you list. Its repository is
-  read-only to it: its commits go to a git folder of its own and Chief of Staff moves the commit
-  in. Before the first fix on a Copilot version, a check (pushes, `gh`, raw connections to
-  GitHub, reading credentials, all expected to fail) must pass.
-- **What goes out is the plan you approved,** journaled before it is sent: a push of exactly
-  the checked commit, only to the PR's own branch and only if it is still at the commit the plan
-  was made on, with hooks off; replies with the text you saw. After a stop, each operation is
-  read back on GitHub before anything is tried again.
-- **A commit nobody explains** pauses the PR until you resume it, and is never merged before you
-  accept it. *Merge when ready* merges only a commit you accepted (or approved fixes on it), once
-  required checks pass and reviews approve, with GitHub's head-commit check.
-- **Only Copilot workers prepare fixes:** Codex has no sandbox for it, and Claude Code's can't
-  keep commands from the macOS keychain.
+- **The fixing turn is restricted:** always sandboxed, no GitHub host, no `git` or `gh` sign-in,
+  no SSH keys, keychain or registry and cloud credentials, no MCP servers or Slack; the network
+  only for its project's package registries. Its repository is read-only to it: its commits go to
+  a git folder of its own and Chief of Staff moves the commit in. Before the first fix on a Copilot
+  version, a check (pushes, `gh`, raw connections to GitHub, reading credentials, all expected to
+  fail) must pass.
+- **Only Chief of Staff publishes,** journaled before it sends, never through a worker's `gh`: a
+  push of exactly the checked commit, only to the PR's own branch and only if it is still at the
+  commit the fix was made on, with hooks off; never to a default or protected branch. By itself it
+  pushes only a fix whose failing tests pass with it and that changes no test, CI or check; any
+  other waits for your approval. After a stop, each operation is read back on GitHub before
+  anything is tried again.
+- **Words as you:** replies (*Fully automatic*) are checked before they go: one that may hold a
+  secret, names a file on this computer or doesn't read like you waits for you. An approval of
+  someone's PR always waits for you. Nothing is ever merged on its own: *Merge when ready*, per PR,
+  merges only a commit you accepted, with GitHub's head-commit check.
+- **A commit nobody explains** pauses the PR until you resume it.
+- **Only Copilot workers fix PRs:** Codex has no sandbox for it, and Claude Code's can't keep
+  commands from the macOS keychain.
 - **Limits:** the registries a fix can reach accept uploads from anyone with an account, so code
-  that means to could carry the checkout's contents out through them, under its author's
-  account, never yours. A fix changes tests or CI only with your approval of those parts.
+  that means to could carry the checkout's contents out through them, under its author's account,
+  never yours. Its tests may reach this computer's own servers, as a sandboxed worker's do.
 
-More: [Prepared for you, in detail](docs/reference.md#prepared-for-you-in-detail).
+More: [Pull requests, in detail](docs/reference.md#pull-requests-in-detail).
 
 ## Autopilot
 

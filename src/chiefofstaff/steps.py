@@ -25,6 +25,7 @@ from . import integrity, stepgit
 from .backend import stop_background
 from .control import PREPARED, QUEUED, RUNNING
 from .envelope import UNTRUSTED, wrap
+from .prompts import VOICE_RULE
 from .store import now
 from .workers import logged_call
 from .workspaces import SAFE_GIT, admin_dir, checkout_git, command, git, git_pins
@@ -95,8 +96,8 @@ class Steps:
         permitted = self.permitted(step["kind"])
         reserve = permitted + self.margin()
         why = self.control.admit(
-            step["id"], claim["holder"], claim["generation"], consent,
-            self.store.settings().proactive_budget, reserve, permitted,
+            step["id"], claim["holder"], claim["generation"], consent, self.budget(), reserve,
+            permitted,
         )  # fmt: skip
         if why:
             self.runtime.states[row["id"]].busy = False
@@ -453,6 +454,12 @@ class Steps:
                 "Commit your change as a new commit (never amend, rebase or reset), and do not "
                 "push.",
             ]
+        if step["kind"] == "address-review":
+            lines.append(
+                "Write each reply as the owner would, in their voice: short and plain, first "
+                f"person, about the code; {VOICE_RULE} Never mention an assistant, AI, a tool or "
+                "Chief of Staff."
+            )
         if prepare:
             lines.append(
                 "Once you report a commit, end your turn, running nothing more: Chief of Staff "
@@ -815,21 +822,33 @@ class Steps:
         self.prepared(step, plan)
 
     def prepared(self: Shepherd, step: dict, plan: dict):  # type: ignore[misc]
+        """Its plan made: what needs nobody's OK goes out by itself (publish.on_its_own), and
+        the owner hears of what waits for them."""
         moved = self.control.move_step(step["id"], RUNNING, state=PREPARED, plan=plan,
                                        ended_at=now())  # fmt: skip
         if moved:
             self.end_run(moved)
             self.release_claim(step["target"])
             self.publish_task(step)
-            task = self.runtime.tasks.find(step["task_id"])
-            if task and plan["kind"] != "diagnosis":
-                from .shepherd import short_label
+            if plan["kind"] != "diagnosis":
+                self.runtime.background(self.after_prepared(step["id"]))
 
-                words = "A fix" if plan["kind"] == "fix" else "Replies"
-                self.runtime.alert(
-                    f"{words} for {short_label(step['target'])} ready for your review",
-                    session_id=step["session_id"], needs_action=True, title="Prepared for you",
-                )  # fmt: skip
+    async def after_prepared(self: Shepherd, step_id: str):  # type: ignore[misc]
+        from .publish import on_its_own
+        from .shepherd import short_label
+
+        if self.on_its_own:
+            await on_its_own(self, step_id)
+        step = self.control.step(step_id)
+        if not step or step["state"] != PREPARED:
+            return  # Gone out by itself (or withdrawn meanwhile): nothing waits for the owner.
+        if self.runtime.tasks.find(step["task_id"]):
+            plan = step["plan"] or {}
+            words = "A fix" if plan.get("kind") == "fix" else "Replies"
+            self.runtime.alert(
+                f"{words} for {short_label(step['target'])} ready for your review",
+                session_id=step["session_id"], needs_action=True, title="Prepared for you",
+            )  # fmt: skip
 
     def stances(self: Shepherd, step: dict, result: dict) -> list[dict]:  # type: ignore[misc]
         """Each review thread with the step's stance on it, and its reply."""

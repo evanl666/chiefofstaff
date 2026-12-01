@@ -340,9 +340,7 @@ class Keeping:
         self.store.set(f"handed:{target}", task_id)
         self.store.set(f"clickfirst:{target}", "1")
         self.runtime.follow(task["session_id"], [target], task_id=task_id, asked=[target])
-        return (
-            "Kept moving: its failing CI and review comments are prepared for the owner's approval."
-        )
+        return "Kept moving: its failing CI and review comments are fixed, and the fixes pushed."
 
     def router_words(self: Shepherd, target: str) -> dict:  # type: ignore[misc]
         """What check_prs says of a PR Prepared for you keeps moving ({} for any other)."""
@@ -484,7 +482,7 @@ class Keeping:
         plan = step["plan"] or {}
         if step["state"] == QUEUED:
             if step["why"] == "today's budget is used" or (
-                not step["clicked"] and self.store.settings().proactive_budget <= 0
+                not step["clicked"] and self.day_credits <= 0
             ):
                 what = "CI failing" if step["kind"] == "fix-ci" else "Review comments"
                 action = {"kind": "fix", "label": "Fix it", "step": step["id"]}
@@ -496,7 +494,12 @@ class Keeping:
                 what = "replies" if step["level"] == "prepare" else "a look at the comments"
             return {"line": f"Preparing {what}…", "rank": 2}
         if step["state"] == APPLYING:
-            return {"line": "Publishing what you approved…", "rank": 2}
+            if not plan.get("itself"):
+                return {"line": "Publishing what you approved…", "rank": 2}
+            if plan.get("kind") == "rerun":
+                return {"line": "Running CI again…", "rank": 2}
+            pushing = plan.get("h1") and not plan.get("pushed")
+            return {"line": "Pushing the fix…" if pushing else "Posting the replies…", "rank": 2}
         if plan.get("again"):
             # What an approval too old to send left unsent (publish.review_again).
             action = {"kind": "review", "label": "Review again", "step": step["id"]}
@@ -514,6 +517,11 @@ class Keeping:
         words = "Review & post" if replies else "Review fix"
         evidence = plan.get("evidence") or {}
         fixed = evidence.get("fixed") or []
+        if plan.get("pushed"):
+            # Its fix went out by itself; its replies wait for the owner (Ask me first).
+            line = f"Pushed a fix for the review ({str(plan.get('h1'))[:7]}); replies wait for you."
+            return {"line": line, "rank": 0,
+                    "action": {"kind": "review", "label": words, "step": step["id"]}}  # fmt: skip
         if step["kind"] == "fix-ci":
             line = "A fix for the failing CI is ready"
         elif plan.get("h1"):
@@ -536,9 +544,10 @@ class Keeping:
         plan = step["plan"] or {}
         if plan.get("kind") == "rerun":
             return "CI is running again"
-        if plan.get("h1"):
+        if plan.get("h1") and not plan.get("pushed"):
             part = " (partly published)" if step["state"] == "partly" else ""
-            return f"Pushed {plan['h1'][:7]}{part}"
+            what = "the failing CI" if step["kind"] == "fix-ci" else "the review"
+            return f"Pushed a fix for {what} ({plan['h1'][:7]}){part}"
         return "Replies posted" + (" in part" if step["state"] == "partly" else "")
 
     def step_view(self: Shepherd, step: dict) -> dict:  # type: ignore[misc]
@@ -574,18 +583,16 @@ class Keeping:
 
     def plan_view(self: Shepherd, step_id: str) -> dict:  # type: ignore[misc]
         """A plan as the owner reviews it: what it does, its diff (hunks to approve first), its
-        evidence, each reply and choice, and whether disclosure must be decided."""
+        evidence, each reply and choice."""
         step = self.control.step(step_id)
         if not step:
             raise LookupError("Not found.")
         plan = step["plan"] or {}
-        repo = plan.get("repo") or step["target"].removeprefix("github:").rsplit("#", 1)[0]
-        choice = self.store.settings().proactive_repos.get(repo)
-        replies = any(t.get("reply") for t in plan.get("threads") or [])
         return {
             "id": step["id"], "target": step["target"], "kind": step["kind"],
             "state": step["state"], "plan": plan, "h0": step["h0"],
-            "disclosure": (choice.disclosure if choice else "") if replies else "n/a",
+            # (Replies never say they were drafted with AI: nothing to decide.)
+            "disclosure": "n/a",
             "operations": self.control.actions(step_id),
             "account": "",
         }  # fmt: skip
@@ -611,7 +618,7 @@ def paused_words(reason: str, head: str) -> str:
     if reason.startswith("stacked"):
         return "another PR now builds on it"
     if reason.startswith("from a fork"):
-        return "it comes from a fork now"
+        return "it comes from a fork now, where Chief of Staff can't push"
     if reason.startswith("a check vanished after the push: "):
         checks = reason.split(": ", 1)[1]
         return f"{checks} didn't run after its fix"

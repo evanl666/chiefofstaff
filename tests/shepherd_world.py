@@ -419,10 +419,18 @@ class World:
         self.h0 = self.github.head()
 
     async def start(
-        self, *, budget: float = 0.0, levels: dict | None = None, worker: bool = True, **settings
+        self,
+        *,
+        budget: float = 0.0,
+        levels: dict | None = None,
+        worker: bool = True,
+        auto: bool = False,
+        **settings,
     ):
         """On, with the probe passed; `worker`: the worker whose task made the PR (else the PR
-        is one of the owner's others, for discovery)."""
+        is one of the owner's others, for discovery). `budget`: the day's cap for attempts
+        nobody clicked (0: only clicks, as before 0.1.65); `levels`: each kind's; `auto`: what
+        needs nobody's OK goes out by itself (Settings → Pull requests, since 0.1.65)."""
         self.build()
         runtime = self.runtime
         runtime.github.raw = self.github
@@ -443,16 +451,12 @@ class World:
         runtime.store.set(f"stepprobe:{TESTED_CLI}", json.dumps({"passed": True}))
         if worker:
             self.worker = await self.make_worker()
+        shepherd = runtime.shepherd
+        shepherd.day_credits, shepherd.levels, shepherd.on_its_own = budget, levels or {}, auto
+        shepherd.control.ensure()  # (On by default: as Chief of Staff's start makes them.)
         old = runtime.store.settings()
         new = old.model_copy(
-            update={
-                "proactive": True,
-                "proactive_budget": budget,
-                "proactive_levels": levels or {},
-                "proactive_my_prs": False,
-                "code_folder": str(self.clone.parent),
-                **settings,
-            }
+            update={"proactive": True, "code_folder": str(self.clone.parent), **settings}
         )
         runtime.store.save_settings(new)
         await runtime.settings_changed(old, new)
@@ -630,7 +634,12 @@ async def seed_page(runtime, root: Path) -> dict:
            what="CI failing since 3 Nov", updated="2026-11-03T07:00:00Z"),
     ]  # fmt: skip
     others = [
-        pr("acme/web", 88, "Translate the onboarding emails", why="from a fork: not yet"),
+        pr(
+            "acme/web",
+            88,
+            "Translate the onboarding emails",
+            why="from a fork, where Chief of Staff can't push",
+        ),
         pr("acme/api", 99, "Split the billing module, part 2", why="stacked: not yet"),
     ]
     seen = {"read": time.time(), "rows": found, "others": others, "scope": ["acme/api", "acme/web"]}

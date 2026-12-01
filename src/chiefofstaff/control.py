@@ -421,7 +421,7 @@ class Control:
             if step is None or step["state"] != QUEUED:
                 return "it is no longer waiting"
             if int(self.store_value(db, "proactive:generation") or 0) != consent:
-                return "Prepared for you was turned off meanwhile"
+                return "Pull requests was turned off meanwhile"
             claim = db.execute(
                 "SELECT holder, generation, state FROM pr_claims WHERE target=?", (step["target"],)
             ).fetchone()
@@ -571,7 +571,7 @@ class Control:
             if step is None or step["state"] != PREPARED:
                 return "it was decided already"
             if int(self.store_value(db, "proactive:generation") or 0) != consent:
-                return "Prepared for you was turned off"
+                return "Pull requests was turned off"
             claim = db.execute(
                 "SELECT holder, generation, state FROM pr_claims WHERE target=?", (step["target"],)
             ).fetchone()
@@ -651,7 +651,7 @@ class Control:
         self, db: Any, action: Any, holder: str, generation: int, consent: int, by: float
     ) -> str:
         if int(self.store_value(db, "proactive:generation") or 0) != consent:
-            return "Prepared for you was turned off"
+            return "Pull requests was turned off"
         claim = db.execute(
             "SELECT holder, generation, state FROM pr_claims WHERE target=?", (action["target"],)
         ).fetchone()

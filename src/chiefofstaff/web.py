@@ -97,10 +97,13 @@ class ShepherdDecision(BaseModel):
 
 
 class ShepherdAction(BaseModel):
-    """The owner's action on a PR Prepared for you keeps moving, or on a row it found."""
+    """The owner's action on a PR Prepared for you keeps moving, or on a row it found (a PR of
+    theirs: Fix it; one they reviewed that changed since: Draft follow-up, Dismiss)."""
 
     target: str
-    action: Literal["fix", "resume", "keep", "merge-when-ready", "accept-head", "hand"]
+    action: Literal[
+        "fix", "resume", "keep", "merge-when-ready", "accept-head", "hand", "followup", "dismiss"
+    ]
     on: bool = True
     sha: str = ""
 
@@ -1226,6 +1229,7 @@ def create_app(
     @app.post("/api/shepherd/pr")
     async def shepherd_pr(payload: ShepherdAction):
         from .discovery import hand
+        from .prwork import dismiss_followup, draft_followup
 
         shepherd = runtime.shepherd
         if why := shepherd.refusal():
@@ -1233,7 +1237,12 @@ def create_app(
         target = payload.target.strip().lower()
         if payload.action == "hand":
             return await hand(shepherd, target)
-        if payload.action == "fix":
+        if payload.action == "followup":
+            task = await draft_followup(shepherd, target)
+            return {"task_id": task["id"], "session_id": task["session_id"]}
+        if payload.action == "dismiss":
+            dismiss_followup(shepherd, target)
+        elif payload.action == "fix":
             await shepherd.fix_it(target)
         elif payload.action == "resume":
             await shepherd.resume(target)
@@ -1253,6 +1262,9 @@ def create_app(
         if why := runtime.shepherd.refusal():
             raise ValueError(why)
         await discover(runtime.shepherd, force=True)
+        from .prwork import scan
+
+        await scan(runtime.shepherd, force=True)
         return runtime.shepherd.snapshot()
 
     @app.post("/api/settings")

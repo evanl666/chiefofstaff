@@ -2149,6 +2149,34 @@ class GitHubSource:
                 })  # fmt: skip
         return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True)
 
+    async def search_reviewed(self) -> list[dict]:
+        """Open PRs each signed-in account reviewed (shepherd's follow-ups, prwork.py), newest
+        first: {repo, number, title, url, author, updated, account}."""
+        found: dict[str, dict] = {}
+        fields = "repository,number,title,url,author,updatedAt"
+        for account in await self.signed_in():
+            login = account["login"]
+            try:
+                token = "" if account["active"] else await self.token(login)
+                text = await self.raw(
+                    "search", "prs", "--reviewed-by=@me", "--state=open", "--sort=updated",
+                    "--limit", "50", "--json", fields, **({"token": token} if token else {}),
+                )  # fmt: skip
+            except RuntimeError:
+                logger.info("Could not search the PRs %s reviewed.", login, exc_info=True)
+                continue
+            for item in json.loads(text or "[]"):
+                repo = ((item.get("repository") or {}).get("nameWithOwner") or "").lower()
+                if not repo:
+                    continue
+                found.setdefault(f"{repo}#{int(item['number'])}", {
+                    "repo": repo, "number": int(item["number"]),
+                    "title": (item.get("title") or "")[:200], "url": item.get("url") or "",
+                    "author": ((item.get("author") or {}).get("login") or "").lower(),
+                    "updated": item.get("updatedAt") or "", "account": login.lower(),
+                })  # fmt: skip
+        return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True)
+
     async def bound(
         self,
         login: str,

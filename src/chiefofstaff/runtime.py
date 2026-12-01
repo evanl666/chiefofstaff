@@ -1101,6 +1101,8 @@ class Runtime:
             self.arm_limit(name)  # A limit used up: its reset waited for again.
             self.arm_check(name)  # A check that could not run: tried again by itself.
         self.task_actions.settle_reports()
+        # An earlier version's settings: Pull requests on by default now (but where turned off).
+        self.shepherd.upgrade_settings()
         # At work when it stopped: reconnecting until each is resumed, never seen as working.
         self.mark_resuming()
         await self.connect()

@@ -90,6 +90,24 @@ def not_like_the_owner(text: str) -> str:
     return ""
 
 
+def not_like_them(text: str, review: bool = False) -> str:
+    """Why a text Chief of Staff would post on GitHub as the owner by itself (Settings → Pull
+    requests, Fully automatic) waits for their OK instead ("" when it may go): it may hold a
+    secret, names a file on this computer, or doesn't read like them (a review may list its
+    points, as people's reviews do)."""
+    if SECRET.search(text):
+        return "it may hold a secret (a token, key or password)"
+    if LOCAL_PATH.search(text):
+        return "it names a file on your computer"
+    if not review:
+        return not_like_the_owner(text)
+    if found := AI_PHRASES.search(text):
+        return f"it doesn't read like you (\u201c{found.group(0)}\u201d)"
+    if WORKINGS.search(text):
+        return "it mentions Chief of Staff's own workings"
+    return ""
+
+
 def undashed(text: str) -> str:
     """Em dashes as commas, for an owner who writes none (punctuation only)."""
     return DASH.sub(", ", text)
@@ -412,7 +430,10 @@ class Drafts:
             # Not the owner's decision: nothing is learned from it, its session was told in its
             # tool's answer, and the owner finds it under Handled for you.
             await self.settle_task(draft)
-            self.handed_sent(draft, handed, outcome or "")
+            if draft["kind"] == "github":
+                self.github_sent(draft, outcome or "")
+            else:
+                self.handed_sent(draft, handed, outcome or "")
             return draft
         if comments_edited and (task := self.task_of(draft)):
             # Its line comments or verdict changed: not accepted as it was.
@@ -686,6 +707,74 @@ class Drafts:
         except RuntimeError:
             return False, ""  # Sending failed: its card says so, to send again.
         return True, ""
+
+    async def github_itself(self, draft: dict, author: str) -> tuple[bool, str]:
+        """A GitHub draft that goes out without the owner's OK, as they chose (Settings → Pull
+        requests, Fully automatic): a reply on a PR of theirs (`author`: the PR's), under
+        Replies; a review of someone else's PR in a repository they chose, or the follow-up of
+        their own review a worker drafted on their click, under reviews. Never an approval: it
+        always waits for them. Sent through Chief of Staff's own publishing (resolve), never a
+        worker's. Whether it was posted, and if not why it waits ("" when it is not one that
+        goes by itself, or its card says why already: sending failed)."""
+        from .prwork import task_mark
+
+        settings = self.store.settings()
+        if not settings.proactive or settings.paused:
+            return False, ""
+        target = draft["target"]
+        reply = bool(target.get("in_reply_to") or target.get("reply_to_comment"))
+        if (settings.pr_replies if reply else settings.pr_reviews) != "auto":
+            return False, ""
+        mine = await self.runtime.github.logins()
+        if reply:
+            if author not in mine:
+                return False, ""
+            why = not_like_them(draft["text"])
+        else:
+            pr = threads.normalize(f"github:{target['repo']}#{int(target['number'])}")
+            ours = task_mark(self.store, target.get("task_id") or "").get("target") == pr
+            if author in mine or not (ours or target["repo"] in settings.pr_review_repos):
+                return False, ""
+            if target.get("verdict") == "approve":
+                return False, "an approval always waits for you"
+            texts = [draft["text"], *(c.get("body") or "" for c in target.get("comments") or [])]
+            why = next((found for text in texts if (found := not_like_them(text, True))), "")
+        if why:
+            return False, why
+        try:
+            await self.resolve(draft["id"], DraftDecision(action="send"), {"itself": True})
+        except ValueError as exc:
+            return False, str(exc).removeprefix("Not sent yet: ").rstrip(".")
+        except RuntimeError:
+            return False, ""  # Sending failed: its card says so, to send again.
+        return True, ""
+
+    def github_sent(self, draft: dict, outcome: str):
+        """After a reply or a review went out by itself (github_itself): one line under Handled
+        for you, with its link on GitHub, and a quiet line in the Router's chat."""
+        from .shepherd import short_label
+
+        target = draft["target"]
+        label = short_label(f"github:{target['repo']}#{int(target['number'])}")
+        if target.get("in_reply_to") or target.get("reply_to_comment"):
+            said = f"Replied on {label} for you"
+        else:
+            asked = ", asking for changes" if target.get("verdict") == "request_changes" else ""
+            said = f"Reviewed {label} for you{asked}"
+        link = next(
+            (url.rstrip(").,") for url in re.findall(r"https://github\.com/\S+", plain(outcome))),
+            target.get("url") or "",
+        )
+        self.runtime.handled.record(
+            "github-post", said, session_id=draft["session_id"], ref=draft["id"],
+            data={"link": link},
+        )  # fmt: skip
+        self.tell_router(
+            draft,
+            "Posted for the owner without a card: they chose Fully automatic for it (Settings → "
+            "Pull requests).",
+            display=said,
+        )
 
     def dashes_are_theirs(self) -> bool:
         """Whether the owner writes em dashes themself (their Slack style, their own edits)."""

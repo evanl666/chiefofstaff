@@ -1,8 +1,9 @@
-"""Prepared for you (docs/guide.md): Chief of Staff keeps the owner's PRs moving until they merge,
-and lists what it finds on their other PRs.
+"""Pull requests (docs/guide.md): Chief of Staff keeps the owner's PRs moving until they merge:
+it fixes failing CI and review comments and pushes the fix itself, and lists what it finds on
+their other PRs (prwork.py: the PRs they reviewed, others' PRs in repositories they chose).
 
-One switch (Settings → General, *Keep my PRs moving*), off by default: off, nothing here runs,
-reads, shows or changes what any session gets (the hooks below return at once). On:
+One switch (Settings → General, *Pull requests*), on by default: off, nothing here runs, reads,
+shows or changes what any session gets (the hooks below return at once). On:
 
 - **Claims.** Each eligible PR (the owner's own, from a worker's task, same repository, not
   stacked, not a draft) has one holder, recorded in the control plane (control.py): the task
@@ -18,15 +19,17 @@ reads, shows or changes what any session gets (the hooks below return at once). 
   the permission checks whatever the worker's mode. Where that cannot be guaranteed (no
   sandbox here, a Copilot version whose probe did not pass, another agent's worker, a busy
   worker), the attempt does not run and the PR's row says why.
-- **Plans.** What an attempt prepared waits for the owner: the commit (its changes classed,
-  approval-class hunks first; checked on the exact commits before and after), the replies, the
-  reruns. Only Chief of Staff publishes, from the plan the owner approved, through the journal
-  (publish.py), as the account bound to the plan.
+- **Plans.** What an attempt prepared: the commit (its changes classed, approval-class hunks
+  first; checked on the exact commits before and after), the replies, the reruns. Only Chief of
+  Staff publishes, through the journal (publish.py), as the account bound to the plan: by itself
+  what needs nobody's OK (a checked fix that changes no test or check, a rerun of CI, replies
+  when the owner chose Fully automatic), the rest once the owner approves it.
 - **Merge when ready**, per PR: a merge matched to a head the owner accepted (or one Chief of
   Staff pushed from a plan they approved), once every condition holds.
 - **Credits.** Attempts nobody clicked reserve their permitted spend plus Copilot's overshoot
-  from the day's budget (0 by default: nothing runs unasked); a click is charged, never held
-  back. Each attempt is settled from its worker's own log, each usage event once.
+  from the day's cap (DAY_CREDITS, shared with the reviews it starts on its own, prwork.py); a
+  click is charged, never held back. Each attempt is settled from its worker's own log, each
+  usage event once.
 """
 
 from __future__ import annotations
@@ -78,7 +81,11 @@ logger = logging.getLogger(__name__)
 
 KINDS = ("fix-ci", "address-review")
 KIND_WORDS = {"fix-ci": "CI failures", "address-review": "Review comments"}
-DEFAULT_LEVEL = "suggest"
+# Every kind is prepared, and fixed (Settings has no levels since 0.1.65).
+DEFAULT_LEVEL = "prepare"
+# What PR work started on its own (attempts nobody clicked, reviews of others' PRs) may spend a
+# day: one cap, as Autopilot's default. A click is charged, never held back.
+DAY_CREDITS = 100.0
 # Credits: defaults, tuned from live data as it comes. What an attempt may spend until its kind
 # has a measured history (then the 90th percentile of its last 20 attempts, never more than a
 # PR's day); a PR's day; and how far a turn runs past its interrupt (raised when an attempt
@@ -99,7 +106,7 @@ TARGET_KEYS = ("acceptnote", "capped", "checksbefore", "clickfirst", "mergewhy",
 # A plan's diff and replies are kept this long after its outcome (its journal for good).
 PLAN_DAYS = 30
 # Said of any action while it is off.
-OFF_WORDS = "Prepared for you is off: turn on Keep my PRs moving in Settings → General."
+OFF_WORDS = "Pull requests is off: turn it on in Settings → General."
 # A Copilot version that failed the safety check is checked again after this long.
 PROBE_RETRY_SECONDS = 6 * 3600
 # Why an attempt waits (not refused) while this Copilot version gets its safety check.
@@ -170,8 +177,6 @@ HOLD_LABELS = re.compile(r"do[ -]?not[ -]?merge|\bdnm\b|\bwip\b|work in progress
                          re.IGNORECASE)  # fmt: skip
 # Rules a fast-forward push may meet; anything else on the head branch refuses the push.
 PUSH_RULES = frozenset({"non_fast_forward", "deletion", "creation"})
-# A disclosure line, when the owner wants one in a repository.
-DISCLOSURE = "\n\n<sub>Drafted with an AI assistant; reviewed and posted by me.</sub>"
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -258,6 +263,11 @@ class Shepherd(Keeping, Steps):
         self.sending: dict[str, asyncio.Task] = {}
         self.transmitting: set[str] = set()
         self.read_at: dict[str, float] = {}
+        # The day's cap for work nobody clicked, each kind's level, and whether what needs
+        # nobody's OK goes out by itself: built in (tests set them).
+        self.day_credits = DAY_CREDITS
+        self.levels: dict[str, str] = {}
+        self.on_its_own = True
 
     # The switch.
 
@@ -277,7 +287,19 @@ class Shepherd(Keeping, Steps):
         return "Chief of Staff is paused: resume it first." if settings.paused else ""
 
     def level(self, kind: str) -> str:
-        return self.store.settings().proactive_levels.get(kind, DEFAULT_LEVEL)  # type: ignore[arg-type]
+        return self.levels.get(kind, DEFAULT_LEVEL)
+
+    def budget(self) -> float:
+        """What attempts nobody clicked may hold today: the day's cap, less what the reviews
+        and PRs it took on by itself spent today (prwork.spent_today)."""
+        from .prwork import spent_today
+
+        return max(0.0, self.day_credits - spent_today(self))
+
+    def budget_left(self) -> float:
+        """What is left of the day's cap now: attempts' spend (settled, else reserved) too."""
+        spent = self.control.spent_today() if self.control.exists() else {}
+        return self.budget() - (spent.get("settled") or 0.0) - (spent.get("reserved") or 0.0)
 
     def handed_to(self, target: str) -> str:
         """The task a PR was handed to from Prepared for you ("" for none): its own work then."""
@@ -347,9 +369,8 @@ class Shepherd(Keeping, Steps):
         only), the frozen worktrees, its folder, and its worker's caches and temporary
         folder (the owner's caches and its toolchains read-only beneath, as for a sandboxed
         worker, Runtime.sandbox_policy); no credentials, no GitHub, only the hosts its project's
-        install needs and the owner allowed; this computer's own servers only where the owner
-        allowed them for the repository; none at all for a worker that reads Slack."""
-        settings = self.store.settings()
+        install needs (and any saved in `step_hosts`); this computer's own servers, as a
+        sandboxed worker has them; none at all for a worker that reads Slack."""
         evidence = step.get("evidence") or {}
         own = [evidence["checkout"]] if evidence.get("checkout") else []
         trees = [c for c in [*own, *(evidence.get("frozen_checkouts") or {}).values()]
@@ -364,14 +385,14 @@ class Shepherd(Keeping, Steps):
         # The owner's git configuration, to read: without the credential proxy Copilot keeps it
         # out of reach, and git then refuses to run at all (a commit too).
         readonly = [*base.readonly, *(evidence.get("git_config") or [])]
-        repo, _ = repo_number(step["target"])
-        choice = settings.proactive_repos.get(repo)
         hosts = () if row["slack"] else self.step_hosts(step)
         return StepSandboxPolicy(
             readwrite=base.readwrite,
             readonly=tuple(dict.fromkeys(readonly)),
             allowed_hosts=hosts,
-            local_network=bool(choice and choice.localhost) and not row["slack"],
+            # This computer's own servers (tests that start one, a build's daemon), as for a
+            # sandboxed worker's; never for one that reads Slack.
+            local_network=not row["slack"],
             denied=tuple(dict.fromkeys([*base.denied, *step_denied()])),
             credentials=False,
             outbound=bool(hosts),
@@ -506,6 +527,39 @@ class Shepherd(Keeping, Steps):
 
     # Turning it on and off.
 
+    def upgrade_settings(self):
+        """Once, over an earlier version's settings (0.1.64 and before: no `pr_replies` in
+        them): Pull requests is on by default now. It stays off only where the owner turned
+        Keep my PRs moving off after using it (its tables were made then); turned on here, the
+        Router's chat says so once (tell_turned_on). A new install is on already."""
+        if self.store.get("prs:simple"):
+            return
+        self.store.set("prs:simple", now())
+        row = self.store.one("SELECT value FROM settings WHERE id=1")
+        try:
+            saved = json.loads(row["value"]) if row else {}
+        except ValueError:
+            return
+        if not saved or "pr_replies" in saved or saved.get("proactive") or self.control.exists():
+            return
+        settings = self.store.settings()
+        if not settings.proactive:
+            self.store.save_settings(settings.model_copy(update={"proactive": True}))
+            self.store.set("prs:turnedon", now())
+
+    def tell_turned_on(self):
+        if not self.store.get("prs:turnedon") or not self.store.get("router_id"):
+            return
+        self.store.delete("prs:turnedon")
+        if self.on():
+            self.runtime.add_message(
+                self.runtime.router_id(), "notice",
+                "Pull requests is on: Chief of Staff now fixes failing CI and review comments on "
+                "your PRs and pushes the fixes itself; replies wait for your OK. Settings → "
+                "General → Pull requests.",
+                {"settings": "proactive"},
+            )  # fmt: skip
+
     async def settings_changed(self, old: Any, new: Any) -> list[str]:
         """On: its tables (once), and a first look. Off or paused: drained (nothing it began goes
         on; nothing it prepared waits; what was dispatching is reconciled). S1 leaves nothing on
@@ -514,11 +568,13 @@ class Shepherd(Keeping, Steps):
             return []
         was = old.proactive and not old.paused
         now_on = new.proactive and not new.paused
-        if now_on and not was:
+        if now_on and (not was or not self.control.exists()):
+            # (On by default: its tables are made the first time anything is saved, if Chief
+            # of Staff's start did not make them.)
             self.control.ensure()
             self.runtime.background(self.tick())
         elif was and not now_on:
-            await self.drain("Prepared for you was turned off" if not new.proactive else "paused")
+            await self.drain("Pull requests was turned off" if not new.proactive else "paused")
         self.publish()
         return []
 
@@ -568,6 +624,7 @@ class Shepherd(Keeping, Steps):
         """After a restart: what was dispatching is reconciled first; a session left in a step
         is not continued (Runtime.resume_working skips it: here its attempt ends, interrupted,
         to be admitted again if still current)."""
+        self.tell_turned_on()
         if self.on() and not self.control.exists():
             self.control.ensure()  # On in its settings, its tables never made: made now.
         if not self.control.exists():
@@ -636,17 +693,22 @@ class Shepherd(Keeping, Steps):
         finish_applying(self, step_id)
 
     def snapshot(self) -> dict:
-        """What Home and Settings show of it ({} while off and never used)."""
+        """What Home, Settings and Usage show of it ({} while off and never used). `spent`:
+        today's, against the day's cap: attempts' (settled, reserved, and those the owner
+        clicked, charged outside it) and what the workers it started by itself spent."""
         if not self.on() and not self.control.exists():
             return {}
         from .discovery import rows_view
+        from .prwork import spent_today
 
+        spent = self.control.spent_today() if self.control.exists() else {}
         return {
             "on": self.on(),
             "prepared": rows_view(self) if self.on() and self.control.exists() else {},
             "steps_here": self.steps_here(),
-            "spent": self.control.spent_today() if self.control.exists() else {},
-            "repositories": self.repositories(),
+            "spent": {**spent, "started": spent_today(self), "cap": self.day_credits}
+            if spent
+            else {},
         }
 
     def steps_here(self) -> str:
@@ -663,17 +725,10 @@ class Shepherd(Keeping, Steps):
         failed = next((item for item in found if item.get("why")), None)
         if failed:
             return f"This Copilot version failed the safety check for fixes: {failed['why']}"
-        return "Copilot gets a safety check before the first fix is prepared."
+        return ""  # (Checked before its first fix, by itself: nothing for the owner to do.)
 
-    def repositories(self) -> list[str]:
-        """The repositories with PRs it keeps moving (Settings → their choices)."""
-        found = {
-            claim["target"].removeprefix("github:").rsplit("#", 1)[0]
-            for claim in self.control.claims()
-        }
-        return sorted(found | set(self.store.settings().proactive_repos))
-
-    # Periodic work: claims for the worker PRs in scope, their reads, attempts, discovery.
+    # Periodic work: claims for the worker PRs in scope, their reads, attempts, discovery, and
+    # the PRs beyond them (prwork.py).
 
     async def tick(self):
         if not self.active():
@@ -681,25 +736,27 @@ class Shepherd(Keeping, Steps):
         if self.store.get("proactive:pruned") != (day := today()):
             self.store.set("proactive:pruned", day)
             self.control.prune_plans(PLAN_DAYS)
-        settings = self.store.settings()
-        if settings.proactive_worker_prs:
-            await self.claim_worker_prs()
-            for claim in self.control.claims(IDLE, PAUSED, STEPPING):
-                if claim["holder_kind"] != "task":
-                    continue
-                if time.time() - self.read_at.get(claim["target"], 0) >= READ_SECONDS or (
-                    self.store.get(f"ghhead:{claim['target']}") not in {None, claim["head"]}
-                ):
-                    try:
-                        await self.read(claim["target"])
-                    except Exception:
-                        logger.info("Could not read %s.", claim["target"], exc_info=True)
-        await self.pump()
-        if settings.proactive_my_prs:
-            from .discovery import discover
+            from .prwork import prune
 
-            with suppress(Exception):
-                await discover(self)
+            prune(self)
+        await self.claim_worker_prs()
+        for claim in self.control.claims(IDLE, PAUSED, STEPPING):
+            if claim["holder_kind"] != "task":
+                continue
+            if time.time() - self.read_at.get(claim["target"], 0) >= READ_SECONDS or (
+                self.store.get(f"ghhead:{claim['target']}") not in {None, claim["head"]}
+            ):
+                try:
+                    await self.read(claim["target"])
+                except Exception:
+                    logger.info("Could not read %s.", claim["target"], exc_info=True)
+        await self.pump()
+        from .discovery import discover
+        from .prwork import scan
+
+        with suppress(Exception):
+            await discover(self)
+        await scan(self)
 
     async def claim_worker_prs(self):
         """A claim for each eligible PR a worker's task made and follows (its own, by the
@@ -768,7 +825,7 @@ class Shepherd(Keeping, Steps):
     async def eligible(self, details: dict, mine: set[str]) -> str:
         """Why a PR is not one the shepherd keeps moving now ("" when it is)."""
         if details.get("fork") or details.get("head_repo") != details.get("repo"):
-            return "from a fork: not yet"
+            return "from a fork, where Chief of Staff can't push"
         if details.get("draft"):
             return "a draft: not yet"
         if details.get("author") not in mine:
@@ -1013,7 +1070,7 @@ class Shepherd(Keeping, Steps):
         """News on a claimed PR: when it is a signal for a kind above Off, it is held from the
         worker for the attempt (it rides along with the worker's next message, and the
         attempt's message carries it) and True; else False, and it is delivered as today."""
-        if not self.active() or not self.store.settings().proactive_worker_prs:
+        if not self.active():
             return False
         claim = self.control.claim(thread)
         if not claim or claim["holder_kind"] != "task" or claim["state"] == CLAIM_ENDED:
@@ -1204,12 +1261,17 @@ class Shepherd(Keeping, Steps):
         }
         if not plan["runs"]:
             return None
-        return self.control.add_step(
+        step = self.control.add_step(
             target, "fix-ci", "prepare", state=PREPARED, session_id=task["session_id"],
             task_id=task["id"], holder=claim["holder"], generation=claim["generation"],
             consent=self.control.generation(), h0=head, signal=signal, fingerprint=print_,
             plan=plan, started_at=now(), ended_at=now(),
         )  # fmt: skip
+        if self.on_its_own:
+            from .publish import on_its_own
+
+            self.runtime.background(on_its_own(self, step["id"]))  # Run again, by itself.
+        return step
 
 
 def _hours_ago(hours: float) -> str:

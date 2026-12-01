@@ -1067,6 +1067,14 @@ label.hours input { width: 118px; }
 #settings-pane .unfold { display: grid; gap: 12px; padding: 0 16px 16px 44px; }
 #settings-pane .unfold > .row { align-items: flex-end; }
 #settings-pane .unfold label.budget input { text-align: right; }
+/* Pull requests' two choices, under its line while it is on: a name and its choice on one line,
+   what it means under them (the repositories' list too). */
+#settings-pane .prs-choices { gap: 16px; }
+.prs-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; }
+.prs-choice > .name { font-weight: 500; }
+.prs-choice > textarea, .prs-choice > .help { grid-column: 1 / -1; }
+.prs-choice > textarea { margin-top: 4px; }
+.prs-choice > .help { color: var(--muted); font-size: var(--small); line-height: 1.5; }
 .learn-line .learn-run { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 #settings-pane details.section .count { margin-left: 6px; color: var(--muted); font-weight: 400; font-size: var(--small); }
 #settings-pane details.section > summary small.preview { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1273,6 +1281,8 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
   .line-row > .control { justify-self: start; }
   .line-row.check-line > .control { margin-left: 28px; }
   #settings-pane .unfold { padding-left: 16px; }
+  .prs-choice { grid-template-columns: minmax(0, 1fr); }
+  .prs-choice > select { justify-self: start; }
   .work-row { grid-template-columns: minmax(0, 1fr); }
   .work-row .runs, .work-row .cells { grid-column: 1; }
 }
@@ -2609,6 +2619,10 @@ details.handled time { flex: none; font-variant-numeric: tabular-nums; }
 .prepared-row .pr { flex: none; display: inline-block; padding: 5px 0; margin: -5px 0; color: var(--accent); text-decoration: none; }
 .prepared-row .pr:hover { text-decoration: underline; }
 .prepared-row > button { flex: none; }
+/* A follow-up: its words whole, its two actions under them. */
+.prepared-row.followup { flex-wrap: wrap; row-gap: 4px; }
+.prepared-row.followup .prepared-text { flex-basis: 100%; }
+.prepared-row .prepared-actions { display: flex; align-items: center; gap: 4px; margin-left: -6px; }
 #prepared .items { display: grid; gap: 8px; }
 .prepared-foot { display: flex; gap: 14px; align-items: center; justify-content: flex-end; font-size: var(--small); padding: 0 4px; }
 .prepared-foot .muted { color: var(--muted); margin-right: auto; }
@@ -2637,10 +2651,6 @@ details.handled time { flex: none; font-variant-numeric: tabular-nums; }
 .plan-thread textarea:disabled { opacity: 0.55; }
 .plan-thread label.check { display: flex; gap: 8px; align-items: center; font-size: var(--small); color: var(--soft); }
 .plan-choice select { justify-self: start; }
-.plan-disclosure { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
-.plan-disclosure legend { font-size: var(--small); color: var(--soft); padding: 0 4px; }
-.plan-disclosure small { flex-basis: 100%; color: var(--muted); font-size: var(--small); }
-.plan-disclosure label.check { display: flex; gap: 6px; align-items: center; }
 .plan-diff h3 { margin: 0; font-size: var(--body); }
 .plan-diff .diff-file.flagged summary { box-shadow: inset 3px 0 var(--amber); }
 .diff-line.still { cursor: default; }
@@ -2659,13 +2669,6 @@ details.handled time { flex: none; font-variant-numeric: tabular-nums; }
 .confirm-dialog .buttons { display: flex; justify-content: flex-end; gap: 10px; }
 
 #settings-pane .error-hint { color: var(--amber); }
-ul.repo-list { list-style: none; margin: 0; padding: 0; display: grid; }
-ul.repo-list .repo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 24px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-ul.repo-list .repo-row:last-child { border-bottom: 0; }
-ul.repo-list .repo-row .name { flex-basis: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-ul.repo-list .repo-row label.inline { display: flex; flex-direction: row; gap: 10px; align-items: center; }
-ul.repo-list .repo-row label.inline > span { white-space: nowrap; font-weight: 400; font-size: var(--body); color: var(--text); }
-ul.repo-list .repo-row label.inline > select { width: auto; }
 
 /* Share links (share.js, sharecard.js): one dialog, its preview, the hits to decide on, then the
    link; a shared card wherever it is drawn (the viewer page copies this file). */

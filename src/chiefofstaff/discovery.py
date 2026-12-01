@@ -1,9 +1,10 @@
 """Prepared for you, from discovery (shepherd.py): the owner's other open PRs in the repositories
 they work in, read on GitHub (no credits), with what each needs (CI failing, review comments to
-answer). At most three rows on Home, the rest in *All found…*, with why not for those it can't
-take yet (a fork, stacked, a draft, not theirs). *Hand to a worker* starts a task of theirs in
-a worker, which checks the branch out in a worktree of its own; the PR then is that task's,
-kept moving like any worker PR."""
+answer). Those that need a fix go to a worker by themselves (take_on: a few a day, within the
+day's cap); the rest are rows on Home (at most three, the rest in *All found…*, with why not for
+those it can't take: a fork, stacked, a draft, not theirs). *Fix it* (hand) starts a task of
+theirs in a worker, which checks the branch out in a worktree of its own; the PR then is that
+task's, kept moving like any worker PR."""
 
 from __future__ import annotations
 
@@ -129,7 +130,32 @@ async def discover(shepherd: Shepherd, force: bool = False) -> dict:
     found = {"read": time.time(), "rows": rows, "others": others, "scope": sorted(repos)}
     shepherd.store.set("prepared:found", json.dumps(found))
     shepherd.publish()
+    await take_on(shepherd, rows)
     return found
+
+
+async def take_on(shepherd: Shepherd, rows: list[dict]):
+    """The owner's own PRs that need a fix go to a worker by themselves (as Fix it), the newest
+    first: each once, at most prwork.OWN_A_DAY a day, while the day's cap has room. The rest
+    keep their row."""
+    from .prwork import OWN_A_DAY
+
+    store = shepherd.store
+    day = time.strftime("%Y-%m-%d")
+    count = int(store.get(f"prownday:{day}") or 0)
+    for row in rows:
+        if count >= OWN_A_DAY or shepherd.budget_left() <= 0:
+            return
+        if store.get(f"prown:{row['target']}") or row["target"] in worker_prs(shepherd):
+            continue
+        store.set(f"prown:{row['target']}", str(time.time()))
+        try:
+            await hand(shepherd, row["target"], itself=True)
+        except Exception:
+            logger.info("Could not take %s on.", row["target"], exc_info=True)
+            continue
+        count += 1
+        store.set(f"prownday:{day}", str(count))
 
 
 def base(pr: dict, target: str) -> dict:
@@ -141,7 +167,10 @@ def base(pr: dict, target: str) -> dict:
 
 
 def rows_view(shepherd: Shepherd) -> dict:
-    """Home's rows (at most three, the newest first) and everything found."""
+    """Home's rows (at most three, the newest first) and everything found; and the PRs the owner
+    reviewed that changed since (prwork.followups)."""
+    from .prwork import followup_rows
+
     found = json.loads(shepherd.store.get("prepared:found") or "null") or {}
     taken = worker_prs(shepherd)
     rows = [row for row in found.get("rows") or [] if row["target"] not in taken]
@@ -150,13 +179,15 @@ def rows_view(shepherd: Shepherd) -> dict:
         "more": max(0, len(rows) - SHOWN),
         "all": rows + [row for row in found.get("others") or [] if row["target"] not in taken],
         "read": found.get("read") or 0,
+        "followups": followup_rows(shepherd),
     }
 
 
-async def hand(shepherd: Shepherd, target: str) -> dict:
-    """Hand to a worker: a task of the owner's ("Keep acme/api#117 moving") in a worker that
-    checks the branch out in a worktree of its own. The PR becomes its task's, and its first
-    attempt counts as clicked (charged, not held back by the budget)."""
+async def hand(shepherd: Shepherd, target: str, itself: bool = False) -> dict:
+    """Fix it: a task of the owner's ("Keep acme/api#117 moving") in a worker that checks the
+    branch out in a worktree of its own. The PR becomes its task's, and its first attempt counts
+    as clicked (charged, not held back by the day's cap). `itself`: taken on by itself
+    (take_on): its worker and its attempts within the day's cap."""
     if why := shepherd.refusal():
         raise ValueError(why)
     target = threads.normalize(target)
@@ -178,7 +209,7 @@ async def hand(shepherd: Shepherd, target: str) -> dict:
             else f"add_repo {repo} for a worktree of your own, then in it "
         )
         + f"check the PR's branch out (`gh pr checkout {number}`) and read what it changes. "
-        "Chief of Staff prepares its fixes for the owner's approval as shepherd steps: don't "
+        "Chief of Staff fixes its failing CI and review comments as shepherd steps: don't "
         "change, commit or push anything now. Report done, in two lines: what the PR does and "
         "where it stands."
     )
@@ -188,14 +219,24 @@ async def hand(shepherd: Shepherd, target: str) -> dict:
         project=project,
         isolate=bool(project),
         follow=[target],
-        why_new="Handed to a worker from Prepared for you",
+        why_new="Taken on by itself (Settings → Pull requests)"
+        if itself
+        else "Fix it, from Prepared for you",
     )
     router = shepherd.runtime.router_id()
     started = await shepherd.runtime.toolset.t_spawn_worker(params, router)
     task = shepherd.runtime.tasks.get(started["task_id"])
     claim = shepherd.control.give(target, task["id"], details["head"])
     shepherd.control.update_claim(target, details=details, read_at=time.time())
-    shepherd.store.set(f"clickfirst:{target}", "1")
+    if itself:
+        from .prwork import TASK_PREFIX
+
+        shepherd.store.set(
+            f"{TASK_PREFIX}{task['id']}",
+            json.dumps({"target": target, "kind": "own", "itself": True, "at": time.time()}),
+        )
+    else:
+        shepherd.store.set(f"clickfirst:{target}", "1")
     shepherd.store.set(f"handed:{target}", task["id"])
     shepherd.runtime.task_actions.publish(task)
     shepherd.publish()
