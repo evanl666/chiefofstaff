@@ -1370,7 +1370,10 @@ class Connector:
             started = time.time()
             # A scan that never reported is over: this turn's failure is the report's.
             self.store.delete("watch_pending")
-            pending = {"key": key, "what": watch.what, "template": template.id, "started": started}
+            pending = {
+                "key": key, "what": watch.what, "template": template.id, "started": started,
+                "by_owner": by_owner,
+            }  # fmt: skip
             self.store.set("watch_report_pending", json.dumps(pending))
             lines = [
                 f"Report now: the owner's watch “{template.name}”: {watch.what}"
@@ -1411,13 +1414,25 @@ class Connector:
         text, problems = params.text.strip(), " ".join(params.problems.split())[:300]
         key = pending["key"]
         self.store.set(f"watchreportsince:{key}", str(pending["started"]))
-        record = {"at": now(), "posted": bool(text), "problems": problems}
-        self.store.set(f"watchreport:{key}", json.dumps(record))
+        last = json.loads(self.store.get(f"watchreport:{key}") or "{}")
+        name = watchtemplates.TEMPLATES[pending["template"]].name
+        said = "Nothing shown: nothing to report."
         if text:
-            name = watchtemplates.TEMPLATES[pending["template"]].name
             self.note(pending["template"], text, f"{name} is ready")
+            said = "Shown to the owner."
+        elif problems and (
+            pending.get("by_owner") or last.get("made", True) or last.get("problems") != problems
+        ):
+            # It couldn't be made: the owner hears why (on its schedule, once for one reason),
+            # not a silence a row in Settings says is "nothing to report".
+            couldnt = f"{name} couldn't be made"
+            self.note(pending["template"], f"{couldnt}: {problems}", couldnt)
+            said = "Told the owner it couldn't be made, and why."
+        posted = said != "Nothing shown: nothing to report."
+        record = {"at": now(), "posted": posted, "made": bool(text), "problems": problems}
+        self.store.set(f"watchreport:{key}", json.dumps(record))
         self.runtime.publish_state()
-        return "Shown to the owner." if text else "Nothing shown: nothing to report."
+        return said
 
     def remind_unreviewed(self, force: bool = False) -> str:
         """Unreviewed agent work: results that waited longer than its hours for the owner's

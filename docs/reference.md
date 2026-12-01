@@ -1478,8 +1478,10 @@ which runs from the record whatever they say).
 - **Yours only.** A report or a note goes to Home's chat as a card of its own (*Standup*,
   *Release readiness*, *Replies you owe*, *Unreviewed agent work*), with a notification. The
   Router doesn't take it as its own words, it isn't sent where you are when you're away, and
-  nothing is posted anywhere. A report that ran with nothing to say posts nothing; a report that
-  failed, or ended without one, says so on its row.
+  nothing is posted anywhere. A report that ran with nothing to say posts nothing. One that
+  couldn't be made (a tool missing, no access) tells you why, on Home and on its row: after Run
+  now always, on its schedule once for the same reason. One that failed, or ended without a
+  report, says so on its row.
 - **On every agent.** They run on the agent *Watch for you* runs on (Settings → Agents & models →
   *Who does the work*), with its tools. `gh` runs only its read commands there. On Copilot under
   macOS, `gh` works in the sandbox once Copilot's certificate is trusted (Settings → General →
