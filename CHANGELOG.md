@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **A reply to someone else's request reaches them.** When you hand over someone's Slack message
+  with 🤖 and a worker without Slack access does the work (a code change), its reply to them
+  waits on a card with *Send*, which posts it in their thread, as you. It was a *Copy & accept*
+  card only, and the outcome never reached them. Nothing goes to them before your *Send*.
+- **Update stays Update.** *Update* on an outdated Codex (or Claude Code), clicked while its row
+  still said *Checking…*, started a sign-in instead, which signs you out of Codex. It opens the
+  update, asked first; and a sign-in you didn't ask for is always asked first.
+- **Offline, your message waits.** With the network down, a message to the Router showed
+  *Thinking…* for about a minute and a half, then a red error full of proxy detail, said
+  *Handled*, and was never sent again. Now one line says Copilot couldn't be reached and your
+  message is kept; it goes out by itself once the connection is back, or at once with *Retry*.
+- **A Codex worker's start is tried again.** When Codex doesn't answer a new worker's start in
+  time, it is tried once more; if Codex still doesn't answer, the worker says so in a line.
+- **The first Claude worker says what it waits for.** While Chief of Staff checks Claude Code
+  once before its first worker (a few minutes), Home says so instead of only *Thinking…*.
+- **Short teammate names.** A worker waiting for a teammate with a short name (*Beta*, *QA*) is
+  seen as waiting, and no longer asked twice what it waits for.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

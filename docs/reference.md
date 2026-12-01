@@ -1189,6 +1189,8 @@ the outcome, not progress. Only that thread: anything sent elsewhere waits for y
   another waits on its card. It falls back to the card, saying why, when someone else wrote in the
   thread since the worker last read it, when the reply looks like it holds a secret or names a
   file on your computer, or when the check before sending holds it.
+- A worker without Slack access (one that changes code) never sends there itself: its reply to
+  the people there waits on its card, and *Send* posts it in that thread, as you.
 - Each reply sent this way is listed under *Handled for you* with a link (Slack's MCP server can't
   delete messages, so there is no Undo). *Reply directly when you react with :robot_face:* off
   makes every reply wait for your OK, and turns off the conversation below.
@@ -2071,8 +2073,9 @@ adds them on a day with some.
   without one, it is recorded as unknown in *Usage*.
 - **Ask first:** every command, edit and MCP call asks Chief of Staff, which answers as for a
   Copilot worker, on versions its check (on this machine, without a model, before the first
-  worker) showed doing so: Codex before 0.168, Claude from 2.1.322. A check that couldn't finish
-  is retried by itself. On Codex, its subagents are off for such a worker (ChatGPT's apps for every
+  worker) showed doing so: Codex before 0.168, Claude from 2.1.322. Claude Code's check takes a
+  few minutes: the Router's line says *Checking Claude Code once before its first worker (a few
+  minutes)* meanwhile. A check that couldn't finish is retried by itself. On Codex, its subagents are off for such a worker (ChatGPT's apps for every
   worker), and your own Codex rules and `PermissionRequest` hooks can allow what the checks would
   refuse; on Claude, your own Claude hooks are off for it (one could approve what was refused),
   said in its tooltip. On a version not shown to ask first, workers act on their own and their
@@ -2708,11 +2711,20 @@ shows it finished is not given again. Until then it says *Reconnecting to Codex�
 never *Thinking…*; a slow reconnect is retried by itself with growing waits, and *Retry* tries at
 once. A worker's *Stop: don't go on* (**⋯**) lets it rest instead.
 
+**Offline, a message waits.** When the Router's agent can't reach its servers at all (the network
+or its proxy down), its chat says so in one line (*Couldn't reach Copilot: your message is kept and
+goes out once the connection is back.*, with *Retry*), never an error: your message waits
+(*Waiting to be sent*), with what you write meanwhile, and goes out by itself once the connection
+is back (looked at every 15 seconds, and tried again after 5 minutes regardless). The line then
+says *Connection back: your message went out.*
+
 **An agent that stops answering is started again.** Codex and Claude Code run each session in a
 process of their own. One that says nothing of a turn for 30 seconds, or leaves a request
 unanswered for 15, is asked whether it answers at all (twice, 5 seconds each); if not, its process
 is ended and the session goes on in a new one (*Codex stopped answering; restarting it…*). Twice
-within two minutes, the session fails instead, with why. *Stop* on a hung agent acts within
+within two minutes, the session fails instead, with why. A new Codex worker whose start Codex
+doesn't answer within a minute is started once more, in a new process; unanswered again, it fails
+(*Codex didn't answer in time, twice. Try again in a minute.*). *Stop* on a hung agent acts within
 seconds and the next message starts it again. An agent quiet in a long command answers and is left
 alone. Copilot is watched the same way since 0.1.59.
 

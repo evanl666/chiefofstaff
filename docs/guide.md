@@ -248,7 +248,8 @@ Your 🤖 makes that thread your conversation with Chief of Staff:
   worker. When others are in the thread, questions come to your own DM instead, with a link.
 - The outcome is posted in the thread. It is short and plain to you; what it posts as you to
   others is in your own Slack style, and a reply that doesn't read like you, may hold a secret,
-  or comes after someone else wrote falls back to a card.
+  or comes after someone else wrote falls back to a card. A reply to others from a worker that
+  changed code always waits on its card: *Send* posts it in their thread.
 
 *Start Chief of Staff's messages with its name* and *Watch only these channels* are in Settings
 → Connections → Slack. More: [Reference → The thread is your
