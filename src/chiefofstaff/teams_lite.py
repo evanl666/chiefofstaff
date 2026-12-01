@@ -130,6 +130,9 @@ class TeamsLite:
         # sent by its key); each part task's latest exchanges, by its `xchg:` list as read.
         self.telling: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.tails: dict[str, tuple[str, list[int]]] = {}
+        # Each part's tasks' name in its team, as read: a worker's short name is its first
+        # task's (Teams.label: one name everywhere, bug bash WK5).
+        self.names: dict[str, str] = {}
 
     # Stamps, as things happen (passive: never read back to change what is done).
 
@@ -339,10 +342,14 @@ class TeamsLite:
         by_task: dict[str, list[dict]] = {}
         for dep in deps:
             by_task.setdefault(dep["task_id"], []).append(dep)
+        # The owner's own names for their workers: a part's name too (one name everywhere).
+        owned = self.kv(
+            list({f"label:{row['session_id']}" for row in tasks.values() if row["session_id"]})
+        )
         for entry in found.values():
             if len(entry.tasks) >= 2:
                 entry.teams = self.teams_of(
-                    entry, tasks, links, by_task, messages.get(entry.id), later
+                    entry, tasks, links, by_task, messages.get(entry.id), later, owned
                 )
         return found
 
@@ -354,6 +361,7 @@ class TeamsLite:
         deps: dict[str, list[dict]],
         message: dict | None,
         later: dict[str, str] | None = None,
+        owned: dict[str, str] | None = None,
     ) -> list[dict]:
         # A re-plan: the Router replaced a part with a task made for a later request of the
         # owner's that made nothing else (each of its tasks replaces one of this request's):
@@ -407,7 +415,7 @@ class TeamsLite:
             groups.setdefault(root(task), []).append(task)
         teams = []
         for group in groups.values():
-            team = self.team(entry, group, tasks, links, deps, after, message, moved)
+            team = self.team(entry, group, tasks, links, deps, after, message, moved, owned)
             if team:
                 teams.append(team)
         return teams
@@ -440,6 +448,7 @@ class TeamsLite:
         after: dict[str, str],
         message: dict | None,
         continued: dict[str, str],
+        owned: dict[str, str] | None = None,
     ) -> dict | None:
         # A part: the tasks one replaced another in (oldest first), by the task it is now.
         def latest(task: str) -> str:
@@ -459,7 +468,10 @@ class TeamsLite:
         titles = [tasks[chain[0]]["title"] for _, chain in parts]
         request_text = message["text"] if message else ""
         goal = goal_name(request_text, titles)
-        names = part_names(titles, goal)
+        names = [
+            (owned or {}).get(f"label:{tasks[now_on]['session_id']}") or name
+            for name, (now_on, _) in zip(part_names(titles, goal), parts, strict=True)
+        ]
         marks = avatars(names)
         part_of = {task: chain[0] for _, chain in parts for task in chain}
         members = []
@@ -581,12 +593,27 @@ class TeamsLite:
         for request, entry in found.items():
             if old := self.requests.get(request):
                 self.total -= len(old.teams)
+                for team in old.teams:
+                    for member in team["members"]:
+                        for task in member["tasks"]:
+                            self.names.pop(task, None)
             self.requests[request] = entry
             self.total += len(entry.teams)
+            for team in entry.teams:
+                for member in team["members"]:
+                    self.names.update(dict.fromkeys(member["tasks"], member["name"]))
             if entry.open or entry.latest >= since:
                 self.recent.add(request)
             else:
                 self.recent.discard(request)
+
+    def part_name(self, task: str) -> str:
+        """Its part's name on its team's page ("" when it is no part of a team), as last read;
+        a request whose tasks changed since is read first."""
+        if self.dirty:
+            again, self.dirty = self.dirty, set()
+            self.put(self.read(self.made(list(again))))
+        return self.names.get(task, "")
 
     @staticmethod
     def since() -> str:

@@ -1688,3 +1688,26 @@ def test_a_worker_it_waits_for_is_its_line_over_a_pr_it_follows():
         assert "api#12: waiting for review" in shown["help"], shown["help"]
     # Waiting on its PR alone: as before.
     assert found["pr"]["card"] == "Waiting for review on api#12"
+
+
+def test_a_short_name_from_a_title_ends_on_a_whole_phrase():
+    """Bug bash WK5: a worker the page has no short name for (team.js shortLabel, as
+    teams.short_label) was cut at a word that leads to the next: "Add status filter to"."""
+    found = run_js(
+        f"""
+        const team = await import({json.dumps((STATIC / "team.js").as_uri())});
+        return ["Add status filter to list_orders · shop api", "Check prices in the exported CSV",
+                "Change h1 in site/index.html", "Log in", "Token Scout: make one",
+                "Averyveryverylongwordwithoutanyspaces"].map((title) => team.shortLabel(title));
+        """
+    )
+    from chiefofstaff.teams import short_label
+
+    assert found == [
+        "Add status filter", "Check prices", "Change h1", "Log in", "Token Scout",
+        "Averyveryverylongwordwit",
+    ]  # fmt: skip
+    titles = ["Add status filter to list_orders · shop api", "Check prices in the exported CSV",
+              "Change h1 in site/index.html", "Log in", "Token Scout: make one",
+              "Averyveryverylongwordwithoutanyspaces"]  # fmt: skip
+    assert [short_label(title) for title in titles] == found

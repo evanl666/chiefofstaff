@@ -28,14 +28,19 @@ export function colorOf(id = "", face = "") {
   return FACES[hash % FACES.length];
 }
 // A worker's short name, from its title: the part before ":", "·", "(" or " - ", cut at a word
-// to 24 characters. (The owner's own name for it, when they gave one, comes from the server.)
+// to 24 characters, never on a word that leads to the next ("Add status filter to": as
+// teams.short_label). (The server gives each worker its name: its team part's, or the owner's.)
+const DANGLING = /\s(?:a|an|the|of|for|to|in|on|at|with|and|or|by|from|into|its|their|our|my|your|since|until|because|when|as|so|than|about|after|before|via|per|vs|的|和|与|及|在|对|把|给|从)$/i;
 export function shortLabel(title = "") {
   const whole = title.replace(/\s+/g, " ").trim();
   const head = whole.split(/\s*[:·|(]\s*|\s+[-\u2013\u2014]\s+/)[0].trim() || whole;
   if (head.length <= 24) return head;
   const cut = head.slice(0, 25);
   const at = cut.lastIndexOf(" ");
-  return (at >= 8 ? cut.slice(0, at) : head.slice(0, 24)).replace(/[\s,;.]+$/, "");
+  if (at < 8) return head.slice(0, 24).replace(/[\s,;.]+$/, "");
+  let name = cut.slice(0, at).replace(/[\s,;.]+$/, "");
+  while (DANGLING.test(name) && name.lastIndexOf(" ") >= 8) name = name.slice(0, name.lastIndexOf(" ")).replace(/[\s,;.]+$/, "");
+  return name;
 }
 const workerOf = (id) => byId(id) || closedWorkers().find((item) => item.id === id);
 export function labelOf(id, title = "") {

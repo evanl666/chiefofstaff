@@ -5651,7 +5651,7 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
     seeded = await worker_relations_seeded(runtime)
     names = {key: runtime.teams.label(runtime.store.session(seeded[key]))
              for key in ("viewer", "planner", "api", "qa", "notes", "faq", "finder",
-                         "footer")}  # fmt: skip
+                         "footer", "analytics", "invites")}  # fmt: skip
     for width, scheme in itertools.product((1440, 390), ("light", "dark")):
         stem = f"{width}-{scheme}"
         # 1: one peer from another request, nothing held up: folded, its name in the summary.
@@ -5743,8 +5743,9 @@ async def round_worker_relations(runtime, browser, failures: list[str]):
         context, page, errors = await worker_chat(browser, seeded["launch"], width, scheme)
         box = page.locator("#worker-map .wmap")
         toggle = box.locator(".wmap-toggle")
+        # By their parts' names on the team page (bug bash WK5: one name everywhere).
         await expect(box.locator(".wmap-sum.blocked")).to_have_text(
-            re.compile(r"^waits on Analytics setup · Beta invite emails waits on this worker$"),
+            f"waits on {names['analytics']} · {names['invites']} waits on this worker",
             timeout=10000,
         )
         if width < 600:

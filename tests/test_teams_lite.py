@@ -660,3 +660,45 @@ async def test_a_teams_history_is_only_what_its_parts_handed_each_other(harness)
     assert talk[0]["question"] == question and talk[0]["status"] == "open"
     assert [i["kind"] for i in page["items"]][-1] == "request", "the request, oldest"
     assert {view["id"] for view in page["tasks"]} == {scout["task_id"], writer["task_id"]}
+
+
+async def test_a_worker_has_one_short_name_everywhere_and_it_ends_on_a_whole_phrase(harness):
+    """Bug bash WK5: a worker's short name was cut at 24 characters at a word ("Add status
+    filter to", "Check prices in the") in its map, peer rows and Home's lines, while its team
+    page named it otherwise ("Add status filter"); two parts could even share one ("Add status
+    filter to" twice). A worker's short name is its part's name on its team page, everywhere;
+    one in no team ends on a whole phrase; the owner's own name for it is the team page's too."""
+    from chiefofstaff.teams import short_label
+
+    assert short_label("Add status filter to list_orders · shop api") == "Add status filter"
+    assert short_label("Check prices in the exported CSV") == "Check prices"
+    assert short_label("Change h1 in site/index.html") == "Change h1"
+    assert short_label("Log in") == "Log in", "a whole title is never shortened"
+    runtime = await harness.connect()
+    router = harness.router_id
+    await owner_turn(harness, runtime, "In the shop repo, add filtering orders by status.")
+    api = await spawn(runtime, router, "Add status filter to list_orders · shop api")
+    page = await spawn(
+        runtime, router, "Add status filter to orders page UI", works_with=[api["task_id"]]
+    )
+    notes = await spawn(
+        runtime, router, "Add CHANGELOG.md for status filter", after=[api["task_id"]]
+    )
+    lone = await spawn(runtime, router, "Check prices in the exported CSV for rounding")
+    await call_tool(runtime, "tell_session", api["session_id"], session_id=page["session_id"],
+                    text="The parameter is status.")  # fmt: skip
+    [team] = teams_of(runtime)
+    named = {member["session"]: member["name"] for member in team["members"]}
+    assert list(named.values()) == ["Add status filter", "Add status filter 2", "Add CHANGELOG.md"]
+    views = {s["id"]: s for s in runtime.snapshot()["sessions"]}
+    for session, name in named.items():
+        assert views[session]["label"] == name
+    assert views[lone["session_id"]]["label"] == "Check prices"
+    [peer] = runtime.peers.exchanges(page["session_id"])
+    assert peer["label"] == "Add status filter"
+    # The owner's own name for one is its name on its team page too.
+    runtime.teams.set_label(notes["session_id"], "Changelog")
+    [team] = teams_of(runtime)
+    assert [m["name"] for m in team["members"]][2] == "Changelog"
+    assert runtime.view(harness.store.session(notes["session_id"]))["label"] == "Changelog"
+    assert runtime.teams.set_label(notes["session_id"], "") == "Add CHANGELOG.md"

@@ -27,6 +27,7 @@ from .envelope import short, wrap
 from .peers import clip
 from .roles import ROUTER, WORKER
 from .tasks import OPEN
+from .team_names import DANGLING
 
 if TYPE_CHECKING:
     from .runtime import Runtime
@@ -52,14 +53,20 @@ class ReadTeamThread(BaseModel):
 
 def short_label(title: str) -> str:
     """A worker's short name from a title: the part before ":", "·", "(" or " - ", cut at a
-    word to 24 characters (as static/team.js does)."""
+    word to 24 characters (as static/team.js does), never on a word that leads to the next
+    ("Add status filter to": bug bash WK5)."""
     whole = " ".join(title.split())
     head = re.split(r"\s*[:·|(]\s*|\s+[-\u2013\u2014]\s+", whole, maxsplit=1)[0].strip() or whole
     if len(head) <= LABEL_CHARS:
         return head
     cut = head[: LABEL_CHARS + 1]
     at = cut.rfind(" ")
-    return (cut[:at] if at >= 8 else head[:LABEL_CHARS]).rstrip(" ,;.")
+    if at < 8:
+        return head[:LABEL_CHARS].rstrip(" ,;.")
+    name = cut[:at].rstrip(" ,;.")
+    while DANGLING.search(name) and name.rfind(" ") >= 8:
+        name = name[: name.rfind(" ")].rstrip(" ,;.")
+    return name
 
 
 def team_name(labels: list[str]) -> str:
@@ -169,12 +176,16 @@ class Teams:
         return self.members_of(task["session_id"]) if task else []
 
     def label(self, row: dict) -> str:
-        """A worker's short name: the owner's, else from its first task's title."""
+        """A worker's short name: the owner's, else its first task's part's name on its team's
+        page (the same name everywhere: bug bash WK5), else from that task's title."""
         if owned := self.store.get(f"label:{row['id']}"):
             return owned
         first = self.store.one(
-            "SELECT title FROM tasks WHERE session_id=? ORDER BY created_at LIMIT 1", (row["id"],)
+            "SELECT id, title FROM tasks WHERE session_id=? ORDER BY created_at LIMIT 1",
+            (row["id"],),
         )
+        if first and (part := self.runtime.teams_lite.part_name(first["id"])):
+            return part
         return short_label(first["title"] if first else row["title"]) or row["title"][:24]
 
     def face(self, row: dict) -> str:
@@ -210,6 +221,10 @@ class Teams:
             self.store.set(f"label:{session_id}", text)
         else:
             self.store.delete(f"label:{session_id}")
+        # Its teams' pages name it so too: read again.
+        for task in self.tasks.for_session(session_id):
+            if request := self.store.get(f"req:{task['id']}"):
+                self.runtime.teams_lite.dirty.add(request)
         self.runtime.publish_state()
         return self.label(row)
 
