@@ -3,7 +3,8 @@ enforces them: writes only under its read-write paths, never under its read-only
 win), its denied paths neither read nor written. macOS's sandbox-exec, or bubblewrap on Linux
 where it runs (as Copilot's sandbox there; not in most containers or CI runners). For the tests
 that run a real command against a step's actual policy (shepherd.step_policy) on a real
-repository."""
+repository. Reads are open, but within `reads_within` where, as in Copilot's sandbox, only its
+read-write and read-only paths are read."""
 
 from __future__ import annotations
 
@@ -24,11 +25,15 @@ def spelled(path: str) -> list[str]:
     return list(dict.fromkeys([path, os.path.realpath(path)]))
 
 
-def profile(policy) -> str:
+def profile(policy, reads_within: str | Path | None = None) -> str:
     def subpaths(paths) -> str:
         return " ".join(f"(subpath {quoted(p)})" for path in paths for p in spelled(path))
 
     lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
+    if reads_within:
+        lines.append(f"(deny file-read-data {subpaths([str(reads_within)])})")
+        if readable := [*policy.readwrite, *policy.readonly]:
+            lines.append(f"(allow file-read-data {subpaths(readable)})")
     if policy.readwrite:
         lines.append(f"(allow file-write* {subpaths(policy.readwrite)})")
     lines.append(
@@ -41,9 +46,11 @@ def profile(policy) -> str:
     return "\n".join(lines) + "\n"
 
 
-def bwrap_arguments(policy) -> list[str]:
+def bwrap_arguments(policy, reads_within: str | Path | None = None) -> list[str]:
     """Each path bound where it really is (a link's target: bubblewrap binds paths, not links)."""
     found = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    if reads_within:
+        found += ["--tmpfs", os.path.realpath(reads_within)]
     for path in map(os.path.realpath, policy.readwrite):
         if os.path.exists(path):  # noqa: PTH110
             found += ["--bind", path, path]
@@ -75,12 +82,16 @@ def kind() -> str:
 SANDBOX = bool(kind())
 
 
-def run(policy, line: str, cwd: str | Path) -> subprocess.CompletedProcess:
+def run(
+    policy, line: str, cwd: str | Path, reads_within: str | Path | None = None
+) -> subprocess.CompletedProcess:
     """A shell line in the policy's sandbox, as a step's command runs."""
     assert SANDBOX, "no sandbox here"
     env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1"}
     wrapper = (
-        ["sandbox-exec", "-p", profile(policy)] if kind() == "macos" else bwrap_arguments(policy)
+        ["sandbox-exec", "-p", profile(policy, reads_within)]
+        if kind() == "macos"
+        else bwrap_arguments(policy, reads_within)
     )
     return subprocess.run(
         [*wrapper, "/bin/sh", "-c", line],

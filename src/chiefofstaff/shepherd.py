@@ -383,8 +383,18 @@ class Shepherd(Keeping, Steps):
         if base is None:  # (Never: a step's is made whatever its worker's.)
             raise ValueError("no sandbox for it")
         # The owner's git configuration, to read: without the credential proxy Copilot keeps it
-        # out of reach, and git then refuses to run at all (a commit too).
-        readonly = [*base.readonly, *(evidence.get("git_config") or [])]
+        # out of reach, and git then refuses to run at all (a commit too). And the repository its
+        # worktrees share, to read only: its git folder borrows that one's objects and
+        # configuration (stepgit.py), and Copilot's sandbox reads nothing it isn't given (CLI
+        # 1.0.117: `git status` there failed, "unable to access …/.git/config").
+        shared = [
+            str(found)
+            for checkout in trees
+            if (found := (checkout.get("git_dir") or "")) and Path(found).is_dir()
+        ]
+        if common := (evidence.get("private") or {}).get("common"):
+            shared.append(common)
+        readonly = [*base.readonly, *(evidence.get("git_config") or []), *shared]
         hosts = () if row["slack"] else self.step_hosts(step)
         return StepSandboxPolicy(
             readwrite=base.readwrite,
