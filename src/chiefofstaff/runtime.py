@@ -85,6 +85,7 @@ from .backend import (
     owner_tool_search,
     sandbox_supported,
     shell_init,
+    stop_background,
     switch_model,
 )
 from .backend import COPILOT as COPILOT_CAPS
@@ -1793,10 +1794,18 @@ class Runtime:
         sessions = self.states.take_handles(mine)
         # Their turns end with the connection: no idle event will come to free their slots.
         self.states.end_turns(mine)
+
+        async def let_go(session: Any):
+            if self.stopping:
+                # Chief of Staff stops: what its workers left running ends with it, one started
+                # detached too (a dev server: bug bash WK15), as other agents' do.
+                await stop_background(session)
+            await session.disconnect()
+
         # (A dead connection lets go of none: not waited for long.)
         with suppress(TimeoutError):
             await asyncio.wait_for(
-                asyncio.gather(*(s.disconnect() for s in sessions), return_exceptions=True),
+                asyncio.gather(*(let_go(s) for s in sessions), return_exceptions=True),
                 DISCONNECT_WAIT,
             )
         if backend:

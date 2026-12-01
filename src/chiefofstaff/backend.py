@@ -1150,6 +1150,24 @@ async def running_background(session: Any) -> int:
     )
 
 
+async def running_detached(session: Any) -> int:
+    """How many commands a session started detached still run (a dev server it was asked to
+    leave running): they hold no turn's end, and end with its worker's Close or Chief of
+    Staff's stop (Workers.close); 0 when it cannot say (another agent's: its own process)."""
+    tasks = getattr(getattr(session, "rpc", None), "tasks", None)
+    if tasks is None:
+        return 0
+    try:
+        listed = await tasks.list()
+    except Exception:
+        return 0
+    return sum(
+        _word(getattr(task, "status", None)) == "running"
+        and _word(getattr(task, "attachment_mode", None)) == "detached"
+        for task in getattr(listed, "tasks", None) or []
+    )
+
+
 async def take_queued(session: Any) -> int | None:
     """Take back what Copilot queued for a session and has not started on (sent while it
     worked): how many, None when it cannot say."""

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from . import agents, caches, catalog, machine
-from .backend import COPILOT_AGENT, stop_background
+from .backend import COPILOT_AGENT, running_detached, stop_background
 from .envelope import clean_title, owner_text, sendable, sender, short, wrap
 from .events import PLUMBING_TOOLS, describe_tool
 from .provenance import LEFT_OUT, NEVER_OWNERS, managed, whose
@@ -1094,7 +1094,9 @@ class Workers:
                 if row["status"] == "working" or self.states[session_id].held:
                     with suppress(Exception):
                         await session.abort()
-                    await stop_background(session)
+                # What it left running ends with it: one it started detached too (a dev server:
+                # bug bash WK15, it outlived Close), as a Codex worker's ends with its process.
+                await stop_background(session)
                 with suppress(Exception):
                     await session.disconnect()
         self.states[session_id].busy = False
@@ -2207,7 +2209,8 @@ class Workers:
         """Workers quiet for a while let go of their Copilot session: the MCP servers it
         started and its memory in Copilot are freed. Their next message resumes it as it was.
         Not one in a turn (or waiting in one for the owner), nor one with a command still
-        running in its shells (a server it started, say), nor one open in a terminal."""
+        running in its shells (a server it started, say, detached too: its Close ends it, bug
+        bash WK15), nor one open in a terminal."""
         moment = time.time() if moment is None else moment
         released = []
         for row in self.store.open_sessions(WORKER):
@@ -2225,6 +2228,7 @@ class Workers:
                     (row["id"],),
                 )
                 or keeps_process(self.states.handle(row["id"]))
+                or await running_detached(self.states.handle(row["id"]))
             ):
                 continue
             await self.runtime.detach(row["id"])

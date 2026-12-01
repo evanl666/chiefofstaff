@@ -4518,6 +4518,31 @@ async def test_links_a_task_reported_stay_on_it_and_links_it_was_given_are_told_
     assert baseline in shown["given_links"], "another run of the same DAG: given"
 
 
+async def test_close_and_chief_of_staffs_stop_end_what_a_worker_left_running_detached(harness):
+    """Bug bash WK15: a dev server a worker started detached (as it is told to) outlived Close of
+    the idle worker, and Chief of Staff's own stop, with nothing tracking it. A worker keeps its
+    session while such a command runs (not let go of when quiet), and Close, or Chief of
+    Staff's stop, ends it, as Stop does, and as a Codex worker's end with its process."""
+    runtime = await harness.connect()
+    served = []
+    for title in ("Serve the site", "Serve the docs"):
+        worker = await spawn(runtime, harness.router_id, title)
+        session = harness.session(worker)
+        session.background, session.detached = {"0": "running"}, {"0"}
+        await call_tool(runtime, "report", worker, status="done", summary="Serving on 8000.")
+        session.emit("session.idle")
+        await settle(runtime)
+        assert not runtime.states[worker].held, "a detached command holds no turn's end"
+        served.append((worker, session))
+    assert await runtime.workers.release_idle(time.time() + 3600) == [], "kept while it runs"
+    (closed, closing), (_, stopping) = served
+    await runtime.workers.close(closed)
+    assert closing.background == {"0": "cancelled"}
+    assert stopping.background == {"0": "running"}, "another worker's is its own"
+    await runtime.stop()
+    assert stopping.background == {"0": "cancelled"}
+
+
 async def test_a_stop_cancels_what_it_left_running_and_go_on_steers_in(harness):
     """Bug bash 2: stopped while a command it left running in the background was pending,
     Copilot kept the session busy and held the owner's Go on until that command ended (and the

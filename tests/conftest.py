@@ -200,12 +200,19 @@ class FakeSession:
             self.logins.append(request.server_name)
             return SimpleNamespace(authorization_url=self.login_url)
 
-        # Copilot's background tasks (a command a turn left running): id -> status.
+        # Copilot's background tasks (a command a turn left running): id -> status; those
+        # started detached (bash with detach: a dev server), which hold no turn's end.
         self.background: dict[str, str] = {}
+        self.detached: set[str] = set()
 
         async def listed():
             return SimpleNamespace(
-                tasks=[SimpleNamespace(id=k, status=v) for k, v in self.background.items()]
+                tasks=[
+                    SimpleNamespace(id=k, status=v, attachment_mode="detached")
+                    if k in self.detached
+                    else SimpleNamespace(id=k, status=v)
+                    for k, v in self.background.items()
+                ]
             )
 
         async def cancel(request):
