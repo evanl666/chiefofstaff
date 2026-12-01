@@ -2161,6 +2161,30 @@ async def test_a_router_turn_offline_keeps_the_message_until_the_connection_is_b
     assert note["text"] == "Connection back: your message went out." and note["meta"]["resolved"]
 
 
+async def test_the_connection_counts_as_back_once_its_server_answers_anything(monkeypatch):
+    """What the offline Router's wait looks at (Delivery.reachable): any answer, a 404 too; none
+    (nothing listens, a proxy that refuses) is down still."""
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        assert await delivery_module.reachable(f"http://127.0.0.1:{port}")
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert not await delivery_module.reachable(f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    assert not await delivery_module.reachable("https://api.githubcopilot.com")
+
+
 async def test_the_router_rotates_when_its_context_grows(harness):
     runtime = await harness.connect()
     router_id = harness.router_id

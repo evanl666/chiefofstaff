@@ -110,7 +110,7 @@ async def reachable(url: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=OFFLINE_TIMEOUT) as client:
             await client.head(url)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False
     return True
 
