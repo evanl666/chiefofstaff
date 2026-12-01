@@ -1053,6 +1053,20 @@ class Drafts:
                         task["status"] == "done" and ended >= recent
                     ):
                         return worker, task
+        # A worker's reply there waiting on its card: one without Slack access follows no thread,
+        # its reply to a message the owner handed over is that card (Tools.handed_reply). Never
+        # a second reply beside it, sent at once (SET-02).
+        for other in self.store.drafts("pending"):
+            worker = self.store.find_session(other["session_id"])
+            task = self.runtime.tasks.find(other["target"].get("task_id") or "")
+            if (
+                other["kind"] == "slack"
+                and worker
+                and worker["role"] == WORKER
+                and task
+                and self.same_conversation(draft["target"], other["target"])
+            ):
+                return worker, task
         return None
 
     async def settle_others(self, draft: dict, sent: bool) -> list[str]:

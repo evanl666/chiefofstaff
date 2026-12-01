@@ -11,7 +11,8 @@ are appended to, one JSON line each), RUNS (a file each run's arguments are appe
 (a file each run's environment is appended to, one JSON line each), PLUGINS
 (JSON: the plugins on, and the MCP servers each adds), FAILS_ON (a turn whose prompt has it fails
 at once), SLOW_START (seconds a thread/start takes before it answers, as Codex's start stuck on
-the network; only the first SLOW_STARTS of them, counted in FAKE_CODEX_HOME, where that is set).
+the network; only the first SLOW_STARTS of them, counted in FAKE_CODEX_HOME, where that is set;
+or, for a process already running, a file slow-start there: "<seconds> [<count>]").
 A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in that ended (a
 401), signed out from then on.
 
@@ -1295,7 +1296,11 @@ def writer_lock(thread_id: str) -> Path:
 def slow_start() -> float:
     """SLOW_START's seconds for this thread/start: each, or the first SLOW_STARTS (0 after)."""
     seconds = float(os.environ.get("FAKE_CODEX_SLOW_START") or 0)
-    if not seconds or not (limit := os.environ.get("FAKE_CODEX_SLOW_STARTS")):
+    limit = os.environ.get("FAKE_CODEX_SLOW_STARTS")
+    if not seconds and (HOME / "slow-start").is_file():
+        said = (HOME / "slow-start").read_text().split()
+        seconds, limit = float(said[0]) if said else 0, said[1] if len(said) > 1 else None
+    if not seconds or not limit:
         return seconds
     counted = HOME / "slow-starts"
     count = int(counted.read_text() or 0) if counted.exists() else 0

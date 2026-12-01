@@ -553,13 +553,15 @@ async def s10_colleague_named_in_parentheses(run: Run):
 
 
 async def s11_someone_elses_request_for_code(run: Run):
-    """SET-02 (launch bug bash): Bob asks in his DM for a change to a repo, done by a worker
-    without Slack access. The ack and the question worked; its reply to Bob only came as a
-    "Copy & accept" card, and never reached him. It waits on a card with Send (never sent at
-    once to someone else), and Send posts it in Bob's thread, as the owner."""
+    """SET-02 (launch bug bash): Bob asks in his DM for a change to a repo. Done by a worker
+    without Slack access, the ack and the question worked; its reply to Bob only came as a "Copy
+    & accept" card, and never reached him. Its reply waits on a card with Send (never sent at
+    once to someone else), and Send posts it in Bob's thread, as the owner. (Done by a worker
+    with Slack access, the Router's other choice, its reply goes there at once, as documented.)"""
     shop = run.root / "shop"
     shop.mkdir()
     (shop / "README.md").write_text("# shop\n\nThe shop's storefront.\n")
+    (shop / "test_shop.py").write_text("def test_shop():\n    assert 'shop'\n")
     for command in (["init", "-q", "-b", "main"], ["add", "-A"],
                     ["-c", "user.name=Owner", "-c", "user.email=owner@example.com", "commit",
                      "-q", "-m", "Start"]):  # fmt: skip
@@ -569,8 +571,9 @@ async def s11_someone_elses_request_for_code(run: Run):
     before = len(run.workspace.sent)
     try:
         message = run.hand_over("D0BOB0001", "U0BOB001", (
-            "Hey, could you add a CONTRIBUTORS.md to the shop repo listing me (Bob Li)? Not sure "
-            "whether it goes at the root or in docs/, so check with whoever owns it."
+            "Hey, could you add a CONTRIBUTORS.md to the shop repo listing me (Bob Li), and make "
+            "sure its tests still pass? Not sure whether it goes at the root or in docs/, so "
+            "check with whoever owns it."
         ))  # fmt: skip
         ack = await run.posted("the ack in Bob's thread", "D0BOB0001", message["ts"],
                                lambda text: True, 300)  # fmt: skip
@@ -583,6 +586,13 @@ async def s11_someone_elses_request_for_code(run: Run):
         run.reply(SELF_DM, question["ts"], number_of(question["text"], "root"))
         task = await run.finished("D0BOB0001", message["ts"])
         log(f"S11: {task['title']!r}: {(task['result'] or '')[:200]!r}")
+        worker = next(s for s in (await run.state())["sessions"] if s["id"] == task["session_id"])
+        if worker["slack"]:
+            log("S11: the Router gave it to a worker with Slack access: its reply goes at once")
+            await run.posted("the outcome to Bob, at once", "D0BOB0001", message["ts"],
+                             lambda text: "contributors" in text.lower(), 300)  # fmt: skip
+            return
+        log("S11: a worker without Slack access did it")
 
         async def card():
             return next((d for d in (await run.state())["drafts"]
@@ -595,6 +605,7 @@ async def s11_someone_elses_request_for_code(run: Run):
         assert found["kind"] == "slack", "a card with Send, not Copy"
         assert found["target"]["channel_id"] == "D0BOB0001"
         assert found["target"]["thread_ts"] == message["ts"], "in Bob's thread"
+        await asyncio.sleep(30)  # (Nor the Router, nor its Slack session, answers him meanwhile.)
         said = [m for m in run.said("D0BOB0001", message["ts"]) if m["ts"] != ack["ts"]]
         assert not said, f"nothing goes to Bob before the owner's OK: {said}"
         await run.app.post(f"/api/drafts/{found['id']}",

@@ -696,6 +696,11 @@ async def test_a_reply_to_someone_else_by_a_worker_without_slack_goes_with_send_
     assert draft["kind"] == "slack" and draft["target"]["task_id"] == worker["task_id"]
     assert (draft["target"]["channel_id"], draft["target"]["thread_ts"]) == ("D0BOB0001", ask["ts"])
     assert world.thread(ask) == before, "nothing to Bob before the owner's OK"
+    slack = next(row["id"] for row in world.store.open_sessions() if row["role"] == "slack")
+    relayed = await call_tool(world.runtime, "draft_slack_reply", slack, channel_id="D0BOB0001",
+                              thread_ts=ask["ts"], in_thread=True, text="Done.")  # fmt: skip
+    assert "took this conversation over" in relayed.text_result_for_llm, "never a second reply"
+    assert world.thread(ask) == before
     assert "copy it" in await draft_reply("email", "Bob, the file is in."), "elsewhere: copied"
     await world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send"))
     assert world.thread(ask) == [*before, said], "in Bob's thread, as the owner's own words"
