@@ -36,6 +36,9 @@ Five ready-made watches, each added in one click.
   repository's open PRs, CI and changelog, weekdays at 4:00 PM) and *New issues on your repos*.
   Each says what it checks, when it runs, what it does and what it needs; *Run now* runs a report.
   None sends anything in your name: reports and notes are for you only, in Home's chat.
+- **Settings opened again right after a save shows what you saved.** A state read the page had
+  asked for before the save, answered after it, took the save's place: a watch just added was
+  missing when Settings was reopened (nothing was lost on the server).
 
 New work moves on before an agent's plan runs out.
 

@@ -1469,7 +1469,8 @@ which runs from the record whatever they say).
   back, so a message counts once it has waited that long and is still unanswered. *Standup* and
   *Release readiness* are reports: *Watch for you* writes one at its time (or as soon after it as
   Chief of Staff runs that day), once a weekday, and whenever you click *Run now*, which doesn't
-  take that day's scheduled run; it hands each in with `report_watch`. A report due and scans due
+  take that day's scheduled run; it hands each in with `report_watch`. One added, or given
+  another time, after its time that day starts at its next one. A report due and scans due
   take turns, so long scans don't hold a report back, nor reports the scans. Editing a watch's
   words doesn't run it again. *Unreviewed agent work* needs no agent: Chief of Staff reads its own
   record.

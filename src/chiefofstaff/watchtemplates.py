@@ -154,13 +154,17 @@ def filled(template: Template, store: Store) -> Watch:
     )  # fmt: skip
 
 
-def report_due(watch: Watch, ran_on: str, moment: datetime) -> bool:
+def report_due(watch: Watch, ran_on: str, moment: datetime, timed: float = 0) -> bool:
     """A report watch runs once each weekday, at its time or as soon after it as Chief of Staff
-    runs that day (`ran_on`: the day it last ran, ISO)."""
+    runs that day (`ran_on`: the day it last ran, ISO); not for a time that had passed when it
+    was added or given that time (`timed`, seconds): that report starts at its next one."""
     if not watch.enabled or kind(watch) != "report" or not watch.at:
         return False
     local = moment.astimezone()
     if local.weekday() >= 5 or local.strftime("%H:%M") < watch.at:
+        return False
+    hour, minute = map(int, watch.at.split(":"))
+    if timed > local.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp():
         return False
     return ran_on != local.date().isoformat()
 

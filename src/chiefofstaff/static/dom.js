@@ -115,6 +115,10 @@ export function whenNearScreen(node, callback) {
   watching.set(node, callback);
   nearScreen.observe(node);
 }
+// How many answers with the whole state (a snapshot) the page's own changes got back: a state
+// read asked for before one of them came back may be older than it (state.js loadState).
+let written = 0;
+export const writes = () => written;
 export async function api(path, { method = "GET", body } = {}) {
   const init = { method, headers: { "X-Chief-Key": launchKey() }, credentials: "omit" };
   if (body !== undefined) {
@@ -139,6 +143,7 @@ export async function api(path, { method = "GET", body } = {}) {
     // `answered`: the server said no (not a connection cut off before its answer).
     throw Object.assign(new Error(errorText(data, response.status)), { fields, anyway: data.anyway || "", fresh: data.fresh || "", changed: Boolean(data.changed), answered: true });
   }
+  if (method !== "GET" && data && typeof data === "object" && "settings" in data) written += 1;
   return data;
 }
 // Secondary actions behind "⋯" (or behind a named button, `text`): items are { text, onclick,

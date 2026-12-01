@@ -1,6 +1,6 @@
 // What the page knows, and the server events that keep it current.
 
-import { $, api, toast, withKey } from "./dom.js";
+import { $, api, toast, withKey, writes } from "./dom.js";
 import { firstLine, shorten } from "./text.js";
 import { renderOthers, renderSidebar } from "./sidebar.js";
 import { appendMessages, PAGE, refreshChips, renderHeader, replaceMessage, select, showDeliveries, showRouterChat, updateDraftRecords, updateWorkingLine } from "./session.js";
@@ -132,7 +132,15 @@ export function noteDelivery(message) {
 export const latestDelivery = (sessionId, since = 0) => (deliveries.get(sessionId) || []).filter((item) => item.at >= since && item.kind === "owner").pop() || null;
 // `again`: after the event stream was away (resync), what the index says is read again too.
 export async function loadState(again = false) {
+  const asked = writes();
   const data = await api("/api/state");
+  // Asked for before a change of the page's came back (Settings saved, say), it may be older
+  // than what the page has from that change: it keeps that, and reads again (else Settings,
+  // opened again, showed the watches as they were before the save).
+  if (state.snapshot && writes() !== asked) {
+    scheduleReload();
+    return;
+  }
   const first = !state.snapshot;
   const router = routerId();
   data.tasks = (data.tasks || []).map(withTexts);

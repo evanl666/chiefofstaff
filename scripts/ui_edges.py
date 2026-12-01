@@ -6647,7 +6647,7 @@ async def main():
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
                           round_slack_threads, round_watch_templates,
-                          round_usage_plans):  # fmt: skip
+                          round_usage_plans, round_settings_after_save):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -16860,6 +16860,9 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
 
     store = runtime.store
     router = store.get("router_id")
+    # Watch for you's clock: a weekday's 17:11 (the release gate's), after every time set here,
+    # whatever time this runs at (its rounds run every minute meanwhile).
+    runtime.connector.clock = lambda: datetime(2026, 11, 30, 17, 11).astimezone()
     # Watch for you free (an earlier round's scan never ends on the fake Copilot), and what the
     # change below tells the Router told before a first run's Router takes its place.
     if row := runtime.connector.session():
@@ -16976,6 +16979,13 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     saved = {watch.template: watch for watch in store.settings().watches}
     assert saved["standup"].at == "10:15" and saved["unreviewed"].waited == 24, saved
     assert "owner/name" not in saved["release"].what, saved["release"]
+    # 0.1.64's final gate: a round of Watch for you's after the save, at 17:11, started the
+    # Standup set to 10:15 a moment before (as one it had missed), so Run now waited. A time
+    # that had passed when it was set starts at its next one.
+    await runtime.connector.tick()
+    await settle(runtime)
+    running = (runtime.connector.view().get("reports") or {}).get(saved["standup"].what, {})
+    assert not running.get("running"), running
     log("settings: a ready-made watch in one line; Details: what it checks, does, needs; its time")
 
     # Run now: the report comes to Home only, with Copy.
@@ -17056,7 +17066,81 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     back = store.settings().model_copy(update={"watches": old.watches})
     store.save_settings(back)
     await runtime.settings_changed(store.settings(), back)
+    del runtime.connector.clock
     log("a watch of a kind a newer version made waits, saying so; Save keeps it as it was")
+
+
+async def round_settings_after_save(runtime, browser, failures: list[str]):
+    """0.1.64's final gate (and v0.1.63 alike): a state read asked for before Settings was
+    saved, and answered after, replaced what the page had from the save: Settings, opened again,
+    showed the watches as they were before it (a watch just added gone). Such a read is set
+    aside now, and read again. Save from the dialog as it showed them put nothing back either
+    way (the server keeps what changed since the page's `base`): checked too."""
+    store = runtime.store
+    old = store.settings()
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    stale: list = []
+    later: list = []
+    release = asyncio.Event()
+
+    async def hold(route):
+        if route.request.method != "GET":
+            await route.continue_()
+            return
+        if not stale:
+            answer = await route.fetch()  # As the server has it now, before the save.
+            stale.append(answer)
+            await release.wait()
+            await route.fulfill(response=answer)
+            return
+        later.append(route)  # Every read after it waits, so nothing newer comes meanwhile.
+
+    try:
+        await page.route("**/api/state", hold)
+        runtime.publish_state()  # A state event: the page reads the state, held.
+        for _ in range(200):
+            if stale:
+                break
+            await asyncio.sleep(0.05)
+        assert stale, "no state read was made"
+        dialog = page.locator("#settings-dialog")
+        await page.locator("#settings-button").click()
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        await dialog.locator("#watch-add").click()
+        await dialog.locator("#watch-list li .what").last.fill("Mail from Acme legal")
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(dialog).to_be_hidden()
+        assert "Mail from Acme legal" in [w.what for w in store.settings().watches]
+        release.set()  # The read from before the save lands now.
+        await page.wait_for_timeout(500)
+        await page.locator("#settings-button").click()
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        shown = await dialog.locator("#watch-list li .what").evaluate_all(
+            "nodes => nodes.map((node) => node.value)"
+        )
+        assert "Mail from Acme legal" in shown, shown
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(dialog).to_be_hidden()
+        assert "Mail from Acme legal" in [w.what for w in store.settings().watches]
+        assert not errors, errors
+    finally:
+        release.set()
+        for route in later:
+            with contextlib.suppress(Exception):
+                await route.continue_()
+        await page.unroute("**/api/state")
+        await context.close()
+        current = store.settings()
+        store.save_settings(old)
+        await runtime.settings_changed(current, old)
+    log("Settings after a save: a state read older than the save does not take its place")
 
 
 if __name__ == "__main__":

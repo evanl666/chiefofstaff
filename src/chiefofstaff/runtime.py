@@ -12972,6 +12972,8 @@ class Runtime:
     async def settings_changed(self, old: Settings, new: Settings) -> list[str]:
         """Returns why each worker it stopped stopped (another agent's, made ineligible)."""
         stopped: list[str] = []
+        if old.watches != new.watches:
+            self.connector.schedules_changed(old.watches, new.watches)
         if (old.proactive, old.paused) != (new.proactive, new.paused):
             await self.shepherd.settings_changed(old, new)
         if old.proactive != new.proactive:

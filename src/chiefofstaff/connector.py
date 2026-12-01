@@ -1321,10 +1321,31 @@ class Connector:
         for watch in self.store.settings().watches:
             if watchtemplates.kind(watch) != "report":
                 continue
-            slot = self.store.get(f"watchslot:{self.report_key(watch)}") or ""
-            if watchtemplates.report_due(watch, slot, moment):
+            key = self.report_key(watch)
+            slot = self.store.get(f"watchslot:{key}") or ""
+            timed = float(self.store.get(f"watchtimed:{key}") or 0)
+            if watchtemplates.report_due(watch, slot, moment, timed):
                 return watch
         return None
+
+    def schedules_changed(self, old: list[Watch], new: list[Watch]):
+        """A report added, or given another time, in a save: when (on its clock), so that a
+        time that had passed then is not run for that day (watchtemplates.report_due)."""
+
+        def times(watches: list[Watch]) -> dict[str, str]:
+            seen: dict[str, int] = {}
+            found = {}
+            for watch in watches:
+                if watchtemplates.kind(watch) == "report":
+                    place = seen[watch.template] = seen.get(watch.template, 0) + 1
+                    found[watch.template + (f":{place}" if place > 1 else "")] = watch.at
+            return found
+
+        before, after = times(old), times(new)
+        moment = str(self.clock().timestamp())
+        for key, at in after.items():
+            if before.get(key) != at:
+                self.store.set(f"watchtimed:{key}", moment)
 
     async def report(self, watch: Watch, by_owner: bool = False):
         """Run a report watch once: the connector writes it from its tools (and, for a
