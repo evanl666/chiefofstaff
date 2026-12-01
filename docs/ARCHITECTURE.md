@@ -142,9 +142,10 @@ agent, goes through them before the worker's mode is looked at.
   keys, network limited to GitHub for Slack readers. Folder settings a worker writes (hooks, MCP
   servers) don't load without the owner's word (`settings_guard.py`).
 
-Only Chief of Staff sends as the owner, and only what the owner approved: Slack replies
-(`drafts.py`), reviews, and what *Prepared for you* publishes (`publish.py`, journaled in
-`control.py`).
+Only Chief of Staff sends as the owner, and only what the owner approved or chose to have go out
+by itself: Slack replies (`drafts.py`), reviews, and what *Pull requests* publishes (`publish.py`,
+journaled in `control.py`; its checked fixes and, if the owner chose, its replies and reviews,
+with `prwork.py` for the PRs beyond a worker's own).
 
 ## Connectors
 

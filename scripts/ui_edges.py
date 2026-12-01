@@ -15137,6 +15137,18 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         assert handed == ["github:acme/web#117"], handed
         log("Home's section: a follow-up (Draft follow-up, Dismiss), three rows, All found, Fix it")
 
+        # Usage says what its work on its own spent today, against its cap.
+        runtime.shepherd.day_credits = 100
+        runtime.shepherd.publish()
+        await page.locator("#usage-button").click()
+        await expect(page.locator("#usage-total .prs-spent")).to_have_text(
+            re.compile(r"^Pull requests, on their own: \d+\.\d of 100 credits today$")
+        )
+        await page.keyboard.press("Escape")
+        runtime.shepherd.day_credits = 0
+        runtime.shepherd.publish()
+        log("Usage: Pull requests' day against its cap")
+
         # A fix that waits for the owner: Request changes… and back, then Push.
         row = page.locator("#needs .card.task", has_text="Fix the login timeout")
         await row.get_by_role("button", name="Review fix").click()

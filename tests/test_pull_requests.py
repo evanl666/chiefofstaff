@@ -519,3 +519,29 @@ def test_the_settings_an_earlier_version_reads_are_all_still_saved():
     for key in ("proactive", "proactive_worker_prs", "proactive_my_prs", "proactive_levels",
                 "proactive_budget", "step_hosts", "proactive_repos"):  # fmt: skip
         assert key in saved
+
+
+async def test_what_its_own_workers_spend_counts_against_the_days_cap(harness):
+    """A review it started on its own spends from the day's cap (its fix attempts count in
+    their own ledger, never twice); one the owner clicked for (a follow-up) does not."""
+    runtime = await harness.connect()
+    store = runtime.store
+    for task_id, itself in (("tauto", True), ("tclick", False)):
+        store.execute(
+            "INSERT INTO runs(id, task_id, session_id, status, reason, started_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (f"r-{task_id}", task_id, "s", "done", "", "2026-12-01T00:00:00+00:00"),
+        )
+        store.execute(
+            "INSERT INTO runs(id, task_id, session_id, status, reason, started_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (f"rs-{task_id}", task_id, "s", "done", "shepherd:fix-ci", "2026-12-01T00:00:00+00:00"),
+        )
+        store.set(f"prtask:{task_id}", json.dumps({"target": "x", "itself": itself, "at": 0}))
+        for run in (f"r-{task_id}", f"rs-{task_id}"):
+            store.record_usage("s", "worker", "m", 7.0, 1.0, 10, 10, run_id=run)
+    assert prw().spent_today(runtime.shepherd) == 7.0
+    assert runtime.shepherd.budget() == 93.0
+    # A week on, its mark goes.
+    prw().prune(runtime.shepherd)
+    assert not store.items("prtask:")
