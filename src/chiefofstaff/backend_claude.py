@@ -1660,6 +1660,10 @@ class ClaudeWorker:
         said = "\n".join(self.stderr)
         if "is already in use" in said:
             return SessionInUseError(f"Claude already has session {self.session_id}.")
+        if self.resume and "No conversation found with session ID" in said:
+            return NoConversationError(
+                f"Claude Code could not start this worker: it has no conversation {self.session_id}"
+            )
         if isinstance(exc, RuntimeError) and not type(exc).__module__.startswith("claude_agent"):
             return exc
         last = next((line for line in reversed(self.stderr) if line.strip()), "")
@@ -3563,6 +3567,14 @@ class ClaudeWorker:
 
 class SessionInUseError(RuntimeError):
     """A session Claude already has (made before, its making not recorded): resumed instead."""
+
+
+class NoConversationError(RuntimeError):
+    """A session resumed that Claude has no conversation of: its process ended before Claude
+    wrote any of it (killed while starting, bug bash RA-1). Nothing of it reached Claude: a
+    fresh one goes on in its place (Runtime.open_live)."""
+
+    never_made = True
 
 
 STOP_SECONDS = 40.0

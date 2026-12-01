@@ -7750,6 +7750,10 @@ class Runtime:
             elif agent != COPILOT_AGENT:
                 # It took the id it was given (Claude's): made, as made() reads an agent's row.
                 self.store.set(f"copilot:{row['id']}", copilot_id)
+            if agent != COPILOT_AGENT and row["role"] == WORKER:
+                # What this conversation is given starts after this (given_afresh: a helper's
+                # rerun is a fresh one, its earlier runs' messages kept in its timeline).
+                self.store.set(f"born:{row['id']}", self.store.get(f"sent:{row['id']}") or "0")
             if rerun:
                 self.store.delete(f"rerun:{row['id']}")
             if agent == COPILOT_AGENT:
@@ -7779,7 +7783,15 @@ class Runtime:
                     ) from None
                 if agent == COPILOT_AGENT and compat.mismatch(exc):
                     return await self.continue_fresh(row, copilot_id, exc)
-                if not self.store.get(f"fresh:{copilot_id}"):
+                # A worker's conversation its agent never kept (never_made): made afresh. Not a
+                # role's (Router, Watchdog, Slack: renewed with a handover, role_session).
+                born = self.store.get(f"born:{row['id']}")
+                never = (
+                    bool(getattr(exc, "never_made", False))
+                    and row["role"] == WORKER
+                    and born is not None
+                )
+                if not never and not self.store.get(f"fresh:{copilot_id}"):
                     raise
                 session = await self.without_unsupported_effort(
                     row,
@@ -7788,6 +7800,8 @@ class Runtime:
                         session_id=copilot_id, name=name, **tuned
                     ),
                 )
+                if never:
+                    self.given_afresh(row["id"], int(born or 0))
         if self.connection(agent)[1] != connection:
             # Its backend reconnected meanwhile: this session belongs to the old connection.
             with suppress(Exception):
@@ -7827,6 +7841,20 @@ class Runtime:
             await self.workers.import_history(row, session)
         self.publish_session(self.store.session(session_id))
         return session
+
+    def given_afresh(self, session_id: str, born: int):
+        """A worker's agent never kept its conversation (its process ended while starting,
+        before it wrote any: bug bash RA-1), and a fresh one took its place: what was sent to
+        that conversation (after `born`, the mark as it was made) goes to it again, its task
+        with it, with its next message; a turn of it cut short gives it all from there
+        (Delivery.settle_cut). Never what earlier conversations had."""
+        logger.warning("%s had no conversation to resume: a fresh one goes on.", session_id)
+        if record := self.delivery.cut_record(session_id):
+            self.store.set(f"cutshort:{session_id}", json.dumps({**record, "after": born}))
+            return
+        if int(self.store.get(f"sent:{session_id}") or 0) > born:
+            self.store.set(f"sent:{session_id}", str(born))
+            self.delivery.publish_delivery(session_id, self.store.prompts(session_id, after=born))
 
     def too_large(self, session_id: str) -> bool:
         """Whether its Copilot session is too large for Copilot to reopen here (once its resume

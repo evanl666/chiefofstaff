@@ -5,11 +5,13 @@ real supervisor; its version's check is the passing one (test_backend_claude.py 
 itself)."""
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1814,5 +1816,154 @@ async def test_its_models_are_the_aliases_and_the_exact_models_they_stand_for_to
         process.read_back({**process.initialized, "models": [{"value": "check-only"}]})
         runtime.agent_models_cache.clear()
         assert [m["id"] for m in await runtime.agent_models("claude")][:2] == ["default", "opus"]
+    finally:
+        await runtime.stop()
+
+
+def starting(runtime, worker: str, before=None):
+    """Its Claude process as its turn starts (not `before`, one killed already), else None."""
+    session = runtime.states.handle(worker)
+    process = getattr(session, "worker", None)
+    if process is None or process is before or not (process.starting or process.turn):
+        return None
+    return process
+
+
+async def killed_while_starting(runtime, worker: str, over=lambda: False, before=None):
+    """Its Claude process (and what runs under it) killed as its first prompt waits its turn in
+    Claude's queue: before Claude wrote anything of its conversation (FAKE_CLAUDE_SAVES_LATE).
+    Not `before` (killed already), nor once it is `over` (failed: none starts). The process."""
+    await until(lambda: starting(runtime, worker, before) or over(), 30)
+    if over():
+        return None
+    process = starting(runtime, worker, before)
+    for _ in range(20):  # (A loaded machine's `ps` can come back empty.)
+        if pids := await asyncio.to_thread(process.processes):
+            break
+        await asyncio.sleep(0.1)
+    assert pids
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    return process
+
+
+@pytest.mark.parametrize("how", ["restart", "retry"])
+async def test_a_claude_worker_killed_while_starting_starts_afresh_with_its_task(
+    tmp_path, claude_on_path, monkeypatch, how
+):
+    """Bug bash RA-1: under load, a Claude worker killed while still starting (before Claude
+    wrote its conversation) was resumed into a conversation Claude never had ("No conversation
+    found with session ID"), and failed; Retry failed the same way, for ever. One whose
+    conversation was never made starts a fresh one, given what it was sent (its task with it):
+    as it is started again, or (killed twice: it failed) on Retry."""
+    monkeypatch.setenv("FAKE_CLAUDE_SAVES_LATE", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "3")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        result = await spawn_on(harness, runtime, title="Fix it", agent="claude",
+                                instructions="Report done: Fixed it.")  # fmt: skip
+        worker, task = result["session_id"], result["task_id"]
+        first = await killed_while_starting(runtime, worker)
+
+        def failed() -> bool:
+            return harness.store.session(worker)["status"] == "failed"
+
+        if how == "retry":
+            # Killed again as it starts once more: it fails (never a loop of starts).
+            await killed_while_starting(runtime, worker, failed, first)
+            await until(failed, 30)
+            assert runtime.tasks.get(task)["status"] == "failed"
+            monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "0")
+            await runtime.task_actions.retry(task)
+        await until(lambda: runtime.tasks.get(task)["status"] == "review", 60)
+        assert runtime.tasks.get(task)["result"] == "Fixed it."
+        said = [text for kind, text in harness.kinds(worker) if kind in {"error", "notice"}]
+        assert not [text for text in said if "No conversation found" in text], said
+    finally:
+        await runtime.stop()
+
+
+# A new Router's handover: what it knew, the owner's words quoted (not given to answer again).
+HANDOVER = re.compile(r'<message from="system" type="handover">.*?</message>', re.DOTALL)
+
+
+def given_claude(log: Path, text: str) -> int:
+    """How many messages to Claude (any process of it) gave these words (not as quoted in a
+    handover)."""
+    if not log.exists():
+        return 0
+    found = 0
+    for line in log.read_text().splitlines():
+        content = (json.loads(line).get("message") or {}).get("content") or ""
+        if not isinstance(content, str):
+            content = " ".join(str(part.get("text") or "") for part in content)
+        found += text in HANDOVER.sub("", content)
+    return found
+
+
+async def test_a_role_on_claude_killed_before_its_first_message_is_renewed_given_only_what_is_new(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Code review of RA-1: the Router moved to Claude (a fresh conversation there), its process
+    killed before its first message reached it; the owner's next message then gave Claude every
+    message the Router ever had ("OLD-REQUEST…", handled on Copilot long before). A role switches
+    conversations and keeps what the earlier ones had: one Claude never kept is renewed (a fresh
+    one, with its handover), as before, given only what is new."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_SAVES_LATE", "1")
+    harness, runtime = await started(tmp_path)
+    router = harness.router_id
+    try:
+        await runtime.owner_send(router, "OLD-REQUEST-ALREADY-HANDLED")
+        harness.session(router).emit("session.idle")
+        await settle(runtime)
+        await saved(runtime, {"claude": {"enabled": True}, "roles": {"router": "claude"}})
+        assert runtime.agent(router) == "claude"
+        await until(lambda: getattr(runtime.states.handle(router), "worker", None), 30)
+        process = runtime.states.handle(router).worker
+        for pid in await asyncio.to_thread(process.processes):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        await until(lambda: runtime.states.handle(router) is None, 30)
+        await runtime.owner_send(router, "Hello NEW: reply with just: fresh")
+        await until(lambda: ("assistant", "fresh") in harness.kinds(router), 60)
+        assert given_claude(log, "Hello NEW") == 1
+        assert given_claude(log, "OLD-REQUEST-ALREADY-HANDLED") == 0
+        assert any("a fresh one took over" in text for _, text in harness.kinds(router))
+    finally:
+        await runtime.stop()
+
+
+async def test_a_helper_rerun_on_claude_killed_while_starting_is_given_only_this_run(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Code review of RA-1: a helper's run again is a fresh conversation of its own, its earlier
+    runs' messages kept in its timeline; killed before Claude kept any of it, it was given them
+    all again. Only what went to that conversation goes again."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_SAVES_LATE", "1")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}, "roles": {"helpers": "claude"}})
+        first = await runtime.toolset.start_special(
+            "learner", "Learn how you work", "FIRST-RUN: reply with just: ok"
+        )
+        helper = first["session_id"]
+        assert runtime.agent(helper) == "claude"
+        await until(lambda: harness.store.session(helper)["closed_at"], 60)
+        assert given_claude(log, "FIRST-RUN") == 1
+        monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "3")
+        second = await runtime.toolset.start_special(
+            "learner", "Learn how you work", "SECOND-RUN: reply with just: second"
+        )
+        assert second["session_id"] == helper
+        await killed_while_starting(runtime, helper)
+        await until(lambda: given_claude(log, "SECOND-RUN") >= 2, 60)
+        await until(lambda: runtime.tasks.get(second["task_id"])["status"] == "done", 60)
+        assert given_claude(log, "FIRST-RUN") == 1, "never its earlier run's"
     finally:
         await runtime.stop()
