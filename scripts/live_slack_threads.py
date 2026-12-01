@@ -485,9 +485,10 @@ async def s10_colleague_named_in_parentheses(run: Run):
             "SELECT key FROM triggers WHERE key=?", f"slack-delegated:{dana['ts']}"
         )
         assert not handed, "her own reaction handed her message over"
+        # (To the owner: #deploys is then a place their reaction is read in, within seconds.)
         run.hand_over("C0DEPLOYS", "U0BOB001", (
-            "Which region should the hotfix deploy to: us-east or eu-west? Please have the "
-            "owner decide (with a decision card), then tell me here which one."
+            f"<@{OWNER}> which region should the hotfix deploy to: us-east or eu-west? Please "
+            "have the owner decide (with a decision card), then tell me here which one."
         ))  # fmt: skip
 
         async def private():
