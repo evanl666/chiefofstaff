@@ -142,9 +142,9 @@ async def test_stop_on_a_frozen_agent_acts_within_seconds_and_the_next_message_i
         await settle(runtime)
         kinds = harness.kinds(router)
         assert ("assistant", "thawed") not in kinds, "stopped, not gone on"
-        name = "Codex" if agent == "codex" else "Claude"
-        said = ("notice", f"{name} stopped answering: it starts again with the next message.")
-        assert kinds.index(said) < kinds.index(("owner", "Reply with just: nextone"))
+        # Bug bash RA-3: nothing more said after a Stop of the owner's (the next message starts
+        # it again): "stopped answering: it starts again…" under "Stopped by you." confused.
+        assert not [text for kind, text in kinds if "stopped answering" in text]
     finally:
         thawed(pids)
         await runtime.stop()

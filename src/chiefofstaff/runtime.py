@@ -2354,11 +2354,9 @@ class Runtime:
         self.turn_gone(worker)
         row = self.store.find_session(worker)
         if why == agents.FROZEN_AT_STOP and not self.stopping and row and not row["closed_at"]:
-            # Found not answering as the owner's Stop waited for it: said, and let go of, before
-            # that Stop returns, so that the next message opens a new process.
-            name = agents.display(agent)
-            line = f"{name} stopped answering: it starts again with the next message."
-            self.add_message(worker, "notice", line)
+            # Found not answering as a Stop waited for it: let go of before that Stop returns, so
+            # that the next message opens a new process. Not said (bug bash RA-3: "stopped
+            # answering: it starts again" under "Stopped by you." read as a second failure).
             sessions = self.states.take_handles([worker])
             self.background(asyncio.gather(*(s.disconnect() for s in sessions),
                                            return_exceptions=True))  # fmt: skip
