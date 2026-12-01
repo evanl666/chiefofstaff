@@ -86,6 +86,7 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     assert response.status_code == 403, "writes without a same-origin header are refused"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="git.exe: hidden by name here")
 def test_adding_a_code_folder_without_git_says_git_is_needed(app_client, tmp_path, monkeypatch):
     """Launch bug bash (NU2): with no git installed, Add on Home's "Where is your code?" got
     "Request failed (500)" and a traceback in the terminal. Now a plain sentence: git is

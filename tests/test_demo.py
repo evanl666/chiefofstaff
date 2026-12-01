@@ -257,6 +257,7 @@ def test_the_demo_says_it_first_and_leaves_no_folder_behind(tmp_path):
     assert not list(scratch.glob("chiefofstaff-demo-*")), "its temporary folder is gone"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="git.exe: hidden by name here")
 def test_the_demo_without_git_says_git_is_needed(tmp_path):
     """Launch bug bash (NU2): with no git, the demo's start ended with a traceback (its project
     is a repository). Now the same plain line as Home's: git is needed, and how to get it."""
