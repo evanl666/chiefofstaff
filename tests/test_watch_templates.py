@@ -385,3 +385,37 @@ async def test_a_report_turned_on_or_resumed_after_its_time_starts_at_the_next_o
     assert connector.report_due() is None, "resumed after 9:30: tomorrow's"
     now["at"] = datetime(2026, 12, 2, 9, 40).astimezone()
     assert connector.report_due() == standup, "on, not paused: at its time"
+
+
+async def test_a_report_that_could_not_be_made_tells_the_owner_why(tmp_path):
+    """0.1.64's final live run (WT2): Release readiness on Run now, gh unable to reach GitHub,
+    the connector handed in no text and the reason in problems: nothing reached the owner, and
+    its row said "Nothing to report". A report that couldn't be made says so, with why: on Run
+    now always, on its schedule once for the same reason. One with nothing to report stays
+    quiet."""
+    release = Watch(what="Release readiness of acme/api", template="release", at="16:00")
+    harness = Harness(tmp_path / "data", Settings(watches=[release]))
+    runtime = await harness.connect()
+    connector = runtime.connector
+    why = "gh cannot read acme/api: the sandbox's certificate isn't trusted"
+
+    async def run(by_owner: bool, **said) -> str:
+        await connector.report(release, by_owner=by_owner)
+        await settle(runtime)
+        row = connector.session()
+        told = await call_tool(runtime, "report_watch", row["id"], **said)
+        harness.session(row["id"]).emit("session.idle")
+        await settle(runtime)
+        return told.text_result_for_llm
+
+    told = await run(True, text="", problems=why)
+    assert notes(harness, "release") == [f"Release readiness couldn't be made: {why}"]
+    assert told == "Told the owner it couldn't be made, and why."
+    shown = connector.view()["reports"][release.what]
+    assert (shown["posted"], shown["made"], shown["problems"]) == (True, False, why)
+    await run(False, text="", problems=why)
+    assert len(notes(harness, "release")) == 1, "on schedule, the same reason told once"
+    await run(True, text="", problems=why)
+    assert len(notes(harness, "release")) == 2, "Run now: always"
+    assert await run(False, text="") == "Nothing shown: nothing to report."
+    assert len(notes(harness, "release")) == 2

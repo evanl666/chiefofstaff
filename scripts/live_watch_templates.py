@@ -9,8 +9,8 @@ WT1 Standup: added with one click, Run now: Watch for you writes the owner's sta
     as a Standup note; nothing is posted, the Router is told nothing.
 WT2 Release readiness of evanl666/chiefofstaff (public): Run now, with gh's read commands only:
     a report that starts "Ready to release" or "Not yet", on Home only; where gh cannot reach
-    GitHub from the sandbox (this run's Copilot home's certificate is never trusted), it says so
-    and claims nothing.
+    GitHub from the sandbox (this run's Copilot home's certificate is never trusted), the owner
+    is told so on Home (in the report, or as one that couldn't be made), and nothing is claimed.
 WT3 Replies you owe, through the company search: Bob's question of 6 hours ago is handed to the
     Router as waiting on the owner; Ann's of an hour ago is not owed yet; Carol's, which the
     owner answered, is left out; Dan's, which Slack brought already, is a note of what is owed.
@@ -185,8 +185,11 @@ async def wt2(run: Run):
     trusted = (await run.app.get("/api/state"))["sandbox"]["gh_trusted"]
     if trusted is False:
         # This run's Copilot home has its own sandbox certificate, never trusted: gh cannot reach
-        # GitHub from Watch for you's sandbox. Said so, nothing claimed (Settings says why).
-        assert re.search(r"(?i)\bgh\b", text) and not re.search(r"(?i)ready to release", text), text
+        # GitHub from Watch for you's sandbox. Said so (in its report, or as a report that
+        # couldn't be made), nothing claimed: no line that says it is ready ("I can't say
+        # whether it is ready to release" claims nothing).
+        assert re.search(r"(?i)\bgh\b|certificate|sandbox", text), text
+        assert not re.search(r"(?im)^[\s*#>_-]*ready\b", text), text
     else:
         assert re.search(r"(?i)ready to release|not yet", first), first
     await run.nothing_sent(first[:60])

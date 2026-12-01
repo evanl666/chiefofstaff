@@ -839,7 +839,7 @@ function renderWatchLasts() {
     const last = reports[row.dataset.saved] || {};
     const kind = row.classList.contains("record") ? "record" : row.classList.contains("report") ? "report" : "scan";
     said.textContent = kind === "scan" ? "" : lastWords(kind, last);
-    said.classList.toggle("error", Boolean(last.failed));
+    said.classList.toggle("error", Boolean(last.failed || (last.made === false && last.problems)));
     const run = row.querySelector(".run");
     if (!run) continue;
     // A report waits for Watch for you to be free (said on hover, and on a click); a reminder
@@ -858,6 +858,8 @@ function lastWords(kind, last) {
   if (last.running) return "Running now…";
   if (last.failed) return `Last run failed ${since(last.at)}: ${last.failed}`;
   if (!last.at) return "Not run yet";
+  // It couldn't be made (a tool missing, no access): why, as the owner was told on Home.
+  if (last.made === false && last.problems) return `Couldn't make it ${since(last.at)}: ${last.problems}`;
   return `${last.posted ? "Posted to you" : "Nothing to report"} ${since(last.at)}${last.problems ? ` · ${last.problems}` : ""}`;
 }
 // The ready-made watches not added yet, each one click away.
