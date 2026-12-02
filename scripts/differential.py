@@ -1526,8 +1526,9 @@ SLACK_THREADS_ALWAYS = [
     ),
     Allow(
         "the Router's `ack` for a task on a message the owner handed over (spawn_worker, "
-        "message_session)",
-        data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack$",
+        "message_session; 0.1.65: posted at once only in the owner's own thread, said in its "
+        "description)",
+        data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack(?:\.description)?$",
     ),
     Allow(
         "Watch only these channels, set by CHIEFOFSTAFF_SLACK_CHANNELS: none, in the state",
