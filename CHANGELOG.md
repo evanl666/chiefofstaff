@@ -13,6 +13,11 @@
   instead. Even then a fix that changes tests or CI, or a PR someone without write access wrote
   on, waits for your OK, with its replies. A reply saying it's fixed goes only after the fix is
   on the PR, and never twice. Replies never say they were drafted with AI.
+- **Edit the PR itself.** Change its title or description, add labels or request reviewers.
+  The same publication mode covers the changes and their reply: one confirmation for the plan,
+  or no extra prompt in Automatic. These actions don't give a worker general GitHub write access.
+- When a successful PR create returns no link, the task picks it up only if GitHub confirms one
+  unambiguous match for the repository, head, base and author.
 - **PRs you reviewed.** When new commits come on a PR you reviewed, *Prepared for you* on Home
   says how many of your comments are addressed ("3 of 4 … 1 not: …"), with *Draft follow-up*.
 - **Review others' PRs in repositories you choose.** List them under *Pull requests*; new or

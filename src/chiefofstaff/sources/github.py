@@ -1433,9 +1433,23 @@ class GitHubSource:
                 return review.get("html_url") or "Review published."
         return ""
 
-    async def review_comment(self, repo: str, number: int, comment_id: int) -> dict:
+    async def review_comment(
+        self, repo: str, number: int, comment_id: int, *, token: str = ""
+    ) -> dict:
         """A review comment on a PR, as the owner sees it next to a drafted reply."""
-        comment = json.loads(await self.gh("api", f"repos/{repo}/pulls/comments/{int(comment_id)}"))
+        path = f"repos/{repo}/pulls/comments/{int(comment_id)}"
+        comment = json.loads(
+            await self.raw("api", path, "--hostname", "github.com", token=token)
+            if token
+            else await self.gh("api", path)
+        )
+        if token and (
+            comment.get("id") != comment_id
+            or comment.get("in_reply_to_id")
+            or str(comment.get("pull_request_url")).lower()
+            != f"https://api.github.com/repos/{repo}/pulls/{number}"
+        ):
+            raise ValueError("The reply must name a review-thread root on the exact PR.")
         if not str(comment.get("pull_request_url", "")).endswith(f"/pulls/{int(number)}"):
             raise ValueError(f"Comment {comment_id} is not on {repo}#{number}.")
         return {
@@ -1444,6 +1458,11 @@ class GitHubSource:
             "path": comment.get("path") or "",
             "line": comment.get("line") or comment.get("original_line") or "",
             "url": comment.get("html_url") or "",
+            **(
+                {"updated": comment.get("updated_at"), "node": comment.get("node_id")}
+                if token
+                else {}
+            ),
         }
 
     async def conversation_comment(self, repo: str, number: int, comment_id: int) -> dict:
@@ -1466,33 +1485,40 @@ class GitHubSource:
             "url": comment.get("html_url") or "",
         }
 
-    async def publish_conversation_reply(self, target: dict, text: str) -> str:
+    async def publish_conversation_reply(self, target: dict, text: str, *, token: str = "") -> str:
         repo, number = target["repo"], int(target["number"])
         self.posting(target, text)
+        send = functools.partial(self.raw, token=token) if token else self.gh
         posted = json.loads(
-            await self.gh(
+            await send(
                 "api",
                 f"repos/{repo}/issues/{number}/comments",
                 "--method=POST",
                 "--input=-",
+                *(("--hostname", "github.com") if token else ()),
                 payload={"body": text},
             )
         )
         if posted.get("id"):
             # Our own reply must not come back as activity on the followed PR.
             self.posted(f"github:issuecomment:{posted['id']}", text, target)
+        elif token:
+            raise RuntimeError("GitHub did not confirm the completion reply.")
         return posted.get("html_url", "Reply published.")
 
-    async def find_conversation_reply(self, target: dict, text: str, since: str = "") -> str:
+    async def find_conversation_reply(
+        self, target: dict, text: str, since: str = "", *, token: str = "", author: str = ""
+    ) -> str:
         """The URL of the comment sent on the target PR's conversation, read back as find_reply
         reads a reply: exactly this text, posted as the owner at `since` or after."""
-        accounts = await self.logins()
+        accounts = {author} if author else await self.logins()
         path = f"repos/{target['repo']}/issues/{int(target['number'])}/comments"
-        found = [
-            comment
-            for comment in pages(await self.gh("api", path, "--paginate"))
-            if sent_as(comment, text, accounts, since)
-        ]
+        listed = (
+            await self.raw("api", path, "--paginate", "--hostname", "github.com", token=token)
+            if token
+            else await self.gh("api", path, "--paginate")
+        )
+        found = [comment for comment in pages(listed) if sent_as(comment, text, accounts, since)]
         return the_one(found, "comments", "Reply published.")
 
     async def graphql(self, repo: str, query: str, **variables: str) -> dict:
@@ -1740,7 +1766,13 @@ class GitHubSource:
         return ""
 
     async def find_reply(
-        self, target: dict, text: str, *, authors: Iterable[str] = (), since: str = ""
+        self,
+        target: dict,
+        text: str,
+        *,
+        authors: Iterable[str] = (),
+        since: str = "",
+        token: str = "",
     ) -> str:
         """The URL of the reply sent to the target comment, read back: exactly this text, on
         that PR in that conversation, posted as one of `authors` (the owner's own accounts when
@@ -1748,23 +1780,30 @@ class GitHubSource:
         UnsureError when more than one is: which one, if any, was sent is not known."""
         accounts = {author.lower() for author in authors} or await self.logins()
         path = f"repos/{target['repo']}/pulls/{int(target['number'])}/comments"
+        listed = (
+            await self.raw("api", path, "--paginate", "--hostname", "github.com", token=token)
+            if token
+            else await self.gh("api", path, "--paginate")
+        )
         found = [
             comment
-            for comment in pages(await self.gh("api", path, "--paginate"))
+            for comment in pages(listed)
             if str(comment.get("in_reply_to_id")) == str(target["in_reply_to"])
             and sent_as(comment, text, accounts, since)
         ]
         return the_one(found, "replies", "Reply published.")
 
-    async def publish_reply(self, target: dict, text: str) -> str:
+    async def publish_reply(self, target: dict, text: str, *, token: str = "") -> str:
         repo, number = target["repo"], int(target["number"])
         self.posting(target, text)
+        send = functools.partial(self.raw, token=token) if token else self.gh
         reply = json.loads(
-            await self.gh(
+            await send(
                 "api",
                 f"repos/{repo}/pulls/{number}/comments/{int(target['in_reply_to'])}/replies",
                 "--method=POST",
                 "--input=-",
+                *(("--hostname", "github.com") if token else ()),
                 payload={"body": text},
             )
         )
@@ -1775,6 +1814,8 @@ class GitHubSource:
             # are flat): they answer this one too.
             root = reply.get("in_reply_to_id") or target["in_reply_to"]
             self.posted(f"github:reviewthread:{root}", text, target)
+        elif token:
+            raise RuntimeError("GitHub did not confirm the completion reply.")
         return reply.get("html_url", "Reply published.")
 
     async def publish_review(self, target: dict, body: str) -> str:
@@ -2272,8 +2313,18 @@ class GitHubSource:
             ).strip()
         except RuntimeError as exc:
             raise RuntimeError(f"{login} is not signed in to gh on this computer.") from exc
+        if not token:
+            raise RuntimeError(f"gh did not return a token for {login}.")
         me = json.loads(
-            await self.raw("api", "user", "--jq", "{login: .login, id: .id}", token=token)
+            await self.raw(
+                "api",
+                "user",
+                "--hostname",
+                "github.com",
+                "--jq",
+                "{login: .login, id: .id}",
+                token=token,
+            )
         )
         if (me.get("login") or "").lower() != login.lower() or not isinstance(me.get("id"), int):
             raise RuntimeError(f"gh's token for {login} is another account's.")

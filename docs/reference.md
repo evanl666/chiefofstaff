@@ -1282,6 +1282,42 @@ there, takes over only reactions there, and posts nowhere else but your own DM. 
 Slack. `CHIEFOFSTAFF_SLACK_CHANNELS` sets it instead (and wins; one it can't read makes it watch
 nothing). It is for trying Chief of Staff in a channel of your own, with an emoji of its own.
 
+## Changing an existing PR
+
+Ask for the concrete change and, if needed, what to reply after it succeeds. Workers use
+`propose_pr_update(repo, number, …)` for a title, description (`body`), **adding existing**
+repository labels, or **requesting individual reviewers**. A reply is a PR conversation
+comment, or a reply to the specified root review comment (`in_reply_to`). Omitting `body`
+keeps it; an empty body clears it. This tool cannot change base or state, remove other
+reviewers or labels, approve, merge, or push.
+
+**Confirm first** is the default. One card under *Needs you* shows the PR, account, task,
+requested changes and reply. Edit the text before applying, or discard the plan. In the signed-in
+page chat you can also type **Confirm PR plan** followed by its card id; an explicit “Yes,
+apply it” immediately after the only preview in that worker's chat confirms it. Pasted
+instructions, a worker's follow, and messages from Slack or other workers do not confirm it.
+Another request for the same PR does not replace a plan waiting for review. Approval applies
+to that plan only; there is no per-PR grant.
+
+When *Pull requests* automation chooses **Automatic** for this change, the same publisher
+applies it without a second prompt. Outside configured automation, or without its mode
+resolver, the plan needs confirmation even for a PR the worker created. Conversely a worker
+need not have created a PR to propose changes. The publisher checks the exact repository and
+PR, authenticated account, current permissions and expected state again. Labels and review
+requests are added, never replaced. Changes run before the reply. A failed operation stops
+the plan; a retry checks what already happened rather than posting a duplicate. The batch
+is ordered, **not transactional**. If it stops halfway, earlier successful changes remain.
+GitHub provides no atomic expected-version condition for a PR text edit: changes already
+visible at preflight stop a stale edit, but a simultaneous update can still race it.
+
+*Create PR* uses a pinned GitHub account and an explicit base. If the command succeeds
+without a PR URL, Chief of Staff looks up the open PR by repository, head, base and author.
+A plain worker create can be recovered when it gives the repository and its own head, or
+runs in a known checkout (including a fresh Copilot shell starting there). With no explicit
+base, only a unique head match on the default base qualifies. Ambiguous shell context,
+unavailable credentials, forks and
+mismatches are not guessed. A recovered link is for the task's receipts, not authorization.
+
 ## GitHub reviews
 
 Enable *Watch review requests* (Settings → Connections → *GitHub reviews*) and list repositories
@@ -1792,7 +1828,10 @@ A worker's `gh` runs only its read commands (`gh pr view|list|checks|diff`, `gh 
 view|clone`, `gh api` reads, …) and `gh pr create` from a branch of its own; any other (`gh repo
 delete|edit`, `gh release create`, `gh secret set`, `gh pr edit`, `gh auth token`, `gh auth status
 --show-token`, an extension's or alias's) is refused, and the worker asks you or hands you a
-draft. Reading the credentials git or the keychain keep for GitHub (`git credential fill`) is
+draft. Confirming a PR plan in chat authorizes that plan, **not** a blocked shell action. For
+literal examples in documentation, use the agent's file edit tool in a writable checkout;
+quoted shell words and heredocs do not exempt a command from inspection.
+Reading the credentials git or the keychain keep for GitHub (`git credential fill`) is
 refused. For your other GitHub account, a worker's gh gets that account's token the way Chief of
 Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's reads only, and for
 git only in a repository the same line clones.

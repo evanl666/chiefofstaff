@@ -44,6 +44,7 @@ from .models import (
 )
 from .peers import TellSession, clip
 from .policy import within
+from .pr_edits import PRUpdate
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
 from .sources.github import NO_ACCESS, diff_lines, snippet
 from .sources.slack import unread_line
@@ -1627,6 +1628,13 @@ class Tools:
                 self.t_assess_worker,
             ),
             (
+                "propose_pr_update",
+                "Apply or preview a concrete PR metadata update under the owner's PR mode. "
+                "Include any requested completion reply; it is posted only after success.",
+                PRUpdate,
+                self.t_propose_pr_update,
+            ),
+            (
                 "draft_github_review",
                 "Draft a PR review comment. The owner approves it before it is published.",
                 DraftGitHubReview,
@@ -1639,7 +1647,8 @@ class Tools:
             name: define_tool(
                 name,
                 description=description,
-                params_type=leak_proof(params),
+                # PR metadata is literal Markdown, including examples of tool markup.
+                params_type=params if params is PRUpdate else leak_proof(params),
                 handler=self.handler(handler),
                 skip_permission=True,
                 defer="never",
@@ -5697,6 +5706,10 @@ class Tools:
         branches = {c.get("branch") or "" for c in self.workspaces.checkouts(row)}
         branches = {branch for branch in branches | {row["branch"] or ""} if branch}
         return bool(branches) and (pull.get("head") or {}).get("ref") in branches
+
+    async def t_propose_pr_update(self, params: PRUpdate, caller: str):
+        self.caller(caller, WORKER)
+        return await self.runtime.pr_edits.propose(caller, params)
 
     async def t_shepherd_result(self, params: ShepherdResult, caller: str):
         self.caller(caller, WORKER)

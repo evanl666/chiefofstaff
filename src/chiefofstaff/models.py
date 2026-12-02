@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -1040,6 +1041,11 @@ class DraftDecision(StrictModel):
     action: Literal["send", "reject", "choose", "answer", "mark_sent", "revise"]
     # For a form a session showed the owner: field name -> value.
     content: dict[str, str | int | float | bool | list[str]] = Field(default_factory=dict)
+    # Markdown in a PR plan is literal; unlike form answers, its indentation and endings count.
+    pr_text: dict[
+        Literal["title", "body", "reply"],
+        Annotated[str, StringConstraints(strip_whitespace=False, max_length=65536)],
+    ] = Field(default_factory=dict)
     # For a workspace question: the chosen folder, or "" for no project.
     choice: str = Field(default="", max_length=1000)
     text: str = Field(default="", max_length=MAX_DRAFT)

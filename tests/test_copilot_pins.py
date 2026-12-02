@@ -311,8 +311,8 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
         3472,
         "5ce38a4066ce41a1a832dc820096ae02af4f5852bfae1fc3c23e375521ecd9d8",
     ),
-    "distill, created": (19394, "be90410d8b1f90d0044c94aa271be9e7a49651438ebc5d695e87728e513b17d0"),
-    "distill, resumed": (19357, "738aa629e457b62abeb94d16cd7dd645c5666e5bb800448cd4586c7c6f1339b0"),
+    "distill, created": (19883, "d3151c67459dc2c51d97db6c1b9e4e95a33a1426e5a453245d6bbd3e28fdffff"),
+    "distill, resumed": (19846, "a0beb8927c35d939e179a59d28cd453338f2546b7308fad554d8c77df7a1d8e9"),
     "learner, created": (743, "c8c7011e0f947dbb621bede81229c7741b269a4c37fa0b4bac17554a39a14942"),
     "learner, resumed": (708, "233136f29a15280fd994348d0ed269f8bfe808ea696d2f4f5380009c5f99e499"),
     "messenger, created": (
@@ -344,39 +344,39 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     "watchdog, created": (3394, "ad51e26759a6cd9c032d0796f27f9362eac3f70229460d796dfefb59a39ea9b6"),
     "watchdog, resumed": (3356, "974bb9283d6789ec129405c0cbe99963017200b522ec142cfcdb65a58c5f1463"),
     "worker asking first, sandboxed, created": (
-        22347,
-        "49e63a53e61f070a97610dad620b56fd559d6b7930f464c64074e3ceac733f1e",
+        22836,
+        "87d080171008705592b77bfc2d7762153c993f11b639b60dbc22fc03202c98a7",
     ),
     "worker asking first, sandboxed, resumed": (
-        22302,
-        "33555cd043af35b7e3d383b7cecee314c2f9aac566b4349a199dcfef4e3eb3cf",
+        22791,
+        "b09f6c90c5b43c5f35cfc73daab7271bcc86ae452efc2f0bb6b5aa8040ac2d9c",
     ),
     "worker in a trusted worktree, created": (
-        19962,
-        "f8f7b18abf1b6b929ab497ed36f3644591f75532b31eec96e29a9987b74f0a54",
+        20451,
+        "fe9b21053be19c40c36c2e04b347f0322616ad59259cec95eb7b49f23b395c0d",
     ),
     "worker in a trusted worktree, resumed": (
-        19886,
-        "94a4b7a600ec5e4cdbb6b1ad993039dad2551b25896476c83cc28ecb86aeb72f",
+        20375,
+        "5021182b07f969e96c46f316eff645f5f54d35d664ba4a1cb1b191bc4a6909b4",
     ),
     "worker that reads Slack, created": (
-        22143,
-        "978dd5045c1ecfe4c1c958d3a150920541e1a1764279d0a1a30f8cb3e3feb39a",
+        22632,
+        "fb22a26577c8446e387c30ae7eb930aa04da1e21964bca3575f01f49d5829e1b",
     ),
     "worker that reads Slack, resumed": (
-        22096,
-        "7d578273626dfdcfccdc8dfc7af8402d83f35a4548757dd756158eae6fd196f8",
+        22585,
+        "34927228655c3d907ab8d1cc59b69eb00c122ad8548734868df5369fd41eb7e9",
     ),
     "worker with its model, created": (
-        19496,
-        "aff8ff68fc51c57eca2a04e073a80e15fe95a36f55df2db8f22953602cf7b596",
+        19985,
+        "8d093ce1b625e05d20591ffaeb9afd64bec737766fbb6ea44a02d73c79f2d894",
     ),
     "worker with its model, resumed": (
-        19449,
-        "d5b1a3353ae6989641ad01e1ef4fdb79e312cbf2484894611fd32bba0c374a85",
+        19938,
+        "63e7758f5701c48f58460f332d01ca8f95ddc90d0cf733fd52405e752a3589eb",
     ),
-    "worker, created": (19446, "7fa4324f39ec1a78e37605f0a5f74798812ec22fc27e66f3efaee78655031cd4"),
-    "worker, resumed": (19398, "4cbc4a60ac17f5741ee5f55369f094cc08bcb670d214d395db7ea1e39847d487"),
+    "worker, created": (19935, "3a6af9e49725c6b2ba4a7029c252287a1f6f6fbcfecb516c413574ea05d693a2"),
+    "worker, resumed": (19887, "dc9705443071243c8ffd039dd00b0ceb7453f24b09793b90f469e38cac84eb43"),
 }
 
 
@@ -429,6 +429,7 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "propose_answer": (2322, "65b62b6ed4da9d400f84c4b631a2cff2875afa9111ca5e2e448e946ac2a5a406"),
     "propose_checks": (1633, "bc0fff0cc551ca97236f4c657864d62089afac9a23654017ed11cb143f2fb153"),
     "propose_lessons": (1504, "620f5327bee6d0b57eb7397df29db8bb62dcab9b8bb6b6632543767f55dd70e9"),
+    "propose_pr_update": (2041, "93634022da6b65ceb3737db1226ba8aae7daff9ec89e442cd85ea84409e5c6c8"),
     "propose_profile": (507, "0f4e7a031c4c8fe4fc6a04ce3f4e2a9977afd218ea5e524b9dbdabfbfab3400d"),
     "read_owner_slack_dm": (
         366,

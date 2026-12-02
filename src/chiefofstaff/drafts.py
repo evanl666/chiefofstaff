@@ -136,6 +136,7 @@ CARD_WORDS = {
     "signin": "sign-in",
     "connection": "account to connect",
     "merge": "PR ready to merge",
+    "pr_edit": "PR update plan",
     "workspace": "folder to choose",
     "lessons": "lessons to review",
     "check": "check to approve",
@@ -273,6 +274,8 @@ class Drafts:
             return await self.runtime.toolset.answer_adopt(draft, decision)
         if draft["kind"] == "merge":
             return await self.merge(draft, decision)
+        if draft["kind"] == "pr_edit":
+            return await self.runtime.pr_edits.decide(draft, decision)
         if decision.action == "revise":
             return await self.revise(draft, decision.reason or decision.text)
         if decision.action not in {"send", "reject"}:
@@ -2167,7 +2170,7 @@ class Drafts:
             to = " ".join(x for x in (target.get("to"), target.get("where")) if x)
         elif draft["kind"] == "decision":
             answers = target.get("question") or ""
-        elif draft["kind"] == "merge":
+        elif draft["kind"] in {"merge", "pr_edit"}:
             to = target.get("label") or ""
         entry: dict = {"id": draft["id"], "kind": kind}
         if draft["kind"] == "merge" and target.get("checks") == "not_run":
