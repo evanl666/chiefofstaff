@@ -372,7 +372,7 @@ async def s4_someone_elses_thread(run: Run):
                          lambda text: True, within)  # fmt: skip
     assert not ack["text"].startswith(HEADER), "a reply to Bob reads as the owner's own words"
     assert run.said("D0BOB0001", message["ts"]) == [], "nothing to Bob before the owner's OK"
-    await run.send(ack)
+    acked = await run.send(ack)
 
     async def private():
         return next((m for m in run.workspace.sent if m["channel"] == SELF_DM
@@ -388,7 +388,8 @@ async def s4_someone_elses_thread(run: Run):
                      lambda text: "Decided: " in text)  # fmt: skip
     outcome = await run.card("the outcome for Bob, on a card", "D0BOB0001", message["ts"],
                              lambda text: "eu-west" in text.lower())  # fmt: skip
-    assert not [m for m in run.said("D0BOB0001", message["ts"]) if "eu-west" in m["text"].lower()]
+    early = [m for m in run.said("D0BOB0001", message["ts"]) if m["ts"] != acked["ts"]]
+    assert not early, f"nothing more to Bob before the owner's OK: {early}"
     await run.send(outcome)
 
 
