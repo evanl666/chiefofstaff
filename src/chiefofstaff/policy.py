@@ -5618,6 +5618,26 @@ GH_WORD = re.compile(r"\bgh\b")
 GITHUB_NAMED = re.compile(r"github", re.IGNORECASE)
 
 
+SLACK_NAMED = re.compile(r"slack", re.IGNORECASE)
+SLACK_POST = "Denied: posting to Slack as the owner"
+# A worker's Slack write refused: nothing goes to Slack as the owner but through a card they send
+# (0.1.65: what it tried to send waits on one, Events.floor).
+SLACK_ROUTE = (
+    "A reply goes through draft_slack_reply (draft_reply without Slack access): it waits on its "
+    "card for the owner's OK, and their Send posts it."
+)
+
+
+def slack_server(name: str, config: Any) -> bool:
+    """Whether an MCP server is Slack's: by its name, its command and arguments, or its URL."""
+    if SLACK_NAMED.search(name):
+        return True
+    if not isinstance(config, dict):
+        return False
+    parts = [config.get("command"), config.get("url"), *(config.get("args") or [])]
+    return any(isinstance(part, str) and SLACK_NAMED.search(part) for part in parts)
+
+
 def github_server(name: str, config: Any) -> bool:
     """Whether an MCP server is GitHub's: by its name, its command and arguments, or its URL."""
     if GITHUB_NAMED.search(name):
@@ -6874,6 +6894,11 @@ def floor_denial(
         ):
             tool = getattr(request, "tool_name", "") or "a tool"
             return f"Denied: writing to GitHub as the owner ({tool}). {FLOOR_ROUTE}"
+        if slack_server(server, (servers or {}).get(server)) and not getattr(
+            request, "read_only", False
+        ):
+            tool = getattr(request, "tool_name", "") or "a tool"
+            return f"{SLACK_POST} ({tool}). {SLACK_ROUTE}"
         return None
     if kind != "shell":
         return None

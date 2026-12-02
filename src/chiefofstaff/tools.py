@@ -207,7 +207,8 @@ class SpawnWorker(BaseModel):
     ack: str = Field(
         default="",
         description="For work on a Slack message the owner handed over (delegated): one short "
-        "line Chief of Staff posts in its thread at once, saying what will happen, written for "
+        "line Chief of Staff posts in its thread (at once in the owner's own thread; in one "
+        "others are in, after the owner's OK on its card), saying what will happen, written for "
         "the people there, in the thread's language (e.g. 'Got it, checking why the deploy "
         "failed; I'll report back here')",
         max_length=300,
@@ -5694,27 +5695,8 @@ class Tools:
         owner's OK, never sent at once; their Send posts it there, as them (bug bash SET-02:
         it was a Copy card only, and the outcome never reached them)."""
         channel, root = thread
-        place = await self.runtime.slack.reply_place(channel, root, channel.startswith("D"))
-        target = {
-            "channel_id": channel,
-            "thread_ts": place["thread_ts"],
-            "to": params.to.strip()[:200] or self.runtime.drafts.recipient(channel, place),
-            "latest": place.get("quote", ""),
-            "latest_ts": place.get("ts", ""),
-            "task_id": task_id,
-        }
-        if place.get("error"):
-            target["latest_error"] = unread_line(target["to"])
-        draft = self.store.create_draft(caller, "slack", target, text, params.note[:300])
-        replaced = await self.runtime.drafts.supersede(draft)
-        self.runtime.add_message(caller, "draft", text, {"draft_id": draft["id"]})
-        self.bus.publish("draft", draft)
-        self.runtime.alert(
-            params.note or text,
-            session_id=caller,
-            needs_action=True,
-            title="Slack reply to approve",
-            draft_id=draft["id"],
+        draft, replaced = await self.slack_card(
+            caller, channel, root, channel.startswith("D"), text, params.to, task_id, params.note
         )
         result = (
             f"Draft {draft['id']} is waiting for the owner's OK: their Send posts it in the Slack "
@@ -5724,6 +5706,78 @@ class Tools:
         if replaced:
             result += f" It replaces your earlier draft {', '.join(replaced)} there."
         return result
+
+    async def slack_card(
+        self,
+        caller: str,
+        channel: str,
+        thread_ts: str,
+        in_thread: bool,
+        text: str,
+        to: str = "",
+        task_id: str = "",
+        note: str = "",
+    ) -> tuple[dict, list[str]]:
+        """A Slack reply on its card, for the owner's OK (their Send posts it, as them), never
+        sent at once: the newest message there quoted (sending checks nobody wrote since), the
+        task it answers. The draft, and the earlier ones of its session it replaces there."""
+        place = await self.runtime.slack.reply_place(channel, thread_ts, in_thread)
+        target = {
+            "channel_id": channel,
+            "thread_ts": place["thread_ts"],
+            "to": to.strip()[:200] or self.runtime.drafts.recipient(channel, place),
+            "latest": place.get("quote", ""),
+            "latest_ts": place.get("ts", ""),
+        }
+        if place.get("error"):
+            target["latest_error"] = unread_line(target["to"])
+        if task_id := task_id or self.runtime.draft_task(caller, target):
+            target["task_id"] = task_id
+        draft = self.store.create_draft(caller, "slack", target, text, note[:300])
+        replaced = await self.runtime.drafts.supersede(draft)
+        self.runtime.add_message(caller, "draft", text, {"draft_id": draft["id"]})
+        self.bus.publish("draft", draft)
+        self.runtime.alert(
+            note or text,
+            session_id=caller,
+            needs_action=True,
+            title="Slack reply to approve",
+            draft_id=draft["id"],
+        )
+        return draft, replaced
+
+    async def held_slack_send(self, caller: str, request: Any) -> dict | None:
+        """What a worker tried to post to Slack itself (a Slack MCP server of the owner's, which
+        the floor refuses: policy.slack_server), on a card for the owner's OK instead, when it
+        says where and what: the draft, else None (0.1.65)."""
+        args = getattr(request, "args", None)
+        if not isinstance(args, dict) or not self.runtime.slack.configured():
+            return None
+        channel = next(
+            (str(args[key]) for key in ("channel_id", "channel", "channelId", "conversation_id")
+             if isinstance(args.get(key), str)),
+            "",
+        )  # fmt: skip
+        text = next(
+            (str(args[key]).strip() for key in ("message", "text", "markdown_text")
+             if isinstance(args.get(key), str)),
+            "",
+        )  # fmt: skip
+        thread = str(args.get("thread_ts") or args.get("threadTs") or "")
+        if (
+            not SLACK_ID.fullmatch(channel)
+            or (thread and not SLACK_TS.fullmatch(thread))
+            or not text
+            or len(text) > MAX_DRAFT
+        ):
+            return None
+        try:
+            # (A thread_ts given is that thread, as Slack posts it: one under a message too.)
+            draft, _ = await self.slack_card(caller, channel, thread, bool(thread), text)
+        except Exception:
+            logger.warning("Could not hold %s's Slack post on a card.", caller, exc_info=True)
+            return None
+        return draft
 
     async def works_on_pr(self, caller: str, repo: str, number: int, pull: dict) -> bool:
         """A PR this worker was given (by the Router or the owner: to follow, opened with Create

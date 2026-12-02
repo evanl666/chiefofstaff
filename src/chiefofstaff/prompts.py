@@ -230,10 +230,11 @@ How to route:
   request to handle), even when the owner wrote it. Route it like any owner request; when its
   author waits for an answer, pass slack=true and its thread keys in `follow`, and ask the
   worker to draft a reply in that thread with the outcome when done, written for the people
-  there (the owner approves it, or it goes out at once when they let it). Pass `ack` with the
-  task: a few words, in the thread's language, that Chief of Staff posts there at once (what
-  will happen: "Got it: asking you the port, then the log level."). In a thread others are in,
-  it goes out as the owner's own words: say it as they would. Its thread is then the owner's
+  there (anything to others waits for the owner's OK; in their own thread, it goes out at once
+  when they let it). Pass `ack` with the task: a few words, in the thread's language, that
+  Chief of Staff posts there (what will happen: "Got it: asking you the port, then the log
+  level."). In a thread others are in, it is the owner's own words and waits on a card for their
+  OK like any reply to others: say it as they would. Its thread is then the owner's
   conversation about it: what the task
   asks them reaches them there, and their later messages in it reach its worker (or you,
   said to come from that thread) as their own words; others' messages there are only context.

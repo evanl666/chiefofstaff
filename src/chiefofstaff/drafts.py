@@ -509,8 +509,10 @@ class Drafts:
     def handed_over(self, draft: dict, row: dict) -> dict | None:
         """The message the owner handed over with their delegate emoji that this Slack reply
         answers in its thread (the thread it is in, or a new one under it): when the reply is by
-        the task it went to (or by the Slack session), is the first one there, and the owner lets
-        such replies go out at once (Settings). None for any other reply: it waits for them."""
+        the task it went to (or by the Slack session), is the first one there, in the owner's
+        own thread (their own DM, their message nobody else wrote under), and the owner lets such
+        replies go out at once (Settings). None for any other reply: it waits for them, a reply
+        to someone else always (0.1.65: nothing goes to others in their name without their OK)."""
         settings = self.store.settings()
         target = draft["target"]
         channel, root = target.get("channel_id") or "", target.get("thread_ts") or ""
@@ -518,6 +520,8 @@ class Drafts:
             return None
         if not (settings.slack_delegate_reply and settings.slack_delegate_emoji):
             return None
+        if self.runtime.conversations.to_others(channel, root):
+            return None  # To someone else as the owner: never at once, their OK first (0.1.65).
         try:
             handed = json.loads(self.store.get(f"delegated:{channel}:{root}") or "{}")
         except ValueError:
@@ -635,6 +639,16 @@ class Drafts:
                 f"Send posts it in that thread, as them: {how} Say only what is done (no PR "
                 "or step that nobody will take). No file paths on this computer, no notes on "
                 "your work, your tools or Chief of Staff."
+            )
+        if any(talks.to_others(one["channel"], one["root"]) for one in handed):
+            # Nothing goes to someone else in the owner's name without their OK (0.1.65).
+            return (
+                f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in "
+                f"its thread (draft_slack_reply with {places}), with the outcome (or when you "
+                "are blocked), not progress: it waits on its card for the owner's OK, and their "
+                f"Send posts it there, as them: {how} Say only what is done (no PR or step "
+                "that nobody will take). No file paths on this computer, no notes on your "
+                "work, your tools or Chief of Staff."
             )
         return (
             f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in its "

@@ -27,6 +27,7 @@ from .policy import (
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
+    SLACK_POST,
     floor_denial,
     floor_needs_git,
     owners_checkout,
@@ -1255,7 +1256,20 @@ class Events:
         mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
         own = [checkout["branch"] for checkout in mine if checkout.get("branch")]
         if getattr(request, "kind", "") == "mcp":
-            return floor_denial(row, request, own, self.store.settings().mcp_servers)
+            reason = floor_denial(row, request, own, self.store.settings().mcp_servers)
+            if reason and reason.startswith(SLACK_POST):
+                if self.runtime.special(row) == "messenger":
+                    # Chief of Staff's own notice to the owner, the way they said to reach them
+                    # (a company bot's plugin, say): not a post to anyone else.
+                    return None
+                # Never in Slack as the owner by a worker's hand: what it tried to send waits
+                # on a card for their OK instead, where it says where and what (0.1.65).
+                if draft := await self.runtime.toolset.held_slack_send(row["id"], request):
+                    reason += (
+                        f" What you tried to send waits on its card for the owner's OK now "
+                        f"(draft {draft['id']}): do not send it again."
+                    )
+            return reason
         folders = [str(self.workspaces.workspace(row))]
         folders += [c.get("worktree") or c.get("path") or "" for c in mine]
         if floor_needs_git(request):
