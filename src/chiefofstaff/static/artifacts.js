@@ -92,7 +92,9 @@ export function deliverablesOf(task, phase) {
         }
         if (item.kind === "ticket") {
           const status = item.status || "";
-          return { key: linkKey(item.url), kind: "Ticket", role: "", name: item.title || item.url, url: item.url, status, tone: toneOf(status), at: item.changed_at || item.at || "", said: Boolean(status), help: status ? "Last reported ticket status" : "No ticket status reported", pr: null, task };
+          const issue = item.url.split("/").pop();
+          const name = !item.title ? issue : item.title === issue || item.title.startsWith(`${issue} · `) ? item.title : `${issue} · ${item.title}`;
+          return { key: linkKey(item.url), kind: "Ticket", role: "", name, url: item.url, status, tone: toneOf(status), at: item.changed_at || item.at || "", said: Boolean(status), help: status ? "Last reported ticket status" : "No ticket status reported", pr: null, task };
         }
         const status = item.status || taskStatus;
         // When its worker last said where it stands (what needs a look first is the newest).

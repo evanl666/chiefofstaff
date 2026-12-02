@@ -17288,38 +17288,62 @@ async def round_settings_after_save(runtime, browser, failures: list[str]):
 
 
 async def round_artifact_table(runtime, browser, failures: list[str]):
-    """The three filters work together and stay selected while Home refreshes."""
-
-    def pr(n, title, status, owner, **extra):
-        return {"kind": "pr", "url": f"https://github.com/acme/ui/pull/{n}", "role": "reviewed",
-                "title": title, "status": status, "ownership": owner, **extra}  # fmt: skip
-
-    items = [
-        pr(18, "Fix keyboard navigation", "CI failing", "mine", role="created", labels=["bug"]),
-        pr(
+    """Filter the real task view from stored PR observations and linked Jira tickets."""
+    github, store = runtime.github, runtime.store
+    old_accounts = github.accounts_cache
+    github.accounts_cache = (time.monotonic(), [{"login": "alex", "active": True}])
+    worker = store.create_session(str(uuid4()), "worker", "Release work", "idle")
+    task = runtime.tasks.create(
+        worker["id"],
+        "Prepare a release",
+        "Resolve https://acme.atlassian.net/browse/UI-9",
+        status="running",
+    )
+    prs = []
+    for n, title, author, role, labels, state, checks in (
+        (18, "Fix keyboard navigation", "alex", "created", ["bug"], "OPEN", "failing"),
+        (
             22,
             "Add a release checklist",
-            "in review",
-            "other",
-            reviewed_by_me=True,
-            labels=["accessibility", "needs review"],
+            "sam",
+            "reviewed",
+            ["accessibility", "needs review"],
+            "OPEN",
+            "",
         ),
-        pr(27, "Update the docs", "merged", "other", role="modified"),
-        pr(31, "Tidy the release script", "draft", "unknown"),
-        {
-            "kind": "ticket",
-            "url": "https://acme.atlassian.net/browse/UI-6",
-            "title": "UI-6 · Keyboard navigation",
-            "status": "In progress",
-        },
-        {"kind": "ticket", "url": "https://acme.atlassian.net/browse/UI-9", "title": "UI-9"},
-        {
-            "kind": "doc",
-            "url": "https://docs.google.com/document/d/1PlanABC/edit",
-            "title": "Launch plan",
-            "status": "published",
-        },
-    ]
+        (27, "Update the docs", "sam", "modified", [], "MERGED", ""),
+        (31, "Tidy the release script", "", "created", [], "OPEN", ""),
+    ):
+        label = f"acme/ui#{n}"
+        github.observe_artifact(
+            label,
+            {"user": {"login": author}, "labels": [{"name": name} for name in labels]},
+            [{"user": {"login": "alex"}, "state": "COMMENTED", "submitted_at": now()}]
+            if n == 22
+            else [],
+        )
+        prs.append({"url": f"https://github.com/acme/ui/pull/{n}", "label": label,
+                    "title": title, "author": author, "role": role, "state": state,
+                    "draft": n == 31, "checks": checks, "at": now()})  # fmt: skip
+    store.execute(
+        "UPDATE runs SET evidence=? WHERE task_id=?", (json.dumps({"prs": prs}), task["id"])
+    )
+    runtime.task_actions.declare_artifacts(
+        task["id"],
+        [
+            {
+                "url": "https://acme.atlassian.net/browse/UI-6?view=detail",
+                "name": "Keyboard navigation",
+                "status": "In progress",
+            },
+            {
+                "url": "https://docs.google.com/document/d/1PlanABC/edit",
+                "name": "Launch plan",
+                "status": "published",
+            },
+        ],
+    )
+    runtime.tasks.move(task["id"], "review", result="Release checklist prepared.")
     shots = SHOTS / "artifacts-table"
     shots.mkdir(parents=True, exist_ok=True)
     for width, scheme in ((1440, "light"), (390, "dark")):
@@ -17332,16 +17356,8 @@ async def round_artifact_table(runtime, browser, failures: list[str]):
         async def sample(route):
             response = await route.fetch()
             data = await response.json()
-            base = next(t for t in data["tasks"] if t["session_id"])
-            data["tasks"] = [
-                {
-                    **base,
-                    "title": "Prepare a release",
-                    "deliverables": items,
-                    "receipts": {**(base.get("receipts") or {}), "prs": []},
-                }
-            ]
-            data["artifacts_hidden"] = []
+            # Exclude tasks from previous rounds, without substituting any artifact fields.
+            data["tasks"] = [t for t in data["tasks"] if t["id"] == task["id"]]
             await route.fulfill(response=response, json=data)
 
         await page.route("**/api/state", sample)
@@ -17351,7 +17367,7 @@ async def round_artifact_table(runtime, browser, failures: list[str]):
         section = page.locator("#tasks-artifacts")
         table = section.get_by_role("table", name="Artifacts")
         rows = table.locator("tbody tr.artifact")
-        await expect(rows).to_have_count(len(items))
+        await expect(rows).to_have_count(7)
         await expect(rows.filter(has_text="ui#18").locator(".a-owner")).to_have_text("My PR")
         await expect(rows.filter(has_text="ui#22").locator(".a-label")).to_have_text(
             ["accessibility", "needs review"]
@@ -17384,9 +17400,10 @@ async def round_artifact_table(runtime, browser, failures: list[str]):
         await expect(rows).to_contain_text("UI-6")
         await expect(rows.locator(".a-owner")).to_have_count(0)
         await section.get_by_role("button", name="Clear filters").click()
-        await expect(rows).to_have_count(len(items))
+        await expect(rows).to_have_count(7)
         assert not await section.evaluate(OVERFLOWS)
         await context.close()
+    github.accounts_cache = old_accounts
 
 
 if __name__ == "__main__":
