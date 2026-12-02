@@ -166,7 +166,7 @@ wheels = [
 
 [[package]]
 name = "chiefofstaff"
-version = "0.1.65"
+version = "0.1.64"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

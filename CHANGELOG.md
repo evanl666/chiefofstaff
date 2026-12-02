@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.65 (unreleased)
+## Unreleased
 
 - **Share a finished report without an account or upload.** After reviewing the card and
   choosing *Remove* or *Keep* for every flagged value, copy an **Offline link** to paste into a

@@ -58,7 +58,8 @@ async function show(fragment) {
   if (!valid(payload) || JSON.stringify(payload) !== source) fail();
   const c = payload.card, changes = c.changes;
   if (location.hash !== fragment) return;
-  const lines = ["Shared: " + payload.created_at, [c.status_words, c.verdict, c.finished_at].filter(Boolean).join(" · "), "", c.result];
+  const verdict = c.verdict === "unverified" ? "Criteria not verified" : c.verdict;
+  const lines = ["Shared: " + payload.created_at, [c.status_words, verdict, c.finished_at].filter(Boolean).join(" · "), "", c.result];
   if (c.criteria.length) lines.push("", "Done when", ...c.criteria.map(i => [i.text,i.state,i.check].filter(Boolean).join(" · ")));
   if (c.checks.length) lines.push("", "Checks", ...c.checks.map(i => `${i.label}: ${i.command} · ${i.failed_before ? "failed first · " : ""}${i.outcome} · runs: ${i.runs}`));
   if (changes.files || changes.commits || c.at) lines.push("", `Changes: +${changes.insertions} −${changes.deletions} in ${changes.files} files · ${changes.commits} commits`, c.at);

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import pytest
 from test_share_import import TOKEN, client, router_prompts  # noqa: F401
 
-from chiefofstaff import sharing
+from chiefofstaff import offline, sharing
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CHIEFOFSTAFF_TEST_SHARE_BROWSER") != "1", reason="opt-in Chromium share gate"
@@ -113,6 +113,22 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
         viewer.get_by_role("button", name="Open Home to save a copy").click()
         expect(viewer.locator("#signin")).to_be_visible()
         assert not rt.shares.exists("shared_cards")
+
+        # NU5: a passed test does not mean every acceptance criterion was verified.
+        card = sharing.clean_card(
+            {
+                "title": title,
+                "verdict": "unverified",
+                "criteria": [{"text": "Review the totals", "state": "not_checked"}],
+                "checks": [{"label": "tests", "command": "pytest", "outcome": "passed", "runs": 1}],
+            }
+        )
+        for address in offline.links(card, "2026-12-01T12:00:00Z").values():
+            viewer.goto(address)
+            report = viewer.locator("#report")
+            expect(report).to_contain_text("Criteria not verified")
+            expect(report).to_contain_text("tests: pytest · passed")
+            expect(report).not_to_contain_text("unverified")
 
         packed = sharing.unb64u(local.split("#2.")[1])
         for invalid in (packed[:-1], packed + b"x", zlib.compress(b"x" * 65537)):
