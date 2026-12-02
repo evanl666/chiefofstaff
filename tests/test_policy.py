@@ -3036,7 +3036,7 @@ def test_a_refused_api_write_or_push_to_main_says_how_to_open_the_pr_itself(comm
     reason = floor(command, feature)
     assert reason and reason.startswith("Denied: "), command
     assert "branch of your own" in reason and "`git push -u origin <branch>`" in reason, reason
-    assert "`gh pr create`" in reason and "Only comments, reviews, merges" in reason, reason
+    assert "`gh pr create`" in reason and "propose_pr_update" in reason, reason
 
 
 def test_a_refused_github_mcp_write_says_how_to_open_the_pr_itself(feature):

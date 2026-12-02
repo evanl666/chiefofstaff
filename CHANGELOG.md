@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **A single plan for PR changes and their reply.** Workers can propose a new title or
+  description, add existing labels and request reviewers without running `gh pr edit`.
+  Confirm first shows exactly what will change and what will be posted. Edit the text and
+  click **Apply plan**, or confirm that plan in the authenticated chat. Automatic uses the
+  same publisher and the existing PR automation decision; an unconfigured PR still needs
+  confirmation. Neither a worker's follow nor a chat confirmation unlocks shell writes.
+- **Recover a missing PR link.** When a successful create doesn't print a usable URL, Chief of
+  Staff can link the one open PR GitHub confirms for the same repository, head, base and author.
+  An ambiguous result is left unlinked. Documentation that quotes a protected command belongs
+  in the agent's file editor, not in a shell exception.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

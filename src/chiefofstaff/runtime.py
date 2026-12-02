@@ -1013,7 +1013,10 @@ class Runtime:
         self.events = Events(self)
         self.workers = Workers(self)
         self.task_actions = TaskActions(self)
+        from .pr_edits import PREdits
+
         self.drafts = Drafts(self)
+        self.pr_edits = PREdits(self)
         # What it settled for the owner instead of asking (E123).
         self.handled = Handled(self)
         self.asks = Asks(self)
@@ -1089,6 +1092,11 @@ class Runtime:
         self.store.execute(
             "UPDATE drafts SET status='uncertain', outcome=? WHERE status='sending'",
             ("Chief of Staff stopped while sending. Check whether it was delivered.",),
+        )
+        self.store.execute(
+            "UPDATE drafts SET status='pending', outcome=? "
+            "WHERE kind='pr_edit' AND status='applying-pr'",
+            ("Interrupted PR update: check the completed steps, then retry the plan.",),
         )
         self.asks.expire_requests()
         self.accounts.restore()
@@ -4937,7 +4945,7 @@ class Runtime:
         if row["role"] == SLACK or row["slack"]:
             names.append("draft_slack_reply")
         if row["role"] == WORKER:
-            names += ["draft_reply", "draft_github_review"]
+            names += ["draft_reply", "draft_github_review", "propose_pr_update"]
         if row["role"] == SLACK or row["slack"] or row["role"] == WORKER:
             names.append("withdraw_draft")  # Its own draft that turned out wrong.
         return names
@@ -11126,6 +11134,17 @@ class Runtime:
         quoted, shared = (
             self.shares.quoted(shared_card) if shared_card and row["role"] == ROUTER else ("", {})
         )
+        if (
+            typed
+            and learn
+            and not attachments
+            and not shared_card
+            and not compare
+            and not agent
+            and row["role"] in {ROUTER, WORKER}
+            and (said := await self.pr_edits.chat(row, text, task_id, client_id))
+        ):
+            return said
         if (
             typed
             and row["role"] == WORKER
