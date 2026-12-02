@@ -61,9 +61,12 @@ START_CHECK = float(os.environ.get("CHIEFOFSTAFF_START_CHECK", "90"))
 
 # A message sent to a session shows in its conversation within seconds (a steer, at its next
 # step; one queued behind its turn waits there, which Copilot can say). One that is neither
-# shown nor waiting after this long was lost: it is sent again, up to ECHO_RESENDS times.
+# shown nor waiting after this long, and still not at a second look half as long after (the
+# session quiet meanwhile), was lost: it is sent again, up to ECHO_RESENDS times.
 ECHO_CHECK = float(os.environ.get("CHIEFOFSTAFF_ECHO_CHECK", "20"))
 ECHO_RESENDS = 2
+# What a turn cut short is given again with (Delivery.settle_cut, Runtime.continue_working).
+RESTART_NOTE = '<message from="system" type="restart"'
 # Kinds of messages whose delivery the chats show as it changes (the owner's and the Router's
 # words to a session; not every event batched to the Router).
 TRACKED = {"owner", "router"}
@@ -666,6 +669,27 @@ class Delivery:
         )
         return True
 
+    def one_pick(
+        self, session_id: str, pending: list[dict], mode: SendMode
+    ) -> tuple[list[dict], SendMode]:
+        """Of what the Router is to be given, what goes now, and how: the owner's messages of
+        one pick (the agents chosen with each, Runtime.chosen_agents) go together, one of
+        another waits for the turn after; steered into a turn that has another pick, they are
+        queued after it instead (bug bash D1: a pick applied to the next message too). Each
+        pick stays its own message's, however they are batched."""
+        picks = [(at, pick) for at, m in enumerate(pending) if (pick := owner_pick(m)) is not None]
+        if not picks:
+            return pending, mode
+        first = picks[0][1]
+        # A turn cut short goes again as it was given, with its note (settle_cut): never split.
+        again = any(m["meta"]["prompt"].startswith(RESTART_NOTE) for m in pending)
+        if not again and (cut := next((at for at, pick in picks if pick != first), None)):
+            pending = pending[:cut]
+        taken = self.states[session_id].turn_picks
+        if mode == "immediate" and taken and taken != {first}:
+            mode = "enqueue"
+        return pending, mode
+
     def give_back(self, session_id: str, claimed: bool):
         """A slot this send took (claimed), nothing sent: free until it is given what it holds."""
         if claimed and self.states[session_id].busy:
@@ -724,6 +748,8 @@ class Delivery:
             return False
         if worker["role"] == WORKER and self.held_to_ask_first(worker, pending, not joins):
             return False
+        if worker["role"] == ROUTER:
+            pending, mode = self.one_pick(session_id, pending, mode)
         if any(TAG in message["meta"] for message in pending):
             # Messages that carry Autopilot's origin: so does the turn that takes them in.
             self.runtime.autopilot.origins.taken(worker, pending)
@@ -790,6 +816,12 @@ class Delivery:
                 state.awaiting = None
             raise
         self.runtime.ledger.given(session_id, given)
+        if worker["role"] == ROUTER:
+            # (A turn on events alone is on no pick.)
+            picks = {pick for m in pending if (pick := owner_pick(m)) is not None}
+            state.turn_picks |= picks or {()}
+            if mode == "immediate" and busy:
+                state.steered |= {m["id"] for m in pending if owner_pick(m) is not None}
         if starts:
             asyncio.get_running_loop().call_later(
                 START_CHECK,
@@ -1167,17 +1199,27 @@ class Delivery:
             self.store.set(f"handled:{session_id}", seen)
             self.publish_range(session_id, before + 1, int(seen))
 
-    def check_echo_later(self, session_id: str, session, sent: str, after: float = 0):
+    def check_echo_later(
+        self, session_id: str, session, sent: str, after: float = 0, missed: float = 0
+    ):
         asyncio.get_running_loop().call_later(
             after or ECHO_CHECK,
-            lambda: self.runtime.background(self.check_echo(session_id, session, sent, after)),
+            lambda: self.runtime.background(
+                self.check_echo(session_id, session, sent, after, missed)
+            ),
         )
 
-    async def check_echo(self, session_id: str, session, sent: str, waited: float = 0):
+    async def check_echo(
+        self, session_id: str, session, sent: str, waited: float = 0, missed: float = 0
+    ):
         """Bug E14: a message whose conversation never showed it was taken for delivered (sent
         into a turn that was over, say) and silently lost. Not shown a while after it was sent,
         and not waiting in Copilot's queue either: it is sent again, the same message (so its
-        echo settles it), a couple of times, then the owner hears it did not get through."""
+        echo settles it), a couple of times, then the owner hears it did not get through.
+        Exactly once (bug bash D6: one owner message reached the Router twice): Copilot takes a
+        message from its queue as its turn starts and writes it down a moment later; a look in
+        between finds it in neither. So a message found missing (`missed`: when) is looked at
+        again before it goes twice, and goes only if nothing was heard from the session since."""
         state = self.states[session_id]
         entry = state.echo_wait.get(sent)
         if entry is None:
@@ -1213,6 +1255,13 @@ class Delivery:
             return
         if await queue_holds(session):
             # Queued behind its turn, or a steer waiting for its next step: it comes.
+            self.check_echo_later(session_id, session, sent, later)
+            return
+        if not missed:
+            self.check_echo_later(session_id, session, sent, ECHO_CHECK / 2, time.time())
+            return
+        if state.event_at > missed:
+            # The session went on meanwhile (a turn starting on it, say): looked at anew later.
             self.check_echo_later(session_id, session, sent, later)
             return
         row = self.store.find_session(session_id)
@@ -1427,6 +1476,15 @@ def answered(events: list[tuple[str, Any]], index: int) -> bool:
     return False
 
 
+def owner_pick(message: dict) -> tuple[str, ...] | None:
+    """The agents the owner chose in the composer with one of their messages to the Router
+    (@codex; () for none); None for any other message."""
+    meta = message.get("meta") or {}
+    if message.get("kind") != "owner" or meta.get("to"):
+        return None
+    return tuple(meta.get("agents") or ([meta["agent"]] if meta.get("agent") else []))
+
+
 def instructs(message: dict) -> bool:
     """Whether a message to a worker asks something of it (E145): the Router's or the owner's
     own (not a check-back's wake, nor the results of tasks it waited for), or what the owner
@@ -1444,7 +1502,8 @@ def instructs(message: dict) -> bool:
 
 async def queue_holds(session) -> bool:
     """Whether Copilot holds messages for the session (queued for after its turn, or steers
-    for its next step); True when it cannot say (so nothing is sent twice). A session that
+    for its next step, or the message of a turn starting now, taken from its queue and not
+    written down yet); True when it cannot say (so nothing is sent twice). A session that
     queues by itself (another agent's adapter) says so itself."""
     if own := getattr(session, "queue_holds", None):
         try:
@@ -1459,4 +1518,5 @@ async def queue_holds(session) -> bool:
         listed.items
         or getattr(listed, "steering_messages", None)
         or getattr(listed, "in_flight_steering_count", 0)
+        or getattr(listed, "withdrawable_turn_message_id", None)
     )

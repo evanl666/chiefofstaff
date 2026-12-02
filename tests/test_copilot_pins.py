@@ -323,17 +323,17 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
         3195,
         "191b56edb83b3a16d25742a53b3a83a1af3d0f2f178d0ce510c61cdf892b3c3f",
     ),
-    # With the rule for busy workers' new tasks and their load (forks.py), on by default.
+    # Busy workers' new tasks, timed check-backs and Slack acks that need the owner's OK.
     "router with Slack, created": (
-        32193,
-        "bfe86a8f1232f5c9f5e527e0dab0288f9267ce0bcf109d138370ae4714556104",
+        32433,
+        "8fc1226af398c6cfc0bd3796dd10f8fff419b27cd2105085f7c0bf1a4b4422eb",
     ),
     "router with Slack, resumed": (
-        32157,
-        "31e9db7dc4a056f95c11fa43028b481fe04de18179da2e1e17c78a858d4da5e9",
+        32397,
+        "f05fc138c0d093faf3ddd3eb7cb10c814c88c4e9664526b861896d3140d202ae",
     ),
-    "router, created": (32193, "e763af2c06e6ecafac0358807e6654f86068923ebfcfb1c698d9e6db9fa944fe"),
-    "router, resumed": (32157, "58100dd41fe534674c48fe24feaf5824f1ef69a5ff213abc7914bbb7f419d24a"),
+    "router, created": (32433, "b86e89ffb716b369519c754b5157ef5866e9d3eeecfa7577414410114e904383"),
+    "router, resumed": (32397, "40c33d91fce10b309590020a8fc75d149370b8488e544f1bf7b2bc1a227f161f"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
@@ -455,7 +455,8 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
         659,
         "5d94cdef48c7ace23d40cd0facfeffbdcef3b3c47a28038c44833d4f0493fbf2",
     ),
-    "spawn_worker": (7087, "617105eb43bf46d955afb67d0b1fbad504c96041ac6e42a5e4bd35fcc80adb1d"),
+    # Its Slack ack goes out immediately only in the owner's own thread.
+    "spawn_worker": (7171, "54a3cdceb2d8ee1d08f582386487b29ac67f1bee8ad86b87bd853e8e0a2d22c8"),
     "split_task": (752, "6501cb51d7f895cb168b16561e04a5a95f226d8eef72f6efe38ab3113a89233d"),
     "stop_following": (1066, "dc8a7dfa8d265d7c10a47e6ccc054bb3a490074a3dcff0e3ce206c39baa51987"),
     "stop_worker": (697, "f0f6bbf65ce2804ce4434cbff704516cc9feb28227982e9289ff3afe66320d9f"),

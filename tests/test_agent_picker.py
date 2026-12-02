@@ -285,6 +285,219 @@ async def test_the_owners_chip_wins_over_the_agent_the_router_gives(
         await runtime.stop()
 
 
+async def test_an_agent_chosen_for_one_message_is_not_the_next_ones(tmp_path, codex_installed):
+    """Bug bash D1 (also v0.1.63): @codex on one message, then another without a pick sent while
+    the Router was still on the first: the newest message with a pick held for the whole turn,
+    so the worker for the second started on Codex too, though the Router named no agent. Each
+    pick is its own message's: the second waits for the first's turn (queued, not steered into
+    it), and what the Router starts for it runs where the Router puts it."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.owner_send(harness.router_id, "In notes: report done", agent="codex")
+        router = harness.session(harness.router_id)
+        router.emit("user.message", content=router.raw_sent[-1])
+        router.emit("assistant.turn_start")
+        await settle(runtime)
+        first = await spawn_on(harness, runtime, title="Notes", instructions="Report done: x")
+        assert runtime.agent(first["session_id"]) == "codex"
+        router.emit("assistant.message", content="Started “Notes” on Codex.")
+        await runtime.owner_send(harness.router_id, "Separately, count the files in app/")
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        carried = await spawn_on(harness, runtime, title="Count", instructions="Report done: 3",
+                                 agent="codex")  # fmt: skip
+        assert carried.result_type == "failure", "the Router carrying the pick over: asked once"
+        assert carried.error.startswith(
+            "Not started: the owner chose no agent for the message this is for. If this work "
+            "follows up one where they chose Codex"
+        ), carried.error
+        second = await spawn_on(harness, runtime, title="Count", instructions="Report done: 3")
+        assert runtime.agent(second["session_id"]) == "copilot", "no pick: not the first one's"
+        again = await spawn_on(harness, runtime, title="Count 2", instructions="Report done: 3",
+                               agent="codex")  # fmt: skip
+        assert runtime.agent(again["session_id"]) == "codex", "asked again as it was: its call"
+        assert router.modes[-1] == "enqueue", "after the first's turn, not steered into it"
+        await runtime.owner_send(harness.router_id, "And the tests too")
+        assert router.modes[-1] == "enqueue", "in the order sent"
+        router.emit("session.idle")
+        await runtime.owner_send(harness.router_id, "Have Codex count the tests")
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        named = await spawn_on(harness, runtime, title="Tests", instructions="Report done: 2",
+                               agent="codex")  # fmt: skip
+        assert runtime.agent(named["session_id"]) == "codex", "named in their words: theirs"
+    finally:
+        await runtime.stop()
+
+
+async def turn_on(harness, runtime, text: str, agent: str = "", reply: str = ""):
+    """The owner's message, the Router's turn on it (its reply, `reply`), and that turn's end."""
+    await runtime.owner_send(harness.router_id, text, agent=agent)
+    router = harness.session(harness.router_id)
+    router.emit("user.message", content=router.raw_sent[-1])
+    router.emit("assistant.turn_start")
+    if reply:
+        router.emit("assistant.message", content=reply)
+        router.emit("session.idle")
+    await settle(runtime)
+    return router
+
+
+@pytest.mark.parametrize("chose", ["chip", "words"])
+async def test_an_agent_chosen_before_the_routers_question_is_kept_with_the_answer(
+    tmp_path, codex_installed, chose
+):
+    """Review of D1's fix: "@codex fix the flaky test" (or "Use Codex to…"), the Router asks
+    which test, the owner answers "test_b": the Router's spawn_worker on Codex for it was refused
+    (only the answer was read), and the worker ran on Copilot. The conversation it follows up is
+    the owner's too."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        text = "fix the flaky test" if chose == "chip" else "Use Codex to fix the flaky test"
+        await turn_on(harness, runtime, text, agent="codex" if chose == "chip" else "",
+                      reply="Which test is flaky: test_a or test_b?")  # fmt: skip
+        await turn_on(harness, runtime, "test_b")
+        made = await spawn_on(harness, runtime, title="Fix test_b", instructions="Report done: x",
+                              agent="codex")  # fmt: skip
+        assert isinstance(made, dict), made.error
+        assert runtime.agent(made["session_id"]) == "codex"
+    finally:
+        await runtime.stop()
+
+
+async def test_an_agent_the_router_offered_and_the_owner_took_is_theirs(tmp_path, codex_installed):
+    """Review of D1's fix: "Copilot is busy: run it on Codex?" "yes": refused, as the owner's
+    "yes" named no agent."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await turn_on(harness, runtime, "Refactor the parser",
+                      reply="Copilot is near its limit: run it on Codex instead?")  # fmt: skip
+        await turn_on(harness, runtime, "yes")
+        made = await spawn_on(harness, runtime, title="Refactor", instructions="Report done: x",
+                              agent="codex")  # fmt: skip
+        assert isinstance(made, dict), made.error
+        assert runtime.agent(made["session_id"]) == "codex"
+    finally:
+        await runtime.stop()
+
+
+async def test_an_agent_named_in_a_message_before_one_steered_in_is_kept(tmp_path, codex_installed):
+    """Review of D1's fix: "Use Codex to refactor the parser", then "Also, what is open?" steered
+    into that turn: only the second was read, and the Router's Codex worker for the first was
+    refused. Messages steered into one turn are that turn's together."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        router = await turn_on(harness, runtime, "Use Codex to refactor the parser")
+        await runtime.owner_send(harness.router_id, "Also, what is open?")
+        assert router.modes[-1] == "immediate", "the same pick (none): into the turn"
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="Refactor", instructions="Report done: x",
+                              agent="codex")  # fmt: skip
+        assert isinstance(made, dict), made.error
+        assert runtime.agent(made["session_id"]) == "codex"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("on", ["message", "report"])
+async def test_an_agent_chosen_for_a_message_sent_mid_turn_is_kept_for_it(
+    tmp_path, codex_installed, on
+):
+    """The other way round (0.1.64 live M10): @codex on a message sent while the Router was on
+    another message (or a report); that turn ended (its idle mark went past the new message)
+    before the Router took the message up, and the worker for it started without the pick."""
+    from conftest import call_tool
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        if on == "message":
+            await runtime.owner_send(harness.router_id, "What is open?")
+        else:
+            other = await spawn_on(harness, runtime, title="List", instructions="Report done: 2")
+            await call_tool(runtime, "report", other["session_id"], status="done", summary="2.")
+            await settle(runtime)
+        router = harness.session(harness.router_id)
+        router.emit("user.message", content=router.raw_sent[-1])
+        router.emit("assistant.turn_start")
+        await settle(runtime)
+        await runtime.owner_send(harness.router_id, "Count the files", agent="codex")
+        assert router.modes[-1] == "enqueue", "after the turn it is on, not steered into it"
+        router.emit("session.idle")
+        await settle(runtime)
+        router.emit("user.message", content=router.raw_sent[-1])
+        router.emit("assistant.turn_start")
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="Count", instructions="Report done: 3")
+        assert runtime.agent(made["session_id"]) == "codex"
+    finally:
+        await runtime.stop()
+
+
+async def test_messages_of_different_picks_waiting_together_go_one_pick_at_a_time(
+    tmp_path, codex_installed
+):
+    """Several messages waiting for the Router at once (it was reconnecting, say) go as one:
+    with different picks, each pick goes in a turn of its own, in the order sent."""
+    from chiefofstaff.envelope import wrap
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        router_id = harness.router_id
+        router = await runtime.session_for(router_id)
+        waiting = (("A", "o0000a1", "codex"), ("B", "o0000b2", ""), ("C", "o0000c3", ""))
+        for text, ref, pick in waiting:
+            prompt = wrap("owner", "message", text, ref=ref)
+            meta = {"prompt": prompt, "ref": ref, **({"agent": pick} if pick else {})}
+            runtime.add_message(router_id, "owner", text, meta)
+        await runtime.delivery.flush(router_id, router)
+        assert 'ref="o0000a1"' in router.raw_sent[-1] and "o0000b2" not in router.raw_sent[-1]
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="A", instructions="Report done: a")
+        assert runtime.agent(made["session_id"]) == "codex"
+        router.emit("session.idle")
+        await settle(runtime)
+        assert "o0000b2" in router.raw_sent[-1] and "o0000c3" in router.raw_sent[-1]
+        router.emit("user.message", content=router.raw_sent[-1])
+        await settle(runtime)
+        made = await spawn_on(harness, runtime, title="B", instructions="Report done: b")
+        assert runtime.agent(made["session_id"]) == "copilot"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_turn_cut_short_goes_again_whole_with_its_note(tmp_path, codex_installed):
+    """Review of D1's fix: Chief of Staff stopped while the Router was on an @codex message, with
+    a message of no pick queued behind it. Opened again, what that turn was given goes again with
+    its note ("…they come again. Continue where you left off…"), the newest message of all: the
+    split by pick sent the @codex message bare, and the note with the other one after it."""
+    from chiefofstaff.envelope import wrap
+
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        router_id = harness.router_id
+        router = await turn_on(harness, runtime, "Port the parser", agent="codex")
+        await runtime.owner_send(router_id, "Separately, count the files in app/")
+        assert router.modes[-1] == "enqueue"
+        given = len(router.raw_sent)
+        runtime.cut_short(router_id)
+        await runtime.delivery.flush(router_id, router)
+        assert len(router.raw_sent) == given + 1
+        again = router.raw_sent[-1]
+        assert wrap("system", "restart", "").split(">")[0] in again, again
+        assert "Port the parser" in again and "count the files" in again, "as that turn had them"
+    finally:
+        await runtime.stop()
+
+
 async def test_last_used_starts_new_workers_on_the_agent_the_owner_last_chose(
     tmp_path, codex_installed
 ):

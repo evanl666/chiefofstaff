@@ -46,11 +46,11 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # E129; work in place to a worker started in place; 0.1.58: answering a worker's question
 # says so, answers_question=true; 0.1.62: a delegated message's ack line and its thread as the
 # owner's conversation, one a task already works on staying that task's, and words for the
-# owner short and plain; 0.1.65: anything to others, the ack too, waits for the owner's OK):
-# while Send to
+# owner short and plain; 0.1.65: anything to others, the ack too, waits for the owner's OK;
+# workers check back at a set time): while Send to
 # Chief is off it must not change by a byte. (Change it here only with a deliberate change to
 # the Router's prompt.)
-ROUTER_PROMPT = (28820, "e6b752f486dc8852ba423c7ed02a4d26328dd38c60ec6627092c853b3eb2d7dd")
+ROUTER_PROMPT = (28972, "293b3cb7764e7c797437fee13b79a4a272021a5bfd07b58f833b762ac04f6b6c")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]

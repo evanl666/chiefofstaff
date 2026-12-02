@@ -6724,7 +6724,8 @@ async def main():
                           round_stacked_merge, round_fork, round_needs_dots,
                           round_settings, round_teams_v2,
                           round_answer_label, round_sidebar_flat,
-                          round_composer, round_decision_steer, round_decision_ledger,
+                          round_composer, round_decision_steer, round_decision_not_now,
+                          round_decision_ledger,
                           round_decision_fixes,
                           round_ci_not_run, round_merge_ci_not_run, round_receipts_honest,
                           round_team_v4,
@@ -7166,6 +7167,73 @@ async def round_decision_steer(runtime, browser, failures: list[str]):
     await expect(page.locator(f'#needs .card.task[data-task="{blocked_task}"]')).to_have_count(0)
     log("E157: blocked on another worker, it waits under Monitoring")
     await context.close()
+
+
+async def round_decision_not_now(runtime, browser, failures: list[str]):
+    """Bug bash D3 (also v0.1.63): Not now on a decision said "Left for later.", but its worker
+    went on at once with its own pick, and nothing took the click back. Its note says what
+    happens (the worker goes on with its pick if that is easy to undo, else asks again); Undo
+    brings the card back with nothing said to the worker, which hears only once Undo is gone."""
+    store = runtime.store
+    router = store.get("router_id")
+    old = store.settings()
+    new = old.model_copy(update={"max_workers": 1000})  # (Other rounds' workers hold slots.)
+    store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    result = await call_tool(runtime, "spawn_worker", router, title="D3 FAQ page",
+                             instructions="Write FAQ.md", why_new="test")  # fmt: skip
+    await settle(runtime)
+    worker = json.loads(result.text_result_for_llm)["session_id"]
+    await call_tool(runtime, "ask_decision", worker, question="D3: how many FAQ questions?",
+                    options=[{"choice": "3"}, {"choice": "5"}, {"choice": "10"}],
+                    recommendation="5: enough without padding", distinct=True)  # fmt: skip
+    await settle(runtime)
+    card = next(d for d in store.drafts() if d["kind"] == "decision" and d["session_id"] == worker)
+    runtime.publish_state()
+
+    def told() -> bool:
+        return any(
+            "did not decide" in str((m["meta"] or {}).get("prompt") or "")
+            for m in store.messages(worker)
+        )
+
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    asked = page.locator(f'#needs .card.draft[data-id="{card["id"]}"]')
+    await expect(asked).to_be_visible(timeout=15000)
+    await asked.locator(".actions .more-button").click()
+    await page.get_by_role("menuitem", name="Not now").click()
+    await expect(asked).to_be_hidden()
+    note = page.locator(".toast", has_text="Not decided.")
+    await expect(note).to_contain_text(
+        "Not decided. The worker goes on with “5” if that's easy to undo; if not, it asks you "
+        "again."
+    )
+    await note.screenshot(path=SHOTS / "decision-not-now.png")
+    await note.get_by_role("button", name="Undo").click()
+    await expect(asked).to_be_visible()
+    await page.wait_for_timeout(500)
+    assert store.draft(card["id"])["status"] == "pending" and not told(), "taken back"
+    log("D3: Not now says what happens; Undo brings the card back, nothing said to the worker")
+    await asked.locator(".actions .more-button").click()
+    await page.get_by_role("menuitem", name="Not now").click()
+    await expect(asked).to_be_hidden()
+    runtime.publish_state()  # Drawn again meanwhile: it stays out of sight.
+    await page.wait_for_timeout(1000)
+    await expect(asked).to_be_hidden()
+    for _ in range(300):
+        if told():
+            break
+        await asyncio.sleep(0.1)
+    assert told() and store.draft(card["id"])["status"] == "rejected", "told once Undo is gone"
+    await expect(asked).to_have_count(0)
+    await context.close()
+    current = store.settings()
+    store.save_settings(old)
+    await runtime.settings_changed(current, old)
+    log("D3: … and the worker hears it once Undo is gone")
 
 
 async def round_decision_ledger(runtime, browser, failures: list[str]):

@@ -300,3 +300,14 @@ async def test_a_check_back_on_a_running_task_still_owes_its_report(harness):
     await turn(runtime, session)
     await idle(runtime, session, "Looked.")
     assert nudged(session) and f'task="{task["id"]}"' in nudged(session)[-1]
+
+
+def test_the_router_knows_a_worker_can_check_back_at_a_set_time():
+    """Bug bash WK14: "have a worker check back tomorrow at 9:15" was refused ("workers don't
+    wake themselves at a set time") until the owner said they can: nothing in the Router's
+    rules said so, only in the workers'. It hands such a look to a worker, which sets one."""
+    from chiefofstaff import prompts
+
+    rule = " ".join(prompts.ROUTER.split())
+    assert "Workers also check back at a set time (check_back, up to a week ahead)" in rule
+    assert 'for "look again tomorrow at 9:15", have a worker set one; it is woken then.' in rule

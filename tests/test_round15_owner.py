@@ -817,3 +817,33 @@ def test_a_restart_to_update_runs_the_new_version_in_its_place(tmp_path, monkeyp
     assert main_module.RESTART_TOKEN not in main_module.os.environ
     monkeypatch.setenv(main_module.RESTART_TOKEN, "not one")
     assert main_module.launch_token()[1] is False
+
+
+async def test_a_stop_on_the_router_sticks_its_next_turn_hears_of_it(harness):
+    """Bug bash D4 (also v0.1.63): Stop on the Router while it answered ("Stopped by you."), then
+    anything that woke it (Focus, a worker closed, a report): its next turn answered what the
+    owner had stopped all the same, an unanswered question in its history, and cost a premium
+    request. Its next message, whatever it is, says the owner stopped that turn; nothing is sent
+    for that alone."""
+    from test_progress import spawn
+
+    runtime = await harness.connect()
+    await runtime.owner_send(harness.router_id, "Explain git worktrees in 600 words, yourself.")
+    router = harness.session(harness.router_id)
+    router.emit("user.message", content=router.raw_sent[-1])
+    router.emit("assistant.turn_start")
+    await settle(runtime)
+    sent = len(router.raw_sent)
+    await runtime.workers.interrupt(harness.router_id)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert harness.kinds(harness.router_id)[-1] == ("notice", "Stopped by you.")
+    assert len(router.raw_sent) == sent, "no turn for the Stop alone"
+    worker = await spawn(runtime, harness.router_id, "Count the files")
+    await call_tool(runtime, "report", worker, status="done", summary="3 files.")
+    await settle(runtime)
+    told = router.raw_sent[-1]
+    assert 'type="stopped"' in told and "3 files." in told, told
+    assert told.index('type="stopped"') < told.index("3 files."), "said before what is new"
+    await runtime.owner_send(harness.router_id, "Thanks")
+    assert 'type="stopped"' not in router.raw_sent[-1], "said once"

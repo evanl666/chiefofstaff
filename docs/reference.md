@@ -202,7 +202,8 @@ worker*. A file path in a report or message opens the file when it is in a worke
   (or *Go on with a note…*), a message in its chat, or *Cancel* (work you typed into a finished
   task's chat too: *Cancel* ends only that, its result stands); what it was sent during that turn
   goes out again with its next message. "Stop all my work" to the Router does the same (*Stopped
-  by the Router*); it cancels only when you say cancel.
+  by the Router*); it cancels only when you say cancel. *Stop* on the Router's own answer (on
+  Home) sticks: what you stopped isn't answered later unless you ask again.
 - **Cancel** lets the worker go on with its other tasks at once (also after a restart); its
   waiting replies and reviews go with it. A task whose result was already reported stays done with
   it, and the Router says it had finished. The Router hears of a cancel with its next message and
@@ -839,7 +840,9 @@ notification.
   reaches all of them at once, even mid-turn. A worker that asks again in other words updates its
   card (*updated 10:42*). Answering in the worker's chat answers its card too (a question back,
   "what does B change?", doesn't). A card whose task ends leaves, and its worker is told; a
-  closed worker leaves its card, and reopened, waits on it again. See [Decisions](#decisions).
+  closed worker leaves its card, and reopened, waits on it again. *Not now* leaves it undecided:
+  the worker goes on with its own pick if that's easy to undo, or asks you again; *Undo* on that
+  note brings the card back before the worker hears. See [Decisions](#decisions).
 - **Questions**: a worker reports one when it needs you (asked again, it is the same question,
   updated), or uses the agent's own question tool (Copilot's `ask_user`) for quick facts. Your
   answer reaches it at once, and the Router hears it too. A worker blocked on a teammate waits

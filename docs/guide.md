@@ -191,7 +191,7 @@ closed.
 - **Threads.** A worker follows every PR it opens or acts on, and the Slack thread of a reply you
   approved. New comments, reviews, commits, CI results and the merge go straight to it.
 - **Check-backs.** A worker waiting on a long run (a training job, a deploy) sets a time to look
-  again; its row says when (*↻ in 12 min*).
+  again, as does one you ask to "check back tomorrow at 9:15"; its row says when (*↻ in 12 min*).
 - **The Watchdog.** Every minute a cheap check (no model) looks for workers with no sign of work
   for 15 minutes, the same step repeated, the same instructions for 45 minutes, or a turn that
   ended without a report. An open model call counts as work, so one that never answers is caught

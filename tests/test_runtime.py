@@ -2161,6 +2161,30 @@ async def test_a_router_turn_offline_keeps_the_message_until_the_connection_is_b
     assert note["text"] == "Connection back: your message went out." and note["meta"]["resolved"]
 
 
+async def test_late_network_error_does_not_retry_the_router_request_the_owner_stopped(harness):
+    runtime = await harness.connect()
+    router = harness.router_id
+    session = harness.session(router)
+    await runtime.owner_send(router, "The stopped request")
+    session.emit("user.message", content=session.raw_sent[-1])
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    await runtime.workers.interrupt(router)
+    session.emit("session.error", message=OFFLINE)
+    session.emit("session.idle")
+    await settle(runtime)
+    assert router not in runtime.delivery.offline_held
+    assert len(session.sent) == 1
+    await runtime.owner_send(router, "A new request")
+    assert 'type="stopped"' in session.raw_sent[-1]
+    assert "A new request" in session.raw_sent[-1]
+    assert "The stopped request" not in session.raw_sent[-1]
+    session.emit("user.message", content=session.raw_sent[-1])
+    session.emit("session.error", message=OFFLINE)
+    await settle(runtime)
+    assert router in runtime.delivery.offline_held, "a real failure of the new turn still retries"
+
+
 async def test_the_connection_counts_as_back_once_its_server_answers_anything(monkeypatch):
     """What the offline Router's wait looks at (Delivery.reachable): any answer, a 404 too; none
     (nothing listens, a proxy that refuses) is down still."""

@@ -21,7 +21,7 @@ from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecis
 from . import agents, prompts, receipts, settings_guard, threads
 from .autopilot.origin import CARRIED
 from .backend import COPILOT_AGENT, running_background, stop_background
-from .delivery import OFFLINE, digest
+from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     OWNERS_CHECKOUT,
@@ -590,6 +590,18 @@ class Events:
             if row["role"] == ROUTER and owner
             else ""
         )
+        if row["role"] == ROUTER and (theirs := self.runtime.owner_messages_in(content)):
+            # What it does from now is for these, with the agents chosen with them; steered into
+            # its turn, for those it was on too.
+            ids = [message["id"] for message in theirs]
+            how = getattr(getattr(event.data, "delivery", None), "value", "")
+            steered = how == "steering" or (not how and set(ids) <= state.steered)
+            state.steered -= set(ids)
+            if steered and state.turn_owner:
+                state.turn_owner = [*state.turn_owner, *ids]
+            else:
+                state.turn_owner, state.turn_asked = ids, set()
+            state.turn_picks |= {owner_pick(message) or () for message in theirs}
         state.turn_slack = threads.slack_asked(content) if row["role"] == ROUTER else []
         state.turn_delegated = (
             threads.slack_asked(content, delegated=True) if row["role"] == ROUTER else []
@@ -604,6 +616,7 @@ class Events:
         content = (getattr(data, "content", "") or "").strip()
         if row["role"] == ROUTER and content:
             self.store.delete(f"rotated:{row['id']}")  # The fresh session answers: it stays.
+            content = self.runtime.plain_refs(content)
         if not content or getattr(data, "parent_tool_call_id", None):
             return
         # Said on the way to its next steps: narration, shown with the steps, not as an answer.
@@ -950,6 +963,8 @@ class Events:
         state.steps.clear()
         state.output_at.clear()
         state.retuned = False
+        state.turn_owner, state.turn_picks, state.turn_asked = [], set(), set()
+        state.steered.clear()
         last = self.store.value("SELECT max(id) FROM messages WHERE session_id=?", (session_id,))
         self.store.set(f"idle:{session_id}", str(last or 0))
         status = row["status"]
@@ -1043,6 +1058,12 @@ class Events:
     def error(self, row: dict, event: Any):
         session_id = row["id"]
         message = (getattr(event.data, "message", "") or "The session failed.")[:2000]
+        if row["role"] == ROUTER and OFFLINE.search(message):
+            sent = int(self.store.get(f"sent:{session_id}") or 0)
+            if any(m["meta"].get("stopped") for m in self.store.prompts(session_id, after=sent)):
+                # The owner's Stop has not ridden along with a new send yet. A network error
+                # reported by the aborted turn must not rewind its delivery or schedule Retry.
+                return
         if getattr(event.data, "error_type", "") == "hook":
             # A hook of one of the owner's Copilot plugins failed (in a sandboxed session it
             # cannot write outside the session's folders). Copilot goes on with the turn.
