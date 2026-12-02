@@ -6733,7 +6733,8 @@ async def main():
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
                           round_slack_threads, round_watch_templates,
-                          round_usage_plans, round_settings_after_save):  # fmt: skip
+                          round_usage_plans, round_settings_after_save,
+                          round_artifact_table):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -17284,6 +17285,108 @@ async def round_settings_after_save(runtime, browser, failures: list[str]):
         store.save_settings(old)
         await runtime.settings_changed(current, old)
     log("Settings after a save: a state read older than the save does not take its place")
+
+
+async def round_artifact_table(runtime, browser, failures: list[str]):
+    """The three filters work together and stay selected while Home refreshes."""
+
+    def pr(n, title, status, owner, **extra):
+        return {"kind": "pr", "url": f"https://github.com/acme/ui/pull/{n}", "role": "reviewed",
+                "title": title, "status": status, "ownership": owner, **extra}  # fmt: skip
+
+    items = [
+        pr(18, "Fix keyboard navigation", "CI failing", "mine", role="created", labels=["bug"]),
+        pr(
+            22,
+            "Add a release checklist",
+            "in review",
+            "other",
+            reviewed_by_me=True,
+            labels=["accessibility", "needs review"],
+        ),
+        pr(27, "Update the docs", "merged", "other", role="modified"),
+        pr(31, "Tidy the release script", "draft", "unknown"),
+        {
+            "kind": "ticket",
+            "url": "https://acme.atlassian.net/browse/UI-6",
+            "title": "UI-6 · Keyboard navigation",
+            "status": "In progress",
+        },
+        {"kind": "ticket", "url": "https://acme.atlassian.net/browse/UI-9", "title": "UI-9"},
+        {
+            "kind": "doc",
+            "url": "https://docs.google.com/document/d/1PlanABC/edit",
+            "title": "Launch plan",
+            "status": "published",
+        },
+    ]
+    shots = SHOTS / "artifacts-table"
+    shots.mkdir(parents=True, exist_ok=True)
+    for width, scheme in ((1440, "light"), (390, "dark")):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda exc: failures.append(str(exc)))
+
+        async def sample(route):
+            response = await route.fetch()
+            data = await response.json()
+            base = next(t for t in data["tasks"] if t["session_id"])
+            data["tasks"] = [
+                {
+                    **base,
+                    "title": "Prepare a release",
+                    "deliverables": items,
+                    "receipts": {**(base.get("receipts") or {}), "prs": []},
+                }
+            ]
+            data["artifacts_hidden"] = []
+            await route.fulfill(response=response, json=data)
+
+        await page.route("**/api/state", sample)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        section = page.locator("#tasks-artifacts")
+        table = section.get_by_role("table", name="Artifacts")
+        rows = table.locator("tbody tr.artifact")
+        await expect(rows).to_have_count(len(items))
+        await expect(rows.filter(has_text="ui#18").locator(".a-owner")).to_have_text("My PR")
+        await expect(rows.filter(has_text="ui#22").locator(".a-label")).to_have_text(
+            ["accessibility", "needs review"]
+        )
+        await expect(rows.filter(has_text="UI-9").locator(".a-status")).to_have_text("Unknown")
+        await section.screenshot(path=shots / f"{width}-{scheme}.png")
+        kind = section.get_by_role("combobox", name="Item type")
+        owner = section.get_by_role("combobox", name="PR ownership")
+        status = section.get_by_role("combobox", name="Status", exact=True)
+        await kind.select_option("PR")
+        await status.select_option("open")
+        await expect(rows).to_have_count(3)
+        await status.select_option("")
+        await owner.select_option("other")
+        await expect(rows).to_have_count(2)
+        await owner.select_option("reviewed")
+        await status.select_option("in review")
+        await expect(rows).to_have_count(1)
+        await expect(rows).to_contain_text("You reviewed")
+        async with page.expect_response("**/api/state"):
+            runtime.publish_state()
+        await expect(rows).to_have_count(1)
+        await expect(owner).to_have_value("reviewed")
+        await kind.select_option("Ticket")
+        await expect(owner).to_be_disabled()
+        await expect(owner).to_have_value("")
+        await expect(section.get_by_text("No artifacts match these filters.")).to_be_visible()
+        await status.select_option("in progress")
+        await expect(rows).to_have_count(1)
+        await expect(rows).to_contain_text("UI-6")
+        await expect(rows.locator(".a-owner")).to_have_count(0)
+        await section.get_by_role("button", name="Clear filters").click()
+        await expect(rows).to_have_count(len(items))
+        assert not await section.evaluate(OVERFLOWS)
+        await context.close()
 
 
 if __name__ == "__main__":

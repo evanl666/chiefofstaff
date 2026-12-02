@@ -101,7 +101,7 @@ The right side of Home holds everything:
 | **Running** | Tasks being worked on now, each with its live step |
 | **Monitoring** | Tasks waiting on something outside: CI, a review, a reply, a run, a check-back |
 | **Recently finished** | Accepted and cancelled work, for three days |
-| **Artifacts** | The PRs, documents and runs your tasks delivered, with where each stands now |
+| **Artifacts** | A filterable table of your tasks' PRs, documents, runs and linked Jira tickets. Filter by type, status or PR ownership. |
 
 Each card has one main action (*Answer*, *Send*, *Accept*…); the rest is behind **⋯**.
 Approvals that only need your OK (a habit, a check, a PR ready to merge, a sign-in) are lines in

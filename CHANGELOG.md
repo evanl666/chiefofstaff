@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Filter Home's Artifacts table by type, status and PR ownership. See GitHub labels, which PRs
+  you reviewed and the Jira tickets linked to your work, without syncing a Jira account.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a
