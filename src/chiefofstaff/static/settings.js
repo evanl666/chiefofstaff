@@ -601,14 +601,21 @@ function planGauge(agent, gauge) {
     words,
   );
 }
-// Pull requests' day (shepherd.py DAY_CREDITS): what the work it started on its own spent today,
-// against its cap ("" while it is off or never spent).
-function prsSpent() {
-  const shepherd = state.snapshot.shepherd;
+// PR work is counted in Copilot credits, not in a token-only summary.
+export function refreshPrSpend() {
+  const total = $("#usage-total");
+  if (!$("#usage-dialog").open || !total.querySelector(".credits-note")) return;
+  const line = total.querySelector(".prs-spent");
+  const shepherd = state.snapshot?.shepherd;
   const spent = shepherd?.on ? shepherd.spent : null;
-  if (!spent?.cap) return "";
+  if (!spent?.cap) {
+    line?.remove();
+    return;
+  }
   const used = (spent.settled || 0) + (spent.reserved || 0) + (spent.started || 0);
-  return el("span", { class: "prs-spent", text: `Pull requests, on their own: ${used.toFixed(1)} of ${spent.cap} credits today` });
+  const text = `Pull requests, on their own: ${used.toFixed(1)} of ${spent.cap} credits today`;
+  if (line) line.textContent = text;
+  else total.append(el("span", { class: "prs-spent", text }));
 }
 export async function showUsage(range) {
   const form = $("#usage-dialog form");
@@ -653,8 +660,8 @@ export async function showUsage(range) {
       el("span", { class: "tokens", text: `Tokens: ${tokens(total.output_tokens)} output, ${tokens(total.fresh_input_tokens)} fresh input, ${tokens(total.cache_read_tokens)} cache reads, ${tokens(total.cache_write_tokens)} cache writes; ${tokens(total.context_per_call)} context a call on average` }),
       // Two numbers that differ: what each is, in a line (Home shows the credits).
       el("span", { class: "credits-note", text: "A credit is what Copilot says a model call cost, and every call counts. Your plan counts premium requests: one for each message a session is sent, at its model's multiplier." }),
-      prsSpent(),
     );
+    refreshPrSpend();
     const roles = { router: "Router", slack: "Slack", worker: "Workers", watchdog: "Watchdog" };
     $("#usage-tables").replaceChildren(
       ...[

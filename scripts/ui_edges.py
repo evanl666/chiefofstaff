@@ -15347,17 +15347,29 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         assert handed == ["github:acme/web#117"], handed
         log("Home's section: a follow-up (Draft follow-up, Dismiss), three rows, All found, Fix it")
 
-        # Usage says what its work on its own spent today, against its cap.
-        runtime.shepherd.day_credits = 100
-        runtime.shepherd.publish()
+        # A PR update while Usage is open, followed by a state read from before that update.
         await page.locator("#usage-button").click()
-        await expect(page.locator("#usage-total .prs-spent")).to_have_text(
-            re.compile(r"^Pull requests, on their own: \d+\.\d of 100 credits today$")
-        )
-        await page.keyboard.press("Escape")
+        await expect(page.locator("#usage-total .credits-note")).to_be_visible()
+        spend = page.locator("#usage-total .prs-spent")
+        await expect(spend).to_have_count(0)
+        expected = re.compile(r"^Pull requests, on their own: \d+\.\d of 100 credits today$")
+        async with held_reads(page) as held:
+            await stale_read(runtime, held)
+            changed = await page.evaluate_handle(
+                """async () => { const {state} = await import('/static/state.js');
+                  const before = state.snapshot; return () => state.snapshot !== before; }"""
+            )
+            runtime.shepherd.day_credits = 100
+            runtime.shepherd.publish()
+            await expect(spend).to_have_text(expected)
+            held.release.set()
+            await page.wait_for_function("changed => changed()", arg=changed)
+            await expect(spend).to_have_text(expected)
         runtime.shepherd.day_credits = 0
         runtime.shepherd.publish()
-        log("Usage: Pull requests' day against its cap")
+        await expect(spend).to_have_count(0)
+        await page.keyboard.press("Escape")
+        log("Usage: PR spending stays current even when an older state read arrives late")
 
         # A fix that waits for the owner: Request changes… and back, then Push.
         row = page.locator("#needs .card.task", has_text="Fix the login timeout")

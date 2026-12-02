@@ -9,7 +9,7 @@ import { upsertTask } from "./tasks.js";
 import { isTeamView, scheduleTeam } from "./team.js";
 import { scheduleWorkerMap } from "./workermap.js";
 import { isRecordView } from "./autopilot.js";
-import { refreshUsageLink, renderConnections, renderLearning, settingsStateChanged, setupChanged } from "./settings.js";
+import { refreshPrSpend, refreshUsageLink, renderConnections, renderLearning, settingsStateChanged, setupChanged } from "./settings.js";
 import { heardSetup } from "./agentsetup.js";
 // Home: the Router's conversation, with what needs the owner and every task beside it.
 export const HOME = "home";
@@ -161,6 +161,7 @@ export async function loadState(again = false) {
   data.tasks = (data.tasks || []).map(withTexts);
   state.snapshot = data;
   for (const change of since) change();
+  refreshPrSpend();
   // Drafts gone without being sent (withdrawn, replaced) in the last days: their timeline lines
   // say so after a reload too.
   for (const [id, outcome] of Object.entries(data.draft_outcomes || {})) state.draftOutcomes.set(id, outcome);
@@ -366,8 +367,10 @@ function handleEvent({ type, data }) {
     heardSetup(data);
     setupChanged();
   } else if (type === "prepared") {
-    // Prepared for you (shepherd.py): what it found, and whether steps can run here.
-    if (state.snapshot) state.snapshot.shepherd = data;
+    const update = () => { state.snapshot.shepherd = data; };
+    if (state.snapshot) update();
+    keepOverRead(update);
+    refreshPrSpend();
     scheduleHome();
   } else if (type === "state") {
     scheduleReload();
