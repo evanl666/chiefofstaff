@@ -14901,8 +14901,9 @@ async def round_kept_rows(runtime, browser, failures: list[str]):
         await row.locator(":scope > .head .title").click()
         await expect(row).to_have_class(re.compile(r"\bunfolded\b"))
         await expect(row.locator(".kept-line a.pr")).to_have_attribute("href", url)
-        await expect(row.locator(".kept-does")).to_contain_text(
-            "Fixes still wait for your approval"
+        await expect(row.locator(".kept-does")).to_have_text(
+            "Its worker looks after it again from its PR as it is now. "
+            "Merging still needs your Accept of this commit."
         )
         result = row.locator(".task-body .result")
         await result.get_by_role("button", name="Show more").click()
