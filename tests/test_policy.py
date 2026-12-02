@@ -3071,3 +3071,27 @@ def test_the_floor_refuses_github_mcp_writes_and_only_for_workers(feature):
         {"role": "router", "slack": 0, "cwd": str(feature)},
         SimpleNamespace(kind="shell", full_command_text="gh pr comment 1 --body hi"),
     )
+
+
+def test_the_floor_refuses_slack_mcp_writes_under_any_name_in_any_mode(feature):
+    """0.1.65: nothing is posted to Slack as the owner but through a card they send (or a reply
+    in their own thread). A Slack MCP server of the owner's, by any name (one in their own agent
+    config too), lets a worker read, never post, yolo or not."""
+
+    def mcp(server, tool, read_only=False, role="worker", servers=None):
+        row = {"role": role, "slack": 1, "cwd": str(feature)}
+        request = SimpleNamespace(
+            kind="mcp", server_name=server, tool_name=tool, read_only=read_only
+        )
+        return policy.floor_denial(row, request, (), servers)
+
+    for server in ("slack", "acme-slack", "Slack_Work"):
+        reason = mcp(server, "slack_send_message")
+        assert reason and "posting to Slack as the owner (slack_send_message)" in reason, server
+        assert "draft_slack_reply" in reason
+    work = {"work": {"url": "https://mcp.slack.com/mcp"}}
+    assert mcp("work", "chat_post", servers=work), "a Settings server that is Slack's"
+    assert mcp("work", "slack_send_message"), "a tool naming Slack, on a server of the agent's own"
+    assert mcp("acme-slack", "slack_search_public", read_only=True) is None
+    assert mcp("notes", "write_note") is None
+    assert mcp("acme-slack", "slack_send_message", role="router") is None

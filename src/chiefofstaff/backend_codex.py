@@ -269,6 +269,18 @@ class CodexError(RuntimeError):
     """An error the app-server answered a request with."""
 
 
+class CodexTimeoutError(CodexError):
+    """A request the app-server did not answer within REQUEST_TIMEOUT (`method`)."""
+
+    def __init__(self, method: str):
+        super().__init__(f"Codex did not answer {method} in time.")
+        self.method = method
+
+
+# A new thread Codex did not answer twice (its start stuck on the network, bug bash RA-2).
+START_UNANSWERED = "Codex didn't answer in time, twice. Try again in a minute."
+
+
 class OpenInCodexError(CodexError):
     """A thread another app-server has open (the owner's Codex app or IDE): Codex lets one
     write it at a time (0.167.2: "thread <id> already has an active writer")."""
@@ -1147,7 +1159,7 @@ class CodexBackend:
         try:
             message = await asyncio.wait_for(future, REQUEST_TIMEOUT)
         except TimeoutError:
-            raise CodexError(f"Codex did not answer {method} in time.") from None
+            raise CodexTimeoutError(method) from None
         if "error" in message:
             error = message["error"] or {}
             raise CodexError(str(error.get("message") or error)[:500])
@@ -2431,11 +2443,24 @@ class CodexAgent:
         return await self.any_process(lambda process: process.get_session_metadata(session_id))
 
     async def create_session(self, *, session_id: str, name: str, **options: Any) -> CodexSession:
-        process = await self.process_for(options.get("worker") or session_id)
-        try:
-            return await process.create_session(session_id=session_id, name=name, **options)
-        finally:
-            self.opened(process)
+        """A new thread in the worker's process. One Codex does not answer in time (its start
+        can hang on the network: bug bash RA-2) is tried once more, in a new process."""
+        worker = options.get("worker") or session_id
+        for attempt in (1, 2):
+            process = await self.process_for(worker)
+            try:
+                return await process.create_session(session_id=session_id, name=name, **options)
+            except CodexTimeoutError as exc:
+                if exc.method != "thread/start":
+                    raise
+                if attempt == 2:
+                    raise CodexError(START_UNANSWERED) from None
+                logger.info("Codex did not answer %s's thread/start: once more.", worker)
+                with suppress(Exception):
+                    await process.stop()
+            finally:
+                self.opened(process)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def resume_session(self, session_id: str, **options: Any) -> CodexSession:
         process = await self.process_for(options.get("worker") or session_id)

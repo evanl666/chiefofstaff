@@ -475,7 +475,8 @@ class Conversations:
         # Its worker hears it with its next message: the thread is its conversation now.
         told = self.note_for(task["id"])
         if handed := self.runtime.drafts.handed_to(task["id"]):
-            told += "\n\n" + self.runtime.drafts.handed_note(handed)
+            row = self.store.find_session(task["session_id"]) or {}
+            told += "\n\n" + self.runtime.drafts.handed_note(handed, bool(row.get("slack")))
         where = threads.label(key, self.runtime.slack.display_names())
         self.runtime.delivery.hold(
             task["session_id"],
@@ -1216,6 +1217,11 @@ class Conversations:
         if not own and (LOCAL_PATH.search(line) or not_like_the_owner(line)):
             # Others read it as the owner's own words: plain ones, never an assistant's.
             line = self.say(conv, "Got it, looking into it.")
+        if not own:
+            # To someone else, as the owner: never posted at once, it waits on a card for their
+            # OK, as anything sent in their name (0.1.65).
+            await self.hold_ack(conv, (HEADER if self.headed(own) else "") + line, task)
+            return
         conv["ack"] = "posting"
         self.save(conv)
         try:
@@ -1237,6 +1243,27 @@ class Conversations:
         conv["ack"] = stamp or "posted"
         conv["last"] = time.time()
         self.save(conv)
+
+    async def hold_ack(self, conv: dict, line: str, task: dict | None):
+        """The ack of a message someone else wrote (or a thread others are in), on a card for
+        the owner's Send, its task's (its worker's reply there replaces it while it waits)."""
+        if not task:
+            self.update(conv, ack="held")
+            return
+        try:
+            draft, _ = await self.runtime.toolset.slack_card(
+                task["session_id"],
+                conv["channel"],
+                conv["root"],
+                conv["channel"].startswith("D"),
+                line,
+                task_id=task["id"],
+            )
+        except Exception as exc:
+            # Made again with its next round.
+            logger.warning("Could not hold the ack of %s: %s", conv["root"], describe(exc))
+            return
+        self.update(conv, ack=f"held:{draft['id']}", last=time.time())
 
     # Asks
 

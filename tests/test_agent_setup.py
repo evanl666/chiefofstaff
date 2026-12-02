@@ -169,6 +169,31 @@ async def test_signing_in_again_asks_first_as_codex_signs_out_first(
         await runtime.stop()
 
 
+async def test_a_sign_in_not_known_to_be_needed_is_asked_first_whatever_the_status(
+    tmp_path, codex_installed, monkeypatch, quick
+):
+    """Bug bash SET-03: Update on an outdated Codex, clicked while the page still said
+    Checking…, started `codex login`, which signs you out first. Only a sign-in its status
+    says it needs runs at once; checking, or unable to run for another reason, it is asked
+    first, as when it is ready."""
+    _, runs = codex_installed
+    monkeypatch.setenv("FAKE_CODEX_VERSION", "0.160.0")
+    _, runtime = await started(tmp_path)
+    try:
+        await runtime.refresh_agent_status()
+        assert runtime.agent_status("codex")["status"] == agents.PROBLEM
+        with pytest.raises(agentsetup.SignInAgainError, match="signs you out of Codex first"):
+            await runtime.setups.sign_in("codex")
+        runtime.glanced.clear()
+        runtime.agent_failed.clear()
+        assert runtime.agent_status("codex")["status"] == agents.CHECKING
+        with pytest.raises(agentsetup.SignInAgainError, match="signs you out of Codex first"):
+            await runtime.setups.sign_in("codex")
+        assert "login" not in ran(runs), "nothing run before the owner says so"
+    finally:
+        await runtime.stop()
+
+
 async def test_claude_asks_for_a_pasted_code_and_takes_it_on_its_stdin(
     tmp_path, claude_on_path, monkeypatch, quick
 ):

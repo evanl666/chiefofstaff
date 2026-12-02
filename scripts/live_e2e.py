@@ -6,7 +6,8 @@ Slack's official server) and drives it through the HTTP API, exactly like the UI
 A. owner -> Router -> isolated worker -> commit -> its report reaches the owner
 B. Slack DM -> watcher -> Router -> Slack session reads Slack -> draft -> owner edits+sends
 E. Slack thread: a reply without a mention goes straight to the session that answered
-F. the owner reacts :robot_face: to Bob's request: done, and answered in his thread at once
+F. the owner reacts :robot_face: to Bob's request: done, and its reply to him waits on a card
+   until the owner's Send posts it in his thread
 C. restart -> Router resumes with its memory
 D. other Copilot sessions are listed
 G. watchdog reviews a worker stuck on a hung command and acts on it
@@ -584,9 +585,21 @@ async def scenario_delegate(app: App, workspace: Workspace):
     delegated = [m for m in messages if m["kind"] == "inbound" and m["meta"].get("delegated")]
     assert len(delegated) == 1, messages
 
-    # The owner's own reaction asked for no OK (0.1.53): the reply goes out at once, in Bob's
-    # thread, with no card; one line under Handled for you says so. (Since 0.1.62 the thread is
-    # a conversation: an ack comes first there, the reply with the result after it.)
+    # 0.1.65: nothing goes to someone else as the owner without their OK, their reaction
+    # neither: the reply to Bob (and the ack before it) waits on its card in his thread, and the
+    # owner's Send posts it there, as them.
+    async def carded():
+        return next(
+            (
+                d
+                for d in (await app.get("/api/state"))["drafts"]
+                if d["kind"] == "slack" and d["status"] == "pending"
+                and d["target"].get("channel_id") == "C0DEPLOYS"
+                and d["target"].get("thread_ts") == request["ts"] and "391" in d["text"]
+            ),
+            None,
+        )  # fmt: skip
+
     async def replied():
         return next(
             (
@@ -599,21 +612,14 @@ async def scenario_delegate(app: App, workspace: Workspace):
             None,
         )
 
-    sent = await wait_for("the reply to Bob, sent at once in his thread", replied, 600, app)
-    acks = [m for m in workspace.sent if m["thread_ts"] == request["ts"] and m is not sent]
-    assert len(acks) <= 1 and not any(m["text"].startswith("\U0001f916") for m in acks), acks
-    assert "/Users/" not in sent["text"] and "~/" not in sent["text"], sent["text"]
-    state = await app.get("/api/state")
-    cards = [
-        d
-        for d in state["drafts"]
-        if d["kind"] == "slack" and d["status"] == "pending"
-        and d["target"].get("channel_id") == "C0DEPLOYS"
-    ]  # fmt: skip
-    assert not cards, cards
-    handled = [h for h in state["handled"] if "you reacted :robot_face:" in h["text"]]
-    assert handled and handled[0]["text"].startswith("Replied in the thread in #deploys"), handled
-    log(f"delegated by reaction, done and answered in the thread at once: {sent['text']!r}")
+    card = await wait_for("the reply to Bob, on a card in his thread", carded, 600, app)
+    early = [m for m in workspace.sent if m["thread_ts"] == request["ts"]]
+    assert not early, f"nothing to Bob before the owner's OK: {early}"
+    assert "/Users/" not in card["text"] and "~/" not in card["text"], card["text"]
+    await app.post(f"/api/drafts/{card['id']}", {"action": "send"})
+    sent = await wait_for("the reply to Bob, posted in his thread", replied, 60, app)
+    assert not sent["text"].startswith("\U0001f916"), sent["text"]
+    log(f"delegated by reaction, done, and sent to Bob in his thread on Send: {sent['text']!r}")
 
 
 async def scenario_watchdog(app: App, project: Path):

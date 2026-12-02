@@ -21,12 +21,13 @@ from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecis
 from . import agents, prompts, receipts, settings_guard, threads
 from .autopilot.origin import CARRIED
 from .backend import COPILOT_AGENT, running_background, stop_background
-from .delivery import digest
+from .delivery import OFFLINE, digest
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
+    SLACK_POST,
     floor_denial,
     floor_needs_git,
     owners_checkout,
@@ -932,6 +933,8 @@ class Events:
         state.held = held
         state.busy = False
         self.delivery.handled(session_id)
+        if row["role"] == ROUTER:
+            self.delivery.offline_over(session_id)  # (Its model reached again, if it was not.)
         if self.runtime.autopilot.origins.any():
             self.runtime.autopilot.turn_ended(row)  # A turn Autopilot continued: what came of it.
         if self.runtime.autopilot.uncharged:
@@ -1097,6 +1100,9 @@ class Events:
             self.runtime.update_session(session_id, status="idle", activity="")
             self.runtime.background(self.router_failed(row, message))
             return
+        if row["role"] == ROUTER and OFFLINE.search(message):
+            self.offline(row, message)
+            return
         if TRANSIENT.search(message):
             if self.retry_turn(row, message):
                 return
@@ -1109,6 +1115,19 @@ class Events:
             self.runtime.update_session(session_id, status="idle", activity="")
             if row["role"] in {ROUTER, SLACK} and self.delivery.has_unsent(session_id):
                 self.delivery.schedule_flush(session_id)
+
+    def offline(self, row: dict, message: str):
+        """A Router turn whose agent could not reach its model: this machine's network is down
+        (bug bash RS-3: Thinking… for ~95 s as it was tried again at once, then a raw error of
+        proxy and HTTP detail, the message marked Handled, nothing sent once the network was
+        back). What it was given is not handled and waits, said in one plain line with Retry,
+        until the connection is back (Delivery.hold_offline)."""
+        session_id = row["id"]
+        self.turn_again(row, "the connection was lost")
+        self.states[session_id].echo_wait.clear()  # (Sent again once it is back.)
+        self.delivery.unhandled(session_id)
+        self.runtime.update_session(session_id, status="idle", activity="")
+        self.delivery.hold_offline(session_id, message)
 
     def plan_limited(self, row: dict, message: str, limit: Any):
         """Another agent's worker whose turn its plan's limit (or a rate limit) ended: paused,
@@ -1143,6 +1162,7 @@ class Events:
         self.store.set(f"retries:{session_id}", json.dumps([*recent, time.time()]))
         self.turn_again(row, message)
         if row["role"] != WORKER:
+            self.delivery.unhandled(session_id)
             self.runtime.update_session(session_id, status="idle", activity="")
             self.delivery.schedule_flush(session_id, RETRY_DELAY * (len(recent) + 1))
         else:
@@ -1236,7 +1256,20 @@ class Events:
         mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
         own = [checkout["branch"] for checkout in mine if checkout.get("branch")]
         if getattr(request, "kind", "") == "mcp":
-            return floor_denial(row, request, own, self.store.settings().mcp_servers)
+            reason = floor_denial(row, request, own, self.store.settings().mcp_servers)
+            if reason and reason.startswith(SLACK_POST):
+                if self.runtime.special(row) == "messenger":
+                    # Chief of Staff's own notice to the owner, the way they said to reach them
+                    # (a company bot's plugin, say): not a post to anyone else.
+                    return None
+                # Never in Slack as the owner by a worker's hand: what it tried to send waits
+                # on a card for their OK instead, where it says where and what (0.1.65).
+                if draft := await self.runtime.toolset.held_slack_send(row["id"], request):
+                    reason += (
+                        f" What you tried to send waits on its card for the owner's OK now "
+                        f"(draft {draft['id']}): do not send it again."
+                    )
+            return reason
         folders = [str(self.workspaces.workspace(row))]
         folders += [c.get("worktree") or c.get("path") or "" for c in mine]
         if floor_needs_git(request):

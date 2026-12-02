@@ -2071,6 +2071,120 @@ async def test_a_fresh_router_that_fails_hands_back_to_the_earlier_one(harness):
     assert harness.store.get(f"copilot:{router_id}") == router_id, "no new rotation right away"
 
 
+# What Copilot says of a turn it could not reach its model for (live, its network down behind a
+# proxy: bug bash RS-3).
+OFFLINE = (
+    "Execution failed: Failed to get response from the AI model; retried 5 times (total retry "
+    "wait time: 23.00 seconds) Last error: Failed native model HTTP request: error sending "
+    "request for url (https://api.enterprise.githubcopilot.com/v1/messages): client error "
+    "(Connect): tunnel error: unsuccessful: proxy CONNECT failed with status 502 Bad Gateway"
+)
+
+
+@pytest.mark.parametrize("how", ["back", "retry"])
+async def test_a_router_turn_offline_keeps_the_message_until_the_connection_is_back(
+    harness, monkeypatch, how
+):
+    """Bug bash RS-3: with the network down, the Router's turn showed Thinking… for ~95 s (tried
+    three times), then a raw red error of HTTP and proxy internals; the message said Handled,
+    and nothing went out once the network was back. Now one plain line says it is kept, not
+    handled, and it goes out once the connection is back (or at once with Retry); the line then
+    says it went."""
+    looked: list[str] = []
+    up = False
+
+    async def reachable(url: str) -> bool:
+        looked.append(url)
+        return up
+
+    monkeypatch.setattr(delivery_module, "reachable", reachable, raising=False)
+    monkeypatch.setattr(delivery_module, "OFFLINE_LOOK", 0.01, raising=False)
+    runtime = await harness.connect()
+    router = harness.router_id
+    session = harness.session(router)
+    await runtime.owner_send(router, "Reply with just: pong2")
+    session.emit("user.message", content=session.raw_sent[-1])
+    session.emit("session.error", message=OFFLINE)
+    session.emit("session.idle")
+    await settle(runtime)
+    sent = len(session.sent)
+    await asyncio.sleep(0.1)
+    shown = harness.store.messages(router)
+    assert not [m for m in shown if m["kind"] == "error"], "no raw error"
+    [note] = [m for m in shown if m["kind"] == "notice"]
+    assert note["text"] == (
+        "Couldn't reach Copilot: your message is kept and goes out once the connection is back."
+    )
+    owner = next(m for m in shown if m["kind"] == "owner")
+
+    def delivery() -> str:
+        return runtime.delivery.delivery_for(router, [harness.store.message(owner["id"])])[0]
+
+    assert delivery() == "queued", "kept, not handled"
+    assert len(session.sent) == sent == 1, "not sent again while the connection is down"
+    assert looked and set(looked) == {"https://api.enterprise.githubcopilot.com"}
+    await runtime.owner_send(router, "And pong3")
+    await settle(runtime)
+    assert len(session.sent) == sent, "one written meanwhile waits too"
+
+    async def sent_again() -> str:
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if len(session.sent) > sent:
+                break
+        assert len(session.sent) == sent + 1, "sent again, once"
+        return session.sent[-1]
+
+    if how == "retry":
+        await runtime.send_now(router)
+        assert said("Reply with just: pong2") in await sent_again()
+        sent += 1
+        session.emit("user.message", content=session.raw_sent[-1])
+        session.emit("session.error", message=OFFLINE)  # Down still: the same line, kept.
+        session.emit("session.idle")
+        await settle(runtime)
+        assert [m["kind"] for m in harness.store.messages(router)].count("notice") == 1
+        assert delivery() == "queued"
+        await runtime.send_now(router)
+    else:
+        up = True
+    again = await sent_again()
+    assert said("Reply with just: pong2") in again and again.endswith(said("And pong3"))
+    session.emit("user.message", content=session.raw_sent[-1])
+    await settle(runtime)
+    assert delivery() == "received", "not handled before its turn ends"
+    session.emit("assistant.message", content="pong2", tool_requests=None)
+    session.emit("session.idle")
+    await settle(runtime)
+    assert delivery() == "processed"
+    note = harness.store.message(note["id"])
+    assert note["text"] == "Connection back: your message went out." and note["meta"]["resolved"]
+
+
+async def test_the_connection_counts_as_back_once_its_server_answers_anything(monkeypatch):
+    """What the offline Router's wait looks at (Delivery.reachable): any answer, a 404 too; none
+    (nothing listens, a proxy that refuses) is down still."""
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        assert await delivery_module.reachable(f"http://127.0.0.1:{port}")
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert not await delivery_module.reachable(f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    assert not await delivery_module.reachable("https://api.githubcopilot.com")
+
+
 async def test_the_router_rotates_when_its_context_grows(harness):
     runtime = await harness.connect()
     router_id = harness.router_id

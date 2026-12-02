@@ -509,8 +509,10 @@ class Drafts:
     def handed_over(self, draft: dict, row: dict) -> dict | None:
         """The message the owner handed over with their delegate emoji that this Slack reply
         answers in its thread (the thread it is in, or a new one under it): when the reply is by
-        the task it went to (or by the Slack session), is the first one there, and the owner lets
-        such replies go out at once (Settings). None for any other reply: it waits for them."""
+        the task it went to (or by the Slack session), is the first one there, in the owner's
+        own thread (their own DM, their message nobody else wrote under), and the owner lets such
+        replies go out at once (Settings). None for any other reply: it waits for them, a reply
+        to someone else always (0.1.65: nothing goes to others in their name without their OK)."""
         settings = self.store.settings()
         target = draft["target"]
         channel, root = target.get("channel_id") or "", target.get("thread_ts") or ""
@@ -518,6 +520,8 @@ class Drafts:
             return None
         if not (settings.slack_delegate_reply and settings.slack_delegate_emoji):
             return None
+        if self.runtime.conversations.to_others(channel, root):
+            return None  # To someone else as the owner: never at once, their OK first (0.1.65).
         try:
             handed = json.loads(self.store.get(f"delegated:{channel}:{root}") or "{}")
         except ValueError:
@@ -580,9 +584,26 @@ class Drafts:
                 if task := self.runtime.tasks.find(task_id):
                     self.runtime.conversations.bind(task_id, task["session_id"], thread)
 
-    def handed_note(self, handed: list[dict]) -> str:
+    def handed_thread(self, task_id: str) -> tuple[str, str] | None:
+        """The thread (channel, root) of the one message the owner handed over that this task
+        took up (Runtime.follow, Conversations.bind, mark_named), whatever the setting for
+        replies at once: where a reply its worker drafts to the people there goes (SET-02)."""
+        places = {
+            (conv["channel"], conv["root"]) for conv in self.runtime.conversations.of_task(task_id)
+        }
+        for value in self.store.items(f"delegatedtask:{task_id}:").values():
+            try:
+                handed = json.loads(value)
+                places.add((str(handed["channel"]), str(handed["root"])))
+            except (ValueError, TypeError, KeyError):
+                continue
+        return next(iter(places)) if len(places) == 1 else None
+
+    def handed_note(self, handed: list[dict], slack: bool = True) -> str:
         """What a session answering messages the owner handed over is told: its reply there
-        goes out at once, as the owner, to the people in that thread."""
+        goes out at once, as the owner, to the people in that thread. `slack`: it has Slack
+        access; a worker without (one that changes code) drafts its reply with draft_reply,
+        and it waits for the owner's OK (their Send posts it there: SET-02)."""
         places = "; ".join(
             f"channel_id={one['channel']}, thread_ts={one['root']}"
             + (", in_thread=true" if one["channel"].startswith("D") else "")
@@ -610,6 +631,25 @@ class Drafts:
             )
         else:
             how = f"it is for the owner, under Chief of Staff's name: {TO_OWNER_RULE}"
+        if not slack:
+            return (
+                f"The owner handed this Slack message over by reacting :{emoji}:. Your reply to "
+                "it, with the outcome (or when you are blocked), not progress: draft_reply "
+                "(where: 'Slack thread'). It waits on its card for the owner's OK, and their "
+                f"Send posts it in that thread, as them: {how} Say only what is done (no PR "
+                "or step that nobody will take). No file paths on this computer, no notes on "
+                "your work, your tools or Chief of Staff."
+            )
+        if any(talks.to_others(one["channel"], one["root"]) for one in handed):
+            # Nothing goes to someone else in the owner's name without their OK (0.1.65).
+            return (
+                f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in "
+                f"its thread (draft_slack_reply with {places}), with the outcome (or when you "
+                "are blocked), not progress: it waits on its card for the owner's OK, and their "
+                f"Send posts it there, as them: {how} Say only what is done (no PR or step "
+                "that nobody will take). No file paths on this computer, no notes on your "
+                "work, your tools or Chief of Staff."
+            )
         return (
             f"The owner handed this Slack message over by reacting :{emoji}:. Your reply in its "
             f"thread (draft_slack_reply with {places}) is sent at once, as the owner, without "
@@ -1027,6 +1067,20 @@ class Drafts:
                         task["status"] == "done" and ended >= recent
                     ):
                         return worker, task
+        # A worker's reply there waiting on its card: one without Slack access follows no thread,
+        # its reply to a message the owner handed over is that card (Tools.handed_reply). Never
+        # a second reply beside it, sent at once (SET-02).
+        for other in self.store.drafts("pending"):
+            worker = self.store.find_session(other["session_id"])
+            task = self.runtime.tasks.find(other["target"].get("task_id") or "")
+            if (
+                other["kind"] == "slack"
+                and worker
+                and worker["role"] == WORKER
+                and task
+                and self.same_conversation(draft["target"], other["target"])
+            ):
+                return worker, task
         return None
 
     async def settle_others(self, draft: dict, sent: bool) -> list[str]:

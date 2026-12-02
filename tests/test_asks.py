@@ -677,6 +677,30 @@ async def test_a_teammates_subject_words_are_not_whom_a_worker_waits_for(harness
     assert not (harness.store.session(layout)["activity"] or "").startswith("waiting for")
 
 
+async def test_a_peer_with_a_short_name_is_waited_for(harness):
+    """Bug bash RA-5 (live C5): Gamma said "Still waiting for Beta's south total revenue" and
+    was asked for a report, then asked what next: a name under five letters never counted. One
+    it works with counts as written; the same word in lower case, or a short name it does not
+    work with, does not."""
+    runtime = await harness.connect()
+    beta = await spawn(runtime, harness.router_id, "Beta")
+    docs = await spawn(runtime, harness.router_id, "Docs")
+    gamma = await spawn(
+        runtime, harness.router_id, "Gamma", works_with=[runtime.tasks.current(beta)["id"]]
+    )
+    session = harness.session(gamma)
+    session.emit("assistant.message", content="Still waiting for Beta's south total revenue.")
+    session.emit("session.idle")
+    await settle(runtime)
+    assert not any("report-missing" in sent for sent in session.sent)
+    assert harness.store.session(gamma)["activity"] == "waiting for “Beta”"
+    peers = runtime.peers
+    assert [row["id"] for row in peers.waiting_on(gamma, "Waiting for Beta.")] == [beta]
+    assert not peers.waiting_on(gamma, "Waiting for the beta of the app.")
+    assert not peers.waiting_on(gamma, "Waiting for Docs."), "not one it works with"
+    assert docs not in peers.of(gamma)
+
+
 async def went_on(runtime, worker, question="8080 or 9090?", choices=("8080", "9090")):
     """The worker asks on a card that nobody answers in time: what its ask_user gets."""
     request = {"question": question, "choices": list(choices)}

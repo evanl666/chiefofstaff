@@ -10,8 +10,11 @@ RESTORES_LESS (what a resumed thread's totals lose), LOG (a file each request's 
 are appended to, one JSON line each), RUNS (a file each run's arguments are appended to), ENVS
 (a file each run's environment is appended to, one JSON line each), PLUGINS
 (JSON: the plugins on, and the MCP servers each adds), FAILS_ON (a turn whose prompt has it fails
-at once). A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in
-that ended (a 401), signed out from then on.
+at once), SLOW_START (seconds a thread/start takes before it answers, as Codex's start stuck on
+the network; only the first SLOW_STARTS of them, counted in FAKE_CODEX_HOME, where that is set;
+or, for a process already running, a file slow-start there: "<seconds> [<count>]").
+A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in that ended (a
+401), signed out from then on.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -349,6 +352,8 @@ class Server:
         }
 
     async def on_thread_start(self, params):
+        if seconds := slow_start():
+            await asyncio.sleep(seconds)
         thread_id = str(uuid.uuid4())
         self.threads[thread_id] = {
             "created": int(time.time()),
@@ -1286,6 +1291,24 @@ def subagents_off(config: dict) -> bool:
 def writer_lock(thread_id: str) -> Path:
     """Where Codex 0.167.2 keeps a thread's writer lock: CODEX_HOME's thread-writer-locks."""
     return HOME / "thread-writer-locks" / f"{thread_id}.lock"
+
+
+def slow_start() -> float:
+    """SLOW_START's seconds for this thread/start: each, or the first SLOW_STARTS (0 after)."""
+    seconds = float(os.environ.get("FAKE_CODEX_SLOW_START") or 0)
+    limit = os.environ.get("FAKE_CODEX_SLOW_STARTS")
+    if not seconds and (HOME / "slow-start").is_file():
+        said = (HOME / "slow-start").read_text().split()
+        seconds, limit = float(said[0]) if said else 0, said[1] if len(said) > 1 else None
+    if not seconds or not limit:
+        return seconds
+    counted = HOME / "slow-starts"
+    count = int(counted.read_text() or 0) if counted.exists() else 0
+    if count >= int(limit):
+        return 0
+    HOME.mkdir(parents=True, exist_ok=True)
+    counted.write_text(str(count + 1))
+    return seconds
 
 
 def in_use() -> list[str]:

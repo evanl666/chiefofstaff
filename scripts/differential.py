@@ -933,7 +933,7 @@ FEATURES["update_notice"] = Feature(
 )
 
 # A reply in the thread of a Slack message the owner reacted to with their delegate emoji goes out
-# at once (drafts.py, Drafts.handed_over): on by default (the owner asked for it), so compared
+# at once in their own thread (drafts.py, Drafts.handed_over; to others never): on by default (the owner asked for it), so compared
 # switched off against the baseline. The Router's rule on delegated messages says either way;
 # the script hands no message over, so on, only its switch line is checked.
 FEATURES["delegate_reply"] = Feature(
@@ -1491,6 +1491,12 @@ SLACK_THREADS_LINES = (
             '  glance, often in Slack: short sentences, what happened or what you need from them first; no filler, no restating their request, no ids or tool names ("Log level: info or debug?", not "Log level question (separate from the port): info or debug?").',
             "  there (the owner approves it, or it goes out at once when they let it).",
             '  arrives as from="owner" type="decision".',
+            # 0.1.65: anything to others as the owner (the ack too) waits for their OK.
+            "  there (anything to others waits for the owner's OK; in their own thread, it goes out at once",
+            "  when they let it). Pass `ack` with the task: a few words, in the thread's language, that",
+            '  Chief of Staff posts there (what will happen: "Got it: asking you the port, then the log',
+            "  level.\"). In a thread others are in, it is the owner's own words and waits on a card for their",
+            "  OK like any reply to others: say it as they would. Its thread is then the owner's",
         )
     )
     + ")$"
@@ -1520,8 +1526,9 @@ SLACK_THREADS_ALWAYS = [
     ),
     Allow(
         "the Router's `ack` for a task on a message the owner handed over (spawn_worker, "
-        "message_session)",
-        data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack$",
+        "message_session; 0.1.65: posted at once only in the owner's own thread, said in its "
+        "description)",
+        data=r"^backend\.sessions\.router:.*\.parameters\.properties\.ack(?:\.description)?$",
     ),
     Allow(
         "Watch only these channels, set by CHIEFOFSTAFF_SLACK_CHANNELS: none, in the state",

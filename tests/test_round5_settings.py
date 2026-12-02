@@ -458,6 +458,68 @@ def test_an_agent_older_than_tested_offers_update_and_copilot_its_sign_in_and_in
     assert said["buttons"] == ["Update", "Update", "Sign in", "Install", ""]
 
 
+# Enough of a page for the setup dialog: elements that keep their children and text, and the
+# requests the page sends (each answered `{}`).
+DIALOG = """
+class Node {
+  constructor(tag) { Object.assign(this, { tag, children: [], attributes: {}, dataset: {}, textContent: "", open: false }); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  setAttribute(key, value) { this.attributes[key] = value; }
+  addEventListener() {}
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  contains() { return false; }
+  remove() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  get text() { return [this.textContent, ...this.children.map((child) => (typeof child === "string" ? child : child.text))].join(""); }
+}
+document.createElement = (tag) => new Node(tag);
+document.removeEventListener = () => {};
+const dialogs = [];
+document.body.append = (...nodes) => dialogs.push(...nodes);
+globalThis.setInterval = () => 0;
+const sent = [];
+globalThis.fetch = async (path, init) => { sent.push(`${init.method} ${path}`); return { ok: true, status: 200, json: async () => ({}) }; };
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+"""
+
+
+def test_update_clicked_while_the_page_says_checking_updates_and_never_signs_in():
+    """Bug bash SET-03: Codex older than tested, Settings' row (its look) said Can't run here ·
+    Update while the page's own status still said Checking…; Update started Codex's sign-in,
+    which signs you out. Update stays Update (asked first, its command shown), for Claude Code
+    too; with nothing to run (still checking, no Update known), it says so and runs nothing."""
+    setup = json.dumps((STATIC / "agentsetup.js").as_uri())
+    said = run_ui(
+        DIALOG
+        + f"""
+        const g = await import({setup});
+        const checking = (name) => ({{ name, status: "checking", said: "Checking…", on: true }});
+        s.state.snapshot = {{ agents_status: [checking("codex"), checking("claude")] }};
+        const look = (name, version) => ({{ name, status: "problem", said: `${{version}} is older than the versions tested.`, update: {{ command: `${{name}} update`, then: "" }} }});
+        const shown = [];
+        for (const [name, version] of [["codex", "Codex 0.160.0"], ["claude", "Claude Code 2.1.300"]]) {{
+          g.openSetup(name, {{ seen: look(name, version) }});
+          await settled();
+          shown.push(dialogs.at(-1).text);
+        }}
+        g.openSetup("codex");
+        await settled();
+        shown.push(dialogs.at(-1).text);
+        return {{ sent, shown }};
+        """
+    )
+    assert said["sent"] == [], "nothing runs before the owner says Update"
+    assert said["shown"][0].startswith(" Update Codex"), said["shown"][0]
+    assert "codex update" in said["shown"][0] and "Not now" in said["shown"][0]
+    assert said["shown"][1].startswith(" Update Claude Code"), said["shown"][1]
+    assert "claude update" in said["shown"][1]
+    assert said["shown"][2] == " CodexChecking…Close"
+    assert said["sent"] == [], "nothing runs before the owner says Update"
+
+
 def test_a_limit_or_a_sign_in_ending_is_said_under_an_agent_whatever_its_status_and_meter():
     """§3.3 (review finding 4): what costs money or stops work is never folded away: extra
     usage, a limit used up with no reset known, a rate limit, a close limit; a sign-in about to

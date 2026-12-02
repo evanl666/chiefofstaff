@@ -8,8 +8,10 @@ S1  the owner's note in their own DM: ack → the worker's decision → the owne
     thread → Decided, the task done with that choice, the outcome in the thread
 S2  a free-text answer on a first decision card is the decision
 S3  the owner's message in #cos-test: Alice's "1" in the thread is not an answer; the owner's is
-S4  Bob's DM: the ack has no header; the question goes to the owner's own DM with a link to
-    Bob's thread, answered in that message's thread; the outcome goes to Bob at once
+S4  Bob's DM: the ack (no header) waits on a card for the owner's OK (0.1.65: nothing goes to
+    someone else in their name before it), and their Send posts it; the question goes to the
+    owner's own DM with a link to Bob's thread, answered in that message's thread; the outcome
+    to Bob waits on its card too, and Send posts it
 S5  answered on Home first: "Decided: …" is posted where it was asked
 S6  a restart mid-conversation: no duplicate ack or question, no loop; the answer after it works
 S7  the owner's own message in #cos-test is no news (no Router turn, no task) until they react;
@@ -27,6 +29,11 @@ S0  (first) #cos-test holds days of earlier runs: seven of the owner's messages 
 S10 a colleague named "Dana Lee (Contractor)" DMs the owner, and reacts to her own message:
     her DM is never the owner's own (RS-1), nothing is handed over or posted there; a question
     about Bob's message in #deploys goes to the owner's real own DM
+S11 Bob asks in his DM for a change to a repo, done by a worker without Slack access: the ack
+    (and its question, if it asks one) as S4; its reply to Bob waits on a card with Send (never
+    sent at once to someone else), and Send posts it in Bob's thread, as the owner (SET-02). The
+    Router may give it to a worker with Slack access instead: its reply waits on its card all
+    the same (LIVE_S11_NO_SLACK=1: the owner asks it first for one without).
 
 The stand-in answers as live RA found real Slack does: its search lists the owner's own messages
 (`<@me>`, and `to:me` in their own DM) and has a reaction only REACTION_LAG seconds after it is
@@ -50,6 +57,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -130,6 +138,32 @@ class Run:
             return next((m for m in self.said(channel, thread) if check(m["text"])), None)
 
         return await wait_for(what, found, timeout, self.app)
+
+    async def card(self, what: str, channel: str, thread: str, check, timeout: float = 600):
+        """What would go to someone else as the owner, waiting on its card for their OK: a
+        pending Slack draft in that thread whose words pass `check` (0.1.65)."""
+
+        async def found():
+            return next((d for d in (await self.state())["drafts"]
+                         if d["status"] == "pending" and d["kind"] == "slack"
+                         and d["target"].get("channel_id") == channel
+                         and d["target"].get("thread_ts") == thread
+                         and check(d["text"])), None)  # fmt: skip
+
+        draft = await wait_for(what, found, timeout, self.app)
+        log(f"on a card ({draft['id']}): {draft['text'][:200]!r}")
+        return draft
+
+    async def send(self, draft: dict) -> dict:
+        """The owner's Send on a card: posted in its thread, as them."""
+        target = draft["target"]
+        await self.app.post(f"/api/drafts/{draft['id']}", {"action": "send"})
+        log(f"the owner sends {draft['id']}")
+        words = draft["text"].strip()[:60]
+        sent = await self.posted("it, posted as the owner", target["channel_id"],
+                                 target["thread_ts"], lambda text: words in text, 60)  # fmt: skip
+        assert sent["user"] == OWNER
+        return sent
 
     def reply(self, channel: str, thread: str, text: str, user: str = OWNER) -> dict:
         log(f"{user} replies in the thread: {text!r}")
@@ -334,9 +368,11 @@ async def s4_someone_elses_thread(run: Run):
     # Bob's DM: a reaction there could be his. Without reactions:read only Slack's search says
     # it is the owner's, REACTION_LAG later.
     within = 300 if REACTIONS_READ else REACTION_LAG + 600
-    ack = await run.posted("the ack in Bob's thread", "D0BOB0001", message["ts"],
-                           lambda text: True, within)  # fmt: skip
+    ack = await run.card("the ack for Bob, on a card", "D0BOB0001", message["ts"],
+                         lambda text: True, within)  # fmt: skip
     assert not ack["text"].startswith(HEADER), "a reply to Bob reads as the owner's own words"
+    assert run.said("D0BOB0001", message["ts"]) == [], "nothing to Bob before the owner's OK"
+    acked = await run.send(ack)
 
     async def private():
         return next((m for m in run.workspace.sent if m["channel"] == SELF_DM
@@ -350,8 +386,11 @@ async def s4_someone_elses_thread(run: Run):
     run.reply(SELF_DM, question["ts"], number_of(question["text"], "eu-west", "eu"))
     await run.posted("Decided, in that message's thread", SELF_DM, question["ts"],
                      lambda text: "Decided: " in text)  # fmt: skip
-    await run.posted("the outcome to Bob, at once", "D0BOB0001", message["ts"],
-                     lambda text: "eu-west" in text.lower())  # fmt: skip
+    outcome = await run.card("the outcome for Bob, on a card", "D0BOB0001", message["ts"],
+                             lambda text: "eu-west" in text.lower())  # fmt: skip
+    early = [m for m in run.said("D0BOB0001", message["ts"]) if m["ts"] != acked["ts"]]
+    assert not early, f"nothing more to Bob before the owner's OK: {early}"
+    await run.send(outcome)
 
 
 async def s5_answered_on_home_first(run: Run):
@@ -548,6 +587,87 @@ async def s10_colleague_named_in_parentheses(run: Run):
         fake_slack_mcp.NAMES["U0ALICE1"] = named
 
 
+async def s11_someone_elses_request_for_code(run: Run):
+    """SET-02 (launch bug bash): Bob asks in his DM for a change to a repo. Done by a worker
+    without Slack access, the ack and the question worked; its reply to Bob only came as a "Copy
+    & accept" card, and never reached him. Its reply waits on a card with Send (never sent at
+    once to someone else), and Send posts it in Bob's thread, as the owner. (Done by a worker
+    with Slack access, the Router's other choice, its reply waits on its card the same way.)"""
+    shop = run.root / "shop"
+    shop.mkdir()
+    (shop / "README.md").write_text("# shop\n\nThe shop's storefront.\n")
+    (shop / "test_shop.py").write_text("def test_shop():\n    assert 'shop'\n")
+    for command in (["init", "-q", "-b", "main"], ["add", "-A"],
+                    ["-c", "user.name=Owner", "-c", "user.email=owner@example.com", "commit",
+                     "-q", "-m", "Start"]):  # fmt: skip
+        subprocess.run(["git", *command], cwd=shop, check=True)
+    settings = (await run.state())["settings"]
+    await run.app.post("/api/settings", {**settings, "projects": [str(shop)]})
+    before = len(run.workspace.sent)
+    try:
+        if os.environ.get("LIVE_S11_NO_SLACK") == "1":
+            # The Router's choice made for it (it picks either): a worker without Slack access.
+            router = (await run.state())["router_id"]
+            await run.app.post(f"/api/sessions/{router}/messages", {"text": (
+                "Heads-up: when I hand over Bob's request about a CONTRIBUTORS.md in a moment, "
+                "give it to a worker without Slack access (slack=false): it's a code change."
+            )})  # fmt: skip
+            await asyncio.sleep(30)
+        message = run.hand_over("D0BOB0001", "U0BOB001", (
+            "Hey, could you add a CONTRIBUTORS.md to the shop repo listing me (Bob Li)? Not sure "
+            "whether it goes at the root or in docs/, so check with whoever owns it."
+        ))  # fmt: skip
+        held = await run.card("the ack for Bob, on a card", "D0BOB0001", message["ts"],
+                              lambda text: True, 300)  # fmt: skip
+        assert run.said("D0BOB0001", message["ts"]) == [], "nothing to Bob before the owner's OK"
+        ack = await run.send(held)
+
+        link = f"/archives/D0BOB0001/p{message['ts'].replace('.', '')}"
+
+        async def asked_or_done():
+            """Its question in the owner's own DM (it may decide without one), or its end. (Not
+            one about S4's message: Bob's new message is context in that DM conversation too.)"""
+            asked = [m for m in run.workspace.sent[before:] if m["channel"] == SELF_DM
+                     and not m["thread_ts"] and is_question(m["text"])
+                     and link in m["text"]]  # fmt: skip
+            if asked:
+                return asked[0]
+            task = await run.task_of("D0BOB0001", message["ts"])
+            return task if task and task["status"] in FINISHED else None
+
+        found = await wait_for("its question, or its end", asked_or_done, 900, run.app)
+        if "ts" in found:
+            run.reply(SELF_DM, found["ts"], number_of(found["text"], "root"))
+        task = await run.finished("D0BOB0001", message["ts"])
+        log(f"S11: {task['title']!r}: {(task['result'] or '')[:200]!r}")
+        worker = next(s for s in (await run.state())["sessions"] if s["id"] == task["session_id"])
+        log(f"S11: a worker {'with' if worker['slack'] else 'without'} Slack access did it")
+
+        async def card():
+            return next((d for d in (await run.state())["drafts"]
+                         if d["status"] == "pending" and d["kind"] in {"slack", "reply"}
+                         and task["id"] in {d.get("task_id"), d["target"].get("task_id")}),
+                        None)  # fmt: skip
+
+        found = await wait_for("its reply to Bob, on a card", card, 300, run.app)
+        log(f"S11: card {found['kind']} {found['target']} {found['text'][:200]!r}")
+        assert found["kind"] == "slack", "a card with Send, not Copy"
+        assert found["target"]["channel_id"] == "D0BOB0001"
+        assert found["target"]["thread_ts"] == message["ts"], "in Bob's thread"
+        await asyncio.sleep(30)  # (Nor the Router, nor its Slack session, answers him meanwhile.)
+        said = [m for m in run.said("D0BOB0001", message["ts"]) if m["ts"] != ack["ts"]]
+        assert not said, f"nothing goes to Bob before the owner's OK: {said}"
+        await run.app.post(f"/api/drafts/{found['id']}",
+                           {"action": "send", "accept": task["id"]})  # fmt: skip
+        words = found["text"].strip()[:60]
+        sent = await run.posted("the reply in Bob's thread, as the owner", "D0BOB0001",
+                                message["ts"], lambda text: words in text, 60)  # fmt: skip
+        assert not sent["text"].startswith(HEADER), "to Bob: the owner's own words"
+        assert sent["user"] == OWNER
+    finally:
+        await run.app.post("/api/settings", {**settings, "projects": []})
+
+
 SCENARIOS = {
     "S0": s0_days_of_earlier_runs,
     "S1": s1_number_answer,
@@ -560,6 +680,7 @@ SCENARIOS = {
     "S8": s8_already_at_work,
     "S9": s9_watched_channel_search_has_not_indexed,
     "S10": s10_colleague_named_in_parentheses,
+    "S11": s11_someone_elses_request_for_code,
 }
 
 

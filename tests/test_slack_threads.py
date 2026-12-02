@@ -133,6 +133,18 @@ async def make_world(
     return World(harness, workspace)
 
 
+def held(world: World, message: dict) -> list[str]:
+    """What waits on cards for the owner's Send in this message's thread: anything to others as
+    the owner (0.1.65)."""
+    return [
+        d["text"]
+        for d in world.store.drafts("pending")
+        if d["kind"] == "slack"
+        and (d["target"]["channel_id"], d["target"]["thread_ts"])
+        == (message["channel"], message["ts"])
+    ]
+
+
 def sent_to(world: World, session_id: str) -> str:
     return "\n".join(world.harness.session(session_id).sent)
 
@@ -254,7 +266,8 @@ async def test_without_groups_read_a_channel_no_search_named_is_asked_about_priv
 ):
     """A token without the scope to read what a private channel is (groups:read): Slack's
     conversations.info says missing_scope. Nothing breaks: the thread is taken as one others
-    read, as before (the ack without the header, the question in the owner's own DM)."""
+    read, as before (the ack without the header, on a card for the owner's OK; the question in
+    the owner's own DM)."""
     world = await make_world(tmp_path, slack_channels=["C0COSTEST"])
     world.workspace.reaction_lag = 3600
     world.workspace.unindexed.add("C0COSTEST")
@@ -276,15 +289,15 @@ async def test_without_groups_read_a_channel_no_search_named_is_asked_about_priv
     await world.round()
     await world.ask(worker, question="Port?", options=("8080", "9090"))
     await world.round()
-    assert world.thread(note)[1:] == ["On it."]
+    assert world.thread(note)[1:] == [] and held(world, note) == ["On it."]
     [asked] = world.posted(SELF_DM)
     assert asked["text"].startswith(f"{HEADER}About ") and "Port?" in asked["text"]
 
 
 async def test_a_group_dm_is_not_the_owners_own_place(tmp_path):
     """Their own message in a group DM, read the same way (Slack says is_mpim; its search
-    names no channel there): others read it, so the ack reads as their own words and the
-    question comes to their own DM."""
+    names no channel there): others read it, so the ack reads as their own words (on a card for
+    their OK) and the question comes to their own DM."""
     world = await make_world(tmp_path)
     world.workspace.reaction_lag = 3600
     slack = world.runtime.slack
@@ -301,7 +314,7 @@ async def test_a_group_dm_is_not_the_owners_own_place(tmp_path):
     await world.round()
     await world.ask(worker, question="Port?", options=("8080", "9090"))
     await world.round()
-    assert world.thread(note)[1:] == ["On it."]
+    assert world.thread(note)[1:] == [] and held(world, note) == ["On it."]
     [asked] = world.posted(SELF_DM)
     assert asked["text"].startswith(f"{HEADER}About ") and "Port?" in asked["text"]
 
@@ -379,17 +392,18 @@ async def test_a_colleagues_reply_is_never_the_owners_answer(world):
 
 
 async def test_someone_elses_message_is_asked_about_privately_and_answered_there(world):
-    """Alice's DM: the ack goes in her thread with no header (it reads as the owner's words);
-    the question goes to the owner's own DM, with a link to the thread, and their reply in that
-    message's thread settles it."""
+    """Alice's DM: the ack for her thread has no header (it reads as the owner's words) and
+    waits on a card for their OK (0.1.65); the question goes to the owner's own DM, with a link
+    to the thread, and their reply in that message's thread settles it."""
     ask = world.workspace.post("D0ALICE01", "U0ALICE1", "Can you send me last week's export?")
     await world.hand_over(ask)
     worker = await world.spawn(ask, ack="Sure, sending it shortly.")
     await world.round()
-    assert world.thread(ask)[1:] == ["Sure, sending it shortly."], "no header for Alice"
+    assert held(world, ask) == ["Sure, sending it shortly."], "no header for Alice"
+    assert len(world.thread(ask)) == 1, "nothing to Alice before the owner's OK"
     card = await world.ask(worker)
     await world.round()
-    assert len(world.thread(ask)) == 2, "nothing asked in Alice's thread"
+    assert len(world.thread(ask)) == 1, "nothing asked in Alice's thread"
     [question] = world.posted(SELF_DM)
     link = f"https://acme.slack.com/archives/D0ALICE01/p{ask['ts'].replace('.', '')}"
     assert question["text"].startswith(f"{HEADER}About {link} (“Check the nightly export”):")
@@ -398,7 +412,7 @@ async def test_someone_elses_message_is_asked_about_privately_and_answered_there
     await world.round()
     assert world.store.draft(card["id"])["outcome"] == "CSV"
     assert world.thread(question)[-1] == f"{HEADER}Decided: CSV"
-    assert len(world.thread(ask)) == 2, "still nothing in Alice's thread"
+    assert len(world.thread(ask)) == 1, "still nothing in Alice's thread"
 
 
 async def test_answered_on_home_first_says_decided_where_it_was_asked(world):
@@ -589,22 +603,20 @@ async def test_the_outcome_says_what_happened_and_no_place_on_the_computer_to_ot
 
 
 async def test_a_reacted_thread_allows_its_outcome_after_each_thing_the_owner_says(world):
-    """The reply in Alice's thread goes at once once; after the owner writes there again, its
-    worker's next reply goes at once too (the conversation); a second one in a row waits."""
-    ask = world.workspace.post("D0ALICE01", "U0ALICE1", "Is the export done?")
-    await world.hand_over(ask)
-    worker = await world.spawn(ask)
+    """In the owner's own thread, the reply goes at once once; after the owner writes there
+    again, its worker's next reply goes at once too (the conversation); a second one in a row
+    waits. (In someone else's thread none goes at once: test_nothing_goes_to_someone_else…)"""
+    note = world.workspace.post(SELF_DM, OWNER, "Is the export done?")
+    await world.hand_over(note)
+    worker = await world.spawn(note)
     await world.round()
 
     async def reply(text):
-        result = await call_tool(world.runtime, "draft_slack_reply", worker["session_id"],
-                                 channel_id="D0ALICE01", thread_ts=ask["ts"], in_thread=True,
-                                 text=text, to="Alice")  # fmt: skip
-        return result.text_result_for_llm
+        return await reply_in(world, worker["session_id"], note, text)
 
     assert "sent at once" in await reply("Yes, it finished at 04:10.")
     assert "waiting for the owner's approval" in await reply("And it was quick.")
-    world.workspace.post("D0ALICE01", OWNER, "tell her the row count too", ask["ts"])
+    world.workspace.post(SELF_DM, OWNER, "tell me the row count too", note["ts"])
     await world.round()
     assert "sent at once" in await reply("1.2M rows, by the way.")
 
@@ -643,9 +655,9 @@ async def test_the_header_follows_the_setting(tmp_path, how, own, shared):
     await world.spawn(ask, ack="Looking.", title="Answer Alice about the export")
     await world.round()
     [mine] = world.posted(SELF_DM)
-    [hers] = world.posted("D0ALICE01")
+    [hers] = held(world, ask)  # (On a card for the owner's OK: to someone else.)
     assert mine["text"].startswith(HEADER) == own
-    assert hers["text"].startswith(HEADER) == shared
+    assert hers.startswith(HEADER) == shared
 
 
 async def test_a_worker_without_slack_gets_its_conversation_by_its_turn(world):
@@ -661,6 +673,141 @@ async def test_a_worker_without_slack_gets_its_conversation_by_its_turn(world):
     await world.round()
     assert world.thread(note)[-1] == f"{HEADER}Got it \u2014 Check the nightly export"
     assert "conversation in a Slack thread" in sent_to(world, worker["session_id"])
+
+
+async def test_a_reply_to_someone_else_by_a_worker_without_slack_goes_with_send_in_their_thread(
+    world,
+):
+    """Bug bash SET-02: Bob asked in his DM for a change to a repo and the owner handed it over;
+    the worker that made it (no Slack access, told to use draft_slack_reply, which it has not)
+    drafted its reply with draft_reply: a Copy & accept card only, and nothing ever reached Bob.
+    Its reply is a Slack reply in Bob's thread, on its card: never sent at once to someone
+    else, it goes with the owner's Send, there, as them. One for elsewhere stays a copy card."""
+    ask = world.workspace.post(
+        "D0BOB0001", "U0BOB001", "Could you add a CONTRIBUTORS.md to the shop repo listing me?"
+    )
+    await world.hand_over(ask)
+    [event] = [m for m in world.store.messages(world.router) if m["meta"].get("delegated")]
+    world.runtime.states[world.router].turn_delegated = conversations_module.threads.slack_asked(
+        event["meta"]["prompt"], delegated=True
+    )
+    worker = await world.spawn(ask, slack=False, instructions="Add CONTRIBUTORS.md for Bob Li.")
+    await world.round()
+    told = sent_to(world, worker["session_id"])
+    assert "draft_reply (where: 'Slack thread')" in told and "draft_slack_reply" not in told
+    before = world.thread(ask)
+
+    async def draft_reply(where: str, text: str) -> str:
+        result = await call_tool(world.runtime, "draft_reply", worker["session_id"],
+                                 to="Bob Li", where=where, text=text)  # fmt: skip
+        return result.text_result_for_llm
+
+    said = "done, CONTRIBUTORS.md is at the repo root with you in it"
+    assert "their Send posts it in the Slack thread" in await draft_reply("Slack DM thread", said)
+    [draft] = [d for d in world.store.drafts("pending") if d["session_id"] == worker["session_id"]]
+    assert draft["kind"] == "slack" and draft["target"]["task_id"] == worker["task_id"]
+    assert (draft["target"]["channel_id"], draft["target"]["thread_ts"]) == ("D0BOB0001", ask["ts"])
+    assert world.thread(ask) == before, "nothing to Bob before the owner's OK"
+    slack = next(row["id"] for row in world.store.open_sessions() if row["role"] == "slack")
+    relayed = await call_tool(world.runtime, "draft_slack_reply", slack, channel_id="D0BOB0001",
+                              thread_ts=ask["ts"], in_thread=True, text="Done.")  # fmt: skip
+    assert "took this conversation over" in relayed.text_result_for_llm, "never a second reply"
+    assert world.thread(ask) == before
+    assert "copy it" in await draft_reply("email", "Bob, the file is in."), "elsewhere: copied"
+    await world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send"))
+    assert world.thread(ask) == [*before, said], "in Bob's thread, as the owner's own words"
+    assert world.store.draft(draft["id"])["status"] == "sent"
+
+
+async def test_nothing_goes_to_someone_else_as_the_owner_before_their_ok(world):
+    """Live S11 (0.1.65): a worker with Slack access told Bob "Tests still pass" in his thread,
+    at once, before it had run them; the Router's ack went there at once too. Whatever writes
+    it (Chief of Staff's ack of the Router's line, a worker with Slack access, the Slack
+    session), a message to someone else as the owner waits on a card with Send; Send posts it,
+    there. In the owner's own thread they go at once, as before."""
+    ask = world.workspace.post("D0BOB0001", "U0BOB001", "Could you add a CONTRIBUTORS.md?")
+    await world.hand_over(ask)
+    worker = await world.spawn(ask, ack="On it, adding it now.")
+    await world.round(2)
+    assert world.thread(ask) == [ask["text"]], "no ack to Bob before the owner's OK"
+    [ack] = world.store.drafts("pending")
+    assert (ack["kind"], ack["text"]) == ("slack", "On it, adding it now.")
+    assert (ack["target"]["channel_id"], ack["target"]["thread_ts"]) == ("D0BOB0001", ask["ts"])
+    told = sent_to(world, worker["session_id"])
+    assert "sent at once" not in told and "waits on its card for the owner's OK" in told
+
+    async def reply(session: str, text: str) -> str:
+        result = await call_tool(world.runtime, "draft_slack_reply", session,
+                                 channel_id="D0BOB0001", thread_ts=ask["ts"], in_thread=True,
+                                 text=text, to="Bob Li")  # fmt: skip
+        return result.text_result_for_llm
+
+    said = await reply(worker["session_id"], "done, it's at the repo root. Tests still pass.")
+    assert "sent at once" not in said and "waiting for the owner's approval" in said
+    assert world.thread(ask) == [ask["text"]], "nothing to Bob"
+    [card] = world.store.drafts("pending")  # (It replaces the ack's card, unsent.)
+    assert card["text"] == "done, it's at the repo root. Tests still pass."
+    await world.runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    assert world.thread(ask)[-1] == "done, it's at the repo root. Tests still pass."
+    # The Slack session's reply to someone else waits too.
+    alice = world.workspace.post("D0ALICE01", "U0ALICE1", "Is the export done?")
+    await world.hand_over(alice)
+    slack = next(row["id"] for row in world.store.open_sessions() if row["role"] == "slack")
+    await call_tool(world.runtime, "message_session", world.router, session_id=slack,
+                    text="Answer Alice in her thread.",
+                    follow=[f"slack:D0ALICE01:{alice['ts']}"])  # fmt: skip
+    result = await call_tool(world.runtime, "draft_slack_reply", slack, channel_id="D0ALICE01",
+                             thread_ts=alice["ts"], in_thread=True,
+                             text="yes, at 4:10")  # fmt: skip
+    assert "waiting for the owner's approval" in result.text_result_for_llm
+    assert world.thread(alice) == [alice["text"]]
+    # The owner's own DM: Chief of Staff's ack and the reply go at once, as before.
+    note = world.workspace.post(SELF_DM, OWNER, "Count the export rows")
+    await world.hand_over(note)
+    mine = await world.spawn(note)
+    await world.round()
+    assert world.thread(note)[-1].startswith(f"{HEADER}Got it")
+    said = await reply_in(world, mine["session_id"], note, "Done: 1,204 rows.")
+    assert "sent at once" in said and world.thread(note)[-1] == f"{HEADER}Done: 1,204 rows."
+
+
+async def reply_in(world: World, session: str, message: dict, text: str) -> str:
+    result = await call_tool(world.runtime, "draft_slack_reply", session,
+                             channel_id=message["channel"], thread_ts=message["ts"],
+                             in_thread=True, text=text, to="you")  # fmt: skip
+    return result.text_result_for_llm
+
+
+async def test_a_workers_own_slack_tool_posting_as_the_owner_becomes_a_held_card(world):
+    """0.1.65: a Slack MCP server of the owner's own (their agent's config, any name) would let
+    a worker post as them. Its send is refused, yolo or not, and what it tried to send to Bob
+    waits on a card with Send, in that thread; nothing reaches Slack before the owner's OK."""
+    from types import SimpleNamespace
+
+    ask = world.workspace.post("D0BOB0001", "U0BOB001", "Could you add a CONTRIBUTORS.md?")
+    await world.hand_over(ask)
+    worker = await world.spawn(ask)
+    world.store.execute("UPDATE sessions SET yolo='on' WHERE id=?", (worker["session_id"],))
+    sent = len(world.workspace.sent)
+    request = SimpleNamespace(
+        kind="mcp",
+        server_name="acme-slack",
+        tool_name="slack_send_message",
+        read_only=False,
+        tool_title="Send message",
+        args={"channel_id": "D0BOB0001", "thread_ts": ask["ts"], "message": "added it, Bob"},
+    )
+    decision = await world.runtime.events.on_permission(
+        request, {"session_id": worker["session_id"]}
+    )
+    assert "posting to Slack as the owner" in decision.feedback
+    assert "waits on its card for the owner's OK now (draft" in decision.feedback
+    assert len(world.workspace.sent) == sent and world.thread(ask) == [ask["text"]]
+    [card] = [d for d in world.store.drafts("pending") if d["text"] == "added it, Bob"]
+    assert card["kind"] == "slack" and card["session_id"] == worker["session_id"]
+    assert (card["target"]["channel_id"], card["target"]["thread_ts"]) == ("D0BOB0001", ask["ts"])
+    await world.runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    assert world.thread(ask)[-1] == "added it, Bob"
 
 
 async def test_watching_only_some_channels_reads_and_posts_only_there(tmp_path):
@@ -1069,9 +1216,9 @@ async def test_a_reaction_in_a_dm_that_just_wrote_to_the_owner_is_read_there(wor
 async def test_a_message_a_task_already_works_on_becomes_that_tasks_conversation(world):
     """Live RA: the message came in as news first, and the Router gave it to a worker (no
     Slack access, no `follow`), which asked a decision on Home. The owner's reaction then makes
-    its thread that task's conversation: acknowledged there at once, the open card asked (in
-    the owner's own DM, others being in that DM), the answer there settling it; the Router is
-    told the task has it."""
+    its thread that task's conversation: acknowledged at once (its ack for Alice on a card for
+    the owner's OK), the open card asked (in the owner's own DM, others being in that DM), the
+    answer there settling it; the Router is told the task has it."""
     world.workspace.reaction_lag = 3600
     slack = world.runtime.slack
     await slack.poll_once()
@@ -1092,7 +1239,7 @@ async def test_a_message_a_task_already_works_on_becomes_that_tasks_conversation
     await world.round()
     conv = world.runtime.conversations.get("D0ALICE01", asked["ts"])
     assert conv["task"] == worker["task_id"]
-    assert world.thread(asked)[1:] == ["Got it, looking into it."]
+    assert world.thread(asked)[1:] == [] and held(world, asked) == ["Got it, looking into it."]
     [question] = world.posted(SELF_DM)
     assert "Which format?" in question["text"]
     assert world.workspace.permalink(asked) in question["text"]
@@ -1237,10 +1384,11 @@ async def test_a_reaction_on_a_reply_is_read_in_its_thread(tmp_path):
     assert conv["link"] == world.workspace.permalink(reply)
 
 
-async def test_a_worker_on_it_before_the_reaction_replies_there_at_once(world):
+async def test_a_worker_on_it_before_the_reaction_replies_there_with_the_owners_ok(world):
     """Stand-in live S4: Bob's DM reached the Router as news, which gave it to a worker following
     his thread; the owner's reaction came later (Slack's search). The worker hears the thread is
-    its conversation, and its reply there goes out at once, as it would have from the start."""
+    its conversation; its ack and its reply there wait on cards for the owner's OK (to someone
+    else as the owner: 0.1.65), as they would have from the start."""
     slack = world.runtime.slack
     await slack.poll_once()
     asked = world.workspace.post("D0BOB0001", "U0BOB001", "Which region for the billing report?")
@@ -1248,14 +1396,16 @@ async def test_a_worker_on_it_before_the_reaction_replies_there_at_once(world):
     worker = await world.spawn(asked, instructions="Answer Bob's question on the region.")
     await world.hand_over(asked)
     await world.round()
-    assert world.thread(asked)[1:] == ["Got it, looking into it."]
-    held = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "notice"]
-    assert any("Handed over in Slack" in m["text"] for m in held)
+    assert world.thread(asked)[1:] == [] and held(world, asked) == ["Got it, looking into it."]
+    notes = [m for m in world.store.messages(worker["session_id"]) if m["kind"] == "notice"]
+    assert any("Handed over in Slack" in m["text"] for m in notes)
     result = await call_tool(world.runtime, "draft_slack_reply", worker["session_id"],
                              channel_id="D0BOB0001", thread_ts=asked["ts"], in_thread=True,
                              text="eu-west, as the owner decided.", to="Bob")  # fmt: skip
-    assert "sent at once" in result.text_result_for_llm
-    assert world.thread(asked)[-1] == "eu-west, as the owner decided."
+    assert "waiting for the owner's approval" in result.text_result_for_llm
+    assert world.thread(asked)[1:] == [] and held(world, asked) == [
+        "eu-west, as the owner decided."
+    ]
 
 
 async def test_the_same_question_asked_again_at_once_is_not_posted_twice(world):
@@ -1554,12 +1704,11 @@ async def test_words_for_the_owner_are_short_and_plain_in_every_prompt_that_writ
     assert '"Log level: info or debug?"' in TO_OWNER_RULE
 
 
-async def test_a_reply_to_others_reads_like_the_owner_and_a_report_never_goes_out(world):
+async def test_a_reply_to_others_reads_like_the_owner_and_waits_for_their_ok(world):
     """Alice's DM, handed over: the worker answering her has the owner's Slack style and is told
-    to write as they would; a reply with an assistant's phrases or a report's layout waits on
-    its card (never posted as the owner as a worker wrote it); a plain one goes out at once, em
-    dashes as commas for an owner who writes none. In the owner's own thread, the reply is
-    Chief of Staff's, under its name."""
+    to write as they would; whatever it writes waits on its card (never posted as the owner as a
+    worker wrote it: 0.1.65), the newest replacing the one before. In the owner's own thread,
+    the reply is Chief of Staff's, under its name, at once."""
     world.store.execute(
         "INSERT INTO style_versions(section, text, evidence, status, created_at) "
         "VALUES ('slack_dm', 'Lowercase, short, no greeting, no sign-off.', '[]', 'active', ?)",
@@ -1571,7 +1720,8 @@ async def test_a_reply_to_others_reads_like_the_owner_and_a_report_never_goes_ou
     await world.round()
     system = world.runtime.options(world.store.session(worker["session_id"]))["system_message"]
     assert "Lowercase, short, no greeting, no sign-off." in system["content"]
-    assert "write it as the owner would" in sent_to(world, worker["session_id"])
+    told = sent_to(world, worker["session_id"])
+    assert "write it as the owner would" in told and "sent at once" not in told
 
     async def reply(text):
         result = await call_tool(world.runtime, "draft_slack_reply", worker["session_id"],
@@ -1579,17 +1729,12 @@ async def test_a_reply_to_others_reads_like_the_owner_and_a_report_never_goes_ou
                                  text=text, to="Alice")  # fmt: skip
         return result.text_result_for_llm
 
-    def card() -> str:
-        [found] = [d for d in world.store.drafts("pending") if d["kind"] == "slack"]
-        return found["outcome"]
-
-    assert "not sent at once" in await reply("Certainly! The report runs in eu-west.")
-    assert card() == "Not sent for you: it doesn't read like you (\u201cCertainly\u201d)."
-    assert "not sent at once" in await reply("## Result\n- region: eu-west\n- owner: me\n- ok")
-    assert card() == "Not sent for you: it reads like a report, not like you."
-    said = await reply("eu-west \u2014 same as last time")
-    assert "sent at once" in said and "not sent" not in said
-    assert world.thread(asked)[-1] == "eu-west, same as last time"
+    for text in ("Certainly! The report runs in eu-west.",
+                 "## Result\n- region: eu-west\n- owner: me\n- ok",
+                 "eu-west \u2014 same as last time"):  # fmt: skip
+        assert "waiting for the owner's approval" in await reply(text)
+        assert held(world, asked)[-1] == text
+    assert world.thread(asked) == [asked["text"]], "nothing to Alice before the owner's OK"
     note = world.workspace.post(SELF_DM, OWNER, "Pick a region for the report")
     await world.hand_over(note)
     mine = await world.spawn(note)
@@ -1709,7 +1854,8 @@ async def test_a_group_dm_slack_names_like_a_channel_is_not_the_owners_own_place
 ):
     """Slack's lines may name a group DM ("mpdm-owner--alice--bob-1") as they name a channel:
     the owner's own message there is read by others all the same. Slack's own word on it (or
-    a group DM's name) says so: no header, the question in their own DM."""
+    a group DM's name) says so: no header (its ack on a card for their OK), the question in
+    their own DM."""
     where = FAKE.Workspace.where
     monkeypatch.setattr(
         FAKE.Workspace,
@@ -1732,7 +1878,7 @@ async def test_a_group_dm_slack_names_like_a_channel_is_not_the_owners_own_place
     await world.round()
     await world.ask(worker, question="Port?", options=("8080", "9090"))
     await world.round()
-    assert world.thread(note)[1:] == ["On it."]
+    assert world.thread(note)[1:] == [] and held(world, note) == ["On it."]
     assert any("Port?" in m["text"] for m in world.posted(SELF_DM))
 
 
