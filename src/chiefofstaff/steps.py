@@ -420,8 +420,8 @@ class Steps:
         prepare = step["level"] == "prepare"
         lines = [
             f"A shepherd step on {label} (step {step['id']}). This turn runs restricted: no GitHub "
-            "access and no pushes. Chief of Staff checks your fix and pushes it itself; replies "
-            "go out as the owner chose.",
+            "access and no pushes. Chief of Staff checks your fix and publishes it with your "
+            "replies, as the owner chose.",
             f"Work only in {tree} (at {step['h0'][:12]}) and in {folder}.",
         ]
         if step["kind"] == "fix-ci":
@@ -863,10 +863,13 @@ class Steps:
             reply = (thread.get("reply") or "").strip() or drafted.get(
                 int(ask["comment"]), drafted.get(int(ask["last"]), "")
             )
+            stance = thread.get("stance") or "leave"
+            why = (thread.get("why") or "").strip()[:1000]
+            if stance == "fix" and not result.get("commit"):
+                # Its reply would say it's fixed, and no fix came: never posted, the owner's.
+                stance, why = "leave", "It says it fixed this, but no fix came with it."
             found.append({
-                **ask, "stance": thread.get("stance") or "leave",
-                "reply": reply[:6000],
-                "why": (thread.get("why") or "").strip()[:1000],
+                **ask, "stance": stance, "reply": reply[:6000], "why": why,
                 "resolve": False, "choice": "post",
             })  # fmt: skip
         return found

@@ -517,11 +517,6 @@ class Keeping:
         words = "Review & post" if replies else "Review fix"
         evidence = plan.get("evidence") or {}
         fixed = evidence.get("fixed") or []
-        if plan.get("pushed"):
-            # Its fix went out by itself; its replies wait for the owner (Ask me first).
-            line = f"Pushed a fix for the review ({str(plan.get('h1'))[:7]}); replies wait for you."
-            return {"line": line, "rank": 0,
-                    "action": {"kind": "review", "label": words, "step": step["id"]}}  # fmt: skip
         if step["kind"] == "fix-ci":
             line = "A fix for the failing CI is ready"
         elif plan.get("h1"):

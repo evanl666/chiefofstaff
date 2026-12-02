@@ -1179,9 +1179,9 @@ def with_agents_rule(
 
 SHEPHERD_RULE = (
     "- Pull requests is on: Chief of Staff keeps the owner's own PRs moving (failing CI and "
-    "review comments are fixed in their worker, and Chief of Staff itself pushes the fix and "
-    "posts what the owner allowed; workers never publish them). When the owner asks you to keep "
-    "one of their PRs moving, pass it as shepherd (owner/repo#n) on spawn_worker or "
+    "review comments are fixed in their worker, and Chief of Staff itself publishes each fix "
+    "with its replies as the owner chose; workers never publish them). When the owner asks you "
+    "to keep one of their PRs moving, pass it as shepherd (owner/repo#n) on spawn_worker or "
     "message_session. Its attempts and plans are never yours to report or act on."
 )
 

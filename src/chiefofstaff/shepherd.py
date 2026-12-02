@@ -1,6 +1,7 @@
 """Pull requests (docs/guide.md): Chief of Staff keeps the owner's PRs moving until they merge:
-it fixes failing CI and review comments and pushes the fix itself, and lists what it finds on
-their other PRs (prwork.py: the PRs they reviewed, others' PRs in repositories they chose).
+it fixes failing CI and review comments, publishing each fix with its replies as the owner chose
+(Confirm first or Automatic: prwork.pr_mode), and lists what it finds on their other PRs
+(prwork.py: the PRs they reviewed, others' PRs in repositories they chose).
 
 One switch (Settings → General, *Pull requests*), on by default: off, nothing here runs, reads,
 shows or changes what any session gets (the hooks below return at once). On:
@@ -21,9 +22,9 @@ shows or changes what any session gets (the hooks below return at once). On:
   worker), the attempt does not run and the PR's row says why.
 - **Plans.** What an attempt prepared: the commit (its changes classed, approval-class hunks
   first; checked on the exact commits before and after), the replies, the reruns. Only Chief of
-  Staff publishes, through the journal (publish.py), as the account bound to the plan: by itself
-  what needs nobody's OK (a checked fix that changes no test or check, a rerun of CI, replies
-  when the owner chose Fully automatic), the rest once the owner approves it.
+  Staff publishes, through the journal (publish.py), as the account bound to the plan, the
+  PR's batch whole: once the owner approves it (Confirm first), or by itself (Automatic: a fix
+  only once its runs show it works and it changes no test or check, its replies after it).
 - **Merge when ready**, per PR: a merge matched to a head the owner accepted (or one Chief of
   Staff pushed from a plan they approved), once every condition holds.
 - **Credits.** Attempts nobody clicked reserve their permitted spend plus Copilot's overshoot
@@ -571,9 +572,10 @@ class Shepherd(Keeping, Steps):
     # Turning it on and off.
 
     def upgrade_settings(self):
-        """Once, over an earlier version's settings (0.1.64 and before: no `pr_replies` in
-        them). Keep my PRs moving is Pull requests now, on by default, and it pushes a fix that
-        its runs show works without asking first. Where it was never used, it is turned on.
+        """Once, over an earlier version's settings (0.1.64 and before: no `pr_changes` in
+        them). Keep my PRs moving is Pull requests now, on by default, for all the owner's PRs;
+        its fixes and replies still wait for their OK (Confirm first). Where it was never used,
+        it is turned on.
         Where it was on, it stays on, but if the owner had turned a part of it off there (PRs
         of one kind, or a kind of fix): then it is off, as nothing they turned off may start
         by itself. Turned off after use: it stays off. Each time it was on before or is on now,
@@ -586,7 +588,7 @@ class Shepherd(Keeping, Steps):
             saved = json.loads(row["value"]) if row else {}
         except ValueError:
             return
-        if not saved or "pr_replies" in saved:
+        if not saved or "pr_changes" in saved:
             return
         settings = self.store.settings()
         if saved.get("proactive"):
@@ -598,7 +600,7 @@ class Shepherd(Keeping, Steps):
             )
             if parted:
                 self.store.save_settings(settings.model_copy(update={"proactive": False}))
-            self.store.set("pullrequests:told", "parted" if parted else "pushes")
+            self.store.set("pullrequests:told", "parted" if parted else "kept")
             return
         if self.control.exists():
             return  # Turned off after use: it stays off.
@@ -615,16 +617,16 @@ class Shepherd(Keeping, Steps):
         if told != "parted" and not self.on():
             return
         words = {
-            "on": "Pull requests is on: Chief of Staff now fixes failing CI and review comments "
-            "on your PRs and pushes the fixes itself; replies wait for your OK.",
-            "pushes": "Keep my PRs moving is now Pull requests: it fixes failing CI and review "
-            "comments by itself and pushes a fix once its tests show it works (before, nothing "
-            "went out until you approved). A fix that changes tests or checks still waits for "
-            "you, and so do replies. To turn it off:",
+            "on": "Pull requests is on: Chief of Staff now prepares fixes for failing CI and "
+            "review comments on your PRs, and each fix waits with its replies for your OK. To "
+            "have them go out by themselves, or to turn it off:",
+            "kept": "Keep my PRs moving is now Pull requests: it covers all your PRs, and each "
+            "fix still waits with its replies for your OK. To have them go out by themselves:",
             "parted": "Keep my PRs moving is now Pull requests, and it's off: you had turned "
-            "part of it off, and it now covers all your PRs and pushes a fix itself once its "
-            "tests show it works. To turn it on:",
-        }[told]
+            "part of it off, and it now covers all your PRs. To turn it on:",
+        }.get(told, "")
+        if not words:
+            return
         self.runtime.add_message(
             self.runtime.router_id(), "notice", f"{words} Settings → General → Pull requests.",
             {"settings": "proactive"},

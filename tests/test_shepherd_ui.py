@@ -116,7 +116,7 @@ def test_its_one_action_and_its_menu():
     assert found["line"] == (
         "api#12 · A fix for the failing CI is ready: test_timeout passes now. Review fix to see "
         "exactly what would be published, and approve it. Accepted, but the PR changed after "
-        "what you reviewed Nothing of it is published until you approve it."
+        "what you reviewed Nothing of it is published until you approve it: one OK sends it all."
     )
     assert found["noLine"] is None
     # (Focus and screen readers too.)
@@ -131,6 +131,7 @@ def test_a_kept_rows_words_name_its_pr_and_say_what_its_action_does():
     found = run_js(
         PREPARED
         + f"const kept = {json.dumps(KEPT)};\n"
+        + f"const stateUrl = {json.dumps((STATIC / 'state.js').as_uri())};\n"
         + """
         const shape = (nodes) => nodes.map((node) => typeof node === "string" ? node
           : { tag: node.tag, text: node.textContent, href: node.attrs.href });
@@ -145,6 +146,13 @@ def test_a_kept_rows_words_name_its_pr_and_say_what_its_action_does():
           look: shape(p.keptSays({ ...kept, line: "Stopped: two attempts made no progress.",
             action: { kind: "look", label: "Look" } })),
           merged: shape(p.keptSays({ ...kept, line: "api#12 merged.", action: null })),
+          // Settings → Pull requests at Automatic: a checked fix goes out by itself.
+          fixAuto: await (async () => {
+            const { state } = await import(stateUrl);
+            state.snapshot = { settings: { pr_changes: "automatic" } };
+            return shape(p.keptSays({ ...kept, line: "CI failing on api#12",
+              action: { kind: "fix", label: "Fix it" } }))[2];
+          })(),
         };
         """
     )
@@ -163,8 +171,9 @@ def test_a_kept_rows_words_name_its_pr_and_say_what_its_action_does():
     assert found["fix"] == [
         "CI failing on ",
         link,
-        " Fix it to have its worker fix it; a checked fix is pushed.",
+        " Fix it to have its worker fix it; the fix waits for your OK.",
     ]
+    assert found["fixAuto"] == " Fix it to have its worker fix it; a checked fix is pushed."
     assert found["look"][-1] == " Look to see what was tried, and why it stopped."
     assert found["merged"] == [link, " merged."]
 

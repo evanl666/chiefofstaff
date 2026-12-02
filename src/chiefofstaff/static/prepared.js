@@ -13,6 +13,9 @@ import { loadState, state } from "./state.js";
 import { openSettings } from "./settings.js";
 
 const shepherd = () => state.snapshot?.shepherd || null;
+// Settings → Pull requests: the owner's PRs' fixes and replies go out by themselves, or wait.
+const automatic = () => state.snapshot?.settings?.pr_changes === "automatic";
+const goesOut = () => (automatic() ? "a checked fix is pushed" : "the fix waits for your OK");
 
 // Home: what was found on the owner's other PRs, between Needs you and Running. Null (and no
 // section) when there is nothing to show.
@@ -48,7 +51,7 @@ function foundCard(item, rest = "") {
   const line = el("div", { class: "prepared-line" }, el("span", { class: item.why ? "why" : "what", text: item.why || item.what }), el("span", { class: "sep", text: "\u00a0·", "aria-hidden": "true" }), " ", prLink(item));
   const text = el("div", { class: "prepared-text" }, el("div", { class: "prepared-title", text: item.title, title: item.title }), line);
   if (item.why) return el("div", { class: `card prepared-row ${rest}`.trim(), "data-target": item.target }, text);
-  const hand = el("button", { type: "button", class: "text", text: "Fix it", "data-tip": "A worker checks its branch out, fixes it and pushes the fix", "aria-description": `A worker checks out ${item.label}, fixes it and pushes the fix`, onclick: () => handOver(item, hand) });
+  const hand = el("button", { type: "button", class: "text", text: "Fix it", "data-tip": `A worker checks its branch out and fixes it; ${goesOut()}`, "aria-description": `A worker checks out ${item.label} and fixes it; ${goesOut()}`, onclick: () => handOver(item, hand) });
   return el("div", { class: `card prepared-row ${rest}`.trim(), "data-target": item.target }, text, hand);
 }
 const preparedRow = (row) => foundCard(row);
@@ -120,15 +123,15 @@ export function shepherdAction(target, action, extra = {}) {
 // What the row's one action does, in words the row says (not only on hover: focus, touch and
 // screen readers get them too): after its line, and in whole once it is unfolded.
 const KEPT_SAYS = {
-  fix: () => "Fix it to have its worker fix it; a checked fix is pushed.",
+  fix: () => `Fix it to have its worker fix it; ${goesOut()}.`,
   review: (label) => (label === "Run it again" ? "Run it again to see why CI failed and approve a new run." : `${label} to see exactly what would be published, and approve it.`),
   resume: () => "Resume to keep it moving.",
   look: () => "Look to see what was tried, and why it stopped.",
 };
 const KEPT_DOES = {
-  fix: "Its worker makes the fix and checks it; a checked fix that changes no test or check is pushed. It's charged to today's credits.",
-  review: "Nothing of it is published until you approve it.",
-  resume: "Its worker looks after it again from its PR as it is now. Merging still needs your Accept of this commit.",
+  fix: () => `Its worker makes the fix and checks it; ${automatic() ? "a checked fix that changes no test or check is pushed, then its replies are posted" : "the fix and its replies wait for your OK"}. It's charged to today's credits.`,
+  review: () => "Nothing of it is published until you approve it: one OK sends it all.",
+  resume: () => "Its worker looks after it again from its PR as it is now. Merging still needs your Accept of this commit.",
 };
 // Its PR, linked: in its line where the line names it, else first.
 function keptPr(kept) {
@@ -148,7 +151,7 @@ export function keptLine(task) {
   if (!kept) return null;
   if (!kept.line && !kept.accept_note) return null;
   const line = el("div", { class: `kept-line${kept.refused ? " refused" : ""}${kept.ended ? " ended" : ""}` }, ...(kept.line ? keptSays(kept) : []), kept.accept_note ? `${kept.line ? " " : ""}${kept.accept_note}` : "");
-  const does = kept.action && KEPT_DOES[kept.action.kind];
+  const does = kept.action && KEPT_DOES[kept.action.kind]?.();
   return does ? el("div", { class: "kept" }, line, el("div", { class: "kept-does", text: does })) : line;
 }
 // The row's one action, or null (refused: today's Ask it to fix… stays the action).
@@ -163,7 +166,7 @@ export function keptButton(task, act) {
     look: () => openJournal(task),
   }[action.kind];
   const tips = {
-    fix: "Fix it in its worker, checked; a checked fix is pushed (charged to today's credits)",
+    fix: `Fix it in its worker, checked; ${goesOut()} (charged to today's credits)`,
     resume: "Look after it again from its PR as it is now (merging still needs your Accept of this commit)",
     review: "See exactly what would be published, and approve it",
     look: "What was tried, and why it stopped",

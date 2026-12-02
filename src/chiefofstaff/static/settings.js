@@ -718,8 +718,8 @@ export function fillSettings() {
   form.other_sessions.checked = Boolean(settings.other_sessions);
   form.update_notice.checked = settings.update_notice !== false;
   form.proactive.checked = Boolean(settings.proactive);
-  form.pr_replies.value = settings.pr_replies === "auto" ? "auto" : "ask";
-  form.pr_reviews.value = settings.pr_reviews === "auto" ? "auto" : "ask";
+  form.pr_changes.value = settings.pr_changes === "automatic" ? "automatic" : "confirm";
+  form.pr_reviews.value = settings.pr_reviews === "automatic" ? "automatic" : "confirm";
   form.pr_review_repos.value = (settings.pr_review_repos || []).join("\n");
   showPrsLine();
   // Every Options and More folded again, as each opening starts.
@@ -1846,8 +1846,9 @@ function generalWords() {
   $("#autopilot-help").textContent = autopilotWords();
 }
 
-// Pull requests (shepherd.py): its switch, its line, and while it is on its two choices:
-// replies to review comments, and others' PRs to review (where, and whether reviews post).
+// Pull requests (shepherd.py): its switch, its line, and while it is on its two choices: how
+// changes and replies on the owner's PRs go out (one decision for each PR's batch), and others'
+// PRs to review (where, and whether reviews post).
 // Off, the choices fold away, what was written in them kept.
 function showPrsLine() {
   const form = $("#settings-form");
@@ -1864,9 +1865,9 @@ function prsWords() {
   // (Its fixes are made in Copilot workers: Copilot's absence said here; on, the server's line
   // under it says why they can't be, as for any other reason.)
   const copilot = agentsOn().includes("copilot") ? "" : " Needs Copilot, which is off.";
-  $("#pr-replies-help").textContent = form.pr_replies.value === "auto" ? "Posted for you, as you write." : "Each waits for your OK.";
-  $("#pr-reviews-help").textContent = `${form.pr_reviews.value === "auto" ? "Posted for you." : "Each waits for your OK."} It never approves or merges on its own.`;
-  return `Fixes failing CI and review comments on your PRs and pushes the fix. Never to main; never merges.${copilot}`;
+  $("#pr-changes-help").textContent = form.pr_changes.value === "automatic" ? "Sent for you: a fix once its tests show it works, then its replies." : "Each fix waits with its replies for your OK: one OK sends them.";
+  $("#pr-reviews-help").textContent = `${form.pr_reviews.value === "automatic" ? "Posted for you." : "Each waits for your OK."} It never approves or merges on its own.`;
+  return `Fixes failing CI and review comments on your PRs. Never pushes to main; never merges.${copilot}`;
 }
 // Autopilot (autopilot.md §8): its line says what it does, and while it is ticked its Options
 // hold its credits a day, where it acts, whether workers ask first, and its record. Made the
@@ -1938,7 +1939,7 @@ function prFields() {
   const form = $("#settings-form");
   // Off, its choices stay as saved.
   if (!form.proactive.checked) return {};
-  return { pr_replies: form.pr_replies.value, pr_reviews: form.pr_reviews.value, pr_review_repos: lines(form.pr_review_repos.value) };
+  return { pr_changes: form.pr_changes.value, pr_reviews: form.pr_reviews.value, pr_review_repos: lines(form.pr_review_repos.value) };
 }
 
 // You: each list folded with its count (Habits always there, to add one); the profile with its

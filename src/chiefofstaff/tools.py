@@ -360,7 +360,7 @@ SHEPHERD_FIELD: Any = (
         default="",
         description="A PR of the owner's to keep moving (owner/repo#n), when they ask for that: "
         "its failing CI and review comments are then fixed in this worker, and Chief of Staff "
-        "pushes the fix",
+        "publishes the fix as the owner chose",
     ),
 )
 
@@ -5841,7 +5841,7 @@ class Tools:
         author = ((pull.get("user") or {}).get("login") or "").lower()
         sent, held = await self.runtime.drafts.github_itself(draft, author)
         if sent:
-            # Fully automatic (Settings → Pull requests): posted as the owner, no card.
+            # Automatic (Settings → Pull requests): posted as the owner, no card.
             return (
                 f"Draft {draft['id']} was posted at once, as the owner: they chose to have these "
                 "go out without their OK. Do not post it again."

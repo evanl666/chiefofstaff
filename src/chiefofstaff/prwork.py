@@ -11,9 +11,12 @@
 - **The owner's own other PRs** that need something (discovery.py) go to a worker that fixes them,
   at most OWN_A_DAY a day; the rest keep their row, with *Fix it*.
 
-What is posted follows the owner's choice (Drafts.github_itself): a review or a follow-up waits for
-their OK, or goes out by itself (Fully automatic) unless it approves. Work started on its own
-spends within the day's cap it shares with fixes (Shepherd.budget_left), said in Usage."""
+And the one decision for what is published on a PR (pr_mode, publication): on the owner's own PRs,
+changes (a fix, an edit of the PR) and replies follow *Changes and replies on your PRs*; reviews of
+others' PRs (in the chosen repositories, or a follow-up the owner asked for) follow *Also review
+others' PRs in*. Each waits for their OK on one card (Confirm first), or goes out by itself
+(Automatic). An approval and a merge always wait for them. Work started on its own spends within
+the day's cap it shares with fixes (Shepherd.budget_left), said in Usage."""
 
 from __future__ import annotations
 
@@ -21,13 +24,16 @@ import json
 import logging
 import re
 import time
+from collections.abc import Iterable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from . import threads
 from .store import now
 
 if TYPE_CHECKING:
+    from .models import Settings
+    from .runtime import Runtime
     from .shepherd import Shepherd
 
 logger = logging.getLogger(__name__)
@@ -54,6 +60,79 @@ BOTS = re.compile(r"\[bot\]$|^(?:dependabot|renovate)\b", re.IGNORECASE)
 # Each review worker's task (kv `prtask:<task id>`): what it is about, whether it started on its
 # own (its spend then counts against the day's cap).
 TASK_PREFIX = "prtask:"
+
+
+Mode = Literal["confirm", "automatic"]
+# What is published on a PR, for pr_mode: a change (a fix pushed, an edit of the PR's title,
+# description or labels), a reply (to a review comment or the conversation), a review of someone
+# else's PR (a follow-up of the owner's own review too), an approval, a merge.
+WHAT = frozenset({"change", "reply", "review", "approve", "merge"})
+
+
+def pr_mode(settings: Settings, what: str, *, own: bool, chosen: bool = False) -> Mode:
+    """The one decision for publishing PR work (Settings → General → Pull requests): "automatic"
+    when it goes out without the owner's OK, else "confirm" (one card for the PR's batch, one OK
+    publishes it all). `own`: the PR's author is one of the owner's signed-in accounts (their
+    workers open PRs as them); never inferred from follows or claims. `chosen`: someone else's
+    PR in a repository the owner chose for reviews, or one whose follow-up they asked for.
+    Automatic only while Pull requests is on and not paused: changes and replies on their own
+    PRs as *Changes and replies on your PRs* says, reviews of chosen PRs as *Also review others'
+    PRs in* says. An approval and a merge always wait for the owner, as does anything else."""
+    if what not in WHAT:
+        raise ValueError(f"Not a kind of PR work: {what}")
+    if not settings.proactive or settings.paused:
+        return "confirm"
+    if own and what in {"change", "reply"}:
+        return settings.pr_changes
+    if not own and chosen and what == "review":
+        return settings.pr_reviews
+    return "confirm"
+
+
+async def publication(
+    runtime: Runtime,
+    repo: str,
+    number: int,
+    what: str,
+    *,
+    texts: Iterable[str] = (),
+    author: str | None = None,
+    task_id: str = "",
+) -> tuple[Mode, str]:
+    """Whether this PR work goes out now without the owner's OK: ("automatic", "") when it may;
+    ("confirm", "") when it waits for them as they chose (or isn't theirs to automate);
+    ("confirm", why) when they chose Automatic but it waits all the same, `why` for its card
+    ("Not posted for you: {why}."): someone who can't push to the repository wrote on the PR
+    (their words may have steered it), or a text in it may hold a secret, names a file on this
+    computer, or doesn't read like them. `author`: the PR's, read when not given. `task_id`: the
+    task it is for (a follow-up the owner asked for is chosen). Callers keep their own: a fix is
+    pushed only once its runs show it works, a reply saying it's fixed only after its fix went
+    out."""
+    from .drafts import not_like_them
+
+    repo = repo.lower().strip()
+    github = runtime.github
+    if author is None:
+        try:
+            author = ((await github.pull(repo, int(number))).get("user") or {}).get("login") or ""
+        except Exception:
+            return "confirm", "the PR couldn't be read"
+    mine = await github.logins()
+    own = author.lower() in mine
+    target = threads.normalize(f"github:{repo}#{int(number)}")
+    settings = runtime.store.settings()
+    chosen = repo in settings.pr_review_repos or (
+        bool(task_id) and task_mark(runtime.store, task_id).get("target") == target
+    )
+    if pr_mode(settings, what, own=own, chosen=chosen) != "automatic":
+        return "confirm", ""
+    review = what == "review"
+    for text in texts:
+        if why := not_like_them(text, review):
+            return "confirm", why
+    if not review and (why := await runtime.shepherd.outsiders(repo, int(number))):
+        return "confirm", why
+    return "automatic", ""
 
 
 def label(target: str) -> str:

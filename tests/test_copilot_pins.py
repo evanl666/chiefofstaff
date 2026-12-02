@@ -326,15 +326,15 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # With the rule for busy workers' new tasks and their load (forks.py), on by default; and
     # Pull requests' rule and its `shepherd` field (shepherd.py), on by default since 0.1.65.
     "router with Slack, created": (
-        32616,
-        "6dc96e5047f769173da94b5b2f15d8f1e98425e5f7d6b79075159f6a974f50d5",
+        32623,
+        "696586905ca96a8fd49e6d58256c3dda3753df2887f77c95192484d3be4361a6",
     ),
     "router with Slack, resumed": (
-        32580,
-        "b52dd2f810c93a47e1450ee5f10d5bf5b84ddce473380124a95b9f3c361b774a",
+        32587,
+        "bab29397e1d2870515f338366d443462c8d1e9bf0f5f1b77adcb11c5aa3d40da",
     ),
-    "router, created": (32616, "3784eb19ce80d60cd0543a036f0a5cecb98828ac0c30385fb6e9d32bafe9858a"),
-    "router, resumed": (32580, "c7c53bccd96bf5db62d32308d510b752cf886a4575628ebfffee298018728645"),
+    "router, created": (32623, "45592f998548c624ed7c9aedb82a973be395a39656122af7bd02d80763c29fa7"),
+    "router, resumed": (32587, "830c86925e41d70d6930d91eeeda93ecf8dd937868dc5c2810d524b392057163"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (

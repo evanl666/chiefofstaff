@@ -366,6 +366,8 @@ def with_kind(watch: Any, own: Any) -> Any:
 
 
 ShepherdKind = Literal["fix-ci", "address-review"]
+# Settings → Pull requests: what is published on a PR waits for the owner's OK, or goes by itself.
+PrMode = Literal["confirm", "automatic"]
 Level = Literal["off", "suggest", "prepare"]
 # Hosts GitHub serves from: never reachable from a shepherd step (it has no GitHub write path).
 GITHUB_DOMAINS = ("github.com", "githubusercontent.com", "github.io", "githubassets.com")
@@ -551,10 +553,9 @@ class Settings(StrictModel):
     # that worker's conversation so far (see forks.py).
     fork_busy: bool = True
     # Pull requests (shepherd.py; Settings → General): Chief of Staff keeps the owner's PRs and
-    # their workers' moving: it fixes failing CI and review comments and pushes the fix to the
-    # PR's own branch itself (a fix that changes tests or checks, or that it couldn't check,
-    # waits for them), never to a default branch, never merging. On by default. Off: nothing
-    # of it runs or shows.
+    # their workers' moving: it fixes failing CI and review comments, and publishes each fix with
+    # its replies as pr_changes says (never to a default branch, never merging). On by default.
+    # Off: nothing of it runs or shows.
     proactive: bool = True
     # Kept as an earlier version saved them (it reads them still): this one looks at both kinds
     # of PRs, always prepares, spends within one cap of its own (shepherd.DAY_CREDITS), never
@@ -570,14 +571,16 @@ class Settings(StrictModel):
     proactive_repos: dict[Repository, RepositoryChoices] = Field(
         default_factory=dict, max_length=200
     )
-    # Replies to review comments on the owner's PRs: wait on a card for their OK ("ask"), or
-    # Chief of Staff posts them itself, as the owner ("auto").
-    pr_replies: Literal["ask", "auto"] = "ask"
+    # Changes and replies on the owner's PRs (a fix, an edit of the PR, a reply to a comment),
+    # one decision for each PR's batch (prwork.pr_mode): they wait together on one card for the
+    # owner's OK ("confirm"), or Chief of Staff publishes them itself, as the owner ("automatic";
+    # a fix only once its runs show it works, its reply only after it went out).
+    pr_changes: PrMode = "confirm"
     # Also review others' PRs, new or updated, in these repositories; the reviews (and a
-    # follow-up of the owner's own review) wait for their OK ("ask"), or Chief of Staff posts
-    # them ("auto"). An approval always waits for the owner; nothing is ever merged.
+    # follow-up of the owner's own review) wait for their OK ("confirm"), or Chief of Staff posts
+    # them ("automatic"). An approval always waits for the owner; nothing is ever merged.
     pr_review_repos: list[Repository] = Field(default_factory=list, max_length=30)
-    pr_reviews: Literal["ask", "auto"] = "ask"
+    pr_reviews: PrMode = "confirm"
     # Autopilot (autopilot/): while the owner turns it on (Home's button, or a command to the
     # Router), Chief of Staff answers its workers from what the owner said in the page, accepts
     # results it verified itself and starts what waited on them, writing every action down.

@@ -121,6 +121,8 @@ class FakeGitHub:
         self.author = "me"
         self.head_repo = REPO
         self.fail_push_reads = False
+        # Replies GitHub posts whose answer is lost on the way back (a 502 after the write).
+        self.lose_reply_answers = 0
         self.signed_out = False
         # In a stack on GitHub (tests/github_stacks.py): the PR's REST `stack`, its stack's PRs
         # (bottom first), and the asynchronous merge's answers after its PUT (the last repeated).
@@ -295,6 +297,9 @@ class FakeGitHub:
             }
             self.posted.append(reply)
             self.writes.append(("reply", arguments, token, body))
+            if self.lose_reply_answers:
+                self.lose_reply_answers -= 1
+                raise RuntimeError("GitHub request failed: HTTP 502")
             return json.dumps(reply)
         if text.startswith(f"api repos/{REPO}/pulls/{NUMBER}/comments"):
             return json.dumps(self.posted)
@@ -434,8 +439,9 @@ class World:
     ):
         """On, with the probe passed; `worker`: the worker whose task made the PR (else the PR
         is one of the owner's others, for discovery). `budget`: the day's cap for attempts
-        nobody clicked (0: only clicks, as before 0.1.65); `levels`: each kind's; `auto`: what
-        needs nobody's OK goes out by itself (Settings → Pull requests, since 0.1.65)."""
+        nobody clicked (0: only clicks, as before 0.1.65); `levels`: each kind's; `auto`: a plan
+        goes out by itself where the owner chose it (Settings → Pull requests, since 0.1.65),
+        changes and replies at Automatic unless `pr_changes` says otherwise."""
         self.build()
         runtime = self.runtime
         runtime.github.raw = self.github
@@ -459,6 +465,8 @@ class World:
         shepherd = runtime.shepherd
         shepherd.day_credits, shepherd.levels, shepherd.on_its_own = budget, levels or {}, auto
         shepherd.control.ensure()  # (On by default: as Chief of Staff's start makes them.)
+        if auto:
+            settings.setdefault("pr_changes", "automatic")
         old = runtime.store.settings()
         new = old.model_copy(
             update={"proactive": True, "code_folder": str(self.clone.parent), **settings}
