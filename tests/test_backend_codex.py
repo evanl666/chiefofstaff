@@ -828,7 +828,7 @@ async def test_a_turn_shows_as_copilots_does(codex, tmp_path):
     narration, answer = turn.data("assistant.message")
     assert narration.tool_requests and answer.tool_requests is None and answer.content == "done"
     starts = {d.tool_name: d for d in turn.data("tool.execution_start")}
-    assert starts["bash"].arguments == {"command": "echo out; exit 3"}
+    assert starts["bash"].arguments == {"command": "echo out; exit 3", "cwd": str(tmp_path)}
     done = {d.tool_call_id: d for d in turn.data("tool.execution_complete")}
     shell = done[starts["bash"].tool_call_id]
     assert (shell.success, shell.result.content, shell.shell_execution.exit_code) == (

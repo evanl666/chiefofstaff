@@ -71,6 +71,7 @@ async def test_router_routes_work_and_worker_reports_back(harness):
         "check_back",
         "draft_reply",
         "draft_github_review",
+        "propose_pr_update",
         "withdraw_draft",
         "find_sessions",
         "ask_session",
