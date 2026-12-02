@@ -7250,13 +7250,41 @@ async def round_decision_ledger(runtime, browser, failures: list[str]):
     await expect(page.locator(f'#needs .card.task[data-task="{asker_task}"]')).to_be_visible()
     log("Not the same: the ask has its own item again")
 
-    await shown.locator(".option", has_text="Cents").click()
+    await shown.get_by_role("button", name="Something else…").click()
+    answer = shown.get_by_label("Your decision", exact=True)
+    await answer.fill("2 invoices instead")
+    await expect(shown.get_by_role("button", name="Decide", exact=True)).to_be_visible()
+    await answer.fill("9")
+    await expect(shown.get_by_role("button", name="Decide", exact=True)).to_be_visible()
+    await answer.fill("2")
+    await expect(shown.get_by_role("button", name="Choose: Whole units")).to_be_visible()
+    await answer.press("Enter")
     await expect(shown).to_have_count(0)
     await expect(page.locator(f'#needs .card.draft[data-id="{receipts}"]')).to_have_count(0)
+    assert store.draft(card)["outcome"] == "Whole units", store.draft(card)["outcome"]
+    assert any(d["text"].endswith(" → Whole units") for d in runtime.decisions.active())
+    await until(
+        lambda: any(
+            "The owner decided: Whole units" in text
+            for text in runtime.backend.sessions[runtime.copilot_id(api)].sent
+        )
+    )
     assert store.draft(receipts)["status"] == "answered", store.draft(receipts)
     assert runtime.asks.session_questions(asker), "kept apart: still asked"
     await expect(count).to_have_text(str(needs(runtime).count()) if needs(runtime).count() else "")
     log("E151: one answer closes every ask on the choice, and only those")
+
+    await call_tool(runtime, "ask_decision", api, question="How many invoices per batch?",
+                    options=[{"choice": "2"}, {"choice": "5"}], distinct=True)  # fmt: skip
+    numeric = card_of(api)["id"]
+    await settle(runtime)
+    runtime.publish_state()
+    shown = page.locator(f'#needs .card.draft[data-id="{numeric}"]')
+    await shown.get_by_role("button", name="Something else…").click()
+    await shown.get_by_label("Your decision", exact=True).fill("2")
+    await shown.get_by_role("button", name="Choose: 2", exact=True).click()
+    await until(lambda: store.draft(numeric)["status"] == "answered")
+    assert store.draft(numeric)["outcome"] == "2", "a numeric option takes precedence"
     await context.close()
 
 
@@ -14170,7 +14198,8 @@ async def round_receipts_honest(runtime, browser, failures: list[str]):
     )
     await task_with("Check the calc suite", [
         ("python3 -m unittest tests.test_missing_module", 1, 20),
-        ("python3 -m unittest discover -s tests", 0, 22)], [])  # fmt: skip
+        ("python3 -m unittest discover -s tests", 0, 22)], [],
+        criteria=["Negative invoices round toward zero"])  # fmt: skip
     claim = {"criterion": "All tests pass", "result": "met",
              "evidence": "`uv run pytest tests/test_calc.py -q` passes"}  # fmt: skip
     await task_with("Tidy the calc module", [("uv run pytest tests/test_calc.py -q", 0, 20)],
@@ -14200,6 +14229,9 @@ async def round_receipts_honest(runtime, browser, failures: list[str]):
         await expect(
             cards["Check the calc suite"].locator(".chips .receipt", has_text="tests")
         ).to_have_text("✓ tests")
+        await expect(cards["Check the calc suite"].locator(".receipt.verdict")).to_have_text(
+            "Criteria not verified"
+        )
         stale = cards["Tidy the calc module"].locator(".chips .receipt", has_text="tests")
         await expect(stale).to_have_text("✓ tests · before last edit")
         await expect(stale).to_have_class(re.compile(r"\bwarn\b"))
@@ -16576,6 +16608,22 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     assert saved.autopilot_ask_first
     await expect(page.locator("#settings-dialog")).not_to_be_visible()
     log("Autopilot: one line in General's On its own while off; its Options once ticked, saved")
+
+    await page.locator("#settings-button").click()
+    await options.click()
+    await group.locator("[name=autopilot_credits]").fill("25")
+    await line.locator("input").uncheck()
+    await page.locator("#settings-form footer button[type=submit]").click()
+    await expect(page.locator("#settings-dialog")).to_be_hidden()
+    assert not runtime.store.settings().autopilot
+    assert runtime.store.settings().autopilot_credits == 25
+    await page.locator("#settings-button").click()
+    await line.locator("input").check()
+    await options.click()
+    await expect(group.locator("[name=autopilot_credits]")).to_have_value("25")
+    await page.locator("#settings-form footer button[type=submit]").click()
+    await expect(page.locator("#settings-dialog")).to_be_hidden()
+    assert runtime.store.settings().autopilot and runtime.store.settings().autopilot_credits == 25
 
     # Home's menu, by keyboard: on for 2 hours (or until the morning, if sooner).
     menu = page.locator("#session-actions .menu-wrap.autopilot")

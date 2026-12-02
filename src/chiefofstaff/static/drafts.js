@@ -2,7 +2,7 @@
 // decisions, forms and sign-ins. Each has one main action; the others are behind "⋯". A card
 // leaves as soon as the owner acts, and comes back with the reason if that did not work.
 
-import { api, el, moreMenu, once, submits, toast } from "./dom.js";
+import { api, el, moreMenu, once, submits, toast, withoutBidi } from "./dom.js";
 import { clipWords, clock, codeHtml, displayPath, inlineHtml, markdown, slackText } from "./text.js";
 import { applyDraft, finalText, pendingDrafts, state } from "./state.js";
 import { select } from "./session.js";
@@ -400,9 +400,23 @@ function decisionCard(draft) {
   const notes = Boolean(answered && options);
   const field = () => {
     const label = notes ? "Your decision, or a note" : "Your decision";
-    const input = keepTyped(el("input", { placeholder: label, autocomplete: "off", "aria-label": label }), `${draft.id}:decision`);
-    input.addEventListener("keydown", (event) => submits(event) && answer(input.value));
-    return [input, el("button", { type: "button", class: answered ? "text" : "secondary", text: notes ? "Send" : "Decide", onclick: () => answer(input.value) })];
+    const input = keepTyped(el("input", { placeholder: options ? "Option number or your own words" : label, autocomplete: "off", "aria-label": label }), `${draft.id}:decision`);
+    const picked = () => {
+      const value = input.value.trim();
+      if (!/^[1-9]\d*$/.test(value)) return "";
+      // When a number is itself an offered answer, keep that answer rather than its position.
+      return target.options?.find(({ choice }) => choice.trim() === value)?.choice || target.options?.[Number(value) - 1]?.choice || "";
+    };
+    const submit = () => answer(picked() || input.value);
+    const button = el("button", { type: "button", class: answered ? "text" : "secondary", onclick: submit });
+    const preview = () => {
+      const choice = picked();
+      button.textContent = choice ? `Choose: ${withoutBidi(clipWords(choice, 48))}` : notes ? "Send" : "Decide";
+    };
+    preview();
+    input.addEventListener("input", preview);
+    input.addEventListener("keydown", (event) => submits(event) && submit());
+    return [input, button];
   };
   // Typed into before it was drawn again: the field is open with it.
   const open = options && !typed.get(`${draft.id}:decision`) ? later("Something else…", field) : field();

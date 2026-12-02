@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- On a decision card, type an option number to see which choice you are sending. The decision and the worker's instructions use the choice itself, not just the number.
+- Editing Autopilot's daily limit and switching it off in the same save keeps the new limit for next time.
+- A result now says *Criteria not verified* separately from the tests that passed.
+
 ## 0.1.64 (2026-12-01)
 
 A worker's chat shows who it works with, at its top, and each exchange with another worker as a

@@ -26,7 +26,7 @@ export function el(tag, attrs = {}, ...children) {
 export const VERDICT = {
   verified: ["pass", "✓ Verified", "Every acceptance criterion is backed by a check that was seen running"],
   partial: ["warn", "Partly verified", "Some criteria are backed by a check that was seen running; others are only reported"],
-  unverified: ["warn", "Not verified", "No criterion is backed by a check that was seen running"],
+  unverified: ["warn", "Criteria not verified", "No observed check verifies an acceptance criterion, even if a test run passed"],
   failed: ["fail", "✗ Not met", "A criterion is not met, or the check behind it failed"],
 };
 const CRITERION = {

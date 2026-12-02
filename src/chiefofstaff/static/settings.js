@@ -1983,10 +1983,11 @@ function renderAutopilotOptions() {
 function autopilotFields() {
   const form = $("#settings-form");
   const settings = state.snapshot.settings;
-  // Unticked, what its Options hold stays as saved.
-  if (!form.autopilot.checked || !$("#autopilot-more").childElementCount) return {};
+  if (!$("#autopilot-more").childElementCount) return {};
+  const credits = numberField(form.autopilot_credits, settings.autopilot_credits ?? 100);
+  if (!form.autopilot.checked) return form.autopilot_credits.dataset.dirty ? { autopilot_credits: credits } : {};
   return {
-    autopilot_credits: numberField(form.autopilot_credits, settings.autopilot_credits ?? 100),
+    autopilot_credits: credits,
     autopilot_repos: form.autopilot_scope.value === "only" ? lines(form.autopilot_repos.value) : [],
     autopilot_ask_first: form.autopilot_ask_first.checked,
   };
