@@ -5,8 +5,10 @@
 - **A calm terminal on a first start.** With no coding agent ready yet (Copilot not installed,
   or not signed in), the terminal says so in one line, and what to do, instead of Python
   tracebacks; again once Copilot is installed but not signed in. Ctrl+C no longer prints
-  Copilot's tracebacks. A data folder Chief of Staff can't write ends the start with one plain
-  line, and a second start beside one that isn't answering says so without the command's usage.
+  Copilot's tracebacks, nor does a slow network timing out Copilot's list of models (one line,
+  once; the last list stands). A data folder Chief of Staff can't write ends the start with one
+  plain line, and a second start beside one that isn't answering says so without the command's
+  usage.
 - **git is needed, and it says so.** Without git, *Add* under *Where is your code?* (and
   `--demo`) says Chief of Staff needs git and how to install it, instead of "Request failed
   (500)" or a traceback. git is now listed among the requirements.

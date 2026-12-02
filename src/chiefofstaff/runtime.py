@@ -579,6 +579,10 @@ CODE_FOLDER_OFFER = "codefolder_offer"
 COPILOT_RUNTIMES = "copilotruntimes"
 
 
+class ModelsUnreadError(RuntimeError):
+    """Copilot's catalog of models could not be read for the network, and none is known yet."""
+
+
 class OpenElsewhereError(RuntimeError):
     """A session is open in another Copilot window (a terminal): `pid` runs it."""
 
@@ -956,6 +960,8 @@ class Runtime:
         # Why no agent was ready, as last said in the terminal (waiting_said).
         self.waiting_why = ""
         self.models_cache: tuple[float, list[dict]] = (0.0, [])
+        # Why Copilot's models were last not listed, as said in the terminal (models_unread).
+        self.models_unread_why = ""
         # Copilot workers that wait for the owner to say to use their folder's changed agent
         # settings (settings_stop): not started from the queue meanwhile; and why, in words.
         self.settings_held: set[str] = set()
@@ -7688,15 +7694,43 @@ class Runtime:
         cached_at, models = self.models_cache
         if models and time.monotonic() - cached_at < 600:
             return models
-        listed = [
-            model
-            for model in await self.connected().list_models()
-            if not model.policy or model.policy.state != "disabled"
-        ]
+        try:
+            listed = [
+                model
+                for model in await self.connected().list_models()
+                if not model.policy or model.policy.state != "disabled"
+            ]
+        except Exception as exc:
+            if not backend_module.network_failure(exc):
+                raise
+            # (A slow network, or none: expected. The last list known stands.)
+            why = self.models_unread(exc)
+            if models:
+                return models
+            raise ModelsUnreadError(f"Copilot's models could not be listed: {why}.") from exc
+        self.models_unread_why = ""
         models = [describe_model(model) for model in listed]
         self.model_prices = {model.id: model_price(model) for model in listed}
         self.models_cache = (time.monotonic(), models)
         return models
+
+    def models_unread(self, failed: BaseException) -> str:
+        """Copilot's catalog of models not read for the network: said in a line, once for its
+        reason (until a read works); its reason in Copilot's own words."""
+        said = str(getattr(failed, "message", "") or failed).strip()
+        if isinstance(failed, TimeoutError):
+            why = "it timed out"
+        elif found := re.search(r'"message"\s*:\s*"([^"]{1,200})"', said):
+            why = found.group(1)
+        else:
+            lines = said.splitlines()
+            why = re.sub(r"^Request [\w.]+ failed with message: ", "", lines[0] if lines else "")
+            why = why[:200] or type(failed).__name__
+        if why != self.models_unread_why:
+            self.models_unread_why = why
+            then = "the last list stands" if self.models_cache[1] else "listed again next time"
+            logger.warning("Copilot's models could not be listed (%s); %s.", why, then)
+        return why
 
     async def check_model(self, model: str):
         if model and model not in {item["id"] for item in await self.available_models()}:

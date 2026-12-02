@@ -64,7 +64,7 @@ from .models import (
     WatchRun,
 )
 from .pagestate import page_state
-from .runtime import Runtime
+from .runtime import ModelsUnreadError, Runtime
 from .shares import ChangedError
 from .sharing import link_alone
 from .storage import StorageDelete, StorageKeep, StorageSession
@@ -559,7 +559,10 @@ def create_app(
             if agent not in agents.NAMES or not agents.enabled(store, agent):
                 raise LookupError(f"No coding agent {agent!r} is on.")
             return await runtime.agent_models(agent, start=True)
-        return await runtime.available_models()
+        try:
+            return await runtime.available_models()
+        except ModelsUnreadError as exc:
+            raise HTTPException(503, str(exc)) from None  # (Said once in the terminal already.)
 
     # Settings' Agents & models page, once the owner shows it: never before.
     @app.get("/api/agents")

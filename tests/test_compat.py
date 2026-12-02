@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import Harness, settle
+from conftest import FakeClient, Harness, settle
 from copilot._jsonrpc import JsonRpcClient
 from copilot.generated.session_events import (
     SessionEventType,
@@ -597,6 +597,126 @@ async def test_a_cli_ended_by_ctrl_c_leaves_no_traceback_and_one_that_crashed_do
         "CLI process exited with code 3",
         "JsonRpcClient.request JSON-RPC request finished",
     ]
+
+
+# Copilot's answer when its catalog of models times out on a slow network (live, 0.1.65).
+CATALOG_TIMED_OUT = (
+    'Request models.list failed with message: GenericFailure, {"kind":"network","message":'
+    '"Model catalog request timed out after 30000ms"}'
+)
+CATALOG_FAULT = "Request models.list failed with message: Unexpected token '<' in JSON"
+
+
+@needs_sh
+async def test_a_catalog_of_models_timed_out_leaves_no_traceback_and_a_fault_does(
+    tmp_path, monkeypatch, caplog
+):
+    """Live, 0.1.65 (a slow network): Copilot's catalog of models timed out as Chief of Staff
+    started, and the terminal showed the SDK's traceback for it (JsonRpcError … models.list …
+    "kind":"network"). With the real SDK and a stand-in CLI: none for a failure of the
+    network; one of another kind keeps it."""
+    caplog.set_level(logging.WARNING)
+    cli = fake_copilot(tmp_path / "bin" / "copilot", "1.0.112", 3)
+
+    async def listed(refusal: str) -> list[str]:
+        monkeypatch.setenv("FAKE_COPILOT_REFUSE", json.dumps({"models.list": refusal}))
+        backend = backend_module.copilot_backend(cli)
+        await backend.start()
+        caplog.clear()
+        try:
+            with pytest.raises(Exception, match=r"models\.list failed"):
+                await backend.list_models()
+        finally:
+            await backend.stop()
+        return [record.getMessage() for record in caplog.records if record.exc_info]
+
+    assert await listed(CATALOG_TIMED_OUT) == []
+    assert await listed(CATALOG_FAULT) == ["JsonRpcClient.request JSON-RPC request finished"]
+
+
+class Catalog(FakeClient):
+    """Copilot's catalog of models, until `fails`: then a read fails as the SDK's does (its
+    warning with the traceback, then raised)."""
+
+    def __init__(self):
+        super().__init__()
+        self.fails: BaseException | None = None
+
+    async def list_models(self):
+        if self.fails is None:
+            return await super().list_models()
+        try:
+            raise self.fails
+        except Exception:
+            said = {"method": "models.list", "request_id": "7", "status": "failed"}
+            logging.getLogger("copilot._jsonrpc").warning(
+                "JsonRpcClient.request JSON-RPC request finished", extra=said, exc_info=True
+            )
+            raise
+
+
+def terminal(caplog) -> list[str]:
+    """What reaches the terminal: warnings and above (no handler of Chief of Staff's own)."""
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+async def test_the_model_catalog_unread_for_the_network_is_a_line_once_and_the_last_list_stands(
+    tmp_path, caplog
+):
+    """A failure of the network reading Copilot's catalog of models (it timed out, the
+    connection went): one calm line, once for its reason, no traceback; the last list known
+    stands. Nothing known yet, it says so plainly (the page's ask: answered quietly). Another
+    failure is raised as before, its traceback kept."""
+    from copilot._jsonrpc import JsonRpcError
+
+    caplog.set_level(logging.DEBUG)
+    client = Catalog()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        known = await runtime.available_models()
+        assert known
+        client.fails = JsonRpcError(-32603, CATALOG_TIMED_OUT)
+        caplog.clear()
+        for _ in range(3):
+            runtime.models_cache = (0.0, runtime.models_cache[1])  # (Old: read again.)
+            assert await runtime.available_models() == known
+        assert terminal(caplog) == [
+            "Copilot's models could not be listed (Model catalog request timed out after "
+            "30000ms); the last list stands."
+        ]
+        assert not [record for record in caplog.records if record.exc_info]
+        client.fails = ConnectionResetError("Copilot stopped answering.")
+        caplog.clear()
+        runtime.models_cache = (0.0, known)
+        assert await runtime.available_models() == known
+        assert terminal(caplog) == [
+            "Copilot's models could not be listed (Copilot stopped answering.); the last list "
+            "stands."
+        ]
+        # Read again, then failing for the first reason again: said again.
+        client.fails = None
+        runtime.models_cache = (0.0, known)
+        assert await runtime.available_models() == known
+        client.fails = JsonRpcError(-32603, CATALOG_TIMED_OUT)
+        caplog.clear()
+        runtime.models_cache = (0.0, known)
+        await runtime.available_models()
+        assert len(terminal(caplog)) == 1
+        # Nothing known yet (as at a start): said plainly, raised for whoever asked.
+        runtime.models_cache = (0.0, [])
+        with pytest.raises(RuntimeError, match=r"^Copilot's models could not be listed: Model"):
+            await runtime.available_models()
+        assert not [record for record in caplog.records if record.exc_info]
+        # A fault: raised as before, and the SDK's traceback stays.
+        client.fails = JsonRpcError(-32603, CATALOG_FAULT)
+        caplog.clear()
+        with pytest.raises(JsonRpcError):
+            await runtime.available_models()
+        faults = [record.getMessage() for record in caplog.records if record.exc_info]
+        assert faults == ["JsonRpcClient.request JSON-RPC request finished"]
+    finally:
+        await runtime.stop()
 
 
 def runtimes(root: Path, versions: list[str]) -> int:

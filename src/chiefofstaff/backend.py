@@ -524,6 +524,33 @@ class QuotaReadFailed(logging.Filter):
 logging.getLogger("copilot._jsonrpc").addFilter(QuotaReadFailed())
 
 
+# Copilot's words for a request it could not answer for the network (its catalog of models timed
+# out on a slow network: 'GenericFailure, {"kind":"network","message":"Model catalog request
+# timed out after 30000ms"}').
+NETWORK_FAILURE = re.compile(r'"kind"\s*:\s*"network"')
+
+
+def network_failure(error: BaseException | None) -> bool:
+    """Whether a request to Copilot failed for the network or for time (expected on a slow
+    network, or none), not for a fault."""
+    if isinstance(error, TimeoutError | ConnectionError):
+        return True
+    return type(error).__name__ == "JsonRpcError" and bool(NETWORK_FAILURE.search(str(error)))
+
+
+class ModelsReadFailed(logging.Filter):
+    """The SDK's warning, with its traceback, for a read of Copilot's catalog of models
+    (models.list) that failed for the network: said once for its reason instead, in a line
+    (Runtime.models_unread). One that failed for another reason keeps it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        return not (getattr(record, "method", "") == "models.list" and network_failure(error))
+
+
+logging.getLogger("copilot._jsonrpc").addFilter(ModelsReadFailed())
+
+
 # The SDK's words for a CLI ended by a signal (a negative exit code): Ctrl+C in the terminal
 # reaches Copilot's CLI too (it runs in the same process group), as does a stop of the machine.
 ENDED_BY_SIGNAL = re.compile(r"^CLI process exited with code -\d+")
