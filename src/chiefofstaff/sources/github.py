@@ -384,6 +384,8 @@ MERGE_REFUSALS = (
 # (GraphQL's mergePullRequest) and the REST merge refuse it. That merge runs in the background,
 # and merges (or queues) the open PRs below it in its stack with it.
 STACKED = re.compile(r"part of a stack|merging stacked PRs", re.IGNORECASE)
+# GitHub's answer for rulesets on a private repository whose plan has none (GitHub Free).
+NO_RULESETS = re.compile(r"Upgrade to GitHub Pro or make this repository public", re.IGNORECASE)
 MERGE_REQUEST = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 STACK_STATE = re.compile(r"Invalid stack state:\s*(.*)", re.IGNORECASE | re.DOTALL)
 # How long the owner's click waits for a stack's merge (then it is followed in the background),
@@ -1482,9 +1484,23 @@ class GitHubSource:
                 return review.get("html_url") or "Review published."
         return ""
 
-    async def review_comment(self, repo: str, number: int, comment_id: int) -> dict:
+    async def review_comment(
+        self, repo: str, number: int, comment_id: int, *, token: str = ""
+    ) -> dict:
         """A review comment on a PR, as the owner sees it next to a drafted reply."""
-        comment = json.loads(await self.gh("api", f"repos/{repo}/pulls/comments/{int(comment_id)}"))
+        path = f"repos/{repo}/pulls/comments/{int(comment_id)}"
+        comment = json.loads(
+            await self.raw("api", path, "--hostname", "github.com", token=token)
+            if token
+            else await self.gh("api", path)
+        )
+        if token and (
+            comment.get("id") != comment_id
+            or comment.get("in_reply_to_id")
+            or str(comment.get("pull_request_url")).lower()
+            != f"https://api.github.com/repos/{repo}/pulls/{number}"
+        ):
+            raise ValueError("The reply must name a review-thread root on the exact PR.")
         if not str(comment.get("pull_request_url", "")).endswith(f"/pulls/{int(number)}"):
             raise ValueError(f"Comment {comment_id} is not on {repo}#{number}.")
         return {
@@ -1493,6 +1509,11 @@ class GitHubSource:
             "path": comment.get("path") or "",
             "line": comment.get("line") or comment.get("original_line") or "",
             "url": comment.get("html_url") or "",
+            **(
+                {"updated": comment.get("updated_at"), "node": comment.get("node_id")}
+                if token
+                else {}
+            ),
         }
 
     async def conversation_comment(self, repo: str, number: int, comment_id: int) -> dict:
@@ -1515,33 +1536,40 @@ class GitHubSource:
             "url": comment.get("html_url") or "",
         }
 
-    async def publish_conversation_reply(self, target: dict, text: str) -> str:
+    async def publish_conversation_reply(self, target: dict, text: str, *, token: str = "") -> str:
         repo, number = target["repo"], int(target["number"])
         self.posting(target, text)
+        send = functools.partial(self.raw, token=token) if token else self.gh
         posted = json.loads(
-            await self.gh(
+            await send(
                 "api",
                 f"repos/{repo}/issues/{number}/comments",
                 "--method=POST",
                 "--input=-",
+                *(("--hostname", "github.com") if token else ()),
                 payload={"body": text},
             )
         )
         if posted.get("id"):
             # Our own reply must not come back as activity on the followed PR.
             self.posted(f"github:issuecomment:{posted['id']}", text, target)
+        elif token:
+            raise RuntimeError("GitHub did not confirm the completion reply.")
         return posted.get("html_url", "Reply published.")
 
-    async def find_conversation_reply(self, target: dict, text: str, since: str = "") -> str:
+    async def find_conversation_reply(
+        self, target: dict, text: str, since: str = "", *, token: str = "", author: str = ""
+    ) -> str:
         """The URL of the comment sent on the target PR's conversation, read back as find_reply
         reads a reply: exactly this text, posted as the owner at `since` or after."""
-        accounts = await self.logins()
+        accounts = {author} if author else await self.logins()
         path = f"repos/{target['repo']}/issues/{int(target['number'])}/comments"
-        found = [
-            comment
-            for comment in pages(await self.gh("api", path, "--paginate"))
-            if sent_as(comment, text, accounts, since)
-        ]
+        listed = (
+            await self.raw("api", path, "--paginate", "--hostname", "github.com", token=token)
+            if token
+            else await self.gh("api", path, "--paginate")
+        )
+        found = [comment for comment in pages(listed) if sent_as(comment, text, accounts, since)]
         return the_one(found, "comments", "Reply published.")
 
     async def graphql(self, repo: str, query: str, **variables: str) -> dict:
@@ -1789,7 +1817,13 @@ class GitHubSource:
         return ""
 
     async def find_reply(
-        self, target: dict, text: str, *, authors: Iterable[str] = (), since: str = ""
+        self,
+        target: dict,
+        text: str,
+        *,
+        authors: Iterable[str] = (),
+        since: str = "",
+        token: str = "",
     ) -> str:
         """The URL of the reply sent to the target comment, read back: exactly this text, on
         that PR in that conversation, posted as one of `authors` (the owner's own accounts when
@@ -1797,23 +1831,30 @@ class GitHubSource:
         UnsureError when more than one is: which one, if any, was sent is not known."""
         accounts = {author.lower() for author in authors} or await self.logins()
         path = f"repos/{target['repo']}/pulls/{int(target['number'])}/comments"
+        listed = (
+            await self.raw("api", path, "--paginate", "--hostname", "github.com", token=token)
+            if token
+            else await self.gh("api", path, "--paginate")
+        )
         found = [
             comment
-            for comment in pages(await self.gh("api", path, "--paginate"))
+            for comment in pages(listed)
             if str(comment.get("in_reply_to_id")) == str(target["in_reply_to"])
             and sent_as(comment, text, accounts, since)
         ]
         return the_one(found, "replies", "Reply published.")
 
-    async def publish_reply(self, target: dict, text: str) -> str:
+    async def publish_reply(self, target: dict, text: str, *, token: str = "") -> str:
         repo, number = target["repo"], int(target["number"])
         self.posting(target, text)
+        send = functools.partial(self.raw, token=token) if token else self.gh
         reply = json.loads(
-            await self.gh(
+            await send(
                 "api",
                 f"repos/{repo}/pulls/{number}/comments/{int(target['in_reply_to'])}/replies",
                 "--method=POST",
                 "--input=-",
+                *(("--hostname", "github.com") if token else ()),
                 payload={"body": text},
             )
         )
@@ -1824,6 +1865,8 @@ class GitHubSource:
             # are flat): they answer this one too.
             root = reply.get("in_reply_to_id") or target["in_reply_to"]
             self.posted(f"github:reviewthread:{root}", text, target)
+        elif token:
+            raise RuntimeError("GitHub did not confirm the completion reply.")
         return reply.get("html_url", "Reply published.")
 
     async def publish_review(self, target: dict, body: str) -> str:
@@ -2042,15 +2085,60 @@ class GitHubSource:
         return value if isinstance(value, bool) else None
 
     async def branch_rules(self, repo: str, branch: str) -> list[dict] | None:
-        """The rules of rulesets that apply to the branch ([] for none); None when unreadable."""
+        """The rules of rulesets that apply to the branch ([] for none); None when unreadable.
+        None either on a private repository whose plan has no rulesets (GitHub Free): GitHub
+        answers that the feature needs another plan, so no ruleset applies there."""
         path = f"repos/{repo}/rules/branches/{quote(branch, safe='')}"
         try:
             found = json.loads(await self.gh("api", path))
-        except (RuntimeError, ValueError):
+        except RuntimeError as exc:
+            return [] if NO_RULESETS.search(str(exc)) else None
+        except ValueError:
             return None
         return (
             [rule for rule in found if isinstance(rule, dict)] if isinstance(found, list) else None
         )
+
+    VOICES = """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: NUMBER) {
+    author { login __typename }
+    comments(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } }
+    reviews(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } }
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
+      comments(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } } } }
+  } }
+}"""
+
+    async def voices(self, repo: str, number: int) -> dict[str, bool] | None:
+        """Everyone who wrote on a PR, by login (lowercased): its author, and the authors of its
+        conversation comments, reviews and line comments; True for a GitHub App's bot (installed
+        on the repository by its admins). None when not all of it could be read."""
+        owner, name = repo.split("/", 1)
+        query = self.VOICES.replace("NUMBER", str(int(number)))
+        try:
+            found = await self.graphql(repo, query, owner=owner, name=name)
+        except (RuntimeError, ValueError):
+            return None
+        pull = ((found.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not pull or found.get("errors"):
+            return None
+        voices: dict[str, bool] = {}
+        threads = pull.get("reviewThreads") or {}
+        if (threads.get("pageInfo") or {}).get("hasNextPage"):
+            return None  # More than one page of them: not all read.
+        lists = [pull.get(field) or {} for field in ("comments", "reviews")]
+        lists.append(pull.get("latestOpinionatedReviews") or {})
+        lists += [thread.get("comments") or {} for thread in threads.get("nodes") or []]
+        authors = [pull.get("author")]
+        for part in lists:
+            if (part.get("pageInfo") or {}).get("hasNextPage"):
+                return None
+            authors += [node.get("author") for node in part.get("nodes") or []]
+        for author in authors:
+            # (No author: a deleted account, GitHub's "ghost": not known to have write access.)
+            login = ((author or {}).get("login") or "ghost").lower()
+            voices[login] = (author or {}).get("__typename") == "Bot"
+        return voices
 
     async def permission(self, repo: str, login: str) -> str | None:
         """Someone's permission on the repository (admin, maintain, write, triage, read, none);
@@ -2201,6 +2289,45 @@ class GitHubSource:
                 })  # fmt: skip
         return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True)
 
+    REVIEWED_LIMIT = 50
+
+    async def search_reviewed(self) -> tuple[list[dict], bool]:
+        """Open PRs each signed-in account reviewed (shepherd's follow-ups, prwork.py), newest
+        first: {repo, number, title, url, author, updated, account}; and whether that is all of
+        them (False when an account's search failed or reached its limit, or none is signed
+        in)."""
+        found: dict[str, dict] = {}
+        fields = "repository,number,title,url,author,updatedAt"
+        accounts = await self.signed_in()
+        complete = bool(accounts)
+        for account in accounts:
+            login = account["login"]
+            try:
+                token = "" if account["active"] else await self.token(login)
+                text = await self.raw(
+                    "search", "prs", "--reviewed-by=@me", "--state=open", "--sort=updated",
+                    "--limit", str(self.REVIEWED_LIMIT), "--json", fields,
+                    **({"token": token} if token else {}),
+                )  # fmt: skip
+                items = json.loads(text or "[]")
+            except (RuntimeError, ValueError):
+                logger.info("Could not search the PRs %s reviewed.", login, exc_info=True)
+                complete = False
+                continue
+            if len(items) >= self.REVIEWED_LIMIT:
+                complete = False
+            for item in items:
+                repo = ((item.get("repository") or {}).get("nameWithOwner") or "").lower()
+                if not repo:
+                    continue
+                found.setdefault(f"{repo}#{int(item['number'])}", {
+                    "repo": repo, "number": int(item["number"]),
+                    "title": (item.get("title") or "")[:200], "url": item.get("url") or "",
+                    "author": ((item.get("author") or {}).get("login") or "").lower(),
+                    "updated": item.get("updatedAt") or "", "account": login.lower(),
+                })  # fmt: skip
+        return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True), complete
+
     async def bound(
         self,
         login: str,
@@ -2238,8 +2365,18 @@ class GitHubSource:
             ).strip()
         except RuntimeError as exc:
             raise RuntimeError(f"{login} is not signed in to gh on this computer.") from exc
+        if not token:
+            raise RuntimeError(f"gh did not return a token for {login}.")
         me = json.loads(
-            await self.raw("api", "user", "--jq", "{login: .login, id: .id}", token=token)
+            await self.raw(
+                "api",
+                "user",
+                "--hostname",
+                "github.com",
+                "--jq",
+                "{login: .login, id: .id}",
+                token=token,
+            )
         )
         if (me.get("login") or "").lower() != login.lower() or not isinstance(me.get("id"), int):
             raise RuntimeError(f"gh's token for {login} is another account's.")

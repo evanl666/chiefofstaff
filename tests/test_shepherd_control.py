@@ -162,7 +162,7 @@ def test_admission_checks_holder_generation_consent_and_state(control):
         "the PR changed hands"
     )
     assert control.admit(step["id"], "t1", claim["generation"], 5, 10, 1, 1) == (
-        "Prepared for you was turned off meanwhile"
+        "Pull requests was turned off meanwhile"
     )
     control.pause(T, "x")
     claim = control.claim(T)
@@ -335,7 +335,7 @@ def test_approval_refused_after_a_change_of_hands_or_turning_off(control):
     claim = control.claim(T)
     control.bump()
     assert control.journal(step["id"], "t2", claim["generation"], 0, [{"kind": "push"}], "me") == (
-        "Prepared for you was turned off"
+        "Pull requests was turned off"
     )
 
 
@@ -354,7 +354,7 @@ def test_the_dispatch_barrier(control):
     )
     control.bump()  # Turned off: nothing more goes out.
     assert control.dispatching(second["id"], "t1", claim["generation"], 0) == (
-        "Prepared for you was turned off"
+        "Pull requests was turned off"
     )
     control.finish(first["id"], "sent", link="https://x")
     assert control.action(first["id"])["state"] == "sent"

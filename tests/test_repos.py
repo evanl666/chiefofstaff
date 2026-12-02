@@ -3306,12 +3306,9 @@ async def test_a_clone_is_pushed_for_a_pr_only_to_github_at_an_address_made_for_
     harness = Harness(tmp_path / "data", Settings())
     runtime = await harness.connect()
 
-    async def gh(*arguments, payload=None):
-        if arguments[:2] == ("pr", "list"):
-            return "[]"
-        return "https://github.com/acme/app/pull/1\n"
+    from pr_creation import create_pulls
 
-    runtime.github.gh = gh
+    create_pulls(harness, 1)
     marker = tmp_path / "RAN"
     try:
         info = await spawn(runtime, harness.router_id, title="Fix", instructions="f")
@@ -5120,17 +5117,9 @@ async def test_create_pr_uses_the_branch_the_worker_is_on(tmp_path):
     run("git", "config", f"url.{origin}.insteadOf", "https://github.com/acme/app.git", cwd=app)
     harness = Harness(tmp_path / "data", Settings(projects=[str(app)]))
     runtime = await harness.connect()
-    calls = []
+    from pr_creation import create_pulls
 
-    async def gh(*arguments, payload=None):
-        calls.append(arguments)
-        if arguments[:2] == ("pr", "list"):
-            return "[]"
-        if arguments[:2] == ("pr", "create"):
-            return "https://github.com/acme/app/pull/3\n"
-        return json.dumps({"url": "https://github.com/acme/app/pull/3", "state": "OPEN"})
-
-    runtime.github.gh = gh
+    calls = create_pulls(harness)
     worker = await spawn(runtime, harness.router_id, title="Ideas", instructions="x",
                          project=str(app), isolate=True)  # fmt: skip
     tree = Path(worker["cwd"])
@@ -5143,7 +5132,8 @@ async def test_create_pr_uses_the_branch_the_worker_is_on(tmp_path):
     assert created[created.index("--head") + 1] == "bb3-ideas"
 
 
-async def test_create_pr_pushes_the_branch_and_the_worker_follows_the_pr(tmp_path):
+@pytest.mark.parametrize("output", [None, "Pull request created"])
+async def test_create_pr_pushes_the_branch_and_the_worker_follows_the_pr(tmp_path, output):
     origin, app = published(tmp_path, "app")
     # The repository is acme/app on GitHub to Chief of Staff; git really talks to `origin`.
     run("git", "config", "remote.origin.url", "https://github.com/acme/app.git", cwd=app)
@@ -5151,18 +5141,9 @@ async def test_create_pr_pushes_the_branch_and_the_worker_follows_the_pr(tmp_pat
     harness = Harness(tmp_path / "data", Settings(projects=[str(app)]))
     runtime = await harness.connect()
     pr = "https://github.com/acme/app/pull/9"
-    calls, open_prs = [], []
+    from pr_creation import create_pulls
 
-    async def gh(*arguments, payload=None):
-        calls.append(arguments)
-        if arguments[:2] == ("pr", "list"):
-            return json.dumps([{"url": url} for url in open_prs])
-        if arguments[:2] == ("pr", "create"):
-            return f"Creating pull request\n{pr}\n"
-        assert arguments[:2] == ("pr", "view")
-        return json.dumps({"url": pr, "state": "OPEN", "statusCheckRollup": []})
-
-    runtime.github.gh = gh
+    calls = create_pulls(harness, 9, output=output)
     worker = await spawn(runtime, harness.router_id, title="Fix login", instructions="x",
                          project=str(app), isolate=True)  # fmt: skip
     worker_id, tree = worker["session_id"], Path(worker["cwd"])
@@ -5185,19 +5166,20 @@ async def test_create_pr_pushes_the_branch_and_the_worker_follows_the_pr(tmp_pat
     pushed = run("git", f"--git-dir={origin}", "rev-parse", f"refs/heads/{branch}")
     assert pushed == run("git", "rev-parse", "HEAD", cwd=tree)
     created = next(call for call in calls if call[:2] == ("pr", "create"))
-    assert created[created.index("--repo") + 1] == "acme/app"
+    assert created[created.index("--repo") + 1] == "github.com/acme/app"
     assert created[created.index("--head") + 1] == branch
     assert created[created.index("--title") + 1] == "add login.py", "what its commit says"
     body = created[created.index("--body") + 1]
     assert "Fixed the login." in body and "<!--" not in body, "nothing hidden in it (E37)"
     assert "credits" not in body and "**Goal**" not in body, "not the worker's instructions"
     assert harness.store.follows(worker_id) == ["github:acme/app#9"], "its PR comes to it"
+    if output:
+        assert not runtime.task_actions.opened_prs(task_id), "a recovered link is not authority"
     stale = runtime.task_actions.view(task)["receipts"]["stale"]
     assert stale.startswith("Out of date"), "checked with notes.md, opened without it"
     assert [p["url"] for p in runtime.task_actions.view(task)["receipts"]["prs"]] == [pr]
 
     calls.clear()
-    open_prs.append(pr)
     await runtime.task_actions.create_pr(task_id)
     assert not any(call[:2] == ("pr", "create") for call in calls), "an open PR is not doubled"
 

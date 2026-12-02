@@ -327,7 +327,7 @@ def test_other_runners_are_not_checked():
 
 def test_compare_failing_to_passing_and_a_superset():
     run0 = Identities("pytest", failed={"t::a"})
-    run1 = Identities("pytest", failed=set())
+    run1 = Identities("pytest", failed=set(), others=0)
     list0 = Identities("pytest", collected={"t::a", "t::b"})
     list1 = Identities("pytest", collected={"t::a", "t::b", "t::c"})
     compared = integrity.compare(run0, run1, list0, list1, 1, 0)
@@ -339,13 +339,15 @@ def test_compare_finds_what_still_fails_broke_or_vanished():
     run0 = Identities("pytest", failed={"t::a"})
     still = integrity.compare(run0, Identities("pytest", failed={"t::a"}), None, None, 1, 1)
     assert not still.holds and still.still_failing == ["t::a"]
-    broke = integrity.compare(run0, Identities("pytest", failed={"t::b"}), None, None, 1, 1)
+    broke = integrity.compare(
+        run0, Identities("pytest", failed={"t::b"}, passed={"t::a"}), None, None, 1, 1
+    )
     assert not broke.holds and broke.broke == ["t::b"]
     assert still.words == "`a` still fails; which tests ran was not checked"
     assert broke.words.startswith("`a` failed before and passes now; `b` fails now;")
     gone = integrity.compare(
         run0,
-        Identities("pytest", failed=set()),
+        Identities("pytest", failed=set(), others=0),
         Identities("pytest", collected={"t::a", "t::b"}),
         Identities("pytest", collected={"t::a"}),
         1,
@@ -357,8 +359,47 @@ def test_compare_finds_what_still_fails_broke_or_vanished():
         == "`a` failed before and passes now; 1 test no longer run; 2 tests before, 1 with the fix"
     )
     many = Identities("pytest", failed={f"t::f{n}" for n in range(5)})
-    fixed = integrity.compare(many, Identities("pytest", failed=set()), None, None, 1, 0)
+    fixed = integrity.compare(
+        many, Identities("pytest", failed=set(), passed=many.failed), None, None, 1, 0
+    )
     assert fixed.words.startswith("`f0`, `f1`, `f2` and 2 more failed before and pass now")
+
+
+PYTEST_SKIPPED_NOW = """....s
+========================= 3 passed, 1 skipped in 0.10s =========================
+"""
+PYTEST_VERBOSE = """tests/test_login.py::test_ok PASSED
+tests/test_login.py::test_timeout SKIPPED (not on this machine)
+tests/test_login.py::TestA::test_b[1-x] XFAIL
+============== 1 passed, 1 skipped, 1 xfailed in 0.10s ===============
+"""
+
+
+def test_a_failing_test_skipped_or_expected_to_fail_now_is_never_fixed():
+    """A change that makes the failing test skip (or be expected to fail) doesn't fix it: by name
+    (pytest -v, go, cargo, vitest) it is skipped now; by a summary that counted one skipped, its
+    result isn't shown. Neither is among the tests that pass now."""
+    timeout, other = "tests/test_login.py::test_timeout", "tests/test_login.py::TestA::test_b[1-x]"
+    run0 = integrity.test_identities("pytest -q", PYTEST_RUN)
+    listed = integrity.test_identities("pytest --collect-only -q", PYTEST_COLLECT)
+    named = integrity.test_identities("pytest -v", PYTEST_VERBOSE)
+    assert named.passed == {"tests/test_login.py::test_ok"} and named.skipped == {timeout, other}
+    compared = integrity.compare(run0, named, listed, listed, 1, 0)
+    assert compared.failing_fixed == [] and compared.skipped == [timeout]
+    assert compared.words.startswith("`test_timeout` failed before and is skipped now")
+    counted = integrity.test_identities("pytest -q", PYTEST_SKIPPED_NOW)
+    assert counted.failed == set() and counted.others == 1
+    compared = integrity.compare(run0, counted, listed, listed, 1, 0)
+    assert compared.failing_fixed == [] and compared.unsure == [timeout]
+    assert "whether it passes now isn't shown" in compared.words
+    # None skipped: every test that ran and didn't fail passed.
+    passed = integrity.test_identities("pytest -q", PYTEST_PASS)
+    assert passed.others == 0
+    assert integrity.compare(run0, passed, listed, listed, 1, 0).failing_fixed == [timeout]
+    go = integrity.test_identities("go test -v ./...", "--- SKIP: TestA (0.00s)\nok  \tx\t0.1s\n")
+    assert go.skipped == {"TestA"} and not go.passed
+    cargo = integrity.test_identities("cargo test", "test a ... ignored\ntest result: ok.\n")
+    assert cargo.skipped == {"a"} and not cargo.passed
 
 
 PLANNED = ["cd /f0 && pytest -q > /s/h0-run.txt 2>&1", "cd /f1 && pytest -q > /s/h1-run.txt 2>&1"]

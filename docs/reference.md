@@ -37,8 +37,8 @@ except where a section says otherwise.
 - [Slack](#slack): [delegate by reaction](#delegate-by-reaction), [the thread is your
   conversation](#the-thread-is-your-conversation), [watch only these
   channels](#watch-only-these-channels)
-- [GitHub reviews](#github-reviews) · [Prepared for you: keeping your PRs
-  moving](#prepared-for-you-keeping-your-prs-moving)
+- [GitHub reviews](#github-reviews) · [Pull requests: keeping your PRs
+  moving](#pull-requests-keeping-your-prs-moving)
 - [Watches: what to look out for](#watches-what-to-look-out-for) · [When you are
   away](#when-you-are-away)
 - [Send to Chief](#send-to-chief): [from a hotkey](#from-a-hotkey)
@@ -1317,6 +1317,42 @@ there, takes over only reactions there, and posts nowhere else but your own DM. 
 Slack. `CHIEFOFSTAFF_SLACK_CHANNELS` sets it instead (and wins; one it can't read makes it watch
 nothing). It is for trying Chief of Staff in a channel of your own, with an emoji of its own.
 
+## Changing an existing PR
+
+Ask for the concrete change and, if needed, what to reply after it succeeds. Workers use
+`propose_pr_update(repo, number, …)` for a title, description (`body`), **adding existing**
+repository labels, or **requesting individual reviewers**. A reply is a PR conversation
+comment, or a reply to the specified root review comment (`in_reply_to`). Omitting `body`
+keeps it; an empty body clears it. This tool cannot change base or state, remove other
+reviewers or labels, approve, merge, or push.
+
+**Confirm first** is the default. One card under *Needs you* shows the PR, account, task,
+requested changes and reply. Edit the text before applying, or discard the plan. In the signed-in
+page chat you can also type **Confirm PR plan** followed by its card id; an explicit “Yes,
+apply it” immediately after the only preview in that worker's chat confirms it. Pasted
+instructions, a worker's follow, and messages from Slack or other workers do not confirm it.
+Another request for the same PR does not replace a plan waiting for review. Approval applies
+to that plan only; there is no per-PR grant.
+
+When *Pull requests* automation chooses **Automatic** for this change, the same publisher
+applies it without a second prompt. Outside configured automation, or without its mode
+resolver, the plan needs confirmation even for a PR the worker created. Conversely a worker
+need not have created a PR to propose changes. The publisher checks the exact repository and
+PR, authenticated account, current permissions and expected state again. Labels and review
+requests are added, never replaced. Changes run before the reply. A failed operation stops
+the plan; a retry checks what already happened rather than posting a duplicate. The batch
+is ordered, **not transactional**. If it stops halfway, earlier successful changes remain.
+GitHub provides no atomic expected-version condition for a PR text edit: changes already
+visible at preflight stop a stale edit, but a simultaneous update can still race it.
+
+*Create PR* uses a pinned GitHub account and an explicit base. If the command succeeds
+without a PR URL, Chief of Staff looks up the open PR by repository, head, base and author.
+A plain worker create can be recovered when it gives the repository and its own head, or
+runs in a known checkout (including a fresh Copilot shell starting there). With no explicit
+base, only a unique head match on the default base qualifies. Ambiguous shell context,
+unavailable credentials, forks and
+mismatches are not guessed. A recovered link is for the task's receipts, not authorization.
+
 ## GitHub reviews
 
 Enable *Watch review requests* (Settings → Connections → *GitHub reviews*) and list repositories
@@ -1335,8 +1371,9 @@ opened, follows or was given, or one GitHub asks you to review.
   empty summary posts the comments alone. The send button says what it does (*Approve & send*,
   *Request changes & send*, *Send review*). *Ask to redo…* sends it back with what should change.
 - **Replies to review comments**, on a PR a worker is working on, in any repository: each card
-  shows the comment it answers; the reply is posted in that thread on your OK. When it says the
-  point is fixed or settled, *Resolve the conversation* is ticked. A comment not on a line (a
+  shows the comment it answers; the reply is posted in that thread on your OK (on your own PRs,
+  by itself where *Pull requests* is at *Automatic*: below). When it says the point is fixed or
+  settled, *Resolve the conversation* is ticked. A comment not on a line (a
   top-level comment, a review's summary) is answered in the PR's conversation, starting with
   @author.
 - **Posted it yourself?** A drafted reply or review you copied and posted (edited, even) is found
@@ -1358,64 +1395,113 @@ opened, follows or was given, or one GitHub asks you to review.
 Workers commit on their branch but don't push unless the task asks: you open the PR with *Create
 PR*. Analyses and research need no branch at all.
 
-## Prepared for you: keeping your PRs moving
+<a id="prepared-for-you-keeping-your-prs-moving"></a>
 
-Off by default. Turn it on in Settings → General (*Keep my PRs moving*); its *Options* (also
-*Settings* on Home's *Prepared for you*) hold its choices, and its line says what it does now and
-what it spent today.
+## Pull requests: keeping your PRs moving
 
-**Your worker PRs.** When a PR a worker opened for you fails CI or gets review comments, Chief of
-Staff prepares what it needs in that same worker: a fix, checked, or replies. Nothing reaches
-GitHub until you approve. The PR keeps its row under *Needs you*; the row names the PR, says what
-happened and what its action does (*acme-api#12 paused: its worker was closed, then reopened.
-Resume to keep it moving.*), and opened, shows the task's result:
+On by default: Settings → General → *Pull requests*. Its line says what it does; while it is on,
+two choices sit under it: *Changes and replies on your PRs* and *Also review others' PRs in*, each
+*Confirm first* (the default) or *Automatic*. Turned off, nothing of it runs or shows, and what it
+had ready is withdrawn.
 
-- *Fix it*: it found what fails and can prepare a fix (at *Suggest*, nothing runs until you
-  click).
-- *Review fix* or *Review & post*: what would be published: the change (changes to tests, CI or
-  checks first, marked), how the fix was checked, and each reply, editable. A push-back on a
-  comment offers *Post my reply*, *Do it their way* (a new plan) or *Leave it to me*. *Push* (or
-  *Push & post*) publishes exactly that; *Request changes…* sends it back; *Dismiss* drops it.
-- *Resume*: it paused because someone else pushed to the PR (you, a teammate, its worker in a
-  turn you asked for) or the PR became stacked. Nothing is tried on commits it can't account for
-  until you say so.
-- *Look*: it stopped (the same failure came back after its fix, two attempts made no progress,
-  or what you approved didn't go out), with what it did, attempt by attempt.
+Coming from 0.1.64, where it was *Keep my PRs moving* and off unless you turned it on: never used,
+it is on now; turned off after use, it stays off. If it was on, it stays on, at *Confirm first*
+(nothing goes out without your OK, as before), and the Router's chat says so once; if you had
+turned part of it off (your own PRs, your workers' PRs, or a kind of fix), it is off, and the
+Router's chat says so.
 
-The row's ⋯ adds *Stop looking after this PR*, *Merge when ready* and *Accept this commit…*. Once
-the PR merges or closes, the row moves to *Recently finished* (*acme-api#12 merged.*).
+**Your PRs.** It looks after the PRs your workers opened and your own open PRs in the repositories
+you work in (your projects', and those in Connections → *GitHub reviews*). When CI fails or a
+reviewer leaves comments, the PR's worker fixes it in a restricted turn (below), the fix is checked,
+and its replies are drafted. What goes out on the PR (the fix, edits of the PR, the replies) is one
+batch, as *Changes and replies on your PRs* says:
 
-**How a fix is checked.** The fix is a commit on top of the PR's latest commit, made in the
-worker's checkout when that is at that commit with nothing uncommitted, else in a fresh copy
-(the review says so). Its git works in a folder of its own: your repository stays read-only to
-it, and Chief of Staff moves the commit in afterwards. A clone the worker made is used only while
-it is at that commit. Chief of Staff then runs the failing test command, in the restricted
-session, on two frozen copies (the PR as it is, and with the fix), and the review says which
-tests failed before and pass now, and whether any stopped running. Test names are read for
-pytest, Go, cargo and vitest; for other runners the review says that wasn't checked. A fix that
-skips or weakens a test, edits CI or changes what checks check is marked and shown first.
+- *Confirm first* (the default): the batch waits on the PR's row (*Review fix*, or *Review & post*
+  with replies), editable. One OK sends it all, in order: the fix first, then the replies. No
+  second OK for the replies.
+- *Automatic*: Chief of Staff sends the batch itself, as you, in the same order. A reply that reads
+  like an assistant or a report, holds a secret or names a file on this computer keeps the whole
+  batch for your OK, and so does anything below. The same goes for a reply a worker drafts on one
+  of your PRs, which goes by itself only once its worker's changes are on the PR, and never twice.
 
-**While it prepares, the worker runs restricted**, for that turn only: no GitHub (no `git push`,
-`gh` or GitHub host), no credentials (git, GitHub, SSH, keychain, package registry or cloud), no
-MCP servers or Slack, your repository read-only, and the network only for its project's package
-registries (PyPI, npm, crates.io's index and downloads, Go) and the hosts you list under *Other
-hosts fixes may download from*. It uses workers' own package caches. This computer's servers are
-reachable only for a repository where you tick *Its tests may use this computer's servers*.
-Before the first fix on a new Copilot version, Chief of Staff checks those limits hold here;
-until then nothing is prepared. What you approve, Chief of Staff publishes itself, as your
-account, hooks off, and a push goes out only if the branch is still where the plan found it.
+In *Automatic*, a fix goes out by itself only when:
+
+- its test runs show it works, test by test: the failing tests fail without the fix and pass
+  with it, by name or in a run that skipped none (a test skipped or expected to fail now isn't
+  fixed); every test that ran before still runs; nothing that passed fails. Test names are read
+  for pytest, Go, cargo and vitest: with any other test command (`make test`, `npm test`), or
+  when what passed isn't shown, it waits for you;
+- it changes no test, CI, lint or type configuration, snapshot, or check; and
+- only you, people who can push to the repository and its apps wrote on the PR. Anyone can
+  comment on a public repository, and their words could steer a fix: once someone else has, its
+  fixes and replies wait for you, and the row says who.
+
+Otherwise the batch waits on the PR's row and says why (*not fully checked*, *a test is skipped
+now, not fixed*, *it waits for you: eve wrote on the PR…*): what changed in tests or checks is shown
+first, then how it was checked and the diff, and *Push* (or *Push & post*) publishes exactly that.
+A reply saying a comment is fixed goes only once the fix is on the PR; one the worker says it fixed
+without a fix is left to you, never posted. CI that failed for GitHub's reasons (a lost runner, a
+full disk, a registry's 5xx), or a check known to be flaky, is run again, as the same choice says.
+Your own PRs that need a fix go to a worker by themselves (at most three a day);
+others stay under *Prepared for you* on Home with *Fix it*. A PR from a fork is left to you: Chief
+of Staff can only push to a branch in the PR's own repository.
+
+**What it never does.** It never pushes to a default or protected branch, or one with rules a push
+might not meet; it pushes only on top of the commit it built the fix on (anyone else's newer
+commit refuses the push and pauses the PR: *Resume* once you've looked); and it never merges. Only
+*Merge when ready*, which you choose per PR in its row's ⋯, merges, and only a commit you accepted.
+
+Replies never say they were drafted with AI. A push-back on a comment offers *Post my reply*, *Do
+it their way* (a new fix) or *Leave it to me*; a comment only you can answer is left to you.
+
+**PRs you reviewed.** Every 15 minutes it reads the open PRs you reviewed (on GitHub, no credits).
+When one has new commits since you looked, *Prepared for you* on Home says how many of your
+comments are addressed (resolved, or the code it was on changed since) and quotes the first one
+that isn't: *3 of 4 of your comments are addressed; 1 not: “Handle the empty list…”*. *Draft
+follow-up* has a worker check each comment against the new commits and draft your follow-up
+review; *Dismiss* hides the line until the next commits. The follow-up is posted as you chose for
+reviews (below).
+
+**Also review others' PRs in.** List repositories, one per line (`owner/name` or its GitHub link).
+Each PR someone else opens there after you add it, and each one that gets new commits (at most
+once a day each), gets a worker that drafts your review: line comments on the diff and a verdict.
+Drafts and dependency bots' PRs are left out, and at most ten reviews start a day.
+
+- *Confirm first* (the default): the review waits on its card for your OK.
+- *Automatic*: it is posted as you (one that reads like an assistant, holds a secret or names a
+  file on this computer waits all the same).
+
+It never approves or merges on its own: a review comments or requests changes, and an approval
+always waits for your OK.
+
+**Credits.** What it starts on its own (fix attempts nobody clicked, reviews of others' PRs, your
+PRs it takes on) spends at most 100 credits a day; each attempt stops at 25, and a PR gets at most
+3 attempts of each kind and 75 credits a day. A review or a PR it takes on holds 10 credits of the
+day's cap while its worker is at it (more once it spent more), so one starts only while that much
+is left, and those workers stop once the day's cap is spent (*Stopped: today's credits for Pull
+requests are used*; send it on if you want). What you click (*Fix it*, *Draft follow-up*) is
+charged, never held back. *Usage* says *Pull requests, on their own: … of 100 credits today*, and
+lists each attempt and review under its task.
+
+**While it fixes, the worker runs restricted**, for that turn only: no GitHub (no `git push`, `gh`
+or GitHub host), no credentials (git, GitHub, SSH, keychain, package registry or cloud), no MCP
+servers or Slack, your repository read-only, and the network only for its project's package
+registries (PyPI, npm, crates.io's index and downloads, Go, RubyGems, Maven and Gradle). Its tests
+may reach this computer's own servers (one they start, a build's daemon), as in a sandboxed
+worker; never for a worker that reads Slack. It uses workers' own package caches. Before the first
+fix on a new Copilot version, Chief of Staff checks those limits hold here; until then nothing is
+fixed. The fix is a commit on top of the PR's latest commit, made in the worker's checkout when
+that is at that commit with nothing uncommitted, else in a fresh copy. Its git works in a folder
+of its own, and Chief of Staff moves the commit in afterwards. Chief of Staff then runs the failing
+test command on two frozen copies (the PR as it is, and with the fix) and compares which tests
+failed and ran; test names are read for pytest, Go, cargo and vitest.
 
 **What those limits don't stop.** A fix's tests run your project's code and its dependencies'.
 Registries it may reach take uploads from anyone with an account there, Go's proxy fetches any
 module path, and Go's large downloads come from a storage host that takes uploads to links others
 signed, so code that means to can carry the checkout's contents out through them, by its author's
 account, never yours. A registry that needs your sign-in to download can't be used while it
-prepares: the row says so, and no fix is tried there for a day.
-
-**Levels and credits.** For each kind (*CI failures*, *Review comments*): *Off*, *Suggest* (offers
-*Fix it*) or *Prepare* (at once). Work you didn't ask for spends at most *Credits it may spend a
-day without asking* (0 by default: only on your click). A fix you ask for is charged to your day,
-and every attempt stops at a fixed amount of credits.
+fixes: the row says so, and no fix is tried there for a day.
 
 **Your message comes first.** Write to the worker, or press *Stop*, and the attempt stops at once;
 your new tasks take its place when workers are busy. Stopped for your message or task, it is tried
@@ -1423,34 +1509,30 @@ again once the worker is free; after *Stop*, not by itself. A worker you close g
 to you, paused. *Pause watching* (Settings → Connections) pauses it too, withdrawing what it had
 ready. While **Update and restart** waits for turns to end, no attempt starts.
 
-**Sending what you approved.** Each part is checked again just before it goes: turned off,
-paused, *Stop looking after this PR*, or the PR changing hands withdraws what hasn't gone out
-yet, and nothing goes out more than an hour after you approved it (*Not sent: you approved it over
-an hour ago*, with *Review again*). If Chief of Staff stops mid-publish, it reads on GitHub what
-went out when it starts again (a reply only as your account's, since it began, with exactly its
-text; when two could be it, it says it can't tell) and sends the rest once, within that hour
-(never replies to a fix whose push didn't go out).
+**The PR's row** stays under its task: *Pushed a fix for the failing CI (9f8e7d6).*, *Fix it*,
+*Review fix*, *Review & post*, *Resume* (someone else pushed, or the PR became stacked), or *Look*
+(it stopped: the same failure came back after its fix, or two attempts made no progress). Its ⋯
+adds *Stop looking after this PR*, *Merge when ready*, *Accept this commit…* and *What it did*.
+Once the PR merges or closes, the row moves to *Recently finished*.
 
-**Replies and the AI line.** The first time it would post a reply in a repository, the review asks
-whether replies there say they were drafted with an AI assistant; the answer is kept per
-repository (*Options* → *Repositories*). Replies you post are learned from, as your draft edits
-are.
+**Sending.** Each part is checked again just before it goes: turned off, paused, *Stop looking
+after this PR*, or the PR changing hands withdraws what hasn't gone out yet, and nothing you
+approved goes out more than an hour later (*Review again*). If Chief of Staff stops mid-send, it
+reads on GitHub what went out when it starts again and sends the rest once.
 
 **Merge when ready** (per PR, in its ⋯) merges only the commit you accepted (by accepting the
-task's result, also before this was on, or *Accept this commit…*), or fixes you approved on it, once its checks pass, its
-reviews approve and GitHub would merge it. A teammate's push pauses it until you accept the new
-commit. Merge queues aren't supported yet. A PR in a stack on GitHub merges through GitHub's merge
-for stacks at that same commit, and waits while a PR below it is still open.
+task's result, even before this was on, or *Accept this commit…*), or fixes Chief of Staff
+pushed on it under your chosen publication mode, once its checks
+pass, its reviews approve and GitHub would merge it. A teammate's push pauses it until you accept
+the new commit. Merge queues aren't supported yet. A PR in a stack on GitHub merges through GitHub's
+merge for stacks at that same commit, and waits while a PR below it is still open.
 
-**Your other PRs.** With *My other open PRs* ticked, Home's *Prepared for you* section lists your
-other open PRs in your repositories that need something (CI failing, comments to answer), read
-on GitHub at no credit cost: three rows, then *All found…*, which also lists those it can't take
-yet and why (a fork, stacked, a draft). *Hand to a worker* starts a task that checks the branch
-out in its own worktree; the PR is then kept moving as above. Or ask the Router: "keep
-acme/api#117 moving".
+Not yet: PRs from forks, stacked PRs, and Codex or Claude workers (Codex has no sandbox for it, and
+Claude Code's can't keep commands from your keychain).
 
-Not yet: PRs from forks, stacked PRs, Codex or Claude workers (Codex has no sandbox for it, and
-Claude Code's can't keep commands from your keychain), and any change without your approval.
+**Coming from 0.1.64 or before.** It is on after the update, at *Confirm first*, unless you had
+turned *Keep my PRs moving* off after using it; the Router's chat says so once. A downgrade reads
+your settings as before (the old choices are kept, unused here).
 
 ## Watches: what to look out for
 
@@ -1783,7 +1865,10 @@ A worker's `gh` runs only its read commands (`gh pr view|list|checks|diff`, `gh 
 view|clone`, `gh api` reads, …) and `gh pr create` from a branch of its own; any other (`gh repo
 delete|edit`, `gh release create`, `gh secret set`, `gh pr edit`, `gh auth token`, `gh auth status
 --show-token`, an extension's or alias's) is refused, and the worker asks you or hands you a
-draft. Reading the credentials git or the keychain keep for GitHub (`git credential fill`) is
+draft. Confirming a PR plan in chat authorizes that plan, **not** a blocked shell action. For
+literal examples in documentation, use the agent's file edit tool in a writable checkout;
+quoted shell words and heredocs do not exempt a command from inspection.
+Reading the credentials git or the keychain keep for GitHub (`git credential fill`) is
 refused. For your other GitHub account, a worker's gh gets that account's token the way Chief of
 Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's reads only, and for
 git only in a repository the same line clones.
@@ -2534,12 +2619,14 @@ see):
   sandbox off (the defaults), text sent along that persuades a worker reaches what your account
   can; curl and other HTTP clients don't check who answers at the socket.
 
-### Prepared for you, in detail
+<a id="prepared-for-you-in-detail"></a>
+
+### Pull requests, in detail
 
 - **The preparing turn's profile**: the sandbox on whatever Settings say (workers' own caches and
   your toolchains read-only), no credential proxy for `git` or `gh`, GitHub's hosts blocked, the
-  network only for its project's registries and the hosts you list, this computer's own servers
-  only for a repository you allow, your credentials and keys unreadable (your git configuration
+  network only for its project's registries, this computer's own servers (as in a sandboxed
+  worker), your credentials and keys unreadable (your git configuration
   readable, as git needs it), no MCP servers or Slack, and only file, shell and its own result
   tools. Its instructions, CI logs and review comments are data in a folder it reads; nothing it
   writes is published by it. The check before the first fix on a Copilot version runs a push,
@@ -2549,7 +2636,8 @@ see):
 - **Its network**: only the hosts its project downloads from, by the files it has (npm's and
   yarn's registries, PyPI and its files host, Go's module proxy, checksum database and the storage
   host the proxy sends large downloads to, crates.io's index and downloads but not its API,
-  RubyGems, Maven Central and Gradle's), the hosts you list, and never GitHub's.
+  RubyGems, Maven Central and Gradle's), any listed by an earlier version's Settings, and never
+  GitHub's; and this computer's own servers (not for a worker that reads Slack).
 - **Its git** is its own: for that turn, the worktree points at a git folder of the step's own
   (its HEAD, index and refs, its new objects; the repository's history borrowed read-only through
   alternates). The repository the worktree shares with your checkout is read-only to its
@@ -2562,7 +2650,8 @@ see):
   account, within GitHub's limits. A push is exactly the checked commit, to the PR's own branch,
   leased on the commit the plan was made on, with hooks off; Chief of Staff's git pushes it through
   the worktree's repository as it recorded it, never through what the worktree's `.git` says now,
-  and makes no copy of a clone a worker made. Replies are the text you saw or edited. Each is
+  and makes no copy of a clone a worker made. Replies are the text you saw or edited (or, *Fully
+  automatic*, as written, checked to read like you), never with an AI line. Each is
   checked against the plan and again just before it goes, after every wait. After a stop mid-send,
   each is read back on GitHub (as your account's only, posted since it began to go out, with
   exactly its text; left unknown when two could be it) and never sent twice. Branches that are

@@ -1050,7 +1050,10 @@ class Runtime:
         self.events = Events(self)
         self.workers = Workers(self)
         self.task_actions = TaskActions(self)
+        from .pr_edits import PREdits
+
         self.drafts = Drafts(self)
+        self.pr_edits = PREdits(self)
         # What it settled for the owner instead of asking (E123).
         self.handled = Handled(self)
         self.asks = Asks(self)
@@ -1127,6 +1130,11 @@ class Runtime:
             "UPDATE drafts SET status='uncertain', outcome=? WHERE status='sending'",
             ("Chief of Staff stopped while sending. Check whether it was delivered.",),
         )
+        self.store.execute(
+            "UPDATE drafts SET status='pending', outcome=? "
+            "WHERE kind='pr_edit' AND status='applying-pr'",
+            ("Interrupted PR update: check the completed steps, then retry the plan.",),
+        )
         self.asks.expire_requests()
         self.accounts.restore()
         agentsetup.kept_paths(self.store)  # Agents installed from here, found as before.
@@ -1138,6 +1146,8 @@ class Runtime:
             self.arm_limit(name)  # A limit used up: its reset waited for again.
             self.arm_check(name)  # A check that could not run: tried again by itself.
         self.task_actions.settle_reports()
+        # An earlier version's settings: Pull requests on by default now (but where turned off).
+        self.shepherd.upgrade_settings()
         # At work when it stopped: reconnecting until each is resumed, never seen as working.
         self.mark_resuming()
         await self.connect()
@@ -5169,7 +5179,7 @@ class Runtime:
         if row["role"] == SLACK or row["slack"]:
             names.append("draft_slack_reply")
         if row["role"] == WORKER:
-            names += ["draft_reply", "draft_github_review"]
+            names += ["draft_reply", "draft_github_review", "propose_pr_update"]
         if row["role"] == SLACK or row["slack"] or row["role"] == WORKER:
             names.append("withdraw_draft")  # Its own draft that turned out wrong.
         return names
@@ -5207,6 +5217,9 @@ class Runtime:
             )
         if row["role"] == ROUTER:
             prompt = prompts.with_fork_rule(prompt)
+        # (On by default too: its rule comes before those of what the owner turns on.)
+        if row["role"] == ROUTER and self.shepherd.on():
+            prompt = prompts.with_shepherd_rule(prompt)
         if row["role"] == ROUTER and settings.send_to_chief:
             prompt = prompts.with_send_rule(prompt)
         if row["role"] == ROUTER:
@@ -5220,8 +5233,6 @@ class Runtime:
                     chooses=agents.router_chooses(self.store),
                     default=agents.display(default),
                 )
-        if row["role"] == ROUTER and self.shepherd.on():
-            prompt = prompts.with_shepherd_rule(prompt)
         if row["role"] == ROUTER and settings.autopilot:
             prompt = prompts.with_autopilot_rule(prompt)
         if (profile := self.store.get("profile", "")) and row["role"] != WATCHDOG:
@@ -11406,6 +11417,17 @@ class Runtime:
         quoted, shared = (
             self.shares.quoted(shared_card) if shared_card and row["role"] == ROUTER else ("", {})
         )
+        if (
+            typed
+            and learn
+            and not attachments
+            and not shared_card
+            and not compare
+            and not agent
+            and row["role"] in {ROUTER, WORKER}
+            and (said := await self.pr_edits.chat(row, text, task_id, client_id))
+        ):
+            return said
         if (
             typed
             and row["role"] == WORKER

@@ -144,9 +144,13 @@ agent, goes through them before the worker's mode is looked at.
   keys, network limited to GitHub for Slack readers. Folder settings a worker writes (hooks, MCP
   servers) don't load without the owner's word (`settings_guard.py`).
 
-Only Chief of Staff sends as the owner, and only what the owner approved: Slack replies
-(`drafts.py`), reviews, and what *Prepared for you* publishes (`publish.py`, journaled in
-`control.py`).
+Only Chief of Staff sends as the owner, and only what the owner approved or chose to have go out
+by itself: Slack replies (`drafts.py`), reviews, and what *Pull requests* publishes (`publish.py`,
+journaled in `control.py`). One resolver decides for all PR work (`prwork.pr_mode`, `publication`):
+a PR's fix, edits and replies go together, on the owner's one OK or, where they chose Automatic,
+by themselves: a fix only once its frozen runs show it works test by test (`integrity.py`,
+`publish.checked`), its replies after it, never on a PR where someone without write access wrote
+(`Shepherd.outsiders`); with `prwork.py` for the PRs beyond a worker's own.
 
 ## Connectors
 

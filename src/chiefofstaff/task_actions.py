@@ -2926,7 +2926,7 @@ class TaskActions:
         if task["status"] not in {"review", "done"}:
             raise ValueError(f"The task is {task['status']}: open a PR once it is finished.")
         row = self.store.session(task["session_id"])
-        gh = self.runtime.github.gh
+        github = self.runtime.github
         opened: list[str] = []
         async with self.states[row["id"]].checkouts:
             plans = []
@@ -2939,6 +2939,12 @@ class TaskActions:
                 raise ValueError("Nothing to open a PR from: the worker committed nothing.")
             title, body = self.pr_text(task, await self.commit_subjects(plans))
             for checkout, repo, slug, branch in plans:
+                slug = slug.lower()
+                account = await self.runtime.pr_edits.account(slug)
+                _, _, token, meta = account
+                base = meta.get("default_branch")
+                if not base:
+                    raise ValueError("GitHub did not confirm the PR's base branch.")
                 # A clone in a worker's folder: to GitHub's address for it, made here.
                 to = "origin"
                 if checkout.get("remote"):
@@ -2947,34 +2953,47 @@ class TaskActions:
                     checkout, repo, "push", "--quiet", to,
                     f"refs/heads/{branch}:refs/heads/{branch}", limit=180,
                 )  # fmt: skip
-                listed = await gh(
-                    "pr", "list", "--repo", slug, "--head", branch, "--state", "open",
-                    "--json", "url", "--limit", "1",
-                )  # fmt: skip
-                if existing := json.loads(listed or "[]"):
-                    opened.append(existing[0]["url"])
+                if url := await self.runtime.pr_edits.lookup(
+                    slug, branch, base, account, before=True
+                ):
+                    self.remember_prs(task_id, url)
+                    opened.append(url)
                     continue
-                created = await gh(
-                    "pr", "create", "--repo", slug, "--head", branch,
-                    "--title", title, "--body", body,
+                created = await github.raw(
+                    "pr", "create", "--repo", f"github.com/{slug}", "--head", branch,
+                    "--base", base, "--title", title, "--body", body, token=token,
                 )  # fmt: skip
-                if not (found := threads.PR_URL.search(created)):
-                    raise ValueError(f"GitHub did not say which PR it opened: {created[:300]}")
-                opened.append(found.group(0))
-        self.record_opened(task_id, opened)
+                urls = [
+                    m
+                    for line in created.splitlines()
+                    if (m := threads.PR_URL.fullmatch(line.strip()))
+                ]
+                if len(urls) == 1 and urls[0][1].lower() == slug.lower():
+                    url = urls[0][0]
+                    self.record_opened(task_id, [url])
+                elif not urls and (
+                    url := await self.runtime.pr_edits.lookup(slug, branch, base, account)
+                ):
+                    self.remember_prs(task_id, url)
+                else:
+                    raise ValueError(
+                        "PR creation succeeded but GitHub did not confirm one exact PR. "
+                        "Check the PR number rather than opening another."
+                    )
+                opened.append(url)
         if not row["closed_at"]:
             # Its reviews, comments and CI come to the worker; merged, the task is done.
             followed = self.runtime.follow(
                 row["id"], threads.pull_requests(" ".join(opened)), task_id=task_id
             )
             note = (
-                f"The owner opened {', '.join(opened)} from your branch. You follow it: its "
-                "reviews, comments and CI results come to you."
+                f"You follow {', '.join(opened)} for this task's work. Its reviews, comments "
+                "and CI results come to you."
             )
             self.runtime.add_message(
                 row["id"],
                 "notice",
-                f"PR opened: {', '.join(opened)}",
+                f"PR linked: {', '.join(opened)}",
                 {"prompt": wrap("system", "context", note), "deferred": True} if followed else {},
             )
         await self.collect_evidence(task_id, keep_stale=True)

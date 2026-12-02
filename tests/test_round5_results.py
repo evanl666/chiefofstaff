@@ -580,17 +580,9 @@ async def test_create_pr_describes_the_change_not_the_instruction(tmp_path):
     run("git", "config", f"url.{origin}.insteadOf", "https://github.com/acme/app.git", cwd=app)
     harness = Harness(tmp_path / "data", Settings(projects=[str(app)]))
     runtime = await harness.connect()
-    calls = []
+    from pr_creation import create_pulls
 
-    async def gh(*arguments, payload=None):
-        calls.append(arguments)
-        if arguments[:2] == ("pr", "list"):
-            return "[]"
-        if arguments[:2] == ("pr", "create"):
-            return "https://github.com/acme/app/pull/3\n"
-        return json.dumps({"url": "https://github.com/acme/app/pull/3", "state": "OPEN"})
-
-    runtime.github.gh = gh
+    calls = create_pulls(harness)
     criteria = ["notes.md is committed", "Nothing pushed, no PR opened"]
     worker = await spawn(runtime, harness.router_id, instructions="x", project=str(app),
                          isolate=True, done_when=criteria,

@@ -267,14 +267,29 @@ checkout-service PR #1529". A draft has a verdict (approve, request changes or c
 comments on lines of the diff. It is published only when you approve it, and only if the PR
 hasn't changed since. More: [Reference → GitHub reviews](reference.md#github-reviews).
 
-### Prepared for you: keeping your PRs moving
+<a id="prepared-for-you-keeping-your-prs-moving"></a>
 
-Turn on Settings → General → *Keep my PRs moving*. When a PR a worker opened for you fails CI or
-gets review comments, the same worker prepares a fix (checked) or replies. Its row changes to
-*Review fix* or *Review & post*, and nothing reaches GitHub until you approve it. *Options* set
-how far it goes for each kind of change and what it may spend a day. Preparing fixes needs
-Copilot for now; on other agents it still finds what needs doing. More: [Reference → Prepared for
-you](reference.md#prepared-for-you-keeping-your-prs-moving).
+### Pull requests: keeping your PRs moving
+
+Settings → General → *Pull requests* is on by default. When one of your PRs, or one a worker
+opened for you, fails CI or gets review comments, its worker fixes it and drafts the replies. Never
+to main, and it never merges. Fixes need Copilot for now.
+
+- **Changes and replies on your PRs**: one choice for a PR's fix, its edits and its replies,
+  together. *Confirm first* (the default) shows them on the PR's row: one OK sends them all, the
+  fix first. *Automatic* sends them by itself, as you. Even then a fix waits for your OK when it
+  changes tests or CI, when its test runs don't show it works (a test skipped now isn't fixed), or
+  when someone who can't push to the repository wrote on the PR, and its replies wait with it. A
+  reply saying it's fixed goes only after the fix is on the PR. No reply says it was drafted with
+  AI.
+- **PRs you reviewed**: when new commits come, *Prepared for you* on Home says how many of your
+  comments are addressed, with *Draft follow-up*.
+- **Also review others' PRs in**: list repositories (`owner/name` or a link), and new or updated
+  PRs there by others get a review drafted, waiting for your OK (*Confirm first*) or posted
+  (*Automatic*). It never approves or merges on its own: an approval always waits for you.
+
+What it spends is capped (100 credits a day) and shown in *Usage*. More: [Reference → Pull
+requests](reference.md#pull-requests-keeping-your-prs-moving).
 
 ### Watches
 
@@ -440,7 +455,7 @@ spent it.
 
 **What differs.** Workers on Codex and Claude Code follow the same floor and the same checks when
 they *Ask before changing things*. Copilot plugins, premium requests, learning from your past
-Copilot sessions, where your other sessions stand and preparing fixes in *Keep my PRs moving* are
+Copilot sessions, where your other sessions stand and fixing PRs (*Pull requests*) are
 Copilot's. Codex can't run workers while the worker sandbox is on. More, including API keys,
 setup failures and downgrading: [Reference → Workers on other coding
 agents](reference.md#workers-on-other-coding-agents).
@@ -451,7 +466,7 @@ Settings (the gear at the bottom of the sidebar) has four pages.
 
 | Page | What is there |
 | --- | --- |
-| **General** | *Code folder*; *Workers at once*; *Workers*: *Act on their own* or *Ask before changing things*, with the *Sandbox* under *Advanced* (see [Safety](#safety-and-privacy)); *On its own*: *Keep my PRs moving*; *Autopilot*; *Daily summary*; desktop notifications. Under *More*: when finished workers close, *Overdue after*, where your other sessions stand, update notices, other project folders, where task folders go |
+| **General** | *Code folder*; *Workers at once*; *Workers*: *Act on their own* or *Ask before changing things*, with the *Sandbox* under *Advanced* (see [Safety](#safety-and-privacy)); *On its own*: *Pull requests*; *Autopilot*; *Daily summary*; desktop notifications. Under *More*: when finished workers close, *Overdue after*, where your other sessions stand, update notices, other project folders, where task folders go |
 | **Agents & models** | Each agent's status, sign-in, plan meter and *Use*; *Who does the work*; what happens when an agent can't run, and how close to a plan's limit new work moves on |
 | **Connections** | *Slack*, *GitHub reviews*, *Watches*, *When you're away*, *Skills, plugins and MCP servers* (plugins are Copilot's), *Send to Chief from the command line*, and *Pause watching* to stop all of them at once |
 | **You** | *Learn from what I write*, *Learn now*, checks from mistakes; what was learned (writing styles, habits, checks, your profile); *Shared links* |

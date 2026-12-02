@@ -330,7 +330,7 @@ class Events:
             else None
         )
         run = run or self.tasks.run(session_id) or self.tasks.latest_run(session_id)
-        self.store.execute(
+        recorded = self.store.execute(
             """INSERT INTO commands(session_id, run_id, call_id, command, kind, started_at)
             VALUES (?,?,?,?,?,?)""",
             (
@@ -342,6 +342,19 @@ class Events:
                 now(),
             ),
         )
+        if run and "gh pr create" in command:
+            from .pr_edits import create_refs
+
+            cwd = str(arguments.get("cwd") or arguments.get("workdir") or "")
+            if (
+                not cwd
+                and self.runtime.on_copilot(session_id)
+                and not ({"shellId", "shell_id"} & arguments.keys())
+            ):
+                # A fresh Copilot shell starts in the session's cwd. A reused shell may not.
+                cwd = self.store.session(session_id)["cwd"] or ""
+            if refs := create_refs(command, cwd):
+                self.store.set(f"create-refs:{recorded.lastrowid}", json.dumps(refs))
 
     def finish_command(self, session_id: str, data: Any, output: str):
         call_id = getattr(data, "tool_call_id", "") or ""
@@ -362,6 +375,8 @@ class Events:
                 "UPDATE commands SET kind='', exit_code=NULL, output=?, ended_at=? WHERE id=?",
                 (message[-600:], now(), ran["id"]),
             )
+            if ran["kind"] == "pr" or OPENS_PR.search(ran["command"]):
+                self.store.delete(f"create-refs:{ran['id']}")
             self.command_changed(ran)
             return
         if shell := receipts.running_shell(output):
@@ -405,6 +420,12 @@ class Events:
                 self.runtime.task_actions.record_opened(
                     run["task_id"], [f"https://github.com/{r}/pull/{n}" for r, n in urls[:3]]
                 )
+            elif run and (saved := self.store.get(f"create-refs:{ran['id']}")):
+                self.runtime.background(
+                    self.runtime.pr_edits.recover(session_id, run["task_id"], json.loads(saved))
+                )
+        if kind == "pr" or OPENS_PR.search(ran["command"]):
+            self.store.delete(f"create-refs:{ran['id']}")
         self.command_changed({**ran, "kind": kind})
 
     def opened_pr(self, session_id: str, output: str):
@@ -828,6 +849,9 @@ class Events:
             cache_read_tokens=getattr(data, "cache_read_tokens", 0) or 0,
             cache_write_tokens=getattr(data, "cache_write_tokens", 0) or 0,
         )
+        if run and not self.runtime.shepherd.marked(session_id):
+            # A worker Pull requests started on its own: stopped once the day's cap is spent.
+            self.runtime.shepherd.work_spent(session_id, run["task_id"])
 
     def compaction(self, row: dict, event: Any):
         """Copilot summed up a conversation grown too long (session.compaction_complete): its

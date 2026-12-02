@@ -109,17 +109,9 @@ async def test_create_pr_text_and_the_result_it_leaves_on_the_card(tmp_path):
     run("git", "config", f"url.{origin}.insteadOf", "https://github.com/acme/app.git", cwd=app)
     harness = Harness(tmp_path / "data", Settings(projects=[str(app)]))
     runtime = await harness.connect()
-    calls = []
+    from pr_creation import create_pulls
 
-    async def gh(*arguments, payload=None):
-        calls.append(arguments)
-        if arguments[:2] == ("pr", "list"):
-            return "[]"
-        if arguments[:2] == ("pr", "create"):
-            return "https://github.com/acme/app/pull/3\n"
-        return json.dumps({"url": "https://github.com/acme/app/pull/3", "state": "OPEN"})
-
-    runtime.github.gh = gh
+    calls = create_pulls(harness)
     worker = await spawn(runtime, harness.router_id, title="Div", instructions="x",
                          project=str(app), isolate=True, done_when=["pytest passes"])  # fmt: skip
     tree, session_id, task = Path(worker["cwd"]), worker["session_id"], worker["task_id"]

@@ -775,6 +775,7 @@ function okRow(draft, line) {
   return row;
 }
 export function draftCard(draft) {
+  if (draft.kind === "pr_edit") return prUpdateCard(draft);
   if (draft.kind === "lessons") return lessonsCard(draft);
   if (draft.kind === "check") return checkCard(draft);
   if (draft.kind === "profile") return profileCard(draft);
@@ -788,6 +789,39 @@ export function draftCard(draft) {
   if (REQUEST_LABELS[draft.kind]) return requestCard(draft);
   if (draft.kind === "github" && !draft.target.in_reply_to && !draft.target.reply_to_comment) return reviewCard(draft);
   return messageCard(draft);
+}
+function prUpdateCard(draft) {
+  const { label, task_id: task, expected, edit, confirmed, done = [] } = draft.target;
+  const plan = confirmed || edit;
+  const error = el("span", { class: "error", role: "alert" });
+  const { repo, number, thread } = draft.target;
+  const link = el("a", { href: `https://github.com/${repo}/pull/${number}`, target: "_blank", rel: "noreferrer", text: label });
+  const node = card(draft, "pr-edit", ["Update ", link], el("div", { class: "note", text: `As ${expected.login} · ${state.snapshot?.tasks?.find((t) => t.id === task)?.title || task} · plan ${draft.id}` }));
+  if (thread) node.append(el("p", { class: "note", text: `Reply to ${thread.author} on ${thread.path}: ${thread.body}` }));
+  const inputs = {};
+  for (const [key, name] of [["title", "Title"], ["body", "Description"], ["add_labels", "Add labels"], ["request_reviewers", "Request reviewers"], ["reply", "Post after success"]]) {
+    if (!(key in plan)) continue;
+    if (Array.isArray(plan[key])) {
+      node.append(el("p", { text: `${name}: ${plan[key].join(", ")}` }));
+    } else {
+      if (key in expected) node.append(el("details", {}, el("summary", { text: `Current ${name.toLowerCase()} at preview` }), el("pre", { text: expected[key] })));
+      const box = fitting(plan[key], { label: name });
+      const initial = box.value;
+      box.readOnly = Boolean(confirmed);
+      if (!confirmed) keepTyped(box, `${draft.id}:pr:${key}`);
+      inputs[key] = { box, initial };
+      node.append(el("label", {}, `${name}:`, box));
+    }
+  }
+  node.append(el("p", { class: "note", text: "GitHub has no atomic text version check. Changes are checked immediately before writing; a simultaneous edit can still race." }));
+  if (done.length) node.append(el("p", { class: "note", text: `Already completed: ${done.join(", ")}` }));
+  if (draft.outcome) node.append(el("p", { class: "note", text: draft.outcome }));
+  const decide = decider(draft, node, error);
+  const edited = () => Object.fromEntries(Object.entries(inputs).filter(([, { box, initial }]) => box.value !== initial).map(([key, { box }]) => [key, box.value]));
+  node.append(actionRow(error, el("button", { text: "Apply plan", onclick: () => decide({ action: "send", pr_text: edited() }, `Updated ${label}.`) }), [
+    { text: "Discard remaining plan", onclick: () => decide({ action: "reject" }, "Plan discarded.") },
+  ]));
+  return node;
 }
 // A PR in a stack on GitHub above open PRs (drafts.py: StackBelow): merging it merges them too,
 // said on its card and its button once it is known.

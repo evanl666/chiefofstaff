@@ -99,7 +99,7 @@ class FakeGitHub:
             }
         ]
         self.protected: bool | None = False
-        self.rules: list | None = []
+        self.rules: list | str | None = []
         self.base_rules: list | None = []
         self.base_protected: bool | None = True
         self.stacked = 0
@@ -121,6 +121,8 @@ class FakeGitHub:
         self.author = "me"
         self.head_repo = REPO
         self.fail_push_reads = False
+        # Replies GitHub posts whose answer is lost on the way back (a 502 after the write).
+        self.lose_reply_answers = 0
         self.signed_out = False
         # In a stack on GitHub (tests/github_stacks.py): the PR's REST `stack`, its stack's PRs
         # (bottom first), and the asynchronous merge's answers after its PUT (the last repeated).
@@ -243,6 +245,11 @@ class FakeGitHub:
         if text.startswith(f"api repos/{REPO}/rules/branches/"):
             if self.rules is None:
                 raise RuntimeError("GitHub request failed: HTTP 403")
+            if self.rules == "free":  # A private repository on GitHub Free: no rulesets.
+                raise RuntimeError(
+                    "GitHub request failed: gh: Upgrade to GitHub Pro or make this repository "
+                    "public to enable this feature. (HTTP 403)"
+                )
             return json.dumps(self.rules)
         if text.startswith(f"api repos/{REPO}/git/ref/heads/"):
             if self.fail_push_reads:
@@ -290,6 +297,9 @@ class FakeGitHub:
             }
             self.posted.append(reply)
             self.writes.append(("reply", arguments, token, body))
+            if self.lose_reply_answers:
+                self.lose_reply_answers -= 1
+                raise RuntimeError("GitHub request failed: HTTP 502")
             return json.dumps(reply)
         if text.startswith(f"api repos/{REPO}/pulls/{NUMBER}/comments"):
             return json.dumps(self.posted)
@@ -401,6 +411,8 @@ class World:
     def build(self):
         seed = self.root / "seed"
         seed.mkdir(parents=True)
+        # Collection IDs belong to this repository, even when the fixture lives inside another.
+        (seed / "pytest.ini").write_text("[pytest]\n")
         (seed / "app.py").write_text(LOGIN)
         (seed / "tests").mkdir()
         (seed / "tests" / "test_app.py").write_text(TEST)
@@ -419,10 +431,19 @@ class World:
         self.h0 = self.github.head()
 
     async def start(
-        self, *, budget: float = 0.0, levels: dict | None = None, worker: bool = True, **settings
+        self,
+        *,
+        budget: float = 0.0,
+        levels: dict | None = None,
+        worker: bool = True,
+        auto: bool = False,
+        **settings,
     ):
         """On, with the probe passed; `worker`: the worker whose task made the PR (else the PR
-        is one of the owner's others, for discovery)."""
+        is one of the owner's others, for discovery). `budget`: the day's cap for attempts
+        nobody clicked (0: only clicks, as before 0.1.65); `levels`: each kind's; `auto`: a plan
+        goes out by itself where the owner chose it (Settings → Pull requests, since 0.1.65),
+        changes and replies at Automatic unless `pr_changes` says otherwise."""
         self.build()
         runtime = self.runtime
         runtime.github.raw = self.github
@@ -443,16 +464,14 @@ class World:
         runtime.store.set(f"stepprobe:{TESTED_CLI}", json.dumps({"passed": True}))
         if worker:
             self.worker = await self.make_worker()
+        shepherd = runtime.shepherd
+        shepherd.day_credits, shepherd.levels, shepherd.on_its_own = budget, levels or {}, auto
+        shepherd.control.ensure()  # (On by default: as Chief of Staff's start makes them.)
+        if auto:
+            settings.setdefault("pr_changes", "automatic")
         old = runtime.store.settings()
         new = old.model_copy(
-            update={
-                "proactive": True,
-                "proactive_budget": budget,
-                "proactive_levels": levels or {},
-                "proactive_my_prs": False,
-                "code_folder": str(self.clone.parent),
-                **settings,
-            }
+            update={"proactive": True, "code_folder": str(self.clone.parent), **settings}
         )
         runtime.store.save_settings(new)
         await runtime.settings_changed(old, new)
@@ -571,8 +590,9 @@ TEST_COMMAND = f"{PYTHON} -m pytest -q -p no:cacheprovider"
 async def seed_page(runtime, root: Path) -> dict:
     """Prepared for you as the page shows it (scripts/ui_edges.py, ui_quality.py): a worker PR
     with a fix prepared for review (made the real way: an attempt in its worker, checked on
-    frozen commits), one paused by a teammate's push, one its computer can't run steps for, and
-    three of the owner's other PRs found, two more under All found."""
+    frozen commits), one paused by a teammate's push, one its computer can't run steps for,
+    three of the owner's other PRs found, two more under All found, and two PRs the owner
+    reviewed with new commits since."""
     from test_shepherd import fixed
 
     from chiefofstaff.control import PREPARED
@@ -630,11 +650,27 @@ async def seed_page(runtime, root: Path) -> dict:
            what="CI failing since 3 Nov", updated="2026-11-03T07:00:00Z"),
     ]  # fmt: skip
     others = [
-        pr("acme/web", 88, "Translate the onboarding emails", why="from a fork: not yet"),
+        pr(
+            "acme/web",
+            88,
+            "Translate the onboarding emails",
+            why="from a fork, where Chief of Staff can't push",
+        ),
         pr("acme/api", 99, "Split the billing module, part 2", why="stacked: not yet"),
     ]
     seen = {"read": time.time(), "rows": found, "others": others, "scope": ["acme/api", "acme/web"]}
     store.set("prepared:found", json.dumps(seen))
+    # A PR the owner reviewed, with new commits since (prwork.followups).
+    followups = [
+        pr("acme/web", 41, "Retry the export job when the queue is full", author="maya",
+           head="c" * 40, addressed=3, total=4, open=[],
+           what="3 of 4 of your comments are addressed; 1 not: \u201cHandle the empty list "
+           "before the retry loop\u201d"),
+        pr("acme/billing", 7, "Round invoice totals once, at the end", author="sam",
+           head="d" * 40, addressed=2, total=2, open=[],
+           what="Both your comments are addressed"),
+    ]  # fmt: skip
+    store.set("prfollow:rows", json.dumps(followups))
     shepherd.publish()
     for task_id in (world.task, paused_task, refused_task):
         runtime.task_actions.publish(runtime.tasks.get(task_id))

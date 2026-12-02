@@ -3206,7 +3206,7 @@ class CodexSession:
                 "tool.execution_start",
                 tool_call_id=item_id,
                 tool_name="bash",
-                arguments={"command": command},
+                arguments={"command": command, **({"cwd": item["cwd"]} if item.get("cwd") else {})},
                 **parent,
             )
         elif kind == "fileChange":

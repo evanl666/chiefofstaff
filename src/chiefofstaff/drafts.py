@@ -21,7 +21,14 @@ from .models import DraftDecision, OkItem
 from .peers import clip
 from .prompts import TO_OWNER_RULE, VOICE_RULE
 from .roles import ROUTER, SLACK, WORKER
-from .sources.github import REVIEW_EVENTS, MergePending, StackBelow, UnsureError, merge_refusal
+from .sources.github import (
+    REVIEW_EVENTS,
+    MergePending,
+    StackBelow,
+    UnsureError,
+    merge_refusal,
+    posted_text,
+)
 from .sources.slack import describe, message_keys, plain
 from .store import hours_ago, now
 from .tasks import OPEN
@@ -90,6 +97,24 @@ def not_like_the_owner(text: str) -> str:
     return ""
 
 
+def not_like_them(text: str, review: bool = False) -> str:
+    """Why a text Chief of Staff would post on GitHub as the owner by itself (Settings → Pull
+    requests, Automatic) waits for their OK instead ("" when it may go): it may hold a
+    secret, names a file on this computer, or doesn't read like them (a review may list its
+    points, as people's reviews do)."""
+    if SECRET.search(text):
+        return "it may hold a secret (a token, key or password)"
+    if LOCAL_PATH.search(text):
+        return "it names a file on your computer"
+    if not review:
+        return not_like_the_owner(text)
+    if found := AI_PHRASES.search(text):
+        return f"it doesn't read like you (\u201c{found.group(0)}\u201d)"
+    if WORKINGS.search(text):
+        return "it mentions Chief of Staff's own workings"
+    return ""
+
+
 def undashed(text: str) -> str:
     """Em dashes as commas, for an owner who writes none (punctuation only)."""
     return DASH.sub(", ", text)
@@ -111,6 +136,7 @@ CARD_WORDS = {
     "signin": "sign-in",
     "connection": "account to connect",
     "merge": "PR ready to merge",
+    "pr_edit": "PR update plan",
     "workspace": "folder to choose",
     "lessons": "lessons to review",
     "check": "check to approve",
@@ -248,6 +274,8 @@ class Drafts:
             return await self.runtime.toolset.answer_adopt(draft, decision)
         if draft["kind"] == "merge":
             return await self.merge(draft, decision)
+        if draft["kind"] == "pr_edit":
+            return await self.runtime.pr_edits.decide(draft, decision)
         if decision.action == "revise":
             return await self.revise(draft, decision.reason or decision.text)
         if decision.action not in {"send", "reject"}:
@@ -412,7 +440,10 @@ class Drafts:
             # Not the owner's decision: nothing is learned from it, its session was told in its
             # tool's answer, and the owner finds it under Handled for you.
             await self.settle_task(draft)
-            self.handed_sent(draft, handed, outcome or "")
+            if draft["kind"] == "github":
+                self.github_sent(draft, outcome or "")
+            else:
+                self.handed_sent(draft, handed, outcome or "")
             return draft
         if comments_edited and (task := self.task_of(draft)):
             # Its line comments or verdict changed: not accepted as it was.
@@ -726,6 +757,102 @@ class Drafts:
         except RuntimeError:
             return False, ""  # Sending failed: its card says so, to send again.
         return True, ""
+
+    async def github_itself(self, draft: dict, author: str) -> tuple[bool, str]:
+        """A GitHub draft that goes out without the owner's OK, as they chose (Settings → Pull
+        requests, Automatic; prwork.publication decides): a reply on a PR of theirs (`author`:
+        the PR's), under *Changes and replies on your PRs*, once its worker's changes are on the
+        PR (a reply may say it's fixed); a review of someone else's PR in a repository they
+        chose, or the follow-up of their own review a worker drafted on their click, under
+        reviews. Never an approval: it always waits for them. Sent through Chief of Staff's own
+        publishing (resolve), never a worker's. Whether it was posted, and if not why it waits
+        ("" when it is not one that goes by itself, or its card says why already: sending
+        failed)."""
+        from .prwork import publication
+
+        target = draft["target"]
+        reply = bool(target.get("in_reply_to") or target.get("reply_to_comment"))
+        approval = not reply and target.get("verdict") == "approve"
+        texts = [draft["text"], *(c.get("body") or "" for c in target.get("comments") or [])]
+        mode, why = await publication(
+            self.runtime, target["repo"], int(target["number"]), "reply" if reply else "review",
+            texts=[] if approval else texts, author=author, task_id=target.get("task_id") or "",
+        )  # fmt: skip
+        if approval:
+            # Never by itself (pr_mode: "approve"); said where it would otherwise have gone.
+            return False, "an approval always waits for you" if mode == "automatic" else ""
+        if mode != "automatic":
+            return False, why
+        label = f"{target['repo']}#{int(target['number'])}"
+        if posted_text(self.store, label, draft["text"]):
+            # Gone out before, or tried (a retry, a draft made again): never twice by itself.
+            return False, "the same text went to this PR already"
+        if reply and (why := await self.unpushed(draft)):
+            return False, why
+        try:
+            await self.resolve(draft["id"], DraftDecision(action="send"), {"itself": True})
+        except ValueError as exc:
+            return False, str(exc).removeprefix("Not sent yet: ").rstrip(".")
+        except RuntimeError:
+            return False, ""  # Sending failed: its card says so, to send again.
+        return True, ""
+
+    async def unpushed(self, draft: dict) -> str:
+        """Why a worker's reply on a PR can't go out by itself yet: its changes there aren't all
+        on the PR (uncommitted, or commits the PR's head doesn't hold), and the reply may say
+        they are. "" when its checkout of the repository is at the PR's head or behind it, clean,
+        or it has none."""
+        from .workspaces import checkout_git
+
+        target = draft["target"]
+        row = self.store.find_session(draft["session_id"])
+        if not row:
+            return ""
+        try:
+            checkout, path = await self.runtime.shepherd.checkout_for(row, target["repo"])
+        except ValueError:
+            return ""  # No checkout of it: nothing of its own to push there.
+        waits = "its worker's changes aren't on the PR yet"
+        try:
+            pull = await self.runtime.github.pull(target["repo"], int(target["number"]))
+            head = (pull.get("head") or {}).get("sha") or ""
+            dirty = await checkout_git(checkout, path, "status", "--porcelain",
+                                       "--untracked-files=no")  # fmt: skip
+            mine = (await checkout_git(checkout, path, "rev-parse", "HEAD")).strip()
+            if dirty.strip() or not head:
+                return waits
+            if mine != head:
+                await checkout_git(checkout, path, "merge-base", "--is-ancestor", mine, head)
+        except Exception:
+            return waits
+        return ""
+
+    def github_sent(self, draft: dict, outcome: str):
+        """After a reply or a review went out by itself (github_itself): one line under Handled
+        for you, with its link on GitHub, and a quiet line in the Router's chat."""
+        from .shepherd import short_label
+
+        target = draft["target"]
+        label = short_label(f"github:{target['repo']}#{int(target['number'])}")
+        if target.get("in_reply_to") or target.get("reply_to_comment"):
+            said = f"Replied on {label} for you"
+        else:
+            asked = ", asking for changes" if target.get("verdict") == "request_changes" else ""
+            said = f"Reviewed {label} for you{asked}"
+        link = next(
+            (url.rstrip(").,") for url in re.findall(r"https://github\.com/\S+", plain(outcome))),
+            target.get("url") or "",
+        )
+        self.runtime.handled.record(
+            "github-post", said, session_id=draft["session_id"], ref=draft["id"],
+            data={"link": link},
+        )  # fmt: skip
+        self.tell_router(
+            draft,
+            "Posted for the owner without a card: they chose Automatic for it (Settings → Pull "
+            "requests).",
+            display=said,
+        )
 
     def dashes_are_theirs(self) -> bool:
         """Whether the owner writes em dashes themself (their Slack style, their own edits)."""
@@ -2097,7 +2224,7 @@ class Drafts:
             to = " ".join(x for x in (target.get("to"), target.get("where")) if x)
         elif draft["kind"] == "decision":
             answers = target.get("question") or ""
-        elif draft["kind"] == "merge":
+        elif draft["kind"] in {"merge", "pr_edit"}:
             to = target.get("label") or ""
         entry: dict = {"id": draft["id"], "kind": kind}
         if draft["kind"] == "merge" and target.get("checks") == "not_run":

@@ -555,7 +555,7 @@ async def test_after_a_crash_mid_plan_the_rest_of_what_was_approved_goes_out(
         pass
 
     monkeypatch.setattr(publish, "dispatch", stopped)
-    await approve(runtime.shepherd, step["id"], {"disclosure": "no"})
+    await approve(runtime.shepherd, step["id"], {})
     push = control.actions(step["id"])[0]
     claim = control.claim(TARGET)
     consent = control.step(step["id"])["consent"]
@@ -719,12 +719,13 @@ async def test_a_fork_or_draft_is_listed_with_why_not(world):
 # Its routes, as the page calls them.
 
 
-@pytest.fixture
-def served(tmp_path):
+def serve(tmp_path, off: bool = False):
+    """The app, served; `off`: with Pull requests off from the start."""
     from conftest import FakeClient, FakeSlackMcp, FakeTokens
     from fastapi.testclient import TestClient
     from test_web import TOKEN
 
+    from chiefofstaff.models import Settings
     from chiefofstaff.runtime import Runtime
     from chiefofstaff.sources.slack import SlackSource
     from chiefofstaff.web import create_app
@@ -732,6 +733,9 @@ def served(tmp_path):
     client = FakeClient()
 
     def factory(store, bus):
+        if off:
+            store.save_settings(Settings(proactive=False))
+
         async def notifier(title, text):
             pass
 
@@ -749,7 +753,18 @@ def served(tmp_path):
         yield http
 
 
-def test_off_its_routes_refuse_in_plain_words(served):
+@pytest.fixture
+def served(tmp_path):
+    yield from serve(tmp_path)
+
+
+@pytest.fixture
+def served_off(tmp_path):
+    yield from serve(tmp_path, off=True)
+
+
+def test_off_its_routes_refuse_in_plain_words(served_off):
+    served = served_off
     from test_web import ORIGIN, sign_in
 
     from chiefofstaff.shepherd import OFF_WORDS
@@ -1071,7 +1086,7 @@ async def test_a_reply_the_owner_posted_themselves_is_not_posted_again(world):
         {"id": 6999, "body": "Done: renamed it.", "in_reply_to_id": 501,
          "html_url": "https://x/6999", "user": {"login": "me"}, "created_at": github_now()}
     )  # fmt: skip
-    await approve(runtime.shepherd, step["id"], {"disclosure": "no"})
+    await approve(runtime.shepherd, step["id"], {})
     await settle(runtime)
     await settle(runtime)
     replies = [w[3] for w in world.github.writes if w[0] == "reply"]
@@ -1600,7 +1615,7 @@ async def test_what_waits_to_go_out_is_withdrawn_once_its_consent_goes(
         monkeypatch.setattr(publish, "write_slot", holding(publish.write_slot))
     else:
         monkeypatch.setattr(runtime.github, "bound_token", holding(runtime.github.bound_token))
-    await approve(shepherd, step["id"], {"disclosure": "no"})
+    await approve(shepherd, step["id"], {})
     await asyncio.wait_for(waiting.wait(), 10)
     if how == "off":
         old = runtime.store.settings()
@@ -1644,7 +1659,7 @@ async def test_what_an_approval_too_old_left_unsent_is_offered_again(world, monk
         return await real(*arguments, **options)
 
     monkeypatch.setattr(owner, name, held_until_released)
-    await approve(shepherd, step["id"], {"disclosure": "no"})
+    await approve(shepherd, step["id"], {})
     await asyncio.wait_for(waiting.wait(), 10)
     monkeypatch.setattr(publish, "APPROVAL_LASTS", 0)  # Approved over an hour ago, now.
     release.set()

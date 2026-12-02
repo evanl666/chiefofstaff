@@ -14013,10 +14013,14 @@ def usage_as(**parts):
     return answer
 
 
+# Pull requests' line in Settings → General (settings.js prsWords).
+PRS_LINE = "Fixes failing CI and review comments on your PRs. Never pushes to main; never merges."
+
+
 async def round_qa61_words(runtime, browser, failures: list[str]):
-    """QA 0.1.61 U12 and U13: with Codex alone, Keep my PRs moving says it needs Copilot (its
-    fixes and replies are prepared in Copilot workers), and what was used is said in Codex's
-    tokens, the sidebar's and Usage's, not in Copilot's credits."""
+    """QA 0.1.61 U12 and U13: with Codex alone, Pull requests says it needs Copilot (its fixes
+    are made in Copilot workers), and what was used is said in Codex's tokens, the sidebar's and
+    Usage's, not in Copilot's credits."""
     codex = [{"name": "Codex", "models": [{"model": "gpt-5.5", "tokens": 45000, "least": 45000}],
               "unknown": []}]  # fmt: skip
     routes = {"**/api/state": state_as(["codex"]), "**/api/usage?*": usage_as(agents=codex)}
@@ -14033,8 +14037,7 @@ async def round_qa61_words(runtime, browser, failures: list[str]):
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
     await expect(page.locator("#proactive-help")).to_have_text(
-        "Prepares fixes for failing CI and replies to reviews, for your approval. Needs "
-        "Copilot, which is off."
+        f"{PRS_LINE} Needs Copilot, which is off."
     )
     assert not errors, errors
     await context.close()
@@ -14047,12 +14050,10 @@ async def round_qa61_words(runtime, browser, failures: list[str]):
     )
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
-    await expect(page.locator("#proactive-help")).to_have_text(
-        "Prepares fixes for failing CI and replies to reviews, for your approval."
-    )
+    await expect(page.locator("#proactive-help")).to_have_text(PRS_LINE)
     assert not errors, errors
     await context.close()
-    log("qa61 words: Codex alone, Keep my PRs moving says it needs Copilot; usage in tokens")
+    log("qa61 words: Codex alone, Pull requests says it needs Copilot; usage in tokens")
 
 
 async def round_qa61_needs(runtime, browser, failures: list[str]):
@@ -15189,82 +15190,170 @@ async def round_stacked_merge(runtime, browser, failures: list[str]):
 
 
 async def round_shepherd(runtime, browser, failures: list[str]):
-    """Prepared for you (shepherd.py): off, one line in Settings → General and nothing else;
-    turned on, its Options come at once, and saved; Home's section with three rows, All found
-    with why not, Hand to a worker; a worker PR's row: the fix's review (Request changes… and
-    back, Push), its line after, Resume on a paused one, its menu (Stop looking after this PR,
-    Accept this commit…, What it did); its Options' choices saved; turned off, everything of it
-    goes."""
+    """Pull requests (shepherd.py): on by default, one calm section in Settings → General (its
+    line, Changes and replies on your PRs, Also review others' PRs in and its choice; nothing
+    else; both at Confirm first),
+    its choices saved and a wrong repository said at its field; Home's section with the PRs the
+    owner reviewed (Draft follow-up, Dismiss) and three of theirs, All found with why not, Fix
+    it; a worker PR's row: a fix that waits (Request changes… and back, Push), its line after,
+    Resume on a paused one, its menu (Stop looking after this PR, Accept this commit…, What it
+    did); turned off, everything of it goes."""
     from shepherd_world import TARGET, seed_page
 
-    from chiefofstaff import discovery
+    from chiefofstaff import discovery, prwork
 
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await context.new_page()
     page.on("pageerror", lambda error: failures.append(str(error)))
     await page.goto(f"{BASE}/#token={TOKEN}")
     await expect(page.locator("#application")).to_be_visible()
-    # Off: the switch's line in General, its Options not offered; no page of its own.
+    if not runtime.store.settings().proactive:  # (An earlier round's.)
+        old = runtime.store.settings()
+        new = old.model_copy(update={"proactive": True})
+        runtime.store.save_settings(new)
+        await runtime.settings_changed(old, new)
+        await page.reload()
+    # On by default: its line, what it does, its two choices; no Options, levels or credits.
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
     line = page.locator("#proactive-line")
-    await expect(line).to_contain_text("Keep my PRs moving")
-    await expect(line.locator("input")).not_to_be_checked()
-    await expect(page.locator("#settings-tabs [data-tab=proactive]")).to_have_count(0)
-    options = page.locator("#prs-options")
-    await expect(options).to_be_hidden()
-    # On: its Options come before it is saved; unticked, they go (what was written kept).
-    await line.locator("input").check()
-    await options.click()
-    await expect(options).to_have_attribute("aria-expanded", "true")
-    await expect(page.locator("#prs-more select[name=level_fix-ci]")).to_be_visible()
+    await expect(line).to_contain_text("Pull requests")
+    await expect(line.locator("input")).to_be_checked()
+    await expect(page.locator("#proactive-help")).to_have_text(PRS_LINE)
+    pane = page.locator("#prs-more")
+    await expect(pane).to_be_visible()
+    await expect(pane.locator("select")).to_have_count(2)
+    await expect(pane.locator("textarea")).to_have_count(1)
+    await expect(pane.locator("input")).to_have_count(0)
+    await expect(page.locator("#prs-options, #settings-tabs [data-tab=proactive]")).to_have_count(0)
+    changes, reviews = (
+        pane.locator("select[name=pr_changes]"),
+        pane.locator("select[name=pr_reviews]"),
+    )
+    await expect(pane.locator("label[for=pr-changes]")).to_have_text(
+        "Changes and replies on your PRs"
+    )
+    for choice in (changes, reviews):
+        await expect(choice).to_have_value("confirm")
+        await expect(choice.locator("option")).to_have_text(["Confirm first", "Automatic"])
+    await expect(page.locator("#pr-changes-help")).to_have_text(
+        "Each fix waits with its replies for your OK: one OK sends them."
+    )
+    await expect(page.locator("#pr-reviews-help")).to_have_text(
+        "Each waits for your OK. It never approves or merges on its own."
+    )
+    # Unticked, its choices fold away; ticked again, they are as they were.
     await line.locator("input").uncheck()
-    await expect(options).to_be_hidden()
-    await expect(page.locator("#prs-more")).to_be_hidden()
+    await expect(pane).to_be_hidden()
     await line.locator("input").check()
+    await expect(pane).to_be_visible()
+    # Its choices, saved; a wrong repository said at its field.
+    await changes.select_option("automatic")
+    await reviews.select_option("automatic")
+    await expect(page.locator("#pr-changes-help")).to_have_text(
+        "Sent for you: a fix once its tests show it works, then its replies."
+    )
+    await expect(page.locator("#pr-reviews-help")).to_have_text(
+        "Posted for you. It never approves or merges on its own."
+    )
+    repos = pane.locator("textarea[name=pr_review_repos]")
+    await repos.fill("https://github.com/Acme/Web\nnot a repository")
     await page.locator("#settings-form footer button[type=submit]").click()
-    await until(lambda: runtime.store.settings().proactive, 15)
+    await expect(page.locator("#settings-error")).to_contain_text("not a repository")
+    await expect(repos).to_be_focused()
+    await repos.fill("https://github.com/Acme/Web\nacme/billing")
+    await page.locator("#settings-form footer button[type=submit]").click()
+    await until(
+        lambda: runtime.store.settings().pr_review_repos == ["acme/web", "acme/billing"], 15
+    )
+    settings = runtime.store.settings()
+    assert (settings.pr_changes, settings.pr_reviews) == ("automatic", "automatic"), settings
     await expect(page.locator("#settings-dialog")).not_to_be_visible()
+    await page.locator("#settings-button").click()
+    await page.locator("#settings-tabs [data-tab=general]").click()
+    await expect(repos).to_have_value("acme/web\nacme/billing")
+    await expect(changes).to_have_value("automatic")
+    await page.locator("#settings-cancel").click()
+    back = runtime.store.settings().model_copy(
+        update={"pr_changes": "confirm", "pr_reviews": "confirm", "pr_review_repos": []}
+    )
+    runtime.store.save_settings(back)
     await context.close()
-    log("Prepared for you: one line in General while off; its Options once ticked")
+    log("Pull requests: on, one line and its two choices; saved; a wrong repository said")
 
     root = Path(tempfile.mkdtemp(prefix="cos-ui-shepherd-", dir=runtime.store.directory.parent))
     seeded = await seed_page(runtime, root)
-    handed = []
+    handed, followed = [], []
 
-    async def hand(shepherd, target):
+    async def hand(shepherd, target, itself=False):
         handed.append(target)
         return {"task_id": "", "session_id": "", "claim": {}}
 
-    real_hand = discovery.hand
-    discovery.hand = hand
+    async def draft_followup(shepherd, target):
+        followed.append(target)
+        return {"id": "t-follow", "session_id": ""}
+
+    real_hand, real_followup = discovery.hand, prwork.draft_followup
+    discovery.hand, prwork.draft_followup = hand, draft_followup
     try:
         context = await browser.new_context(viewport={"width": 1280, "height": 900})
         page = await context.new_page()
         page.on("pageerror", lambda error: failures.append(str(error)))
         await page.goto(f"{BASE}/#token={TOKEN}")
         prepared = page.locator("#prepared")
-        await expect(prepared.locator(".prepared-row")).to_have_count(3, timeout=10000)
+        follow = prepared.locator(".prepared-row.followup")
+        await expect(follow).to_have_count(2, timeout=10000)
+        await expect(follow.first).to_contain_text(
+            "3 of 4 of your comments are addressed; 1 not: \u201cHandle the empty list before "
+            "the retry loop\u201d · web#41"
+        )
+        await follow.first.get_by_role("button", name="Draft follow-up").click()
+        await expect(
+            page.locator(".toast", has_text="A worker is drafting your follow-up review of web#41.")
+        ).to_be_visible()
+        assert followed == ["github:acme/web#41"], followed
+        await (
+            prepared.locator(".prepared-row.followup", has_text="billing#7")
+            .get_by_role("button", name="Dismiss billing#7 until its next commits")
+            .click()
+        )
+        await expect(
+            prepared.locator(".prepared-row.followup", has_text="billing#7")
+        ).to_have_count(0)
+        found = prepared.locator(".prepared-row:not(.followup)")
+        await expect(found).to_have_count(3)
         await prepared.get_by_role("button", name="1 more · All found…").click()
-        await expect(prepared.locator(".prepared-row")).to_have_count(6)
+        await expect(prepared.locator(".prepared-row.found")).to_have_count(6)
         await expect(prepared.locator(".prepared-row", has_text="web#88")).to_contain_text(
-            "from a fork: not yet"
+            "from a fork, where Chief of Staff can't push"
         )
         await expect(
             prepared.locator(".prepared-row", has_text="web#88").get_by_role("button")
         ).to_have_count(0)
         await prepared.get_by_role("button", name="Done").click()
-        await expect(prepared.locator(".prepared-row")).to_have_count(3)
+        await expect(found).to_have_count(3)
         await (
             prepared.locator(".prepared-row", has_text="web#117")
-            .get_by_role("button", name="Hand to a worker")
+            .get_by_role("button", name="Fix it")
             .click()
         )
-        await expect(page.locator(".toast", has_text="Handed web#117 to a worker.")).to_be_visible()
+        await expect(page.locator(".toast", has_text="A worker is fixing web#117.")).to_be_visible()
         assert handed == ["github:acme/web#117"], handed
-        log("Home's section: three rows, All found with why not, Hand to a worker")
+        log("Home's section: a follow-up (Draft follow-up, Dismiss), three rows, All found, Fix it")
 
-        # The fix's review: Request changes… and back, then Push.
+        # Usage says what its work on its own spent today, against its cap.
+        runtime.shepherd.day_credits = 100
+        runtime.shepherd.publish()
+        await page.locator("#usage-button").click()
+        await expect(page.locator("#usage-total .prs-spent")).to_have_text(
+            re.compile(r"^Pull requests, on their own: \d+\.\d of 100 credits today$")
+        )
+        await page.keyboard.press("Escape")
+        runtime.shepherd.day_credits = 0
+        runtime.shepherd.publish()
+        log("Usage: Pull requests' day against its cap")
+
+        # A fix that waits for the owner: Request changes… and back, then Push.
         row = page.locator("#needs .card.task", has_text="Fix the login timeout")
         await row.get_by_role("button", name="Review fix").click()
         dialog = page.locator(".plan-dialog")
@@ -15272,6 +15361,7 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         await expect(dialog.locator(".plan-evidence")).to_contain_text(
             "test_timeout failed before and passes now"
         )
+        await expect(dialog.locator(".plan-disclosure")).to_have_count(0)
         await dialog.get_by_role("button", name="Request changes…").click()
         await expect(dialog.locator("footer textarea")).to_be_focused()
         await dialog.locator("footer").get_by_role("button", name="Cancel").click()
@@ -15286,10 +15376,10 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         await row.locator(".head .title").click()
         await expect(row).to_have_class(re.compile(r"\bunfolded\b"))
         await expect(row.locator(".kept-line")).to_contain_text(
-            f"Pushed {step['plan']['h1'][:7]}", timeout=10000
+            f"Pushed a fix for the failing CI ({step['plan']['h1'][:7]})", timeout=10000
         )
         await row.locator(".head .title").click()
-        log("the fix's review: Request changes… and back; Push publishes it")
+        log("a fix that waits: Request changes… and back; Push publishes it")
 
         # Paused: Resume.
         paused = page.locator("#needs .card.task", has_text="Add the export endpoint")
@@ -15330,60 +15420,30 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         await page.keyboard.press("Escape")
         log("a kept PR's row: Resume, Accept this commit…, What it did, Stop looking after this PR")
 
-        # Its Options' choices, saved (Prepared for you's old page opens them: its old name).
+        # Prepared for you's old page opens Pull requests' line in General.
         await page.evaluate(
             "() => import('/static/settings.js').then((m) => m.openSettings('proactive'))"
         )
-        pane = page.locator("#prs-more")
-        await expect(pane).to_be_visible()
+        await expect(page.locator("#prs-more")).to_be_visible()
         await expect(page.locator("#settings-tabs [data-tab=general]")).to_have_attribute(
             "aria-selected", "true"
         )
-        await pane.locator("select[name=level_fix-ci]").select_option("prepare")
-        await pane.locator("input[name=proactive_budget]").fill("12")
-        await expect(page.locator("#proactive-help")).to_contain_text(
-            "Prepares fixes for failing CI, suggests replies to reviews · up to 12 credits"
-        )
-        await pane.locator("#prs-hosts > summary").click()
-        await pane.locator("textarea[name=step_hosts]").fill("registry.acme.dev")
-        repo = pane.locator('.repo-row[data-repo="acme/api"]')
-        await repo.locator("select.disclosure").select_option("yes")
-        await repo.locator("input.localhost").check()
-        await page.locator("#settings-form footer button[type=submit]").click()
-        await until(lambda: runtime.store.settings().proactive_budget == 12, 15)
-        settings = runtime.store.settings()
-        assert settings.proactive_levels["fix-ci"] == "prepare", settings.proactive_levels
-        assert settings.step_hosts == ["registry.acme.dev"], settings.step_hosts
-        choice = settings.proactive_repos["acme/api"]
-        assert choice.disclosure == "yes" and choice.localhost, choice
-        # GitHub is never a host steps may reach: said where it was typed (its folds opened).
-        await page.locator("#settings-button").click()
-        await page.locator("#settings-tabs [data-tab=general]").click()
-        await expect(pane).to_be_hidden()
-        hosts = pane.locator("textarea[name=step_hosts]")
-        await hosts.evaluate("t => { t.value = 'api.github.com'; }")
-        await page.locator("#settings-tabs [data-tab=you]").click()
-        await page.locator("#settings-form footer button[type=submit]").click()
-        await expect(page.locator("#settings-error")).to_contain_text("api.github.com is GitHub's")
-        await expect(hosts).to_be_focused()
-        assert runtime.store.settings().step_hosts == ["registry.acme.dev"]
         await page.locator("#settings-cancel").click()
-        log("its Options' choices saved; GitHub refused as a host, its field opened")
 
-        # Off: its tab, its section and its words on rows go.
+        # Off: its section and its words on rows go.
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=general]").click()
         await page.locator("#proactive-line input").uncheck()
-        await expect(page.locator("#prs-options")).to_be_hidden()
+        await expect(page.locator("#prs-more")).to_be_hidden()
         await page.locator("#settings-form footer button[type=submit]").click()
         await until(lambda: not runtime.store.settings().proactive, 15)
         await expect(page.locator("#prepared")).to_have_count(0)
         await expect(row.locator(".kept-line")).to_have_count(0)
         await expect(row.get_by_role("button", name="Review fix")).to_have_count(0)
         await context.close()
-        log("turned off: its Options, its section and its words on rows go")
+        log("turned off: its choices, its section and its words on rows go")
     finally:
-        discovery.hand = real_hand
+        discovery.hand, prwork.draft_followup = real_hand, real_followup
 
 
 # Settings v2, phase 1 (docs/design/settings-v2.md §8, §10.3): one mounted form whose drafts

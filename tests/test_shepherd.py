@@ -160,7 +160,7 @@ async def test_the_step_profile_is_the_sessions_options_while_it_runs(world, mon
     assert step["tree"] in policy.readwrite and step["folder"] in policy.readwrite
     assert any(path.endswith(".ssh") for path in policy.denied)
     assert any(path.endswith(".config/gh") for path in policy.denied)
-    assert not policy.local_network
+    assert policy.local_network  # Its tests may start a server, as a sandboxed worker's do.
     assert policy.allowed_hosts == () and policy.outbound is False  # No project hosts here.
     # The owner's git configuration is readable (git refuses to run without it); nothing else
     # of theirs is.
@@ -319,17 +319,10 @@ async def test_a_step_never_reads_the_owners_registry_or_cloud_credentials(world
 
 @pytest.mark.parametrize("slack", [False, True])
 async def test_a_step_reaches_only_what_the_owner_allowed_and_a_slack_reader_nothing(world, slack):
-    """The owner's extra hosts and the repository's own servers reach a step; a worker that
-    reads Slack gets none of them: no network at all."""
-    from shepherd_world import REPO
-
-    from chiefofstaff.models import RepositoryChoices
-
-    runtime = await claimed(
-        world,
-        step_hosts=["registry.acme.dev"],
-        proactive_repos={REPO: RepositoryChoices(localhost=True)},
-    )
+    """Extra hosts an earlier version's Settings saved (no field for them now) and this
+    computer's own servers reach a step; a worker that reads Slack gets none of them: no
+    network at all."""
+    runtime = await claimed(world, step_hosts=["registry.acme.dev"])
     if slack:
         runtime.store.execute("UPDATE sessions SET slack=1 WHERE id=?", (world.worker,))
     await runtime.shepherd.fix_it(TARGET)
@@ -533,6 +526,9 @@ async def test_in_a_step_the_owners_checkout_is_never_written_nor_copied_for_it(
 
 
 async def test_off_has_no_tables_no_snapshot_and_no_hooks(harness, tmp_path):
+    from chiefofstaff.models import Settings
+
+    harness.store.save_settings(Settings(proactive=False))
     world = World(harness, tmp_path)
     world.build()
     runtime = harness.runtime
@@ -549,7 +545,7 @@ async def test_off_has_no_tables_no_snapshot_and_no_hooks(harness, tmp_path):
     assert "shepherd_step" not in runtime.view(runtime.store.session(session_id))
     router = runtime.store.session(runtime.router_id())
     options = runtime.options(router)
-    assert "Prepared for you" not in options["system_message"]["content"]
+    assert "Pull requests is on" not in options["system_message"]["content"]
     schemas = {tool.name: tool.parameters for tool in options["tools"]}
     assert "shepherd" not in schemas["spawn_worker"]["properties"]
     assert "shepherd" not in schemas["message_session"]["properties"]
@@ -571,7 +567,7 @@ async def test_turned_on_the_router_gets_its_rule_and_field(world):
     runtime = await claimed(world)
     router = runtime.store.session(runtime.router_id())
     options = runtime.options(router)
-    assert "Prepared for you is on" in options["system_message"]["content"]
+    assert "Pull requests is on" in options["system_message"]["content"]
     schemas = {tool.name: tool.parameters for tool in options["tools"]}
     assert "shepherd" in schemas["spawn_worker"]["properties"]
     assert "shepherd" in schemas["message_session"]["properties"]
@@ -1218,14 +1214,9 @@ async def test_review_comments_one_plan_with_a_fix_replies_and_a_push_back(world
     ]
     view = runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]
     assert view["action"]["label"] == "Review & post"
-    # Nothing posts until the owner decides the repository's disclosure line.
-    with pytest.raises(ValueError, match="Answer first"):
-        await approve(runtime.shepherd, step["id"], {})
-    assert runtime.shepherd.control.step(step["id"])["state"] == "prepared"
     edited = "30 matches the gateway's timeout, so a longer one never helps."
     await approve(
-        runtime.shepherd, step["id"],
-        {"disclosure": "no", "replies": {"502": edited}, "resolve": ["501"]},
+        runtime.shepherd, step["id"], {"replies": {"502": edited}, "resolve": ["501"]}
     )  # fmt: skip
     await settle(runtime)
     await settle(runtime)
@@ -1238,21 +1229,9 @@ async def test_review_comments_one_plan_with_a_fix_replies_and_a_push_back(world
     assert replies == ["Done: renamed it.", edited]  # The owner's edit, no disclosure line.
     assert all(w[2] == "tok-me" for w in writes if w[0] in {"reply", "request-review"})
     assert [t["isResolved"] for t in world.github.threads] == [True, False]
-    assert runtime.store.settings().proactive_repos["acme/api"].disclosure == "no"
+    assert runtime.store.settings().proactive_repos == {}  # No per-repository question.
     learned = runtime.store.all("SELECT kind, owner FROM feedback ORDER BY id")
     assert ("draft-edited", edited) in [(row["kind"], row["owner"]) for row in learned]
-
-
-async def test_disclosure_yes_adds_its_line(world):
-    runtime = await world.start()
-    comments(world)
-    await runtime.shepherd.tick()
-    step, _ = await addressed(world, runtime, STANCES[:1])
-    await approve(runtime.shepherd, step["id"], {"disclosure": "yes"})
-    await settle(runtime)
-    await settle(runtime)
-    [reply] = [w[3] for w in world.github.writes if w[0] == "reply"]
-    assert reply.startswith("Done: renamed it.") and "AI assistant" in reply
 
 
 async def test_do_it_their_way_prepares_a_new_plan(world):
@@ -1312,7 +1291,7 @@ async def test_a_comment_an_approved_plan_left_to_the_owner_is_not_tried_again(w
     await runtime.shepherd.tick()
     stances = [STANCES[0], {"comment": 502, "stance": "leave", "why": "Only you know why 30."}]
     step, sha = await addressed(world, runtime, stances)
-    await approve(runtime.shepherd, step["id"], {"disclosure": "no"})
+    await approve(runtime.shepherd, step["id"], {})
     await settle(runtime)
     await settle(runtime)
     assert runtime.shepherd.control.step(step["id"])["state"] == "published"

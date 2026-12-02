@@ -50,10 +50,9 @@ export function showSettingsTab(name, { focus = false } = {}) {
   tabInView();
   $("#settings-pane").scrollTop = 0;
   if (place.connection) openConnection(place.connection, { focus });
-  // General's More (Advanced's old page), Keep my PRs moving's Options (Prepared for you's old
-  // page; while it is on) or its Workers group (Workers' old page), in view.
+  // General's More (Advanced's old page), Pull requests' line (Prepared for you's old page)
+  // or its Workers group (Workers' old page), in view.
   if (place.unfold === "more") $("#general-more").open = true;
-  if (place.unfold === "prs" && $("#settings-form").proactive.checked) setUnfold("prs-more", true);
   if (place.unfold === "autopilot" && $("#settings-form").autopilot.checked) setUnfold("autopilot-more", true);
   const target = { more: "general-more", prs: "proactive-line", autopilot: "autopilot-line" }[place.unfold] || place.scroll;
   if (target) document.getElementById(target)?.scrollIntoView?.({ block: "start" });
@@ -306,8 +305,8 @@ export function bindSettings() {
     }
   });
   $("#send-on").addEventListener("click", () => saveSend(true));
-  // Keep my PRs moving: its Options are offered while it is on (before it is saved, to set it
-  // up). What a line says follows its draft: the sandbox, Keep my PRs moving's levels.
+  // Pull requests: its two choices show while it is on (before it is saved, to set it up).
+  // What a line says follows its draft: the sandbox and the Pull requests choices.
   form.proactive.addEventListener("change", showPrsLine);
   form.worker_sandbox.addEventListener("change", generalWords);
   $("#prs-more").addEventListener("input", generalWords);
@@ -602,6 +601,15 @@ function planGauge(agent, gauge) {
     words,
   );
 }
+// Pull requests' day (shepherd.py DAY_CREDITS): what the work it started on its own spent today,
+// against its cap ("" while it is off or never spent).
+function prsSpent() {
+  const shepherd = state.snapshot.shepherd;
+  const spent = shepherd?.on ? shepherd.spent : null;
+  if (!spent?.cap) return "";
+  const used = (spent.settled || 0) + (spent.reserved || 0) + (spent.started || 0);
+  return el("span", { class: "prs-spent", text: `Pull requests, on their own: ${used.toFixed(1)} of ${spent.cap} credits today` });
+}
 export async function showUsage(range) {
   const form = $("#usage-dialog form");
   let since;
@@ -645,6 +653,7 @@ export async function showUsage(range) {
       el("span", { class: "tokens", text: `Tokens: ${tokens(total.output_tokens)} output, ${tokens(total.fresh_input_tokens)} fresh input, ${tokens(total.cache_read_tokens)} cache reads, ${tokens(total.cache_write_tokens)} cache writes; ${tokens(total.context_per_call)} context a call on average` }),
       // Two numbers that differ: what each is, in a line (Home shows the credits).
       el("span", { class: "credits-note", text: "A credit is what Copilot says a model call cost, and every call counts. Your plan counts premium requests: one for each message a session is sent, at its model's multiplier." }),
+      prsSpent(),
     );
     const roles = { router: "Router", slack: "Slack", worker: "Workers", watchdog: "Watchdog" };
     $("#usage-tables").replaceChildren(
@@ -710,12 +719,13 @@ export function fillSettings() {
   form.other_sessions.checked = Boolean(settings.other_sessions);
   form.update_notice.checked = settings.update_notice !== false;
   form.proactive.checked = Boolean(settings.proactive);
-  $("#prs-more").replaceChildren();
+  form.pr_changes.value = settings.pr_changes === "automatic" ? "automatic" : "confirm";
+  form.pr_reviews.value = settings.pr_reviews === "automatic" ? "automatic" : "confirm";
+  form.pr_review_repos.value = (settings.pr_review_repos || []).join("\n");
   showPrsLine();
   // Every Options and More folded again, as each opening starts; Advanced too, unless the
   // sandbox's certificate waits to be trusted.
   setUnfold("sandbox-more", false);
-  setUnfold("prs-more", false);
   $("#general-more").open = false;
   generalWords();
   $("#general-advanced").open = sandboxNeedsTrust();
@@ -1579,7 +1589,7 @@ export function settingsBody() {
     other_sessions: form.other_sessions.checked,
     update_notice: form.update_notice.checked,
     proactive: form.proactive.checked,
-    ...proactiveFields(),
+    ...prFields(),
     watchdog_enabled: named("watchdog_enabled") ? named("watchdog_enabled").checked : settings.watchdog_enabled,
     autopilot: form.autopilot.checked,
     ...autopilotFields(),
@@ -1841,94 +1851,28 @@ function generalWords() {
   $("#autopilot-help").textContent = autopilotWords();
 }
 
-// Keep my PRs moving (shepherd.py): its Options, under its line while it is on: whose PRs it
-// looks after, each kind's level, the day's credits for work nobody clicked; folded, the hosts
-// its steps may reach and per repository whether replies say they were drafted with an AI
-// assistant. Made when Settings opens with it on, or once it is ticked (from what is saved);
-// then only shown and hidden as the switch goes, so what was written there stays.
-const LEVELS = [["off", "Off"], ["suggest", "Suggest"], ["prepare", "Prepare"]];
-const KIND_NAMES = [["fix-ci", "CI failures"], ["address-review", "Review comments"]];
-const round = (value) => Math.round((value || 0) * 10) / 10;
-function renderPrsOptions() {
-  const form = $("#settings-form");
-  const settings = state.snapshot.settings;
-  const kept = state.snapshot.shepherd || {};
-  const levels = settings.proactive_levels || {};
-  const level = (kind, name) =>
-    el("label", {}, el("span", { text: name }), el("select", { name: `level_${kind}` }, ...LEVELS.map(([value, text]) => el("option", { value, text, selected: (levels[kind] || "suggest") === value }))));
-  const repos = (kept.repositories || []).map((repo) => {
-    const choice = (settings.proactive_repos || {})[repo] || {};
-    return el(
-      "li",
-      { class: "repo-row", "data-repo": repo },
-      el("span", { class: "name", text: repo }),
-      el("label", { class: "inline" }, el("span", { text: "Replies say they were drafted with AI" }), el("select", { class: "disclosure", "aria-label": `${repo}: replies say they were drafted with an AI assistant` }, ...[["", "Ask me"], ["yes", "Yes"], ["no", "No"]].map(([value, text]) => el("option", { value, text, selected: (choice.disclosure || "") === value })))),
-      el("label", { class: "check" }, el("input", { type: "checkbox", class: "localhost", checked: Boolean(choice.localhost) }), " Its tests may use this computer's servers"),
-    );
-  });
-  const folded = repos.length ? `Other hosts fixes may download from · Repositories (${repos.length})` : "Other hosts fixes may download from";
-  $("#prs-more").replaceChildren(
-    el(
-      "div",
-      { class: "row" },
-      el("label", { class: "check" }, el("input", { name: "proactive_worker_prs", type: "checkbox", checked: settings.proactive_worker_prs !== false }), " PRs my workers made"),
-      el("label", { class: "check" }, el("input", { name: "proactive_my_prs", type: "checkbox", checked: settings.proactive_my_prs !== false }), " My other open PRs in my repositories"),
-    ),
-    el(
-      "div",
-      { class: "row" },
-      ...KIND_NAMES.map(([kind, name]) => level(kind, name)),
-      el("label", { class: "budget" }, el("span", { text: "Credits a day" }), el("input", { name: "proactive_budget", type: "number", min: "0", max: "10000", step: "1", placeholder: "0", "aria-label": "Credits it may spend a day without asking", value: settings.proactive_budget ? String(settings.proactive_budget) : "" })),
-    ),
-    el("small", { text: "Suggest offers Fix it; Prepare does it at once, within the credits it may spend a day without asking (0: only when you ask). Nothing is pushed or posted until you approve it." }),
-    el(
-      "details",
-      { class: "more-fold", id: "prs-hosts" },
-      el("summary", { text: folded }),
-      el("label", {}, el("span", { text: "Other hosts fixes may download from" }), el("textarea", { name: "step_hosts", rows: 2, placeholder: "registry.example.com — one per line" }), el("small", { text: "PyPI, npm, crates.io and Go's proxy are allowed already. Never GitHub." })),
-      repos.length ? el("ul", { class: "repo-list" }, ...repos) : null,
-    ),
-  );
-  form.step_hosts.value = (settings.step_hosts || []).join("\n");
-}
-// Its line as its switch is (saved or not): its Options offered while it is on (made the first
-// time); off, folded and left out of the save, what was written in them kept.
+// Pull requests (shepherd.py): its switch, its line, and while it is on its two choices: how
+// changes and replies on the owner's PRs go out (one decision for each PR's batch), and others'
+// PRs to review (where, and whether reviews post).
+// Off, the choices fold away, what was written in them kept.
 function showPrsLine() {
   const form = $("#settings-form");
   const on = form.proactive.checked;
-  if (on && !$("#prs-more").childElementCount) renderPrsOptions();
-  $("#prs-options").hidden = !on;
-  if (on) delete $("#prs-more").dataset.off;
-  else {
-    $("#prs-more").dataset.off = "";
-    setUnfold("prs-more", false);
-  }
+  $("#prs-more").hidden = !on;
   const steps = on ? state.snapshot.shepherd?.steps_here || "" : "";
   $("#proactive-steps").textContent = steps;
   $("#proactive-steps").hidden = !steps;
   generalWords();
 }
-// What it does now, in its helper: each kind's level and the day's credits, as the draft has them.
+// What it does, in its line; what each choice means, under it, as the draft has them.
 function prsWords() {
   const form = $("#settings-form");
-  // (Its fixes and replies are prepared in Copilot workers: off, Copilot's absence said here;
-  // on, the server's line under it says it, as for any reason they can't be.)
-  if (!form.proactive.checked) return `Prepares fixes for failing CI and replies to reviews, for your approval.${agentsOn().includes("copilot") ? "" : " Needs Copilot, which is off."}`;
-  const settings = state.snapshot.settings;
-  const level = (kind) => form[`level_${kind}`]?.value || (settings.proactive_levels || {})[kind] || "suggest";
-  const verb = { suggest: "suggests", prepare: "prepares" };
-  const ci = level("fix-ci");
-  const review = level("address-review");
-  const parts = [];
-  if (ci !== "off") parts.push(`${verb[ci]} fixes for failing CI`);
-  if (review !== "off") parts.push(ci === review ? "replies to reviews" : `${verb[review]} replies to reviews`);
-  let what = parts.length ? parts.join(ci === review ? " and " : ", ") : "looks at your PRs; CI failures and reviews are both off";
-  what = `${what[0].toUpperCase()}${what.slice(1)}`;
-  const budget = form.proactive_budget ? Number(form.proactive_budget.value || 0) : settings.proactive_budget || 0;
-  const spent = state.snapshot.shepherd?.spent;
-  const used = spent ? round((spent.settled || 0) + (spent.reserved || 0)) : 0;
-  const today = used ? (budget ? `${used} of ${budget} used today` : `${used} used today`) : "";
-  return [what, budget ? `up to ${budget} credits a day without asking` : "", today].filter(Boolean).join(" · ");
+  // (Its fixes are made in Copilot workers: Copilot's absence said here; on, the server's line
+  // under it says why they can't be, as for any other reason.)
+  const copilot = agentsOn().includes("copilot") ? "" : " Needs Copilot, which is off.";
+  $("#pr-changes-help").textContent = form.pr_changes.value === "automatic" ? "Sent for you: a fix once its tests show it works, then its replies." : "Each fix waits with its replies for your OK: one OK sends them.";
+  $("#pr-reviews-help").textContent = `${form.pr_reviews.value === "automatic" ? "Posted for you." : "Each waits for your OK."} It never approves or merges on its own.`;
+  return `Fixes failing CI and review comments on your PRs. Never pushes to main; never merges.${copilot}`;
 }
 // Autopilot (autopilot.md §8): its line says what it does, and while it is ticked its Options
 // hold its credits a day, where it acts, and its record. Made the first time it is ticked (from
@@ -1990,26 +1934,11 @@ function autopilotFields() {
     autopilot_repos: form.autopilot_scope.value === "only" ? lines(form.autopilot_repos.value) : [],
   };
 }
-function proactiveFields() {
+function prFields() {
   const form = $("#settings-form");
-  const settings = state.snapshot.settings;
-  if (!form.proactive.checked || !$("#prs-more").childElementCount) return {};
-  // A repository's choices and a kind's level, only once changed here (a Save of nothing
-  // changed leaves them as saved: settings-v2.md §8.7).
-  const repos = { ...(settings.proactive_repos || {}) };
-  for (const row of document.querySelectorAll("#prs-more .repo-row")) {
-    if (!row.querySelector("[data-dirty]")) continue;
-    repos[row.dataset.repo] = { disclosure: row.querySelector(".disclosure").value, localhost: row.querySelector(".localhost").checked };
-  }
-  const levels = settings.proactive_levels || {};
-  return {
-    proactive_worker_prs: form.proactive_worker_prs.checked,
-    proactive_my_prs: form.proactive_my_prs.checked,
-    proactive_levels: Object.fromEntries(KIND_NAMES.map(([kind]) => [kind, kept(`level_${kind}`, levels[kind] || "")]).filter(([, level]) => level)),
-    proactive_budget: numberField(form.proactive_budget, settings.proactive_budget || 0),
-    step_hosts: lines(form.step_hosts.value),
-    proactive_repos: repos,
-  };
+  // Off, its choices stay as saved.
+  if (!form.proactive.checked) return {};
+  return { pr_changes: form.pr_changes.value, pr_reviews: form.pr_reviews.value, pr_review_repos: lines(form.pr_review_repos.value) };
 }
 
 // You: each list folded with its count (Habits always there, to add one); the profile with its

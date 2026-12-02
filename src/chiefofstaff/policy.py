@@ -5511,7 +5511,7 @@ def permission_denial(row: dict, request: Any, writable: list[str] | None = None
         if server == "slack" and not read_only:
             return "Slack writes are not available. Use draft_slack_reply; the owner approves it."
         if server == GITHUB_MCP and not read_only:
-            return "Publishing to GitHub as the owner goes through draft_github_review."
+            return f"GitHub MCP writes are blocked. {FLOOR_ROUTE}"
         if role != WORKER and server != "slack":
             return f"The {role} session may only use Slack read tools."
         return None
@@ -5589,7 +5589,9 @@ def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str
 FLOOR_WHY = "Chief of Staff never does that as the owner unasked, whatever the worker's mode."
 FLOOR_ASK = (
     f'{FLOOR_WHY} Ask the owner with report(status="question"), or hand them the text as a '
-    "draft to approve (draft_github_review: a review, a reply or a comment)."
+    "draft to approve (draft_github_review: a review, a reply or a comment). A chat OK does "
+    "not unlock a blocked shell action. For literal documentation use the agent's file edit "
+    "tool in your writable checkout, not a shell command."
 )
 # Refused a write through GitHub's API or MCP server, or a push to the default branch, a
 # worker is told what it may do itself: open a PR from a branch of its own (live, 0.1.57: told
@@ -5597,10 +5599,11 @@ FLOOR_ASK = (
 FLOOR_ROUTE = (
     f"{FLOOR_WHY} To change code and open a PR, do it yourself: in your checkout (or a clone "
     "of the repository in your own folder), commit on a new branch of your own, push it "
-    "(`git push -u origin <branch>`), then open the PR with `gh pr create`. Only comments, "
-    'reviews, merges and issue changes need the owner: ask them with report(status="question"), '
-    "or hand them the text as a draft to approve (draft_github_review: a review, a reply or a "
-    "comment)."
+    "(`git push -u origin <branch>`), then open the PR with `gh pr create` when asked. For "
+    "PR title, description, labels or reviewer requests, use propose_pr_update; include any "
+    "requested reply in that plan. A chat OK can confirm a plan, not unlock a blocked shell "
+    "action. Reviews and merges keep their own approval rules. For literal documentation "
+    "use the agent's file edit tool in your writable checkout."
 )
 GH_API_WRITE = (
     "writing to GitHub through gh api (with -f/-F fields gh sends a POST: to read, add -X GET)"
@@ -5789,7 +5792,7 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
         return None
     if rest and all(word in GH_HELP for word in rest):
         return None  # (Its help only.)
-    return f"`gh {group} {command}` may write to GitHub as the owner (a worker's gh only reads)"
+    return f"`gh {group} {command}` may write to GitHub as the owner"
 
 
 def shows_token(words: Iterable[str]) -> bool:
@@ -6073,7 +6076,7 @@ GH_WRITES = {
                 "field-create", "field-delete"},
     "ssh-key": {"add", "delete"}, "gpg-key": {"add", "delete"}, "agent-task": {"create"},
 }  # fmt: skip
-GH_WRITE_SAID = "`gh {command}` may write to GitHub as the owner (a worker's gh only reads)"
+GH_WRITE_SAID = "`gh {command}` may write to GitHub as the owner"
 # A git configuration key given with `-c` (`core.pager=…`).
 GIT_KEY = re.compile(r"[A-Za-z][\w-]*(?:\.[^=\s]+)+")
 # Options of git or gh that take the word after them (skipped to find their command).
@@ -6910,7 +6913,12 @@ def floor_denial(
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
     if not reason:
         return None
-    tail = FLOOR_ROUTE if reason in {GH_API_WRITE, DEFAULT_PUSH, GH_FOREIGN_HEAD} else FLOOR_ASK
+    route = reason.startswith("`gh pr edit`") or reason in {
+        GH_API_WRITE,
+        DEFAULT_PUSH,
+        GH_FOREIGN_HEAD,
+    }
+    tail = FLOOR_ROUTE if route else FLOOR_ASK
     return f"Denied: {reason}. {tail}"
 
 

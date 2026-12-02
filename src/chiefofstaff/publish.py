@@ -1,9 +1,13 @@
-"""Publishing what the owner approved (shepherd.py): a plan's operations, journaled with stable
-ids before each goes out (control.py), sent by Chief of Staff as the account bound to the plan,
-each checked just before it goes (and by policy.operation_denial), and reconciled on GitHub
-before anything is tried again: a push by its ref's SHA, a reply found by its text. And the
-merge of *Merge when ready*: matched to a head the owner accepted (or one Chief of Staff pushed
-from a plan they approved), once every condition holds, read fresh."""
+"""Publishing a plan (shepherd.py), whole: one decision for the PR's batch (prwork.pr_mode). In
+Confirm first, its fix and replies wait together for the owner's one OK; in Automatic they go out
+by themselves (on_its_own), unless something in it keeps the batch for the owner (a fix its runs
+don't show works, or that changes a test or a check; a reply that doesn't read like them;
+someone who can't push to the repository wrote on the PR). Its operations are journaled with
+stable ids before each goes out (control.py), sent by Chief of Staff as the account bound to the
+plan (never a worker's `gh`), each checked just before it goes (and by policy.operation_denial),
+and reconciled on GitHub before anything is tried again: a push by its ref's SHA, a reply found by
+its text. And the merge of *Merge when ready*: matched to a head the owner accepted (or one Chief
+of Staff pushed from a plan they approved), once every condition holds, read fresh."""
 
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from .control import (
     PLANNED,
     PREPARED,
 )
+from .integrity import ELIGIBLE
 from .policy import DEFAULT_BRANCHES, operation_denial
 from .receipts import listed
 from .sources.github import UnsureError
@@ -44,8 +49,6 @@ CONTENT = frozenset({"reply", "conversation-reply", "request-review"})
 HOLD = re.compile(
     r"do[ -]?not[ -]?merge|\bdnm\b|\bwip\b|work in progress|\bhold\b|\bblocked\b", re.IGNORECASE
 )
-# A line saying a reply was drafted with an AI assistant, where the owner wants one.
-DISCLOSURE = "\n\n<sub>Drafted with an AI assistant; reviewed and posted by me.</sub>"
 
 
 # How long an approval stands: what could not go out within it (a write slot held it, Chief of
@@ -68,11 +71,12 @@ Gate = Callable[[], None]
 # Approving a plan.
 
 
-async def approve(shepherd: Shepherd, step_id: str, choices: dict) -> dict:
+async def approve(shepherd: Shepherd, step_id: str, choices: dict, *, itself: bool = False) -> dict:
     """The owner approves a prepared plan (with their edits): one approval wins, its operations
     are journaled, then sent in order. `choices`: `replies` (comment id -> text as edited),
     `resolve` (comment ids to resolve once the fix is on the PR), `choice` (comment id -> post,
-    their-way or leave), `disclosure` (yes or no, for the repository, when not decided yet)."""
+    their-way or leave). `itself`: sent by Chief of Staff on its own, as the owner chose
+    (on_its_own): not the owner's verdict, nothing learned from it."""
     control = shepherd.control
     step = control.step(step_id)
     if not step or step["state"] != PREPARED:
@@ -99,20 +103,7 @@ async def approve(shepherd: Shepherd, step_id: str, choices: dict) -> dict:
             thread["reply"], edited = replies[key].strip(), True
         thread["resolve"] = str(thread["comment"]) in {str(c) for c in choices.get("resolve") or []}
         threads_kept.append(thread)
-    posting = [
-        t for t in threads_kept if t["choice"] == "post" and t["stance"] != "leave" and t["reply"]
-    ]
-    settings = shepherd.store.settings()
-    disclosure = settings.proactive_repos.get(repo) or None
-    decided = disclosure.disclosure if disclosure else ""
-    if posting and not decided:
-        answer = choices.get("disclosure") or ""
-        if answer not in {"yes", "no"}:
-            raise ValueError("Answer first: add a line saying replies are drafted with an AI "
-                             "assistant, in this repository?")  # fmt: skip
-        await save_disclosure(shepherd, repo, answer)
-        decided = answer
-    operations = operations_of(plan, threads_kept, decided == "yes", step)
+    operations = operations_of(plan, threads_kept, step)
     if not operations:
         raise ValueError("Nothing in it would be published.")
     login = await shepherd.runtime.github.acting_login(repo)
@@ -124,22 +115,98 @@ async def approve(shepherd: Shepherd, step_id: str, choices: dict) -> dict:
     )  # fmt: skip
     if why:
         raise ValueError(f"Not published: {why}.")
-    control.move_step(step_id, APPLYING, plan={**plan, "threads": threads_kept})
-    control.verdict(step, "approved-edited" if edited else "approved")
-    learn_edits(shepherd, step, plan, threads_kept)
+    kept = {**plan, "threads": threads_kept}
+    if itself:
+        kept["itself"] = True
+    control.move_step(step_id, APPLYING, plan=kept)
+    if itself:
+        control.verdict(step, "itself")
+    else:
+        control.verdict(step, "approved-edited" if edited else "approved")
+        learn_edits(shepherd, step, plan, threads_kept)
     shepherd.runtime.background(dispatch(shepherd, step_id))
     shepherd.publish_task(step)
     return control.step(step_id) or {}
 
 
-async def save_disclosure(shepherd: Shepherd, repo: str, answer: str):
-    from .models import RepositoryChoices
+async def on_its_own(shepherd: Shepherd, step_id: str):
+    """A prepared plan goes out by itself, whole, where the owner chose Automatic for changes and
+    replies on their PRs (prwork.pr_mode): a rerun of CI; a fix whose frozen runs show it works
+    (checked) and that changes no test, CI or check, pushed to the PR's own branch (head_checked:
+    never a default or protected branch, only on top of the commit it was made on); its replies,
+    each reading like the owner, after it (a reply saying it's fixed only once the fix went out:
+    dispatch). Where anything in it can't go by itself, the whole batch waits for the owner's one
+    OK, its row saying why (plan `waits`, or its fix's evidence): someone who can't push to the
+    repository wrote on the PR (their words may have steered it), a reply doesn't read like them,
+    a fix changes tests or checks or isn't shown to work. In
+    Confirm first nothing goes by itself: the plan waits on its card."""
+    from .prwork import pr_mode, publication
+    from .shepherd import repo_number
 
-    store = shepherd.store
-    settings = store.settings()
-    repos = dict(settings.proactive_repos)
-    repos[repo] = (repos.get(repo) or RepositoryChoices()).model_copy(update={"disclosure": answer})
-    store.save_settings(settings.model_copy(update={"proactive_repos": repos}))
+    step = shepherd.control.step(step_id)
+    if not step or step["state"] != PREPARED or not shepherd.active():
+        return
+    plan = step["plan"] or {}
+    if plan.get("again"):
+        return  # What an approval too old to send left: the owner's to look at again.
+    kind = plan.get("kind")
+    if kind == "diagnosis":
+        return
+    repo, number = repo_number(step["target"])
+    claim = shepherd.control.claim(step["target"]) or {}
+    author = (claim.get("details") or {}).get("author")
+    if kind == "rerun":
+        # Runs CI again on the same commit: nobody's words in it.
+        own = bool(author) and author in await shepherd.runtime.github.logins()
+        if own and pr_mode(shepherd.store.settings(), "change", own=True) == "automatic":
+            await go(shepherd, step_id)
+        return
+    posting = [
+        t for t in plan.get("threads") or []
+        if t.get("stance") != "leave" and (t.get("reply") or "").strip()
+    ]  # fmt: skip
+    fix = bool(plan.get("h1")) and not plan.get("pushed")
+    mode, why = await publication(
+        shepherd.runtime, repo, number, "change" if fix else "reply",
+        texts=[t["reply"] for t in posting], author=author,
+    )  # fmt: skip
+    if mode != "automatic":
+        if why:
+            waits(shepherd, step, why)
+        return
+    if fix and not (plan.get("change") == ELIGIBLE and checked(plan, step["kind"])):
+        return  # A fix that changes tests or checks, or isn't shown to work: its row says so.
+    await go(shepherd, step_id)
+
+
+async def go(shepherd: Shepherd, step_id: str):
+    try:
+        await approve(shepherd, step_id, {}, itself=True)
+    except ValueError as exc:
+        logger.info("Step %s did not go out by itself: %s", step_id, exc)
+
+
+def waits(shepherd: Shepherd, step: dict, why: str):
+    """Its batch waits for the owner's OK, though they chose Automatic: why, on its row."""
+    plan = step["plan"] or {}
+    if shepherd.control.move_step(step["id"], PREPARED, plan={**plan, "waits": why}):
+        shepherd.publish_task(step)
+
+
+def checked(plan: dict, kind: str) -> bool:
+    """A fix's frozen runs show it works, test by test: run by a runner Chief of Staff reads
+    and collected on both commits (not just an exit code), every test that ran before still
+    run, none failing now (none broke, none still fails), none that failed before now skipped
+    or expected to fail, and none whose result isn't shown. For a CI fix, the failure
+    reproduced on the PR's commit: tests that failed there pass with it."""
+    evidence = plan.get("evidence") or {}
+    if evidence.get("void") or evidence.get("holds") is not True:
+        return False
+    if evidence.get("checked") is not True:
+        return False
+    if any(evidence.get(name) for name in ("missing", "skipped", "unsure", "still", "broke")):
+        return False
+    return kind != "fix-ci" or bool(evidence.get("fixed"))
 
 
 def learn_edits(shepherd: Shepherd, step: dict, plan: dict, threads: list[dict]):
@@ -161,7 +228,7 @@ def learn_edits(shepherd: Shepherd, step: dict, plan: dict, threads: list[dict])
         )
 
 
-def operations_of(plan: dict, threads: list[dict], disclose: bool, step: dict) -> list[dict]:
+def operations_of(plan: dict, threads: list[dict], step: dict) -> list[dict]:
     """The plan's operations, in order: the push, the replies, resolves (only once the fix is on
     the PR, never for an answer or a push-back), the re-request of review (once per round)."""
     repo, number = plan.get("repo"), plan.get("number")
@@ -179,10 +246,12 @@ def operations_of(plan: dict, threads: list[dict], disclose: bool, step: dict) -
     for thread in threads:
         if thread["choice"] != "post" or thread["stance"] == "leave" or not thread["reply"]:
             continue
-        text = thread["reply"] + (DISCLOSURE if disclose else "")
+        # As the owner writes: never a line saying it was drafted with AI. One saying it's fixed
+        # goes only once its fix went out (dispatch).
         operations.append({
             "kind": "reply", "repo": repo, "number": number, "in_reply_to": thread["last"],
-            "thread": thread["thread"], "text": text,
+            "thread": thread["thread"], "text": thread["reply"],
+            **({"fixed": True} if thread["stance"] == "fix" else {}),
         })  # fmt: skip
     for thread in threads:
         if thread.get("resolve") and thread["stance"] == "fix" and plan.get("h1"):
@@ -256,6 +325,11 @@ async def dispatch(shepherd: Shepherd, step_id: str):
         action["kind"] == "push" and action["state"] not in {PLANNED, "sent"}
         for action in control.actions(step_id)
     )
+    # A fix on the PR from this plan (or before it: a plan prepared again after its push).
+    fixed = bool((step["plan"] or {}).get("pushed")) or any(
+        action["kind"] == "push" and action["state"] == "sent"
+        for action in control.actions(step_id)
+    )
     me = asyncio.current_task()
     if me:
         shepherd.sending[step_id] = me
@@ -265,13 +339,18 @@ async def dispatch(shepherd: Shepherd, step_id: str):
             if not pushed and operation["kind"] in {"reply", "resolve", "request-review"}:
                 control.finish(action["id"], "withdrawn", "The fix was not pushed.")
                 continue
+            if operation.get("fixed") and not fixed:
+                # A reply saying it's fixed goes only once its fix went out.
+                control.finish(action["id"], "withdrawn", "No fix went out with it.")
+                continue
             claim = control.claim(step["target"])
             if not claim:
                 control.finish(action["id"], "withdrawn", "The PR is no longer kept moving.")
                 continue
             async with shepherd.lock(step["target"]):
-                if not await send(shepherd, step, action, claim):
-                    pushed = pushed and operation["kind"] != "push"
+                went = await send(shepherd, step, action, claim)
+            if operation["kind"] == "push":
+                pushed, fixed = pushed and went, fixed or went
     finally:
         if me and shepherd.sending.get(step_id) is me:
             shepherd.sending.pop(step_id, None)
@@ -368,7 +447,7 @@ def review_again(shepherd: Shepherd, step: dict, actions: list[dict]) -> dict | 
         if plan.get("kind") == "fix":
             plan["kind"] = "replies"
     threads = [{**t, "choice": t.get("choice") or "post"} for t in plan["threads"]]
-    if not operations_of(plan, threads, False, step):
+    if not operations_of(plan, threads, step):
         return None
     head = plan.get("h1") if pushed else step["h0"]
     again = control.add_step(

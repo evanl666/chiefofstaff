@@ -69,6 +69,25 @@ async def test_a_steps_commands_change_no_branch_or_object_of_the_shared_reposit
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.skipif(not SANDBOX, reason="an OS sandbox: macOS's, or bubblewrap where it runs")
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_its_git_reads_the_shared_repository_where_only_its_paths_are_read(world, fresh):
+    """Copilot's sandbox reads only the paths it is given: the step's git folder borrows the
+    shared repository's configuration and objects, so that repository's git folder is among
+    them (read only), or git refuses to run and the step can't commit its fix."""
+    _runtime, step, policy = await stepping(world, fresh)
+    tree = step["tree"]
+    done = sandboxed(
+        policy, "git status --porcelain && git -c user.name=t -c user.email=t@t commit -q "
+        "--allow-empty -m fix && git log -1 --format=%s", tree, reads_within=world.clone,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().splitlines()[-1] == "fix"
+    # Only its git folder: not the owner's own files there.
+    peek = sandboxed(policy, f"cat {world.clone}/app.py", tree, reads_within=world.clone)
+    assert peek.returncode != 0
+
+
 @pytest.mark.parametrize("fresh", [False, True])
 async def test_its_commit_reaches_the_repository_through_chief_of_staff_once_it_ends(world, fresh):
     """The step's commit is in its own git folder while it runs; at its end Chief of Staff takes

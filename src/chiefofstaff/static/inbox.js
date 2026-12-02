@@ -328,12 +328,12 @@ function renderPanel() {
   for (const node of needs.querySelector(".items").children) withSubject(node, subjectOf.get(node.dataset.key));
   handledLine(needs);
 
-  // Prepared for you (shepherd.py): what was found on the owner's other PRs, between Needs you
-  // and Running; there only while it holds something.
+  // Prepared for you (shepherd.py): PRs the owner reviewed that changed since, and what was found
+  // on the owner's other PRs, between Needs you and Running; there only while it holds something.
   const found = preparedItems();
   let prepared = document.getElementById("prepared");
   if (found.length) {
-    prepared ||= fold("prepared", "Prepared for you", { help: "Your other open PRs that need something: hand one to a worker, which prepares its fix for your approval" });
+    prepared ||= fold("prepared", "Prepared for you", { help: "PRs you reviewed that changed since, and your other open PRs that need something" });
     fill(prepared, found, editing, { words: "" });
   } else prepared = null;
 
@@ -448,8 +448,8 @@ function handledLine(needs) {
       el("span", { class: "handled-text", text: entry.status === "undone" ? `${entry.text} (undone)` : entry.text, title: `Handled ${clock(entry.created_at)}` }),
       // About something written before (messages left from before a start, E125): when.
       entry.at ? el("time", { text: writtenAt(entry.at), title: `Handled ${clock(entry.created_at)}` }) : el("time", { text: ago(entry.created_at) }),
-      // What it is about, where it is (a reply sent for the owner: in Slack).
-      /^https:\/\//.test(entry.link || "") ? el("a", { class: "link quiet", href: entry.link, target: "_blank", rel: "noreferrer", text: "Open in Slack ↗" }) : null,
+      // What it is about, where it is (a reply sent for the owner: in Slack, or on GitHub).
+      /^https:\/\//.test(entry.link || "") ? el("a", { class: "link quiet", href: entry.link, target: "_blank", rel: "noreferrer", text: /^https:\/\/github\.com\//.test(entry.link) ? "Open on GitHub ↗" : "Open in Slack ↗" }) : null,
       // An Autopilot run: its record.
       /^#autopilot/.test(entry.link || "") ? el("button", { type: "button", class: "link quiet", text: "Open", onclick: () => openAutopilotLink(entry.link) }) : null,
       undo,

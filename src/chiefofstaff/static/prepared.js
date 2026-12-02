@@ -1,8 +1,10 @@
-// Prepared for you (shepherd.py): the owner's PRs kept moving. Three parts, each drawn only while
-// there is something to show: Home's section of what was found on their other PRs (at most three
-// rows, the rest under All found, each with Hand to a worker); on a worker PR's task row, its line
-// and its one action (Fix it, Review fix or Review & post, Resume, Look); and the plan's review,
-// where the owner sees exactly what would be published and approves it.
+// Prepared for you (shepherd.py, Settings → Pull requests): the owner's PRs kept moving. Three
+// parts, each drawn only while there is something to show: Home's section, with the PRs they
+// reviewed that changed since (how many of their comments are addressed, Draft follow-up) and
+// what was found on their other PRs (at most three rows, the rest under All found, each with Fix
+// it); on a worker PR's task row, its line and its one action (Fix it, Review fix or Review &
+// post, Resume, Look); and the plan's review, where the owner sees exactly what would be
+// published and approves it.
 
 import { api, el, toast } from "./dom.js";
 import { parseDiff } from "./diff.js";
@@ -11,28 +13,33 @@ import { loadState, state } from "./state.js";
 import { openSettings } from "./settings.js";
 
 const shepherd = () => state.snapshot?.shepherd || null;
+// Settings → Pull requests: the owner's PRs' fixes and replies go out by themselves, or wait.
+const automatic = () => state.snapshot?.settings?.pr_changes === "automatic";
+const goesOut = () => (automatic() ? "a checked fix is pushed" : "the fix waits for your OK");
 
 // Home: what was found on the owner's other PRs, between Needs you and Running. Null (and no
 // section) when there is nothing to show.
 let showingAll = false;
 export function preparedView() {
   const found = shepherd()?.prepared;
-  if (!shepherd()?.on || !found || !found.rows?.length) return null;
+  if (!shepherd()?.on || !found || !(found.rows?.length || found.followups?.length)) return null;
   return found;
 }
 export function preparedItems() {
   const found = preparedView();
   if (!found) return [];
+  const follow = (found.followups || []).map((item) => ({ key: `followup:${item.target}:${item.head}:${item.what}:${item.drafting || ""}`, build: () => followupRow(item) }));
   if (showingAll) {
     return [
+      ...follow,
       ...found.all.map((item) => ({ key: `found:${item.target}:${item.why || item.what}`, build: () => foundRow(item) })),
       { key: `found-foot:${found.read}`, build: () => allFoot(found) },
     ];
   }
-  const rows = found.rows.map((row) => ({ key: `prepared:${row.target}:${row.what}`, build: () => preparedRow(row) }));
-  const others = found.all.length - found.rows.length;
+  const rows = (found.rows || []).map((row) => ({ key: `prepared:${row.target}:${row.what}`, build: () => preparedRow(row) }));
+  const others = (found.all || []).length - (found.rows || []).length;
   if (others > 0) rows.push({ key: `prepared-more:${others}`, build: () => moreRow(found.more, others) });
-  return rows;
+  return [...follow, ...rows];
 }
 function prLink(item) {
   return el("a", { class: "pr", href: item.url, target: "_blank", rel: "noreferrer", text: item.label, title: `${item.repo}#${item.number} on GitHub` });
@@ -44,11 +51,33 @@ function foundCard(item, rest = "") {
   const line = el("div", { class: "prepared-line" }, el("span", { class: item.why ? "why" : "what", text: item.why || item.what }), el("span", { class: "sep", text: "\u00a0·", "aria-hidden": "true" }), " ", prLink(item));
   const text = el("div", { class: "prepared-text" }, el("div", { class: "prepared-title", text: item.title, title: item.title }), line);
   if (item.why) return el("div", { class: `card prepared-row ${rest}`.trim(), "data-target": item.target }, text);
-  const hand = el("button", { type: "button", class: "text", text: "Hand to a worker", "data-tip": "A worker checks its branch out and keeps it moving: fixes and replies prepared for your approval", onclick: () => handOver(item, hand) });
+  const hand = el("button", { type: "button", class: "text", text: "Fix it", "data-tip": `A worker checks its branch out and fixes it; ${goesOut()}`, "aria-description": `A worker checks out ${item.label} and fixes it; ${goesOut()}`, onclick: () => handOver(item, hand) });
   return el("div", { class: `card prepared-row ${rest}`.trim(), "data-target": item.target }, text, hand);
 }
 const preparedRow = (row) => foundCard(row);
 const foundRow = (item) => foundCard(item, "found");
+// A PR the owner reviewed, with new commits since: how many of their comments are addressed (and
+// the first one that isn't), its link; Draft follow-up hands it to a worker, which checks each
+// comment and drafts the review (posted as Settings → Pull requests says); Dismiss, until its
+// next commits.
+function followupRow(item) {
+  const line = el("div", { class: "prepared-line" }, el("span", { class: "what", text: item.what }), el("span", { class: "sep", text: "\u00a0·", "aria-hidden": "true" }), " ", prLink(item));
+  const text = el("div", { class: "prepared-text" }, el("div", { class: "prepared-title", text: item.title, title: item.title }), line);
+  const draft = el("button", { type: "button", class: "text", text: item.drafting ? "Drafting…" : "Draft follow-up", disabled: Boolean(item.drafting), "data-tip": "A worker checks each of your comments against the new commits and drafts your follow-up review", "aria-description": `A worker drafts your follow-up review of ${item.label}`, onclick: () => followUp(item, draft) });
+  const dismiss = el("button", { type: "button", class: "link quiet", text: "Dismiss", "aria-label": `Dismiss ${item.label} until its next commits`, onclick: () => followUp(item, dismiss, "dismiss") });
+  return el("div", { class: "card prepared-row followup", "data-target": item.target }, text, el("div", { class: "prepared-actions" }, draft, item.drafting ? "" : dismiss));
+}
+async function followUp(item, button, action = "followup") {
+  button.disabled = true;
+  try {
+    await shepherdAction(item.target, action);
+    if (action === "followup") toast(`A worker is drafting your follow-up review of ${item.label}.`);
+    await loadState();
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, "attention");
+  }
+}
 function moreRow(more, others) {
   const text = more ? `${more} more · All found…` : "All found…";
   return el("div", { class: "prepared-foot" }, el("button", { type: "button", class: "link quiet", text, "data-tip": `Everything found on your open PRs (${others + (preparedView()?.rows.length || 0)})`, onclick: () => showAll(true) }));
@@ -78,11 +107,11 @@ async function handOver(row, button) {
   button.textContent = "Starting…";
   try {
     await shepherdAction(row.target, "hand");
-    toast(`Handed ${row.label} to a worker.`);
+    toast(`A worker is fixing ${row.label}.`);
     await loadState();
   } catch (error) {
     button.disabled = false;
-    button.textContent = "Hand to a worker";
+    button.textContent = "Fix it";
     toast(error.message, "attention");
   }
 }
@@ -94,15 +123,15 @@ export function shepherdAction(target, action, extra = {}) {
 // What the row's one action does, in words the row says (not only on hover: focus, touch and
 // screen readers get them too): after its line, and in whole once it is unfolded.
 const KEPT_SAYS = {
-  fix: () => "Fix it to have its worker prepare a fix for your approval.",
+  fix: () => `Fix it to have its worker fix it; ${goesOut()}.`,
   review: (label) => (label === "Run it again" ? "Run it again to see why CI failed and approve a new run." : `${label} to see exactly what would be published, and approve it.`),
   resume: () => "Resume to keep it moving.",
   look: () => "Look to see what was tried, and why it stopped.",
 };
 const KEPT_DOES = {
-  fix: "Its worker prepares the fix and checks it; it's charged to today's credits.",
-  review: "Nothing is published until you approve it.",
-  resume: "Its worker looks after it again from its PR as it is now. Fixes still wait for your approval, and merging still needs your Accept of this commit.",
+  fix: () => `Its worker makes the fix and checks it; ${automatic() ? "a checked fix that changes no test or check is pushed, then its replies are posted" : "the fix and its replies wait for your OK"}. It's charged to today's credits.`,
+  review: () => "Nothing of it is published until you approve it: one OK sends it all.",
+  resume: () => "Its worker looks after it again from its PR as it is now. Merging still needs your Accept of this commit.",
 };
 // Its PR, linked: in its line where the line names it, else first.
 function keptPr(kept) {
@@ -122,7 +151,7 @@ export function keptLine(task) {
   if (!kept) return null;
   if (!kept.line && !kept.accept_note) return null;
   const line = el("div", { class: `kept-line${kept.refused ? " refused" : ""}${kept.ended ? " ended" : ""}` }, ...(kept.line ? keptSays(kept) : []), kept.accept_note ? `${kept.line ? " " : ""}${kept.accept_note}` : "");
-  const does = kept.action && KEPT_DOES[kept.action.kind];
+  const does = kept.action && KEPT_DOES[kept.action.kind]?.();
   return does ? el("div", { class: "kept" }, line, el("div", { class: "kept-does", text: does })) : line;
 }
 // The row's one action, or null (refused: today's Ask it to fix… stays the action).
@@ -137,7 +166,7 @@ export function keptButton(task, act) {
     look: () => openJournal(task),
   }[action.kind];
   const tips = {
-    fix: "Prepare a fix in its worker, checked, for your approval (charged to today's credits)",
+    fix: `Fix it in its worker, checked; ${goesOut()} (charged to today's credits)`,
     resume: "Look after it again from its PR as it is now (merging still needs your Accept of this commit)",
     review: "See exactly what would be published, and approve it",
     look: "What was tried, and why it stopped",
@@ -189,11 +218,10 @@ export async function openPlan(stepId, task) {
   const label = task.shepherd?.label || "its PR";
   title.textContent = { fix: `A fix for ${label}`, replies: `Replies on ${label}`, rerun: `Run CI again on ${label}` }[plan.kind] || `Prepared for ${label}`;
   const threads = (plan.threads || []).map(threadView);
-  const disclosure = view.disclosure === "" && threads.some((thread) => thread.posts()) ? disclosureView(view) : null;
-  body.replaceChildren(...[summaryView(plan), evidenceView(plan), findingsView(plan), ...threads.map((thread) => thread.node), disclosure?.node, diffView(plan)].filter(Boolean));
+  body.replaceChildren(...[summaryView(plan), evidenceView(plan), findingsView(plan), ...threads.map((thread) => thread.node), plan.pushed ? null : diffView(plan)].filter(Boolean));
   const posting = () => threads.some((thread) => thread.posts());
   const relabel = () => {
-    go.textContent = plan.kind === "fix" ? (posting() ? "Push & post" : "Push") : PRIMARY[plan.kind] || "Approve";
+    go.textContent = plan.kind === "fix" && !plan.pushed ? (posting() ? "Push & post" : "Push") : PRIMARY[plan.kind] || "Approve";
   };
   relabel();
   for (const thread of threads) thread.onchange = relabel;
@@ -201,13 +229,8 @@ export async function openPlan(stepId, task) {
   if (plan.kind === "rerun") changes.hidden = true;
   go.addEventListener("click", async () => {
     error.textContent = "";
-    const choices = { replies: {}, resolve: [], choice: {}, disclosure: disclosure?.value() || "" };
+    const choices = { replies: {}, resolve: [], choice: {} };
     for (const thread of threads) Object.assign(choices.replies, thread.reply()), Object.assign(choices.choice, thread.choice()), choices.resolve.push(...thread.resolve());
-    if (disclosure && !choices.disclosure && posting()) {
-      error.textContent = "Choose whether replies say they were drafted with an AI assistant.";
-      disclosure.node.querySelector("input")?.focus();
-      return;
-    }
     go.disabled = true;
     try {
       await api(`/api/shepherd/steps/${stepId}`, { method: "POST", body: { action: "approve", ...choices } });
@@ -256,6 +279,7 @@ function evidenceView(plan) {
   if (plan.kind === "rerun") return el("p", { class: "plan-evidence", text: `Its failed jobs run again on ${shortSha(plan.h0 || "")}: nothing changes in the code.`.replace(" on : ", ": ") });
   const evidence = plan.evidence;
   if (!plan.h1) return null;
+  if (plan.pushed) return el("p", { class: "plan-evidence good" }, el("span", { class: "mark", text: "✓", "aria-hidden": "true" }), ` Its fix is on the PR already (${shortSha(plan.h1)}): these replies say what it did.`);
   const checked = evidence?.holds && !evidence.void;
   const words = evidence?.words || "not checked on its own commit";
   return el(
@@ -305,13 +329,6 @@ function threadView(thread) {
     view.onchange();
   });
   return view;
-}
-function disclosureView(view) {
-  const repo = view.target.replace(/^github:/, "").replace(/#\d+$/, "");
-  const yes = el("input", { type: "radio", name: "disclosure", value: "yes" });
-  const no = el("input", { type: "radio", name: "disclosure", value: "no" });
-  const node = el("fieldset", { class: "plan-disclosure" }, el("legend", { text: `In ${repo}, add a line saying replies are drafted with an AI assistant?` }), el("label", { class: "check" }, yes, " Yes"), el("label", { class: "check" }, no, " No"), el("small", { text: "Asked once per repository; change it in Settings." }));
-  return { node, value: () => (yes.checked ? "yes" : no.checked ? "no" : "") };
 }
 function diffView(plan) {
   if (!plan.diff) return null;

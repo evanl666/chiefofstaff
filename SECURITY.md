@@ -196,31 +196,44 @@ Chief](docs/reference.md#sign-ins-the-page-and-send-to-chief).
   can read `launch-url` and the database; Home shows where each item came from. Sandboxed workers
   can't reach it.
 
-## Prepared for you
+## Pull requests
 
-Off by default (Settings → General, *Keep my PRs moving*). On, Chief of Staff prepares fixes and
-replies for your PRs in their worker and publishes only what you approve.
+On by default (Settings → General, *Pull requests*). Chief of Staff fixes failing CI and review
+comments on your PRs in their worker. A PR's fix and its replies are one batch: it waits for your
+one OK (*Confirm first*, the default) or goes out by itself (*Automatic*); reviews of others' PRs
+and follow-ups have their own choice, the same two.
 
-- **The preparing turn is restricted:** always sandboxed, no GitHub host, no `git` or `gh`
-  sign-in, no SSH keys, keychain or registry and cloud credentials, no MCP servers or Slack; the
-  network only for its project's package registries and the hosts you list. Its repository is
-  read-only to it: its commits go to a git folder of its own and Chief of Staff moves the commit
-  in. Before the first fix on a Copilot version, a check (pushes, `gh`, raw connections to
-  GitHub, reading credentials, all expected to fail) must pass.
-- **What goes out is the plan you approved,** journaled before it is sent: a push of exactly
-  the checked commit, only to the PR's own branch and only if it is still at the commit the plan
-  was made on, with hooks off; replies with the text you saw. After a stop, each operation is
-  read back on GitHub before anything is tried again.
-- **A commit nobody explains** pauses the PR until you resume it, and is never merged before you
-  accept it. *Merge when ready* merges only a commit you accepted (or approved fixes on it), once
-  required checks pass and reviews approve, with GitHub's head-commit check.
-- **Only Copilot workers prepare fixes:** Codex has no sandbox for it, and Claude Code's can't
-  keep commands from the macOS keychain.
+- **The fixing turn is restricted:** always sandboxed, no GitHub host, no `git` or `gh` sign-in,
+  no SSH keys, keychain or registry and cloud credentials, no MCP servers or Slack; the network
+  only for its project's package registries. Its repository is read-only to it: its commits go to
+  a git folder of its own and Chief of Staff moves the commit in. Before the first fix on a Copilot
+  version, a check (pushes, `gh`, raw connections to GitHub, reading credentials, all expected to
+  fail) must pass.
+- **Only Chief of Staff publishes,** journaled before it sends, never through a worker's `gh`: a
+  push of exactly the checked commit, only to the PR's own branch and only if it is still at the
+  commit the fix was made on, with hooks off; never to a default or protected branch; the fix
+  before its replies, and a reply saying it's fixed only once the fix went out. By itself
+  (*Automatic*) it pushes only a fix that changes no test, CI or check and whose test runs show it
+  works, test by test (the failing tests fail without it and pass with it, none skipped instead,
+  none that ran gone; only for a test runner whose output it reads), on a PR where only you,
+  people who can push to the repository and its apps wrote: anyone else's words could steer a
+  fix. Any other waits,
+  with its replies, for your approval. After a stop, each operation is read back on GitHub before
+  anything is tried again, so nothing is posted twice.
+- **Words as you:** what goes out by itself (*Automatic*) is checked first: a reply or review that
+  may hold a secret, names a file on this computer or doesn't read like you waits for you, and so
+  does each reply on a PR where someone who can't push to the repository wrote. A worker's reply
+  goes by itself only once its changes are on the PR, and never twice. An approval of
+  someone's PR always waits for you. Nothing is ever merged on its own: *Merge when ready*, per PR,
+  merges only a commit you accepted, with GitHub's head-commit check.
+- **A commit nobody explains** pauses the PR until you resume it.
+- **Only Copilot workers fix PRs:** Codex has no sandbox for it, and Claude Code's can't keep
+  commands from the macOS keychain.
 - **Limits:** the registries a fix can reach accept uploads from anyone with an account, so code
-  that means to could carry the checkout's contents out through them, under its author's
-  account, never yours. A fix changes tests or CI only with your approval of those parts.
+  that means to could carry the checkout's contents out through them, under its author's account,
+  never yours. Its tests may reach this computer's own servers, as a sandboxed worker's do.
 
-More: [Prepared for you, in detail](docs/reference.md#prepared-for-you-in-detail).
+More: [Pull requests, in detail](docs/reference.md#pull-requests-in-detail).
 
 ## Autopilot
 

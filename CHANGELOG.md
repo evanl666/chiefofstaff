@@ -166,6 +166,37 @@ Settings is simpler for a new user.
   (E165/E166) no longer apply. Existing encrypted gist links retain their viewer, expiry and Revoke.
 - Filter Home's Artifacts table by type, status and PR ownership. See GitHub labels, which PRs
   you reviewed and the Jira tickets linked to your work, without syncing a Jira account.
+- **Pull requests, simpler, and on by default.** Settings → General → *Pull requests* replaces
+  *Keep my PRs moving* and its options. When one of your PRs, or one a worker opened for you,
+  fails CI or gets review comments, its worker fixes it and drafts the replies. Never to main,
+  never merging. CI that failed for GitHub's own reasons is run again.
+- **Changes and replies on your PRs: Confirm first or Automatic.** One choice for a PR's fix and
+  its replies, together. Confirm first (the default) shows them on the PR's row, and one OK sends
+  them all, the fix first. Automatic sends them by itself, as you, once the fix's tests show it
+  works: the failing tests fail without it and pass with it, by name, and none is skipped
+  instead. Even then a fix that changes tests or CI, or a PR someone without write access wrote
+  on, waits for your OK, with its replies. A reply saying it's fixed goes only after the fix is
+  on the PR, and never twice. Replies never say they were drafted with AI.
+- **Edit the PR itself.** Change its title or description, add labels or request reviewers.
+  The same publication mode covers the changes and their reply: one confirmation for the plan,
+  or no extra prompt in Automatic. These actions don't give a worker general GitHub write access.
+- When a successful PR create returns no link, the task picks it up only if GitHub confirms one
+  unambiguous match for the repository, head, base and author.
+- **PRs you reviewed.** When new commits come on a PR you reviewed, *Prepared for you* on Home
+  says how many of your comments are addressed ("3 of 4 … 1 not: …"), with *Draft follow-up*.
+- **Review others' PRs in repositories you choose.** List them under *Pull requests*; new or
+  updated PRs there get a review drafted, waiting for your OK (Confirm first) or posted
+  (Automatic). It never approves or merges on its own.
+- **One cap for what it does on its own:** 100 credits a day, shown in *Usage*; reviews and PRs
+  it takes on stop when it's spent. The levels, the credits field, the extra hosts and the
+  per-repository choices are gone from Settings; an earlier version still reads your settings as
+  before. Had it on in 0.1.64? It stays on, at Confirm first (nothing goes out without your OK,
+  as before), and the Router says so once; if you had turned part of it off, it's off until you
+  turn it on.
+- **Fixes go out in more places.** A fix on a private repository on GitHub's free plan was never
+  pushed ("protection unknown"); one made in a fresh copy of the PR (its worker's checkout
+  elsewhere) could run no command at all; and in a worker's worktree git couldn't read the
+  repository it shares, so the fix was never committed. All three work now.
 
 ## 0.1.64 (2026-12-01)
 

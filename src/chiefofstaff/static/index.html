@@ -174,11 +174,24 @@
             <div class="settings-group" id="general-own">
               <h4>On its own</h4>
               <div class="box">
+                <!-- Pull requests (shepherd.py): its switch, what it does in a line, and while it is on its
+                     two choices: changes and replies on the owner's PRs, and others' PRs to review. -->
                 <div class="line-row check-line" id="proactive-line">
-                  <div class="words"><label class="check name"><input id="proactive-box" name="proactive" type="checkbox" aria-describedby="proactive-help proactive-steps" /> Keep my PRs moving</label><small class="help" id="proactive-help"></small><small class="help warn" id="proactive-steps" hidden></small></div>
-                  <div class="control"><button type="button" class="link options" id="prs-options" aria-controls="prs-more" aria-expanded="false" aria-label="Keep my PRs moving: options" hidden>Options</button></div>
+                  <div class="words"><label class="check name"><input id="proactive-box" name="proactive" type="checkbox" aria-describedby="proactive-help proactive-steps" /> Pull requests</label><small class="help" id="proactive-help"></small><small class="help warn" id="proactive-steps" hidden></small></div>
                 </div>
-                <div class="unfold" id="prs-more" hidden></div>
+                <div class="unfold prs-choices" id="prs-more" hidden>
+                  <div class="prs-choice">
+                    <label class="name" for="pr-changes">Changes and replies on your PRs</label>
+                    <select id="pr-changes" name="pr_changes" aria-describedby="pr-changes-help"><option value="confirm">Confirm first</option><option value="automatic">Automatic</option></select>
+                    <small class="help" id="pr-changes-help"></small>
+                  </div>
+                  <div class="prs-choice">
+                    <label class="name" for="pr-review-repos">Also review others' PRs in</label>
+                    <select id="pr-reviews" name="pr_reviews" aria-label="Reviews of others' PRs" aria-describedby="pr-reviews-help"><option value="confirm">Confirm first</option><option value="automatic">Automatic</option></select>
+                    <textarea id="pr-review-repos" name="pr_review_repos" rows="2" placeholder="owner/name or its GitHub link, one per line" aria-describedby="pr-reviews-help"></textarea>
+                    <small class="help" id="pr-reviews-help"></small>
+                  </div>
+                </div>
                 <div class="line-row check-line" id="autopilot-line">
                   <div class="words"><label class="check name"><input id="autopilot-box" name="autopilot" type="checkbox" aria-describedby="autopilot-help" /> Autopilot</label><small class="help" id="autopilot-help"></small></div>
                   <div class="control"><button type="button" class="link options" id="autopilot-options" aria-controls="autopilot-more" aria-expanded="false" aria-label="Autopilot: options" hidden>Options</button></div>

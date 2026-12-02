@@ -46,6 +46,7 @@ from .models import (
 )
 from .peers import TellSession, clip
 from .policy import within
+from .pr_edits import PRUpdate
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
 from .sources.github import NO_ACCESS, diff_lines, snippet
 from .sources.slack import unread_line
@@ -364,7 +365,8 @@ SHEPHERD_FIELD: Any = (
     Field(
         default="",
         description="A PR of the owner's to keep moving (owner/repo#n), when they ask for that: "
-        "its failing CI and review comments are then prepared in this worker for their approval",
+        "its failing CI and review comments are then fixed in this worker, and Chief of Staff "
+        "publishes the fix as the owner chose",
     ),
 )
 
@@ -1672,6 +1674,13 @@ class Tools:
                 self.t_assess_worker,
             ),
             (
+                "propose_pr_update",
+                "Apply or preview a concrete PR metadata update under the owner's PR mode. "
+                "Include any requested completion reply; it is posted only after success.",
+                PRUpdate,
+                self.t_propose_pr_update,
+            ),
+            (
                 "draft_github_review",
                 "Draft a PR review comment. The owner approves it before it is published.",
                 DraftGitHubReview,
@@ -1684,7 +1693,8 @@ class Tools:
             name: define_tool(
                 name,
                 description=description,
-                params_type=leak_proof(params),
+                # PR metadata is literal Markdown, including examples of tool markup.
+                params_type=params if params is PRUpdate else leak_proof(params),
                 handler=self.handler(handler),
                 skip_permission=True,
                 defer="never",
@@ -5958,6 +5968,10 @@ class Tools:
         branches = {branch for branch in branches | {row["branch"] or ""} if branch}
         return bool(branches) and (pull.get("head") or {}).get("ref") in branches
 
+    async def t_propose_pr_update(self, params: PRUpdate, caller: str):
+        self.caller(caller, WORKER)
+        return await self.runtime.pr_edits.propose(caller, params)
+
     async def t_shepherd_result(self, params: ShepherdResult, caller: str):
         self.caller(caller, WORKER)
         if not self.runtime.shepherd.marked(caller):
@@ -6098,6 +6112,18 @@ class Tools:
                 f"- {c.path}:{c.line}: {c.body}" for c in params.comments
             )
         self.runtime.add_message(caller, "draft", shown, {"draft_id": draft["id"], "label": label})
+        author = ((pull.get("user") or {}).get("login") or "").lower()
+        sent, held = await self.runtime.drafts.github_itself(draft, author)
+        if sent:
+            # Automatic (Settings → Pull requests): posted as the owner, no card.
+            return (
+                f"Draft {draft['id']} was posted at once, as the owner: they chose to have these "
+                "go out without their OK. Do not post it again."
+            )
+        if held:
+            draft = self.store.update_draft(draft["id"], outcome=f"Not posted for you: {held}.")
+        else:
+            draft = self.store.draft(draft["id"])
         self.bus.publish("draft", draft)
         self.runtime.drafts.link_reviews()  # A Slack reply that may speak of it waits for it.
         self.runtime.alert(

@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -366,6 +367,8 @@ def with_kind(watch: Any, own: Any) -> Any:
 
 
 ShepherdKind = Literal["fix-ci", "address-review"]
+# Settings → Pull requests: what is published on a PR waits for the owner's OK, or goes by itself.
+PrMode = Literal["confirm", "automatic"]
 Level = Literal["off", "suggest", "prepare"]
 # Hosts GitHub serves from: never reachable from a shepherd step (it has no GitHub write path).
 GITHUB_DOMAINS = ("github.com", "githubusercontent.com", "github.io", "githubassets.com")
@@ -551,23 +554,35 @@ class Settings(StrictModel):
     # that worker's conversation so far (see forks.py): always, since 0.1.65. Kept for an earlier
     # version (its settings model forbids unknown keys), always true (always_fork), as it reads it.
     fork_busy: bool = True
-    # Prepared for you (shepherd.py): Chief of Staff keeps the owner's PRs moving (failing CI
-    # and review comments prepared for their approval, a merge of a head they accepted on PRs
-    # they opt in) and lists what it finds on their other PRs. Off: nothing of it runs or shows.
-    proactive: bool = False
-    # What it looks at while on: PRs the owner's workers made, and the owner's other open PRs in
-    # the repositories they work in.
+    # Pull requests (shepherd.py; Settings → General): Chief of Staff keeps the owner's PRs and
+    # their workers' moving: it fixes failing CI and review comments, and publishes each fix with
+    # its replies as pr_changes says (never to a default branch, never merging). On by default.
+    # Off: nothing of it runs or shows.
+    proactive: bool = True
+    # Kept as an earlier version saved them (it reads them still): this one looks at both kinds
+    # of PRs, always prepares, spends within one cap of its own (shepherd.DAY_CREDITS), never
+    # adds a line saying a reply was drafted with AI, and lets fixes' tests reach this
+    # computer's own servers (as a sandboxed worker's do).
     proactive_worker_prs: bool = True
     proactive_my_prs: bool = True
-    # Each kind's level; a kind not listed is at Suggest.
     proactive_levels: dict[ShepherdKind, Level] = Field(default_factory=dict)
-    # Credits a day for steps nobody clicked (0: none; a click is charged, never held back).
     proactive_budget: float = Field(default=0, ge=0, le=10000)
-    # Package registries and the like that steps may reach (never GitHub's hosts).
+    # Package registries and the like that fixes may reach besides the built-in ones (never
+    # GitHub's hosts). No field in Settings: as saved (an earlier version's Settings set it).
     step_hosts: list[StepHost] = Field(default_factory=list, max_length=30)
     proactive_repos: dict[Repository, RepositoryChoices] = Field(
         default_factory=dict, max_length=200
     )
+    # Changes and replies on the owner's PRs (a fix, an edit of the PR, a reply to a comment),
+    # one decision for each PR's batch (prwork.pr_mode): they wait together on one card for the
+    # owner's OK ("confirm"), or Chief of Staff publishes them itself, as the owner ("automatic";
+    # a fix only once its runs show it works, its reply only after it went out).
+    pr_changes: PrMode = "confirm"
+    # Also review others' PRs, new or updated, in these repositories; the reviews (and a
+    # follow-up of the owner's own review) wait for their OK ("confirm"), or Chief of Staff posts
+    # them ("automatic"). An approval always waits for the owner; nothing is ever merged.
+    pr_review_repos: list[Repository] = Field(default_factory=list, max_length=30)
+    pr_reviews: PrMode = "confirm"
     # Autopilot (autopilot/): while the owner turns it on (Home's button, or a command to the
     # Router), Chief of Staff answers its workers from what the owner said in the page, accepts
     # results it verified itself and starts what waited on them, writing every action down.
@@ -804,6 +819,7 @@ class Settings(StrictModel):
             self.scratch_directory = str(scratch)
         self.github_repos = list(dict.fromkeys(repo.lower() for repo in self.github_repos))
         self.autopilot_repos = list(dict.fromkeys(repo.lower() for repo in self.autopilot_repos))
+        self.pr_review_repos = list(dict.fromkeys(repo.lower() for repo in self.pr_review_repos))
         if self.github_enabled and not self.github_repos:
             raise ValueError("Choose repositories before enabling review-request monitoring.")
         return self
@@ -1035,6 +1051,11 @@ class DraftDecision(StrictModel):
     action: Literal["send", "reject", "choose", "answer", "mark_sent", "revise"]
     # For a form a session showed the owner: field name -> value.
     content: dict[str, str | int | float | bool | list[str]] = Field(default_factory=dict)
+    # Markdown in a PR plan is literal; unlike form answers, its indentation and endings count.
+    pr_text: dict[
+        Literal["title", "body", "reply"],
+        Annotated[str, StringConstraints(strip_whitespace=False, max_length=65536)],
+    ] = Field(default_factory=dict)
     # For a workspace question: the chosen folder, or "" for no project.
     choice: str = Field(default="", max_length=1000)
     text: str = Field(default="", max_length=MAX_DRAFT)
