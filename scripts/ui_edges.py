@@ -6339,18 +6339,38 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     )
     await past.get_by_role("button", name="Show more").click()
     await expect(past.locator(".past-row")).to_have_count(23)
-    # Dismiss (its x) at once; every current team gone: the section is Past teams alone.
+    await context.close()
+
+    # Manual dismissal is a different action: don't expire server-timestamped looks on the
+    # browser clock that just ran eleven minutes ahead.
     for task in runtime.tasks.listed():
         if task["status"] in {"queued", "running", "waiting", "review"}:
             runtime.tasks.move(task["id"], "cancelled")
     runtime.publish_state()
-    dismiss = page.locator("#tasks-teams .team2-wrap.done .dismiss")
-    await expect(dismiss.first).to_be_visible(timeout=10000)
-    while await dismiss.count():
-        await dismiss.first.click()
-        await page.wait_for_timeout(300)
-    await expect(page.locator("#tasks-teams > .items > *")).to_have_count(0, timeout=10000)
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.clock.set_fixed_time(datetime.now(UTC))
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    done = page.locator("#tasks-teams .team2-wrap.done")
+    await expect(done.locator(f'[data-team="{checkout}"]')).to_be_visible(timeout=15000)
+    team_ids = await done.locator(".team2-row").evaluate_all(
+        "rows => rows.map(r => r.dataset.team)"
+    )
+    assert checkout in team_ids
+    for team_id in team_ids:
+        wrap = done.filter(has=page.locator(f'.team2-row[data-team="{team_id}"]'))
+        async with page.expect_response(f"{BASE}/api/teams/{team_id}/dismiss") as posted:
+            await wrap.locator("button.dismiss").click()
+        response = await posted.value
+        assert response.ok and response.request.method == "POST"
+        mark = await response.json()
+        assert mark["dismissed"] and mark["key"] == response.request.post_data_json["key"]
+        await expect(wrap).to_have_count(0)
+    past = page.locator("#tasks-teams .past-teams")
+    await page.reload()
     await expect(past.locator("summary")).to_have_text(re.compile(r"^Past teams · \d+$"))
+    await expect(page.locator("#tasks-teams > .items > *")).to_have_count(0, timeout=10000)
     await page.locator("#tasks-teams").screenshot(path=shots / "past-alone-1280-light.png")
     await context.close()
     log(
