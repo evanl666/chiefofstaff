@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.65 (2026-12-02)
 
 - **A worker waiting for another's answer waits quietly.** One that asked a worker it works with
   and ended its turn to wait (*Waiting for the Build check worker's answer…*) was told *It
