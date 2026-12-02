@@ -217,7 +217,8 @@ async def test_a_ready_made_watch_runs_in_the_demo(tmp_path, programs):
                 if (m["meta"] or {}).get("watch") == "standup"
             ]
         )  # fmt: skip
-        assert note[0]["text"] == demo.DEMO_STANDUP
+        assert "Fixed the flaky login test" in note[0]["text"]
+        assert "Rate limiting on login" in note[0]["text"]
     finally:
         await runtime.stop()
     assert set(programs) <= ITS_OWN, f"the demo ran {sorted(set(programs) - ITS_OWN)}"

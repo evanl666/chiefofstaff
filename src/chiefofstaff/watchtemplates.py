@@ -85,9 +85,11 @@ TEMPLATES = {
             "report",
             "My standup: what I got done since the last one, what is next, and what is blocked",
             at="09:30",
-            hint="Write the owner's standup as they would post it to their team: Done, Next and "
-            "Blocked, a few short first-person lines each (at most 10 lines in all), plain "
-            "words, in the language the owner writes in; leave out a part with nothing in it. "
+            hint="Give report_watch the standup's done and next_steps as short first-person "
+            "lines in the owner's language, without headings or Markdown. Leave text empty. "
+            "Chief of Staff adds Blocked from the open questions and tasks when you hand it in; "
+            "do not infer blockers from task titles or earlier reports. Put any access limit "
+            "in problems. "
             "Use the facts from Chief of Staff's record below and, when gh is here, the "
             "owner's own PRs merged, opened or reviewed since then (gh search prs "
             "--author=@me --updated '>=<day>', gh search prs --reviewed-by=@me …). Do not "
@@ -177,25 +179,102 @@ def report_since(last: float, moment: datetime) -> float:
     return local.timestamp() - (3 if local.weekday() == 0 else 1) * 86400
 
 
-def standup_facts(runtime: Runtime, since: float, until: float) -> str:
-    """What the record says of the owner's work through Chief of Staff since `since`: what
-    finished, what runs now, what waits for them (as Home's Needs you counts it)."""
-    from .digest import finished_tasks, names, needs, waiting_parts
+def standup_work(store: Store, since: float, until: float) -> tuple[list[dict], list[dict]]:
+    from .digest import finished_tasks
     from .store import HELPERS
 
-    store = runtime.store
     finished = finished_tasks(store, since, until)
     running = store.all(
         f"""SELECT id, title FROM tasks WHERE status='running' AND session_id NOT IN ({HELPERS})
         AND session_id IN (SELECT id FROM sessions WHERE role='worker') ORDER BY created_at""",  # noqa: S608
     )
+    return finished, running
+
+
+def standup_facts(runtime: Runtime, since: float, until: float) -> str:
+    """Facts for Done and Next. Questions aren't a task title or a count of cards: Blocked
+    reads the actual asks at publication, not this snapshot."""
+    from .digest import Needs, names, needs, waiting_parts
+
+    finished, running = standup_work(runtime.store, since, until)
+    next_up = Needs(items=[
+        item for item in needs(runtime).items
+        if (item["kind"] == "task" and item["marker"] in {"review", "update"})
+        or (item["kind"] == "card" and item["draft"]["kind"] not in {"question", "decision"})
+        or item["kind"] in {"send", "note"}
+    ])  # fmt: skip
+    return "\n".join(
+        [
+            "Facts from Chief of Staff's record (the owner's work through it) for that time:",
+            f"- Finished: {names(finished, 8) if finished else 'nothing'}",
+            f"- Running now: {names(running, 8) if running else 'nothing'}",
+            "- For the owner to follow up: " + (" · ".join(waiting_parts(next_up)) or "nothing"),
+        ]
+    )
+
+
+def standup_blockers(runtime: Runtime) -> list[str]:
+    """Only asks still live on their card/question and visible under Needs you. Neither a
+    task title nor its old progress says what is still being asked."""
+    from .digest import NEEDS_WORDS, PR_TO_FIX, item_key, needs
+
     found = needs(runtime)
-    lines = [
-        "Facts from Chief of Staff's record (the owner's work through it) for that time:",
-        f"- Finished: {names(finished, 8) if finished else 'nothing'}",
-        f"- Running now: {names(running, 8) if running else 'nothing'}",
-        "- Waiting for the owner: " + (" · ".join(waiting_parts(found)) or "nothing"),
-    ]
-    if failed := found.tasks("failed"):
-        lines.append(f"- Failed: {names(failed, 8)}")
-    return "\n".join(lines)
+    visible = {item_key(item) for item in found.items}
+    live = runtime.ledger.live()
+    live_refs = {ask["ref"] for ask in live}
+    lines = []
+    for item in found.of("card"):
+        card = item["draft"]
+        channel = {"decision": "decision", "question": "ask_user"}.get(card["kind"])
+        if channel and (
+            card["id"] in live_refs or not runtime.ledger.subject_of(channel, card["id"])
+        ):
+            # The current card, not an earlier version one of its workers joined. A filed
+            # ask settled through another card is no longer live, even before delivery ends.
+            lines.append(card["target"].get("question") or card["text"])
+    for ask in live:
+        if (
+            ask["channel"] == "question"
+            and visible.intersection(runtime.ledger.keys(ask))
+            and (question := runtime.asks.owner_question(ask["ref"]))
+        ):
+            lines.append(question["text"])
+    lines.extend(item["question"]["text"] for item in found.of("team"))
+    markers = PR_TO_FIX | {
+        "blocked",
+        "failed",
+        "stopped",
+        "stalled",
+        "check-failed",
+        "runs-unknown",
+    }
+    for item in found.of("task"):
+        if (marker := item["marker"]) in markers:
+            why = "a required task did not finish" if marker == "blocked" else NEEDS_WORDS[marker]
+            lines.append(f"“{item['task']['title']}”: {why}")
+    return lines
+
+
+def standup_text(
+    runtime: Runtime,
+    done: list[str],
+    next_steps: list[str],
+    problems: str,
+) -> str:
+    from .decisions import brief
+
+    labels = {
+        "Chinese": ("已完成", "下一步", "受阻", "说明"),
+        "Japanese": ("完了", "次の予定", "障害", "注記"),
+        "Korean": ("완료", "다음 단계", "차단 요인", "참고"),
+    }.get(runtime.store.get("owner_language") or "", ("Done", "Next", "Blocked", "Note"))
+    sections = []
+    for label, items in zip(labels[:3], (done, next_steps, standup_blockers(runtime)), strict=True):
+        lines = [f"- {brief(item, 400)}" for item in items[:6] if item.strip()]
+        if len(items) > 6:
+            lines.append(f"(+{len(items) - 6})")
+        if lines:
+            sections.append("\n".join([f"{label}:", *lines]))
+    if sections and problems:
+        sections.append(f"{labels[3]}: {problems}")
+    return "\n\n".join(sections)

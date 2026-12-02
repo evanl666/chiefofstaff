@@ -292,7 +292,8 @@ your name:
 - *Unreviewed agent work*: one reminder for each result that has waited over a day for your
   *Accept*. From Chief of Staff's own record, with no model.
 - *Standup*: weekdays at 9:30 AM, or *Run now*. Your standup (Done, Next, Blocked) written for you
-  to post yourself, with *Copy*, from the record and, with `gh`, your own PRs.
+  to post yourself, with *Copy*, from the record and, with `gh`, your own PRs. *Blocked* lists
+  what is still open when the report is ready, not questions you have already answered.
 - *Release readiness*: weekdays at 4:00 PM, or *Run now*. A repository's open PRs with CI and
   reviews, CI on its default branch, and the commits its changelog misses. Needs `gh`.
 - *New issues on your repos*: each new issue or comment by others goes to the Router; a worker

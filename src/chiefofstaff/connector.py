@@ -666,8 +666,17 @@ class ReportWatch(BaseModel):
     text: str = Field(
         default="",
         max_length=8000,
-        description="The report for the owner, in Markdown, short and plain; empty when there "
-        "is nothing to report",
+        description="Release readiness only: the report for the owner in short, plain Markdown",
+    )
+    done: list[str] = Field(
+        default_factory=list,
+        max_length=5,
+        description="Standup only: completed work, one short plain-text line per item",
+    )
+    next_steps: list[str] = Field(
+        default_factory=list,
+        max_length=5,
+        description="Standup only: planned next steps, one short plain-text line per item",
     )
     problems: str = Field(
         default="",
@@ -1459,7 +1468,9 @@ class Connector:
             ]
             if template.id == "standup":
                 lines.append(watchtemplates.standup_facts(self.runtime, since, started))
-            lines.append(prompts.CONNECTOR_REPORT)
+                lines.append(prompts.REPORT_READ_ONLY)
+            else:
+                lines.append(prompts.CONNECTOR_REPORT)
             try:
                 await self.send("report", "\n\n".join(lines), f"{template.name}: {watch.what}")
             except Exception as exc:
@@ -1485,9 +1496,21 @@ class Connector:
         pending = json.loads(self.store.get("watch_report_pending") or "null")
         if not pending:
             raise ValueError("No report was asked for: report_watch answers a Report now job.")
-        self.store.delete("watch_report_pending")
         text, problems = params.text.strip(), " ".join(params.problems.split())[:300]
         key = pending["key"]
+        if pending["template"] == "standup":
+            done, next_steps = params.done, params.next_steps
+            if text and not (done or next_steps):
+                # An older connector handed in prose, including unverified blockers. Keep
+                # the local work without trying to interpret sections in an arbitrary language.
+                since = watchtemplates.report_since(
+                    float(self.store.get(f"watchreportsince:{key}") or 0),
+                    datetime.fromtimestamp(pending["started"], UTC),
+                )
+                work = watchtemplates.standup_work(self.store, since, pending["started"])
+                done, next_steps = ([row["title"] for row in rows[:5]] for rows in work)
+            text = watchtemplates.standup_text(self.runtime, done, next_steps, problems)
+        self.store.delete("watch_report_pending")
         self.store.set(f"watchreportsince:{key}", str(pending["started"]))
         last = json.loads(self.store.get(f"watchreport:{key}") or "{}")
         name = watchtemplates.TEMPLATES[pending["template"]].name

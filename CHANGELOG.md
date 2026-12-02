@@ -5,6 +5,8 @@
 - On a decision card, type an option number to see which choice you are sending. The decision and the worker's instructions use the choice itself, not just the number.
 - Editing Autopilot's daily limit and switching it off in the same save keeps the new limit for next time.
 - A result now says *Criteria not verified* separately from the tests that passed.
+- Standup checks what is still blocked when the report is ready. Answered questions stay out;
+  other open questions remain. New standups copy with plain headings and notes.
 
 ## 0.1.64 (2026-12-01)
 

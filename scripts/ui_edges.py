@@ -17164,8 +17164,9 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await expect(page.locator(".toast", has_text="It is running now.")).to_be_visible()
     await settle(runtime)
     connector = runtime.connector.session()
-    standup_text = "**Done**\n- Shipped the export fix\n\n**Next**\n- Release notes"
-    told = await call_tool(runtime, "report_watch", connector["id"], text=standup_text)
+    told = await call_tool(runtime, "report_watch", connector["id"],
+                           done=["Shipped the export fix"], next_steps=["Release notes"],
+                           problems="Based only on the saved record.")  # fmt: skip
     assert told.text_result_for_llm == "Shown to the owner.", told.text_result_for_llm
     await expect(row.locator(".watch-last")).to_contain_text("Posted to you", timeout=10000)
     # Its turn ends a moment later (here, by hand): Run now is a quiet action again.
@@ -17193,9 +17194,12 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     card = page.locator("#timeline .card.watch-note", has_text="Shipped the export fix")
     await expect(card).to_have_count(1, timeout=10000)
     await expect(card.locator(".head .label")).to_have_text("Standup")
+    await expect(card.locator(".body")).to_contain_text("Note: Based only on the saved record.")
     await card.get_by_role("button", name="Copy").click()
     await expect(page.locator(".toast", has_text="Copied.")).to_be_visible()
-    assert await page.evaluate("navigator.clipboard.readText()") == standup_text
+    copied = await page.evaluate("navigator.clipboard.readText()")
+    assert copied.startswith("Done:\n- Shipped the export fix\n\nNext:\n- Release notes"), copied
+    assert copied.endswith("Note: Based only on the saved record."), copied
     for scheme in ("light", "dark"):
         await page.emulate_media(color_scheme=scheme)
         await card.scroll_into_view_if_needed()
