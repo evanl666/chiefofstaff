@@ -140,9 +140,14 @@ More: [Other coding agents, in detail](docs/reference.md#other-coding-agents-in-
 - **In a delegated thread, only your messages are your words or answers**, told by your Slack
   user id from Slack's own data; anyone else's are context for the worker. What Chief of Staff
   posted as you is never read back as yours.
-- **Replies that go out at once** (in a thread you delegated, with *Reply directly* on) are
-  checked first: one that reads like an assistant or a report, mentions Chief of Staff, looks
-  like it holds a secret, or comes after someone else wrote there waits on its card for your OK.
+- **Nothing goes to someone else as you without your OK.** Every reply to others (the worker's
+  outcome, the line saying it's on it, the Slack session's or the Router's reply) waits on its
+  card until you press *Send*. A worker's write through any Slack MCP server (Chief of Staff's,
+  or one it loads, by name, command or address) is refused whatever its mode, and becomes such a
+  card.
+- **Replies that go out at once** (only in a thread of your own you delegated, with *Reply
+  directly* on) are checked first: one that looks like it holds a secret or names a file of
+  yours, or comes after someone else wrote there, waits on its card for your OK.
 - **Watch only these channels** keeps reading, delegation and posting to those channels and your
   own DM.
 - **Your own DM is the one Slack says is yours** (`conversations.info`, by user id), never one

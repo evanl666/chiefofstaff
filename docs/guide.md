@@ -240,16 +240,19 @@ No Slack app? A watch can read Slack through a tool your agent already has (see
 
 Your 🤖 makes that thread your conversation with Chief of Staff:
 
-- Once a task is on it, it says so in the thread ("Got it, checking why the deploy failed").
+- Once a task is on it, it says so in the thread ("Got it, checking why the deploy failed"); in
+  someone else's thread, that line waits on its card for your *Send* like any reply to them.
 - What the task needs from you is posted there with numbered options and a recommendation. Reply
   "2", the option's words, or your own words ("B1" when several are open). Your answer settles
   the same card Home shows, wherever you answer first.
 - Your later replies need no emoji. Only yours count; others' messages are context for the
   worker. When others are in the thread, questions come to your own DM instead, with a link.
-- The outcome is posted in the thread. It is short and plain to you; what it posts as you to
-  others is in your own Slack style, and a reply that doesn't read like you, may hold a secret,
-  or comes after someone else wrote falls back to a card. A reply to others from a worker that
-  changed code always waits on its card: *Send* posts it in their thread.
+- The outcome is posted in the thread. It is short and plain to you. Nothing goes to someone
+  else as you without your OK: a reply to others is drafted in your own Slack style and waits on
+  its card, and *Send* posts it in their thread. A worker can't post to Slack as you itself, even
+  with a Slack server of its own: what it tried to send becomes such a card. Only in a thread of
+  your own does the reply go out at once (one that may hold a secret, or comes after someone
+  else wrote, falls back to a card).
 
 *Start Chief of Staff's messages with its name* and *Watch only these channels* are in Settings
 → Connections → Slack. More: [Reference → The thread is your

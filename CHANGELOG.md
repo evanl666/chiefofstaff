@@ -6,6 +6,12 @@
   with 🤖 and a worker without Slack access does the work (a code change), its reply to them
   waits on a card with *Send*, which posts it in their thread, as you. It was a *Copy & accept*
   card only, and the outcome never reached them. Nothing goes to them before your *Send*.
+- **Nothing goes to someone else as you without your OK.** In a thread of someone else's you
+  handed over with 🤖, the line saying it's on it and every reply to them, from a worker, the
+  Slack session or the Router, now waits on its card for your *Send*; before, they went out at
+  once. A worker can't post to Slack as you through a Slack server of its own either, whatever
+  its mode: what it tried to send becomes such a card. In a thread of your own, replies still go
+  out at once.
 - **Update stays Update.** *Update* on an outdated Codex (or Claude Code), clicked while its row
   still said *Checking…*, started a sign-in instead, which signs you out of Codex. It opens the
   update, asked first; and a sign-in you didn't ask for is always asked first.

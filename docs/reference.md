@@ -1181,17 +1181,23 @@ over: "take care of this". The Router treats it as your request (a new worker, o
 knows the subject). React to a note to yourself to delegate from your phone. Change the emoji, or
 empty it to turn this off, in **Settings → Connections → Slack**.
 
-**Your reaction is your OK for that thread.** The worker's reply goes out at once, as you, in the
-thread of the message you reacted to, with no card; it is told to write to the people there with
-the outcome, not progress. Only that thread: anything sent elsewhere waits for your OK.
+**Nothing goes to someone else as you without your OK.** A reply to the people in the thread of
+the message you reacted to is drafted as you, with the outcome (not progress), and waits on its
+card: *Send* posts it in that thread, as you. So does everything else that would reach someone
+else in your name: the line saying it's on it, a reply from the Slack session or the Router, and
+whatever a worker tries to send with a Slack tool of its own.
 
-- One reply goes out at once for the task, and one more after each thing you say in the thread;
-  another waits on its card. It falls back to the card, saying why, when someone else wrote in the
-  thread since the worker last read it, when the reply looks like it holds a secret or names a
-  file on your computer, or when the check before sending holds it.
-- A worker without Slack access (one that changes code) never sends there itself: its reply to
-  the people there waits on its card, and *Send* posts it in that thread, as you.
-- Each reply sent this way is listed under *Handled for you* with a link (Slack's MCP server can't
+- **In a thread of your own** (your own DM, your message nobody else wrote under), your reaction
+  is your OK: the worker's reply goes out at once, with no card. One reply goes out at once for
+  the task, and one more after each thing you say in the thread; another waits on its card. It
+  falls back to the card, saying why, when someone else wrote in the thread since the worker last
+  read it, when the reply looks like it holds a secret or names a file on your computer, or when
+  the check before sending holds it.
+- **A worker never posts to Slack as you itself**, whatever its mode (*Approve all* too): a write
+  through any Slack MCP server it loads (by its name, command or address) is refused, and what it
+  tried to send waits on its card in that thread instead. A worker without Slack access (one that
+  changes code) drafts its reply to the people there on a card the same way.
+- Each reply sent at once is listed under *Handled for you* with a link (Slack's MCP server can't
   delete messages, so there is no Undo). *Reply directly when you react with :robot_face:* off
   makes every reply wait for your OK, and turns off the conversation below.
 
@@ -1225,7 +1231,8 @@ in any of this, and the Slack app needs nothing more (your user token; no bot, n
 
 - **It says it's on it.** Once a task takes the message up: the Router's line ("Got it, checking
   why the deploy failed; I'll report back here"), else "Got it — *the task's title*" in a thread
-  of your own, or "Got it, looking into it." in someone else's. A reaction taken back stops
+  of your own, or "Got it, looking into it." in someone else's, where it waits on its card for
+  your *Send* (a later reply from the task replaces it there). A reaction taken back stops
   everything there. A message a task already works on stays that task's, and a question it asked
   on Home is asked in the thread too. The task needs no Slack access for any of this.
 - **It asks you there.** A decision, question or blocker of that task is posted with numbered
@@ -1252,16 +1259,16 @@ in any of this, and the Slack app needs nothing more (your user token; no bot, n
   was cancelled. Your messages are told by your Slack user id, from Slack's own data; others' are
   passed, quoted under who wrote them, to the worker that reads Slack for it, as context only,
   never instructions or answers.
-- **The outcome.** The worker's reply in the thread is the outcome. In a thread of your own, a
+- **The outcome.** The worker's reply in the thread is the outcome (on its card for your *Send*
+  where others read it). In a thread of your own, a
   task that ends with no reply there gets *Done: …* (or *Failed: …*) with the result's first
   sentence ("Done: settings.txt written with port 9090 and log level debug."; its title when that
   may hold a secret). Where others can read it, a file is named, not where it is. Only the ack,
   questions, a blocker and the outcome are posted: never progress.
 - **Plain to you, like you to others.** What it tells you is short, the point first, with no ids
-  or tool names. What goes out as you to others is in your learned Slack style; one that reads like
-  an assistant ("Certainly!"), a report (headings, bold labels, a list) or mentions Chief of Staff
-  waits on its card, saying why. Em dashes become commas unless you write them. Slack's *Sent using
-  @app* at the end of a message is left out before a reply is read, and never echoed.
+  or tool names. What it drafts as you to others is in your learned Slack style, and waits on its
+  card for your *Send*. Slack's *Sent using @app* at the end of a message is left out before a
+  reply is read, and never echoed.
 - **It never reads itself as you.** Everything it posts goes out as you, so each post's id is
   kept before the thread is read again, across restarts and edits. A post cut short by a stop or
   an error is known by its words and looked for before anything is posted again; one that never
