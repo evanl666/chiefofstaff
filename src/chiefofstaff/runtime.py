@@ -62,7 +62,7 @@ from . import backend as backend_module
 from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
-from .asks import Asks
+from .asks import Asks, answers_question, question_stays
 from .autopilot import Autopilot, origin
 from .backend import (
     CLIENT_NAME,
@@ -11473,10 +11473,15 @@ class Runtime:
                         self.owner_told(row, text, client_id=client_id)
                     return message
         answered: list[dict] = []
+        kept: list[dict] = []
         if row["role"] in {WORKER, SLACK} and clear_questions:
-            # The owner answers what it asked on that task (others' questions stay).
-            answered = self.asks.answered(session_id, about["id"] if about else "", text=text)
-            answered += self.asks.answered(session_id, "", text=text)
+            # The owner answers what it asked on that task (others' questions stay); asking
+            # back, they have not answered it yet: it stays open (as a decision card does).
+            kept = self.asks.asked_back(session_id, about["id"] if about else "", text)
+            kept += self.asks.asked_back(session_id, "", text) if about else []
+            if not kept:
+                answered = self.asks.answered(session_id, about["id"] if about else "", text=text)
+                answered += self.asks.answered(session_id, "", text=text)
         # Waiting on its decision card: what the owner writes it is their answer to it (unless
         # they ask something back: then the card stays, and this is chat).
         decided = (
@@ -11518,6 +11523,8 @@ class Runtime:
             f"({c['target']['question']}) stays open for their decision."
             for c in asked_back
         ]
+        notes += [answers_question(question) for question in answered]
+        notes += [question_stays(question) for question in kept]
         if attachments:
             meta["attachments"] = self.save_attachments(attachments)
             paths = ", ".join(f"{a['path']} ({a['name']})" for a in meta["attachments"])
@@ -11630,7 +11637,7 @@ class Runtime:
             self.forget_go_on_at(session_id)
         if row["role"] == WORKER and tell_router:
             self.owner_told(row, text, message, client_id=client_id)
-        if about and about["status"] == "waiting" and clear_questions and not asked_back:
+        if about and about["status"] == "waiting" and clear_questions and not (asked_back or kept):
             # It has the owner's answer now: it goes on (not "waits for your answer" until its
             # next report).
             self.asks.go_on(about)

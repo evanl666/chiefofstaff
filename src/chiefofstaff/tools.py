@@ -5,11 +5,13 @@ models the model sees.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import hashlib
 import json
 import logging
 import os
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
@@ -895,6 +897,44 @@ def left_out(earlier: str, report: str) -> list[str]:
     said = report.lower()
     missing = sorted(item for item in found if item not in said)
     return missing if len(found) >= 6 and len(missing) * 2 > len(found) else []
+
+
+# A line that is only markup (a rule, a table's |---|, a bare heading mark) says nothing.
+MARKUP_LINE = re.compile(r"[\s|:\-#*>_=`~+]+")
+# What a line states that a rewording keeps: its numbers, links and code.
+LINE_FACTS = re.compile(r"https?://\S+|`[^`\n]+`|\d+(?:[.,:]\d+)*")
+
+
+def restates(earlier: str, report: str) -> tuple[list[str], list[str]] | None:
+    """Whether a report says again a result the owner has: most of its lines are that result's,
+    word for word, most of that result is in it, and no line of it says one of its facts (a
+    number, a link, code) otherwise. The lines it adds, and those of that result it leaves out,
+    as written; None for a result of its own (when unsure: a new result, as before)."""
+
+    def lines(text: str) -> list[tuple[str, str]]:
+        return [
+            (said, raw.strip())
+            for raw in text.splitlines()
+            if (said := " ".join(raw.split()).casefold()) and not MARKUP_LINE.fullmatch(said)
+        ]
+
+    old, new = lines(earlier), lines(report)
+    if not old or not new:
+        return None
+    before, after = {said for said, _ in old}, {said for said, _ in new}
+    kept_new = sum(len(said) for said, _ in new if said in before)
+    kept_old = sum(len(said) for said, _ in old if said in after)
+    if kept_new < 0.75 * sum(len(said) for said, _ in new):
+        return None
+    if kept_old < 0.8 * sum(len(said) for said, _ in old):
+        return None
+    dropped = [(said, raw) for said, raw in old if said not in after]
+    added = [(said, raw) for said, raw in new if said not in before]
+    for said, _ in added:
+        close = difflib.get_close_matches(said, [left for left, _ in dropped], n=1, cutoff=0.75)
+        if close and Counter(LINE_FACTS.findall(close[0])) - Counter(LINE_FACTS.findall(said)):
+            return None  # One of its facts said otherwise (a number corrected): a new result.
+    return [raw for _, raw in added], [raw for _, raw in dropped]
 
 
 def names_pr(text: str, repo: str, number: int) -> bool:
@@ -4432,6 +4472,30 @@ class Tools:
             return asked["kind"] == "owner" and bool(asked["meta"].get("chat"))
         return False
 
+    async def restated(
+        self, caller: str, task: dict, shown: str, chat: bool, changed: bool
+    ) -> tuple[list[str], list[str]] | None:
+        """A done report on finished work the owner (or the Router) wrote to its worker about,
+        its work unchanged since, that says that result again (see restates): what it adds and
+        leaves out; None for a new result."""
+        if not task["result"] or changed:
+            return None
+        if (base := self.states[caller].turn_restated.get(task["id"])) is not None:
+            # It must still be the original result, but additions and omissions are relative
+            # to the version the owner actually has, including earlier updates in this turn.
+            return restates(task["result"], shown) if restates(base, shown) is not None else None
+        reopened = self.store.get(f"reopened:{task['id']}") in {"review", "done"}
+        taken_up = (task["status"] == "running" and reopened) or (
+            chat and task["status"] in {"review", "done"}
+        )
+        if not taken_up or (added := restates(task["result"], shown)) is None:
+            return None
+        if task["status"] == "running" and await self.runtime.task_actions.changed_since_result(
+            task
+        ):
+            return None  # Its checkouts changed since its result: that is a new one.
+        return added
+
     def answers_note(self, caller: str, task: dict) -> bool:
         """Whether its turn answers the Router's note about this task: the last instruction it
         has seen is that note (a restart's note resumes the turn it interrupted)."""
@@ -4650,6 +4714,16 @@ class Tools:
         ):
             # A choice the owner made already, asked again as a question (E152): their decision.
             raise ValueError(said)
+        if (
+            task
+            and row["role"] == WORKER
+            and params.status in {"question", "blocked"}
+            and not peers
+            and (said := self.runtime.asks.answered_already(caller, task, params.summary))
+        ):
+            # The question the owner just answered in words, asked again the same (owner report
+            # 0.1.63: the old card came back): their answer.
+            raise ValueError(said)
         # A done report that asks the owner what its open ask asks, or ends asking them to
         # choose (E152, live D6): held once; reported again, its ask stays open (or is kept).
         done_ask = (
@@ -4808,6 +4882,11 @@ class Tools:
             d["id"] for d in self.store.all("SELECT id FROM drafts WHERE session_id=?", (caller,))
         }
         shown = owner_words(params.summary, drafts)
+        restated = (
+            await self.restated(caller, task, shown, chat, changed)
+            if task and row["role"] == WORKER and params.status == "done"
+            else None
+        )
         reported = self.runtime.add_message(caller, "report", shown, meta)
         if (
             task
@@ -4826,7 +4905,7 @@ class Tools:
             if run and params.changed_code is not None:
                 # What it says it changed, held against its checkouts (see receipts.summarize).
                 self.store.set(f"saidchanged:{run['id']}", "1" if params.changed_code else "0")
-        settled = chat_news = False
+        settled = chat_news = said_again = again = False
         if task:
             # It reports on it: whatever it says next (a question, say), it is not "stopped".
             if not answer:
@@ -4870,6 +4949,48 @@ class Tools:
                 if not (unchanged and self.checking_back(caller, task)):
                     self.runtime.task_actions.news(task["id"], params.summary)
                 task = self.tasks.update(task["id"], progress=params.summary[:6000])
+            elif params.status == "done" and restated is not None:
+                # Its result said again after the owner (or the Router) wrote to it about it,
+                # its work unchanged (owner report 0.1.63: "merge the pr" brought the old report
+                # back as a new one to accept): no new result. It reads as said now, back where
+                # it was; each addition is news, not announced again on an identical report.
+                actions = self.runtime.task_actions
+                added, dropped = restated
+                turn = self.states[caller].turn_restated
+                again = task["id"] in turn and not (added or dropped)
+                turn.setdefault(task["id"], task["result"])
+                for mark in ("followup", "morefor", "newresult"):
+                    self.store.delete(f"{mark}:{task['id']}")
+                actions.remember_prs(task["id"], params.summary)
+                if dropped:
+                    # What it leaves out of the result it had is kept with it, not lost.
+                    actions.keep_earlier_result(task, clip_report(shown))
+                undone = self.store.get(f"keepreview:{task['id']}")
+                theirs = bool(undone) and undone == actions.finished_at(task)
+                was = actions.reopened(task["id"])
+                if task["status"] == "running" and was:
+                    task = self.tasks.move(task["id"], was, result=clip_report(shown))
+                else:
+                    task = self.tasks.update(task["id"], result=clip_report(shown))
+                if theirs:
+                    # Theirs to accept (they undid its acceptance for them): still so.
+                    self.store.set(f"keepreview:{task['id']}", actions.finished_at(task))
+                if added or dropped:
+                    # Not read as it is now: not accepted for them before they read it.
+                    self.store.delete(f"read:{task['id']}")
+                if added:
+                    actions.news(task["id"], "\n".join(added))
+                self.store.update_message_meta(reported["id"], {**meta, "told": True})
+                self.runtime.task_actions.publish(task)
+                others = [
+                    other
+                    for other in self.tasks.for_session(caller)
+                    if other["status"] in OPEN and other["id"] != task["id"]
+                ]
+                self.runtime.update_session(
+                    caller, report=params.summary[:4000], status="idle" if others else "done"
+                )
+                said_again = True
             elif (
                 params.status == "done"
                 and task["status"] == "review"
@@ -5063,6 +5184,31 @@ class Tools:
             self.runtime.background(self.runtime.task_actions.learn_pr_titles(params.summary))
         if row["role"] == WORKER:
             self.runtime.watchdog.save(caller, nudges=0)
+        if said_again and task and again:
+            return (
+                f"Task {task['id']}'s result is updated as you said it again; the owner was "
+                "told what is new once, in this turn: nothing more is shown to them."
+            )
+        if said_again and task:
+            added = "\n".join(restated[0] if restated else [])
+            if added and chat:
+                if not self.runtime.workers.asked_on_home(caller):
+                    self.runtime.report_on_home(row, task, "answer", added)
+            elif added:
+                await self.runtime.tell_router(row, "answer", added, task)
+            self.runtime.background(
+                self.runtime.task_actions.collect_evidence(task["id"], keep_stale=True)
+            )
+            what = (
+                f"What it adds is news on its card: “{clip(added, 200).rstrip('.')}”."
+                if added
+                else "It adds nothing, so nothing new is shown."
+            )
+            return (
+                f"Not a new result: this report says again task {task['id']}'s result, which "
+                f"the owner has, so it is not shown to them again. {what} Answer what they ask "
+                "in your reply; report the task's result again only when its work changes."
+            )
         if chat_news and task:
             # A PR it opened as asked shows on the card (what was checked stays as it was).
             self.runtime.background(

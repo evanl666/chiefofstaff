@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import Harness, call_tool, env, settle
@@ -148,6 +149,121 @@ async def test_a_question_back_in_chat_does_not_answer_a_decision_card(harness):
     assert "stays open for their decision" in sent
     await runtime.owner_send(worker["session_id"], "OK, before then.")
     assert harness.store.draft(card["id"])["status"] == "answered"
+
+
+async def test_a_reply_on_its_task_card_answers_its_decision_card_too(harness):
+    """Owner report (0.1.63): answered in words on the worker's own task card (Reply), not on
+    the decision card, the card stayed under Needs you, and its worker, asking again, was told
+    to wait for the answer it had."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Format money")
+    sid, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "ask_decision", sid, question="Symbol before or after?")
+    [card] = harness.store.drafts()
+    await runtime.task_actions.follow_up(task, "Before by default; after is opt-in.")
+    assert harness.store.draft(card["id"])["status"] == "answered"
+    assert runtime.tasks.get(task)["status"] == "running"
+    sent = harness.session(sid).sent[-1]
+    assert "This answers your decision card: Symbol before or after?" in sent
+    again = await call_tool(runtime, "ask_decision", sid, question="Symbol before or after?")
+    assert "decided this already" in again.text_result_for_llm, again.text_result_for_llm
+    assert not harness.store.drafts(), "no card again"
+
+    # A question back there leaves its card for their decision, as in its chat.
+    await call_tool(runtime, "ask_decision", sid, question="Round to cents or keep 3 decimals?",
+                    distinct=True)  # fmt: skip
+    [card] = harness.store.drafts()
+    await runtime.task_actions.follow_up(task, "Before I pick: what does rounding break?")
+    assert harness.store.draft(card["id"])["status"] == "pending", "asked back: it stays"
+    assert runtime.tasks.get(task)["status"] == "waiting"
+    assert "stays open for their decision" in harness.session(sid).sent[-1]
+
+
+async def test_a_question_back_keeps_the_workers_question_open(harness):
+    """A question card closed on any message to its worker, a question back too: the Router
+    heard it as the answer, and the same card came back once its worker asked again."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Landing page")
+    sid, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "report", sid, status="question", summary="Open with the sunrise "
+                    "photo or the city photo?", options=["Sunrise", "City"])  # fmt: skip
+    [question] = runtime.asks.session_questions(sid)
+    await runtime.owner_send(sid, "Is the site live yet?", typed=True)
+    assert [q["id"] for q in runtime.asks.session_questions(sid)] == [question["id"]]
+    assert runtime.tasks.get(task)["status"] == "waiting"
+    sent = harness.session(sid).sent[-1]
+    assert "Is the site live yet?" in sent and "stays open" in sent
+    await runtime.task_actions.follow_up(task, "What do the two photos look like?")
+    assert [q["id"] for q in runtime.asks.session_questions(sid)] == [question["id"]]
+    assert runtime.tasks.get(task)["status"] == "waiting"
+    router = [m["text"] for m in harness.store.messages(harness.router_id)]
+    assert not any("You answered" in text for text in router), router
+    await runtime.owner_send(sid, "The city one.", typed=True)
+    assert not runtime.asks.session_questions(sid)
+    assert runtime.tasks.get(task)["status"] == "running"
+    assert (
+        "This answers your question: Open with the sunrise photo or the city photo?"
+        in (harness.session(sid).sent[-1])
+    )
+
+
+async def test_a_question_answered_on_its_card_asked_again_at_once_gets_that_answer(harness):
+    """Its worker asks the same again right after the owner answered it on its card: their
+    answer, once, with when, not the card again. Review of the fix: a statement in its chat
+    ("FYI the staging deploy is broken") held the next ask as the answer, a broader question
+    counted as the same, and with no time limit."""
+    runtime = await harness.connect()
+    sid = (await spawn(runtime, harness.router_id, "Landing page"))["session_id"]
+    asked = "Which headline should the landing page use?"
+    await call_tool(runtime, "report", sid, status="question", summary=asked)
+    await runtime.owner_send(sid, "FYI the staging deploy is broken.", typed=True)
+    assert not runtime.asks.session_questions(sid), "closed by their message, as before"
+    again = await call_tool(runtime, "report", sid, status="question", summary=asked)
+    assert again.result_type != "failure", "no answer to it: the card"
+    [question] = runtime.asks.session_questions(sid)
+
+    await runtime.task_actions.answer_question(question["id"], "Something about getting home.")
+    held = await call_tool(runtime, "report", sid, status="question", summary=asked + " ")
+    assert held.result_type == "failure", held.text_result_for_llm
+    said = held.text_result_for_llm
+    assert "getting home" in said and "Work to it" not in said
+    assert datetime.now().astimezone().strftime("%b") in said, "said with its date"
+    assert not runtime.asks.session_questions(sid), "no card again"
+    await call_tool(runtime, "report", sid, status="question", summary=asked)
+    [question] = runtime.asks.session_questions(sid)
+    assert question["text"] == asked, "asked once more: the owner sees it"
+
+    # A broader question, or the same one later on, is the card.
+    await runtime.task_actions.answer_question(question["id"], "That one.")
+    broader = "Which headline and which subtitle should the landing page use?"
+    told = await call_tool(runtime, "report", sid, status="question", summary=broader)
+    assert told.result_type != "failure", told.text_result_for_llm
+    [question] = runtime.asks.session_questions(sid)
+    await runtime.task_actions.answer_question(question["id"], "Keep both.")
+    key = next(iter(runtime.store.items("answeredq:")))
+    kept = json.loads(runtime.store.get(f"answeredq:{key}"))
+    an_hour = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    runtime.store.set(f"answeredq:{key}", json.dumps({**kept, "at": an_hour}))
+    told = await call_tool(runtime, "report", sid, status="question", summary=broader)
+    assert told.result_type != "failure", "an hour on: the card"
+
+
+async def test_a_question_back_that_names_an_option_answers_it(harness):
+    """Review of the fix: "use 9090?" counted as a question back, and left the card open."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Demo port")
+    sid, task = worker["session_id"], worker["task_id"]
+    await call_tool(runtime, "report", sid, status="question", summary="Port 8080 or 9090?",
+                    options=["8080", "9090"])  # fmt: skip
+    await runtime.owner_send(sid, "use 9090?", typed=True)
+    assert not runtime.asks.session_questions(sid)
+    assert runtime.tasks.get(task)["status"] == "running"
+    assert "This answers your question: Port 8080 or 9090?" in harness.session(sid).sent[-1]
+    await call_tool(runtime, "report", sid, status="question", summary="Log level info or debug?",
+                    options=["info", "debug"])  # fmt: skip
+    await runtime.task_actions.follow_up(task, "debug?")
+    assert not runtime.asks.session_questions(sid), "on its task card too"
+    assert runtime.tasks.get(task)["status"] == "running"
 
 
 async def test_claims_on_an_earlier_task_and_a_bad_decision_id(harness):

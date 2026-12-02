@@ -11,6 +11,7 @@ each other.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -88,6 +89,9 @@ class AnswerSession(BaseModel):
     answer: str
 
 
+# How long after the owner answered a question on its card the same question asked again gets
+# that answer instead of the card (Asks.answered_already).
+ANSWER_HELD_MINUTES = 10
 # A message that ends asking something ("before I pick: what does B change?"), whatever closes
 # it (quotes, brackets, an emoji).
 ASKS_BACK = re.compile(r"[?\uff1f][\s\"'\u201d\u2019)\]\u3009\u300b\u300d\u300f\uff09]*\W{0,3}\s*$")
@@ -96,6 +100,40 @@ ASKS_BACK = re.compile(r"[?\uff1f][\s\"'\u201d\u2019)\]\u3009\u300b\u300d\u300f\
 def asks_back(text: str) -> bool:
     """A question back is no answer to a decision or a question."""
     return bool(ASKS_BACK.search(text.strip()))
+
+
+def answers_question(question: dict) -> str:
+    """For the owner's message that answers a worker's question (under Needs you): which."""
+    return f"This answers your question: {clip(' '.join(question['text'].split()), 300)}"
+
+
+def question_stays(question: dict) -> str:
+    """For the owner's question back to a worker that waits on its question: it stays open."""
+    asked = clip(" ".join(question["text"].split()), 300)
+    return (
+        "The owner asks about your question before answering it: answer them in your reply. "
+        f"Your question ({asked}) stays open under Needs you for their answer."
+    )
+
+
+def when(iso: str) -> str:
+    """A moment on this computer, with its date ("on Dec 1 at 10:02")."""
+    try:
+        moment = datetime.fromisoformat(iso).astimezone()
+    except (TypeError, ValueError):
+        return "earlier"
+    return f"on {moment:%b} {moment.day} at {moment:%H:%M}"
+
+
+def same_question(one: str, other: str) -> bool:
+    """The same question in all but spacing, case, punctuation or a word or two (not one that
+    asks more, or about something else)."""
+
+    def plain(text: str) -> str:
+        return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+
+    a, b = plain(one), plain(other)
+    return bool(a) and (a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.9)
 
 
 def clock(iso: str) -> str:
@@ -283,6 +321,7 @@ class Asks:
             return ""
         self.store.set(key, json.dumps(sorted(held | {m["id"] for m in fresh})))
         if answers := [m for m in fresh if m["meta"].get("answers")]:
+            self.answer_given(session_id, task["id"])
             meta = answers[-1]["meta"]
             asked = clip(" ".join(str(meta.get("asked") or "").split()), 300)
             answer = clip(" ".join(str(meta.get("answer") or answers[-1]["text"]).split()), 500)
@@ -379,6 +418,62 @@ class Asks:
             self.closed(session_id, gone, "answered" if by == "owner" else "", text)
             self.runtime.publish_state()
         return gone
+
+    def asked_back(self, session_id: str, task_id: str, text: str) -> list[dict]:
+        """Its questions on that task ("": those with none) that the owner's message asks about
+        instead of answering (a question back, as for a decision card: Decisions.asked_back):
+        they stay open under Needs you for their answer. Not one whose option it names ("use
+        9090?"): that answers it."""
+        if not text.strip() or not asks_back(text):
+            return []
+        named = self.runtime.decisions.named
+        return [
+            question
+            for question in self.session_questions(session_id)
+            if (question.get("task_id") or "") == task_id
+            and not named({"options": [{"choice": o} for o in question["options"]]}, text)
+        ]
+
+    def answer_given_on_card(self, question: dict, answer: str):
+        """The owner answered a worker's question (no options: no decision kept) on its card or
+        where it was asked: asked again at once in the same words, it gets that answer
+        (answered_already)."""
+        session_id = question["id"].split(":", 1)[0]
+        if question.get("options") or not answer.strip():
+            return
+        self.store.set(
+            f"answeredq:{session_id}:{question.get('task_id') or ''}",
+            json.dumps({"text": question["text"], "answer": answer.strip(), "at": now()}),
+        )
+
+    def answer_given(self, session_id: str, task_id: str):
+        """Its worker was given the owner's answer to its question on that task (held_ask): asked
+        again, it is not given it once more (answered_already)."""
+        key = f"answeredq:{session_id}:{task_id}"
+        if found := json.loads(self.store.get(key) or "null"):
+            self.store.set(key, json.dumps({**found, "held": True}))
+
+    def answered_already(self, session_id: str, task: dict, question: str) -> str:
+        """The question the owner just answered on its card (answer_given_on_card), asked
+        again in the same words within ANSWER_HELD_MINUTES: their answer, no card. Once for
+        each answer; when unsure (other words, later), the card."""
+        key = f"answeredq:{session_id}:{task['id']}"
+        found = json.loads(self.store.get(key) or "null")
+        if not found or found.get("held") or not same_question(found["text"], question):
+            return ""
+        try:
+            at = datetime.fromisoformat(found["at"])
+        except (TypeError, ValueError):
+            return ""
+        if datetime.now(UTC) - at > timedelta(minutes=ANSWER_HELD_MINUTES):
+            return ""
+        self.answer_given(session_id, task["id"])
+        answer = clip(" ".join(found["answer"].split()), 500)
+        return (
+            f"Not asked: the owner answered this question {when(found['at'])}: "
+            f"“{answer}”. If their answer does not settle it, or yours is another question, ask "
+            "again: they see it."
+        )
 
     def closed(self, session_id: str, questions: list[dict], how: str, text: str = ""):
         """A session's questions are no longer under Needs you: the Router's notes about them

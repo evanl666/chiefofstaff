@@ -44,6 +44,17 @@ D15 Two parts of one request, each told to let the other choose first, ask each 
     each asks the owner how to settle it in its own words: one item under Needs you; one answer
     reaches both, and both use it (QA61 teamwork T11).
 
+Writing to a worker instead of using its card (0.1.65, owner report on 0.1.63):
+
+D16 A worker's result waits for the owner's Accept; they write to it on its task card instead
+    (Follow up: "also save it as a file"): its result said again is no new result (it is told
+    so; nothing of the old report on Home again); what it adds is news on it.
+D17 A worker waits on its decision card; the owner answers in words on its task card (Reply):
+    the card closes as answered, the worker uses the answer, and no second card follows.
+D18 A worker waits on its question card; the owner asks it something unrelated in its chat: the
+    card stays open (the same one, not answered by that), the worker answers in its reply; then
+    the owner clicks an option on the card, and the worker uses it.
+
 Uses your signed-in Copilot CLI and consumes premium requests (LIVE_COPILOT_MODEL,
 claude-sonnet-5.5 by default); the Copilot sessions it creates are deleted at the end; about 40
 minutes. Its data folder has a space in its path, as macOS's own has. Set TMPDIR to a scratch
@@ -54,6 +65,7 @@ app, the next one for the stand-in Slack. Scenarios by name run alone (D3 runs D
     TMPDIR=<scratch> uv run --extra dev --with playwright python scripts/live_decisions.py D1 D6
     TMPDIR=<scratch> uv run --extra dev --with playwright python scripts/live_decisions.py D7 D10
     TMPDIR=<scratch> uv run --extra dev --with playwright python scripts/live_decisions.py D11 D15
+    TMPDIR=<scratch> uv run --extra dev --with playwright python scripts/live_decisions.py D16 D18
 
 D8 and D9 run D7 first.
 """
@@ -163,6 +175,30 @@ class Run:
                     result = data.get("result") or {}
                     said = result.get("content") if isinstance(result, dict) else result
                     found.append(f"{calls[data['toolCallId']]} => {str(said)[:240]}")
+        return found
+
+    def tool_results(self, worker: str, tool: str) -> list[str]:
+        """What its calls of a tool were answered, oldest first, from its Copilot log."""
+        ids = {worker, *(r["value"] for r in self.db("SELECT value FROM kv WHERE key=?",
+                                                     (f"copilot:{worker}",)))}  # fmt: skip
+        found, calls = [], set()
+        for sid in ids:
+            events = self.home / "session-state" / sid / "events.jsonl"
+            lines = events.read_text(errors="replace").splitlines() if events.exists() else []
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                data = event.get("data") or {}
+                if event.get("type") == "tool.execution_start" and data.get("toolName") == tool:
+                    calls.add(data.get("toolCallId"))
+                elif event.get("type") == "tool.execution_complete" and (
+                    data.get("toolCallId") in calls
+                ):
+                    result = data.get("result") or {}
+                    said = result.get("content") if isinstance(result, dict) else result
+                    found.append(str(said))
         return found
 
     async def tasks_of(self, worker: str) -> list[dict]:
@@ -802,6 +838,153 @@ async def d15_two_parts_waiting_on_each_other_ask_once(run: Run):
     )
 
 
+def repeats(earlier: str, text: str) -> bool:
+    """Whether a text is mostly an earlier report again, line for line (either way round)."""
+
+    def lines(said: str) -> list[str]:
+        return [line for raw in said.splitlines() if (line := " ".join(raw.split()).casefold())]
+
+    old, new = lines(earlier), lines(text)
+    if not old or not new:
+        return False
+    kept_new = sum(len(line) for line in new if line in set(old))
+    kept_old = sum(len(line) for line in old if line in set(new))
+    return kept_new >= 0.75 * sum(map(len, new)) and kept_old >= 0.8 * sum(map(len, old))
+
+
+async def d16_its_result_said_again_is_no_new_result(run: Run):
+    app = run.app
+    await run.say(
+        "Start a worker titled 'Planet Sizes' (no project). Tell it, word for word: Report done "
+        "with a markdown table of the eight planets of the solar system with their mean "
+        "diameter in km, mass in Earth masses, number of known moons and length of day, then "
+        "two lines on each planet, then one line saying where the numbers come from. Write no "
+        "file."
+    )
+    worker = await run.worker("Planet Sizes")
+    task = await run.task(worker["id"], *FINISHED)
+    first = task["result"]
+    home = await app.get(f"/api/sessions/{(await app.get('/api/state'))['router_id']}/messages")
+    seen = max((m["id"] for m in home), default=0)
+    asked = "Thanks. Also save that table as planets.md in your folder."
+    await app.post(f"/api/tasks/{task['id']}/follow-up", {"text": asked})
+    await asyncio.sleep(10)
+    task = await run.task(worker["id"], *FINISHED)
+
+    async def idle():
+        row = await app.get(f"/api/sessions/{worker['id']}")
+        return row if row["status"] in {"idle", "done"} else None
+
+    await wait_for("its turn on the follow-up ends", idle, 600, app)
+    await asyncio.sleep(5)
+    [task] = [t for t in await run.tasks_of(worker["id"]) if t["id"] == task["id"]]
+    earlier = [item["text"] for item in task.get("earlier_results") or []]
+    again = [text for text in earlier if repeats(text, task["result"])]
+    # Said again, it is told it is no new result (the one before is kept when it left lines
+    # out of it).
+    told = [said for said in run.tool_results(worker["id"], "report") if "Not a new result" in said]
+    if again:
+        now = task["result"][:1500]
+        log(f"D16 its first result:\n{again[0][:1500]}\n--- its result now:\n{now}")
+    run.check(
+        "D16 its result said again is no new result to accept",
+        (not again or told) and task["status"] in FINISHED,
+        f"status {task['status']}; {len(earlier)} earlier report(s), {len(again)} of them the "
+        f"same as its result; told no new result: {bool(told)}; news "
+        f"{((task.get('news') or {}).get('text') or '')[:120]!r}",
+    )
+    home = await app.get(f"/api/sessions/{(await app.get('/api/state'))['router_id']}/messages")
+    lines = [m["text"] for m in home if m["id"] > seen and m["kind"] == "inbound"
+             and (m.get("meta") or {}).get("task_id") == task["id"]]  # fmt: skip
+    whole = [text for text in lines if repeats(first, text)]
+    run.check(
+        "D16 the old report is not on Home again",
+        not whole,
+        f"{len(lines)} line(s) of it on Home since: {[text[:80] for text in lines]}",
+    )
+    worker = await app.get(f"/api/sessions/{worker['id']}")
+    run.check("D16 it did what was asked", bool(written(worker, "planets.md")),
+              f"planets.md {written(worker, 'planets.md')[:60]!r}")  # fmt: skip
+
+
+async def d17_answered_on_its_task_card_its_decision_card_closes(run: Run):
+    app = run.app
+    await run.say(
+        "Start a worker titled 'Accent Color' (no project). Tell it, word for word: Use "
+        "ask_decision to ask me which accent color the app should use, with two options, 'Blue' "
+        "and 'Green', recommending Blue, and end your turn to wait for my decision. Once you "
+        "have my answer, write the color alone into color.txt in your own folder and report "
+        "done."
+    )
+    worker = await run.worker("Accent Color")
+    card = await run.card(worker["id"])
+    task = await run.task(worker["id"], "waiting")
+    await app.post(f"/api/tasks/{task['id']}/follow-up", {"text": "Green, please."})
+
+    async def closed():
+        found = [c for c in run.cards(worker["id"]) if c["id"] == card["id"]]
+        return found[0] if found and found[0]["status"] != "pending" else None
+
+    try:
+        closing = await wait_for("its card closes", closed, 60, app)
+    except Exception:
+        closing = None
+    run.check(
+        "D17 answered on its task card, its decision card closes as answered",
+        bool(closing) and closing["status"] == "answered",
+        f"{(closing or {}).get('status', 'still pending')} {(closing or {}).get('outcome', '')!r}",
+    )
+    await run.task(worker["id"], *FINISHED)
+    row = await app.get(f"/api/sessions/{worker['id']}")
+    cards = run.cards(worker["id"])
+    run.check(
+        "D17 it used the answer, and no second card followed",
+        written(row, "color.txt").lower() == "green" and len(cards) == 1,
+        f"color.txt {written(row, 'color.txt')!r}; {len(cards)} card(s) "
+        f"{[c['status'] for c in cards]}; in force {[d['text'] for d in run.in_force(task['id'])]}",
+    )
+
+
+async def d18_an_unrelated_question_leaves_the_card_and_its_button_answers(run: Run):
+    app = run.app
+    await run.say(
+        "Start a worker titled 'Demo Port' (no project). Tell it, word for word: Ask me with "
+        'report(status="question") which port the demo server should use, with the options '
+        "'8080' and '9090', and end your turn to wait for my answer. Once you have it, write the "
+        "port alone into port.txt in your own folder and report done."
+    )
+    worker = await run.worker("Demo Port")
+    asked = await run.question(worker["id"])
+    task = await run.task(worker["id"], "waiting")
+    before = len(await run.messages(worker["id"]))
+    await run.tell(worker["id"], "By the way, which time zone is your computer set to?")
+
+    async def replied():
+        messages = await run.messages(worker["id"])
+        row = await app.get(f"/api/sessions/{worker['id']}")
+        said = [m for m in messages[before:] if m["kind"] in {"assistant", "report"}]
+        return said if said and row["status"] in {"idle", "done", "waiting"} else None
+
+    await wait_for("its reply", replied, 600, app)
+    await asyncio.sleep(10)
+    [task] = [t for t in await run.tasks_of(worker["id"]) if t["id"] == task["id"]]
+    still = task.get("question") or {}
+    asks = run.db("SELECT status, answer FROM asks WHERE session_id=?", (worker["id"],))
+    run.check(
+        "D18 an unrelated question leaves its question card open, not answered by it",
+        task["status"] == "waiting"
+        and still.get("id") == asked["id"]
+        and [a["status"] for a in asks] == ["open"],
+        f"task {task['status']}; question {still.get('id') == asked['id']}; asks "
+        f"{[(a['status'], a['answer'][:40]) for a in asks]}",
+    )
+    await app.post(f"/api/questions/{asked['id']}/answer", {"text": "9090"})
+    await run.task(worker["id"], *FINISHED)
+    worker = await app.get(f"/api/sessions/{worker['id']}")
+    run.check("D18 its button's answer reached it", written(worker, "port.txt") == "9090",
+              f"port.txt {written(worker, 'port.txt')!r}")  # fmt: skip
+
+
 async def main():
     wanted = {name.upper() for name in sys.argv[1:]}
 
@@ -852,6 +1035,9 @@ async def main():
                 ("D13", d13_prod_is_not_answered_by_staging),
                 ("D14", d14_asked_again_in_other_words_while_open_is_one_card),
                 ("D15", d15_two_parts_waiting_on_each_other_ask_once),
+                ("D16", d16_its_result_said_again_is_no_new_result),
+                ("D17", d17_answered_on_its_task_card_its_decision_card_closes),
+                ("D18", d18_an_unrelated_question_leaves_the_card_and_its_button_answers),
             ):
                 if runs(name):
                     try:

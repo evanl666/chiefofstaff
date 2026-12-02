@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlsplit
 
 from . import agents, prompts, receipts, threads
+from .asks import question_stays
 from .backend import stop_background
 from .envelope import TASK_CONTINUED, wrap
 from .models import this_computer as loopback
@@ -4393,6 +4394,7 @@ class TaskActions:
                 session_id, text, clear_questions=False, tell_router=tell_router
             )
             return {"session_id": session_id}
+        self.runtime.asks.answer_given_on_card(question, text)
         if question.get("went_on") or question.get("moved_from"):
             # The worker went on without it, or its work moved to another task: told which
             # question this answers, on its task (or on the task that continues it).
@@ -4572,10 +4574,22 @@ class TaskActions:
             if gone_on(now := self.tasks.get(task_id)):
                 return now
         self.store.delete(f"news:{task_id}")  # Answering it, the owner has seen its news.
-        # (Go on is no answer to what its worker went on without.)
-        self.runtime.asks.answered(
-            task["session_id"], task_id, went_on=not going_on, text="" if going_on else text
+        # Their own words to a task that waits for them (not a card's answer, nor Go on), as in
+        # its chat (Runtime.owner_send): they answer its decision card too; a question back
+        # leaves its question or card open for their answer.
+        words = "" if going_on or changes or question or answers else text.strip()
+        waits = (
+            task["status"] == "waiting" and not self.store.get(f"stopped:{task_id}") and bool(words)
         )
+        asks, decisions = self.runtime.asks, self.runtime.decisions
+        kept = asks.asked_back(task["session_id"], task_id, words) if waits else []
+        asked_back = decisions.asked_back(task["session_id"], task, words) if waits else []
+        decided = await decisions.answered_in_chat(task["session_id"], task, words) if waits else []
+        if not kept:
+            # (Go on is no answer to what its worker went on without.)
+            asks.answered(
+                task["session_id"], task_id, went_on=not going_on, text="" if going_on else text
+            )
         before = task["status"]
         # How it waits (stopped, by whom; asked after its result; a follow-up of finished work),
         # for if this never reaches it.
@@ -4614,6 +4628,8 @@ class TaskActions:
             task = self.tasks.move(task_id, "running", reason="follow-up")
         elif chatted:
             task = self.chat_goes_on(task_id, chatted)
+        elif before == "waiting" and (kept or asked_back):
+            pass  # Asked back: it still waits for their answer.
         elif before == "waiting" and self.store.get(f"askedafter:{task_id}"):
             # Finished work it asked the owner about: answered, it is back where it was. What
             # its worker says next is news on it, unless it changes the task's code from here
@@ -4634,6 +4650,14 @@ class TaskActions:
             )
             shown = f"Changes requested: {text}"
         prompt = wrap("owner", "message", said, task=task_id, reply_in=spoken)
+        notes = [f"This answers your decision card: {c['target']['question']}" for c in decided]
+        notes += [
+            f"The owner asks about your decision card before deciding: answer them. The card "
+            f"({c['target']['question']}) stays open for their decision."
+            for c in asked_back
+        ]
+        notes += [question_stays(found) for found in kept]
+        prompt += "".join("\n\n" + wrap("system", "context", note) for note in notes)
         if answers:
             asked = " ".join((answers.get("text") or "").split())[:1500]
             moved = answers.get("moved_from") or {}
@@ -4678,6 +4702,8 @@ class TaskActions:
             )
         try:
             asked = question or answers
+            if decided and not asked:
+                asked = {"id": decided[0]["id"], "text": decided[0]["target"]["question"]}
             message = await self.delivery.deliver(
                 row["id"],
                 prompt,
