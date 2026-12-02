@@ -285,12 +285,10 @@ class Habits:
                 await asyncio.gather(job, return_exceptions=True)
 
     async def loop(self):
+        # Requests can arrive through the page, Slack or `send`; all are recorded in the store.
+        while not self.owner_asked():  # noqa: ASYNC110
+            await asyncio.sleep(FIRST_REQUEST_EVERY)
         await asyncio.sleep(FIRST_COLLECT_DELAY)
-        if not self.owner_asked():
-            # (Looked at in the store: a request comes in many ways, the page, Slack, `send`.)
-            while not self.owner_asked():  # noqa: ASYNC110
-                await asyncio.sleep(FIRST_REQUEST_EVERY)
-            await asyncio.sleep(FIRST_COLLECT_DELAY)
         while True:
             await self.catch_up()
             await asyncio.sleep(COLLECT_EVERY)

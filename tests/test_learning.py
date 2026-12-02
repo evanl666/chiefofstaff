@@ -1,6 +1,8 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
+import pytest
 from conftest import Harness, call_tool, settle
 
 from chiefofstaff import habits as habits_module
@@ -170,6 +172,37 @@ async def test_a_lessons_evidence_is_quoted_once_and_cut_with_an_ellipsis(harnes
     assert because["owner"].startswith("Run the smoke job before the full one")
 
 
+@pytest.mark.parametrize("asked_at", [0, 90, 150], ids=["restart", "early-request", "late-request"])
+async def test_learning_gives_the_first_request_its_full_grace(tmp_path, monkeypatch, asked_at):
+    harness = Harness(tmp_path / "data")
+    store = harness.store
+    store.create_session("r", "router", "Router", "idle")
+    habits = harness.runtime.habits
+    elapsed = 0
+    delay, poll = habits_module.FIRST_COLLECT_DELAY, habits_module.FIRST_REQUEST_EVERY
+
+    def ask():
+        store.add_message("r", "owner", "Check the build")
+
+    async def sleep(seconds):
+        nonlocal elapsed
+        if elapsed < asked_at <= elapsed + seconds:
+            ask()
+        elapsed += seconds
+        assert elapsed < asked_at + delay + poll, "collection never started"
+
+    async def first_read():
+        raise asyncio.CancelledError
+
+    if asked_at == 0:
+        ask()
+    monkeypatch.setattr(habits_module, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(habits, "catch_up", first_read)
+    with pytest.raises(asyncio.CancelledError):
+        await habits.loop()
+    assert elapsed >= asked_at + delay
+
+
 async def test_nothing_is_read_or_learned_before_the_owners_first_request(tmp_path, monkeypatch):
     """Launch bug bash (NU3, D14; the owner's decision): two minutes after a first start, before
     the owner asked for anything, learning read their past Copilot prompts and *Watch for you*
@@ -180,14 +213,21 @@ async def test_nothing_is_read_or_learned_before_the_owners_first_request(tmp_pa
     monkeypatch.setattr(habits_module, "FIRST_REQUEST_EVERY", 0.05)
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
-    looked: list[float] = []
-    catch_up = runtime.habits.catch_up
 
-    async def counted():
-        looked.append(asyncio.get_running_loop().time())
-        await catch_up()
+    def track(habits):
+        looked: list[float] = []
+        finished = asyncio.Event()
+        catch_up = habits.catch_up
 
-    monkeypatch.setattr(runtime.habits, "catch_up", counted)
+        async def counted():
+            looked.append(asyncio.get_running_loop().time())
+            await catch_up()
+            finished.set()
+
+        monkeypatch.setattr(habits, "catch_up", counted)
+        return looked, finished
+
+    looked, finished = track(runtime.habits)
     try:
         await runtime.habits.start()
         await asyncio.sleep(1)
@@ -195,12 +235,8 @@ async def test_nothing_is_read_or_learned_before_the_owners_first_request(tmp_pa
         assert runtime.connector.session() is None, "no Watch for you session was started"
         asked = asyncio.get_running_loop().time()
         await runtime.owner_send(harness.router_id, "Fix the failing test in acme-calc")
-        for _ in range(100):
-            if looked:
-                break
-            await asyncio.sleep(0.05)
+        await asyncio.wait_for(finished.wait(), 10)
         assert looked and looked[0] - asked >= 0.2, "its first request is given time to start"
-        await settle(runtime)
         assert harness.store.get("words_asked_at"), "then it reads what the owner wrote"
     finally:
         await runtime.habits.stop()
@@ -209,16 +245,11 @@ async def test_nothing_is_read_or_learned_before_the_owners_first_request(tmp_pa
     # A later start where the owner asked before: as ever, after its first delay.
     again = Harness(tmp_path / "data")
     runtime = await again.connect()
-    looked.clear()
-    monkeypatch.setattr(runtime.habits, "catch_up", counted)
+    looked, finished = track(runtime.habits)
     try:
-        started = asyncio.get_running_loop().time()
         await runtime.habits.start()
-        for _ in range(100):
-            if looked:
-                break
-            await asyncio.sleep(0.05)
-        assert looked and looked[0] - started < 0.6
+        await asyncio.wait_for(finished.wait(), 10)
+        assert len(looked) == 1, "the restarted runtime collected without another request"
     finally:
         await runtime.habits.stop()
         await runtime.stop()
