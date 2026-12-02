@@ -67,8 +67,8 @@ SETTINGS_FIELDS |= {
     "send_to_chief", "update_notice", "slack_delegate_reply",
 }  # fmt: skip
 # (With Copilot alone, as here: other agents' fields are made only where one is installed or on.)
-# Prepared for you: its switch in General (its tab's fields come only while it is on).
-SETTINGS_FIELDS |= {"proactive"}
+# Pull requests: its switch, publication choices and optional repositories in General.
+SETTINGS_FIELDS |= {"proactive", "pr_changes", "pr_reviews", "pr_review_repos"}
 # Autopilot: its line in General (its group's fields come only while it is ticked).
 SETTINGS_FIELDS |= {"autopilot"}
 # Slack thread conversations: their line, the header's menu, Watch only these channels.
