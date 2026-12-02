@@ -36,6 +36,20 @@ uv run chiefofstaff --demo          # the whole product, scripted, no accounts
 | `uv run --with playwright python scripts/live_wide.py A\|B\|C\|D\|E\|F\|G\|H` | 90 scenarios of a working day in eight shards (B, E and G one after the other) | Copilot; a GitHub test repository |
 | `uv run python scripts/live_memory.py` | How you write is learned and used; a fixed mistake becomes a check that catches it again | Copilot; macOS or `bwrap` |
 
+For the release differential, pass `--baseline v0.1.64 --tree <clean-git-archive>` and a
+fresh `--out` directory per case. Install browser/test tooling in the **driver**, not either
+side. Run all-off, `--defaults`, `--copilot-alone`, each registered feature off and on, and
+`--keep-on` for each switch. For PR preferences run each `--pr-case confirm|changes|reviews|both`
+both with and without `--keep-on proactive`: these save an explicitly ordered repository list,
+with independent choices for the owner's PRs and for reviews. Only the on cases may read it.
+The verifier derives the launch schema, prompt and settings edits from the baseline, not the
+candidate; older releases' data allowances do not apply. Each case must finish all nine
+snapshots, including Settings' field inventory and Save round trip, and capture all 40
+Home/sidebar screenshots. Settings' visual checks remain in the dedicated UI suites.
+Raw PNGs and DOM remain in each side's directory; `baseline/expected/` also
+renders the new empty Artifacts label using the baseline's actual layout. No pixels are masked
+for this change.
+
 Before a pull request, run what CI runs:
 
 ```bash

@@ -5,7 +5,7 @@ differences the feature declares by name in FEATURES below.
     uv run --with playwright python scripts/differential.py [--feature NAME] [--mode off|on] [--out DIR]
     uv run --with playwright python scripts/differential.py --copilot-alone [--out DIR]
 
---mode off (the default): the baseline (git tag v0.1.52, checked out with `git worktree add` and
+--mode off (the default): the baseline (git tag v0.1.64, cleanly exported from git and
 run in its own `uv run` environment) against this working tree with every registered feature (or
 only --feature) at its off settings, allowing only those features' `allow_off`. The baseline runs
 with those of the settings it has: a feature it shipped with is off on both sides.
@@ -18,6 +18,10 @@ feature's `allow_on` (and its own settings keys). A feature not behind a setting
 feature with a `setup` runs it on both sides, the baseline's too, before the script, when it is
 the one chosen (--feature), allowing its `allow_setup` too (then only): codex_on_claude_never
 compares the baseline with Codex on to this tree with Codex on and Claude never turned on.
+--defaults: both releases at their own feature defaults, with the installed agent stand-ins.
+--pr-case confirm|changes|reviews|both: release comparison with two synthetic repositories
+selected for review and these publication choices automatic (confirm: neither). Use with
+--keep-on proactive to exercise the scan; without it, both choices must persist without a scan.
 --keep-on NAME: any mode (but --copilot-alone) with that feature at its on settings on this
 tree's sides (on by default, as delegate_reply: each mode with it off and on), allowing its
 `allow_on` against the baseline (off mode).
@@ -79,7 +83,7 @@ import base64
 import contextlib
 import dataclasses
 import difflib
-import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -88,6 +92,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -95,9 +100,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import differential_0165 as launch
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(__file__).resolve()
-BASELINE = "v0.1.52"
+BASELINE = launch.BASE
 # DIFFERENTIAL_PORT_BASE moves the ten ports (another checkout's run on the same machine).
 PORT_BASE = int(os.environ.get("DIFFERENTIAL_PORT_BASE", "8810"))
 PORTS = range(PORT_BASE, PORT_BASE + 10)
@@ -2054,6 +2061,10 @@ class Scenario:
         self.periodic.install()
 
     def build(self):
+        if self.spec.get("release_side") and importlib.util.find_spec("claude_agent_sdk"):
+            raise RuntimeError(
+                "The release differential requires clean exports without dev/Claude extras"
+            )
         import chiefofstaff
         from chiefofstaff import machine
         from chiefofstaff.models import Settings
@@ -2417,6 +2428,8 @@ class Side:
 
 def claim_port() -> tuple[int, Any]:
     """A free port of PORTS, held (with the folders named after it) until this process ends."""
+    import fcntl
+
     WORK.mkdir(parents=True, exist_ok=True)
     for port in PORTS:
         lock = (WORK / f"port-{port}.lock").open("w")
@@ -2543,12 +2556,13 @@ def make_run(run: Path, alone: bool = False) -> dict:
     return env
 
 
-async def start_side(side: Side, run: Path, port: int, folder: Path, env: dict):
+async def start_side(side: Side, run: Path, port: int, folder: Path, env: dict, release_side=False):
     spec = {
         "tree": str(side.tree), "run": str(run), "port": port, "settings": side.settings,
         "baseline": side.name == "baseline", "action": side.action, "setup": side.setup,
         "capture": str(folder / "capture.json"), "gh_log": env["DIFFERENTIAL_GH_LOG"],
         "agents_log": env["DIFFERENTIAL_AGENTS_LOG"],
+        "release_side": release_side,
     }  # fmt: skip
     process = await asyncio.create_subprocess_exec(
         "uv", "run", "--quiet", "--with", "time-machine", "python", str(SCRIPT),
@@ -2648,8 +2662,9 @@ HIDE = """(selector) => {
 class Camera:
     """Screenshots and DOM snapshots of one side, with allowed elements left out."""
 
-    def __init__(self, folder: Path, allowances: dict[str, Allow]):
+    def __init__(self, folder: Path, allowances: dict[str, Allow], project_hint=False):
         self.folder = folder
+        self.project_hint = project_hint
         self.elements = {name: a for name, a in allowances.items() if a.element and not a.attribute}
         self.attributes = {name: a for name, a in allowances.items() if a.attribute}
         self.unseen = {name: a for name, a in allowances.items() if not a.pixels}
@@ -2699,6 +2714,26 @@ class Camera:
         path = self.folder / f"{view}-{scheme}.png"
         target = page.locator(selector) if selector else page
         await target.screenshot(path=path, animations="disabled", caret="hide")
+        # Render the *baseline* with just the approved empty label changed. Keep its raw
+        # PNG too. No rectangle is masked: layout, typography and all other pixels still count.
+        if self.project_hint and view.startswith("home-"):
+            hint = page.locator("#tasks-artifacts > p.empty-hint")
+            await hint.evaluate(
+                """(el, [old, next]) => {
+                    if (el.childNodes.length !== 1 || el.firstChild.nodeType !== Node.TEXT_NODE
+                        || el.textContent !== old) throw Error("Unexpected baseline artifact hint");
+                    el.firstChild.data = next;
+                }""",
+                [launch.OLD_EMPTY, launch.NEW_EMPTY],
+            )
+            try:
+                projected = self.folder / "expected"
+                projected.mkdir(exist_ok=True)
+                await target.screenshot(
+                    path=projected / path.name, animations="disabled", caret="hide"
+                )
+            finally:
+                await hint.evaluate("(el, old) => el.firstChild.data = old", launch.OLD_EMPTY)
         if skip and restore:
             await page.evaluate(HIDE, "")
 
@@ -2708,11 +2743,11 @@ async def quiet(page, ms: int = 250, cap: int = 4000):
 
 
 async def photograph(
-    port: int, folder: Path, clock: datetime, allowances: dict[str, Allow]
+    port: int, folder: Path, clock: datetime, allowances: dict[str, Allow], project_hint=False
 ) -> dict:
     from playwright.async_api import async_playwright
 
-    camera = Camera(folder, allowances)
+    camera = Camera(folder, allowances, project_hint)
     requests: set[str] = set()
     errors: list[str] = []
     held: dict = {}
@@ -3044,7 +3079,8 @@ def short(value: Any, limit: int = 160) -> str:
 
 
 def compare(before: Any, after: Any, path: str, found: list[Difference]):
-    if before == after:
+    # Python equates True with 1 (also nested inside dicts/lists); JSON does not.
+    if before == after and json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True):
         return
     if isinstance(before, dict) and isinstance(after, dict):
         for key in before:
@@ -3171,7 +3207,9 @@ async def pixels(before: Path, after: Path, out: Path, page) -> tuple[int, str]:
     return found["count"], f"{width}x{height} px at ({left}, {top}){size}"
 
 
-async def compare_pages(folders: list[Path], doms: list[dict], out: Path) -> list[Difference]:
+async def compare_pages(
+    folders: list[Path], doms: list[dict], out: Path, project_hint=False
+) -> list[Difference]:
     from playwright.async_api import async_playwright
 
     found: list[Difference] = []
@@ -3195,6 +3233,10 @@ async def compare_pages(folders: list[Path], doms: list[dict], out: Path) -> lis
         page = await browser.new_page()
         for name in images:
             a, b = folders[0] / name, folders[1] / name
+            if project_hint and name.startswith("home-") and a.is_file():
+                a = folders[0] / "expected" / name
+                if not a.is_file():
+                    raise ValueError(f"Missing projected baseline screenshot: {a}")
             if not a.exists() or not b.exists():
                 found.append(
                     Difference("pixels", name[:-4], "added" if not a.exists() else "removed")
@@ -3317,7 +3359,12 @@ def report(
 
 
 async def run_sides(
-    sides: list[Side], out: Path, allowances: dict[str, Allow], port: int, alone: bool = False
+    sides: list[Side],
+    out: Path,
+    allowances: dict[str, Allow],
+    port: int,
+    alone: bool = False,
+    launch_contract=False,
 ) -> tuple[list[dict], list[dict], list[Path], Path]:
     # Short, so Send to Chief's socket in its data folder fits (run_folder), its name with a
     # space, as macOS's data folder has one ("Application Support"): every path Chief of
@@ -3331,9 +3378,11 @@ async def run_sides(
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
             env = make_run(run, alone)
-            process, clock, drain = await start_side(side, run, port, folder, env)
+            process, clock, drain = await start_side(side, run, port, folder, env, launch_contract)
             try:
-                page = await photograph(port, folder, clock, allowances)
+                page = await photograph(
+                    port, folder, clock, allowances, launch_contract and side.name == "baseline"
+                )
                 (folder / "page.json").write_text(json.dumps(page, indent=1, ensure_ascii=False))
                 log(f"{side.name}: page looked at ({len(list(folder.glob('*.png')))} screenshots)")
                 process.stdin.write(b"done\n")
@@ -3360,7 +3409,9 @@ async def run_sides(
 TIMED_EVENTS = {"others"}
 
 
-def normalized(capture: dict, page: dict, side: Side, run: Path) -> dict:
+def normalized(capture: dict, page: dict, side: Side, run: Path, launch_contract=False) -> dict:
+    if launch_contract and side.action == "claude_drained":
+        capture = launch.install_identity(capture)
     for step in capture.get("steps", {}).values():
         published = step.get("bus", {})
         for kind in TIMED_EVENTS & set(published):
@@ -3419,6 +3470,19 @@ def baseline_lacks(baseline: str) -> list[str]:
 
 def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
     """The two sides and the differences allowed between them."""
+    if args.defaults and (args.feature or args.keep_on or args.mode != "off" or args.copilot_alone):
+        parser.error("--defaults compares each release at its own defaults")
+    if args.pr_case and (
+        args.feature
+        or args.copilot_alone
+        or args.defaults
+        or args.mode != "off"
+        or args.keep_on not in (None, "proactive")
+        or git("rev-parse", f"{args.baseline}^{{commit}}").strip() != launch.BASE_COMMIT
+    ):
+        parser.error(
+            "--pr-case compares v0.1.64 with a saved PR policy, optionally --keep-on proactive"
+        )
     if args.feature and args.feature not in FEATURES:
         known = ", ".join(FEATURES) or "none yet"
         parser.error(f"no feature {args.feature!r} is registered (registered: {known})")
@@ -3453,6 +3517,8 @@ def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
         title = f"Differential test, Copilot alone: {args.baseline} against {tree}"
         return sides, allowances, title + (f", {keep} on" if keep else "")
     chosen = [args.feature] if args.feature and args.mode == "off" else list(FEATURES)
+    if args.defaults:
+        chosen = []
     chosen += [name for name in lacking if name not in chosen]
     off = {key: value for name in chosen for key, value in FEATURES[name].off.items()}
     fixes = {f"fix: {a.name}": a for a in FIXES + SETTINGS_V2 + AGENTS_ANYWHERE + SIMPLE_SETTINGS}
@@ -3460,6 +3526,13 @@ def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
     if keep in chosen:
         chosen.remove(keep)
     mine = {**off, **FEATURES[keep].on} if keep else off
+    if args.pr_case:
+        mine = {
+            **mine,
+            "pr_changes": "automatic" if args.pr_case in {"changes", "both"} else "confirm",
+            "pr_reviews": "automatic" if args.pr_case in {"reviews", "both"} else "confirm",
+            "pr_review_repos": ["example/second", "example/first"],
+        }
     if args.mode == "off":
         allowances = (
             fixes
@@ -3474,8 +3547,10 @@ def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
             allowances |= {
                 f"{args.feature}: {a.name}": a for a in FEATURES[args.feature].allow_setup
             }
-        title = f"Differential test, off: {args.baseline} against {tree}"
+        title = f"Differential test, {'defaults' if args.defaults else 'off'}: {args.baseline} against {tree}"
         title += f", {', '.join(chosen)} off" if chosen else ""
+        if args.pr_case:
+            title += f", scoped PR policy {args.pr_case}"
         return sides, allowances, title + (f", {keep} on" if keep else "")
     feature = FEATURES[args.feature]
     allowances = fixes | installed | {f"{args.feature}: {a.name}": a for a in feature.allow_on}
@@ -3488,6 +3563,55 @@ def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
     return sides, allowances, title + (f", {keep} on" if keep else "")
 
 
+def compare_data(before, after, allowances, *, launch_contract, sides):
+    def delta(left, right):
+        found = []
+        compare(left, right, "", found)
+        classify(found)
+        return found
+
+    if not launch_contract:
+        raw = delta(before, after)
+        allow(raw, allowances)
+        return raw
+    expected = launch.expected_data(
+        before,
+        upgrade=sides[0].name == "baseline",
+        settings=sides[1].settings,
+        action=sides[1].action,
+        git=git,
+    )
+
+    def signature(d):
+        return d.path, d.kind, json.dumps([d.before, d.after], sort_keys=True)
+
+    declared = {signature(d) for d in delta(before, expected)}
+    matched = [d for d in delta(before, after) if signature(d) in declared]
+    for d in matched:
+        d.allowed = "0.1.65: exact baseline contract"
+    # Required, not merely permitted: a missing change (or changed value on the wrong side
+    # of a mode switch) fails even when the candidate exactly matches the original baseline.
+    return matched + delta(expected, after)
+
+
+def check_launch_capture(capture, page, folder):
+    steps = {*STEPS, "page"}
+    if set(capture["steps"]) != steps or capture["settled"] != dict.fromkeys(steps, True):
+        raise ValueError(f"{folder.name}: incomplete/unsettled scripted steps")
+    if [r["status"] for r in capture["backend"]["owner"]] != [200] * 5:
+        raise ValueError(f"{folder.name}: the five scripted owner actions did not all succeed")
+    if page["errors"]:
+        raise ValueError(f"{folder.name}: browser errors: {page['errors']}")
+    home = {f"home-{w}" for w in WIDTHS}
+    regions = home | {f"{r}-{w}" for r in ("sidebar", "sidebar-external") for w in WIDTHS}
+    regions |= {f"home-{tab}-{w}" for tab in ("chat", "tasks", "needs") for w in (800, 1024)}
+    images = {f"{v}-{s}.png" for v in regions for s in SCHEMES}
+    images |= {f"home-after-settings-{w}-light.png" for w in WIDTHS}
+    missing = (home - page["dom"].keys()) | (images - {p.name for p in folder.glob("*.png")})
+    if missing:
+        raise ValueError(f"{folder.name}: missing required views: {sorted(missing)}")
+
+
 async def differential(
     args, sides: list[Side], allowances: dict[str, Allow], title: str, port: int
 ) -> int:
@@ -3498,28 +3622,63 @@ async def differential(
     started = time.monotonic()
     WORK.mkdir(parents=True, exist_ok=True)
     baseline = sides[0].tree if args.mode == "off" else None
+    launch_contract = git("rev-parse", f"{args.baseline}^{{commit}}").strip() == launch.BASE_COMMIT
+    project_hint = launch_contract and baseline is not None
+    if project_hint:
+        # A stale/foreign directory is never erased if the export cannot claim it.
+        baseline.mkdir()
     try:
-        if baseline:
+        if project_hint:
+            # Do not inherit a release checkout's dev environment, untracked files or .git.
+            with subprocess.Popen(
+                ["git", "archive", launch.BASE_COMMIT], cwd=ROOT, stdout=subprocess.PIPE
+            ) as archive:
+                with tarfile.open(fileobj=archive.stdout, mode="r|") as files:
+                    files.extractall(baseline, filter="data")
+                if archive.wait():
+                    raise RuntimeError("git archive failed for v0.1.64")
+            log(f"baseline: clean git archive of {launch.BASE_COMMIT}")
+        elif baseline:
             drop_worktree(baseline)
             git("worktree", "add", "--detach", "--quiet", str(baseline), args.baseline)
             log(f"baseline: {args.baseline} checked out in {baseline.relative_to(ROOT)}")
         captures, pages, folders, run = await run_sides(
-            sides, out, allowances, port, args.copilot_alone
+            sides, out, allowances, port, args.copilot_alone, launch_contract
         )
     finally:
-        if baseline:
+        if project_hint:
+            shutil.rmtree(baseline, ignore_errors=True)
+        elif baseline:
             drop_worktree(baseline)
+    if launch_contract:
+        for capture, page, folder in zip(captures, pages, folders, strict=True):
+            check_launch_capture(capture, page, folder)
     documents = [
-        normalized(capture, page, side, run)
+        normalized(capture, page, side, run, launch_contract)
         for capture, page, side in zip(captures, pages, sides, strict=True)
     ]
-    differences: list[Difference] = []
-    compare(documents[0]["data"], documents[1]["data"], "", differences)
-    classify(differences)
-    differences += await compare_pages(folders, [d["dom"] for d in documents], out)
-    allow(differences, allowances)
+    differences = compare_data(
+        documents[0]["data"],
+        documents[1]["data"],
+        allowances,
+        launch_contract=launch_contract,
+        sides=sides,
+    )
+    doms = [d["dom"] for d in documents]
+    if project_hint:
+        doms[0] = launch.expected_dom(doms[0])
+    differences += await compare_pages(folders, doms, out, project_hint)
     hidden = sum((Counter(page["hidden"]) for page in pages), Counter())
     lines, failing = report(differences, allowances, hidden, title)
+    if launch_contract:
+        exact = sum(d.allowed == "0.1.65: exact baseline contract" for d in differences)
+        lines.append(
+            f"Release contract: {exact} exact data deltas; account for required edits and compare the rest."
+        )
+    if project_hint:
+        lines.append(
+            "Raw captures retained. Home compared with baseline/expected/: only the empty Artifacts label was replaced."
+        )
     shots = len(list(folders[0].glob("*.png")))
     lines.append(
         f"{'FAILED' if failing else 'PASSED'}: {failing} difference{'s' * (failing != 1)} not "
@@ -3538,6 +3697,14 @@ async def differential(
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--feature", help="a registered feature (off: default all of them)")
+    parser.add_argument(
+        "--defaults", action="store_true", help="leave feature settings at each release's defaults"
+    )
+    parser.add_argument(
+        "--pr-case",
+        choices=("confirm", "changes", "reviews", "both"),
+        help="scoped PR repositories with these publishing choices automatic",
+    )
     parser.add_argument("--mode", choices=("off", "on"), default="off")
     parser.add_argument("--out", type=Path, default=OUT, help=f"default {OUT.relative_to(ROOT)}")
     parser.add_argument("--baseline", default=BASELINE, help=f"git ref (default {BASELINE})")
