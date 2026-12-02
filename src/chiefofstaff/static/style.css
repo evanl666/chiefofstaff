@@ -2045,12 +2045,12 @@ button.receipt.needs { background: var(--amber-soft); color: var(--amber); }
 .artifact-table { table-layout: fixed; border-spacing: 0; width: 100%; font-size: var(--small); }
 .artifact-table th { position: sticky; top: 0; z-index: 1; background: var(--side); color: var(--muted); font-weight: 500; text-align: left; }
 .artifact-table th, .artifact-table td { padding: 4px; vertical-align: middle; }
-.artifact-table .type-col { width: 3.7em; }
+.artifact-table .type-col { width: 4.6em; }
 .artifact-table .status-col { width: 28%; }
-.artifact-table .action-col { width: 2.8em; }
+.artifact-table .action-col { width: 3em; }
 #tasks-artifacts .artifact { background: var(--card, var(--hover)); }
 #tasks-artifacts .artifact td { border-top: 1px solid var(--line); }
-#tasks-artifacts .artifact .a-kind { font: 600 10px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+#tasks-artifacts .artifact .a-kind { font: 600 var(--small) var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
 #tasks-artifacts .artifact .a-name { min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-align: left; text-decoration: none; font-weight: 500; }
 /* A file's name opens it here (a button): a 28px target on the line of a link's. */
 #tasks-artifacts .artifact button.a-name { margin: -4px 0; }
@@ -2062,7 +2062,7 @@ button.receipt.needs { background: var(--amber-soft); color: var(--amber); }
 #tasks-artifacts .artifact.tone-wait .a-status { background: var(--amber-soft); color: var(--amber); }
 #tasks-artifacts .artifact.tone-active .a-status { background: var(--accent-soft); color: var(--accent); }
 #tasks-artifacts .artifact.tone-muted .a-status { color: var(--muted); }
-#tasks-artifacts .artifact .a-hide { min-height: 24px; padding: 0 2px; background: none; color: var(--muted); font-weight: 400; font-size: var(--small); max-width: 100%; white-space: normal; }
+#tasks-artifacts .artifact .a-hide { min-width: 28px; min-height: 28px; padding: 0 2px; background: none; color: var(--muted); font-weight: 400; font-size: var(--small); max-width: 100%; white-space: normal; }
 #tasks-artifacts .artifact .a-hide:hover { color: var(--text); }
 /* Its PR's part, its task (cut to fit) and when: since when always in sight. */
 #tasks-artifacts .artifact .a-meta { display: flex; align-items: baseline; gap: 0 4px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--muted); }

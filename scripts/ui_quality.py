@@ -880,11 +880,9 @@ async def send_views(runtime, browser, quality: Quality):
 
 
 # What the rows of Monitoring and Artifacts were made with before these checks first looked at
-# them (QA round 12): links and chips 18-19 px tall on a row's lines, and Artifacts' 10 px kind
-# label. A change of their own; anything else found there fails.
+# them (QA round 12): links and chips 18-19 px tall on a row's lines.
 KNOWN_ROW_FINDINGS = re.compile(
-    r"^(?:a\.object|a\.chip-link|button\.chip-off|a\.a-name|button\.a-task\.link|"
-    r"button\.a-hide|span\.a-kind) .*(?: is 1[89]px tall| text is 10px)$"
+    r"^(?:a\.object|a\.chip-link|button\.chip-off|a\.a-name|button\.a-task\.link) .* is 1[89]px tall$"
 )
 
 
@@ -1879,7 +1877,9 @@ async def share_views(runtime, browser, quality: Quality):
                 ).input_value()
                 payload, fingerprint = offline.unpack(link)
                 assert offline.unpack(local)[1] == fingerprint and not fake.gists
-                await dialog.get_by_role("button", name="Copy Offline link").click()
+                copy = dialog.get_by_role("button", name="Copy Offline link")
+                await copy.click()
+                await expect(copy).to_have_text("Copied")
                 if await page.evaluate("navigator.clipboard.readText()") != link:
                     quality.failures.append(f"{where}: Copy did not copy the offline link")
                 await page.wait_for_timeout(250)
@@ -2254,14 +2254,13 @@ async def import_views(runtime, browser, quality: Quality):
 
 
 # On Home with worker PRs, what today's rows were made with (a PR's receipt link, 18 px tall)
-# and Artifacts' known findings (KNOWN_ROW_FINDINGS, its 10 px kind label among the sizes): not
+# and Artifacts' known findings (KNOWN_ROW_FINDINGS): not
 # Prepared for you's; anything else found there fails.
 # Home as the views before leave it: also an owner's message sent to one worker in the
 # Router's chat, its "→ worker" line set 2px into its text (since 0.1.12, style.css .msg.owner .to).
 # (The sidebar lists workers only: no team line there since 0.1.57.)
 KNOWN_HOME_FINDINGS = re.compile(
     rf"{KNOWN_ROW_FINDINGS.pattern}|^a\.receipt\.pr\S* .* is 18px tall$"
-    r'|^4 font sizes: .*10px \(span\.a-kind "[^"]+"(?:, span\.a-kind "[^"]+")*\)$'
     r'|^button\.to "→ [^"]*" overlaps div\.text "[^"]*"$'
 )
 

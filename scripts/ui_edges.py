@@ -1406,7 +1406,8 @@ async def round_four(runtime, browser, failures: list[str]):
     runtime.update_session(shipper, status="idle", activity="")
     weekly = await start("Run the weekly embeddings")
     first = runtime.tasks.current(weekly)
-    at = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+    seen = datetime.now(UTC)
+    at = (seen + timedelta(minutes=30)).isoformat()
     runtime.task_actions.set_check_back(first, at, "the Flyte run finishing", "")
     weekly_run = "https://flyte.example.com/console/projects/p/domains/d/executions/weekly42"
     runtime.task_actions.declare_artifacts(
@@ -1476,6 +1477,7 @@ async def round_four(runtime, browser, failures: list[str]):
     runtime.publish_state()
 
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.clock.set_fixed_time(seen)
     page = await context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -1554,8 +1556,8 @@ async def round_four(runtime, browser, failures: list[str]):
     # One list: no groups inside Monitoring (QA E16).
     await expect(monitoring.locator("details")).to_have_count(0)
     later = monitoring.locator(".card.task", has_text="Run the weekly embeddings")
-    await expect(later.locator(".row-line .why")).to_contain_text("the Flyte run finishing")
-    await expect(later.locator(".row-line .why")).to_have_text(re.compile(r"^at "))
+    when = await page.evaluate("at => import('/static/board.js').then(m => m.atTime(at))", at)
+    await expect(later.locator(".row-line .why")).to_have_text(f"{when}: the Flyte run finishing")
     await expect(later.locator(".head .meta")).to_contain_text("Checks back")
     await expect(running.locator(".card.task", has_text="Answer Jingtao")).to_have_count(1)
     weekly_row = running.locator(f'.card.task[data-session="{weekly}"]')
@@ -2498,7 +2500,8 @@ async def round_seven(runtime, browser, failures: list[str]):
     await settle(runtime)
     runtime.publish_state()
 
-    soon = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    evening = datetime.now(UTC).replace(hour=23, minute=30, second=0, microsecond=0)
+    soon = (evening + timedelta(hours=2)).isoformat()
     pr21 = {"label": "acme/app#21", "url": "https://github.com/acme/app/pull/21",
             "state": "OPEN", "checks": "failing", "failing": ["lint"], "title": "Export all rows",
             "review": "CHANGES_REQUESTED", "own": True, "at": stamp}  # fmt: skip
@@ -2524,7 +2527,10 @@ async def round_seven(runtime, browser, failures: list[str]):
             "name": "mock7.html", "status": "draft", "at": stamp}]},
     }  # fmt: skip
 
-    context = await browser.new_context(viewport={"width": 1440, "height": 900})
+    context = await browser.new_context(
+        viewport={"width": 1440, "height": 900}, timezone_id="UTC", locale="en-US"
+    )
+    await context.clock.set_fixed_time(evening)
     page = await context.new_page()
     page.on("pageerror", lambda error: failures.append(str(error)))
     await patch_state(page, patches)
@@ -2604,7 +2610,7 @@ async def round_seven(runtime, browser, failures: list[str]):
     # U-s3: "Checks back" once on a row, the title keeps its room at 352 px.
     later = card("Cache size for app")
     await expect(later.locator(".head .meta")).to_contain_text("Checks back")
-    await expect(later.locator(".row-line .why")).to_have_text(re.compile(r"^at .*the Flyte run$"))
+    await expect(later.locator(".row-line .why")).to_have_text("tomorrow at 1:30 AM: the Flyte run")
     # H9: changes requested wins over failing CI, in every place it is said.
     waits = card("Fix the exporter PR")
     await expect(waits.locator(".row-line .why")).to_have_text("Waiting for changes")
