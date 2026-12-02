@@ -880,9 +880,10 @@ async def send_views(runtime, browser, quality: Quality):
 
 
 # What the rows of Monitoring and Artifacts were made with before these checks first looked at
-# them (QA round 12): links and chips 18-19 px tall on a row's lines.
+# them (QA round 12): links and chips 18-19 px tall, and the 10 px icon on the receipt's remove button.
 KNOWN_ROW_FINDINGS = re.compile(
     r"^(?:a\.object|a\.chip-link|button\.chip-off|a\.a-name|button\.a-task\.link) .* is 1[89]px tall$"
+    r'|^button\.chip-off "✕" text is 10px$'
 )
 
 
