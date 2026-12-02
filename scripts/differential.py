@@ -30,8 +30,9 @@ Each side runs the real web app in a process of its own tree's environment, on a
 (chiefofstaff.scripted) with a fake Slack, a fake `gh`, stand-in `codex` and `claude` CLIs on the
 PATH (each run of them is captured) and a fixed clock (time-machine; time moves only between
 steps). The app's periodic rounds (an asyncio.sleep of PERIODIC seconds or more in
-its code) wait for the script's tick, so they run at the same point on both sides. Sides run one
-after the other in the same folder on the same port (8810-8819, or ten from
+its code) wait for the script's tick, so they run at the same point on both sides. The poll
+for a first owner request can wake between steps; learning's grace period must still elapse.
+Sides run one after the other in the same folder on the same port (8810-8819, or ten from
 DIFFERENTIAL_PORT_BASE), so paths and ports match; that folder is a short one in the system's
 temporary folder (run_folder), so a socket fits in its data directory from any checkout.
 
@@ -1990,31 +1991,37 @@ class Periodic:
     """The app's periodic rounds wait for the script's ticks instead of the wall clock."""
 
     def __init__(self):
-        self.event = asyncio.Event()
-        self.waiting: set = set()
+        self.waiting: dict = {}
         self.real = asyncio.sleep
 
     def install(self):
         def sleep(delay, result=None):
-            caller = sys._getframe(1).f_globals.get("__name__", "")
+            frame = sys._getframe(1)
+            caller = frame.f_globals.get("__name__", "")
             if delay >= PERIODIC and caller.startswith("chiefofstaff."):
+                if caller == "chiefofstaff.habits" and frame.f_code.co_name == "loop":
+                    poll = delay == frame.f_globals.get("FIRST_REQUEST_EVERY")
+                    return self.wait(result, due=time.time() + delay, poll=poll)
                 return self.wait(result)
             return self.real(delay, result)
 
         asyncio.sleep = sleep
 
-    async def wait(self, result):
-        event, task = self.event, asyncio.current_task()
-        self.waiting.add(task)
+    async def wait(self, result, *, due=0, poll=False):
+        task = asyncio.current_task()
+        alarm = asyncio.get_running_loop().create_future()
+        self.waiting[task] = (alarm, due, poll)
         try:
-            await event.wait()
+            await alarm
         finally:
-            self.waiting.discard(task)
+            del self.waiting[task]
         return result
 
-    def tick(self):
-        self.event.set()
-        self.event = asyncio.Event()
+    def tick(self, *, polls_only=False):
+        now = time.time()
+        for alarm, due, poll in self.waiting.values():
+            if (poll or not polls_only) and due <= now and not alarm.done():
+                alarm.set_result(None)
 
 
 class Scenario:
@@ -2375,6 +2382,8 @@ class Scenario:
                     if index:
                         self.clock.shift(timedelta(minutes=STEP_MINUTES))
                     await self.act(client, name)
+                    if name != "tick":
+                        self.periodic.tick(polls_only=True)
                     self.settled[name] = await self.settle()
                     self.steps[name] = await self.snapshot(client)
                     print(f"differential: step {name}", flush=True)

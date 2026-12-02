@@ -1,7 +1,9 @@
 """A permitted release edit must not cover an adjacent, missing or wrong-mode edit."""
 
+import asyncio
 import importlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +15,51 @@ def driver(monkeypatch):
     # A shallow CI checkout need not contain the release tag for these synthetic controls.
     monkeypatch.setattr(module.launch, "schema", lambda *_args: {})
     return module
+
+
+async def test_first_request_poll_does_not_consume_the_collection_tick(driver, monkeypatch):
+    from chiefofstaff.habits import FIRST_COLLECT_DELAY, FIRST_REQUEST_EVERY, Habits
+
+    now, asked = 0, False
+    reads, checks = [], []
+
+    def owner_asked():
+        checks.append(now)
+        return asked
+
+    async def collect():
+        reads.append(now)
+
+    periodic = driver.Periodic()
+    monkeypatch.setattr(driver, "time", SimpleNamespace(time=lambda: now))
+    periodic.install()
+    habits = SimpleNamespace(owner_asked=owner_asked, catch_up=collect)
+    job = asyncio.create_task(Habits.loop(habits))
+    other = asyncio.create_task(periodic.wait(None))
+    try:
+        await periodic.real(0)
+        now = FIRST_REQUEST_EVERY
+        periodic.tick(polls_only=True)
+        await periodic.real(0)
+        assert checks == [0, now] and reads == [] and not other.done()
+        asked = True
+        now += FIRST_REQUEST_EVERY
+        periodic.tick(polls_only=True)
+        await periodic.real(0)
+        assert checks[-1] == now and reads == [] and not other.done()
+        now += FIRST_COLLECT_DELAY - 1
+        periodic.tick()
+        await periodic.real(0)
+        assert reads == [] and other.done()
+        now += 1
+        periodic.tick()
+        await periodic.real(0)
+        assert reads == [now]
+    finally:
+        asyncio.sleep = periodic.real
+        job.cancel()
+        other.cancel()
+        await asyncio.gather(job, other, return_exceptions=True)
 
 
 def baseline():
