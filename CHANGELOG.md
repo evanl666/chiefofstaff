@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.66 (2026-12-02)
+
+- **Home refreshes faster when a worker has many tasks.** Reading Home used to search the
+  same worker's history separately for each task row to find its name and current task.
+  Each refresh now reads them once for those rows; the next refresh still picks up new work.
+- The standalone benchmark for the *Other Copilot sessions* list runs again. It uses the same
+  session classification as the app and no longer depends on importing the runtime first.
+- `chiefofstaff.__version__` reports the installed package version, like the command line,
+  rather than always reporting `0.1.0`.
+
 ## 0.1.65 (2026-12-02)
 
 - **A worker waiting for another's answer waits quietly.** One that asked a worker it works with

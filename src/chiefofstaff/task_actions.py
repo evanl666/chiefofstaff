@@ -16,6 +16,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -68,6 +69,14 @@ class MayHoldWorkError(ValueError):
     be read safely: the owner may open it anyway (`anyway`, the words of that action)."""
 
     anyway = "Open it anyway"
+
+
+@dataclass(frozen=True)
+class TaskWorker:
+    row: dict
+    follows: list[str]
+    title: str
+    working_on: str
 
 
 CHECK_BACK_RETRY_MINUTES = 5
@@ -5146,10 +5155,28 @@ class TaskActions:
                 updates.append({"text": text, "at": row["created_at"]})
         return updates[:PROGRESS_KEPT]
 
-    def view(self, task: dict) -> dict:
+    def worker_for_view(self, session_id: str) -> TaskWorker:
+        row = self.store.find_session(session_id)
+        if not row:
+            return TaskWorker({}, [], "", "")
+        return TaskWorker(
+            row,
+            self.store.follows(session_id),
+            self.runtime.display_title(row),
+            self.runtime.working_on(session_id),
+        )
+
+    def views(self, tasks: list[dict]) -> list[dict]:
+        # A long worker history is the same for all its rows in this synchronous snapshot.
+        workers = {
+            sid: self.worker_for_view(sid) for sid in dict.fromkeys(t["session_id"] for t in tasks)
+        }
+        return [self.view(task, workers[task["session_id"]]) for task in tasks]
+
+    def view(self, task: dict, worker: TaskWorker | None = None) -> dict:
         """A task as the owner's page shows it: its worker's and the Router's words without a
         worker's id (Peers.shown)."""
-        found = self.task_view(task)
+        found = self.task_view(task, worker or self.worker_for_view(task["session_id"]))
         shown = self.runtime.peers.shown
         for key in ("result", "progress", "goal"):
             if isinstance(found.get(key), str):
@@ -5163,9 +5190,8 @@ class TaskActions:
                 found[key] = {**found[key], "text": shown(found[key]["text"])}
         return found
 
-    def task_view(self, task: dict) -> dict:
-        row = self.store.find_session(task["session_id"]) or {}
-        follows = self.store.follows(row["id"]) if row else []
+    def task_view(self, task: dict, worker: TaskWorker) -> dict:
+        row, follows = worker.row, worker.follows
         shown_receipts = self.receipts(task)
         prs = (shown_receipts or {}).get("prs") or []
         for pr in prs:
@@ -5174,7 +5200,7 @@ class TaskActions:
         monitoring = self.monitoring(task, prs, follows)
         attention, why = self.attention(task, prs, monitoring)
         unknown = frozenset(item["url"] for item in monitoring if item.get("unknown"))
-        active = self.active_at(task, row) if row else task["updated_at"]
+        active = self.active_at(task, row, worker.working_on) if row else task["updated_at"]
         nudged = self.store.get(f"stallnudge:{task['id']}") or ""
         return {
             **task,
@@ -5215,7 +5241,7 @@ class TaskActions:
             # As its card shows it: what it said of its PR before it was opened or merged
             # left out once that is past (the stored result stays as reported).
             "result": self.shown_result(task),
-            "worker": self.runtime.display_title(row) if row else "",
+            "worker": worker.title,
             "worker_status": row.get("status", ""),
             "worker_closed": bool(row.get("closed_at")),
             "cwd": row.get("cwd", ""),
@@ -6003,7 +6029,7 @@ class TaskActions:
                         given.append(url)
         return list(dict.fromkeys(given))[:60], tickets
 
-    def active_at(self, task: dict, row: dict) -> str:
+    def active_at(self, task: dict, row: dict, working_on: str | None = None) -> str:
         """When anything last happened on this task: its own progress or messages, and its
         worker's steps while its turn was on it."""
         about = self.store.value(
@@ -6012,7 +6038,9 @@ class TaskActions:
             (row["id"], task["id"]),
         )
         stamps = [task["updated_at"], about or ""]
-        if self.runtime.working_on(row["id"]) == task["id"]:
+        if working_on is None:
+            working_on = self.runtime.working_on(row["id"])
+        if working_on == task["id"]:
             last = "SELECT max(created_at) FROM messages WHERE session_id=?"
             stamps.append(self.store.value(last, (row["id"],)) or "")
         return max(stamp for stamp in stamps if stamp is not None)

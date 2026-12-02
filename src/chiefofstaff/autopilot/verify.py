@@ -43,7 +43,6 @@ from uuid import uuid4
 
 from .. import caches, integrity, receipts
 from ..backend import StepSandboxPolicy
-from ..shepherd import PROBING
 from ..workspaces import base_of, checkout_git, worth_committing
 
 if TYPE_CHECKING:
@@ -303,6 +302,8 @@ async def refusal(runtime: Runtime) -> str:
     network, whose check passed for this Copilot version."""
     if not (runtime.sandbox_host and runtime.backend and runtime.backend.capabilities.sandbox):
         return OFFLINE
+    from ..shepherd import PROBING
+
     why = await runtime.shepherd.probe_refusal()
     deadline = time.monotonic() + PROBE_SECONDS
     while why.endswith(PROBING) and time.monotonic() < deadline:

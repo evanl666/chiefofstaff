@@ -359,6 +359,31 @@ async def test_a_worker_is_named_by_what_its_turn_is_on(harness):
     assert entry["title"] == "Fix the login"
 
 
+async def test_home_reads_a_shared_workers_title_once_for_its_task_rows(harness, monkeypatch):
+    runtime = await harness.connect()
+    sid = harness.store.create_session("shared-worker", "worker", "First task", "idle")["id"]
+    tasks = [
+        runtime.tasks.create(sid, f"Deliverable {n}", "Write the report", status="review")
+        for n in range(8)
+    ]
+    reads = []
+    title = runtime.display_title
+
+    def counted(row):
+        if row["id"] == sid:
+            reads.append(sid)
+        return title(row)
+
+    monkeypatch.setattr(runtime, "display_title", counted)
+    for task in (tasks[0], tasks[-1]):
+        harness.store.add_message(sid, "assistant", "Report ready", {"task_id": task["id"]})
+        reads.clear()
+        rows = [t for t in runtime.snapshot()["tasks"] if t["session_id"] == sid]
+        assert len(rows) == len(tasks)
+        assert {t["worker"] for t in rows} == {task["title"]}
+        assert len(reads) <= 2, "one sidebar row and one shared lookup for its task rows"
+
+
 async def test_a_worker_is_not_named_after_a_task_it_never_ran(harness):
     """E127: given a second task while at work on its first, the owner's messages about the
     second never reaching it (held, then dropped as that task was cancelled): the worker, with

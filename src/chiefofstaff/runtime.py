@@ -13231,7 +13231,7 @@ class Runtime:
             # Asks of the owner by subject (one card for one choice), when one is asked by more
             # than one, was decided before, or is possibly the same as another.
             **({"subjects": subjects} if (subjects := self.ledger.view()) else {}),
-            "tasks": [self.task_actions.view(task) for task in listed],
+            "tasks": self.task_actions.views(listed),
             "settings": settings.model_dump(),
             # Off macOS no desktop notification can show (notify.py): Settings leaves out its line.
             **({} if sys.platform == "darwin" else {"desktop_notifications": False}),

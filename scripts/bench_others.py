@@ -40,6 +40,7 @@ from types import SimpleNamespace
 from chiefofstaff import others
 from chiefofstaff.bus import Bus
 from chiefofstaff.others import Others
+from chiefofstaff.provenance import Provenance
 from chiefofstaff.store import Store
 
 MB = 1 << 20
@@ -209,11 +210,12 @@ class App:
 
     def __init__(self, store: Store, backend: Backend, opened: list[str]):
         self.store, self.bus, self.backend = store, Bus(), backend
+        self.provenance = Provenance(store, backend.session_log, lambda row: None)
         self.bus.bind(asyncio.get_running_loop())
         self.elsewhere = dict.fromkeys(opened, 4242)
         self.connections = 0
 
-    def ready(self) -> bool:
+    def copilot_ready(self) -> bool:
         return True
 
     def require_ready(self):

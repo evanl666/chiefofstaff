@@ -9,6 +9,7 @@ import asyncio
 import itertools
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +35,19 @@ from chiefofstaff.web import create_app
 START = datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
 READ_CHUNK = others.read_chunk
 LOGS = Path(__file__).parent / "copilot_logs"
+
+
+def test_index_benchmark_starts_in_a_clean_interpreter(tmp_path):
+    # conftest has already imported Runtime in this process, hiding import-order failures.
+    script = Path(__file__).resolve().parents[1] / "scripts" / "bench_others.py"
+    subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(others.__file__).resolve().parents[1])},
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
 
 
 def iso(seconds: float) -> str:
