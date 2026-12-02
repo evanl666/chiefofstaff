@@ -43,6 +43,10 @@ REVIEWS_A_DAY = 10
 REVIEW_AGAIN_SECONDS = 86400
 # The owner's own PRs handed to a worker on its own a day.
 OWN_A_DAY = 3
+# What each worker started on its own holds of the day's cap while it is at work, until it
+# spent more (its first model calls come after the next one is weighed): one is started only
+# while this much is left. Once the cap is spent, they stop (Shepherd.work_spent).
+RESERVE = 10.0
 # Of a comment not addressed, what its line quotes.
 QUOTE = 80
 # Authors whose PRs are never reviewed on their own (dependency bots).
@@ -162,12 +166,17 @@ async def followups(shepherd: Shepherd):
     last looked at, and what they did about its row."""
     store, github = shepherd.store, shepherd.runtime.github
     mine = await github.logins()
-    listed = [pr for pr in await github.search_reviewed() if pr["author"] not in mine]
+    found, complete = await github.search_reviewed()
+    listed = [pr for pr in found if pr["author"] not in mine]
     before = {row["target"]: row for row in json.loads(store.get("prfollow:rows") or "[]")}
-    rows, seen = [], set()
+    rows = []
+    # Every PR listed keeps its mark (what the owner dismissed, a follow-up drafting), read
+    # now or not (past MOST_READ).
+    seen = {threads.normalize(f"github:{pr['repo']}#{pr['number']}") for pr in found}
+    read = set()
     for pr in listed[:MOST_READ]:
         target = threads.normalize(f"github:{pr['repo']}#{pr['number']}")
-        seen.add(target)
+        read.add(target)
         key = f"prfollow:{target}"
         mark = json.loads(store.get(key) or "{}")
         try:
@@ -184,7 +193,11 @@ async def followups(shepherd: Shepherd):
         store.set(key, json.dumps(mark))
         if row:
             rows.append(row)
-    for key in store.keys("prfollow:github:"):
+    if not complete:
+        # A search that failed, or stopped at its limit, leaves out PRs still open: their rows
+        # stay as they were, and every mark (only one that listed them all says which went).
+        rows += [row for target, row in before.items() if target not in read]
+    for key in store.keys("prfollow:github:") if complete else []:
         if key.removeprefix("prfollow:") not in seen:
             store.delete(key)  # No longer open, or no longer the owner's to follow up.
     if rows != list(before.values()):
@@ -317,7 +330,7 @@ async def reviews(shepherd: Shepherd):
     day = time.strftime("%Y-%m-%d")
     started = json.loads(store.get(f"prreviews:{day}") or "0")
     for target, pr in due:
-        if started >= REVIEWS_A_DAY or shepherd.budget_left() <= 0:
+        if started >= REVIEWS_A_DAY or shepherd.budget_left() < RESERVE:
             break
         try:
             await start_review(shepherd, target, pr)
@@ -372,22 +385,32 @@ def prune(shepherd: Shepherd):
 
 def spent_today(shepherd: Shepherd) -> float:
     """What the workers it started on its own today (reviews, the owner's own PRs it took on)
-    spent today, but their fixes (Shepherd's own ledger counts those)."""
+    hold of the day's cap: what each spent today (but their fixes: Shepherd's own ledger counts
+    those), and at least RESERVE for each still at work."""
     store = shepherd.store
-    ids = [
-        task_id
-        for task_id, value in store.items(TASK_PREFIX).items()
-        if (json.loads(value or "{}") or {}).get("itself")
-    ]
-    if not ids:
-        return 0.0
     start = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
-    marks = ",".join("?" for _ in ids)
-    return float(
-        store.value(
-            "SELECT coalesce(sum(u.credits), 0) FROM usage u JOIN runs r ON r.id=u.run_id "  # noqa: S608
-            f"WHERE r.task_id IN ({marks}) AND r.reason NOT LIKE 'shepherd:%' AND u.at>=?",
-            (*ids, start),
+    marks = {}
+    for task_id, value in store.items(TASK_PREFIX).items():
+        with suppress(ValueError, TypeError):
+            mark = json.loads(value or "{}") or {}
+            if mark.get("itself"):
+                marks[task_id] = mark
+    if not marks:
+        return 0.0
+    places = ",".join("?" for _ in marks)
+    spent = {
+        row["task_id"]: float(row["spent"] or 0)
+        for row in store.all(
+            "SELECT r.task_id AS task_id, sum(u.credits) AS spent FROM usage u "  # noqa: S608
+            f"JOIN runs r ON r.id=u.run_id WHERE r.task_id IN ({places}) "
+            "AND r.reason NOT LIKE 'shepherd:%' AND u.at>=? GROUP BY r.task_id",
+            (*marks, start),
         )
-        or 0
-    )
+    }
+    held = 0.0
+    for task_id, mark in marks.items():
+        used = spent.get(task_id, 0.0)
+        task = shepherd.runtime.tasks.find(task_id) if float(mark.get("at") or 0) >= start else None
+        at_work = bool(task) and task["status"] in {"queued", "running", "waiting"}
+        held += max(used, RESERVE) if at_work else used
+    return held

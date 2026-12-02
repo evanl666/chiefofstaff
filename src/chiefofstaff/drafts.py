@@ -729,7 +729,11 @@ class Drafts:
         if reply:
             if author not in mine:
                 return False, ""
-            why = not_like_them(draft["text"])
+            # Not where someone who can't push to the repository wrote (their words may have
+            # steered it): as for a fix that would go out by itself (publish.on_its_own).
+            why = not_like_them(draft["text"]) or await self.runtime.shepherd.outsiders(
+                target["repo"], int(target["number"])
+            )
         else:
             pr = threads.normalize(f"github:{target['repo']}#{int(target['number'])}")
             ours = task_mark(self.store, target.get("task_id") or "").get("target") == pr

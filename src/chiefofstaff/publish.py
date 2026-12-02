@@ -138,13 +138,14 @@ async def approve(
 
 async def on_its_own(shepherd: Shepherd, step_id: str):
     """What a prepared plan holds that needs nobody's OK goes out by itself (Settings → Pull
-    requests): a rerun of CI; a fix checked on frozen commits (the failing tests pass with it,
-    none that passed fails) that changes no test, CI or check, pushed to the PR's own branch
-    (head_checked: never a default or protected branch, only on top of the commit it was made
-    on); its replies too when the owner chose Fully automatic and each reads like them. What
-    waits for the owner: a fix that changes tests or checks or couldn't be checked; replies in
-    Ask me first (after its fix went out: replies_after_push), or one that doesn't read like
-    them; a comment left to them."""
+    requests): a rerun of CI; a fix whose frozen runs show it works (checked), that changes no
+    test, CI or check, pushed to the PR's own branch (head_checked: never a default or protected
+    branch, only on top of the commit it was made on); its replies too when the owner chose
+    Fully automatic and each reads like them. Neither when someone who can't push to the
+    repository wrote on the PR (their words may have steered it): that waits for the owner, its
+    row says why (plan `waits`). What else waits for the owner: a fix that changes tests or
+    checks or that its runs don't show works; replies in Ask me first (after its fix went out:
+    replies_after_push), or one that doesn't read like them; a comment left to them."""
     from .drafts import not_like_them
 
     step = shepherd.control.step(step_id)
@@ -161,20 +162,36 @@ async def on_its_own(shepherd: Shepherd, step_id: str):
     automatic = shepherd.store.settings().pr_replies == "auto"
     replies = bool(posting) and automatic and not any(not_like_them(t["reply"]) for t in posting)
     fix = bool(plan.get("h1")) and not plan.get("pushed")
-    if fix and not (plan.get("change") == ELIGIBLE and checked(plan)):
-        return  # A fix that changes tests or checks, or couldn't be checked: the owner's.
+    if fix and not (plan.get("change") == ELIGIBLE and checked(plan, step["kind"])):
+        return  # A fix that changes tests or checks, or that isn't shown to work: the owner's.
     if not fix and kind != "rerun" and not replies:
         return  # Replies only, for the owner's OK.
+    if fix or replies:
+        why = await shepherd.outsiders(str(plan.get("repo") or ""), int(plan.get("number") or 0))
+        if why:
+            if shepherd.control.move_step(step_id, PREPARED, plan={**plan, "waits": why}):
+                shepherd.publish_task(step)
+            return
     try:
         await approve(shepherd, step_id, {}, itself=True, posts=replies)
     except ValueError as exc:
         logger.info("Step %s did not go out by itself: %s", step_id, exc)
 
 
-def checked(plan: dict) -> bool:
-    """A fix's frozen runs held: its tests failed before (or passed) and pass now, none broke."""
+def checked(plan: dict, kind: str) -> bool:
+    """A fix's frozen runs show it works, test by test: run by a runner Chief of Staff reads
+    and collected on both commits (not just an exit code), every test that ran before still
+    run, none failing now (none broke, none still fails), none that failed before now skipped
+    or expected to fail, and none whose result isn't shown. For a CI fix, the failure
+    reproduced on the PR's commit: tests that failed there pass with it."""
     evidence = plan.get("evidence") or {}
-    return evidence.get("holds") is True and not evidence.get("void")
+    if evidence.get("void") or evidence.get("holds") is not True:
+        return False
+    if evidence.get("checked") is not True:
+        return False
+    if any(evidence.get(name) for name in ("missing", "skipped", "unsure", "still", "broke")):
+        return False
+    return kind != "fix-ci" or bool(evidence.get("fixed"))
 
 
 def learn_edits(shepherd: Shepherd, step: dict, plan: dict, threads: list[dict]):

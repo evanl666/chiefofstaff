@@ -959,6 +959,8 @@ class Steps:
         return {"checked": compared.checked, "holds": compared.holds, "void": "",
                 "words": compared.words, "missing": compared.missing[:50],
                 "fixed": compared.failing_fixed[:50], "broke": compared.broke[:50],
+                "skipped": compared.skipped[:50], "unsure": compared.unsure[:50],
+                "still": compared.still_failing[:50],
                 "before": compared.before, "after": compared.after}  # fmt: skip
 
 

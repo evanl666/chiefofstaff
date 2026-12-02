@@ -206,11 +206,15 @@ and follow-ups go out as you chose (*Ask me first*, the default, or *Fully autom
 - **Only Chief of Staff publishes,** journaled before it sends, never through a worker's `gh`: a
   push of exactly the checked commit, only to the PR's own branch and only if it is still at the
   commit the fix was made on, with hooks off; never to a default or protected branch. By itself it
-  pushes only a fix whose failing tests pass with it and that changes no test, CI or check; any
-  other waits for your approval. After a stop, each operation is read back on GitHub before
-  anything is tried again.
+  pushes only a fix that changes no test, CI or check and whose test runs show it works, test by
+  test (the failing tests fail without it and pass with it, none skipped instead, none that ran
+  gone; only for a test runner whose output it reads), on a PR where only you, people who can push
+  to the repository and its apps wrote: anyone else's words could steer a fix. Any other waits for
+  your approval. After a stop, each operation is read back on GitHub before anything is tried
+  again.
 - **Words as you:** replies (*Fully automatic*) are checked before they go: one that may hold a
-  secret, names a file on this computer or doesn't read like you waits for you. An approval of
+  secret, names a file on this computer or doesn't read like you waits for you, and so does each
+  reply on a PR where someone who can't push to the repository wrote. An approval of
   someone's PR always waits for you. Nothing is ever merged on its own: *Merge when ready*, per PR,
   merges only a commit you accepted, with GitHub's head-commit check.
 - **A commit nobody explains** pauses the PR until you resume it.

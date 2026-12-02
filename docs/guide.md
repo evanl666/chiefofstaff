@@ -268,8 +268,10 @@ hasn't changed since. More: [Reference → GitHub reviews](reference.md#github-r
 
 Settings → General → *Pull requests* is on by default. When one of your PRs, or one a worker
 opened for you, fails CI or gets review comments, its worker fixes it and Chief of Staff pushes the
-fix to the PR's branch: never to main, and it never merges. A fix that changes tests or CI, or that
-couldn't be checked, waits for your OK on its row. Fixes need Copilot for now.
+fix to the PR's branch: never to main, and it never merges. A fix waits for your OK on its row
+when it changes tests or CI, when its test runs don't show it works (a test skipped now isn't
+fixed), or when someone who can't push to the repository wrote on the PR. Fixes need Copilot for
+now.
 
 - **Replies to review comments**: *Ask me first* (the default) keeps each reply on a card for your
   OK; *Fully automatic* posts them as you. No reply says it was drafted with AI.

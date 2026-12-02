@@ -1331,16 +1331,29 @@ On by default: Settings → General → *Pull requests*. Its line says what it d
 two choices sit under it: *Replies to review comments* and *Also review others' PRs in*. Turned off,
 nothing of it runs or shows, and what it had ready is withdrawn.
 
+Coming from 0.1.64, where it was *Keep my PRs moving* and off unless you turned it on: never used,
+it is on now; turned off after use, it stays off. If it was on, it stays on, and the Router's
+chat says once that fixes now go out by themselves; if you had turned part of it off (your own
+PRs, your workers' PRs, or a kind of fix), it is off, and the Router's chat says so.
+
 **Your PRs.** It looks after the PRs your workers opened and your own open PRs in the repositories
 you work in (your projects', and those in Connections → *GitHub reviews*). When CI fails or a
 reviewer leaves comments, the PR's worker fixes it in a restricted turn (below), the fix is checked,
 and Chief of Staff pushes it to the PR's own branch, without asking you, when:
 
-- the failing tests fail without the fix and pass with it, and nothing that passed fails; and
-- it changes no test, CI, lint or type configuration, snapshot, or check.
+- its test runs show it works, test by test: the failing tests fail without the fix and pass
+  with it, by name or in a run that skipped none (a test skipped or expected to fail now isn't
+  fixed); every test that ran before still runs; nothing that passed fails. Test names are read
+  for pytest, Go, cargo and vitest: with any other test command (`make test`, `npm test`), or
+  when what passed isn't shown, it waits for you;
+- it changes no test, CI, lint or type configuration, snapshot, or check; and
+- only you, people who can push to the repository and its apps wrote on the PR. Anyone can
+  comment on a public repository, and their words could steer a fix: once someone else has, its
+  fixes and replies wait for you, and the row says who.
 
-Otherwise the fix waits on the PR's row (*Review fix*): what changed in tests or checks is shown
-first, then how it was checked and the diff, and *Push* publishes exactly that. CI that failed for
+Otherwise the fix waits on the PR's row (*Review fix*) and says why (*not fully checked*, *a test
+is skipped now, not fixed*): what changed in tests or checks is shown first, then how it was
+checked and the diff, and *Push* publishes exactly that. CI that failed for
 GitHub's reasons (a lost runner, a full disk, a registry's 5xx), or a check known to be flaky, is
 simply run again. Your own PRs that need a fix go to a worker by themselves (at most three a day);
 others stay under *Prepared for you* on Home with *Fix it*. A PR from a fork is left to you: Chief
@@ -1357,7 +1370,8 @@ commit refuses the push and pauses the PR: *Resume* once you've looked); and it 
   the same round has a fix, the fix is pushed first and the row says the replies wait for you.
 - *Fully automatic*: Chief of Staff posts the replies itself, as you, in your voice. A reply that
   reads like an assistant or a report, holds a secret or names a file on this computer waits for
-  you anyway. The same goes for a reply a worker drafts on one of your PRs.
+  you anyway, and so do all replies on a PR where someone who can't push to the repository
+  wrote. The same goes for a reply a worker drafts on one of your PRs.
 
 Replies never say they were drafted with AI. A push-back on a comment offers *Post my reply*, *Do
 it their way* (a new fix) or *Leave it to me*; a comment only you can answer is left to you.
@@ -1383,7 +1397,10 @@ always waits for your OK.
 
 **Credits.** What it starts on its own (fix attempts nobody clicked, reviews of others' PRs, your
 PRs it takes on) spends at most 100 credits a day; each attempt stops at 25, and a PR gets at most
-3 attempts of each kind and 75 credits a day. What you click (*Fix it*, *Draft follow-up*) is
+3 attempts of each kind and 75 credits a day. A review or a PR it takes on holds 10 credits of the
+day's cap while its worker is at it (more once it spent more), so one starts only while that much
+is left, and those workers stop once the day's cap is spent (*Stopped: today's credits for Pull
+requests are used*; send it on if you want). What you click (*Fix it*, *Draft follow-up*) is
 charged, never held back. *Usage* says *Pull requests, on their own: … of 100 credits today*, and
 lists each attempt and review under its task.
 

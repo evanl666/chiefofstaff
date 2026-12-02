@@ -5,9 +5,11 @@
 - **Pull requests, simpler, and on by default.** Settings → General → *Pull requests* replaces
   *Keep my PRs moving* and its options. When one of your PRs, or one a worker opened for you,
   fails CI or gets review comments, its worker fixes it and Chief of Staff pushes the fix to the
-  PR's branch itself, once its tests pass with it. Never to main, never merging; a fix that
-  changes tests or CI, or that couldn't be checked, waits for your OK as before. CI that failed
-  for GitHub's own reasons is simply run again.
+  PR's branch itself, once its tests show it works: the failing tests fail without it and pass
+  with it, by name, and none is skipped instead. Never to main, never merging. A fix waits for
+  your OK as before when it changes tests or CI, when its runs don't show it works, or when
+  someone who can't push to the repository wrote on the PR. CI that failed for GitHub's own
+  reasons is simply run again.
 - **Replies to review comments: Ask me first or Fully automatic.** Ask me first (the default)
   keeps each reply on a card for your OK; Fully automatic posts them as you. Replies never say
   they were drafted with AI.
@@ -16,9 +18,11 @@
 - **Review others' PRs in repositories you choose.** List them under *Pull requests*; new or
   updated PRs there get a review drafted, waiting for your OK or posted (Fully automatic). It
   never approves or merges on its own.
-- **One cap for what it does on its own:** 100 credits a day, shown in *Usage*. The levels, the
-  credits field, the extra hosts and the per-repository choices are gone from Settings; an
-  earlier version still reads your settings as before.
+- **One cap for what it does on its own:** 100 credits a day, shown in *Usage*; reviews and PRs
+  it takes on stop when it's spent. The levels, the credits field, the extra hosts and the
+  per-repository choices are gone from Settings; an earlier version still reads your settings as
+  before. Had it on in 0.1.64? It stays on, and the Router says once that fixes now go out by
+  themselves; if you had turned part of it off, it's off until you turn it on.
 - **Fixes go out in more places.** A fix on a private repository on GitHub's free plan was never
   pushed ("protection unknown"); one made in a fresh copy of the PR (its worker's checkout
   elsewhere) could run no command at all; and in a worker's worktree git couldn't read the

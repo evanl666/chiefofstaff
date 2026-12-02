@@ -528,10 +528,21 @@ class Keeping:
             line = "A fix and replies for the review are ready"
         else:
             line = "Replies to the review are ready"
+        from .publish import checked
+
         if plan.get("change") == "approval":
             line += ": it changes tests or checks"
-        elif plan.get("h1") and not (evidence.get("holds") and not evidence.get("void")):
+        elif plan.get("h1") and evidence.get("skipped") and not evidence.get("void"):
+            skipped = evidence["skipped"]
+            line += (
+                f": {short_test(skipped[0])} is skipped now, not fixed"
+                if len(skipped) == 1
+                else f": {len(skipped)} failing tests are skipped now, not fixed"
+            )
+        elif plan.get("h1") and not checked(plan, step["kind"]):
             line += ", not fully checked"
+        elif plan.get("waits"):
+            line += f"; it waits for you: {plan['waits']}"
         elif len(fixed) == 1:
             line += f": {short_test(fixed[0])} passes now"
         elif fixed:

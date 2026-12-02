@@ -412,7 +412,9 @@ PYTEST_RESULT = re.compile(
     r"|([\w.\-/]+\.py::\S+)\s+(FAILED|ERROR|PASSED|XFAIL|XPASS|SKIPPED))"
 )
 PYTEST_COLLECTED = re.compile(r"\b(\d+) (?:tests? collected|selected)\b|collected (\d+) items?")
-PYTEST_SUMMARY = re.compile(r"=+ .*\b(?:passed|failed|error|no tests ran)\b.* =+$")
+PYTEST_SUMMARY = re.compile(
+    r"=+ .*\b(?:passed|failed|error|skipped|xfailed|xpassed|no tests ran)\b.* =+$"
+)
 GO_LIST = re.compile(r"^((?:Test|Example|Fuzz|Benchmark)\w*)$")
 GO_PACKAGE = re.compile(r"^(ok|FAIL|\?)\s+(\S+)")
 GO_RESULT = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (\S+)")
@@ -426,18 +428,28 @@ VITEST_FAIL = re.compile(
 VITEST_PASS = re.compile(
     r"^\s*(?:\u2713|\u221a)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+>\s+(.+?)(?:\s+\d+ms)?$"
 )
+VITEST_SKIP = re.compile(
+    r"^\s*(?:\u2193|-)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+>\s+(.+?)(?:\s+\[skipped\])?$"
+)
+# A pytest summary's counts ("1 failed, 2 passed, 1 skipped, 1 xfailed in 0.12s").
+PYTEST_COUNTS = re.compile(r"\b(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 @dataclass
 class Identities:
     """What one run said: the runner, the tests it collected (None when it did not list them),
-    those that failed and those that passed by name (None when unknown)."""
+    those that failed and those that passed by name (None when unknown), those it skipped (or
+    that were expected to fail: never a pass) by name, and how many its summary counted skipped
+    or expected to fail (None when it has no such count: 0 says every test that ran and didn't
+    fail passed)."""
 
     runner: str
     collected: set[str] | None = None
     failed: set[str] | None = None
     passed: set[str] | None = None
+    skipped: set[str] = field(default_factory=set)
+    others: int | None = None
 
 
 def runner_of(command: str) -> str:
@@ -495,14 +507,21 @@ def pytest_ids(text: str) -> Identities:
         if result := PYTEST_RESULT.match(line):
             word = result.group(1) or result.group(4)
             name = result.group(2) or result.group(3)
-            (failed if word in {"FAILED", "ERROR"} else passed).add(name)
+            if word in {"FAILED", "ERROR"}:
+                failed.add(name)
+            elif word == "PASSED":
+                passed.add(name)
+            else:  # Skipped, or expected to fail (passed or not): never a test that passes.
+                found.skipped.add(name)
             continue
         if ident := PYTEST_ID.match(line):
             collected.add(ident.group(1))
         if PYTEST_COLLECTED.search(line):
             counted = True
-        if PYTEST_SUMMARY.match(line) or re.match(r"^\d+ (?:passed|failed)", line):
+        if PYTEST_SUMMARY.match(line) or re.match(r"^\d+ (?:passed|failed|skipped|xfailed)", line):
             summary = True
+            counts = {word: int(n) for n, word in PYTEST_COUNTS.findall(line)}
+            found.others = sum(counts.get(word, 0) for word in ("skipped", "xfailed", "xpassed"))
     if collected and counted:
         found.collected = collected
     if summary:
@@ -532,7 +551,10 @@ def go_ids(text: str) -> Identities:
             continue
         if result := GO_RESULT.match(line):
             results = True
-            (failed if result.group(1) == "FAIL" else passed).add(result.group(2))
+            word = result.group(1)
+            (failed if word == "FAIL" else passed if word == "PASS" else found.skipped).add(
+                result.group(2)
+            )
     if listed:
         found.collected = collected
     if results:
@@ -557,6 +579,8 @@ def cargo_ids(text: str) -> Identities:
                 failed.add(result.group(1))
             elif result.group(2) == "ok":
                 passed.add(result.group(1))
+            else:
+                found.skipped.add(result.group(1))
         elif line.startswith("test result:"):
             results = True
     if collected:
@@ -581,6 +605,9 @@ def vitest_ids(text: str) -> Identities:
         elif ok := VITEST_PASS.match(line):
             results = True
             passed.add(f"{ok.group(1)} > {ok.group(2).strip()}")
+        elif skip := VITEST_SKIP.match(line):
+            results = True
+            found.skipped.add(f"{skip.group(1)} > {skip.group(2).strip()}")
         elif listed := VITEST_LIST.match(line.strip()):
             collected.add(f"{listed.group(1)} > {listed.group(2).strip()}")
         elif re.match(r"^\s*Tests?\s+\d+", line) or re.match(r"^\s*Test Files\s+\d+", line):
@@ -600,7 +627,12 @@ class Comparison:
     holds: bool
     checked: bool  # identities compared (a parser, and collections that ran)
     words: str
+    # Failed before and pass now: named passing, or run where nothing was skipped.
     failing_fixed: list[str] = field(default_factory=list)
+    # Failed before and are skipped (or expected to fail) now: never fixed.
+    skipped: list[str] = field(default_factory=list)
+    # Failed before and don't fail now, but whether they passed isn't shown.
+    unsure: list[str] = field(default_factory=list)
     still_failing: list[str] = field(default_factory=list)
     broke: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
@@ -632,11 +664,19 @@ def compare(
         return Comparison(holds=exit1 == 0, checked=False, words=words)
     failed0 = run0.failed or set()
     failed1 = run1.failed or set()
-    fixed = sorted(failed0 - failed1)
     still = sorted(failed0 & failed1)
     broke = sorted(failed1 - failed0)
     collected0 = (list0.collected if list0 else None) or run0.collected
     collected1 = (list1.collected if list1 else None) or run1.collected
+    gone = failed0 - failed1
+    skipped = sorted(gone & run1.skipped)
+    # What passed with the fix: by name, or every test it ran that didn't fail when its summary
+    # counted none skipped or expected to fail.
+    passing = set(run1.passed or ())
+    if run1.others == 0 and run1.failed is not None:
+        passing |= (collected1 or set()) - failed1
+    fixed = sorted((gone - run1.skipped) & passing)
+    unsure = sorted(gone - run1.skipped - passing)
     checked = collected0 is not None and collected1 is not None and run1.failed is not None
     missing = sorted((collected0 or set()) - (collected1 or set())) if checked else []
     added = sorted((collected1 or set()) - (collected0 or set())) if checked else []
@@ -645,6 +685,15 @@ def compare(
     if fixed:
         parts.append(
             f"{named(fixed)} failed before and {'passes' if len(fixed) == 1 else 'pass'} now"
+        )
+    if skipped:
+        parts.append(
+            f"{named(skipped)} failed before and {'is' if len(skipped) == 1 else 'are'} skipped now"
+        )
+    if unsure:
+        parts.append(
+            f"{named(unsure)} failed before; whether "
+            f"{'it passes' if len(unsure) == 1 else 'they pass'} now isn't shown"
         )
     if still:
         parts.append(f"{named(still)} still {'fails' if len(still) == 1 else 'fail'}")
@@ -660,7 +709,8 @@ def compare(
         parts.append("which tests ran was not checked")
     return Comparison(
         holds=holds, checked=checked, words="; ".join(parts) or "no failing tests named",
-        failing_fixed=fixed, still_failing=still, broke=broke, missing=missing, added=added,
+        failing_fixed=fixed, skipped=skipped, unsure=unsure, still_failing=still, broke=broke,
+        missing=missing, added=added,
         before=len(collected0 or ()), after=len(collected1 or ()),
     )  # fmt: skip
 

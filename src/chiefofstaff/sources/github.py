@@ -2006,6 +2006,47 @@ class GitHubSource:
             [rule for rule in found if isinstance(rule, dict)] if isinstance(found, list) else None
         )
 
+    VOICES = """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: NUMBER) {
+    author { login __typename }
+    comments(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } }
+    reviews(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } }
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
+      comments(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } } } }
+  } }
+}"""
+
+    async def voices(self, repo: str, number: int) -> dict[str, bool] | None:
+        """Everyone who wrote on a PR, by login (lowercased): its author, and the authors of its
+        conversation comments, reviews and line comments; True for a GitHub App's bot (installed
+        on the repository by its admins). None when not all of it could be read."""
+        owner, name = repo.split("/", 1)
+        query = self.VOICES.replace("NUMBER", str(int(number)))
+        try:
+            found = await self.graphql(repo, query, owner=owner, name=name)
+        except (RuntimeError, ValueError):
+            return None
+        pull = ((found.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not pull or found.get("errors"):
+            return None
+        voices: dict[str, bool] = {}
+        threads = pull.get("reviewThreads") or {}
+        if (threads.get("pageInfo") or {}).get("hasNextPage"):
+            return None  # More than one page of them: not all read.
+        lists = [pull.get(field) or {} for field in ("comments", "reviews")]
+        lists.append(pull.get("latestOpinionatedReviews") or {})
+        lists += [thread.get("comments") or {} for thread in threads.get("nodes") or []]
+        authors = [pull.get("author")]
+        for part in lists:
+            if (part.get("pageInfo") or {}).get("hasNextPage"):
+                return None
+            authors += [node.get("author") for node in part.get("nodes") or []]
+        for author in authors:
+            # (No author: a deleted account, GitHub's "ghost": not known to have write access.)
+            login = ((author or {}).get("login") or "ghost").lower()
+            voices[login] = (author or {}).get("__typename") == "Bot"
+        return voices
+
     async def permission(self, repo: str, login: str) -> str | None:
         """Someone's permission on the repository (admin, maintain, write, triage, read, none);
         None when it could not be read."""
@@ -2155,23 +2196,34 @@ class GitHubSource:
                 })  # fmt: skip
         return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True)
 
-    async def search_reviewed(self) -> list[dict]:
+    REVIEWED_LIMIT = 50
+
+    async def search_reviewed(self) -> tuple[list[dict], bool]:
         """Open PRs each signed-in account reviewed (shepherd's follow-ups, prwork.py), newest
-        first: {repo, number, title, url, author, updated, account}."""
+        first: {repo, number, title, url, author, updated, account}; and whether that is all of
+        them (False when an account's search failed or reached its limit, or none is signed
+        in)."""
         found: dict[str, dict] = {}
         fields = "repository,number,title,url,author,updatedAt"
-        for account in await self.signed_in():
+        accounts = await self.signed_in()
+        complete = bool(accounts)
+        for account in accounts:
             login = account["login"]
             try:
                 token = "" if account["active"] else await self.token(login)
                 text = await self.raw(
                     "search", "prs", "--reviewed-by=@me", "--state=open", "--sort=updated",
-                    "--limit", "50", "--json", fields, **({"token": token} if token else {}),
+                    "--limit", str(self.REVIEWED_LIMIT), "--json", fields,
+                    **({"token": token} if token else {}),
                 )  # fmt: skip
-            except RuntimeError:
+                items = json.loads(text or "[]")
+            except (RuntimeError, ValueError):
                 logger.info("Could not search the PRs %s reviewed.", login, exc_info=True)
+                complete = False
                 continue
-            for item in json.loads(text or "[]"):
+            if len(items) >= self.REVIEWED_LIMIT:
+                complete = False
+            for item in items:
                 repo = ((item.get("repository") or {}).get("nameWithOwner") or "").lower()
                 if not repo:
                     continue
@@ -2181,7 +2233,7 @@ class GitHubSource:
                     "author": ((item.get("author") or {}).get("login") or "").lower(),
                     "updated": item.get("updatedAt") or "", "account": login.lower(),
                 })  # fmt: skip
-        return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True)
+        return sorted(found.values(), key=lambda pr: pr["updated"], reverse=True), complete
 
     async def bound(
         self,

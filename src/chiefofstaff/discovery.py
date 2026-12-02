@@ -138,13 +138,13 @@ async def take_on(shepherd: Shepherd, rows: list[dict]):
     """The owner's own PRs that need a fix go to a worker by themselves (as Fix it), the newest
     first: each once, at most prwork.OWN_A_DAY a day, while the day's cap has room. The rest
     keep their row."""
-    from .prwork import OWN_A_DAY
+    from .prwork import OWN_A_DAY, RESERVE
 
     store = shepherd.store
     day = time.strftime("%Y-%m-%d")
     count = int(store.get(f"prownday:{day}") or 0)
     for row in rows:
-        if count >= OWN_A_DAY or shepherd.budget_left() <= 0:
+        if count >= OWN_A_DAY or shepherd.budget_left() < RESERVE:
             return
         if store.get(f"prown:{row['target']}") or row["target"] in worker_prs(shepherd):
             continue

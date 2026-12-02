@@ -144,8 +144,10 @@ agent, goes through them before the worker's mode is looked at.
 
 Only Chief of Staff sends as the owner, and only what the owner approved or chose to have go out
 by itself: Slack replies (`drafts.py`), reviews, and what *Pull requests* publishes (`publish.py`,
-journaled in `control.py`; its checked fixes and, if the owner chose, its replies and reviews,
-with `prwork.py` for the PRs beyond a worker's own).
+journaled in `control.py`; its fixes whose frozen runs show they work test by test
+(`integrity.py`, `publish.checked`) and, if the owner chose, its replies and reviews, never on a PR
+where someone without write access wrote (`Shepherd.outsiders`); with `prwork.py` for the PRs
+beyond a worker's own).
 
 ## Connectors
 

@@ -813,6 +813,9 @@ class Events:
             cache_read_tokens=getattr(data, "cache_read_tokens", 0) or 0,
             cache_write_tokens=getattr(data, "cache_write_tokens", 0) or 0,
         )
+        if run and not self.runtime.shepherd.marked(session_id):
+            # A worker Pull requests started on its own: stopped once the day's cap is spent.
+            self.runtime.shepherd.work_spent(session_id, run["task_id"])
 
     def compaction(self, row: dict, event: Any):
         """Copilot summed up a conversation grown too long (session.compaction_complete): its

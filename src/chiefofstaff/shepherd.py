@@ -268,6 +268,8 @@ class Shepherd(Keeping, Steps):
         self.day_credits = DAY_CREDITS
         self.levels: dict[str, str] = {}
         self.on_its_own = True
+        # The workers it started on its own (prwork.py) stopped at the day's cap (by task).
+        self.capped: set[str] = set()
 
     # The switch.
 
@@ -291,15 +293,42 @@ class Shepherd(Keeping, Steps):
 
     def budget(self) -> float:
         """What attempts nobody clicked may hold today: the day's cap, less what the reviews
-        and PRs it took on by itself spent today (prwork.spent_today)."""
+        and PRs it took on by itself hold of it today (prwork.spent_today)."""
         from .prwork import spent_today
 
         return max(0.0, self.day_credits - spent_today(self))
 
     def budget_left(self) -> float:
-        """What is left of the day's cap now: attempts' spend (settled, else reserved) too."""
+        """What is left of the day's cap now: attempts' spend (settled, else reserved) too;
+        below 0 once more was spent than the cap."""
+        from .prwork import spent_today
+
         spent = self.control.spent_today() if self.control.exists() else {}
-        return self.budget() - (spent.get("settled") or 0.0) - (spent.get("reserved") or 0.0)
+        held = (spent.get("settled") or 0.0) + (spent.get("reserved") or 0.0)
+        return self.day_credits - spent_today(self) - held
+
+    def work_spent(self, session_id: str, task_id: str):
+        """A model call of a worker it started on its own (a review, a PR of the owner's it
+        took on; prwork.task_mark): stopped once the day's cap is spent, as an attempt is at
+        its permitted spend. The owner can send it on."""
+        from .prwork import task_mark
+
+        if (
+            not task_id
+            or task_id in self.capped
+            or not task_mark(self.store, task_id).get("itself")
+        ):
+            return
+        if self.budget_left() >= 0:
+            return
+        self.capped.add(task_id)
+        logger.info("Stopped %s: the day's cap for Pull requests is spent.", task_id)
+        self.runtime.background(
+            self.runtime.workers.interrupt(
+                session_id, by="Chief of Staff",
+                notice="Stopped: today's credits for Pull requests are used (Usage).",
+            )
+        )  # fmt: skip
 
     def handed_to(self, target: str) -> str:
         """The task a PR was handed to from Prepared for you ("" for none): its own work then."""
@@ -543,9 +572,12 @@ class Shepherd(Keeping, Steps):
 
     def upgrade_settings(self):
         """Once, over an earlier version's settings (0.1.64 and before: no `pr_replies` in
-        them): Pull requests is on by default now. It stays off only where the owner turned
-        Keep my PRs moving off after using it (its tables were made then); turned on here, the
-        Router's chat says so once (tell_turned_on). A new install is on already."""
+        them). Keep my PRs moving is Pull requests now, on by default, and it pushes a fix that
+        its runs show works without asking first. Where it was never used, it is turned on.
+        Where it was on, it stays on, but if the owner had turned a part of it off there (PRs
+        of one kind, or a kind of fix): then it is off, as nothing they turned off may start
+        by itself. Turned off after use: it stays off. Each time it was on before or is on now,
+        the Router's chat says so once (tell_turned_on). A new install is on already."""
         if self.store.get("pullrequests:upgraded"):
             return
         self.store.set("pullrequests:upgraded", now())
@@ -554,25 +586,49 @@ class Shepherd(Keeping, Steps):
             saved = json.loads(row["value"]) if row else {}
         except ValueError:
             return
-        if not saved or "pr_replies" in saved or saved.get("proactive") or self.control.exists():
+        if not saved or "pr_replies" in saved:
             return
         settings = self.store.settings()
+        if saved.get("proactive"):
+            levels = saved.get("proactive_levels") or {}
+            parted = (
+                saved.get("proactive_worker_prs") is False
+                or saved.get("proactive_my_prs") is False
+                or "off" in levels.values()
+            )
+            if parted:
+                self.store.save_settings(settings.model_copy(update={"proactive": False}))
+            self.store.set("pullrequests:told", "parted" if parted else "pushes")
+            return
+        if self.control.exists():
+            return  # Turned off after use: it stays off.
         if not settings.proactive:
             self.store.save_settings(settings.model_copy(update={"proactive": True}))
-            self.store.set("pullrequests:turnedon", now())
+        self.store.set("pullrequests:told", "on")
 
     def tell_turned_on(self):
-        if not self.store.get("pullrequests:turnedon") or not self.store.get("router_id"):
+        """The Router's chat says once what the upgrade did (upgrade_settings)."""
+        told = self.store.get("pullrequests:told")
+        if not told or not self.store.get("router_id"):
             return
-        self.store.delete("pullrequests:turnedon")
-        if self.on():
-            self.runtime.add_message(
-                self.runtime.router_id(), "notice",
-                "Pull requests is on: Chief of Staff now fixes failing CI and review comments on "
-                "your PRs and pushes the fixes itself; replies wait for your OK. Settings → "
-                "General → Pull requests.",
-                {"settings": "proactive"},
-            )  # fmt: skip
+        self.store.delete("pullrequests:told")
+        if told != "parted" and not self.on():
+            return
+        words = {
+            "on": "Pull requests is on: Chief of Staff now fixes failing CI and review comments "
+            "on your PRs and pushes the fixes itself; replies wait for your OK.",
+            "pushes": "Keep my PRs moving is now Pull requests: it fixes failing CI and review "
+            "comments by itself and pushes a fix once its tests show it works (before, nothing "
+            "went out until you approved). A fix that changes tests or checks still waits for "
+            "you, and so do replies. To turn it off:",
+            "parted": "Keep my PRs moving is now Pull requests, and it's off: you had turned "
+            "part of it off, and it now covers all your PRs and pushes a fix itself once its "
+            "tests show it works. To turn it on:",
+        }[told]
+        self.runtime.add_message(
+            self.runtime.router_id(), "notice", f"{words} Settings → General → Pull requests.",
+            {"settings": "proactive"},
+        )  # fmt: skip
 
     async def settings_changed(self, old: Any, new: Any) -> list[str]:
         """On: its tables (once), and a first look. Off or paused: drained (nothing it began goes
@@ -1067,6 +1123,32 @@ class Shepherd(Keeping, Steps):
         if not any(ask["writer"] for ask in asks) and details.get("review") != "CHANGES_REQUESTED":
             return []
         return asks
+
+    async def outsiders(self, repo: str, number: int) -> str:
+        """Why what a step made from this PR can't go out by itself: someone who can't push to
+        the repository wrote on it (its author, a comment, a review or a line comment; their
+        words may have steered the step, through its threads, its news or its worker's
+        conversation), or who did couldn't be read. "" when only the owner, people with write
+        access and the repository's apps did."""
+        voices: dict[str, bool] | None = None
+        mine: set[str] = set()
+        try:
+            voices = await self.runtime.github.voices(repo, number)
+            mine = await self.runtime.github.logins()
+        except Exception:
+            voices = None
+        if voices is None:
+            return "who wrote on the PR couldn't be read"
+        others = []
+        for login, app in sorted(voices.items()):
+            if login in mine or app:
+                continue
+            if not writer(await self.permission(repo, login)):
+                others.append(login)
+        if not others:
+            return ""
+        who = ", ".join(others[:2]) + (f" and {len(others) - 2} more" if len(others) > 2 else "")
+        return f"{who} wrote on the PR and can't push to the repository"
 
     async def permission(self, repo: str, login: str) -> str | None:
         key = f"ghperm:{repo}:{login}"
