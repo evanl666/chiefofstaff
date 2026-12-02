@@ -2260,13 +2260,11 @@ class Tools:
                     if any(card.get("load", {}).get("busy") for card in related)
                     else ""
                 )
-                # With second workers on, the owner's new worker can start from one's context.
+                # The owner's new worker can start from one's context (second workers).
                 start = (
                     " (with fork_of the session_id of the one that knows the subject, when the "
                     "work needs what it knows: the new worker starts with "
                     f"{prompts.SECOND_CONTEXT})"
-                    if self.store.settings().fork_busy
-                    else ""
                 )
                 # Routing to the worker that already knows the subject matters: decide explicitly.
                 raise ValueError(
@@ -3478,8 +3476,7 @@ class Tools:
                 named = chip
         title = deliverable_title(params.title)
         if (
-            self.store.settings().fork_busy
-            and not (named and named != own)
+            not (named and named != own)
             and not getattr(params, "compare_with", [])
             and not risky(params.instructions)
         ):
@@ -4025,7 +4022,7 @@ class Tools:
         if origin := self.runtime.forks.origin(row["id"]):
             # A second worker, started with that one's conversation (forks.py).
             entry["context_from_worker"] = short(origin["id"])
-        if row["role"] == WORKER and self.store.settings().fork_busy:
+        if row["role"] == WORKER:
             entry["load"] = self.runtime.forks.load(row)  # How loaded it is (QA E87).
         agent = self.runtime.agent(row["id"]) if self.runtime.agents else agents.COPILOT
         if agent == agents.COPILOT and (model := self.runtime.model_for(row)):

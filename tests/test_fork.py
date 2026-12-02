@@ -42,7 +42,7 @@ async def at_work(runtime, harness, worker):
 
 
 async def new_task(runtime, harness, worker, title, text, **extra):
-    """message_session as the Router has it while the switch is on (with same_worker)."""
+    """message_session as the Router has it (with same_worker)."""
     extra.setdefault("why_new", "test")
     arguments = {"session_id": worker, "task": "new", "title": title, "text": text, **extra}
     result = await runtime.toolset.message_forks.handler(
@@ -127,8 +127,7 @@ async def test_a_task_queued_to_finish_after_long_work_goes_to_a_second_worker(h
 
 async def test_the_router_sees_how_loaded_each_worker_is(tmp_path):
     """QA E87: nothing showed the Router how loaded a worker was. Its load is in list_sessions,
-    find_sessions and the related workers spawn_worker lists; none of it while the switch is
-    off (as before)."""
+    find_sessions and the related workers spawn_worker lists."""
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
     worker = await busy(runtime, harness, project="", instructions="Fix the login form.")
@@ -157,13 +156,38 @@ async def test_the_router_sees_how_loaded_each_worker_is(tmp_path):
                               instructions="Fix the login form's copy.")  # fmt: skip
     said = refused.text_result_for_llm
     assert "A busy one too" in said and '"busy": "2 open tasks"' in said, said
-    old, new = harness.store.settings(), Settings(fork_busy=False)
-    harness.store.save_settings(new)
-    await runtime.settings_changed(old, new)
+
+
+async def test_second_workers_are_always_on_whatever_an_earlier_version_saved(tmp_path):
+    """0.1.65 (owner): no switch any more. The false 0.1.64 saved when its owner turned "A busy
+    worker's new task starts at once" off is read, and saved again, as true (`fork_busy` stays
+    for 0.1.64, which reads it): a busy worker's new task goes to a second worker, the Router
+    has its rule and fields for it, and each open worker's load is listed."""
+    store = Store(tmp_path / "data")
+    earlier = {**Settings().model_dump(mode="json"), "fork_busy": False}
+    store.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(earlier),))
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    router = harness.store.session(harness.router_id)
+    options = runtime.options(router)
+    assert " ".join(prompts.FORK_RULE.split()) in " ".join(
+        options["system_message"]["content"].split()
+    )
+    told = {t.name: t.parameters["properties"] for t in options["tools"]}
+    assert {"same_worker", "parallel"} <= set(told["message_session"])
+    assert "fork_of" in told["spawn_worker"]
+    worker = await busy(runtime, harness)
     listed = json.loads(
         (await call_tool(runtime, "list_sessions", harness.router_id)).text_result_for_llm
     )
-    assert all("load" not in item for item in listed["sessions"])
+    assert any(item.get("load", {}).get("busy") for item in listed["sessions"]), listed
+    result = await new_task(runtime, harness, worker, "Export CSV", "Add a CSV export.")
+    assert result["session_id"] != worker and harness.client.forks, result
+    assert harness.store.settings().fork_busy is True
+    harness.store.save_settings(harness.store.settings())
+    stored = json.loads(harness.store.one("SELECT value FROM settings WHERE id=1")["value"])
+    assert stored["fork_busy"] is True, "saved as true: 0.1.64 keeps them on too"
+    await runtime.stop()
 
 
 async def test_a_worker_long_at_work_on_one_task_is_busy_too(harness):
@@ -175,9 +199,9 @@ async def test_a_worker_long_at_work_on_one_task_is_busy_too(harness):
     assert result["session_id"] != worker and harness.client.forks
 
 
-@pytest.mark.parametrize("case", ["idle", "one task", "same_worker", "superseded", "slots", "off"])
+@pytest.mark.parametrize("case", ["idle", "one task", "same_worker", "superseded", "slots"])
 async def test_otherwise_the_worker_gets_its_new_task_as_before(tmp_path, case):
-    settings = Settings(max_workers=2 if case == "slots" else 4, fork_busy=case != "off")
+    settings = Settings(max_workers=2 if case == "slots" else 4)
     harness = Harness(tmp_path / "data", settings)
     runtime = await harness.connect()
     if case == "idle":
@@ -369,7 +393,7 @@ async def test_what_its_conversation_copied_is_neither_shown_nor_counted(harness
     assert runtime.view(harness.store.session(second))["credits"] == 0
 
 
-async def test_the_router_has_same_worker_and_its_rule_only_while_it_is_on(harness):
+async def test_the_router_has_same_worker_and_its_rule(harness):
     runtime = await harness.connect()
 
     def router():
@@ -397,17 +421,12 @@ async def test_the_router_has_same_worker_and_its_rule_only_while_it_is_on(harne
     ]
     brief = "its conversation so far, or a brief of it where the conversation can't be copied"
     assert all(brief in text for text in said), said
-    old, new = harness.store.settings(), Settings(fork_busy=False)
-    harness.store.save_settings(new)
-    await runtime.settings_changed(old, new)
-    fields, prompt = router()
-    assert fields == (False, False) and prompts.FORK_RULE not in prompt
 
 
 async def test_the_owners_new_worker_can_start_from_a_related_ones_conversation_said_so(harness):
     """0.1.51: the owner's "a new worker" wins over reuse (the prompt's rule, the related
-    workers' refusal). While second workers are on, both say how it starts from the related
-    worker's conversation (fork_of); off, they are as they were."""
+    workers' refusal). Both say how it starts from the related worker's conversation
+    (fork_of)."""
     runtime = await harness.connect()
     await finished(runtime, harness, "Fix the login form", project="")
     rule = " ".join(prompts.FORK_RULE.split())
@@ -422,11 +441,6 @@ async def test_the_owners_new_worker_can_start_from_a_related_ones_conversation_
 
     said = await refusal()
     assert "(with fork_of the session_id of the one that knows the subject" in said, said
-    old, new = harness.store.settings(), Settings(fork_busy=False)
-    harness.store.save_settings(new)
-    await runtime.settings_changed(old, new)
-    said = await refusal()
-    assert "fork_of" not in said and "quoting their words, and give it to none of them" in said
 
 
 async def test_a_fork_never_reaches_a_copilot_that_could_not_start(tmp_path, monkeypatch):
@@ -489,7 +503,7 @@ async def test_work_wanted_in_parallel_with_a_worker_at_work_goes_to_a_second_wo
 
 
 async def spawn_from(runtime, harness, title, **extra):
-    """spawn_worker as the Router has it (with fork_of while the switch is on)."""
+    """spawn_worker as the Router has it (with fork_of)."""
     extra.setdefault("instructions", title)
     extra.setdefault("why_new", "test")
     router = harness.store.session(harness.router_id)

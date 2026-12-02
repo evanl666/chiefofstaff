@@ -15,9 +15,11 @@ list of record entries that led there; a turn can carry several.
   (`meta.autopilot_origin`), so a task the Router spawns, a message it sends, a worker's note
   to another and its finished-work notices all carry it.
 - **What it changes**: Chief's handlers refuse to publish from a turn that carries it (a delegate
-  reply waits as a card; `tell_session` is held, never steered); with *workers ask first* on,
-  such a worker's turns get the Ask-first checks whatever the owner's yolo setting; the record
-  follows the chain (`after` entries).
+  reply waits as a card; `tell_session` is held, never steered); the record follows the chain
+  (`after` entries). Its turns run as the owner's workers do (their setting, or a worker's own
+  choice), under the floor: since 0.1.65 never with the Ask-first checks for Autopilot's sake.
+  Each origin still says `ask_first` (always false now): 0.1.63 and 0.1.64, which asked first
+  where it was true, read it after a downgrade.
 
 Inert until Autopilot first acts: every hook looks at two dicts in memory, empty until then."""
 
@@ -35,17 +37,17 @@ STICKY = "autopilot:origin:"
 TURN = "autopilot:turn:"
 # The origin the code running now acts with (a tool call's, an event's): None for none.
 CARRIED: ContextVar[dict | None] = ContextVar("autopilot_origin", default=None)
-# A message's tag: the entries that led to it, and whether those turns ask first.
+# A message's tag: the entries that led to it (and ask_first, false, for an earlier version).
 TAG = "autopilot_origin"
 
 
 def merged(first: dict | None, second: dict | None) -> dict | None:
-    """Two origins as one: every entry of both; asking first if either does."""
-    if not first or not second:
-        return first or second
-    entries = list(dict.fromkeys([*first["entries"], *second["entries"]]))
-    asks = bool(first.get("ask_first") or second.get("ask_first"))
-    return {"entries": entries, "ask_first": asks}
+    """Two origins as one: every entry of both, never asking first (even one an earlier
+    version kept so)."""
+    if not first and not second:
+        return None
+    entries = [*(first or {}).get("entries", []), *(second or {}).get("entries", [])]
+    return {"entries": list(dict.fromkeys(entries)), "ask_first": False}
 
 
 class Origins:
@@ -76,10 +78,6 @@ class Origins:
         if not (self.sticky or self.turns):
             return None
         return self.sticky.get(session_id) or self.turns.get(session_id)
-
-    def asks_first(self, session_id: str) -> bool:
-        """Whether a worker's turns get the Ask-first checks because Autopilot continued it."""
-        return bool(self.sticky) and bool((self.sticky.get(session_id) or {}).get("ask_first"))
 
     @contextmanager
     def acting(self, session_id: str) -> Iterator[None]:
@@ -115,17 +113,13 @@ class Origins:
         tagged = merged(meta.get(TAG), origin) or origin
         if row["role"] == "worker" and keep:
             self.keep(row["id"], tagged)
-        return {**meta, TAG: {"entries": tagged["entries"], "ask_first": tagged["ask_first"]}}
+        return {**meta, TAG: {"entries": tagged["entries"], "ask_first": False}}
 
     def keep(self, session_id: str, origin: dict):
         """A worker carries this origin from now on (with what it carried before)."""
         before = self.sticky.get(session_id) or {}
         kept = merged(before or None, origin) or origin
-        if (
-            before
-            and kept["entries"] == before["entries"]
-            and kept["ask_first"] == bool(before.get("ask_first"))
-        ):
+        if before and kept["entries"] == before["entries"] and not before.get("ask_first"):
             return
         kept = {**kept, "since": before.get("since") or now(), "seen": before.get("seen") or now()}
         self.sticky[session_id] = kept

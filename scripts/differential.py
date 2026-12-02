@@ -19,7 +19,7 @@ feature with a `setup` runs it on both sides, the baseline's too, before the scr
 the one chosen (--feature), allowing its `allow_setup` too (then only): codex_on_claude_never
 compares the baseline with Codex on to this tree with Codex on and Claude never turned on.
 --keep-on NAME: any mode (but --copilot-alone) with that feature at its on settings on this
-tree's sides (on by default, as worker_fork: each mode with it off and on), allowing its
+tree's sides (on by default, as delegate_reply: each mode with it off and on), allowing its
 `allow_on` against the baseline (off mode).
 
 Each side runs the real web app in a process of its own tree's environment, on a scripted Copilot
@@ -1200,7 +1200,8 @@ FEATURES["autopilot"] = Feature(
         Allow("its credits a day, the default", setting="autopilot_credits", value=100),
         Allow("all your projects, the default", setting="autopilot_repos", value=[]),
         Allow(
-            "workers ask first while it is on, the default",
+            "workers ask first while it is on, as saved (kept for an earlier version; read no "
+            "more since 0.1.65)",
             setting="autopilot_ask_first",
             value=True,
         ),
@@ -1223,7 +1224,7 @@ FEATURES["autopilot"] = Feature(
         ),
         Allow(
             "its switch's and its Options' fields in Settings → General",
-            data=r"^page\.settings\.fields\.autopilot(?:_credits|_scope|_repos|_ask_first)?$",
+            data=r"^page\.settings\.fields\.autopilot(?:_credits|_scope|_repos)?$",
         ),
         Allow(
             "its menu in Home's header",
@@ -1337,6 +1338,22 @@ SETTINGS_V2 = [
     ),
 ]
 
+# 0.1.65, Settings made simpler (the owner): Workers' one choice (Act on their own, Ask before
+# changing things: worker_yolo as before) in place of Ask first's checkbox, the sandbox folded
+# under Advanced; no switch for a busy worker's new task, which always goes to a second worker
+# (forks.py: on by default before, so compared at that default on both sides: its rule, fields
+# and loads as the baseline has them; fork_busy kept true for an earlier version); Autopilot's
+# "workers ask first" gone from its Options (its turns run as the owner's workers do; the
+# setting stays as saved, read no more). Settings is compared by its fields (SETTINGS_V2: the
+# choice read as worker_yolo, as Ask first's checkbox was, see FIELDS), so its new words show
+# nowhere here; Save sends and stores what it did.
+SIMPLE_SETTINGS = [
+    Allow(
+        "0.1.65: no switch for a busy worker's new task (fork_busy, always on)",
+        data=r"^page\.settings\.fields\.fork_busy$",
+    ),
+]
+
 # Every one of Chief of Staff's own sessions on any agent (docs/design/agents-anywhere.md),
 # always on: who does the work, in the page's state; a worker's start line names its agent
 # (Copilot's too); the migration of earlier agent settings, marked done; Slack's reads are Chief
@@ -1384,57 +1401,6 @@ COPILOT_ALONE = [
         views=r"^settings-models-",
     ),
 ]
-
-# A busy worker's new task in a second worker with its context (forks.py,
-# docs/design/worker-fork.md): on by default (the owner asked for it to be automatic), so it is
-# compared switched off. Off: only its switch line in Settings → General. On, with no worker
-# ever given a new task while busy (the script never does): that line checked, the Router's rule
-# for busy workers (the last of its role), `same_worker` and `parallel` on its message_session
-# and each open worker's load where the Router reads about workers (QA E87).
-FEATURES["worker_fork"] = Feature(
-    off={"fork_busy": False},
-    on={"fork_busy": True},
-    allow_off=[
-        Allow("its setting, off", setting="fork_busy", value=False),
-        Allow(
-            "its switch line in Settings → General",
-            element="#settings-dialog label:has(> input[name=fork_busy])",
-            views=r"^settings-general-",
-        ),
-    ],
-    allow_on=[
-        Allow(
-            "its switch line in Settings → General, checked",
-            element="#settings-dialog label:has(> input[name=fork_busy])",
-            views=r"^settings-general-",
-        ),
-        Allow(
-            "the Router's rule for busy workers' new tasks",
-            data=r"\.system_message\.content$",
-            lines=r"^- Each open worker's load \(list_sessions, find_sessions, the related workers ",
-        ),
-        Allow("same_worker on the Router's message_session", data=r"same_worker"),
-        Allow(
-            "parallel on the Router's message_session",
-            data=r"^backend\.sessions\.router:.*\.parameters\.properties\.parallel$",
-        ),
-        Allow(
-            "fork_of on the Router's spawn_worker (a new worker from a related one's context)",
-            data=r"^backend\.sessions\.router:.*\.parameters\.properties\.fork_of$",
-        ),
-        Allow(
-            "each open worker's load where the Router reads about workers (list_sessions), and "
-            "fork_of where spawn_worker lists related workers",
-            data=r"^backend\.turns\.router:",
-            without=r', "load": \{[^{}]*\}| \(with fork_of the session_id of the one that knows '
-            r"the subject, when the work needs what it knows: the new worker starts with its "
-            r"conversation so far, or a brief of it where the conversation can't be copied\)"
-            r"| A busy one too \(its load says busy\): a second worker with its conversation so "
-            r"far, or a brief of it where the conversation can't be copied, takes the task at "
-            r"once\.",
-        ),
-    ],
-)
 
 # Share links (shares.py, docs/design/share-links.md): no setting (Share… is the way in), so never
 # used it is the baseline but for these, by name: Share… in a finished card's ⋯ menu (seen only
@@ -2797,12 +2763,16 @@ AGENTS_LOOKED = """() => {
 }"""
 # Every named control of Settings, by name: its kind and its value (checked, for a checkbox).
 # Ask first (settings-v2.md §7.2) is read as what it saves: worker_yolo, the other way round.
+# Ask first's checkbox (to 0.1.64) and Workers' one choice (0.1.65, its radio buttons: the one
+# chosen) are both worker_yolo, read as the setting they show.
 FIELDS = """() => Object.fromEntries([...document.querySelector("#settings-form").elements]
-  .filter((field) => field.name)
+  .filter((field) => field.name && (field.type !== "radio" || field.checked))
   .map((field) => field.name === "ask_first"
     ? ["worker_yolo", `input:checkbox:${!field.checked}`]
-    : [field.name, `${field.tagName.toLowerCase()}:${field.type}:${
-      field.type === "checkbox" ? field.checked : field.value}`]))"""
+    : field.name === "workers_act"
+      ? ["worker_yolo", `input:checkbox:${field.value === "own"}`]
+      : [field.name, `${field.tagName.toLowerCase()}:${field.type}:${
+        field.type === "checkbox" ? field.checked : field.value}`]))"""
 # Each page, connection, agent's row and fold of Settings shown once (all its fields mounted, as
 # they would be by an owner going through it).
 VISIT = """async () => {
@@ -3427,9 +3397,9 @@ def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
     if args.copilot_alone:
         if args.feature or args.mode != "off":
             parser.error("--copilot-alone compares the baseline with every feature off")
-        allowances = {f"fix: {a.name}": a for a in FIXES + SETTINGS_V2 + AGENTS_ANYWHERE} | {
-            f"Copilot alone: {a.name}": a for a in COPILOT_ALONE
-        }
+        allowances = {
+            f"fix: {a.name}": a for a in FIXES + SETTINGS_V2 + AGENTS_ANYWHERE + SIMPLE_SETTINGS
+        } | {f"Copilot alone: {a.name}": a for a in COPILOT_ALONE}
         allowances |= kept
         allowances |= {
             f"{name}: {a.name}": a
@@ -3445,7 +3415,7 @@ def plan(args, parser, port: int) -> tuple[list[Side], dict[str, Allow], str]:
     chosen = [args.feature] if args.feature and args.mode == "off" else list(FEATURES)
     chosen += [name for name in lacking if name not in chosen]
     off = {key: value for name in chosen for key, value in FEATURES[name].off.items()}
-    fixes = {f"fix: {a.name}": a for a in FIXES + SETTINGS_V2 + AGENTS_ANYWHERE}
+    fixes = {f"fix: {a.name}": a for a in FIXES + SETTINGS_V2 + AGENTS_ANYWHERE + SIMPLE_SETTINGS}
     installed = {f"installed: {a.name}": a for a in INSTALLED}
     if keep in chosen:
         chosen.remove(keep)

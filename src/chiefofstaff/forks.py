@@ -5,12 +5,13 @@ subject. When it is busy (in a turn, with other tasks open or at work for long) 
 is free, the task would wait for the rest of its work: Chief of Staff forks its session instead
 (up to its turn in progress, not that turn) and starts a second worker on the fork, in a
 workspace of its own, with a brief made from what Chief of Staff knows of the first one's work
-now (no model call). The first worker goes on undisturbed. Anything that does not fit (the
-setting off, no free slot, the Router's same_worker) leaves the task with the busy worker, as
-before. The Router can also start a new worker from a related one's conversation
-(spawn_worker's fork_of). Where its conversation cannot be copied (its agent's sessions are not
-forked, or the fork failed), the second worker gets a fuller brief of its work instead (its
-tasks' results, folders and files, as context_from gives). See docs/design/worker-fork.md.
+now (no model call). The first worker goes on undisturbed. Always on since 0.1.65 (its
+setting, `fork_busy`, is kept true for earlier versions). Anything that does not fit (no free
+slot, the Router's same_worker) leaves the task with the busy worker, as before. The Router can
+also start a new worker from a related one's conversation (spawn_worker's fork_of). Where its
+conversation cannot be copied (its agent's sessions are not forked, or the fork failed), the
+second worker gets a fuller brief of its work instead (its tasks' results, folders and files, as
+context_from gives). See docs/design/worker-fork.md.
 """
 
 from __future__ import annotations
@@ -140,8 +141,7 @@ class Forks:
         owner wants the task done in parallel (`parallel`), a slot is free and its session can
         fork. `same_worker`, and `earlier="superseded"` (the new task replaces its running one),
         are the Router's: the task is that worker's own."""
-        settings = self.store.settings()
-        if not settings.fork_busy or same_worker or earlier == "superseded":
+        if same_worker or earlier == "superseded":
             return ""
         if target["role"] != WORKER or self.runtime.special(target):
             return ""
@@ -150,7 +150,7 @@ class Forks:
 
     def parallel(self, target: dict, parallel: bool) -> bool:
         """The Router wants this new task done in parallel with the turn the worker is in."""
-        return parallel and self.store.settings().fork_busy and self.in_turn(target)
+        return parallel and self.in_turn(target)
 
     def blocked(self, target: dict) -> str:
         """Why no second worker takes a new task of this one's now, which then waits for it as

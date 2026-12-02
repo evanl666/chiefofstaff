@@ -93,7 +93,7 @@ async def seed_page(runtime, *, current: bool = True) -> dict:
     )  # fmt: skip
     book.append(run, "after", "then: committed 2 times, ran tests 3 times (passed)",
                 of=released["id"], subject=f"session:{client['session_id']}",
-                why={"settings": "asked first"})  # fmt: skip
+                why={"settings": "acted on its own, your usual setting"})  # fmt: skip
     card = decision_card(runtime, sessions, "Which store for sessions?", ["Postgres", "Redis"])
     decided = book.append(
         run, "decided", "“Which store for sessions?” → Postgres",
@@ -112,7 +112,7 @@ async def seed_page(runtime, *, current: bool = True) -> dict:
     book.append(run, "after",
                 "then: committed 3 times, ran tests 14 times (passed), pushed chief/sessions-store",
                 of=decided["id"], subject=f"session:{sessions['session_id']}",
-                why={"settings": "asked first"})  # fmt: skip
+                why={"settings": "acted on its own, your usual setting"})  # fmt: skip
     runtime.add_message(
         sessions["session_id"], "notice",
         "Autopilot decided: Postgres, because you said “Postgres for v1” (Mon 10:02 AM).",

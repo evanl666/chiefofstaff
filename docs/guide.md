@@ -168,8 +168,9 @@ one needs another's result.
   while a wait holds one up). More: [Reference → Teams](reference.md#teams).
 
 On a subject a worker already knows, the Router continues its task, gives it a new one, or starts
-a worker that builds on its results. A busy worker's new task can start at once in a **second
-worker** with its conversation so far (⑂ in the sidebar). Say "a new worker" to get one.
+a worker that builds on its results. A busy worker's new task starts at once in a **second
+worker** with its conversation so far, when a slot is free (⑂ in the sidebar). Say "a new worker"
+to get one.
 
 ### Reviewing results
 
@@ -317,15 +318,17 @@ test* tries it. More: [Reference → When you are away](reference.md#when-you-ar
 ### Autopilot
 
 A switch for when you step away. Tick *Autopilot* in Settings → General → *On its own* (its
-*Options*: a daily credit cap, the projects it acts in, workers asking first), then turn it on
-from Home's *Autopilot* menu (*For 2 hours*, *Until 9:00 AM*, *Until I turn it off*) or tell the
-Router `autopilot on`. Home's header says until when, with **Stop**.
+*Options*: a daily credit limit, the projects it acts in), then turn it on from Home's
+*Autopilot* menu (*For 2 hours*, *Until 9:00 AM*, *Until I turn it off*) or tell the Router
+`autopilot on`. Home's header says until when, with **Stop**.
 
 - It answers a worker's question or decision only from what you said yourself in the page,
   quoting you. A choice several workers asked, a recommendation alone, any permission and
   anything irreversible wait for you.
 - It accepts a result only after running its checks again itself, offline, in a private copy;
   where it can't, the card says why.
+- Workers it keeps going act as you set workers to act (on their own, or asking before
+  changing things), within the floor.
 - Nothing goes out in your name. When it ends, *While you were away* lists what it did (with
   *Undo* and *Change*) and what it left for you.
 
@@ -434,11 +437,12 @@ when one is close (80%). Copilot work counts in credits, Codex and Claude work i
 worker and in *Usage*. A *Limit per worker* (unfold the agent's row) stops a worker once it has
 spent it.
 
-**What differs.** Workers on Codex and Claude Code follow the same floor and *Ask first* checks.
-Copilot plugins, premium requests, learning from your past Copilot sessions, *Show where my other
-sessions stand* and preparing fixes in *Keep my PRs moving* are Copilot's. Codex can't run workers
-while the worker sandbox is on. More, including API keys, setup failures and downgrading:
-[Reference → Workers on other coding agents](reference.md#workers-on-other-coding-agents).
+**What differs.** Workers on Codex and Claude Code follow the same floor and the same checks when
+they *Ask before changing things*. Copilot plugins, premium requests, learning from your past
+Copilot sessions, where your other sessions stand and preparing fixes in *Keep my PRs moving* are
+Copilot's. Codex can't run workers while the worker sandbox is on. More, including API keys,
+setup failures and downgrading: [Reference → Workers on other coding
+agents](reference.md#workers-on-other-coding-agents).
 
 ## Settings
 
@@ -446,7 +450,7 @@ Settings (the gear at the bottom of the sidebar) has four pages.
 
 | Page | What is there |
 | --- | --- |
-| **General** | *Code folder*; *Workers at once*; *Ask first* and *Sandbox* (see [Safety](#safety-and-privacy)); *On its own*: *Autopilot*; *Keep my PRs moving*; *A busy worker's new task starts at once*; *Daily summary*; desktop notifications. Under *More*: when finished workers close, *Overdue after*, *Show where my other sessions stand*, update notices, other project folders, where task folders go |
+| **General** | *Code folder*; *Workers at once*; *Workers*: *Act on their own* or *Ask before changing things*, with the *Sandbox* under *Advanced* (see [Safety](#safety-and-privacy)); *On its own*: *Keep my PRs moving*; *Autopilot*; *Daily summary*; desktop notifications. Under *More*: when finished workers close, *Overdue after*, where your other sessions stand, update notices, other project folders, where task folders go |
 | **Agents & models** | Each agent's status, sign-in, plan meter and *Use*; *Who does the work*; what happens when an agent can't run, and how close to a plan's limit new work moves on |
 | **Connections** | *Slack*, *GitHub reviews*, *Watches*, *When you're away*, *Skills, plugins and MCP servers* (plugins are Copilot's), *Send to Chief from the command line*, and *Pause watching* to stop all of them at once |
 | **You** | *Learn from what I write*, *Learn now*, checks from mistakes; what was learned (writing styles, habits, checks, your profile); *Shared links* |
@@ -480,19 +484,21 @@ conversations](#slack-conversations)). Autopilot never sends anything as you.
 **Your checkouts stay yours.** Workers work in their own worktrees; a worker that only reads your
 checkout can't write there, and runs its tests in a copy.
 
-**Ask first** (Settings → General; off by default) has workers ask before writes outside their
-folders, `sudo`, any force push and other risky commands. Off, workers act as your own sessions
-of those agents do; the floor holds either way. Set it per worker in its header's **⋯**. Workers
-that read Slack ask first unless you set otherwise for one.
+**Workers** (Settings → General) **act on their own** by default, as your own sessions of those
+agents do. Choose **Ask before changing things** to have them ask before writes outside their
+folders, `sudo`, any force push and other risky commands. The floor holds either way, and so does
+your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
+first*). Workers that read Slack ask first unless you set otherwise for one.
 
-**Sandbox** (Settings → General; macOS and Linux) runs workers' commands in an OS sandbox: they
-write only in their own folders, never see your GitHub token, and can't read your SSH keys. Turn
-it on for repositories you don't trust: settings a worker writes into its folder (hooks, MCP
-servers) then don't load without your word. Workers that read Slack are always sandboxed on
-Copilot and Claude, with the network limited to GitHub; on Codex they run without a sandbox and
-ask first, and Codex can't run workers while the sandbox is on. On macOS, Copilot workers use
-`gh` in the sandbox once Copilot's certificate is trusted (*Trust the sandbox's certificate* in
-Settings runs Copilot's two commands for you, after asking).
+**Sandbox** (Settings → General → Workers → *Advanced*; off by default; macOS and Linux) keeps
+workers inside their own folders: their commands run in an OS sandbox, write only there, never
+see your GitHub token, and can't read your SSH keys. Turn it on for repositories you don't trust:
+settings a worker writes into its folder (hooks, MCP servers) then don't load without your word.
+Workers that read Slack are always sandboxed on Copilot and Claude, with the network limited to
+GitHub; on Codex they run without a sandbox and ask first, and Codex can't run workers while the
+sandbox is on. On macOS, Copilot workers use `gh` in the sandbox once Copilot's certificate is
+trusted: while the sandbox is on and it isn't, *Advanced* opens with *Trust the sandbox's
+certificate*, which runs Copilot's two commands for you, after asking.
 
 **Privacy.** Everything runs on your machine and stays in your data folder (`~/Library/Application
 Support/chiefofstaff` on macOS, `~/.local/share/chiefofstaff` on Linux). No account, no telemetry:

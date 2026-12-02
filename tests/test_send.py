@@ -47,10 +47,10 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # says so, answers_question=true; 0.1.62: a delegated message's ack line and its thread as the
 # owner's conversation, one a task already works on staying that task's, and words for the
 # owner short and plain; 0.1.65: anything to others, the ack too, waits for the owner's OK;
-# workers check back at a set time): while Send to
+# workers check back at a set time; the busy-worker rule is always present): while Send to
 # Chief is off it must not change by a byte. (Change it here only with a deliberate change to
 # the Router's prompt.)
-ROUTER_PROMPT = (28972, "293b3cb7764e7c797437fee13b79a4a272021a5bfd07b58f833b762ac04f6b6c")
+ROUTER_PROMPT = (30535, "49e0eec8daa523daf1dd54a5da6369b8cb4b5d0a38448891ffc32396f1b1130a")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
@@ -119,8 +119,8 @@ def stop(process: subprocess.Popen) -> tuple[float, str]:
 
 
 async def test_the_routers_prompt_is_as_before_while_send_to_chief_is_off(tmp_path):
-    # As before: without the rule for busy workers' new tasks (forks.py) either.
-    harness = Harness(tmp_path / "data", Settings(fork_busy=False))
+    # As before, with the rule for busy workers' new tasks (forks.py, always on since 0.1.65).
+    harness = Harness(tmp_path / "data")
     await harness.connect()
     content = harness.runtime.options(harness.store.session(harness.router_id))["system_message"]
     found = content["content"]
@@ -594,7 +594,7 @@ async def test_sent_items_wait_for_the_router_and_come_as_one_turn(harness, monk
 
 
 async def test_the_socket_and_the_routers_rule_come_and_go_with_the_setting(owned):
-    harness = Harness(owned / "data", Settings(fork_busy=False))  # (As before: see above.)
+    harness = Harness(owned / "data")
     runtime = await harness.connect()
     path = owned / "data" / "send" / "socket"
 

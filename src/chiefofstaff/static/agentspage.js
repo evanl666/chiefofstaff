@@ -31,7 +31,7 @@ const ANY_EFFORT = ["low", "medium", "high", "xhigh", "max"];
 const KINDS = [
   ["workers", "New workers", "The agent, model and effort new work starts with. One task can go elsewhere: type @ and an agent."],
   ["router", "Router", "Reads what you ask and hands it to workers."],
-  ["watchdog", "Watchdog", "Checks workers for stalls and drift."],
+  ["watchdog", "Watchdog", "Looks for workers that are stuck or off track."],
   ["slack", "Slack", "Drafts your Slack replies for your OK."],
   ["connector", "Watch for you", "Runs your watches, and learns how you write from what you wrote elsewhere."],
   ["helpers", "Helpers", "Learn how you work, suggest checks and your profile, and message you when you're away."],
@@ -216,7 +216,7 @@ export function renderAgentsPage() {
   const activity = el("button", { type: "button", id: "watchdog-activity", class: "link quiet", hidden: true, text: "Its activity" });
   page.replaceChildren(
     workGrid(),
-    el("small", { class: "page-foot", id: "work-note" }, "Helpers learn how you work, suggest checks and your profile, and message you when you're away. The Watchdog checks workers for stalls and drift. ", activity),
+    el("small", { class: "page-foot", id: "work-note" }, "Helpers learn how you work, suggest checks and your profile, and message you when you're away. The Watchdog looks for workers that are stuck or off track. ", activity),
     el("div", { class: "section-label", id: "agents-label", text: "Agents" }),
     el("div", { class: "box agent-rows", id: "agent-rows", "aria-labelledby": "agents-label" }, copilotRow(), ...others.map(agentRow)),
     el("small", { id: "agents-none", class: "page-foot", role: "status", hidden: true }),
@@ -335,7 +335,7 @@ function workRow(kind, name, tip) {
   select.dataset.saved = chosen || "copilot";
   select.dataset.kind = kind;
   const runs = el("span", { class: "runs" }, el("span", { class: "agent-mark", "data-agent": "copilot", "aria-hidden": "true" }), select, el("span", { class: "plain" }));
-  const watchdog = kind === "watchdog" ? el("input", { type: "checkbox", name: "watchdog_enabled", "aria-label": "Watchdog on: checks workers for stalls and drift" }) : null;
+  const watchdog = kind === "watchdog" ? el("input", { type: "checkbox", name: "watchdog_enabled", "aria-label": "Watchdog on: looks for workers that are stuck or off track" }) : null;
   if (watchdog) watchdog.checked = Boolean(state.snapshot.settings.watchdog_enabled);
   return el(
     "div",
@@ -487,7 +487,7 @@ function copilotRow() {
   return rowShell("copilot", {
     aside: [el("span", { class: "meter-slot" }), el("span", { class: "action-slot" }), reconnect, use],
     body: [
-      el("div", { class: "agent-fields" }, el("label", {}, el("span", { text: "Limit per worker (credits)" }), limit, el("small", { text: "Empty: none. At least 30." }))),
+      el("div", { class: "agent-fields" }, el("label", {}, el("span", { text: "Limit per worker (credits)" }), limit, el("small", { text: "Empty: no limit. At least 30." }))),
       el(
         "div",
         { class: "agent-details" },

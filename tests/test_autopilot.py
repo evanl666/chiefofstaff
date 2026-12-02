@@ -460,7 +460,7 @@ async def test_stop_stops_a_turn_it_continued_and_its_task_waits_with_go_on(harn
     assert harness.store.get(f"stopped:{worker['task_id']}") == "Autopilot's Stop"
     assert harness.store.get(f"stopped:{other['task_id']}") is None, "the owner's own goes on"
     row = harness.store.session(worker["session_id"])
-    assert runtime.yolo(row) is False, "Ask first stays until the owner writes to it"
+    assert runtime.yolo(row) is True, "as the owner's workers act (0.1.65: no Ask first for it)"
 
 
 async def test_stop_says_a_turn_on_finished_work_stopped_never_that_its_task_waits(harness):

@@ -93,9 +93,9 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 | 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发 Slack 回复、发 PR review | 以你的身份评论、review、合并或关闭 PR，改 issue，或通过 `gh` 写任何东西 |
 | 跑测试和构建；推送自己的 `chief/…` 分支、开 PR | 合并 PR（在卡片上点一下） | 推到 `main` 或 `master` |
 | 读你允许它读的：你的代码、Slack、你的 agent 已有的工具 | 启用它学到的检查或个人简介，或你说过不到三次的习惯 | 强推或删除不属于它的分支 |
-| 不确定就问你，不瞎猜 | 打开 *Ask first* 后：写到自己文件夹之外、`sudo`、任何强推 | 拿到你的 Slack token（任何 agent 都拿不到） |
+| 不确定就问你，不瞎猜 | 选 *Ask before changing things* 后：写到自己文件夹之外、`sudo`、任何强推 | 拿到你的 Slack token（任何 agent 都拿不到） |
 
-除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 打开 *Ask first* 或系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
+除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 选 *Ask before changing things*，或打开系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
 
 **数据留在你的电脑上。** Chief of Staff 是一个完全跑在你电脑上的 Python 包：没有服务器、没有账号、没有遥测，也没有它自己的云。它的数据（对话、任务、决定、它学到的关于你的东西）都存在你电脑上的数据文件夹里。会离开你电脑的只有这些，而且只去你本来就在用的地方：
 

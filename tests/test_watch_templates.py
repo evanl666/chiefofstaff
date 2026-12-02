@@ -471,6 +471,10 @@ async def test_replies_you_owe_waits_for_slack_and_spends_nothing(tmp_path):
     harness.store.save_settings(new)
     await runtime.settings_changed(old, new)
     assert connector.view()["waiting"] == {issues.what: "gh"} and connector.interval() == 0
+    # Scan now says where to trust it: on that row (0.1.65: General → Workers offers it only
+    # while the workers' own sandbox is on, which Watch for you's doesn't depend on).
+    with pytest.raises(ValueError, match="trust Copilot's certificate from its row in "):
+        await connector.scan(by_owner=True)
     runtime.sandbox_gh = True
     assert connector.interval() == 1
 

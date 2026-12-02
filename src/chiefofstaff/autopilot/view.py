@@ -37,7 +37,6 @@ def runs(autopilot: Autopilot, limit: int = 50) -> dict[str, Any]:
     return {
         "runs": found,
         "chain": {"ok": chain.ok, "after": chain.after, "seq": chain.seq},
-        "ask_first": autopilot.store.settings().autopilot_ask_first,
     }
 
 

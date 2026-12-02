@@ -204,7 +204,9 @@ def said_receipts(done: dict) -> str:
     if done["drafts"]:
         parts.append(f"drafted {len(done['drafts'])} for you")
     if done["refused"]:
-        parts.append(f"{len(done['refused'])} refused (asked first)")
+        # Refused by the floor, or by Ask first's checks where the owner chose them (since 0.1.65
+        # its turns ask first only so).
+        parts.append(f"{len(done['refused'])} refused")
     if done["started"]:
         parts.append("started " + ", ".join(f"“{t['title']}”" for t in done["started"][:3]))
     if not parts and (count := len(done["commands"])):
@@ -249,8 +251,6 @@ class Autopilot(Answers, Results):
         self.verify_job: asyncio.Task | None = None
         # Reported questions being judged now (one pass at a time, off the periodic loop).
         self.questioning = False
-        # Workers being opened again asking first now (answers.reopen_asking), by id.
-        self.reopening: dict[str, asyncio.Task] = {}
         self.runner: Any = None
 
     # The switch.
@@ -328,7 +328,8 @@ class Autopilot(Answers, Results):
                 "version": RULES,
                 "credits": settings.autopilot_credits,
                 "repos": settings.autopilot_repos,
-                "ask_first": settings.autopilot_ask_first,
+                # Its turns ask first no more for its sake (said for an earlier version).
+                "ask_first": False,
             }
             with self.store.transaction():
                 current = self.run()
@@ -415,9 +416,9 @@ class Autopilot(Answers, Results):
 
     async def stop_continued(self, run: dict, stopping: dict) -> tuple[int, int]:
         """Turns it continued that are running now: stopped as Stop stops one (their tasks wait
-        with Go on, and Ask first stays on them until they end); the Router's and the Slack
-        session's turns that carry it too. Returns how many of the workers' tasks wait with Go
-        on, and how many of their turns stopped on work already finished (its task as it was)."""
+        with Go on); the Router's and the Slack session's turns that carry it too. Returns how
+        many of the workers' tasks wait with Go on, and how many of their turns stopped on work
+        already finished (its task as it was)."""
         ours = {entry["id"] for entry in self.book.entries(run_id=run["id"], limit=100000)}
         for session_id, carried in list(self.origins.turns.items()):
             row = self.store.find_session(session_id)
@@ -700,8 +701,8 @@ class Autopilot(Answers, Results):
     # Its origin: the turns it continued, and what came of them.
 
     def handed_back(self, row: dict):
-        """The owner wrote to this worker in the page: its turns are theirs again (no more
-        Ask-first checks for Autopilot's sake, nothing it does is Autopilot's)."""
+        """The owner wrote to this worker in the page: its turns are theirs again (nothing it
+        does is Autopilot's)."""
         carried = self.origins.handed_back(row["id"])
         if not carried or not self.book.exists():
             return
@@ -737,9 +738,9 @@ class Autopilot(Answers, Results):
             return
         done = receipts_since(self.store, row["id"], since, worker=row["role"] == "worker")
         mode = (
-            "asked first"
-            if carried.get("ask_first") or not self.runtime.yolo_choice(row)
-            else "acted without asking, your usual setting"
+            "acted on its own, your usual setting"
+            if self.runtime.yolo_choice(row)
+            else "asked before changing things, your usual setting"
         )
         task = self.runtime.tasks.current(row["id"]) if row["role"] == "worker" else None
         sources = [self.book.entry(entry_id) for entry_id in carried["entries"]]
@@ -860,7 +861,6 @@ class Autopilot(Answers, Results):
             "spent": round(self.spent_today(), 1),
             "record": bool(self.book.runs(1)),
             "morning": self.morning_time(),
-            "ask_first": self.store.settings().autopilot_ask_first,
             # Cards not drawn while it judges them (two minutes at most).
             "deciding": sorted(self.deciding),
             # What it set aside, and why (a line under its card in Needs you).

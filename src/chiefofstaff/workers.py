@@ -1233,14 +1233,10 @@ class Workers:
 
     def card(self, row: dict) -> dict:
         """What the Router needs to recognize a worker's task: named as the owner sees it, its
-        task the one it is on (bug E88: its first title, the task given last); while busy
-        workers' new tasks go to second workers, how loaded an open one is (forks.py)."""
+        task the one it is on (bug E88: its first title, the task given last); as busy workers'
+        new tasks go to second workers, how loaded an open one is (forks.py)."""
         on = self.runtime.working_on(row["id"])
-        load = (
-            {"load": self.runtime.forks.load(row)}
-            if not row["closed_at"] and self.store.settings().fork_busy
-            else {}
-        )
+        load = {"load": self.runtime.forks.load(row)} if not row["closed_at"] else {}
         return {
             "session_id": row["id"],
             "title": self.runtime.display_title(row),

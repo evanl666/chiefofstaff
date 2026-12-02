@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 
 from conftest import Harness, call_tool, settle
 
-from chiefofstaff.models import Settings
 from chiefofstaff.store import now
 from chiefofstaff.tools import owner_words
 
@@ -120,12 +119,13 @@ async def test_the_daily_summary_leaves_out_set_aside(tmp_path):
     assert "Handled" not in text, text
 
 
-async def test_one_more_thing_on_a_task_just_given_is_asked_about_once(tmp_path):
+async def test_one_more_thing_on_a_task_just_given_is_asked_about_once(tmp_path, monkeypatch):
     """T12: "oh wait, one more thing: accents too" became a second task (two results, two
     replies to the asker). The Router, which reads it, says why a task for a worker given one
     minutes ago is new (why_new, shown to the owner); without it, it is asked once."""
-    harness = Harness(tmp_path / "data", Settings(fork_busy=False))  # Its tasks stay its own.
+    harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
+    monkeypatch.setattr(runtime.forks, "reason", lambda *args: "")  # Its tasks stay its own.
     made = await spawn(runtime, harness.router_id, "Add slugify")
     worker = made["session_id"]
     text = "Alice: oh wait, one more thing: slugify should strip accents too."

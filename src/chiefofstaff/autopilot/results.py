@@ -150,8 +150,7 @@ class Results:
                 f"autopilot:accepted:{task['id']}",
                 json.dumps({"entry": entry["id"], "of": self.accepted_as(fresh)}),
             )
-            origin = {"entries": [entry["id"]],
-                      "ask_first": self.store.settings().autopilot_ask_first}  # fmt: skip
+            origin = {"entries": [entry["id"]]}
             for waiting in self.store.all(
                 "SELECT t.* FROM task_deps d JOIN tasks t ON t.id=d.task_id WHERE "
                 "d.depends_on=? AND d.needs='accepted' AND t.status='queued'",

@@ -4,10 +4,9 @@ the owner under Needs you, saying why, while the work around it goes on.
 
 - **A question card** in a worker's turn (Copilot's ask_user, Claude's AskUserQuestion): not
   drawn while it is judged (two minutes at most); answered into that turn, which goes on under
-  the owner's settings (and Ask first, from then on, if that line is on); or answered with
-  *the owner is away* and kept under Needs you. A form or a link (an MCP tool's) is declined and
-  kept. A Codex worker's, or one in a Claude process opened acting on its own while *workers ask
-  first* is on, is parked: its turn can't take the Ask-first checks.
+  the owner's settings for workers (since 0.1.65 never with the Ask-first checks for
+  Autopilot's sake); or answered with *the owner is away* and kept under Needs you. A form or a
+  link (an MCP tool's) is declined and kept. A Codex worker's is parked.
 - **A decision card**: decided in Autopilot's own table (never the shared decisions), its
   askers told in Autopilot's envelope, never the owner's; or it stays, drawn, saying why.
 - **A question a worker reported** (report status question): once the Router's turn on it ended
@@ -44,10 +43,6 @@ logger = logging.getLogger(__name__)
 # The longest a card waits, not drawn, while it is judged; and the judge's own time.
 DECIDING = 120.0
 JUDGE_SECONDS = 110.0
-# How long a worker opened again asking first waits for a slot taken for a send meanwhile to be
-# given back (reopen_asking): REOPEN_WAITS of REOPEN_PAUSE seconds.
-REOPEN_PAUSE = 0.05
-REOPEN_WAITS = 200
 # Card kinds it answers in a worker's turn, and those it only parks.
 ANSWERED = frozenset({"question"})
 PARKED_ONLY = frozenset({"form", "link"})
@@ -380,89 +375,9 @@ class Answers:
             self.runtime.publish_state()
 
     def in_turn_answer(self: Autopilot, row: dict) -> bool:  # type: ignore[misc]
-        """Whether an answer may go into this worker's running turn: Copilot takes the Ask-first
-        checks per request from then on; Claude only in a process opened asking first (or with
-        *workers ask first* off); Codex never (its policy is set when its thread starts)."""
-        agent = self.runtime.agent(row["id"])
-        if agent == COPILOT_AGENT:
-            return True
-        if agent != "claude":
-            return False
-        if not self.store.settings().autopilot_ask_first:
-            return True
-        return self.runtime.states[row["id"]].opened_asking is True
-
-    def reopen_first(self: Autopilot, row: dict, carried: dict | None = None,  # type: ignore[misc]
-                     claimed: bool = False) -> str:  # type: ignore[misc]  # fmt: skip
-        """Whether a worker on another agent must be opened again asking first before an origin
-        that asks first reaches it (`carried`, else what it carries): "" no (on Copilot, which
-        takes the checks per request; asking first already; no process open, so it opens
-        asking first), "now" (not at work), or "after" (at work: once its turn is over, never
-        mid-turn). `claimed`: its slot was just taken for this send (Workers.claim_slot), which
-        it gets only with no turn holding it: then only a turn its agent began and has not
-        settled (Runtime.begun), or a command it left running, is one at work. Never the owner's
-        saved setting."""
-        if row.get("role") != "worker" or self.runtime.agent(row["id"]) == COPILOT_AGENT:
-            return ""
-        origin = carried or self.origins.sticky.get(row["id"])
-        if not origin or not origin.get("ask_first"):
-            return ""
-        state = self.runtime.states[row["id"]]
-        if state.opened_asking is not False or not state.handle:
-            return ""
-        turn = state.held or row["id"] in self.runtime.begun
-        if not claimed:
-            turn = turn or state.busy or row["status"] in {"working", "starting"}
-        return "after" if turn else "now"
-
-    async def reopen_now(self: Autopilot, session_id: str):  # type: ignore[misc]
-        """Its process ends (nothing of it at work: as Runtime.agent_mode_changed does it for one
-        at rest, never stopping a turn); its next message opens it in a new one, asking first."""
-        await self.runtime.detach(session_id)
-        backend, _ = self.runtime.connection(self.runtime.agent(session_id))
-        if retire := getattr(backend, "retire", None):
-            await retire(session_id)
-
-    async def reopen_asking(self: Autopilot, row: dict, carried: dict):  # type: ignore[misc]
-        """A worker held what carries its origin (Delivery.held_to_ask_first): its process is
-        opened again asking first, if it still must be and is still not at work, then it is
-        given what it holds."""
-        state = self.runtime.states[row["id"]]
-        try:
-            for _ in range(REOPEN_WAITS):
-                fresh = self.store.find_session(row["id"])
-                if not fresh or fresh["closed_at"]:
-                    return
-                if not self.reopen_first(fresh, carried):
-                    break
-                if self.reopen_first(fresh, carried, claimed=True) == "after":
-                    state.confined = state.stale = True  # Its turn began meanwhile: after it.
-                    return
-                if not state.busy and fresh["status"] not in {"working", "starting"}:
-                    await self.reopen_now(row["id"])
-                    break
-                # Its slot taken for a send meanwhile: that send is held (reopen_asking) and
-                # gives it back.
-                await asyncio.sleep(REOPEN_PAUSE)
-            else:
-                await self.reopen_now(row["id"])  # (A slot never given back: freed with it.)
-            state.reopen_asking = False
-            await self.runtime.delivery.resume(row["id"])
-        finally:
-            if not state.confined:
-                state.reopen_asking = False
-            if self.reopening.get(row["id"]) is asyncio.current_task():
-                del self.reopening[row["id"]]
-
-    async def ready(self: Autopilot, row: dict, origin: dict) -> bool:  # type: ignore[misc]
-        """Before Autopilot continues a worker with `origin`: on another agent, opened again
-        asking first (reopen_first) when not at work; at work, this waits (False)."""
-        how = self.reopen_first(row, origin)
-        if how == "after":
-            return False
-        if how == "now":
-            await self.reopen_now(row["id"])
-        return True
+        """Whether an answer may go into this worker's running turn: on Copilot or Claude, which
+        take it as the owner's answer; never on Codex."""
+        return self.runtime.agent(row["id"]) in {COPILOT_AGENT, "claude"}
 
     def answer_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future, task: dict,  # type: ignore[misc]
                     verdict: judge.Verdict, offered: list[owner.Item],  # type: ignore[misc]
@@ -489,8 +404,7 @@ class Answers:
             )  # fmt: skip
             said = f"Answered by Autopilot: {verdict.answer[:400]}"
             self.store.update_draft(draft["id"], status="answered", resolved_at=now(), outcome=said)
-        origin = {"entries": [entry["id"]], "ask_first": self.store.settings().autopilot_ask_first}
-        self.origins.keep(row["id"], origin)  # The turn goes on Autopilot's word from here.
+        self.origins.keep(row["id"], {"entries": [entry["id"]]})  # It goes on Autopilot's word.
         self.notice(row["id"], task, entry, f"Autopilot answered: {verdict.answer}, {because}.")
         self.runtime.bus.publish("draft", self.store.draft(draft["id"]))
         self.runtime.background(
@@ -941,8 +855,7 @@ class Answers:
         if not row or row["closed_at"]:
             return "its worker was closed"
         task = self.runtime.tasks.find(payload["task_id"]) if payload.get("task_id") else None
-        asks = self.store.settings().autopilot_ask_first
-        origin = {"entries": [item["entry"]], "ask_first": asks}
+        origin = {"entries": [item["entry"]]}
         attributes = {"task": task["id"]} if task else {}
         if payload.get("decision"):
             attributes["decision"] = payload["decision"]
@@ -952,8 +865,6 @@ class Answers:
         others = [o for o in self.store.open_sessions("worker") if o["id"] != row["id"]]
         if any(self.runtime.workers.wants_slot(other) for other in others):
             raise Later("the owner's work waits for a slot")
-        if not await self.ready(row, origin):
-            raise Later("its worker is at work in a process that acts without asking")
 
         def holds():
             """Stop since its claim withdraws it (Withdrawn); nothing else is done here."""

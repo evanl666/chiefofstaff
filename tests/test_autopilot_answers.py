@@ -113,7 +113,8 @@ async def test_a_question_settled_by_a_page_message_is_answered_quoted(harness):
     assert notice["text"].startswith("Autopilot answered: Postgres, because you said “Postgres")
     assert notice["meta"]["autopilot"]["entry"] == entry["id"]
     assert runtime.autopilot.origins.of(session)["entries"] == [entry["id"]]
-    assert runtime.yolo(harness.store.session(session)) is False, "asks first from here"
+    # (0.1.65: its turn goes on as the owner's workers do, on its own: no Ask first for it.)
+    assert runtime.yolo(harness.store.session(session)) is True, "as the owner's workers act"
     assert harness.store.drafts("pending") == []
 
 
@@ -678,22 +679,30 @@ async def test_a_judgment_made_before_stop_is_never_filed_after_it(harness):
     assert card["status"] == "pending"
 
 
+def slowed(runtime, session):
+    """Autopilot's delivery to this worker, held (an await before it is stored) until `gate`."""
+    gate, readying = asyncio.Event(), asyncio.Event()
+    deliver = runtime.delivery.deliver
+
+    async def slow(session_id, *args, **kwargs):
+        if session_id == session and (kwargs.get("meta") or {}).get("autopilot"):
+            readying.set()
+            await gate.wait()
+        return await deliver(session_id, *args, **kwargs)
+
+    runtime.delivery.deliver = slow
+    return gate, readying
+
+
 async def test_a_decision_queued_before_stop_is_not_delivered_after_it(harness):
-    """Review 2: an answer claimed for delivery, its worker made ready (an await), Stop in
-    between: not stored for the worker; withdrawn."""
+    """Review 2: an answer claimed for delivery, Stop before it is stored for the worker (while
+    its delivery awaits): not stored for the worker; withdrawn."""
     runtime = await harness.connect()
     await on(runtime)
     made = await worker(runtime, harness.router_id)
     session = made["session_id"]
     owner = await said_in_page(runtime, session, "Postgres for v1.")
-    gate, readying = asyncio.Event(), asyncio.Event()
-
-    async def slow_ready(row, origin):
-        readying.set()
-        await gate.wait()
-        return True
-
-    runtime.autopilot.ready = slow_ready
+    gate, readying = slowed(runtime, session)
     await call_tool(runtime, "ask_decision", session, question="Which store for sessions?",
                     options=[{"choice": "Postgres", "effect": "a"},
                              {"choice": "Redis", "effect": "b"}])  # fmt: skip
@@ -1236,22 +1245,15 @@ async def test_stop_while_the_owner_changes_a_decision_leaves_their_one_card(har
     assert not [d for d in harness.store.drafts() if d["kind"] == "decision"]
 
 
-async def test_a_delivery_stopped_while_its_worker_is_made_ready_changes_nothing(harness):
-    """Re-review 3: Stop while its worker is made ready (an await, after the first check): what
-    the first check does is nothing; its task is not set going nor does the worker carry its
-    origin; the question is the owner's, set aside."""
+async def test_a_delivery_stopped_before_it_is_stored_changes_nothing(harness):
+    """Re-review 3: Stop while its delivery awaits (after the first check): what the first
+    check does is nothing; its task is not set going nor does the worker carry its origin; the
+    question is the owner's, set aside."""
     runtime = await harness.connect()
     made, _, owner = await reported(harness)
     session = made["session_id"]
     status = runtime.tasks.get(made["task_id"])["status"]
-    gate, readying = asyncio.Event(), asyncio.Event()
-
-    async def slow_ready(row, origin):
-        readying.set()
-        await gate.wait()
-        return True
-
-    runtime.autopilot.ready = slow_ready
+    gate, readying = slowed(runtime, session)
     tick = asyncio.ensure_future(runtime.autopilot.tick())
     await judge_proposes(harness, answer="sessions_v1", basis=[cite(owner, "Name it sessions_v1")])
     await asyncio.wait_for(tick, 5)

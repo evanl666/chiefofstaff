@@ -3,8 +3,8 @@ ends, stored with its message (the same in every tab), drawn by the daily summar
 
 What it did and left, in a few groups (P1: *Done*, *Decided for you*, *Waiting for you*), one line
 each with one action, under each answer or acceptance one quiet *then:* line with what its
-worker did next; the credits it spent; one line on how workers ran (asking first or as the owner
-usually lets them). A daily summary or a Focus summary due during the run is folded into it:
+worker did next; the credits it spent; one line on how workers ran (as the owner's setting for
+workers has them). A daily summary or a Focus summary due during the run is folded into it:
 never two cards for the same hours. Nothing happened and nothing waits: one quiet line."""
 
 from __future__ import annotations
@@ -143,14 +143,8 @@ def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
         if rows:
             groups.append({"name": name, "rows": rows, "more": max(0, len(rows) - SHOWN)})
             counts["left" if name == "Waiting for you" else "done"] += len(rows)
-    rules = run.get("rules") or {}
-    yolo = store.settings().worker_yolo
-    usual = "act without asking" if yolo else "ask first"
-    settings_line = (
-        f"Workers asked first while Autopilot was on (your usual setting: {usual})."
-        if rules.get("ask_first", True) and yolo
-        else f"Workers kept your usual settings: {usual}."
-    )
+    usual = "act on their own" if store.settings().worker_yolo else "ask before changing things"
+    settings_line = f"Workers kept your usual setting: {usual}."
     folded = [line for line in (store.get(f"autopilot:folded:{run.get('id', '')}") or "").split(
         "\n\n") if line]  # fmt: skip
     spent = round(autopilot.spent_today(), 1)

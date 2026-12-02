@@ -47,7 +47,7 @@ export const TEMPLATE_ORDER = ["replies", "unreviewed", "standup", "release", "i
 // Slack connected here, as the server reads it (SlackSource.configured): on, with a token.
 export const slackConnected = (snap) => Boolean(snap?.settings?.slack_enabled && (snap.slack?.token_saved || snap.slack?.token_source === "env"));
 // What a watch that waits needs, and where to get it (connector.NEED_WORDS).
-export const NEED_WORDS = { Slack: "connect it in Connections → Slack", gh: "trust Copilot's certificate in General → Workers" };
+export const NEED_WORDS = { Slack: "connect it in Connections → Slack", gh: "trust Copilot's certificate from its row in Connections → Watches" };
 // "4 hours", "a day".
 const hoursWords = (hours) => (hours === 24 ? "a day" : hours === 1 ? "an hour" : `${hours} hours`);
 // The repositories a watch's words name (none for the place left to fill in).
