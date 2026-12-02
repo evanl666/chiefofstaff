@@ -1300,8 +1300,9 @@ opened, follows or was given, or one GitHub asks you to review.
   empty summary posts the comments alone. The send button says what it does (*Approve & send*,
   *Request changes & send*, *Send review*). *Ask to redo…* sends it back with what should change.
 - **Replies to review comments**, on a PR a worker is working on, in any repository: each card
-  shows the comment it answers; the reply is posted in that thread on your OK. When it says the
-  point is fixed or settled, *Resolve the conversation* is ticked. A comment not on a line (a
+  shows the comment it answers; the reply is posted in that thread on your OK (on your own PRs,
+  by itself where *Pull requests* is at *Automatic*: below). When it says the point is fixed or
+  settled, *Resolve the conversation* is ticked. A comment not on a line (a
   top-level comment, a review's summary) is answered in the PR's conversation, starting with
   @author.
 - **Posted it yourself?** A drafted reply or review you copied and posted (edited, even) is found
@@ -1328,18 +1329,31 @@ PR*. Analyses and research need no branch at all.
 ## Pull requests: keeping your PRs moving
 
 On by default: Settings → General → *Pull requests*. Its line says what it does; while it is on,
-two choices sit under it: *Replies to review comments* and *Also review others' PRs in*. Turned off,
-nothing of it runs or shows, and what it had ready is withdrawn.
+two choices sit under it: *Changes and replies on your PRs* and *Also review others' PRs in*, each
+*Confirm first* (the default) or *Automatic*. Turned off, nothing of it runs or shows, and what it
+had ready is withdrawn.
 
 Coming from 0.1.64, where it was *Keep my PRs moving* and off unless you turned it on: never used,
-it is on now; turned off after use, it stays off. If it was on, it stays on, and the Router's
-chat says once that fixes now go out by themselves; if you had turned part of it off (your own
-PRs, your workers' PRs, or a kind of fix), it is off, and the Router's chat says so.
+it is on now; turned off after use, it stays off. If it was on, it stays on, at *Confirm first*
+(nothing goes out without your OK, as before), and the Router's chat says so once; if you had
+turned part of it off (your own PRs, your workers' PRs, or a kind of fix), it is off, and the
+Router's chat says so.
 
 **Your PRs.** It looks after the PRs your workers opened and your own open PRs in the repositories
 you work in (your projects', and those in Connections → *GitHub reviews*). When CI fails or a
 reviewer leaves comments, the PR's worker fixes it in a restricted turn (below), the fix is checked,
-and Chief of Staff pushes it to the PR's own branch, without asking you, when:
+and its replies are drafted. What goes out on the PR (the fix, edits of the PR, the replies) is one
+batch, as *Changes and replies on your PRs* says:
+
+- *Confirm first* (the default): the batch waits on the PR's row (*Review fix*, or *Review & post*
+  with replies), editable. One OK sends it all, in order: the fix first, then the replies. No
+  second OK for the replies.
+- *Automatic*: Chief of Staff sends the batch itself, as you, in the same order. A reply that reads
+  like an assistant or a report, holds a secret or names a file on this computer keeps the whole
+  batch for your OK, and so does anything below. The same goes for a reply a worker drafts on one
+  of your PRs, which goes by itself only once its worker's changes are on the PR, and never twice.
+
+In *Automatic*, a fix goes out by itself only when:
 
 - its test runs show it works, test by test: the failing tests fail without the fix and pass
   with it, by name or in a run that skipped none (a test skipped or expected to fail now isn't
@@ -1351,11 +1365,13 @@ and Chief of Staff pushes it to the PR's own branch, without asking you, when:
   comment on a public repository, and their words could steer a fix: once someone else has, its
   fixes and replies wait for you, and the row says who.
 
-Otherwise the fix waits on the PR's row (*Review fix*) and says why (*not fully checked*, *a test
-is skipped now, not fixed*): what changed in tests or checks is shown first, then how it was
-checked and the diff, and *Push* publishes exactly that. CI that failed for
-GitHub's reasons (a lost runner, a full disk, a registry's 5xx), or a check known to be flaky, is
-simply run again. Your own PRs that need a fix go to a worker by themselves (at most three a day);
+Otherwise the batch waits on the PR's row and says why (*not fully checked*, *a test is skipped
+now, not fixed*, *it waits for you: eve wrote on the PR…*): what changed in tests or checks is shown
+first, then how it was checked and the diff, and *Push* (or *Push & post*) publishes exactly that.
+A reply saying a comment is fixed goes only once the fix is on the PR; one the worker says it fixed
+without a fix is left to you, never posted. CI that failed for GitHub's reasons (a lost runner, a
+full disk, a registry's 5xx), or a check known to be flaky, is run again, as the same choice says.
+Your own PRs that need a fix go to a worker by themselves (at most three a day);
 others stay under *Prepared for you* on Home with *Fix it*. A PR from a fork is left to you: Chief
 of Staff can only push to a branch in the PR's own repository.
 
@@ -1363,15 +1379,6 @@ of Staff can only push to a branch in the PR's own repository.
 might not meet; it pushes only on top of the commit it built the fix on (anyone else's newer
 commit refuses the push and pauses the PR: *Resume* once you've looked); and it never merges. Only
 *Merge when ready*, which you choose per PR in its row's ⋯, merges, and only a commit you accepted.
-
-**Replies to review comments.**
-
-- *Ask me first* (the default): each reply waits on the PR's row (*Review & post*), editable. When
-  the same round has a fix, the fix is pushed first and the row says the replies wait for you.
-- *Fully automatic*: Chief of Staff posts the replies itself, as you, in your voice. A reply that
-  reads like an assistant or a report, holds a secret or names a file on this computer waits for
-  you anyway, and so do all replies on a PR where someone who can't push to the repository
-  wrote. The same goes for a reply a worker drafts on one of your PRs.
 
 Replies never say they were drafted with AI. A push-back on a comment offers *Post my reply*, *Do
 it their way* (a new fix) or *Leave it to me*; a comment only you can answer is left to you.
@@ -1389,8 +1396,9 @@ Each PR someone else opens there after you add it, and each one that gets new co
 once a day each), gets a worker that drafts your review: line comments on the diff and a verdict.
 Drafts and dependency bots' PRs are left out, and at most ten reviews start a day.
 
-- *Ask me first* (the default): the review waits on its card for your OK.
-- *Fully automatic*: it is posted as you.
+- *Confirm first* (the default): the review waits on its card for your OK.
+- *Automatic*: it is posted as you (one that reads like an assistant, holds a secret or names a
+  file on this computer waits all the same).
 
 It never approves or merges on its own: a review comments or requests changes, and an approval
 always waits for your OK.
@@ -1450,9 +1458,9 @@ merge for stacks at that same commit, and waits while a PR below it is still ope
 Not yet: PRs from forks, stacked PRs, and Codex or Claude workers (Codex has no sandbox for it, and
 Claude Code's can't keep commands from your keychain).
 
-**Coming from 0.1.64 or before.** It is on after the update, unless you had turned *Keep my PRs
-moving* off after using it; the Router's chat says so once. A downgrade reads your settings as
-before (the old choices are kept, unused here).
+**Coming from 0.1.64 or before.** It is on after the update, at *Confirm first*, unless you had
+turned *Keep my PRs moving* off after using it; the Router's chat says so once. A downgrade reads
+your settings as before (the old choices are kept, unused here).
 
 ## Watches: what to look out for
 

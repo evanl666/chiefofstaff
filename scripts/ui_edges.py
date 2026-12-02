@@ -13820,10 +13820,7 @@ def usage_as(**parts):
 
 
 # Pull requests' line in Settings → General (settings.js prsWords).
-PRS_LINE = (
-    "Fixes failing CI and review comments on your PRs and pushes the fix. Never to main; never "
-    "merges."
-)
+PRS_LINE = "Fixes failing CI and review comments on your PRs. Never pushes to main; never merges."
 
 
 async def round_qa61_words(runtime, browser, failures: list[str]):
@@ -14996,7 +14993,8 @@ async def round_stacked_merge(runtime, browser, failures: list[str]):
 
 async def round_shepherd(runtime, browser, failures: list[str]):
     """Pull requests (shepherd.py): on by default, one calm section in Settings → General (its
-    line, Replies to review comments, Also review others' PRs in and its choice; nothing else),
+    line, Changes and replies on your PRs, Also review others' PRs in and its choice; nothing
+    else; both at Confirm first),
     its choices saved and a wrong repository said at its field; Home's section with the PRs the
     owner reviewed (Draft follow-up, Dismiss) and three of theirs, All found with why not, Fix
     it; a worker PR's row: a fix that waits (Request changes… and back, Push), its line after,
@@ -15030,13 +15028,19 @@ async def round_shepherd(runtime, browser, failures: list[str]):
     await expect(pane.locator("textarea")).to_have_count(1)
     await expect(pane.locator("input")).to_have_count(0)
     await expect(page.locator("#prs-options, #settings-tabs [data-tab=proactive]")).to_have_count(0)
-    replies, reviews = (
-        pane.locator("select[name=pr_replies]"),
+    changes, reviews = (
+        pane.locator("select[name=pr_changes]"),
         pane.locator("select[name=pr_reviews]"),
     )
-    await expect(replies).to_have_value("ask")
-    await expect(reviews).to_have_value("ask")
-    await expect(page.locator("#pr-replies-help")).to_have_text("Each waits for your OK.")
+    await expect(pane.locator("label[for=pr-changes]")).to_have_text(
+        "Changes and replies on your PRs"
+    )
+    for choice in (changes, reviews):
+        await expect(choice).to_have_value("confirm")
+        await expect(choice.locator("option")).to_have_text(["Confirm first", "Automatic"])
+    await expect(page.locator("#pr-changes-help")).to_have_text(
+        "Each fix waits with its replies for your OK: one OK sends them."
+    )
     await expect(page.locator("#pr-reviews-help")).to_have_text(
         "Each waits for your OK. It never approves or merges on its own."
     )
@@ -15046,9 +15050,11 @@ async def round_shepherd(runtime, browser, failures: list[str]):
     await line.locator("input").check()
     await expect(pane).to_be_visible()
     # Its choices, saved; a wrong repository said at its field.
-    await replies.select_option("auto")
-    await reviews.select_option("auto")
-    await expect(page.locator("#pr-replies-help")).to_have_text("Posted for you, as you write.")
+    await changes.select_option("automatic")
+    await reviews.select_option("automatic")
+    await expect(page.locator("#pr-changes-help")).to_have_text(
+        "Sent for you: a fix once its tests show it works, then its replies."
+    )
     await expect(page.locator("#pr-reviews-help")).to_have_text(
         "Posted for you. It never approves or merges on its own."
     )
@@ -15063,15 +15069,15 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         lambda: runtime.store.settings().pr_review_repos == ["acme/web", "acme/billing"], 15
     )
     settings = runtime.store.settings()
-    assert (settings.pr_replies, settings.pr_reviews) == ("auto", "auto"), settings
+    assert (settings.pr_changes, settings.pr_reviews) == ("automatic", "automatic"), settings
     await expect(page.locator("#settings-dialog")).not_to_be_visible()
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
     await expect(repos).to_have_value("acme/web\nacme/billing")
-    await expect(replies).to_have_value("auto")
+    await expect(changes).to_have_value("automatic")
     await page.locator("#settings-cancel").click()
     back = runtime.store.settings().model_copy(
-        update={"pr_replies": "ask", "pr_reviews": "ask", "pr_review_repos": []}
+        update={"pr_changes": "confirm", "pr_reviews": "confirm", "pr_review_repos": []}
     )
     runtime.store.save_settings(back)
     await context.close()

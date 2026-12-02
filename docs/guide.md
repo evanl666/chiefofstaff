@@ -267,19 +267,21 @@ hasn't changed since. More: [Reference → GitHub reviews](reference.md#github-r
 ### Pull requests: keeping your PRs moving
 
 Settings → General → *Pull requests* is on by default. When one of your PRs, or one a worker
-opened for you, fails CI or gets review comments, its worker fixes it and Chief of Staff pushes the
-fix to the PR's branch: never to main, and it never merges. A fix waits for your OK on its row
-when it changes tests or CI, when its test runs don't show it works (a test skipped now isn't
-fixed), or when someone who can't push to the repository wrote on the PR. Fixes need Copilot for
-now.
+opened for you, fails CI or gets review comments, its worker fixes it and drafts the replies. Never
+to main, and it never merges. Fixes need Copilot for now.
 
-- **Replies to review comments**: *Ask me first* (the default) keeps each reply on a card for your
-  OK; *Fully automatic* posts them as you. No reply says it was drafted with AI.
+- **Changes and replies on your PRs**: one choice for a PR's fix, its edits and its replies,
+  together. *Confirm first* (the default) shows them on the PR's row: one OK sends them all, the
+  fix first. *Automatic* sends them by itself, as you. Even then a fix waits for your OK when it
+  changes tests or CI, when its test runs don't show it works (a test skipped now isn't fixed), or
+  when someone who can't push to the repository wrote on the PR, and its replies wait with it. A
+  reply saying it's fixed goes only after the fix is on the PR. No reply says it was drafted with
+  AI.
 - **PRs you reviewed**: when new commits come, *Prepared for you* on Home says how many of your
   comments are addressed, with *Draft follow-up*.
 - **Also review others' PRs in**: list repositories (`owner/name` or a link), and new or updated
-  PRs there by others get a review drafted, waiting for your OK or posted (*Fully automatic*). It
-  never approves or merges on its own: an approval always waits for you.
+  PRs there by others get a review drafted, waiting for your OK (*Confirm first*) or posted
+  (*Automatic*). It never approves or merges on its own: an approval always waits for you.
 
 What it spends is capped (100 credits a day) and shown in *Usage*. More: [Reference → Pull
 requests](reference.md#pull-requests-keeping-your-prs-moving).

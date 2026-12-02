@@ -1113,7 +1113,7 @@ FEATURES["codex_on_claude_never"] = Feature(
 # Pull requests (shepherd.py, prwork.py, docs/guide.md), "Prepared for you" and "Keep my PRs moving"
 # before 0.1.65: on by default since then (a new install, and an upgrade but where the owner had
 # turned it off after use). Off, its keys are in the settings at their off values (the old ones
-# kept for an earlier version to read, and its two choices at Ask me first) and its line in
+# kept for an earlier version to read, and its two choices at Confirm first) and its line in
 # Settings → General says what it does, its choices folded away under it; the upgrade's mark
 # (kv pullrequests:upgraded, set once at start); nothing else (no table, no read of GitHub, no session's
 # options). On, with no PR of the owner's in scope: that line checked, its two choices shown (left
@@ -1135,8 +1135,10 @@ FEATURES["proactive"] = Feature(
         Allow("no old credits a day (an earlier version's)", setting="proactive_budget", value=0),
         Allow("no other hosts fixes may download from", setting="step_hosts", value=[]),
         Allow("no repository's old choices", setting="proactive_repos", value={}),
-        Allow("replies: Ask me first", setting="pr_replies", value="ask"),
-        Allow("reviews of others' PRs: Ask me first", setting="pr_reviews", value="ask"),
+        Allow(
+            "changes and replies on your PRs: Confirm first", setting="pr_changes", value="confirm"
+        ),
+        Allow("reviews of others' PRs: Confirm first", setting="pr_reviews", value="confirm"),
         Allow("no repository whose PRs it reviews", setting="pr_review_repos", value=[]),
         Allow("its upgrade's mark, once at start", data=r"\.db\.kv\.pullrequests:upgraded$"),
         Allow(
@@ -1151,7 +1153,7 @@ FEATURES["proactive"] = Feature(
         ),
         Allow(
             "its choices' fields in Settings → General",
-            data=r"^page\.settings\.fields\.(?:pr_replies|pr_reviews|pr_review_repos)$",
+            data=r"^page\.settings\.fields\.(?:pr_changes|pr_reviews|pr_review_repos)$",
         ),
     ],
     allow_on=[
@@ -1167,7 +1169,7 @@ FEATURES["proactive"] = Feature(
         ),
         Allow(
             "its choices' fields in Settings → General",
-            data=r"^page\.settings\.fields\.(?:pr_replies|pr_reviews|pr_review_repos)$",
+            data=r"^page\.settings\.fields\.(?:pr_changes|pr_reviews|pr_review_repos)$",
         ),
         Allow("its part of the state", data=r"\./api/state\.shepherd$"),
         Allow("its tables", data=rf"\.db\.{SHEPHERD_TABLES}$"),
