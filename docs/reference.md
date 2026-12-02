@@ -778,7 +778,8 @@ evidence; the summary it writes never counts as evidence.
 | ✗ | **Not met**, or reported met while the command behind it failed |
 | – | **Not checked** |
 
-Above them, one verdict: *✓ Verified*, *Partly verified · 2/3*, *Not verified* or *✗ Not met*. A
+Above them, one verdict: *✓ Verified*, *Partly verified · 2/3*, *Criteria not verified* or *✗ Not met*.
+The separate *✓ tests* chip means a test command passed, not that it proved the requested result. A
 criterion is verified only by a run of all the tests it speaks of ("all tests pass" needs the
 whole suite, not one file), on the code as it is.
 

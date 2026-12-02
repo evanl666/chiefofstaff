@@ -1,6 +1,7 @@
 """Ready-made watches (watchtemplates.py): one click adds one, each runs as its template says,
 and what they find reaches the owner only, never sent in their name."""
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -10,7 +11,7 @@ from conftest import Harness, call_tool, settle
 from fastapi.testclient import TestClient
 
 from chiefofstaff import watchtemplates
-from chiefofstaff.models import Settings, Watch
+from chiefofstaff.models import DraftDecision, Settings, Watch
 from chiefofstaff.store import Store
 from chiefofstaff.web import create_app
 
@@ -28,6 +29,14 @@ def notes(harness, template: str) -> list[str]:
         for m in harness.store.messages(harness.router_id)
         if m["kind"] == "update" and (m["meta"] or {}).get("watch") == template
     ]
+
+
+async def spawn(harness, title: str) -> str:
+    reply = await call_tool(
+        harness.runtime, "spawn_worker", harness.router_id, title=title,
+        instructions=title, why_new="test",
+    )  # fmt: skip
+    return json.loads(reply.text_result_for_llm)["session_id"]
 
 
 def test_ready_made_watches_are_saved_so_an_earlier_version_keeps_every_watch(tmp_path):
@@ -121,7 +130,7 @@ async def test_a_report_runs_on_weekdays_at_its_time_and_reaches_the_owner_only(
     sent = harness.session(row["id"]).sent[-1]
     assert "Report now: the owner's watch “Standup”: My standup" in sent
     assert "- Finished: “Ship the notes”" in sent, "the record's facts"
-    assert "Done, Next and Blocked" in sent and "report_watch" in sent
+    assert "done and next_steps" in sent and "report_watch" in sent
     assert connector.view()["reports"]["My standup"]["running"]
     with pytest.raises(ValueError, match="at work"):
         await connector.report(standup)
@@ -132,10 +141,10 @@ async def test_a_report_runs_on_weekdays_at_its_time_and_reaches_the_owner_only(
     harness.store.save_settings(Settings(watches=[standup]))
 
     before = list(harness.session(harness.router_id).sent)
-    told = await call_tool(runtime, "report_watch", row["id"], text="**Done**\n- Shipped the notes")
+    told = await call_tool(runtime, "report_watch", row["id"], done=["Shipped the notes"])
     assert told.text_result_for_llm == "Shown to the owner."
     await settle(runtime)
-    assert notes(harness, "standup") == ["**Done**\n- Shipped the notes"]
+    assert notes(harness, "standup") == ["Done:\n- Shipped the notes"]
     assert harness.session(harness.router_id).sent == before, "the Router is told nothing"
     assert ("Standup", "Standup is ready") in harness.notifications
     shown = connector.view()["reports"]["My standup"]
@@ -150,6 +159,100 @@ async def test_a_report_runs_on_weekdays_at_its_time_and_reaches_the_owner_only(
     runtime.worker_failed(harness.store.session(row["id"]), "The model is unavailable")
     assert connector.view()["reports"]["My standup"]["failed"] == "The model is unavailable"
     assert not connector.view()["failed"], "not a scan's failure"
+
+
+async def test_standup_does_not_mistake_a_task_title_for_its_open_question(tmp_path):
+    standup = Watch(what="My standup", template="standup")
+    harness = Harness(tmp_path / "data", Settings(watches=[standup], mac_notifications=False))
+    runtime = await harness.connect()
+    title = "Choose login button color"
+    worker = await spawn(harness, title)
+    color = "Which color should the login button be?"
+    asking = asyncio.create_task(
+        runtime.asks.on_user_input({"question": color, "choices": ["Blue", "Red"]},
+                                   {"sessionId": worker})
+    )  # fmt: skip
+    await asyncio.sleep(0)
+    [card] = harness.store.drafts()
+    answered = await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="Blue"))
+    assert (await asking)["answer"] == "Blue" and answered["status"] == "answered"
+    runtime.connector.clock = lambda: (
+        datetime.fromisoformat(answered["resolved_at"]) + timedelta(minutes=30)
+    )
+    contrast = "Which contrast target should the login button meet?"
+    await call_tool(runtime, "report", worker, status="question", summary=contrast)
+    await runtime.connector.report(standup, by_owner=True)
+    await settle(runtime)
+    connector = runtime.connector.session()["id"]
+    sent = harness.session(connector).sent[-1]
+    assert f"“{title}” asked a question" not in sent, sent
+    # A connector using the old text argument, guessing the question from that misleading title.
+    await call_tool(runtime, "report_watch", connector, text=f"**Blocked**\n- {color}")
+    [note] = notes(harness, "standup")
+    assert contrast in note and color not in note
+
+
+async def test_standup_rechecks_blockers_when_the_report_is_handed_in(tmp_path):
+    standup = Watch(what="My standup", template="standup")
+    harness = Harness(tmp_path / "data", Settings(watches=[standup], mac_notifications=False))
+    runtime = await harness.connect()
+    worker = await spawn(harness, "Design login")
+    color = "Which login color for the button?"
+    outline = "Which login color for the outline?"
+    new_blocker = "I need the viewport dimensions before I can export the icon."
+    export = await spawn(harness, "Export assets")
+    await call_tool(runtime, "ask_decision", worker, question=color)
+    [decision] = harness.store.drafts()
+    # Two distinct saved asks with overlapping words. Answering one cannot clear the other.
+    runtime.asks.record_question(worker, outline)
+    await runtime.connector.report(standup, by_owner=True)
+    await settle(runtime)
+    connector = runtime.connector.session()["id"]
+    await runtime.drafts.resolve(decision["id"], DraftDecision(action="answer", text="Blue"))
+    await call_tool(runtime, "report", export, status="blocked", summary=new_blocker)
+    turns = list(harness.session(connector).sent)
+    said = await call_tool(
+        runtime,
+        "report_watch",
+        connector,
+        text=f"**Blocked**\n- {color}",
+        done=["I finished the icon."],
+    )
+    assert said.text_result_for_llm == "Shown to the owner."
+    [note] = notes(harness, "standup")
+    assert outline in note and new_blocker in note and color not in note, note
+    assert "I finished the icon." in note
+    await settle(runtime)
+    assert harness.session(connector).sent == turns, "no model asked to verify the report"
+
+
+async def test_standup_uses_the_remaining_part_of_a_shared_decision(harness):
+    runtime = await harness.connect()
+    one, two = await spawn(harness, "Design login"), await spawn(harness, "Test login")
+    whole, remaining = "Which color and icon?", "Which icon?"
+    await call_tool(runtime, "ask_decision", one, question=whole)
+    [card] = harness.store.drafts()
+    await call_tool(runtime, "ask_decision", two, question=whole, same_as=card["id"])
+    standup = Watch(what="My standup", template="standup")
+    await runtime.connector.report(standup, by_owner=True)
+    await settle(runtime)
+    # The worker now knows the color: the saved card asks only about the icon. The joined
+    # worker's copy of its earlier ask still has both.
+    await call_tool(runtime, "ask_decision", one, question=remaining, same_as=card["id"])
+    assert harness.store.draft(card["id"])["target"]["question"] == remaining
+    connector = runtime.connector.session()["id"]
+    await call_tool(runtime, "report_watch", connector, text=f"Blocked: {whole}")
+    [note] = notes(harness, "standup")
+    assert note == f"Blocked:\n- {remaining}"
+
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="Use a circle"))
+    harness.session(connector).emit("session.idle")
+    await settle(runtime)
+    await runtime.connector.report(standup, by_owner=True)
+    await settle(runtime)
+    await call_tool(runtime, "report_watch", connector, done=["I picked the icon."],
+                    text=f"Blocked: {remaining}")  # fmt: skip
+    assert notes(harness, "standup")[-1] == "Done:\n- I picked the icon."
 
 
 async def test_unreviewed_agent_work_reminds_once_for_each_result(tmp_path):
