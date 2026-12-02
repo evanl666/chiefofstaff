@@ -920,7 +920,12 @@ def test_after_memory_pressure_what_chief_of_staff_runs_puts_no_notice_in_its_te
     assert "\x1b[32mINFO\x1b[0m:     Application shutdown complete.\n" in said, said
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+needs_terminal_relay = pytest.mark.skipif(
+    sys.platform != "darwin", reason="only macOS starts the terminal stderr relay"
+)
+
+
+@needs_terminal_relay
 def test_the_terminals_relay_drops_only_the_notice_and_keeps_even_a_crashs_last_words():
     """Chief of Staff's stderr through stderr_relay: the notice of each child it starts as
     Chief of Staff starts them (ps, git: their output captured; a worker's supervisor, on asyncio;
@@ -968,6 +973,22 @@ RUN_CHILD = (
 )
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS should start the terminal relay")
+def test_off_macos_the_cli_leaves_its_stderr_and_its_childs_alone(tmp_path, monkeypatch, capfd):
+    from chiefofstaff.cli import main
+
+    # A spawn can fail silently: catch the attempt even on a runner that can't start a relay.
+    monkeypatch.setattr(stderr_relay, "start", lambda: pytest.fail("unexpected terminal relay"))
+    monkeypatch.setattr(sys, "argv", ["chiefofstaff", "--data-dir", str(tmp_path), "--port", "1"])
+    with pytest.raises(SystemExit) as stopped:
+        main()  # Port validation is after the platform gate, but starts no service.
+    assert stopped.value.code == 2
+    subprocess.run([sys.executable, "-c", CHILD], check=True)
+    lines = capfd.readouterr().err.splitlines()
+    assert lines[-3].endswith("error: Choose a port between 1024 and 65535.")
+    assert lines[-2:] == [f"python3(12345) MallocStackLogging: {MALLOC}", "Error: a child"]
+
+
 def output_until_closed(read: int, wait: float = 30) -> bytes:
     """All a pipe gives until every writer has closed it (at most `wait` seconds)."""
     got: list[bytes] = []
@@ -983,7 +1004,7 @@ def output_until_closed(read: int, wait: float = 30) -> bytes:
     return got[0]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+@needs_terminal_relay
 @pytest.mark.parametrize("closed", ["<&-", ">&-"], ids=["stdin", "stdout"])
 def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_shows(closed):
     """Started with its stdin closed (`chiefofstaff --demo <&-`: no stderr line at all) or its
@@ -999,14 +1020,14 @@ def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_sh
     assert done.stderr.splitlines() == ["Copilot runtime failed to start", "Error: a child"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+@needs_terminal_relay
 def test_a_write_its_terminal_refuses_for_a_while_loses_nothing_after_it():
     """Its terminal left non-blocking by another program (macOS's "Errno 35"), or read late:
     the relay's first refused write (EAGAIN) silenced all that came after it, a crash's
     traceback too. It waits until it can write, and goes on."""
-    long = "x" * 200_000
+    size = 200_000
     run = RELAYED + (
-        f"print({long!r}, file=sys.stderr)\n"
+        f"print('x' * {size}, file=sys.stderr)\n"
         "print('Traceback (most recent call last): the line after it', file=sys.stderr)\n"
     )
     read, write = os.pipe()
@@ -1019,10 +1040,10 @@ def test_a_write_its_terminal_refuses_for_a_while_loses_nothing_after_it():
     time.sleep(1)  # Read late: the pipe is full meanwhile.
     said = output_until_closed(read).decode().splitlines()
     assert process.wait(30) == 0
-    assert said == [long, "Traceback (most recent call last): the line after it"]
+    assert said == ["x" * size, "Traceback (most recent call last): the line after it"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+@needs_terminal_relay
 def test_detached_into_a_log_with_2_1_its_lines_keep_their_order(tmp_path):
     """The owner's detached instance (`>> ~/.cache/chiefofstaff-8766.log 2>&1`), and a
     terminal: stdout straight there and stderr through the relay, a line on stderr came a hop
@@ -1047,7 +1068,7 @@ def test_detached_into_a_log_with_2_1_its_lines_keep_their_order(tmp_path):
     ]  # fmt: skip
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+@needs_terminal_relay
 def test_when_the_relay_is_killed_chief_of_staff_writes_straight_there_again():
     """The relay killed while Chief of Staff runs: Chief of Staff neither hangs nor dies of the
     pipe nobody reads (SIGPIPE); what it and its children say next goes where it went."""
