@@ -18035,12 +18035,15 @@ async def round_paused_rows(runtime, browser, failures: list[str]):
                      "away_notify": True, "watches": [watch]},
         "slack": {"connected": True, "token_saved": True, "error": "", "last_checked": at},
         "github": {"connected": True, "error": "", "last_checked": at},
-        "connector": {"scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
-                      "connection_needed": None, "scanning": False},
+        "connector": {
+            "scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
+            "connection_needed": None, "scanning": False,
+            "away": {"where": "Slack DM to you", "last": {}, "can": {"send_only": False}},
+        },
     }  # fmt: skip
     for paused, words in (
         (False, ["Watching · checked just now", "Watching 1 repository · checked just now",
-                 "1 on · scanned just now · 0 found", "On"]),
+                 "1 on · scanned just now · 0 found", "On · Slack DM to you"]),
         (True, ["Paused", "Paused · 1 repository", "1 on · paused", "Paused"]),
     ):  # fmt: skip
         context = await browser.new_context(viewport={"width": 1280, "height": 900})
