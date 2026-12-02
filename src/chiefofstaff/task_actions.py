@@ -472,13 +472,13 @@ def ci_build(host: str, path: str, query: dict[str, str], here: bool = False) ->
 
 def deliverable_kind(url: str, declared: bool = False) -> tuple[str, str]:
     """Whether a link is a deliverable, and what it is called by default: ("doc", "Google
-    Doc"), ("flow", "Airflow · nightly"), or ("", "") for what is not one. A document is one
-    page of a documents site (a Google Doc with its id, a Notion or Confluence page, a Quip
+    Doc"), ("ticket", "OPS-12"), ("flow", "Airflow · nightly"), or ("", "") for none. A document
+    is one page of a documents site (a Google Doc with its id, a Notion or Confluence page, a Quip
     doc), never the site's home page; a flow is one workflow run (an Airflow DAG run, a Flyte
     execution; a GitHub Actions run or another CI build only when its worker `declared` it: one
     in a report is a PR's CI), never its logs or pods. Any other page its worker declared
     counts as a document when it is a page of its own, not a site's root nor a screenshot, a
-    CSV or a log. Mirrors static/text.js linkKind."""
+    CSV or a log."""
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -500,9 +500,13 @@ def deliverable_kind(url: str, declared: bool = False) -> tuple[str, str]:
         return "doc", names.get(path.split("/")[1], "Google Doc")
     if host.endswith(("notion.so", "notion.site")):
         return ("doc", "Notion page") if re.search(r"[0-9a-f]{32}$", last) else ("", "")
-    if "atlassian.net" in host or host.startswith("confluence"):
+    if issue := threads.jira_issue(url):
+        return "ticket", issue.rsplit("/", 1)[-1]
+    if host.endswith(".atlassian.net") or host.startswith("confluence"):
         page = re.search(r"/pages/\d+|/display/[^/]+/[^/]+|/wiki/x/\w+", path)
         return ("doc", "Confluence page") if page else ("", "")
+    if "/browse/" in path and (host.startswith("jira.") or "/jira/" in path.lower()):
+        return "", ""  # An issue subpage or malformed issue link, not a document either.
     if host.endswith("quip.com"):
         return ("doc", "Quip doc") if re.match(r"/\w{8,}", path) else ("", "")
     if host == "paper.dropbox.com" or host == "coda.io":
@@ -2013,6 +2017,10 @@ class TaskActions:
                     "branch": view.get("headRefName") or "",
                     "created": view.get("createdAt") or "",
                     "author": ((view.get("author") or {}).get("login") or "").lower(),
+                    # A labels/review-only change also republishes the task on its normal refresh.
+                    "artifact_revision": self.runtime.github.observe_artifact(
+                        label, view, view.get("latestReviews") or []
+                    ),
                     "at": now(),
                 }
             )
@@ -2052,7 +2060,11 @@ class TaskActions:
                         f"https://github.com/{repo}/pull/{number}",
                         "--json",
                         "number,url,state,statusCheckRollup,reviewDecision,title,isDraft,"
-                        "mergeStateStatus,headRefOid,headRefName,createdAt,author",
+                        "mergeStateStatus,headRefOid,headRefName,createdAt,author,labels,"
+                        "latestReviews",
+                        "--jq",
+                        ".labels |= [.[]? | {name}] | .latestReviews |= [.[]? | "
+                        "{author: {login: .author.login}, state, submittedAt}]",
                     )
                 )
             except Exception:
@@ -5139,7 +5151,7 @@ class TaskActions:
         prs = (shown_receipts or {}).get("prs") or []
         for pr in prs:
             pr["role"] = pr_role(pr)
-        given = self.given_links(task, row)
+        given, tickets = self.instruction_links(task, row)
         monitoring = self.monitoring(task, prs, follows)
         attention, why = self.attention(task, prs, monitoring)
         unknown = frozenset(item["url"] for item in monitoring if item.get("unknown"))
@@ -5173,8 +5185,8 @@ class TaskActions:
             if attention == "settings"
             else None,
             "monitoring": monitoring,
-            # What it delivered (its PRs, documents and runs): Artifacts and its card's chips.
-            "deliverables": self.deliverables(task, prs, given, unknown),
+            # What it delivered, including tickets explicitly associated with this task.
+            "deliverables": self.deliverables(task, prs, given, unknown, tickets),
             # Its question to the owner while it is open: why it asks, the choices, what next.
             "question": self.open_question(task),
             # Blocked on workers it works with, not on the owner (E157): who, while it runs.
@@ -5663,7 +5675,12 @@ class TaskActions:
         )[:300]
 
     def deliverables(
-        self, task: dict, prs: list[dict], given: list[str], unknown: frozenset[str] = frozenset()
+        self,
+        task: dict,
+        prs: list[dict],
+        given: list[str],
+        unknown: frozenset[str] = frozenset(),
+        tickets: dict[str, str] | None = None,
     ) -> list[dict]:
         """What the task delivered, the one list Home's Artifacts and its card's chips show:
         the PRs it created, modified or reviewed (as GitHub has them), the documents and the
@@ -5672,7 +5689,10 @@ class TaskActions:
         given or only mentions, a file on this computer (a mockup, a screenshot, a CSV, a
         log), a site's home page, a run's logs, a Slack message, a page served from this
         computer or its network: those stay in its report, files and links. `unknown`: the
-        links of its runs whose status is unknown now (see runs_monitored), said so."""
+        links of its runs whose status is unknown now (see runs_monitored), said so. A ticket
+        is linked only by explicit assignment (`tickets`) or a structured artifact declaration."""
+        if tickets is None:
+            tickets = {issue: "" for url in given if (issue := threads.jira_issue(url))}
         found: list[dict] = []
         labels = set()
         for pr in prs:
@@ -5688,6 +5708,7 @@ class TaskActions:
                     "title": f"{short} · {pr['title']}" if pr.get("title") else short,
                     "role": role,
                     "status": pr_status(pr),
+                    **self.runtime.github.artifact_fields(pr["label"], pr.get("author") or ""),
                 }
             )
         for label in sorted(self.opened_prs(task["id"]) - labels):
@@ -5702,17 +5723,19 @@ class TaskActions:
                     "title": f"{short} · {title}" if title else short,
                     "role": "created",
                     "status": "",
+                    **self.runtime.github.artifact_fields(label),
                 }
             )
         names = {
-            threads.link_key(url): name
+            threads.jira_issue(url) or threads.link_key(url): name
             for url, name in json.loads(self.store.get(f"linknames:{task['id']}") or "{}").items()
         }
         seen: set[str] = set()
         declared = json.loads(self.store.get(f"artifacts:{task['id']}") or "[]")
         for item in reversed(declared):  # The newest word on each first.
             kind, called = deliverable_kind(item["url"], declared=True)
-            key = threads.link_key(item["url"])
+            issue = threads.jira_issue(item["url"]) if kind == "ticket" else ""
+            key = issue or threads.link_key(item["url"])
             if not kind or key in seen:
                 continue
             seen.add(key)
@@ -5728,8 +5751,8 @@ class TaskActions:
             found.append(
                 {
                     "kind": kind,
-                    "url": item["url"],
-                    "title": item.get("name") or names.get(key) or called,
+                    "url": issue or item["url"],
+                    "title": item.get("name") or tickets.get(key) or names.get(key) or called,
                     "role": "",
                     "status": item.get("status") or "",
                     # Who said where it stands, when not its worker: the owner (Mark ended,
@@ -5755,7 +5778,7 @@ class TaskActions:
         for url in json.loads(self.store.get(f"madelinks:{task['id']}") or "[]"):
             kind, called = deliverable_kind(url)
             key = threads.link_key(url)
-            if not kind or key in seen or key in given_keys:
+            if not kind or kind == "ticket" or key in seen or key in given_keys:
                 continue
             seen.add(key)
             found.append(
@@ -5767,6 +5790,17 @@ class TaskActions:
                     "status": "",
                 }
             )
+        for issue, title in tickets.items():
+            if issue not in seen:
+                found.append(
+                    {
+                        "kind": "ticket",
+                        "url": issue,
+                        "title": title or names.get(issue) or issue.rsplit("/", 1)[-1],
+                        "role": "",
+                        "status": "",
+                    }
+                )
         return found
 
     def open_question(self, task: dict) -> dict | None:
@@ -5816,25 +5850,35 @@ class TaskActions:
                 url = Path(path).as_uri()  # A file it made (a mockup): opened from its folder.
             elif not re.match(r"https?://\S+$", url) or threads.PR_URL.match(url):
                 continue  # Not a link; a PR's status comes from GitHub.
+            issue = threads.jira_issue(url)
+            url = issue or url
             entry = {
                 **({"path": path} if path else {}),
                 "url": url[:2000],
-                "name": clip(" ".join(str(item.get("name") or "").split()), 60),
-                "status": clip(" ".join(str(item.get("status") or "").split()), 40),
+                "name": clip(" ".join(str(item.get("name") or "").split()), 255 if issue else 60),
+                "status": clip(
+                    " ".join(str(item.get("status") or "").split()), 255 if issue else 40
+                ),
                 "at": stamp,
             }
             # Said again as it stood: it stands so since then, not since now (bug E77).
-            before = next(
-                (other for other in known if other["url"] == url and not other.get("untracked")),
-                {},
-            )
-            if entry["status"] and entry["status"] == before.get("status"):
-                entry["changed_at"] = before.get("changed_at") or before.get("at") or stamp
-            known = [
-                other
-                for other in known
-                if other["url"] != url and not (entry["name"] and other["name"] == entry["name"])
-            ] + [entry]
+            kept = []
+            for other in reversed(known):
+                other_issue = threads.jira_issue(other["url"])
+                if (other_issue or other["url"]) == url:
+                    if issue:
+                        # Repeating just the link doesn't replace a reported title or status.
+                        for field in ("name", "status"):
+                            entry[field] = entry[field] or other.get(field) or ""
+                    if (
+                        not other.get("untracked")
+                        and entry["status"]
+                        and (entry["status"] == other.get("status"))
+                    ):
+                        entry["changed_at"] = other.get("changed_at") or other.get("at") or stamp
+                elif issue or other_issue or not entry["name"] or entry["name"] != other["name"]:
+                    kept.append(other)  # Distinct tickets can have the same title.
+            known = [*reversed(kept), entry]
             declared.append(entry)
         self.store.set(f"artifacts:{task_id}", json.dumps(known[-20:]))
         self.runs_over(task_id)
@@ -5914,11 +5958,19 @@ class TaskActions:
                 f"linksat:{task_id}", json.dumps(dict(list({**first, **new}.items())[-200:]))
             )
 
-    def given_links(self, task: dict, row: dict) -> list[str]:
+    def instruction_links(self, task: dict, row: dict) -> tuple[list[str], dict[str, str]]:
         """Links the task was given (its instructions, the owner's and the Router's messages
         about it): what it works from, not what it made. Not its own work, pasted back to it
-        ("add a summary to <its doc>")."""
-        given = threads.links(task["goal"] or "")
+        ("add a summary to <its doc>"). Separately, tickets explicitly linked in its own
+        instructions, with their provided names; never a link from another task of its worker."""
+        tickets = threads.assigned_tickets(task["title"])
+
+        def assigned(text: str) -> list[str]:
+            for issue, title in threads.assigned_tickets(text).items():
+                tickets[issue] = title or tickets.get(issue, "")
+            return threads.links(text)
+
+        given = assigned(task["goal"] or "")
         if row:
             first = json.loads(self.store.get(f"linksat:{task['id']}") or "{}")
             for item in self.store.all(
@@ -5926,11 +5978,11 @@ class TaskActions:
                 "('router', 'owner') AND json_extract(meta, '$.task_id')=? ORDER BY id",
                 (row["id"], task["id"]),
             ):
-                for url in threads.links(item["text"]):
+                for url in assigned(item["text"]):
                     reported = first.get(threads.link_key(url))
                     if not (reported and reported <= item["created_at"]):
                         given.append(url)
-        return list(dict.fromkeys(given))[:60]
+        return list(dict.fromkeys(given))[:60], tickets
 
     def active_at(self, task: dict, row: dict) -> str:
         """When anything last happened on this task: its own progress or messages, and its

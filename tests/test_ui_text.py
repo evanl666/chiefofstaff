@@ -966,6 +966,47 @@ def test_slack_conversations_it_follows_are_named_once():
     assert found == ["DM with Bob", "DM with Ann", "a thread in #deploys", "app#7", "a Slack DM"]
 
 
+def test_artifact_filters_combine_without_guessing_ownership_or_ticket_status():
+    found = run_js(
+        f"const a = await import({json.dumps((STATIC / 'artifacts.js').as_uri())});\n"
+        """
+        s.state.snapshot = { artifacts_hidden: [], pr_titles: {} };
+        const pr = (n, fields) => ({ kind: 'pr', url: `https://github.com/acme/ui/pull/${n}`,
+          title: `PR ${n}`, status: 'in review', role: 'reviewed', ...fields });
+        const task = (id, when, ...deliverables) => ({ id, title: id, status: 'done',
+          updated_at: when, deliverables });
+        const tasks = [task('A', '2026-11-30',
+          pr(1, {ownership: 'mine', role: 'created'}),
+          pr(2, {ownership: 'other', labels: ['old']}),
+          pr(3, {ownership: 'other'}), pr(4, {}), pr(5, {role: 'created', labels:['old']}),
+          {kind: 'ticket', url: 'https://acme.atlassian.net/browse/UI-6', title: 'UI-6'}),
+          task('B', '2026-12-01', pr(2, {role: 'modified', ownership: 'other',
+            reviewed_by_me: true, labels: ['accessibility']}),
+            pr(5, {role: 'modified', ownership: 'mine', status: 'merged', labels: []}))];
+        const keys = (filter) => a.artifactItems(tasks, () => {}, new Map(), filter)
+          .rows.map(row => row.key).sort();
+        const items = a.collectArtifacts(tasks);
+        const ticket = items.find(row => row.kind === 'Ticket');
+        return [keys({kind: 'PR', status: 'in review', owner: 'reviewed'}),
+          keys({owner: 'other'}), keys({owner: 'unknown'}),
+          keys({kind: 'Ticket', status: 'unknown'}),
+          items.find(row => row.key === 'pr:acme/ui#2').labels, ticket.status,
+          keys({owner: 'mine', status: 'merged'}),
+          items.find(row => row.key === 'pr:acme/ui#5').labels];
+        """
+    )
+    assert found == [
+        ["art:pr:acme/ui#2:0"],
+        ["art:pr:acme/ui#2:0", "art:pr:acme/ui#3:0"],
+        ["art:pr:acme/ui#4:0"],
+        ["art:acme.atlassian.net/browse/UI-6:0"],
+        ["accessibility"],
+        "",
+        ["art:pr:acme/ui#5:0"],
+        [],
+    ]
+
+
 def test_artifacts_are_the_deliverables_the_server_names():
     """QA E17/E25/E26: Artifacts and a card's chips are a task's `deliverables`: its PRs with
     their part in it (created, modified, reviewed; never one it only referenced), the docs it

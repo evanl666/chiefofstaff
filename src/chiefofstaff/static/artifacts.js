@@ -4,7 +4,7 @@
 // (its task keeps it) and can bring it back. Not what a task only mentions, nor its files,
 // mockups, logs or single CI runs: those are on its card.
 
-import { api, el, toast } from "./dom.js";
+import { api, el, reconcile, toast } from "./dom.js";
 import { ago, linkKey, linkName, prTitle, taskLinks } from "./text.js";
 import { state } from "./state.js";
 import { howLong, prStatus } from "./board.js";
@@ -45,7 +45,7 @@ const RANK = { bad: 0, wait: 1, active: 2, neutral: 3, good: 4, muted: 5 };
 // A PR's part in a task, in a word: it opened it, pushed to it, or reviewed it. A PR it only
 // mentions ("referenced") is not something it delivered.
 export const PR_ROLES = { created: "Created", modified: "Modified", reviewed: "Reviewed" };
-const KIND_WORDS = { pr: "PR", doc: "Doc", flow: "Flow" };
+const KIND_WORDS = { pr: "PR", doc: "Doc", flow: "Flow", ticket: "Ticket" };
 // A PR's word (prStatus's), when the server gives it without the PR as GitHub has it.
 const PR_TONES = { merged: "good", closed: "muted", draft: "active", "changes requested": "bad", "merge conflicts": "bad", "CI failing": "bad", "awaiting approval": "wait", "CI running": "active", "ready to merge": "good", approved: "good", "in review": "active" };
 const prLabelOf = (url) => {
@@ -61,18 +61,21 @@ function nameOf(link) {
   if (found.kind === "doc" || !found.label.includes(" · ")) return linkName(link);
   return found.label.split(" · ").slice(1).join(" · ");
 }
-function prItem(task, pr, role, url = pr?.url, title = "") {
+function prItem(task, pr, role, url = pr?.url, title = "", detail = {}) {
   const label = pr?.label || prLabelOf(url);
   const [status, tone] = pr ? prStatus(pr) : ["", "neutral"];
   const named = title || pr?.title || prTitle(label);
   const short = label.replace(/^[^/]+\//, "");
   // The server's title names the PR already ("app#7 · Fix it").
   const name = !named ? short : named.toLowerCase().startsWith(short.toLowerCase()) ? named : `${short} · ${named}`;
-  return { key: `pr:${label.toLowerCase()}`, kind: "PR", role, name, url, status, tone, at: pr?.changed_at || pr?.at || task.updated_at, said: Boolean(pr), pr: pr || null, task };
+  const ownership = [detail.ownership, pr?.ownership].find((owner) => owner === "mine" || owner === "other") || "unknown";
+  const labels = detail.labels ?? pr?.labels;
+  return { key: `pr:${label.toLowerCase()}`, kind: "PR", role, name, url, status, tone, at: pr?.changed_at || pr?.at || task.updated_at, said: Boolean(pr), pr: pr || null, task, ownership, reviewedByMe: detail.reviewed_by_me === true || pr?.reviewed_by_me === true, labels: Array.isArray(labels) ? labels.filter((value) => typeof value === "string" && value.trim()) : null, metadataAt: pr?.at || detail.at || detail.changed_at || task.updated_at || "" };
 }
 
 // What one task delivered, its PRs first: { key, kind ("PR", "Doc", "Flow"), role (a PR's:
 // created, modified, reviewed), name, url, status, tone, at, said, pr (its receipt), task }.
+// Tickets also come from explicit task links, not from Jira account-wide discovery.
 // The server's `deliverables`; from an older server, the same out of its receipts (its own PRs)
 // and the documents and flows it made. `phase`: where it is on Home.
 export function deliverablesOf(task, phase) {
@@ -84,8 +87,14 @@ export function deliverablesOf(task, phase) {
       .filter((item) => KIND_WORDS[item.kind] && item.url && (item.kind !== "pr" || PR_ROLES[item.role || "created"]))
       .map((item) => {
         if (item.kind === "pr") {
-          const found = prItem(task, receipt(item.url), item.role || "created", item.url, item.title);
+          const found = prItem(task, receipt(item.url), item.role || "created", item.url, item.title, item);
           return found.pr || !item.status ? found : { ...found, status: item.status, tone: PR_TONES[item.status] || toneOf(item.status), said: true, at: item.changed_at || item.at || found.at };
+        }
+        if (item.kind === "ticket") {
+          const status = item.status || "";
+          const issue = item.url.split("/").pop();
+          const name = !item.title ? issue : item.title === issue || item.title.startsWith(`${issue} · `) ? item.title : `${issue} · ${item.title}`;
+          return { key: linkKey(item.url), kind: "Ticket", role: "", name, url: item.url, status, tone: toneOf(status), at: item.changed_at || item.at || "", said: Boolean(status), help: status ? "Last reported ticket status" : "No ticket status reported", pr: null, task };
         }
         const status = item.status || taskStatus;
         // When its worker last said where it stands (what needs a look first is the newest).
@@ -137,9 +146,20 @@ export function collectArtifacts(tasks, phases = new Map()) {
   for (const task of tasks) {
     for (const item of deliverablesOf(task, phases.get(task.id))) {
       const known = found.get(item.key);
-      if (known && (ROLE_RANK[known.role] < ROLE_RANK[item.role] || (known.role === item.role && (known.said && !item.said)))) continue;
-      if (known && known.role === item.role && known.said === item.said && String(known.at) >= String(item.at)) continue;
-      found.set(item.key, item);
+      if (!known) {
+        found.set(item.key, item);
+        continue;
+      }
+      const keep = ROLE_RANK[known.role] < ROLE_RANK[item.role]
+        || (known.role === item.role && ((known.said && !item.said) || (known.said === item.said && String(known.at) >= String(item.at))));
+      const preferred = keep ? known : item;
+      if (item.kind !== "PR") found.set(item.key, preferred);
+      else {
+        // The task that opened it stays the row's task; a different task may have read newer PR metadata.
+        const [latest, earlier] = known.metadataAt >= item.metadataAt ? [known, item] : [item, known];
+        const standing = latest.said ? latest : earlier;
+        found.set(item.key, { ...preferred, status: standing.status, tone: standing.tone, said: standing.said, at: standing.at, pr: standing.pr, ownership: latest.ownership === "unknown" ? earlier.ownership : latest.ownership, reviewedByMe: known.reviewedByMe || item.reviewedByMe, labels: latest.labels ?? earlier.labels, metadataAt: latest.metadataAt });
+      }
     }
   }
   return [...found.values()].sort((a, b) => RANK[a.tone] - RANK[b.tone] || String(b.at).localeCompare(String(a.at)));
@@ -240,11 +260,20 @@ export function arranged(groups) {
 
 // The list's rows: shown ones, a task's together, then (on request) the hidden ones to bring
 // back.
-export function artifactItems(tasks, focusTask, phases) {
+const filters = { kind: "", status: "", owner: "" };
+const statusName = (item) => item.unknown ? "Unknown" : item.status.trim() || "Unknown";
+const statusKey = (item) => statusName(item).toLowerCase();
+const openPr = (item) => item.kind === "PR" && (item.pr?.state ? item.pr.state === "OPEN" : item.status === "CI didn't run" || (Object.hasOwn(PR_TONES, item.status) && !["merged", "closed"].includes(item.status)));
+export function artifactItems(tasks, focusTask, phases, filter = {}) {
   const all = collectArtifacts(tasks, phases);
   const hidden = new Set(all.filter((item) => isHidden(item.key, item.tone)).map((item) => item.key));
-  const shown = all.filter((item) => !hidden.has(item.key));
-  const off = all.filter((item) => hidden.has(item.key));
+  const typed = all.filter((item) => (!filter.kind || item.kind === filter.kind)
+    && (!filter.owner || (item.kind === "PR" && (filter.owner === "reviewed" ? item.ownership === "other" && item.reviewedByMe : item.ownership === filter.owner))));
+  const statuses = new Map(typed.map((item) => [statusKey(item), statusName(item)]));
+  if (typed.some(openPr)) statuses.set("open", "Open");
+  const matches = typed.filter((item) => !filter.status || statusKey(item) === filter.status || (filter.status === "open" && openPr(item)));
+  const shown = matches.filter((item) => !hidden.has(item.key));
+  const off = matches.filter((item) => hidden.has(item.key));
   const rows = [];
   for (const { group, members } of arranged(groupArtifacts(shown, openRuns))) {
     for (const { item, block } of members) {
@@ -260,9 +289,59 @@ export function artifactItems(tasks, focusTask, phases) {
   if (state.showHiddenArtifacts) rows.push(...off.map((item) => artifactRow(item, true, focusTask)));
   if (off.length) {
     const words = state.showHiddenArtifacts ? "Hide the ones taken off" : `Show ${off.length} taken off`;
-    rows.push({ key: `art-hidden:${off.length}:${Boolean(state.showHiddenArtifacts)}`, build: () => el("button", { type: "button", class: "link show-hidden", text: words, onclick: () => toggleHidden() }) });
+    rows.push({ key: `art-hidden:${off.length}:${Boolean(state.showHiddenArtifacts)}`, build: () => el("tr", {}, el("td", { colspan: 4 }, el("button", { type: "button", class: "link show-hidden", text: words, onclick: toggleHidden }))) });
   }
-  return { rows, shown: shown.length };
+  return { rows, shown: shown.length, total: all.length - hidden.size, available: all.length, statuses };
+}
+const ALL_TYPES = [["", "All types"], ["PR", "PR"], ["Doc", "Document"], ["Flow", "Flow"], ["Ticket", "Jira ticket"]];
+const PR_OWNERS = [["", "All PR owners"], ["mine", "My PRs"], ["other", "Others’ PRs"], ["reviewed", "Others’ PRs I reviewed"], ["unknown", "Owner unknown"]];
+const optionsOf = (choices) => choices.map(([value, text]) => el("option", { value, text }));
+function redrawFilters() {
+  import("./inbox.js").then((module) => module.renderHome());
+}
+function filterBox(key, title, choices) {
+  return el("select", { "aria-label": title, "data-filter": key, onchange: (event) => {
+    filters[key] = event.currentTarget.value;
+    if (key === "kind" && filters.kind && filters.kind !== "PR") filters.owner = "";
+    redrawFilters();
+  } }, ...optionsOf(choices));
+}
+export function renderArtifactTable(section, tasks, focusTask, phases) {
+  const data = artifactItems(tasks, focusTask, phases, filters);
+  const area = section.querySelector(":scope > .items");
+  let bar = section.querySelector(".artifact-filters");
+  if (!bar) {
+    const reset = el("button", { type: "button", class: "link", text: "Clear filters", onclick: () => {
+      Object.assign(filters, { kind: "", status: "", owner: "" });
+      redrawFilters();
+    } });
+    bar = el("div", { class: "artifact-filters", role: "group", "aria-label": "Filter artifacts" },
+      filterBox("kind", "Item type", ALL_TYPES), filterBox("status", "Status", []), filterBox("owner", "PR ownership", PR_OWNERS), reset);
+    section.insertBefore(bar, area);
+    const heading = (cls, title) => el("th", { class: cls, scope: "col", text: title });
+    area.append(el("table", { class: "artifact-table", "aria-label": "Artifacts" },
+      el("thead", {}, el("tr", {}, heading("type-col", "Type"), heading("", "Item"), heading("status-col", "Status"),
+        el("th", { class: "action-col", scope: "col" }, el("span", { class: "visually-hidden", text: "Actions" })))),
+      el("tbody")));
+  }
+  const active = Boolean(filters.kind || filters.status || filters.owner);
+  bar.hidden = !data.available && !active;
+  bar.querySelector("button").hidden = !active;
+  const status = bar.querySelector('[data-filter="status"]');
+  // Keep the selected status available even when a live update removes the last matching item.
+  if (filters.status && !data.statuses.has(filters.status)) data.statuses.set(filters.status, status.selectedOptions[0]?.value === filters.status ? status.selectedOptions[0].textContent : filters.status);
+  const choices = [...data.statuses].sort((a, b) => a[1].localeCompare(b[1]));
+  const signature = JSON.stringify(choices);
+  if (status.dataset.options !== signature) {
+    status.replaceChildren(...optionsOf([["", "All statuses"], ...choices]));
+    status.dataset.options = signature;
+  }
+  for (const select of bar.querySelectorAll("select")) select.value = filters[select.dataset.filter];
+  bar.querySelector('[data-filter="owner"]').disabled = Boolean(filters.kind && filters.kind !== "PR");
+  const table = area.querySelector("table");
+  reconcile(table.tBodies[0], data.rows);
+  table.hidden = !data.rows.length;
+  return { ...data, active };
 }
 function toggleHidden() {
   state.showHiddenArtifacts = !state.showHiddenArtifacts;
@@ -305,7 +384,7 @@ export async function setHidden(key, hidden, tone = "", together = [], said = ""
 // task): "child", or "last" (the card's foot).
 function artifactRow(item, hidden, focusTask, folded = "") {
   const when = item.at ? ago(item.at) : "";
-  const help = item.help
+  const help = item.kind === "PR" && !item.status ? "PR status not known yet" : item.help
     ? item.help
     : item.said
       ? item.kind === "PR" || item.by === "GitHub"
@@ -316,9 +395,9 @@ function artifactRow(item, hidden, focusTask, folded = "") {
       : "As its task stands: its worker has not said where this stands";
   return {
     key: `art:${item.key}:${hidden ? 1 : 0}`,
-    version: `${item.name}:${item.role}:${item.status}:${item.tone}:${item.by || ""}:${item.help || ""}:${when}:${item.task.id}:${item.task.title}:${folded}`,
+    version: JSON.stringify([item.name, item.role, item.status, item.tone, item.by, item.help, when, item.task.id, item.task.title, folded, item.ownership, item.reviewedByMe, item.labels, item.url]),
     build: () => {
-      const node = el("div", { class: "artifact", "data-key": item.key });
+      const node = el("tr", { class: "artifact", "data-key": item.key });
       fill(node, item, hidden, focusTask, when, help, folded);
       return node;
     },
@@ -334,7 +413,7 @@ function runsRow(group, focusTask) {
     key: `art-runs:${task.id}`,
     version: `${folded.count}:${folded.words}:${folded.tone}:${folded.hidden}:${folded.hiddenWords}:${folded.by}:${folded.open}:${group.runs.length}:${when}:${task.title}`,
     build: () => {
-      const node = el("div", { class: "artifact runs" });
+      const node = el("tr", { class: "artifact runs" });
       fillRuns(node, group, focusTask, when);
       return node;
     },
@@ -351,6 +430,14 @@ function toggleRuns(taskId, node) {
     if (focused) [...document.querySelectorAll("#tasks-artifacts .artifact.runs")].find((line) => line.dataset.task === taskId)?.querySelector(".a-fold")?.focus();
   });
 }
+function taskMeta(task, focusTask, since, role = "") {
+  const words = PR_ROLES[role];
+  return el("div", { class: "a-meta" },
+    words ? el("span", { class: `a-role role-${role}`, text: words, "data-tip": { created: "Its task opened this PR", modified: "Its task pushed to this PR", reviewed: "Its task reviewed this PR" }[role] }) : "",
+    words ? el("span", { text: "·" }) : "",
+    el("button", { type: "button", class: "a-task link", text: task.title, "data-tip": "Show its task", onclick: () => focusTask(task.id, task.session_id) }),
+    since ? el("span", { class: "a-when", text: `· ${since}` }) : "");
+}
 function fillRuns(node, group, focusTask, when) {
   const { task, folded } = group;
   node.className = `artifact runs tone-${folded.tone}${group.runs.length ? " has-children" : ""}`;
@@ -358,21 +445,15 @@ function fillRuns(node, group, focusTask, when) {
   const toggle = () => toggleRuns(task.id, node);
   const [first, ...rest] = folded.keys;
   node.replaceChildren(
-    el("span", { class: "a-kind", text: "Flow" }),
-    el(
+    el("td", { class: "a-kind", text: "Flow" }),
+    el("td", {}, el(
       "span",
       { class: "a-name-cell" },
       el("button", { type: "button", class: "a-name a-fold", text: `${folded.count} runs`, "aria-expanded": String(folded.open), "data-tip": folded.open ? "Show only the latest run, the failed and the waiting ones" : `Show all ${folded.count} runs`, onclick: toggle }),
       folded.hidden ? el("button", { type: "button", class: "a-more link", text: `+${folded.hidden}`, "aria-label": `Show ${folded.hidden} more runs of ${task.title}`, "data-tip": `Show ${folded.hidden} more: ${folded.hiddenWords}`, onclick: toggle }) : "",
-    ),
-    folded.words ? el("span", { class: "a-status", text: folded.words, "data-tip": `${folded.words}\n${folded.by}` }) : el("span"),
-    el("button", { type: "button", class: "a-hide", text: "✕", "aria-label": `Take the ${folded.count} runs of ${task.title} off this list`, "data-tip": "Take them all off this list (their task keeps them; one comes back if it fails)", onclick: () => setHidden(first.key, true, first.tone, rest, `${folded.count} runs taken off Artifacts; their task keeps them.`) }),
-    el(
-      "div",
-      { class: "a-meta" },
-      el("button", { type: "button", class: "a-task link", text: task.title, "data-tip": "Show its task", onclick: () => focusTask(task.id, task.session_id) }),
-      when ? el("span", { class: "a-when", text: `· latest ${when === "now" ? "just now" : `${when} ago`}` }) : "",
-    ),
+    ), taskMeta(task, focusTask, when ? `latest ${when === "now" ? "just now" : `${when} ago`}` : "")),
+    el("td", {}, el("span", { class: "a-status", text: folded.words, "data-tip": `${folded.words}\n${folded.by}` })),
+    el("td", {}, el("button", { type: "button", class: "a-hide", text: "✕", "aria-label": `Take the ${folded.count} runs of ${task.title} off this list`, "data-tip": "Take them all off this list (their task keeps them; one comes back if it fails)", onclick: () => setHidden(first.key, true, first.tone, rest, `${folded.count} runs taken off Artifacts; their task keeps them.`) })),
   );
 }
 // Its tooltips are Home's own (data-tip): one that cannot be left pointing at another row. A
@@ -380,27 +461,23 @@ function fillRuns(node, group, focusTask, when) {
 // and since when.
 function fill(node, item, hidden, focusTask, when, help, folded = "") {
   node.className = `artifact tone-${item.tone}${hidden ? " hidden-artifact" : ""}${folded ? " in-runs" : ""}${folded === "last" ? " last-in-runs" : ""}`;
-  const role = PR_ROLES[item.role] || "";
   const since = when ? (when === "now" ? "just now" : `${when} ago`) : "";
   const name = el("a", { class: "a-name", href: item.url, target: "_blank", rel: "noreferrer", text: item.name, "data-tip": `${item.name}\n${item.url}` });
+  const ownership = { mine: "My PR", other: "Other PR", unknown: "Owner unknown" }[item.ownership];
   node.replaceChildren(
     // Under its line, a run's kind is that line's: kept for the columns, not said again.
-    el("span", { class: "a-kind", text: item.kind, "aria-hidden": folded ? "true" : undefined }),
-    folded ? el("span", { class: "a-name-cell" }, el("span", { class: "a-branch", "aria-hidden": "true", text: "└" }), name) : name,
+    el("td", { class: "a-kind", text: item.kind, "aria-hidden": folded ? "true" : undefined }),
+    el("td", {},
+      el("span", { class: "a-name-cell" }, folded ? el("span", { class: "a-branch", "aria-hidden": "true", text: "└" }) : "", name),
+      item.kind === "PR" ? el("div", { class: "a-tags" },
+        el("span", { class: "a-owner", text: ownership }),
+        item.reviewedByMe ? el("span", { class: "a-reviewed", text: "· You reviewed" }) : "",
+        ...(item.labels || []).map((text) => el("span", { class: "a-label", text, "data-tip": `GitHub label: ${text}` }))) : "",
+      folded ? "" : taskMeta(item.task, focusTask, since, item.role)),
     // Under its line: in a word or two, with since when (its name first there); whole on hover.
-    el("span", { class: `a-status${item.said ? "" : " derived"}`, text: folded ? [shortStatus(item), since].filter(Boolean).join(" · ") : item.status, "data-tip": `${folded && !item.help ? `${item.status}${since ? ` · ${since}` : ""}\n` : ""}${help}${item.at ? ` · ${new Date(item.at).toLocaleString()}` : ""}` }),
-    hidden
+    el("td", {}, el("span", { class: `a-status${item.said ? "" : " derived"}`, text: folded ? [shortStatus(item), since].filter(Boolean).join(" · ") : item.status || "Unknown", "data-tip": `${folded && !item.help ? `${item.status}${since ? ` · ${since}` : ""}\n` : ""}${help}${item.at ? ` · ${new Date(item.at).toLocaleString()}` : ""}` })),
+    el("td", {}, hidden
       ? el("button", { type: "button", class: "a-hide link", text: "Bring back", "data-tip": "Back on this list", onclick: () => setHidden(item.key, false) })
-      : el("button", { type: "button", class: "a-hide", text: "✕", "aria-label": `Take ${item.name} off this list`, "data-tip": "Take it off this list (its task keeps it; it comes back if it fails)", onclick: () => setHidden(item.key, true, item.tone) }),
-    folded
-      ? ""
-      : el(
-          "div",
-          { class: "a-meta" },
-          role ? el("span", { class: `a-role role-${item.role}`, text: role, "data-tip": { created: "Its task opened this PR", modified: "Its task pushed to this PR", reviewed: "Its task reviewed this PR" }[item.role] }) : "",
-          role ? el("span", { text: "·" }) : "",
-          el("button", { type: "button", class: "a-task link", text: item.task.title, "data-tip": "Show its task", onclick: () => focusTask(item.task.id, item.task.session_id) }),
-          since ? el("span", { class: "a-when", text: `· ${since}` }) : "",
-        ),
+      : el("button", { type: "button", class: "a-hide", text: "✕", "aria-label": `Take ${item.name} off this list`, "data-tip": "Take it off this list (its task keeps it; it comes back if it fails)", onclick: () => setHidden(item.key, true, item.tone) })),
   );
 }

@@ -162,9 +162,15 @@ later report no longer lists the run; otherwise **⋯** has them. A run you stop
 tracked*, gray, never counted as running; the task leaves *Monitoring* once none of its runs is
 followed.
 
-**Artifacts** (last, so it never pushes your tasks down): the PRs, documents and runs your tasks
-delivered, by their real names.
+**Artifacts** (last on Home): a table of the PRs, documents and runs your tasks delivered, and the
+Jira tickets linked to those tasks. Combine **Item type**, **Status** and **PR ownership**;
+*Clear filters* shows everything again. Filtering changes only the view, not what is tracked.
 
+- PRs show their GitHub labels. *My PRs* means you authored the PR; *Others’ PRs I reviewed*
+  requires evidence of a submitted review, not just a review request. A PR whose author isn't
+  known is not counted as someone else's. Ownership filters apply only to PRs.
+- A Jira ticket shows its reported status, or *Unknown* if none is known. A finished task
+  doesn't mean its ticket is Done. No Jira sign-in or account-wide sync is needed.
 - Each PR says what the task did to it (*Created*, *Modified*, *Reviewed*) and where it stands on
   GitHub (*draft*, *in review*, *changes requested*, *CI failing*, *awaiting approval*, *ready to
   merge*, *merged*…); a document or run as its worker last said. A PR is listed for the task that

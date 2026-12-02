@@ -164,6 +164,8 @@ Settings is simpler for a new user.
   offered the same failing action again. A successful old link needed the hosted viewer and
   a GitHub read. New shares never offer gist creation, so the managed-account error and retry
   (E165/E166) no longer apply. Existing encrypted gist links retain their viewer, expiry and Revoke.
+- Filter Home's Artifacts table by type, status and PR ownership. See GitHub labels, which PRs
+  you reviewed and the Jira tickets linked to your work, without syncing a Jira account.
 
 ## 0.1.64 (2026-12-01)
 

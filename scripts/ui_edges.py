@@ -6738,7 +6738,8 @@ async def main():
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_kept_team_rows, round_chat_end_and_back,
-                          round_paused_rows, round_back_past_gone, round_first_run):  # fmt: skip
+                          round_paused_rows, round_back_past_gone, round_first_run,
+                          round_artifact_table):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -18105,6 +18106,125 @@ async def round_back_past_gone(runtime, browser, failures: list[str]):
         await others_setting(runtime, was)
         client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
         await runtime.workers.refresh_elsewhere()
+
+
+async def round_artifact_table(runtime, browser, failures: list[str]):
+    """Filter the real task view from stored PR observations and linked Jira tickets."""
+    github, store = runtime.github, runtime.store
+    old_accounts = github.accounts_cache
+    github.accounts_cache = (time.monotonic(), [{"login": "alex", "active": True}])
+    worker = store.create_session(str(uuid4()), "worker", "Release work", "idle")
+    task = runtime.tasks.create(
+        worker["id"],
+        "Prepare a release",
+        "Resolve https://acme.atlassian.net/browse/UI-9",
+        status="running",
+    )
+    prs = []
+    for n, title, author, role, labels, state, checks in (
+        (18, "Fix keyboard navigation", "alex", "created", ["bug"], "OPEN", "failing"),
+        (
+            22,
+            "Add a release checklist",
+            "sam",
+            "reviewed",
+            ["accessibility", "needs review"],
+            "OPEN",
+            "",
+        ),
+        (27, "Update the docs", "sam", "modified", [], "MERGED", ""),
+        (31, "Tidy the release script", "", "created", [], "OPEN", ""),
+    ):
+        label = f"acme/ui#{n}"
+        github.observe_artifact(
+            label,
+            {"user": {"login": author}, "labels": [{"name": name} for name in labels]},
+            [{"user": {"login": "alex"}, "state": "COMMENTED", "submitted_at": now()}]
+            if n == 22
+            else [],
+        )
+        prs.append({"url": f"https://github.com/acme/ui/pull/{n}", "label": label,
+                    "title": title, "author": author, "role": role, "state": state,
+                    "draft": n == 31, "checks": checks, "at": now()})  # fmt: skip
+    store.execute(
+        "UPDATE runs SET evidence=? WHERE task_id=?", (json.dumps({"prs": prs}), task["id"])
+    )
+    runtime.task_actions.declare_artifacts(
+        task["id"],
+        [
+            {
+                "url": "https://acme.atlassian.net/browse/UI-6?view=detail",
+                "name": "Keyboard navigation",
+                "status": "In progress",
+            },
+            {
+                "url": "https://docs.google.com/document/d/1PlanABC/edit",
+                "name": "Launch plan",
+                "status": "published",
+            },
+        ],
+    )
+    runtime.tasks.move(task["id"], "review", result="Release checklist prepared.")
+    shots = SHOTS / "artifacts-table"
+    shots.mkdir(parents=True, exist_ok=True)
+    for width, scheme in ((1440, "light"), (390, "dark")):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda exc: failures.append(str(exc)))
+
+        async def sample(route):
+            response = await route.fetch()
+            data = await response.json()
+            # Exclude tasks from previous rounds, without substituting any artifact fields.
+            data["tasks"] = [t for t in data["tasks"] if t["id"] == task["id"]]
+            await route.fulfill(response=response, json=data)
+
+        await page.route("**/api/state", sample)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        section = page.locator("#tasks-artifacts")
+        table = section.get_by_role("table", name="Artifacts")
+        rows = table.locator("tbody tr.artifact")
+        await expect(rows).to_have_count(7)
+        await expect(rows.filter(has_text="ui#18").locator(".a-owner")).to_have_text("My PR")
+        await expect(rows.filter(has_text="ui#22").locator(".a-label")).to_have_text(
+            ["accessibility", "needs review"]
+        )
+        await expect(rows.filter(has_text="UI-9").locator(".a-status")).to_have_text("Unknown")
+        await section.screenshot(path=shots / f"{width}-{scheme}.png")
+        kind = section.get_by_role("combobox", name="Item type")
+        owner = section.get_by_role("combobox", name="PR ownership")
+        status = section.get_by_role("combobox", name="Status", exact=True)
+        await kind.select_option("PR")
+        await status.select_option("open")
+        await expect(rows).to_have_count(3)
+        await status.select_option("")
+        await owner.select_option("other")
+        await expect(rows).to_have_count(2)
+        await owner.select_option("reviewed")
+        await status.select_option("in review")
+        await expect(rows).to_have_count(1)
+        await expect(rows).to_contain_text("You reviewed")
+        async with page.expect_response("**/api/state"):
+            runtime.publish_state()
+        await expect(rows).to_have_count(1)
+        await expect(owner).to_have_value("reviewed")
+        await kind.select_option("Ticket")
+        await expect(owner).to_be_disabled()
+        await expect(owner).to_have_value("")
+        await expect(section.get_by_text("No artifacts match these filters.")).to_be_visible()
+        await status.select_option("in progress")
+        await expect(rows).to_have_count(1)
+        await expect(rows).to_contain_text("UI-6")
+        await expect(rows.locator(".a-owner")).to_have_count(0)
+        await section.get_by_role("button", name="Clear filters").click()
+        await expect(rows).to_have_count(7)
+        assert not await section.evaluate(OVERFLOWS)
+        await context.close()
+    github.accounts_cache = old_accounts
 
 
 if __name__ == "__main__":

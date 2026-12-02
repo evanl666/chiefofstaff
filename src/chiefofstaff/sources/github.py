@@ -621,6 +621,9 @@ def pages(text: str) -> list:
     return items
 
 
+SUBMITTED_REVIEW = {"APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"}
+
+
 class GitHubSource:
     name = "github"
 
@@ -709,6 +712,52 @@ class GitHubSource:
     async def logins(self) -> set[str]:
         """The owner's GitHub logins (lowercase)."""
         return {account["login"].lower() for account in await self.signed_in()}
+
+    def observe_artifact(self, label: str, pull: dict, reviews: list[dict]) -> int:
+        """Only the artifact facts from an existing gh PR/REST read, shared by its tasks. A
+        later limited latestReviews page need not repeat every historically submitted review."""
+        key = f"prartifact:{label.lower()}"
+        old = json.loads(self.store.get(key) or "{}")
+        facts = dict(old)
+        if author := ((pull.get("author") or pull.get("user") or {}).get("login") or "").lower():
+            facts["author"] = author
+        if isinstance(labels := pull.get("labels"), list):
+            names = (item.get("name") for item in labels if isinstance(item, dict))
+            facts["labels"] = list(
+                dict.fromkeys(name for name in names if isinstance(name, str) and name)
+            )
+        reviewers = set(old.get("reviewers") or [])
+        for review in reviews:
+            login = (review.get("author") or review.get("user") or {}).get("login")
+            if (
+                login
+                and (review.get("submittedAt") or review.get("submitted_at"))
+                and (review.get("state") in SUBMITTED_REVIEW)
+            ):
+                reviewers.add(login.lower())
+        if reviewers:
+            facts["reviewers"] = sorted(reviewers)
+        if facts != old:
+            facts["revision"] = old.get("revision", 0) + 1
+            self.store.set(key, json.dumps(facts))
+        return facts.get("revision", 0)
+
+    def artifact_fields(self, label: str, author: str = "") -> dict:
+        """Account facts, never inferred from the task's role. Reads only local observations."""
+        facts = json.loads(self.store.get(f"prartifact:{label.lower()}") or "{}")
+        accounts = self.accounts_cache[1]
+        mine = {a["login"].lower() for a in accounts if a["active"]}
+        # Another signed-in account may be a bot/teammate; count the one actually bound to
+        # this repo as well, but not a remembered account that has since signed out.
+        if others := {a["login"].lower() for a in accounts if not a["active"]}:
+            routed = self.store.get(f"ghaccount:{label.split('/')[0].lower()}")
+            mine |= others & {(routed or "").lower()}
+        author = (facts.get("author") or author or "").lower()
+        return {
+            "ownership": ("mine" if author in mine else "other") if mine and author else "unknown",
+            "reviewed_by_me": not mine.isdisjoint(facts.get("reviewers") or []),
+            "labels": facts.get("labels") or [],
+        }
 
     async def routed(self, *arguments: str, payload: dict | None = None) -> str:
         """gh as the account that can see the repository: the one remembered for its owner,
@@ -1110,9 +1159,11 @@ class GitHubSource:
                     replies[key] = (self.store.get(f"ghby:{answered}") or "", said)
                     break
         self.reading[thread] = "reviews"
-        for review in pages(
+        reviews = pages(
             await self.gh("api", f"{base}/pulls/{number}/reviews?per_page=100", "--paginate")
-        ):
+        )
+        self.observe_artifact(f"{repo}#{number}", pull, reviews)
+        for review in reviews:
             if review.get("state") == "PENDING" or (review.get("submitted_at") or "") < after:
                 continue
             if not theirs(review):
@@ -1821,6 +1872,7 @@ class GitHubSource:
             note = " (posted as a comment: GitHub allows no approval on your own PR)"
         review = json.loads(reply)
         if review.get("id"):
+            self.observe_artifact(f"{repo}#{target['number']}", {}, [review])
             # Our own review, and its line comments, must not come back as activity on the
             # followed PR.
             self.posted(f"github:review:{review['id']}", body, target)

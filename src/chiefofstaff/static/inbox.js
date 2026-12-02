@@ -9,7 +9,7 @@ import { renderSidebar, renderStatusLine } from "./sidebar.js";
 import { renderHeader, scrollToBottom, select } from "./session.js";
 import { draftCard, draftKey, relabel, uncertainCard, YOUR_OK, yourOkCard, yourOkKey } from "./drafts.js";
 import { expandTask, followUpItem, inTerminal, ownTasks, questionParts, syncTaskMarks, taskItem, terminalItem, unfoldTask } from "./tasks.js";
-import { artifactItems } from "./artifacts.js";
+import { renderArtifactTable } from "./artifacts.js";
 import { preparedItems } from "./prepared.js";
 import { duck } from "./mascot.js";
 import { agentName } from "./agentpick.js";
@@ -360,10 +360,13 @@ function renderPanel() {
     ? [{ key: `more:${shown}:${finished}`, build: () => el("button", { type: "button", class: "link show-more", text: `Show ${Math.min(FINISHED_PAGE, finished - shown)} more`, onclick: () => { state.finishedShown = shown + FINISHED_PAGE; renderHome(); } }) }]
     : [];
   fill(recent, [...sections.finished.slice(0, shown).map((task) => taskItem(task, tasks.phases.get(task.id))), ...more], editing, { count: finished, words: !finished ? "" : shown < finished ? `${shown} of ${finished}` : String(finished), hold: true });
-  // Artifacts, last: what the tasks delivered (PRs, docs, flows), apart from the tasks.
-  const made = section(taskBox, "tasks-artifacts", "Artifacts", { help: "What your tasks delivered (PRs they opened, pushed to or reviewed, docs they wrote, flows they ran), with where each stands now: a PR as GitHub has it, the rest as its worker last said", empty: "No PRs, docs or flows yet." });
-  const artifacts = artifactItems(ownTasks(), focusTask, tasks.phases);
-  fill(made, artifacts.rows, editing, { count: artifacts.shown });
+  const made = section(taskBox, "tasks-artifacts", "Artifacts", { help: "PRs, documents and runs from your tasks, plus the Jira tickets they work on." });
+  const artifacts = renderArtifactTable(made, ownTasks(), focusTask, tasks.phases);
+  counted(made, artifacts.total, artifacts.active ? `${artifacts.shown} of ${artifacts.total}` : undefined);
+  const empty = made.querySelector(":scope > .empty-hint");
+  const hint = artifacts.active ? "No artifacts match these filters." : "No PRs, documents, flows or Jira tickets yet.";
+  if (empty.textContent !== hint) empty.textContent = hint;
+  shownIf(empty, !artifacts.rows.length);
   // Teams (Teams lite): a row per team, above Running; Past teams closes it.
   const strip = teamsSection(items, editing);
   // In this order, whatever an older page had.

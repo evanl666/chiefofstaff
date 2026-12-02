@@ -458,13 +458,16 @@ class ArtifactState(BaseModel):
         "CSV): the owner opens it from the list"
     )
     name: str = Field(
+        default="",
         description="A short name the owner knows it by, under 40 characters: 'Interviewer "
-        "spec', 'ICP flow, full run', 'BG embeddings DAG'"
+        "spec', 'ICP flow, full run', 'BG embeddings DAG'",
     )
     status: str = Field(
+        default="",
         description="Where it stands now, in a word or two: a doc or sheet 'draft', 'in "
         "review', 'final'; a flow, DAG run or job 'queued', 'running', 'succeeded', 'failed'; "
-        "a dashboard or table 'live', 'updated'"
+        "a dashboard or table 'live', 'updated'; a Jira ticket's actual status if known, "
+        "otherwise leave empty",
     )
 
 
@@ -491,9 +494,9 @@ class Report(NestedArguments):
         default_factory=list,
         max_length=12,
         description="What this task made or runs that the owner follows (a doc, a sheet, a "
-        "Flyte or Airflow run, a job, a dashboard, a table), each with a short name and its "
-        "status now; whenever one is made or its status changes. Not PRs: their status comes "
-        "from GitHub",
+        "Flyte or Airflow run, a job, a dashboard, a table), or a Jira issue it worked on "
+        "(its /browse/KEY-123 link). Give its name and known status whenever one is made or "
+        "its status changes. Not PRs: their status comes from GitHub",
     )
     why: str = Field(
         default="",

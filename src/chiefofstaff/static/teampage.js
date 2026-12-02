@@ -564,10 +564,11 @@ function line(model, { key, who, main, sub, chip, tone, at, kind, url }) {
     el("span", { class: "end" }, chip ? el("span", { class: `chip ${TONE_CHIP[tone] || ""}`.trim(), text: chip }) : null),
   );
 }
+const madeKind = (item) => item.kind === "Flow" ? "RUN" : item.kind.toUpperCase();
 function soFarGroups(model) {
   const { st } = model;
   const name = (id) => st.parts.find((part) => part.id === id)?.name || "";
-  const made = model.made.map((item) => line(model, { key: item.line, who: item.part, main: item.name, sub: [name(item.part), item.status && item.at ? `${item.status} ${clock(item.at)}` : item.status].filter(Boolean).join(" · "), chip: item.status, tone: item.tone, at: item.at, kind: item.kind === "PR" ? "PR" : item.kind === "Doc" ? "DOC" : "RUN", url: item.url }));
+  const made = model.made.map((item) => line(model, { key: item.line, who: item.part, main: item.name, sub: [name(item.part), item.status && item.at ? `${item.status} ${clock(item.at)}` : item.status].filter(Boolean).join(" · "), chip: item.status, tone: item.tone, at: item.at, kind: madeKind(item), url: item.url }));
   const decided = model.decided.map((entry) => {
     const who = entry.kind === "yours" ? "you" : [entry.from, entry.to];
     const sub = entry.kind === "yours" ? `You decided${entry.parts.length ? ` for ${ts.listed(entry.parts.map(name))}` : ""} at ${clock(entry.at)}` : `${name(entry.from)} answered ${name(entry.to)}'s question`;
@@ -761,7 +762,7 @@ function reviewDrawer(model, part) {
   const box = el("div", { class: "tp-review", role: "region", "aria-label": `${part.name}'s result` });
   if (part.row?.lead) box.append(el("p", { class: "lead", text: part.row.lead }));
   if (part.row?.rest) box.append(el("p", { class: "rest", text: part.row.rest }));
-  for (const item of model.made.filter((one) => one.part === part.id).slice(0, 3)) box.append(line(model, { key: `r:${item.key}`, who: part.id, main: item.name, sub: item.status ? `${item.short} · ${item.status}` : item.short, chip: item.status, tone: item.tone, kind: item.kind === "PR" ? "PR" : "DOC", url: item.url }));
+  for (const item of model.made.filter((one) => one.part === part.id).slice(0, 3)) box.append(line(model, { key: `r:${item.key}`, who: part.id, main: item.name, sub: item.status ? `${item.short} · ${item.status}` : item.short, chip: item.status, tone: item.tone, kind: madeKind(item), url: item.url }));
   if (page.changes) {
     const field = el("textarea", { placeholder: `What should ${part.name} change?`, "aria-label": "Changes to ask for", rows: "3" });
     const send = el("button", { type: "button", text: `Send to ${part.name}` });
