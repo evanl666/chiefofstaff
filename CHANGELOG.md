@@ -108,6 +108,18 @@
   The README and the guide's FAQ say how to uninstall.
 - **The demo leaves nothing behind.** `--demo` deletes its temporary folder when it stops, and
   its *Demo mode* line comes at the start when its output is piped.
+The terminal Chief of Staff runs in shows only what it says, and an update no longer needs it open.
+
+- **No more *MallocStackLogging* lines in the terminal on a busy Mac (macOS).** Once macOS
+  reported memory pressure to Chief of Staff, each command it ran (`ps`, `git`, Copilot, a
+  worker's supervisor) wrote a line *python(81215) MallocStackLogging: can't turn off malloc stack
+  logging because it was not enabled* in its terminal as it started, before any filter could
+  see it. On macOS what Chief of Staff writes there now goes through a small helper that drops
+  that line; all else shows as before, an error or a crash's last words too.
+- **An update starts Chief of Staff again after its terminal window closed (macOS).** Started in
+  the background from Terminal (`nohup chiefofstaff >> log 2>&1 &`) and that window closed since,
+  an update in the app stopped it and nothing started in its place: Python could not start on
+  the closed window's terminal. It now starts, its output going on to the log.
 
 ## 0.1.64 (2026-12-01)
 

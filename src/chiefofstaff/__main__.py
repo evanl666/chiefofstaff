@@ -21,7 +21,7 @@ from typing import NoReturn
 import uvicorn
 from platformdirs import user_data_path
 
-from . import claude_setup
+from . import claude_setup, stderr_relay
 from .store import DatabaseProblemError
 from .updates import UPDATE_NOTE, Launch, own_args
 from .web import create_app
@@ -130,6 +130,31 @@ def upgrader(launch: Launch) -> list[str]:
     return []
 
 
+def startable_streams():
+    """Standard streams the Python that takes this one's place can start with. A terminal macOS
+    revoked once its window closed (a detached `nohup chiefofstaff >> log 2>&1 &`'s stdin) stays
+    open, but nothing can be done with it (fstat() fails): on it that Python dies as it starts
+    ("Fatal Python error: init_sys_streams"). Such a one is /dev/null instead; a closed one stays
+    closed (a Python starts without it); any other stays as it is."""
+    if sys.platform == "win32":
+        return
+    import fcntl
+
+    for standard in (0, 1, 2):
+        try:
+            os.fstat(standard)
+            continue
+        except OSError:
+            pass
+        try:
+            fcntl.fcntl(standard, fcntl.F_GETFD)
+            null = os.open(os.devnull, os.O_RDWR)
+        except OSError:
+            continue
+        os.dup2(null, standard)
+        os.close(null)
+
+
 def restart_into(launch: Launch, token: str, directory: Path):
     """Chief of Staff, stopped to update, updated (upgrader) and started again in this
     process's place (its terminal, its arguments, its private link); when that fails, this
@@ -160,6 +185,8 @@ def restart_into(launch: Launch, token: str, directory: Path):
         except (OSError, subprocess.SubprocessError) as exc:
             note.write_text(str(exc))
     sys.stderr.flush()
+    stderr_relay.stop()  # The new one starts its own.
+    startable_streams()
     try:
         os.execve(launch.restart[0], list(launch.restart), environment)  # noqa: S606
     except OSError as exc:
@@ -283,6 +310,12 @@ def main():
     args = parser.parse_args()
     if args.prepare_downgrade:
         sys.exit(prepare_downgrade(parser, args.data_dir or default_data_dir()))
+    # Uvicorn's colors as for this stdout, which the relay may take (a terminal's).
+    colors = sys.stdout is not None and sys.stdout.isatty()
+    if sys.platform == "darwin":
+        # Once macOS reported memory pressure, each command it runs says the malloc notice in its
+        # terminal (stderr_relay.py): dropped there, all else as it was.
+        stderr_relay.start()
     args.port = args.port or (8799 if args.demo else 8765)
     extra = {}
     if args.demo:
@@ -372,8 +405,9 @@ def main():
     if not args.no_browser and not restarted:
         threading.Thread(target=open_when_ready, args=(args.port, url), daemon=True).start()
     config = uvicorn.Config(
-        app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=3
-    )
+        app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=3,
+        use_colors=colors,
+    )  # fmt: skip
     server = Server(config, app.state.bus, app.state.store)
     app.state.runtime.restarter = server.restart
     try:

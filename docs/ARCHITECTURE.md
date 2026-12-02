@@ -50,7 +50,9 @@ calls, permission requests, resume, abort.
 | Scripted (`scripted.py`) | No model: scripts | Runs `--demo` (`demo.py`) and the contract tests |
 
 Other agents' processes run under a supervisor (`agentrun.py`) that is started isolated and
-records each process, so a restart ends exactly what this instance started. Nothing of Codex or
+records each process, so a restart ends exactly what this instance started. On macOS, Chief of
+Staff's own stderr goes through a small relay (`stderr_relay.py`) that drops the malloc notice
+macOS has each command it starts write there once the Mac is short of memory. Nothing of Codex or
 Claude is imported, stored or started until the owner turns it on. `tests/test_backend_contract.py`
 checks what the runtime relies on (event order, tools, permission requests, resume, abort,
 steering) against every adapter.

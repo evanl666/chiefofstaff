@@ -9,9 +9,13 @@ import concurrent.futures
 import json
 import logging
 import os
+import select
+import signal
+import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,7 +32,7 @@ from test_progress import spawn
 from test_runtime import FALLBACK_PATH, fake_copilot
 
 from chiefofstaff import backend as backend_module
-from chiefofstaff import compat
+from chiefofstaff import compat, stderr_relay
 from chiefofstaff.backend_claude import ClaudeWorker
 from chiefofstaff.delivery import FreshStartError
 from chiefofstaff.models import Settings
@@ -561,7 +565,9 @@ def test_macos_malloc_notice_from_children_is_dropped_and_their_errors_kept(capl
     client._stderr_loop()
     process.wait()
     assert [r.getMessage() for r in caplog.records] == [f"[CLI] {error}"]
-    assert error in client.get_stderr_output(), "a runtime that fails to start says why"
+    # And in the error the SDK raises once the runtime ended, which the log shows (0.1.63:
+    # "CLI process exited with code -15\nstderr: copilot(46627) MallocStackLogging: …").
+    assert client._get_process_exit_error() == f"CLI process exited with code 0\nstderr: {error}"
     claude = SimpleNamespace(stderr=[], worker="w1")
     for line in (error, notice):
         ClaudeWorker.on_stderr(claude, line)  # type: ignore[arg-type]
@@ -848,6 +854,332 @@ async def test_chief_of_staff_records_its_own_runtime_and_tidies_once(tmp_path, 
         assert backend_module.TIDIED == {}, "once a process"
     finally:
         await runtime.stop()
+
+
+# What libdispatch hands macOS's allocator when the kernel reports critical memory pressure
+# (NOTE_MEMORYSTATUS_PRESSURE_CRITICAL): from then on, the child of each fork() of this process
+# writes the notice on the stderr it inherited, before its own redirections.
+MEMORY_PRESSURE = (
+    "import ctypes, sys\n"
+    "if sys.platform == 'darwin':\n"
+    "    event = ctypes.CDLL(None).malloc_memory_event_handler\n"
+    "    event.argtypes = [ctypes.c_ulong]\n"
+    "    event(4)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's allocator")
+def test_after_memory_pressure_what_chief_of_staff_runs_puts_no_notice_in_its_terminal(tmp_path):
+    """The owner's terminal (0.1.63, macOS 27): dozens of "python(81215) MallocStackLogging: …"
+    lines right after "Application startup complete.", from no MCP server: once macOS had
+    reported memory pressure to Chief of Staff, each command it ran (ps, git, gh, Copilot, a
+    worker's supervisor) wrote one on its stderr as it started, `stderr=PIPE` or not. None now,
+    and all else it says is there, in its order, in color as before (a terminal: a pty here)."""
+    import pty
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    run = MEMORY_PRESSURE + "from chiefofstaff.cli import main\nsys.exit(main())\n"
+    terminal, its_side = pty.openpty()
+    process = subprocess.Popen(
+        [sys.executable, "-c", run, "--demo", "--no-browser", "--port", str(port),
+         "--data-dir", str(tmp_path / "data")],
+        stdin=its_side, stdout=its_side, stderr=its_side, start_new_session=True,
+        env={**os.environ, "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
+    )  # fmt: skip
+    os.close(its_side)
+    shown = b""
+
+    def read(until: bytes, seconds: float) -> None:
+        nonlocal shown
+        deadline = time.monotonic() + seconds
+        while until not in shown and time.monotonic() < deadline:
+            if select.select([terminal], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(terminal, 65536)
+                except OSError:  # (Every writer gone: EIO on macOS.)
+                    return
+                if not chunk:
+                    return
+                shown += chunk
+
+    try:
+        read(b"Application startup complete.", 60)
+        read(b"\xff", 1)  # What it runs once started.
+    finally:
+        process.send_signal(signal.SIGINT)
+        read(b"Finished server process", 30)
+        if process.poll() is None:
+            process.kill()
+        process.wait(10)
+        os.close(terminal)
+    said = shown.decode(errors="replace").replace("\r\n", "\n")
+    assert "MallocStackLogging" not in said
+    assert said.index("Private launch URL") < said.index("Started server process"), said
+    assert "\x1b[32mINFO\x1b[0m:     Application shutdown complete.\n" in said, said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_the_terminals_relay_drops_only_the_notice_and_keeps_even_a_crashs_last_words():
+    """Chief of Staff's stderr through stderr_relay: the notice of each child it starts as
+    Chief of Staff starts them (ps, git: their output captured; a worker's supervisor, on asyncio;
+    the SDK's Copilot runtime), and of a grandchild that inherits it, dropped; that grandchild's
+    error, Chief of Staff's own log, and what it writes right before dying, kept, in order."""
+    error = "Error: MCP server acme could not start: spawn uvx ENOENT"
+    written = f"python3(12345) MallocStackLogging: {MALLOC}\n{error}\n"
+    grandchild = f"import sys; sys.stderr.write({written!r})"
+    child = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {grandchild!r}])"
+    run = MEMORY_PRESSURE + (
+        "import asyncio, logging, os, subprocess\n"
+        "from chiefofstaff import stderr_relay\n"
+        "stderr_relay.start()\n"
+        "subprocess.run(['/bin/sh', '-c', ':'], capture_output=True, check=True)\n"
+        "async def supervisor():\n"
+        "    process = await asyncio.create_subprocess_exec(\n"
+        "        '/bin/sh', '-c', ':', stdin=-1, stdout=-1, stderr=-1)\n"
+        "    await process.communicate()\n"
+        "asyncio.run(supervisor())\n"
+        "subprocess.Popen(['/bin/sh', '-c', ':'], stdin=-1, stdout=-1, stderr=-1).communicate()\n"
+        f"subprocess.run([sys.executable, '-c', {child!r}], check=True)\n"
+        "logging.getLogger('chiefofstaff').error('Copilot runtime failed to start')\n"
+        "sys.stderr.flush()\n"
+        "os.write(2, b'Fatal Python error: Segmentation fault\\n')\n"
+        "os._exit(70)  # As a crash: nothing flushed, no exit handler.\n"
+    )
+    done = subprocess.run([sys.executable, "-c", run], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 70, done.stderr
+    assert done.stderr.splitlines() == [
+        error, "Copilot runtime failed to start", "Fatal Python error: Segmentation fault"
+    ]  # fmt: skip
+
+
+# A Chief of Staff (as its __main__ starts it, its stderr through the relay), and a child of it
+# that writes on the stderr and stdout it inherits.
+RELAYED = MEMORY_PRESSURE + (
+    "import os, subprocess\nfrom chiefofstaff import stderr_relay\nstderr_relay.start()\n"
+)
+CHILD = (
+    "import sys\nif sys.stdout:\n    sys.stdout.write('child out\\n')\n    sys.stdout.flush()\n"
+    f'sys.stderr.write("python3(12345) MallocStackLogging: {MALLOC}\\nError: a child\\n")'
+)
+RUN_CHILD = (
+    f"subprocess.run([sys.executable, '-c', {CHILD!r}], stdin=subprocess.DEVNULL, check=True)\n"
+)
+
+
+def output_until_closed(read: int, wait: float = 30) -> bytes:
+    """All a pipe gives until every writer has closed it (at most `wait` seconds)."""
+    got: list[bytes] = []
+
+    def reading():
+        with os.fdopen(read, "rb") as pipe:
+            got.append(pipe.read())
+
+    reader = threading.Thread(target=reading, daemon=True)
+    reader.start()
+    reader.join(wait)
+    assert got, "its stderr never closed"
+    return got[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+@pytest.mark.parametrize("closed", ["<&-", ">&-"], ids=["stdin", "stdout"])
+def test_with_stdin_or_stdout_closed_what_chief_of_staff_says_on_stderr_still_shows(closed):
+    """Started with its stdin closed (`chiefofstaff --demo <&-`: no stderr line at all) or its
+    stdout: where stderr went was kept in the free descriptor 0 or 1, which the relay's own
+    redirections took over, and every line, an error too, was lost without a word. Its relay
+    needs neither: the notice is dropped there too."""
+    run = RELAYED + "print('Copilot runtime failed to start', file=sys.stderr)\n" + RUN_CHILD
+    done = subprocess.run(
+        ["/bin/sh", "-c", f'exec "$0" -c "$1" {closed}', sys.executable, run],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.splitlines() == ["Copilot runtime failed to start", "Error: a child"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_a_write_its_terminal_refuses_for_a_while_loses_nothing_after_it():
+    """Its terminal left non-blocking by another program (macOS's "Errno 35"), or read late:
+    the relay's first refused write (EAGAIN) silenced all that came after it, a crash's
+    traceback too. It waits until it can write, and goes on."""
+    long = "x" * 200_000
+    run = RELAYED + (
+        f"print({long!r}, file=sys.stderr)\n"
+        "print('Traceback (most recent call last): the line after it', file=sys.stderr)\n"
+    )
+    read, write = os.pipe()
+    os.set_blocking(write, False)
+    process = subprocess.Popen(
+        [sys.executable, "-c", run],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write,
+    )  # fmt: skip
+    os.close(write)
+    time.sleep(1)  # Read late: the pipe is full meanwhile.
+    said = output_until_closed(read).decode().splitlines()
+    assert process.wait(30) == 0
+    assert said == [long, "Traceback (most recent call last): the line after it"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_detached_into_a_log_with_2_1_its_lines_keep_their_order(tmp_path):
+    """The owner's detached instance (`>> ~/.cache/chiefofstaff-8766.log 2>&1`), and a
+    terminal: stdout straight there and stderr through the relay, a line on stderr came a hop
+    late, after the stdout lines that followed it (the "Private launch URL" banner). Where they
+    are one file, both go through it, in the order written; nothing lost but the notice."""
+    log = tmp_path / "chiefofstaff-8766.log"
+    log.write_text("an earlier run\n")
+    lines = [f"{'stdout' if n % 2 else 'stderr'} {n}" for n in range(40)]
+    run = (
+        RELAYED
+        + "".join(f"print({line!r}, file=sys.{line.split()[0]}, flush=True)\n" for line in lines)
+        + RUN_CHILD
+        + "print('Finished server process', file=sys.stderr)\n"
+    )
+    done = subprocess.run(
+        ["/bin/sh", "-c", 'exec "$0" -c "$1" >> "$2" 2>&1', sys.executable, run, str(log)],
+        timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, log.read_text()
+    assert log.read_text().splitlines() == [
+        "an earlier run", *lines, "child out", "Error: a child", "Finished server process"
+    ]  # fmt: skip
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_when_the_relay_is_killed_chief_of_staff_writes_straight_there_again():
+    """The relay killed while Chief of Staff runs: Chief of Staff neither hangs nor dies of the
+    pipe nobody reads (SIGPIPE); what it and its children say next goes where it went."""
+    run = (
+        RELAYED
+        + (
+            "import signal\n"
+            "print('before', file=sys.stderr)\n"
+            "sys.stdin.readline()\n"
+            "os.kill(stderr_relay.RELAY.pid, signal.SIGKILL)\n"
+            "assert stderr_relay.RELAY.ended.wait(10)\n"
+            "print('after', file=sys.stderr)\n"
+        )
+        + RUN_CHILD
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", run],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    assert process.stdin and process.stderr
+    assert process.stderr.readline() == b"before\n"
+    process.stdin.write(b"go\n")
+    process.stdin.close()
+    said = output_until_closed(process.stderr.fileno()).decode().splitlines()
+    assert process.wait(30) == 0
+    assert said[0] == "after" and said[-1] == "Error: a child", said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX standard error")
+def test_a_relay_whose_terminal_is_gone_says_so_and_reads_on():
+    """Its terminal closed (EIO) or its reader gone (EPIPE): the relay tells Chief of Staff,
+    which writes there itself again (Relay.watch), and reads on to the end, so that no child
+    that shares the pipe is stopped by a write nobody reads."""
+    source, writer = os.pipe()
+    gone, target = os.pipe()
+    status, told = os.pipe()
+    os.close(gone)
+    os.write(writer, b"Error: one\n")
+    os.write(writer, b"Error: two\n")
+    os.close(writer)
+    stderr_relay.relay(source, target, told)  # Returns once every writer is gone.
+    assert os.read(status, 1) == b"!"
+    for descriptor in (source, target, status, told):
+        os.close(descriptor)
+
+
+def after_its_terminal_closed(log: Path, code: str, before: str = "") -> list[str]:
+    """`code` run as a detached Chief of Staff runs (`nohup chiefofstaff >> log 2>&1 &` from
+    Terminal: its stdin that terminal, its stdout and stderr the log, SIGHUP ignored), once its
+    window has closed (the terminal's session leader, its shell, exits) and macOS has revoked that
+    terminal: fd 0 stays open, but fstat() on it fails (EBADF). `before` runs before that. The
+    log's lines once one says "DONE" (60 s at most: a loaded machine)."""
+    import pty
+
+    terminal, its_side = pty.openpty()
+    name = os.ttyname(its_side)
+    os.close(its_side)
+    detached = (
+        "import os, sys, time\n" + before + "print('started', flush=True)\n"
+        "deadline = time.monotonic() + 20\n"
+        "while time.monotonic() < deadline:\n"
+        "    try:\n"
+        "        os.fstat(0)\n"
+        "    except OSError:\n"
+        "        break\n"
+        "    time.sleep(0.02)\n"
+    ) + code
+    shell = (
+        "import fcntl, os, signal, subprocess, sys, termios, time\n"
+        f"terminal = os.open({name!r}, os.O_RDWR)\n"
+        "fcntl.ioctl(terminal, termios.TIOCSCTTY, 0)\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        f"log = open({str(log)!r}, 'ab')\n"
+        f"subprocess.Popen([sys.executable, '-c', {detached!r}], stdin=terminal, stdout=log,"
+        " stderr=log)\n"
+        "deadline = time.monotonic() + 60\n"
+        f"while b'started' not in open({str(log)!r}, 'rb').read():\n"
+        "    assert time.monotonic() < deadline\n"
+        "    time.sleep(0.02)\n"
+    )
+    log.write_text("")
+    try:
+        subprocess.run(
+            [sys.executable, "-c", shell], start_new_session=True, check=True, timeout=120
+        )
+        deadline = time.monotonic() + 60
+        while "DONE" not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        os.close(terminal)
+    return log.read_text().splitlines()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS revokes a closed window's terminal")
+def test_a_detached_instance_whose_terminal_closed_still_starts_its_relay(tmp_path):
+    """`nohup chiefofstaff >> log 2>&1 &` from Terminal, its window closed since: its stdin, that
+    terminal, is revoked (open, but fstat() fails), and a new start's relay (an update's:
+    restart_into) refused to start for that stdin, which it never uses: the notices came back."""
+    code = (
+        RELAYED.replace("stderr_relay.start()\n", "")
+        + "print('relay:', stderr_relay.start() is not None, file=sys.stderr)\n"
+        + RUN_CHILD
+        + "print('DONE', file=sys.stderr)\n"
+    )
+    said = after_its_terminal_closed(tmp_path / "chiefofstaff-8766.log", code)
+    assert said == ["started", "relay: True", "child out", "Error: a child", "DONE"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS revokes a closed window's terminal")
+def test_an_update_starts_again_a_detached_instance_whose_terminal_closed(tmp_path):
+    """The same instance updated in the app (restart_into): the new version that takes its place
+    (execve) died as Python started ("Fatal Python error: init_sys_streams … Bad file
+    descriptor"), on its stdin, that revoked terminal; nothing ran in its place. It starts, with
+    /dev/null for that stdin, its relay on."""
+    started = (
+        "import sys\nfrom chiefofstaff import stderr_relay\n"
+        "print('started again; relay:', stderr_relay.start() is not None, file=sys.stderr)\n"
+        "print('DONE', file=sys.stderr)\n"
+    )
+    update = (
+        "from pathlib import Path\n"
+        "from chiefofstaff.__main__ import restart_into\n"
+        "from chiefofstaff.updates import Launch\n"
+        f"restart_into(Launch('uvx', 'uvx chiefofstaff', (sys.executable, '-c', {started!r})),"
+        f" 'k' * 43, Path({str(tmp_path)!r}))\n"
+    )
+    relayed = "from chiefofstaff import stderr_relay\nstderr_relay.start()\n"
+    said = after_its_terminal_closed(tmp_path / "chiefofstaff-8766.log", update, before=relayed)
+    assert said == [
+        "started", "Updating Chief of Staff and starting it again…", "started again; relay: True",
+        "DONE",
+    ]  # fmt: skip
 
 
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):
