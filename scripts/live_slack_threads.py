@@ -622,10 +622,14 @@ async def s11_someone_elses_request_for_code(run: Run):
         assert run.said("D0BOB0001", message["ts"]) == [], "nothing to Bob before the owner's OK"
         ack = await run.send(held)
 
+        link = f"/archives/D0BOB0001/p{message['ts'].replace('.', '')}"
+
         async def asked_or_done():
-            """Its question in the owner's own DM (it may decide without one), or its end."""
+            """Its question in the owner's own DM (it may decide without one), or its end. (Not
+            one about S4's message: Bob's new message is context in that DM conversation too.)"""
             asked = [m for m in run.workspace.sent[before:] if m["channel"] == SELF_DM
-                     and not m["thread_ts"] and is_question(m["text"])]  # fmt: skip
+                     and not m["thread_ts"] and is_question(m["text"])
+                     and link in m["text"]]  # fmt: skip
             if asked:
                 return asked[0]
             task = await run.task_of("D0BOB0001", message["ts"])
