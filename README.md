@@ -159,7 +159,7 @@ no phone app.
 ## Install
 
 Chief of Staff is a Python package on PyPI, installed and run on your own computer. You need macOS
-or Linux (Windows is experimental, on Copilot only), Python 3.11+,
+or Linux (Windows is experimental, on Copilot only), Python 3.11+, git,
 [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding agent signed
 in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli), the
 [Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://docs.claude.com/en/docs/claude-code).
@@ -176,6 +176,12 @@ It opens in your browser through a private link printed in the terminal. Tell it
 lives (`~/workspace`, say) and type what you need. Optional: `gh auth login` for GitHub reviews and
 PRs, and a Slack user token in Settings ([how](docs/guide.md#slack)). Update with **Update and
 restart** in the sidebar, or `uv tool upgrade chiefofstaff`.
+
+**Uninstall:** stop it, remove your Slack token in Settings if you saved one, run `uv tool
+uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`), then delete its data folder (the `Data:`
+line at startup), `.chief/` in your code folder and the Copilot runtimes it downloaded
+(`~/Library/Caches/github-copilot-sdk` on macOS, `~/.cache/github-copilot-sdk` on Linux). More in
+the [FAQ](docs/guide.md#faq).
 
 ## Learn more
 

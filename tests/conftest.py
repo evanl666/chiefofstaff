@@ -163,6 +163,8 @@ def no_copilot_downloads(monkeypatch):
 
     monkeypatch.setattr(backend, "PREFETCH", False, raising=False)
     monkeypatch.setattr(backend, "PROVISIONED", {}, raising=False)
+    # Nor deletes old ones of this machine's (Runtime.tidy_runtimes): tests of it give their own.
+    monkeypatch.setattr(backend, "TIDY", False, raising=False)
     if os.environ.get("CHIEFOFSTAFF_TEST_COPILOT") != "1":
         monkeypatch.setattr(compat, "package_roots", list)
         monkeypatch.setattr(compat, "sdk_cache_root", lambda: None)

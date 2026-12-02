@@ -119,7 +119,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 ## 安装
 
-Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
+Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
 
 ```bash
 npm install -g @github/copilot && copilot login   # 或者：codex login，或者：claude auth login
@@ -129,6 +129,8 @@ uv tool install chiefofstaff && chiefofstaff       # 或者：pipx install chief
 也可以在单独的虚拟环境里 `pip install chiefofstaff`。不需要别的准备：不用架服务器，不用注册账号。
 
 它通过终端里打印的私密链接在浏览器里打开。告诉它你的代码放在哪（比如 `~/workspace`），然后说你要做什么。可选：`gh auth login` 用来 review 和开 PR；在 Settings 里填 Slack user token（[怎么做](docs/guide.md#slack)）。更新：点侧边栏里的 **Update and restart**，或者 `uv tool upgrade chiefofstaff`。
+
+**卸载：** 先停掉它；如果在 Settings 里存过 Slack token，先把它删掉。然后 `uv tool uninstall chiefofstaff`（或者 `pipx uninstall chiefofstaff`），再删掉它的数据文件夹（启动时 `Data:` 那一行）、代码文件夹里的 `.chief/`，以及它下载的 Copilot runtime（macOS 上是 `~/Library/Caches/github-copilot-sdk`，Linux 上是 `~/.cache/github-copilot-sdk`）。详见 [FAQ](docs/guide.md#faq)（英文）。
 
 ## 了解更多
 

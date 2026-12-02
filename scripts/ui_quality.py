@@ -2615,6 +2615,69 @@ async def autopilot_views(runtime, browser, quality: Quality):
     )
 
 
+async def first_run_views(runtime, browser, quality: Quality):
+    """0.1.65's first run (launch bug bash): Home's "Where is your code?" after one repository
+    was given (the folder it is in offered), the same card saying git is needed, Usage's line on
+    what a credit is, and Storage's Copilot runtimes; 800 to 1440 px, light and dark
+    (browser-shots/first-run/)."""
+    from chiefofstaff import backend as backend_module
+
+    folder = SHOTS / "first-run"
+    folder.mkdir(exist_ok=True)
+    store = runtime.store
+    old = store.settings()
+    code = Path(old.code_folder)
+    store.save_settings(old.model_copy(update={"code_folder": "", "projects": [str(code / "api")]}))
+    store.set("codefolder_offer", str(code))
+    backend_module.TIDIED.update({
+        "path": str(code.parent / "cli"), "size": 361_000_000, "versions": ["1.0.108", "1.0.112"],
+        "deleted": ["1.0.105", "1.0.107"],
+    })  # fmt: skip
+    runtime.publish_state()
+
+    async def views(page, name: str, scope: str):
+        for width in WIDTHS:
+            await page.set_viewport_size({"width": width, "height": 900})
+            await page.wait_for_timeout(150)
+            await page.screenshot(path=folder / f"quality-{name}-{width}-{scheme}.png")
+            await quality.check(page, f"first run {name} {width} {scheme}", scope)
+        await quality.contrast(page, f"first run {name} {scheme}", scope)
+        await page.set_viewport_size({"width": 1280, "height": 900})
+
+    try:
+        for scheme in ("light", "dark"):
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 900}, color_scheme=scheme, bypass_csp=True
+            )
+            page = await context.new_page()
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            card = page.locator("#home-setup")
+            await expect(card).to_contain_text("Are your other repositories in")
+            await views(page, "code-folder-offer", "#home-setup")
+            await page.route(
+                "**/api/projects",
+                lambda route: route.fulfill(
+                    status=409,
+                    json={"detail": "Chief of Staff needs git, and git isn't installed here. "
+                          "Install it (on macOS: xcode-select --install; on Linux: your package "
+                          "manager, such as sudo apt install git), then try again."},
+                ),
+            )  # fmt: skip
+            await card.get_by_role("button", name="Add").click()
+            await expect(card.locator(".error")).to_contain_text("needs git")
+            await views(page, "no-git", "#home-setup")
+            await page.locator("#storage-button").click()
+            await expect(page.locator("#storage-runtimes")).to_be_visible()
+            await page.locator("#storage-runtimes").scroll_into_view_if_needed()
+            await views(page, "storage-runtimes", "#storage-dialog")
+            await context.close()
+    finally:
+        backend_module.TIDIED.clear()
+        store.delete("codefolder_offer")
+        store.save_settings(old)
+        runtime.publish_state()
+
+
 async def watch_template_views(runtime, browser, quality: Quality):
     """Ready-made watches (watchtemplates.js): a first run's Home with three to add, Settings →
     Connections → Watches with all five added (what each checks, when, what it does, its last
@@ -2756,7 +2819,8 @@ async def main():
             # `=share`: only share links'; `=long-report`: only a long report's card;
             # `=self-handle`: only what the page runs for the owner; `=autopilot`: only Autopilot's;
             # `=worker-map`: only who a worker works with, in its chat; `=watches`: only
-            # ready-made watches'; `=paused`: only Connections with watching paused.
+            # ready-made watches'; `=paused`: only Connections with watching paused;
+            # `=first-run`: only a first run's (and Usage's).
             only = os.environ.get("UI_QUALITY_ONLY", "")
             if only == "teams":
                 await teams_views(runtime, browser, quality)
@@ -2774,6 +2838,9 @@ async def main():
                 await worker_map_views(runtime, browser, quality)
             elif only == "paused":
                 await paused_views(runtime, browser, quality)
+            elif only == "first-run":
+                await first_run_views(runtime, browser, quality)
+                await usage_views(runtime, browser, quality)
             elif only not in {"shepherd", "autopilot", "watches"}:
                 await report_views(runtime, browser, quality)
                 await run(runtime, seeded, browser, quality, phase)
@@ -2807,6 +2874,10 @@ async def main():
                 await self_handle_views(runtime, browser, quality)
                 await paused_views(runtime, browser, quality)
                 log("Connections with watching paused, 390 to 1440 px (paused/)")
+                await first_run_views(runtime, browser, quality)
+                log(
+                    "a first run: the code folder offered, git needed, Copilot runtimes (first-run/)"
+                )
             if only not in {
                 "teams",
                 "share",
@@ -2816,6 +2887,7 @@ async def main():
                 "worker-map",
                 "watches",
                 "paused",
+                "first-run",
             }:
                 await shepherd_views(runtime, browser, quality)
             if not only:

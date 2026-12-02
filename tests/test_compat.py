@@ -5,8 +5,10 @@ runs, a CLI that updates itself while Chief of Staff runs, a newer Copilot's mis
 events it can't read."""
 
 import asyncio
+import concurrent.futures
 import json
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -14,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import Harness, settle
+from conftest import FakeClient, Harness, settle
 from copilot._jsonrpc import JsonRpcClient
 from copilot.generated.session_events import (
     SessionEventType,
@@ -565,6 +567,287 @@ def test_macos_malloc_notice_from_children_is_dropped_and_their_errors_kept(capl
         ClaudeWorker.on_stderr(claude, line)  # type: ignore[arg-type]
     assert claude.stderr == [error]
     assert not backend_module.malloc_notice(f"python3(1) MallocStackLogging: {MALLOC} {error}")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+async def test_a_cli_ended_by_ctrl_c_leaves_no_traceback_and_one_that_crashed_does(caplog):
+    """Launch bug bash (RS-4): Ctrl+C in the terminal reaches Copilot's CLI too (the same process
+    group), so the requests Chief of Staff makes as it stops failed, and the SDK printed each
+    one's traceback ("ProcessExitedError: CLI process exited with code -2"). Now none for a CLI
+    ended by a signal; one that exits by itself keeps them."""
+    caplog.set_level(logging.WARNING, logger="copilot._jsonrpc")
+
+    async def asked_after(ending: str) -> list[str]:
+        process = await asyncio.to_thread(
+            subprocess.Popen, [sys.executable, "-c", ending],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        await asyncio.to_thread(process.wait)
+        client = JsonRpcClient(process)
+        client._loop = asyncio.get_running_loop()  # (No reader: its write finds the CLI ended.)
+        caplog.clear()
+        with pytest.raises(Exception, match="CLI process exited") as failed:
+            await client.request("session.destroy", {"sessionId": "s1"})
+        return [str(failed.value), *[r.getMessage() for r in caplog.records if r.exc_info]]
+
+    interrupted = "import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+    interrupted += "os.kill(os.getpid(), signal.SIGINT)"
+    assert await asked_after(interrupted) == ["CLI process exited with code -2"]
+    assert await asked_after("raise SystemExit(3)") == [
+        "CLI process exited with code 3",
+        "JsonRpcClient.request JSON-RPC request finished",
+    ]
+
+
+# Copilot's answer when its catalog of models times out on a slow network (live, 0.1.65).
+CATALOG_TIMED_OUT = (
+    'Request models.list failed with message: GenericFailure, {"kind":"network","message":'
+    '"Model catalog request timed out after 30000ms"}'
+)
+CATALOG_FAULT = "Request models.list failed with message: Unexpected token '<' in JSON"
+
+
+@needs_sh
+async def test_a_catalog_of_models_timed_out_leaves_no_traceback_and_a_fault_does(
+    tmp_path, monkeypatch, caplog
+):
+    """Live, 0.1.65 (a slow network): Copilot's catalog of models timed out as Chief of Staff
+    started, and the terminal showed the SDK's traceback for it (JsonRpcError … models.list …
+    "kind":"network"). With the real SDK and a stand-in CLI: none for a failure of the
+    network; one of another kind keeps it."""
+    caplog.set_level(logging.WARNING)
+    cli = fake_copilot(tmp_path / "bin" / "copilot", "1.0.112", 3)
+
+    async def listed(refusal: str) -> list[str]:
+        monkeypatch.setenv("FAKE_COPILOT_REFUSE", json.dumps({"models.list": refusal}))
+        backend = backend_module.copilot_backend(cli)
+        await backend.start()
+        caplog.clear()
+        try:
+            with pytest.raises(Exception, match=r"models\.list failed"):
+                await backend.list_models()
+        finally:
+            await backend.stop()
+        return [record.getMessage() for record in caplog.records if record.exc_info]
+
+    assert await listed(CATALOG_TIMED_OUT) == []
+    assert await listed(CATALOG_FAULT) == ["JsonRpcClient.request JSON-RPC request finished"]
+
+
+class Catalog(FakeClient):
+    """Copilot's catalog of models, until `fails`: then a read fails as the SDK's does (its
+    warning with the traceback, then raised)."""
+
+    def __init__(self):
+        super().__init__()
+        self.fails: BaseException | None = None
+
+    async def list_models(self):
+        if self.fails is None:
+            return await super().list_models()
+        try:
+            raise self.fails
+        except Exception:
+            said = {"method": "models.list", "request_id": "7", "status": "failed"}
+            logging.getLogger("copilot._jsonrpc").warning(
+                "JsonRpcClient.request JSON-RPC request finished", extra=said, exc_info=True
+            )
+            raise
+
+
+def terminal(caplog) -> list[str]:
+    """What reaches the terminal: warnings and above (no handler of Chief of Staff's own)."""
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+async def test_the_model_catalog_unread_for_the_network_is_a_line_once_and_the_last_list_stands(
+    tmp_path, caplog
+):
+    """A failure of the network reading Copilot's catalog of models (it timed out, the
+    connection went): one calm line, once for its reason, no traceback; the last list known
+    stands. Nothing known yet, it says so plainly (the page's ask: answered quietly). Another
+    failure is raised as before, its traceback kept."""
+    from copilot._jsonrpc import JsonRpcError
+
+    caplog.set_level(logging.DEBUG)
+    client = Catalog()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        known = await runtime.available_models()
+        assert known
+        client.fails = JsonRpcError(-32603, CATALOG_TIMED_OUT)
+        caplog.clear()
+        for _ in range(3):
+            runtime.models_cache = (0.0, runtime.models_cache[1])  # (Old: read again.)
+            assert await runtime.available_models() == known
+        assert terminal(caplog) == [
+            "Copilot's models could not be listed (Model catalog request timed out after "
+            "30000ms); the last list stands."
+        ]
+        assert not [record for record in caplog.records if record.exc_info]
+        client.fails = ConnectionResetError("Copilot stopped answering.")
+        caplog.clear()
+        runtime.models_cache = (0.0, known)
+        assert await runtime.available_models() == known
+        assert terminal(caplog) == [
+            "Copilot's models could not be listed (Copilot stopped answering.); the last list "
+            "stands."
+        ]
+        # Read again, then failing for the first reason again: said again.
+        client.fails = None
+        runtime.models_cache = (0.0, known)
+        assert await runtime.available_models() == known
+        client.fails = JsonRpcError(-32603, CATALOG_TIMED_OUT)
+        caplog.clear()
+        runtime.models_cache = (0.0, known)
+        await runtime.available_models()
+        assert len(terminal(caplog)) == 1
+        # Nothing known yet (as at a start): said plainly, raised for whoever asked.
+        runtime.models_cache = (0.0, [])
+        with pytest.raises(RuntimeError, match=r"^Copilot's models could not be listed: Model"):
+            await runtime.available_models()
+        assert not [record for record in caplog.records if record.exc_info]
+        # A fault: raised as before, and the SDK's traceback stays.
+        client.fails = JsonRpcError(-32603, CATALOG_FAULT)
+        caplog.clear()
+        with pytest.raises(JsonRpcError):
+            await runtime.available_models()
+        faults = [record.getMessage() for record in caplog.records if record.exc_info]
+        assert faults == ["JsonRpcClient.request JSON-RPC request finished"]
+    finally:
+        await runtime.stop()
+
+
+def runtimes(root: Path, versions: list[str]) -> int:
+    """The SDK's cached Copilot runtimes of these versions (a file each); their bytes."""
+    for index, version in enumerate(versions):
+        bundle = root / version / "prebuilds" / "darwin-arm64"
+        bundle.mkdir(parents=True)
+        (bundle / "copilot-runtime").write_bytes(b"x" * (100 + index))
+    return sum(100 + index for index in range(len(versions)))
+
+
+def program(root: Path, version: str) -> Path:
+    """A version's runtime as a program that runs (it waits)."""
+    path = root / version / "prebuilds" / "darwin-arm64" / "copilot-runtime"
+    path.write_text("#!/bin/sh\nsleep 30\n")
+    path.chmod(0o755)
+    return path
+
+
+def left_there(root: Path) -> list[str]:
+    return sorted(entry.name for entry in root.iterdir() if not entry.name.startswith("."))
+
+
+async def test_only_old_runtimes_chief_of_staff_set_up_go(tmp_path, monkeypatch):
+    """Launch bug bash (NU13; the owner's decision): each Copilot runtime set up in the SDK's
+    cache (about 180 MB) stayed for good: 827 MB of four versions on the owner's machine. The
+    cache is every SDK program's, though (code review of the first fix): only versions Chief of
+    Staff set up itself (`ours`) go, once older than the one before its own; never the SDK's own
+    default (another program, or its library in another program's process, runs it), one not
+    Chief of Staff's, one a program runs, nor a newer one."""
+    import copilot._cli_version as cli_version
+
+    monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    monkeypatch.setattr(cli_version, "CLI_VERSION", "1.0.105")
+    root = tmp_path / "cli"
+    versions = ["1.0.103", "1.0.104", "1.0.105", "1.0.106", "1.0.107", "1.0.108", "1.0.112",
+                "1.0.120"]  # fmt: skip
+    runtimes(root, versions)
+    (root / ".runtime-bundle-x1y2").mkdir()  # (The SDK's download under way.)
+    (root / ".chiefofstaff-old-1.0.99").mkdir()  # (A deletion a stop cut short.)
+    running = root / "1.0.104" / "prebuilds" / "darwin-arm64" / "copilot-runtime"
+    table = {1: (0, "/sbin/launchd"), 4242: (1, f"{running} --headless --stdio")}
+    monkeypatch.setattr(backend_module, "process_table", lambda: table)
+    ours = {"1.0.103", "1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"}  # (Not 1.0.106.)
+    left = backend_module.tidy_runtimes(root, ours)
+    assert left["deleted"] == ["1.0.103", "1.0.107"]
+    assert left_there(root) == ["1.0.104", "1.0.105", "1.0.106", "1.0.108", "1.0.112", "1.0.120"]
+    assert left["versions"] == left_there(root) and left["path"] == str(root)
+    assert sorted(entry.name for entry in root.iterdir() if entry.name.startswith(".")) == [
+        ".runtime-bundle-x1y2"
+    ], "a cut-short deletion of its own goes; the SDK's download under way stays"
+    assert left["size"] == sum(100 + versions.index(name) for name in left["versions"])
+    assert backend_module.tidy_runtimes(None, ours) == {}
+    assert backend_module.tidy_runtimes(root)["deleted"] == [], "none of its own: none goes"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ps, and a shell script as the runtime")
+async def test_no_runtime_goes_while_what_runs_cant_be_read(tmp_path, monkeypatch):
+    """Code review of the first fix: `ps` missing (or failing) read as "nothing runs", so a
+    running runtime was deleted. Now nothing goes then; and what runs is read again before each
+    deletion (one that started meanwhile stays)."""
+    import copilot._cli_version as cli_version
+
+    monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    monkeypatch.setattr(cli_version, "CLI_VERSION", "1.0.100")
+    root = tmp_path / "cli"
+    runtimes(root, ["1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"])
+    ours = {"1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"}
+    runs = await asyncio.to_thread(subprocess.Popen, [str(program(root, "1.0.104"))])
+    path = os.environ["PATH"]
+    try:
+        monkeypatch.setenv("PATH", str(tmp_path / "no-ps"))
+        assert backend_module.process_table() == {}
+        assert backend_module.tidy_runtimes(root, ours)["deleted"] == []
+        assert left_there(root) == ["1.0.104", "1.0.105", "1.0.107", "1.0.108", "1.0.112"]
+        monkeypatch.setenv("PATH", path)
+        # Read again before each: 1.0.107 starts while 1.0.105 is deleted.
+        real, reads = backend_module.process_table, []
+
+        def table():
+            reads.append(1)
+            found = real()
+            if len(reads) > 2:
+                found[1] = (0, f"{root / '1.0.107' / 'prebuilds'} --headless")
+            return found
+
+        monkeypatch.setattr(backend_module, "process_table", table)
+        left = backend_module.tidy_runtimes(root, ours)
+        assert left["deleted"] == ["1.0.105"], "1.0.104 runs; 1.0.107 started meanwhile"
+        assert left_there(root) == ["1.0.104", "1.0.107", "1.0.108", "1.0.112"]
+    finally:
+        runs.kill()
+        await asyncio.to_thread(runs.wait)
+
+
+async def test_chief_of_staff_records_its_own_runtime_and_tidies_once(tmp_path, monkeypatch):
+    """Once its own runtime (FALLBACK_CLI) is set up in this process, Chief of Staff records it
+    in its store as one it set up, deletes old ones it recorded (in the background, once a
+    process), and Storage counts what is left."""
+    from chiefofstaff import runtime as runtime_module
+
+    monkeypatch.setattr(backend_module, "FALLBACK_CLI", "1.0.112")
+    fresh = tmp_path / "cli"
+    runtimes(fresh, ["1.0.106", "1.0.107", "1.0.108", "1.0.112"])
+    monkeypatch.setattr(compat, "sdk_cache_root", lambda: fresh)
+    monkeypatch.setattr(backend_module, "process_table", lambda: {1: (0, "/sbin/launchd")})
+    monkeypatch.setattr(backend_module, "TIDY", True)
+    monkeypatch.setattr(backend_module, "TIDYING", threading.Lock())
+    monkeypatch.setattr(backend_module, "TIDIED", {})
+    set_up: concurrent.futures.Future[str] = concurrent.futures.Future()
+    monkeypatch.setattr(backend_module, "PROVISIONED", {"1.0.112": set_up})
+    harness = Harness(tmp_path / "data")
+    harness.store.set(runtime_module.COPILOT_RUNTIMES, json.dumps(["1.0.107"]))
+    runtime = await harness.connect()
+    try:
+        tidying = asyncio.ensure_future(runtime.tidy_runtimes())
+        await asyncio.sleep(0.1)
+        assert not tidying.done() and left_there(fresh)[0] == "1.0.106", "not before it is set up"
+        set_up.set_result(str(fresh / "1.0.112"))
+        await tidying
+        assert left_there(fresh) == ["1.0.106", "1.0.108", "1.0.112"]
+        assert json.loads(harness.store.get(runtime_module.COPILOT_RUNTIMES) or "") == [
+            "1.0.107", "1.0.112"
+        ]  # fmt: skip
+        assert backend_module.TIDIED["deleted"] == ["1.0.107"]
+        assert runtime.storage.report()["runtimes"]["versions"] == ["1.0.106", "1.0.108", "1.0.112"]
+        backend_module.TIDIED.clear()
+        await runtime.tidy_runtimes()
+        assert backend_module.TIDIED == {}, "once a process"
+    finally:
+        await runtime.stop()
 
 
 async def test_a_sessions_history_with_an_event_it_cant_read_is_read(tmp_path):

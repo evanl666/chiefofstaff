@@ -104,3 +104,45 @@ def test_a_database_it_cannot_write_is_said_plainly(tmp_path):
             Store(data)
     finally:
         (data / DB_NAME).chmod(0o600)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX modes, not root")
+def test_a_data_folder_it_cannot_write_is_said_plainly(tmp_path):
+    """Launch bug bash (RS-6): a read-only data folder ended the start with a PermissionError
+    traceback on its service.lock (a read-only database got a plain line already). Now one plain
+    line too: the folder, why, what to do."""
+    data = tmp_path / "data"
+    Store(data).close()
+    data.chmod(0o500)
+    try:
+        done = start(data)
+    finally:
+        data.chmod(0o700)
+    assert done.returncode == 1
+    assert "Traceback" not in done.stderr, done.stderr[-400:]
+    assert done.stderr.strip() == (
+        f"Chief of Staff can't write its data folder ({data.resolve()}): Permission denied. Make "
+        "sure the folder is yours and writable, or choose another --data-dir."
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the data folder's lock is POSIX here")
+def test_a_second_start_beside_one_not_answering_says_so_without_usage(tmp_path):
+    """Launch bug bash (RS-9): beside a Chief of Staff that holds the data folder and doesn't
+    answer (stopped, or still stopping), the right words came as an argparse error, below
+    `usage: __main__.py [-h] …`. Now the words alone."""
+    from chiefofstaff.__main__ import lock_data_file
+
+    data = tmp_path / "data"
+    data.mkdir()
+    held = (data / "service.lock").open("a")
+    lock_data_file(held)
+    try:
+        done = start(data)
+    finally:
+        held.close()
+    assert done.returncode == 2
+    assert done.stderr.strip() == (
+        "Another Chief of Staff process is using this data directory and is not answering. Stop "
+        "it (Ctrl+C in its terminal), or choose another --data-dir."
+    ), done.stderr

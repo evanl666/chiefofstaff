@@ -324,3 +324,8 @@ async function boot() {
   await select(state.selected || HOME);
 }
 boot();
+// A private link pasted into this tab (the sign-in page asks for one, or a restart made a new
+// one): only its # changed, so the page did not load again. It signs in with it as a load does.
+window.addEventListener("hashchange", () => {
+  if (new URLSearchParams(location.hash.slice(1)).get("token")) location.reload();
+});

@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -312,6 +312,97 @@ def prefetched(future: concurrent.futures.Future) -> None:
         logger.debug("Copilot %s could not be set up ahead: %s", FALLBACK_CLI, error)
 
 
+def provisioned() -> concurrent.futures.Future | None:
+    """FALLBACK_CLI's set-up started in this process (prefetch, start_fallback), if one was."""
+    with PROVISIONING:
+        return PROVISIONED.get(FALLBACK_CLI)
+
+
+# The SDK's Copilot runtimes, one folder a version in its cache (about 180 MB each on disk),
+# shared with every program built on Copilot's SDK. Once FALLBACK_CLI is set up, the old ones
+# Chief of Staff set up itself (its store keeps which: Runtime.tidy_runtimes) are deleted, once a
+# process, in a thread; when unsure, kept (tidy_runtimes). Off in tests (conftest). What is left
+# (TIDIED: its folder, size and versions) is counted in Storage.
+TIDY = True
+TIDIED: dict = {}
+TIDYING = threading.Lock()
+# A version's folder moved aside to be deleted: never taken for a runtime meanwhile, and deleted
+# by the next tidy when a stop cut that short.
+ASIDE = ".chiefofstaff-old-"
+
+
+def sdk_default() -> str:
+    """The Copilot runtime this SDK runs by itself (its pinned version), and so may any program
+    built on it, in its own process too (the runtime's library loaded there)."""
+    try:
+        from copilot._cli_version import CLI_VERSION
+    except ImportError:
+        return ""
+    return CLI_VERSION or ""
+
+
+def running_commands() -> list[str] | None:
+    """Every process's command line; None when they can't be read (ps missing, failing or too
+    slow): then nothing is deleted."""
+    return [command for _, command in process_table().values()] or None
+
+
+def tidy_runtimes(root: Path | None, ours: Collection[str] = ()) -> dict:
+    """The SDK's cached Copilot runtimes thinned out, conservatively: only versions Chief of
+    Staff set up itself (`ours`) are deleted, and of those only ones older than the newest
+    before FALLBACK_CLI (offline, that one may run), never the SDK's own default (sdk_default),
+    nor one a program runs (the processes, read again before each), nor any while the
+    processes can't be read. Returns what is left: {path, size (bytes), versions, deleted}; {}
+    without the cache. Blocking: in a thread."""
+    if root is None or not root.is_dir():
+        return {}
+    # (Not the SDK's downloads under way: ".runtime-bundle-…".)
+    found = {
+        folder.name: parts
+        for folder in root.iterdir()
+        if not folder.name.startswith(".")
+        and (parts := compat.version_parts(folder.name))
+        and folder.is_dir()
+    }
+    used = compat.version_parts(FALLBACK_CLI)
+    older = sorted((name for name, parts in found.items() if parts < used), key=found.__getitem__)
+    kept = {sdk_default(), *older[-1:]}
+    deleted = []
+    for name in [name for name in older if name in ours and name not in kept]:
+        if (commands := running_commands()) is None:
+            break  # (What runs can't be told: kept.)
+        folder = root / name
+        if any(f"{folder}{os.sep}" in command for command in commands):
+            continue  # (Running now.)
+        aside = root / f"{ASIDE}{name}"
+        try:
+            folder.rename(aside)
+        except OSError:
+            continue  # (In use where a running program's files can't be moved: Windows.)
+        shutil.rmtree(aside, ignore_errors=True)
+        deleted.append(name)
+    # (One whose deleting a stop cut short.)
+    if (asides := list(root.glob(f"{ASIDE}*"))) and (commands := running_commands()) is not None:
+        for aside in asides:
+            if not any(f"{aside}{os.sep}" in command for command in commands):
+                shutil.rmtree(aside, ignore_errors=True)
+    if deleted:
+        logger.info("Deleted old Copilot runtimes Chief of Staff downloaded: %s.",
+                    ", ".join(deleted))  # fmt: skip
+    left = sorted((name for name in found if name not in deleted), key=found.__getitem__)
+    return {"path": str(root), "size": folder_size(root), "versions": left, "deleted": deleted}
+
+
+def folder_size(root: Path) -> int:
+    """The bytes the files under a folder take (links not followed)."""
+    total = 0
+    for folder, _, files in os.walk(root):
+        for name in files:
+            with suppress(OSError):
+                total += (Path(folder) / name).lstat().st_size
+    return total
+
+
 def newer_protocol(error: BaseException | str) -> bool:
     """Whether the SDK refused the CLI for speaking a newer protocol than it supports."""
     found = NEWER_PROTOCOL.search(str(error))
@@ -363,6 +454,11 @@ def unavailable(theirs: str, error: BaseException) -> str:
 class UnavailableError(RuntimeError):
     """No Copilot this SDK speaks could be started: said in one line (unavailable), no
     traceback."""
+
+
+class NotReadyError(RuntimeError):
+    """Copilot can't run for a reason the owner puts right on Home's card (not installed, signed
+    out, turned off): expected, so said in one line, no traceback (Runtime.connect)."""
 
 
 class ExpectedRefusal(logging.Filter):
@@ -426,6 +522,54 @@ class QuotaReadFailed(logging.Filter):
 
 
 logging.getLogger("copilot._jsonrpc").addFilter(QuotaReadFailed())
+
+
+# Copilot's words for a request it could not answer for the network (its catalog of models timed
+# out on a slow network: 'GenericFailure, {"kind":"network","message":"Model catalog request
+# timed out after 30000ms"}').
+NETWORK_FAILURE = re.compile(r'"kind"\s*:\s*"network"')
+
+
+def network_failure(error: BaseException | None) -> bool:
+    """Whether a request to Copilot failed for the network or for time (expected on a slow
+    network, or none), not for a fault."""
+    if isinstance(error, TimeoutError | ConnectionError):
+        return True
+    return type(error).__name__ == "JsonRpcError" and bool(NETWORK_FAILURE.search(str(error)))
+
+
+class ModelsReadFailed(logging.Filter):
+    """The SDK's warning, with its traceback, for a read of Copilot's catalog of models
+    (models.list) that failed for the network: said once for its reason instead, in a line
+    (Runtime.models_unread). One that failed for another reason keeps it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        return not (getattr(record, "method", "") == "models.list" and network_failure(error))
+
+
+logging.getLogger("copilot._jsonrpc").addFilter(ModelsReadFailed())
+
+
+# The SDK's words for a CLI ended by a signal (a negative exit code): Ctrl+C in the terminal
+# reaches Copilot's CLI too (it runs in the same process group), as does a stop of the machine.
+ENDED_BY_SIGNAL = re.compile(r"^CLI process exited with code -\d+")
+
+
+class EndedBySignal(logging.Filter):
+    """The SDK's warning, with its traceback, for each request that failed because Copilot's
+    CLI was ended by a signal (Ctrl+C in the terminal, mostly, as Chief of Staff stops): what
+    matters is said once instead (Runtime.watch_process), or nothing while it stops. A CLI that
+    exits by itself still has its tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        return not (
+            type(error).__name__ == "ProcessExitedError" and ENDED_BY_SIGNAL.match(str(error))
+        )
+
+
+logging.getLogger("copilot._jsonrpc").addFilter(EndedBySignal())
 
 
 # A newer Copilot's events this SDK can't read are taken as unknown ones (compat.open_enum: a
@@ -1253,7 +1397,7 @@ def quota_usage(snapshots: dict, now: float | None = None) -> list[dict] | None:
 def copilot_backend(command: str) -> CopilotBackend:
     path = shutil.which(command) if command else None
     if not path:
-        raise RuntimeError(
+        raise NotReadyError(
             f"Copilot CLI '{command}' not found. Install it and sign in, or fix the command in "
             "Settings."
         )

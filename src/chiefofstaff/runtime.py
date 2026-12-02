@@ -58,6 +58,7 @@ from . import (
     threads,
     updates,
 )
+from . import backend as backend_module
 from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
@@ -70,6 +71,7 @@ from .backend import (
     REFUSED_CLI,
     AgentBackend,
     CopilotBackend,
+    NotReadyError,
     SandboxPolicy,
     UnavailableError,
     big_log,
@@ -590,6 +592,16 @@ class NoAgentError(RuntimeError):
 # it starts.
 COPILOT_OFF = "Copilot is turned off in Settings → Agents & models."
 COPILOT_STARTING = "Copilot is starting."
+# The folder a repository the owner added is in, offered as the code folder (code_folder_for).
+CODE_FOLDER_OFFER = "codefolder_offer"
+# The versions of Copilot's runtime Chief of Staff set up itself in the SDK's cache, which other
+# programs share (its FALLBACK_CLI, at each start): of all there, only those are ever deleted
+# once old (tidy_runtimes).
+COPILOT_RUNTIMES = "copilotruntimes"
+
+
+class ModelsUnreadError(RuntimeError):
+    """Copilot's catalog of models could not be read for the network, and none is known yet."""
 
 
 class OpenElsewhereError(RuntimeError):
@@ -966,7 +978,11 @@ class Runtime:
         # able to run Chief of Staff (it waits for one); why each other agent could not.
         self.copilot_starting = self.agent_waits = False
         self.hosts_failed: dict[str, str] = {}
+        # Why no agent was ready, as last said in the terminal (waiting_said).
+        self.waiting_why = ""
         self.models_cache: tuple[float, list[dict]] = (0.0, [])
+        # Why Copilot's models were last not listed, as said in the terminal (models_unread).
+        self.models_unread_why = ""
         # Copilot workers that wait for the owner to say to use their folder's changed agent
         # settings (settings_stop): not started from the queue meanwhile; and why, in words.
         self.settings_held: set[str] = set()
@@ -1397,11 +1413,11 @@ class Runtime:
             self.copilot_starting = self.agent_waits = False
             self.status = {"state": "starting", "error": ""}
             self.publish_state()
+            failed: Exception | None = None
             try:
                 if self.own_code_paths is None:
                     self.own_code_paths = await asyncio.to_thread(own_code)
                 self.find_cache_facts()
-                failed: Exception | None = None
                 warning = ""
                 if agents.copilot_on(self.store):
                     try:
@@ -1409,7 +1425,7 @@ class Runtime:
                     except Exception as exc:
                         failed = exc
                 else:
-                    failed = RuntimeError(COPILOT_OFF)
+                    failed = NotReadyError(COPILOT_OFF)
                 if failed is not None:
                     # Copilot can't run (off, not installed, signed out, it would not start):
                     # Chief of Staff runs on another agent on that can, Copilot tried again by
@@ -1442,6 +1458,7 @@ class Runtime:
                         f"The Slack session could not start: {describe(exc)[:200]}"
                     )
                 self.status = {"state": "ready", "error": "", "warning": warning}
+                self.waiting_why = ""
             except OpenElsewhereError as exc:
                 # The Router waits until the owner exits it there: connecting again then.
                 self.status = {"state": "error", "error": str(exc)}
@@ -1449,6 +1466,8 @@ class Runtime:
             except Exception as exc:
                 if isinstance(exc, UnavailableError):
                     logger.error("Copilot did not start: %s", exc)  # (Said: no traceback.)
+                elif self.agent_waits and isinstance(failed, NotReadyError):
+                    self.waiting_said(describe(exc))
                 else:
                     logger.exception("Copilot runtime failed to start")
                 error = describe(exc)[:500]
@@ -1484,6 +1503,18 @@ class Runtime:
             # Installed, signed in, never asked: a card (`offering`: until it has looked).
             self.offering = self.background(self.offer_agents())
 
+    def waiting_said(self, why: str):
+        """No agent ready yet, as expected (a first start, Copilot not installed or signed out):
+        one calm line in the terminal, once for each reason; Home's card says what to do."""
+        if why == self.waiting_why:
+            return
+        self.waiting_why = why
+        logger.warning(
+            "No coding agent is ready yet: %s Set one up on the page; Chief of Staff goes on by "
+            "itself once one is ready.",
+            why if why.endswith(".") else why + ".",
+        )
+
     async def start_copilot(self) -> str:
         """Copilot's CLI started and signed in (`backend`): raises with why not. Returns a note
         for the owner on its version (version_warning)."""
@@ -1502,6 +1533,8 @@ class Runtime:
         self.copilot_starting = True
         await self.backend.start()
         self.copilot_starting = False
+        if isinstance(self.backend, CopilotBackend):
+            self.background(self.tidy_runtimes())  # (Once its own runtime is set up.)
         auth = await self.backend.get_auth_status()
         # It answered: its processes run now. Remembered, so they never count as the owner's
         # terminal (even orphaned) and are stopped when they outlive it: with what tells them
@@ -1510,13 +1543,43 @@ class Runtime:
         records = await asyncio.to_thread(copilot_records, pids, directory)
         self.store.set("copilot_pids", json.dumps(records))
         if not auth.isAuthenticated:
-            raise RuntimeError("Copilot is not signed in.")
+            raise NotReadyError("Copilot is not signed in.")
         warning = await self.version_warning()
         with suppress(Exception):
             version = await self.backend.version()
             workspaces_module.ABSENT_HELD = not older(version, ABSENT_HELD_CLI)
         self.sandbox_gh = await self.backend.gh_works_in_sandbox()
         return warning
+
+    async def tidy_runtimes(self):
+        """Once Copilot's own runtime (FALLBACK_CLI) is set up in this process: recorded as one
+        Chief of Staff set up (COPILOT_RUNTIMES), and those it recorded, grown old, deleted
+        (backend.tidy_runtimes, in a thread: when unsure, kept); Storage counts what is left.
+        Once a process (TIDYING); never in tests (TIDY)."""
+        setting_up = backend_module.provisioned()
+        if setting_up is None or not backend_module.TIDY:
+            return
+        if not backend_module.TIDYING.acquire(blocking=False):
+            return  # (Tidied, or tidying, in this process.)
+        try:
+            if not await asyncio.shield(asyncio.wrap_future(setting_up)):
+                return  # (This SDK sets up no version of its own.)
+        except Exception:
+            backend_module.TIDYING.release()  # (Not set up: again at Copilot's next start.)
+            return
+        ours: set[str] = set()
+        with suppress(ValueError, TypeError):
+            ours = set(json.loads(self.store.get(COPILOT_RUNTIMES) or "[]"))
+        if backend_module.FALLBACK_CLI not in ours:
+            ours.add(backend_module.FALLBACK_CLI)
+            self.store.set(COPILOT_RUNTIMES, json.dumps(sorted(ours)))
+        try:
+            root = compat.sdk_cache_root()
+            left = await asyncio.to_thread(backend_module.tidy_runtimes, root, ours)
+        except Exception as exc:  # (Tidying is never in the way of anything.)
+            logger.info("Copilot's old runtimes were not tidied: %s", exc)
+            return
+        backend_module.TIDIED.update(left)
 
     async def copilot_resumes(self):
         """Copilot runs (at start, or again): its sessions that were at work or mid-send are
@@ -4998,7 +5061,32 @@ class Runtime:
         )
         self.store.save_settings(new)
         await self.settings_changed(old, new)
+        if not new.code_folder and (parent := await asyncio.to_thread(self.code_folder_for, path)):
+            self.store.set(CODE_FOLDER_OFFER, str(parent))
         return str(path)
+
+    def code_folder_for(self, repo: Path) -> Path | None:
+        """A repository added while there is no code folder (Home's "Where is your code?", a
+        folder question): the folder it is in, to offer as the code folder (its other
+        repositories then need no question each); None where that would not be one (home, the
+        root, inside a repository, holding Chief of Staff's data)."""
+        parent = repo.parent
+        if parent in {Path.home(), Path(parent.anchor)} or self.store.directory.is_relative_to(
+            parent
+        ):
+            return None
+        if any((folder / ".git").exists() for folder in (parent, *parent.parents)):
+            return None
+        return parent
+
+    def code_folder_offer(self) -> str:
+        """The code folder Home offers after one repository was added (code_folder_for), while
+        none is set and it is still there."""
+        offer = self.store.get(CODE_FOLDER_OFFER, "")
+        if offer and self.store.settings().code_folder:
+            self.store.delete(CODE_FOLDER_OFFER)  # (Set since: offered no more.)
+            return ""
+        return offer if offer and os.path.isdir(offer) else ""  # noqa: PTH112
 
     async def open_folder(self, session_id: str, app: str):
         row = self.store.session(session_id)
@@ -7753,15 +7841,43 @@ class Runtime:
         cached_at, models = self.models_cache
         if models and time.monotonic() - cached_at < 600:
             return models
-        listed = [
-            model
-            for model in await self.connected().list_models()
-            if not model.policy or model.policy.state != "disabled"
-        ]
+        try:
+            listed = [
+                model
+                for model in await self.connected().list_models()
+                if not model.policy or model.policy.state != "disabled"
+            ]
+        except Exception as exc:
+            if not backend_module.network_failure(exc):
+                raise
+            # (A slow network, or none: expected. The last list known stands.)
+            why = self.models_unread(exc)
+            if models:
+                return models
+            raise ModelsUnreadError(f"Copilot's models could not be listed: {why}.") from exc
+        self.models_unread_why = ""
         models = [describe_model(model) for model in listed]
         self.model_prices = {model.id: model_price(model) for model in listed}
         self.models_cache = (time.monotonic(), models)
         return models
+
+    def models_unread(self, failed: BaseException) -> str:
+        """Copilot's catalog of models not read for the network: said in a line, once for its
+        reason (until a read works); its reason in Copilot's own words."""
+        said = str(getattr(failed, "message", "") or failed).strip()
+        if isinstance(failed, TimeoutError):
+            why = "it timed out"
+        elif found := re.search(r'"message"\s*:\s*"([^"]{1,200})"', said):
+            why = found.group(1)
+        else:
+            lines = said.splitlines()
+            why = re.sub(r"^Request [\w.]+ failed with message: ", "", lines[0] if lines else "")
+            why = why[:200] or type(failed).__name__
+        if why != self.models_unread_why:
+            self.models_unread_why = why
+            then = "the last list stands" if self.models_cache[1] else "listed again next time"
+            logger.warning("Copilot's models could not be listed (%s); %s.", why, then)
+        return why
 
     async def check_model(self, model: str):
         if model and model not in {item["id"] for item in await self.available_models()}:
@@ -13135,6 +13251,8 @@ class Runtime:
             ),
             # Configured projects and the code folder's repositories (where a habit applies).
             "projects": self.workspaces.projects(),
+            # One repository added, no code folder: the folder it is in, offered on Home.
+            **({"code_folder_offer": offer} if (offer := self.code_folder_offer()) else {}),
             # Configured projects whose folder is gone: Settings says so.
             "missing_projects": [
                 project

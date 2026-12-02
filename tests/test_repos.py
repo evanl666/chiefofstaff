@@ -5000,6 +5000,52 @@ async def test_the_inbox_adds_a_repository_or_a_folder_of_them(tmp_path, git_rep
     assert (await runtime.add_folder(str(other)))["kind"] == "project"
 
 
+async def test_one_repository_given_offers_the_folder_it_is_in_as_the_code_folder(
+    tmp_path, git_repo
+):
+    """Launch bug bash (D8): a first run's "Where is your code?" (or a folder question) answered
+    with one repository hid that card for good, the code folder unset: every other repository
+    there asked again. Now the folder it is in is offered on Home as the code folder, until one
+    is set; never home, the root, a folder in a repository or one holding the data."""
+    from chiefofstaff.models import DraftDecision
+
+    code = tmp_path / "code"
+    for name in ("api", "site"):
+        run("git", "clone", "-q", str(git_repo), str(code / name))
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        assert "code_folder_offer" not in runtime.snapshot()
+        assert (await runtime.add_folder(str(code / "api")))["kind"] == "project"
+        assert runtime.snapshot()["code_folder_offer"] == str(code.resolve())
+        added = await runtime.add_folder(str(code))
+        assert added == {"path": str(code.resolve()), "kind": "code_folder", "repositories": 2}
+        assert "code_folder_offer" not in runtime.snapshot(), "set: offered no more"
+
+        # A folder question's answer, the same.
+        others = tmp_path / "others"
+        run("git", "clone", "-q", str(git_repo), str(others / "notes"))
+        harness.store.save_settings(Settings())
+        await call_tool(runtime, "ask_workspace", harness.router_id, title="Fix notes",
+                        request="Fix notes", options=[str(others / "notes")], why="t")  # fmt: skip
+        draft = harness.store.drafts()[0]
+        choice = DraftDecision(action="choose", choice=str(others / "notes"))
+        await runtime.drafts.resolve(draft["id"], choice)
+        assert runtime.snapshot()["code_folder_offer"] == str(others.resolve())
+
+        # Nothing sensible to offer: none.
+        for repo in (code / "api" / "vendored", tmp_path / "data" / "inner"):
+            repo.mkdir(parents=True)
+            run("git", "init", "-q", str(repo))
+        runtime.store.delete(runtime_module.CODE_FOLDER_OFFER)
+        assert runtime.code_folder_for(code / "api" / "vendored") is None, "inside a repository"
+        assert runtime.code_folder_for(tmp_path / "data" / "inner") is None, "Chief's data"
+        assert runtime.code_folder_for(Path.home() / "app") is None, "home"
+        assert runtime.code_folder_for(Path("/app")) is None, "the root"
+    finally:
+        await runtime.stop()
+
+
 async def test_a_worker_reopened_right_after_closing_keeps_its_folders(tmp_path, git_repo):
     code = tmp_path / "code"
     run("git", "clone", "-q", str(git_repo), str(code / "app"))

@@ -849,7 +849,7 @@ function agentStep(name) {
 }
 function setupCard() {
   const snap = state.snapshot;
-  const key = `${snap.runtime.state}:${snap.runtime.error}:${Boolean(snap.runtime.settingup)}:${snap.settings.projects.length}:${snap.settings.code_folder}:${snap.runtime.state === "error" ? setupState() : ""}`;
+  const key = `${snap.runtime.state}:${snap.runtime.error}:${Boolean(snap.runtime.settingup)}:${snap.settings.projects.length}:${snap.settings.code_folder}:${snap.code_folder_offer || ""}:${snap.runtime.state === "error" ? setupState() : ""}`;
   let node = document.getElementById("home-setup");
   if (node?.dataset.key === key) return node;
   if (snap.runtime.state === "error") {
@@ -898,8 +898,10 @@ function setupCard() {
           inTerminalFold(["copilot"]),
           el("div", { class: "actions" }, el("span", { class: "muted", text: "Or look around first: chiefofstaff --demo" }), retry),
         );
-  } else if (snap.runtime.state === "ready" && !snap.demo && !snap.settings.projects.length && !snap.settings.code_folder && localStorage.getItem(NO_PROJECTS) !== "1") {
-    const input = el("input", { placeholder: "~/workspace", autocomplete: "off", "aria-label": "Code folder" });
+  } else if (snap.runtime.state === "ready" && !snap.demo && (!snap.settings.projects.length || snap.code_folder_offer) && !snap.settings.code_folder && localStorage.getItem(NO_PROJECTS) !== "1") {
+    // One repository given (here, or for a task): the folder it is in, offered to fill in.
+    const offer = snap.code_folder_offer ? shortPath(snap.code_folder_offer) : "";
+    const input = el("input", { placeholder: "~/workspace", value: offer, autocomplete: "off", "aria-label": "Code folder" });
     const error = el("span", { class: "error" });
     const add = async () => {
       if (!input.value.trim()) return;
@@ -921,7 +923,7 @@ function setupCard() {
       "div",
       { id: "home-setup", class: "card setup" },
       el("div", { class: "head" }, el("span", { class: "label", text: "Where is your code?" })),
-      el("p", { text: "The folder your repositories live in, like ~/workspace. Workers use their own copies, so your checkouts stay as they are." }),
+      el("p", { text: offer ? `Are your other repositories in ${offer} too? Add it as your code folder, and workers find them without asking. They use their own copies, so your checkouts stay as they are.` : "The folder your repositories live in, like ~/workspace. Workers use their own copies, so your checkouts stay as they are." }),
       el(
         "div",
         { class: "actions" },

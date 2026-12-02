@@ -33,7 +33,7 @@ decision, a Slack reply and a PR review get drafted, and the Watchdog nudges a s
 Answer the card, open a report, accept a result, share it. Anything you type gets a scripted run.
 
 **2. Install it.** You need macOS or Linux (Windows is experimental, on Copilot only), Python
-3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding
+3.11+, git, [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding
 agent signed in: the GitHub Copilot CLI, the Codex CLI or Claude Code.
 
 ```bash
@@ -358,7 +358,8 @@ conversation so far. While it is open in a terminal, Chief of Staff only reads i
 
 ### How it learns you
 
-- **How you write.** Every two hours (or *Learn now* in Settings → You) it reads your own words:
+- **How you write.** Every two hours, from two minutes after your first request (or *Learn now*
+  in Settings → You), it reads your own words:
   Slack messages, PR reviews, commit messages, what you asked your own Copilot sessions and told
   the Router. Your writing style applies to drafts at once.
 - **How you work.** Instructions you keep giving ("run a small smoke job first") become
@@ -386,7 +387,7 @@ watcher and the helpers), run on any of three coding agents, each with your own 
 
 | Agent | Sign in with | Uses |
 | --- | --- | --- |
-| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot login` | Your Copilot plan (premium requests, shown as credits) |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot login` | Your Copilot plan (its premium requests; Chief of Staff shows credits too, see the [FAQ](#faq)) |
 | [Codex CLI](https://developers.openai.com/codex/cli) | `codex login` | Your ChatGPT sign-in, or an API key |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | `claude auth login` | Your Claude plan, or an API key |
 
@@ -579,6 +580,12 @@ or from the command line.
 **What does it cost?** Nothing itself. Each agent's work counts against your plan with it: Home
 shows the Copilot credits each task used, and Usage every agent's.
 
+**What is a credit?** What Copilot says a model call cost. Every call counts, the ones a model
+makes on its own within a turn too, and a long context or a costly model costs more. Your Copilot
+plan counts **premium requests** instead: one for each message a session is sent, at its model's
+multiplier. So a small fix can be 30 credits and 5 premium requests; *Usage* shows both, and how
+much of your plan is used. Codex and Claude Code work shows in tokens.
+
 **Can I keep using my agents directly?** Yes. Sessions you start in a terminal are yours; Chief of
 Staff lists them under *Other sessions* and writes to none that is open elsewhere.
 
@@ -586,6 +593,22 @@ Staff lists them under *Other sessions* and writes to none that is open elsewher
 where), the task folders (`.chief/` in your code folder, unless you moved them) and, for
 conversations, where each agent keeps its sessions. Stop Chief of Staff and delete the first two
 to remove what it made; your own checkouts were never changed.
+
+**How do I uninstall it?** Stop it (Ctrl+C). If you saved a Slack token, remove it first
+(Settings → Connections → Slack → *Remove*): it is in your keychain as `chiefofstaff-…`, account
+`slack-user`. Then:
+
+1. `uv tool uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`, or delete the virtual
+   environment you installed it in).
+2. Delete the data folder and the task folders (`.chief/`), as above.
+3. Delete the Copilot runtimes it downloaded for itself, about 180 MB each:
+   `~/Library/Caches/github-copilot-sdk` on macOS, `~/.cache/github-copilot-sdk` on Linux. Another
+   program built on Copilot's SDK downloads again what it needs.
+4. If you like, in each repository a worker used: `git worktree prune` forgets the worktrees it
+   made; its `chief/…` branches, and `refs/chiefofstaff/` where checks were learned, are yours to
+   keep or delete. Its conversations stay with each agent (Copilot's as "Chief of Staff · …" in
+   `copilot --resume`); before you uninstall, `chiefofstaff tidy-sessions --apply` moves the
+   sessions its workers' commands made out of your list.
 
 **How do I go back to an earlier version?** Stop Chief of Staff and run `chiefofstaff
 --prepare-downgrade` first if workers ran on Codex or Claude Code or Autopilot was used; then

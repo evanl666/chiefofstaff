@@ -6738,7 +6738,7 @@ async def main():
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_kept_team_rows, round_chat_end_and_back,
-                          round_paused_rows, round_back_past_gone):  # fmt: skip
+                          round_paused_rows, round_back_past_gone, round_first_run):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -6747,6 +6747,104 @@ async def main():
         if failures:
             raise AssertionError(f"browser errors: {failures}")
     print("UI EDGE CASES PASSED")
+
+
+async def round_first_run(runtime, browser, failures: list[str]):
+    """0.1.65, the launch bug bash's first run. D2: the right private link pasted into the tab
+    that asks for it ("Open the private launch URL…") did nothing until a reload. D8: Home's
+    "Where is your code?" answered with one repository went for good, the code folder unset:
+    the folder it is in is offered now. NU2: with no git, Add said "Request failed (500)": what
+    is needed now. NU4: Usage says what a credit is beside the premium requests. NU13: Storage
+    counts the Copilot runtimes Chief of Staff set up."""
+    import subprocess
+
+    from chiefofstaff import backend as backend_module
+
+    store = runtime.store
+    before = store.settings()
+    shots = SHOTS / "0165"
+    shots.mkdir(parents=True, exist_ok=True)
+    code = store.directory.parent / "first-run" / "code"
+    for name in ("api", "site"):
+        (code / name).mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(code / name)], check=True)
+    store.save_settings(before.model_copy(update={"projects": [], "code_folder": ""}))
+    runtime.publish_state()
+    path = os.environ["PATH"]
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    try:
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token=not-the-one")
+        await expect(page.locator("#signin")).to_be_visible()
+        await page.goto(f"{BASE}/#token={TOKEN}")  # (Pasted into the same tab: only its # changes.)
+        await expect(page.locator("#application")).to_be_visible(timeout=10000)
+        await expect(page.locator("#signin")).to_be_hidden()
+        assert page.url == f"{BASE}/", page.url
+        log("D2: the private link pasted into the tab that asks for it signs in, no reload")
+
+        card = page.locator("#home-setup")
+        await expect(card).to_contain_text("Where is your code?")
+        await card.locator("input").fill(str(code / "api"))
+        await card.get_by_role("button", name="Add").click()
+        offer = str((code).resolve())
+        await expect(card).to_contain_text(f"Are your other repositories in {offer} too?")
+        await expect(card.locator("input")).to_have_value(offer)
+        await card.screenshot(path=shots / "code-folder-offer-1280-light.png")
+        await card.get_by_role("button", name="Add").click()
+        await expect(card).to_have_count(0)
+        assert store.settings().code_folder == offer, store.settings().code_folder
+        log("D8: one repository given, the folder it is in is offered as the code folder")
+
+        store.save_settings(before.model_copy(update={"projects": [], "code_folder": ""}))
+        runtime.publish_state()
+        await expect(card).to_contain_text("The folder your repositories live in")
+        hidden = frozenset({"git"})
+        os.environ["PATH"] = without_agents(path, store.directory.parent / "nogit", hidden)
+        await card.locator("input").fill(str(code))
+        await card.get_by_role("button", name="Add").click()
+        await expect(card.locator(".error")).to_have_text(
+            "Chief of Staff needs git, and git isn't installed here. Install it (on macOS: "
+            "xcode-select --install; on Linux: your package manager, such as sudo apt install "
+            "git), then try again."
+        )
+        await card.screenshot(path=shots / "no-git-1280-light.png")
+        os.environ["PATH"] = path
+        log("NU2: Add with no git says git is needed and how to get it")
+
+        await page.locator("#usage-button").click()
+        await expect(page.locator("#usage-total .credits-note")).to_have_text(
+            "A credit is what Copilot says a model call cost, and every call counts. Your plan "
+            "counts premium requests: one for each message a session is sent, at its model's "
+            "multiplier."
+        )
+        await page.locator("#usage-dialog").screenshot(path=shots / "usage-credits-1280-light.png")
+        await page.keyboard.press("Escape")
+        log("NU4: Usage says what a credit is, beside the premium requests")
+
+        await page.locator("#storage-button").click()
+        dialog = page.locator("#storage-dialog")
+        await expect(dialog.locator("#storage-runtimes")).to_be_hidden()
+        await page.keyboard.press("Escape")
+        backend_module.TIDIED.update({
+            "path": str(code.parent / "cli"), "size": 361_000_000,
+            "versions": ["1.0.108", "1.0.112"], "deleted": ["1.0.105", "1.0.107"],
+        })  # fmt: skip
+        await page.locator("#storage-button").click()
+        runtimes = dialog.locator("#storage-runtimes")
+        await expect(runtimes).to_be_visible()
+        await expect(runtimes.locator("#storage-runtimes-size")).to_have_text(
+            "361 MB · 1.0.108, 1.0.112"
+        )
+        await runtimes.screenshot(path=shots / "storage-runtimes-1280-light.png")
+        log("NU13: Storage counts the Copilot runtimes, once they were tidied")
+    finally:
+        os.environ["PATH"] = path
+        backend_module.TIDIED.clear()
+        await context.close()
+        store.save_settings(before)
+        store.delete("codefolder_offer")
+        runtime.publish_state()
 
 
 # The owner's bubbles with this text, as the timeline holds them at each change: never none once

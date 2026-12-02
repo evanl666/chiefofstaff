@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import Field
 
-from . import caches, machine, privategit
+from . import backend, caches, machine, privategit
 from .models import StrictModel
 from .roles import WORKER
 from .store import now
@@ -1085,6 +1085,8 @@ class Storage:
                 **json.loads(self.store.get(UV_KEY) or "{}"),
                 "measuring": self.uv_measuring,
             },
+            # The Copilot runtimes Chief of Staff set up, once its start tidied them.
+            **({"runtimes": dict(backend.TIDIED)} if backend.TIDIED else {}),
             "caches": {
                 "path": str(self.runtime.cache_tier),
                 "size": None,

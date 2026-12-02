@@ -1,5 +1,7 @@
 import asyncio
 import json
+import logging
+import os
 import signal
 import socket
 import sys
@@ -9,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 import uvicorn
+from agent_paths import without_agents
 from conftest import (
     FakeClient,
     FakeSession,
@@ -82,6 +85,52 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     router = state["router_id"]
     response = app_client.post(f"/api/sessions/{router}/messages", json={"text": "hi"})
     assert response.status_code == 403, "writes without a same-origin header are refused"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="git.exe: hidden by name here")
+def test_adding_a_code_folder_without_git_says_git_is_needed(app_client, tmp_path, monkeypatch):
+    """Launch bug bash (NU2): with no git installed, Add on Home's "Where is your code?" got
+    "Request failed (500)" and a traceback in the terminal. Now a plain sentence: git is
+    needed, and how to get it."""
+    sign_in(app_client)
+    (tmp_path / "code" / "app").mkdir(parents=True)
+    hidden = frozenset({"git"})
+    monkeypatch.setenv("PATH", without_agents(os.environ["PATH"], tmp_path / "bin", hidden))
+    added = app_client.post("/api/projects", json={"path": str(tmp_path / "code")}, headers=ORIGIN)
+    assert added.status_code == 409
+    assert added.json()["detail"].startswith("Chief of Staff needs git, and git isn't installed")
+    assert "xcode-select --install" in added.json()["detail"]
+    assert not app_client.get("/api/state").json()["settings"]["code_folder"]
+
+
+def test_the_page_asks_for_models_copilot_cant_list_for_the_network_quietly(
+    app_client, monkeypatch, caplog
+):
+    """Copilot's catalog of models unread for the network, none known yet: the page's ask gets
+    a plain 503 (it shows none, as it did on any error), and the terminal no line of its own."""
+    from copilot._jsonrpc import JsonRpcError
+
+    sign_in(app_client)
+
+    async def timed_out():
+        raise JsonRpcError(
+            -32603,
+            'Request models.list failed with message: GenericFailure, {"kind":"network",'
+            '"message":"Model catalog request timed out after 30000ms"}',
+        )
+
+    monkeypatch.setattr(app_client.fake, "list_models", timed_out)
+    app_client.app.state.runtime.models_cache = (0.0, [])  # (None known yet.)
+    caplog.set_level(logging.WARNING)
+    asked = app_client.get("/api/models")
+    assert asked.status_code == 503
+    assert asked.json()["detail"] == (
+        "Copilot's models could not be listed: Model catalog request timed out after 30000ms."
+    )
+    assert [record.getMessage() for record in caplog.records] == [
+        "Copilot's models could not be listed (Model catalog request timed out after 30000ms); "
+        "listed again next time."
+    ]
 
 
 def test_owner_talks_to_the_router(app_client):

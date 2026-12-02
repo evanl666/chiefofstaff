@@ -1003,7 +1003,8 @@ you would.
 messages you sent, your PR reviews and review comments (on the account active in `gh`; not what
 Chief of Staff posted for you), commit messages in your projects (not those a worker or Copilot
 made), what you asked your own Copilot sessions, and what you told the Router. Only your own
-words; others' are never kept.
+words; others' are never kept. Nothing is read before your first request: the first read comes
+two minutes after it.
 
 - A short-lived worker, which can only propose, describes how you write in each place: answers
   and reports to you, Slack DMs, Slack channels, PR reviews, commit messages (language, length,
@@ -1823,9 +1824,12 @@ starts with each agent's plan now ([Usage and requirements](#usage-and-requireme
 totals credits by session, task, model and role for any date range; every task shows its own
 (hover its time).
 
-- Premium requests are counted as Copilot counts them: one per message a session is sent, at its
-  model's multiplier, not for calls the model makes on its own after it. Totals also show
-  compactions and how many tokens were fresh, read from the prompt cache or written to it.
+- A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
+  counts, and a long context or a costly model costs more. **Premium requests** are what your
+  Copilot plan counts, as Copilot counts them: one per message a session is sent, at its model's
+  multiplier, not for calls the model makes on its own after it. So the two differ (a small fix can
+  be 30 credits and 5 premium requests); Usage shows both. Totals also show compactions and how
+  many tokens were fresh, read from the prompt cache or written to it.
 - *Tasks with spend in this range* says what credits went to: tasks finished and accepted (each
   one's cost), tasks in progress, and what no task spent (the Router, Watch for you…). A worker's
   row unfolds to its tasks. It includes what a worker used while open in a terminal, read from
@@ -2662,7 +2666,7 @@ their commands run in.
 
 ## Installing and running
 
-You need macOS, Linux or Windows (experimental), Python 3.11+,
+You need macOS, Linux or Windows (experimental), Python 3.11+, git,
 [uv](https://docs.astral.sh/uv/getting-started/installation/) (or pipx) and one coding agent,
 signed in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli), the
 [Codex CLI](https://developers.openai.com/codex/cli) or
@@ -2746,8 +2750,13 @@ alone. Copilot is watched the same way since 0.1.59.
 on can lag behind. Chief of Staff tells which protocol your CLI speaks before starting it and runs
 it when it can (protocol 4, Copilot 1.0.113 and later, through a small adapter). For a CLI newer
 still it runs Copilot 1.0.112 instead, with the same sign-in, settings and sessions, set up ahead
-in the background (about 100 MB, once); offline, the newest Copilot on your machine that it
-speaks. A line under the status says so while your own CLI isn't the one running.
+in the background (a download of about 100 MB, about 180 MB on disk, once); offline, the newest
+Copilot on your machine that it speaks. A line under the status says so while your own CLI isn't
+the one running. These runtimes are kept in `~/Library/Caches/github-copilot-sdk` (macOS) or
+`~/.cache/github-copilot-sdk` (Linux), which other programs built on Copilot's SDK share. Once its
+own is set up, Chief of Staff deletes old versions it downloaded itself, in the background: never
+the one it uses or the one before it, the SDK's own default version, one another program put
+there, or one running (nor any while it can't tell what runs). Storage counts them.
 
 ## Data
 

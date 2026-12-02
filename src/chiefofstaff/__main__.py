@@ -1,4 +1,5 @@
 import argparse
+import atexit
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ import urllib.request
 import webbrowser
 from importlib import metadata
 from pathlib import Path
+from typing import NoReturn
 
 import uvicorn
 from platformdirs import user_data_path
@@ -23,6 +25,7 @@ from . import claude_setup
 from .store import DatabaseProblemError
 from .updates import UPDATE_NOTE, Launch, own_args
 from .web import create_app
+from .workspaces import GIT_MISSING
 
 # The running instance's private URL, so starting Chief of Staff again opens it.
 LAUNCH_FILE = "launch-url"
@@ -249,6 +252,15 @@ def prepare_downgrade(parser: argparse.ArgumentParser, data_dir: Path) -> int:
     return 0
 
 
+def unwritable(parser: argparse.ArgumentParser, directory: Path, error: OSError) -> NoReturn:
+    """A data folder it can't write (read-only, someone else's): said plainly, no traceback."""
+    parser.exit(
+        1,
+        f"Chief of Staff can't write its data folder ({directory}): {error.strerror or error}. "
+        "Make sure the folder is yours and writable, or choose another --data-dir.\n",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=(
@@ -276,8 +288,14 @@ def main():
     if args.demo:
         from . import demo
 
-        args.data_dir = args.data_dir or Path(tempfile.mkdtemp(prefix="chiefofstaff-demo-"))
-        project = demo.make_project(args.data_dir.expanduser().resolve() / "projects")
+        if not args.data_dir:
+            args.data_dir = Path(tempfile.mkdtemp(prefix="chiefofstaff-demo-"))
+            # Its own temporary folder: deleted as it stops (Ctrl+C, or a start that fails).
+            atexit.register(shutil.rmtree, args.data_dir, ignore_errors=True)
+        try:
+            project = demo.make_project(args.data_dir.expanduser().resolve() / "projects")
+        except FileNotFoundError:  # (No git: its project is a repository.)
+            parser.exit(1, f"{GIT_MISSING}\n")
         extra["runtime_factory"] = demo.factory(project)
     args.data_dir = args.data_dir or default_data_dir()
     if not 1024 <= args.port <= 65535:
@@ -285,7 +303,10 @@ def main():
     os.umask(0o077)
     directory = args.data_dir.expanduser().resolve()
     created = not directory.exists()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        unwritable(parser, directory, exc)
     if created and sys.platform == "win32":
         # Only when made: icacls goes through everything already in a folder (seconds for a
         # data directory with worktrees).
@@ -293,7 +314,10 @@ def main():
             make_private(directory)
         except (OSError, subprocess.SubprocessError) as exc:
             print(f"Could not make {directory} private: {exc}", file=sys.stderr, flush=True)
-    data_lock = (directory / "service.lock").open("a")
+    try:
+        data_lock = (directory / "service.lock").open("a")
+    except OSError as exc:
+        unwritable(parser, directory, exc)
     try:
         lock_data_file(data_lock)
     except BlockingIOError:
@@ -303,9 +327,10 @@ def main():
             if not args.no_browser:
                 webbrowser.open(url)
             return
-        parser.error(
+        parser.exit(
+            2,
             "Another Chief of Staff process is using this data directory and is not answering. "
-            "Stop it (Ctrl+C in its terminal), or choose another --data-dir."
+            "Stop it (Ctrl+C in its terminal), or choose another --data-dir.\n",
         )
     token, restarted = launch_token()
     url = f"http://127.0.0.1:{args.port}/#token={token}"
@@ -340,7 +365,10 @@ def main():
         "Closing the browser does not stop your sessions. Ctrl+C stops Chief of Staff.", flush=True
     )
     if args.demo:
-        print("Demo mode: scripted sessions, no account needed. The scenario plays by itself.")
+        print(
+            "Demo mode: scripted sessions, no account needed. The scenario plays by itself.",
+            flush=True,
+        )
     if not args.no_browser and not restarted:
         threading.Thread(target=open_when_ready, args=(args.port, url), daemon=True).start()
     config = uvicorn.Config(
