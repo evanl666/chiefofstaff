@@ -2767,7 +2767,9 @@ ul.memory.shared-links li.confirming .confirm p { margin: 0; flex: 1 1 280px; li
 #composer-open { flex-basis: 100%; color: var(--muted); font-size: var(--small); padding: 2px 0 0; }
 /* Autopilot (autopilot.js): its header line, Stop, its card and its record. Existing parts only. */
 #session-actions .autopilot-stop { background: var(--accent-soft); color: var(--accent); }
-.autopilot-meta button.link.quiet { padding: 0 2px; font-size: inherit; color: var(--soft); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+/* 28 px to hit, within the header's one 18 px line: its margins give the rest back (as tall as
+   that, it pushed the line's words down, cut off: bug bash SET-09). */
+.autopilot-meta button.link.quiet { min-height: 28px; margin: -5px 0; padding: 5px 2px; vertical-align: baseline; font-size: inherit; line-height: 18px; color: var(--soft); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .autopilot-meta button.link.quiet:hover { color: var(--text); text-decoration-color: currentColor; }
 @media (max-width: 1023px) {
   .autopilot-meta .autopilot-counts { display: none; }

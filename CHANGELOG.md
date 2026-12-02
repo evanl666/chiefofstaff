@@ -67,6 +67,20 @@
 - **Not now on a decision says what happens.** It said *Left for later.* while the worker went
   on at once with its own pick. It now says the worker goes on with its pick if that's easy to
   undo, or asks you again; *Undo* brings the card back before the worker hears.
+- **What you just did stays on the page.** An Undo, a worker you closed or a card that was
+  settled no longer comes back as it was a moment later, when the page was reading everything
+  again at the same time (an undone report said again that it would be accepted for you).
+  Settings, left open, shows a choice saved meanwhile (the Router's agent).
+- **A team's row takes your click.** Clicking a team on Home, or its × to dismiss it, works
+  while its workers are busy; a click while the row changed did nothing.
+- **A long answer comes into view.** At the end of the chat, a long Router answer scrolls into
+  view; it stayed below the fold.
+- **Back goes back.** The browser's Back in a worker's chat, a team's page or the Autopilot
+  record goes back to where you were (Home), not out of Chief of Staff; Forward returns.
+- **Small fixes.** Shared links no longer show the word "null". With watching paused,
+  Connections says *Paused* for Slack, GitHub, watches and away notices. The Autopilot line in
+  Home's header is no longer cut off at the bottom. The near-limit notice says *until 12:30 AM*,
+  not *until tomorrow 12:30 AM*, which was wrong after midnight.
 
 ## 0.1.64 (2026-12-01)
 

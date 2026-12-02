@@ -130,10 +130,25 @@ export function noteDelivery(message) {
 // The latest of the owner's messages to a session since a moment (ms): not the Router's, which
 // it may get meanwhile.
 export const latestDelivery = (sessionId, since = 0) => (deliveries.get(sessionId) || []).filter((item) => item.at >= since && item.kind === "owner").pop() || null;
+// What the page heard while a read of the whole state was on its way (a task, a session or a
+// draft as it is now: an event, or the answer to one of the owner's actions): the server may
+// have answered that read before it, so it is put again on what the read brings, in the order
+// heard (qa8: a report undone meanwhile showed as accepted again, until the next read).
+const meanwhile = new Set();
+export function keepOverRead(change) {
+  for (const changes of meanwhile) changes.push(change);
+}
 // `again`: after the event stream was away (resync), what the index says is read again too.
 export async function loadState(again = false) {
   const asked = writes();
-  const data = await api("/api/state");
+  const since = [];
+  meanwhile.add(since);
+  let data;
+  try {
+    data = await api("/api/state");
+  } finally {
+    meanwhile.delete(since);
+  }
   // Asked for before a change of the page's came back (Settings saved, say), it may be older
   // than what the page has from that change: it keeps that, and reads again (else Settings,
   // opened again, showed the watches as they were before the save).
@@ -145,6 +160,7 @@ export async function loadState(again = false) {
   const router = routerId();
   data.tasks = (data.tasks || []).map(withTexts);
   state.snapshot = data;
+  for (const change of since) change();
   // Drafts gone without being sent (withdrawn, replaced) in the last days: their timeline lines
   // say so after a reload too.
   for (const [id, outcome] of Object.entries(data.draft_outcomes || {})) state.draftOutcomes.set(id, outcome);
@@ -158,7 +174,9 @@ export async function loadState(again = false) {
   // id before it is given up for Home.
   if (!known && othersOn()) known = otherItem(state.selected) || (await findOther(state.selected));
   if (!known) {
-    // The session shown is gone: Home instead (on the first load, the page opens it anyway).
+    // The session shown is gone: Home instead (on the first load, the page opens it anyway), in
+    // its step of the tab's history.
+    if (history.state?.view === state.selected) history.replaceState({ view: HOME }, "");
     state.selected = HOME;
     if (!first) select(HOME);
   }
@@ -403,12 +421,8 @@ function noteUpdate(message) {
 // A draft as it is now (from an event, or the answer to the owner's decision on it).
 export function applyDraft(data) {
   if (!state.snapshot) return;
-  const drafts = pendingDrafts().filter((draft) => draft.id !== data.id);
-  if (data.status === "pending") drafts.push(data);
-  state.snapshot.drafts = drafts;
-  const uncertain = uncertainDrafts().filter((draft) => draft.id !== data.id);
-  if (data.status === "uncertain") uncertain.push(data);
-  state.snapshot.uncertain = uncertain;
+  placeDraft(data);
+  keepOverRead(() => placeDraft(data));
   if (data.status !== "pending" && data.status !== "uncertain") {
     state.leaving.delete(`draft:${data.id}`);
     document.querySelector(`#toasts .toast[data-draft="${CSS.escape(String(data.id))}"]`)?.remove();
@@ -420,8 +434,35 @@ export function applyDraft(data) {
   updateDraftRecords();
   scheduleHome();
 }
+function placeDraft(data) {
+  const drafts = pendingDrafts().filter((draft) => draft.id !== data.id);
+  if (data.status === "pending") drafts.push(data);
+  state.snapshot.drafts = drafts;
+  const uncertain = uncertainDrafts().filter((draft) => draft.id !== data.id);
+  if (data.status === "uncertain") uncertain.push(data);
+  state.snapshot.uncertain = uncertain;
+}
 export function upsertSession(session) {
   if (!state.snapshot) return;
+  placeSession(session);
+  keepOverRead(() => {
+    // (Not over one the read has newer.)
+    const held = byId(session.id) || closedWorkers().find((item) => item.id === session.id);
+    if (!(held?.updated_at && session.updated_at && session.updated_at < held.updated_at)) placeSession(session);
+  });
+  renderSidebar();
+  scheduleHome();
+  // Settings shows whether Chief of Staff's learning worker is at it.
+  if (session.helper && $("#settings-dialog").open) renderLearning();
+  // Why what the owner sent it waits (a slot, a stop) changes with it: here or on Home.
+  showDeliveries();
+  if (session.id !== viewedId()) return;
+  if (session.closed_at) state.viewing = session;
+  renderHeader();
+  updateWorkingLine();
+  if (session.unread && document.hasFocus()) markRead(session.id);
+}
+function placeSession(session) {
   const was = sessions().some((item) => item.id === session.id) ? "open" : closedWorkers().some((item) => item.id === session.id) ? "closed" : "";
   const list = sessions().filter((item) => item.id !== session.id);
   if (!session.closed_at) list.push(session);
@@ -435,21 +476,32 @@ export function upsertSession(session) {
   if (typeof state.snapshot.closed_count === "number" && session.role === "worker" && !session.helper && was && was !== now) {
     state.snapshot.closed_count = Math.max(0, state.snapshot.closed_count + (now === "closed" ? 1 : -1));
   }
-  renderSidebar();
-  scheduleHome();
-  // Settings shows whether Chief of Staff's learning worker is at it.
-  if (session.helper && $("#settings-dialog").open) renderLearning();
-  // Why what the owner sent it waits (a slot, a stop) changes with it: here or on Home.
-  showDeliveries();
-  if (session.id !== viewedId()) return;
-  if (session.closed_at) state.viewing = session;
-  renderHeader();
-  updateWorkingLine();
-  if (session.unread && document.hasFocus()) markRead(session.id);
 }
 export function markRead(sessionId) {
   api(`/api/sessions/${sessionId}/read`, { method: "POST" }).catch(() => {});
 }
+// The browser's Back and Forward go between the views the owner opened (Home, a chat, a team,
+// the Autopilot record): each one opened is a step in the tab's history, its address staying
+// "/" (bug bash D7: Back in a chat left Chief of Staff). One shown from that history adds none.
+// `instead`: the view this one is shown in place of (one that can't be shown again, a team under
+// its earlier id): the step that named it names this one, none is added (else Back came back to
+// it each time, and the tab never got past it).
+export function noteView(instead = "") {
+  const view = state.selected;
+  const at = history.state?.view;
+  if (at === view) return;
+  if (at && at === instead) history.replaceState({ view }, "");
+  else if (at) history.pushState({ view }, "");
+  else {
+    // The first: Home under it, so that Back from a chat the page opened at goes Home.
+    history.replaceState({ view: HOME }, "");
+    if (view !== HOME) history.pushState({ view }, "");
+  }
+}
+window.addEventListener("popstate", (event) => {
+  const view = event.state?.view;
+  if (view && view !== state.selected && state.snapshot) select(view).catch(() => {});
+});
 
 // The owner's other Copilot sessions: where each stands, as the index (others.py) says while the
 // setting is on. Without it, none of what follows runs: the sidebar lists them as before.

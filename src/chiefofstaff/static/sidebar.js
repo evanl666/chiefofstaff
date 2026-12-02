@@ -3,7 +3,7 @@
 import { autopilotStatus } from "./autopilot.js";
 import { $, api, el, toast, withoutBidi } from "./dom.js";
 import { ago, clock, plural, shortPath, since, span } from "./text.js";
-import { byId, closedWorkers, DOT_HELP, forkOrigin, HOME, loadState, otherItem, othersOn, otherStatus, routerId, sessions, state, workerTitle } from "./state.js";
+import { byId, closedWorkers, DOT_HELP, forkOrigin, HOME, loadState, noteView, otherItem, othersOn, otherStatus, routerId, sessions, state, workerTitle } from "./state.js";
 import { IN_TERMINAL, readOnlyTimeline, scrollToBottom, select, setComposer, setLayout, showDraft } from "./session.js";
 import { homeItem, needsCount, WORKER_STATES, workerStates } from "./inbox.js";
 import { closeMentions, setRecipient } from "./mention.js";
@@ -480,6 +480,7 @@ export function showExternal(item) {
   state.selected = item.id;
   // With the setting on, a reload shows it again (found by its id when it is in neither list).
   if (othersOn()) localStorage.setItem("cos.selected", item.id);
+  noteView();
   showDraft(item.id);
   setLayout(false);
   renderSidebar();

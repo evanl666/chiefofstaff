@@ -3,7 +3,7 @@
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
 import { $, api, blobLive, blobUrl, el, foldable, freshButton, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
-import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, otherItem, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
+import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
@@ -533,8 +533,8 @@ export function setLayout(home) {
   if (home) showHomeTab(state.homeTab);
 }
 // `task`: the conversation opens at that task's latest report (or what it was given), not at
-// its end: the worker may have gone on to other work since.
-export async function select(sessionId, { task = "" } = {}) {
+// its end: the worker may have gone on to other work since. `instead`: see noteView.
+export async function select(sessionId, { task = "", instead = "" } = {}) {
   if (!sessionId) return;
   // A team's view (E130): what its workers told and asked each other.
   if (String(sessionId).startsWith(TEAM)) {
@@ -553,8 +553,9 @@ export async function select(sessionId, { task = "" } = {}) {
   // A worker chosen with @ is for messages sent from Home.
   if (sessionId !== HOME) setRecipient(null);
   if (sessionId !== HOME && !byId(sessionId)) {
-    // One of the owner's other Copilot sessions (with the setting on): its view.
-    const other = otherItem(sessionId);
+    // One of the owner's other Copilot sessions: its view (with the setting off, as the
+    // sidebar's list has it).
+    const other = othersOn() ? otherItem(sessionId) : state.external.find((item) => item.id === sessionId);
     if (other) {
       showExternal(other);
       return;
@@ -562,12 +563,14 @@ export async function select(sessionId, { task = "" } = {}) {
     try {
       state.viewing = await api(`/api/sessions/${sessionId}`);
     } catch {
-      await select(HOME);
+      // Gone since: Home in its place (Back in the tab's history to it, say).
+      await select(HOME, { instead: sessionId });
       return;
     }
   }
   state.selected = sessionId;
   localStorage.setItem("cos.selected", sessionId);
+  noteView(instead);
   showDraft(sessionId);
   setLayout(sessionId === HOME);
   renderSidebar();
@@ -877,11 +880,12 @@ async function showTaskInTimeline(taskId) {
   void node.offsetWidth;  // Restarts the highlight.
   node.classList.add("flash");
 }
-export function scrollToBottom(force = false) {
+const nearEnd = () => {
   const scroller = $("#scroller");
-  if (force || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160) {
-    scroller.scrollTop = scroller.scrollHeight;
-  }
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+};
+export function scrollToBottom(force = false) {
+  if (force || nearEnd()) $("#scroller").scrollTop = $("#scroller").scrollHeight;
 }
 // An attached file, from a blob: address of this page (dom.js blobUrl), never one with the key:
 // an image shows once near the screen and opens full size; another file downloads on a click.
@@ -1912,6 +1916,9 @@ export function dropSending(clientId) {
 const watchLine = (message) => (message.kind === "notice" && message.meta?.settings === "connections") || (message.kind === "update" && Boolean(message.meta?.watch));
 export function appendMessages(messages) {
   const timeline = $("#timeline");
+  // At its end before what came is added, the chat stays there after (bug bash D5: an answer
+  // taller than "near the end" was left below the fold).
+  const following = nearEnd();
   timeline.querySelector(".empty:not(#home-welcome)")?.remove();
   timeline.querySelector(".working-line")?.remove();
   timeline.querySelector(":scope > .tab-empty")?.remove();
@@ -1951,7 +1958,7 @@ export function appendMessages(messages) {
   showDeliveries();
   refreshFolds();
   updateWorkerTabs();
-  scrollToBottom();
+  scrollToBottom(following);
   followAnchor();
 }
 // One message at the end of `container`: a step (or narration) joins the fold before it; on

@@ -5,7 +5,7 @@ import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, S
 import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
 import { openFile } from "./files.js";
-import { byId, closedWorkers, DELIVERY_WORDS, forkOrigin, latestDelivery, loadState, ownerQuestions, pendingDrafts, sessions, state, tasks } from "./state.js";
+import { byId, closedWorkers, DELIVERY_WORDS, forkOrigin, keepOverRead, latestDelivery, loadState, ownerQuestions, pendingDrafts, sessions, state, tasks } from "./state.js";
 import { renderSidebar } from "./sidebar.js";
 import { continueWith, refreshChips, select } from "./session.js";
 import { focusDraft, focusQuestion, scheduleHome } from "./inbox.js";
@@ -186,7 +186,7 @@ export function taskItem(task, phase = phaseOf(task)) {
     key: `task:${task.id}:${task.status}:${phase.section}:${phase.marker}:${task.stopped ? 1 : 0}:${task.blocked ? 1 : 0}:${createsPr(task) ? 1 : 0}:${task.news?.at || ""}:${task.splittable ? 1 : 0}:${undoUntil(task) ? 1 : 0}${unknownRuns(task).map((url) => `:${url}`).join("")}${choosing(task, phase)}${keptKey(task)}${task.nudge_failed ? `:nudge-failed:${task.nudge_failed.at}` : ""}`,
     id: task.id,
     // For live rows the minute too: "6m" and "3m ago" move on by themselves.
-    version: `${task.updated_at}:${task.title}:${phase.why}:${meta.join("|")}:${help}:${task.read ? 1 : 0}:${worker?.status || ""}:${worker?.activity || ""}:${worker?.step || ""}:${worker?.step_since || ""}:${worker?.turn_task || ""}:${worker?.background ? 1 : 0}:${worker?.display_title || ""}:${task.credits}${task.agent ? `/${task.tokens}` : ""}:${task.runs}:${JSON.stringify(task.receipts?.prs || null)}:${task.status === "review" ? JSON.stringify(task.receipts || null) : ""}:${live ? `${Math.floor(Date.now() / 60000)}:${queuedKey()}` : ""}:${waitsOnOwner(task, worker)}:${(task.watching || []).join(",")}:${(task.watch_failing || []).join(",")}:${(task.watch_unreadable || []).join(",")}:${JSON.stringify(task.watch_failing_why || null)}:${JSON.stringify(task.check_back || null)}:${task.nudged_at || ""}:${JSON.stringify(task.receipts?.changed || null)}:${JSON.stringify(made)}:${JSON.stringify(asked)}:${deliveryKey(task)}:${earlierResults(task).length}${task.progress_updates?.length ? `:${keptWords(task.progress_updates).map((item) => item.at).join(",")}` : ""}${task.shepherd ? `:${task.shepherd.line}|${task.shepherd.accept_note}|${task.shepherd.url}` : ""}${task.texts_key ? ":cut" : ""}`,
+    version: `${task.updated_at}:${task.title}:${phase.why}:${meta.join("|")}:${help}:${task.read ? 1 : 0}:${worker?.status || ""}:${worker?.activity || ""}:${worker?.step || ""}:${worker?.step_since || ""}:${worker?.turn_task || ""}:${worker?.background ? 1 : 0}:${worker?.display_title || ""}:${task.credits}${task.agent ? `/${task.tokens}` : ""}:${task.runs}:${JSON.stringify(task.receipts?.prs || null)}:${task.status === "review" ? JSON.stringify(task.receipts || null) : ""}:${live ? `${Math.floor(Date.now() / 60000)}:${queuedKey()}` : ""}:${waitsOnOwner(task, worker)}:${(task.watching || []).join(",")}:${(task.watch_failing || []).join(",")}:${(task.watch_unreadable || []).join(",")}:${JSON.stringify(task.watch_failing_why || null)}:${JSON.stringify(task.check_back || null)}:${task.nudged_at || ""}:${JSON.stringify(task.receipts?.changed || null)}:${JSON.stringify(made)}:${JSON.stringify(asked)}:${deliveryKey(task)}:${earlierResults(task).length}${task.progress_updates?.length ? `:${keptWords(task.progress_updates).map((item) => item.at).join(",")}` : ""}${task.shepherd ? `:${task.shepherd.line}|${task.shepherd.accept_note}|${task.shepherd.url}` : ""}${task.texts_key ? ":cut" : ""}${task.report_only ? ":report-only" : ""}`,
     build: () => taskCard(task, phase),
     refresh: (node) => refreshTaskCard(node, task, phase),
   };
@@ -202,8 +202,11 @@ const queuedKey = () => `${sessions().filter(busy).length}/${state.snapshot.sett
 // A row's whole card (its body, receipts, report) is drawn once it is shown, and only then: a
 // folded row has its own short lines instead, never both (so nothing on it is there twice).
 const whole = (node, phase) => !isRow(phase) || node.classList.contains("unfolded");
+// A card kept while only its text changed is drawn again (unfolded, say) from its task as the
+// page has it now, not as it was when the card was made (qa8: an Undo's later news left out).
+const newest = (task) => tasks().find((item) => item.id === task.id) || task;
 function refreshTaskCard(node, task, phase) {
-  node.redraw = () => refreshTaskCard(node, task, phase);
+  node.redraw = () => refreshTaskCard(node, newest(task), phase);
   const shown = whole(node, phase);
   const title = node.querySelector(".head .title");
   title.textContent = task.title;
@@ -452,7 +455,7 @@ function taskCard(task, phase = phaseOf(task)) {
     node.querySelector(":scope > .head .title")?.focus();
   }
   const shown = !row || unfolded.has(task.id);
-  node.redraw = () => refreshTaskCard(node, task, phase);
+  node.redraw = () => refreshTaskCard(node, newest(task), phase);
   if (row) {
     if (!shown) node.append(rowLine(task, worker, phase));
     const asked = askedBlock(task, node, phase);
@@ -1645,13 +1648,19 @@ function showCopy(text) {
 // again): it does not set that back (bug E90). What is pushed comes in order, and always holds.
 export function upsertTask(task, reply = false) {
   if (!state.snapshot) return;
-  const held = tasks().find((item) => item.id === task.id);
-  if (reply && held?.updated_at && task.updated_at && task.updated_at < held.updated_at) return;
+  if (!placeTask(task, reply)) return;
+  // Kept over a read of the whole state answered before it (one newer than it is left).
+  keepOverRead(() => placeTask(task, true));
   if (!reply) nudgeFailed(task);
-  const list = tasks().filter((item) => item.id !== task.id);
-  list.push(task);
-  state.snapshot.tasks = list;
   scheduleHome();
   renderSidebar();
   refreshChips();
+}
+function placeTask(task, reply) {
+  const held = tasks().find((item) => item.id === task.id);
+  if (reply && held?.updated_at && task.updated_at && task.updated_at < held.updated_at) return false;
+  const list = tasks().filter((item) => item.id !== task.id);
+  list.push(task);
+  state.snapshot.tasks = list;
+  return true;
 }

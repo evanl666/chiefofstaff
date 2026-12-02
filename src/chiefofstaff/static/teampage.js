@@ -11,7 +11,7 @@
 
 import { $, api, el, moreMenu, once, toast } from "./dom.js";
 import { clock, shorten } from "./text.js";
-import { applyDraft, byId, closedWorkers, HOME, loadState, ownerQuestions, pendingDrafts, state } from "./state.js";
+import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
 import { select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions, setRecipient } from "./mention.js";
@@ -39,6 +39,7 @@ export async function showTeam(teamId) {
   closeMentions();
   setRecipient(null);
   state.selected = TEAM + teamId;
+  noteView();
   setLayout(false);
   renderSidebar();
   $("#back-home").hidden = false;
@@ -108,8 +109,10 @@ export async function refreshTeam() {
   if (page !== view || state.selected !== TEAM + view.id) return;
   // Its id when it grew (a bridge made two groups one).
   if (data.team.id !== view.id) {
+    const was = TEAM + view.id;
     view.id = data.team.id;
     state.selected = TEAM + view.id;
+    noteView(was);
   }
   // Since you looked: from the look before this visit (another tab's, too), kept while here.
   if (view.since === null) view.since = data.team.looked || "";

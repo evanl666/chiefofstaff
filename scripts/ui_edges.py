@@ -6735,7 +6735,10 @@ async def main():
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
                           round_slack_threads, round_watch_templates,
-                          round_usage_plans, round_settings_after_save):  # fmt: skip
+                          round_usage_plans, round_settings_after_save, round_fresh_values,
+                          round_fresh_sessions, round_fresh_card, round_fresh_settings,
+                          round_kept_team_rows, round_chat_end_and_back,
+                          round_paused_rows, round_back_past_gone):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -17370,6 +17373,538 @@ async def round_settings_after_save(runtime, browser, failures: list[str]):
         store.save_settings(old)
         await runtime.settings_changed(current, old)
     log("Settings after a save: a state read older than the save does not take its place")
+
+
+@contextlib.asynccontextmanager
+async def held_reads(page, before: bool = True):
+    """The page's reads of the whole state held (deterministic, as a loaded machine has them now
+    and then): with `before`, the first is answered as the server has it now, but only once
+    `release` is set; every later one waits (nothing newer comes meanwhile) until the end."""
+    stale: list = []
+    later: list = []
+    release = asyncio.Event()
+
+    async def hold(route):
+        if route.request.method != "GET":
+            await route.continue_()
+            return
+        if before and not stale:
+            answer = await route.fetch()
+            stale.append(answer)
+            await release.wait()
+            await route.fulfill(response=answer)
+            return
+        later.append(route)
+
+    await page.route("**/api/state", hold)
+    try:
+        yield SimpleNamespace(stale=stale, later=later, release=release)
+    finally:
+        release.set()
+        await page.unroute("**/api/state")
+        for route in later:
+            with contextlib.suppress(Exception):
+                await route.continue_()
+
+
+async def stale_read(runtime, held) -> None:
+    """A state event: the page reads the state, held, as the server has it now."""
+    runtime.publish_state()
+    for _ in range(200):
+        if held.stale:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no state read was made")
+
+
+async def fresh_started(runtime, title: str) -> str:
+    router = runtime.store.get("router_id")
+    runtime.store.save_settings(runtime.store.settings().model_copy(update={"max_workers": 1000}))
+    result = await call_tool(runtime, "spawn_worker", router, title=title, instructions=title,
+                             why_new="test")  # fmt: skip
+    await settle(runtime)
+    return json.loads(result.text_result_for_llm)["session_id"]
+
+
+async def fresh_accepted(runtime, title: str) -> dict:
+    """A report accepted for the owner once read (settle_reports), its line under Handled for
+    you with Undo."""
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="Read it.")
+    await settle(runtime)
+    task = runtime.tasks.current(worker)
+    for _ in range(600):  # Its checkouts read (in the background; slow on a loaded machine).
+        if runtime.task_actions.informational(runtime.tasks.get(task["id"])):
+            break
+        await asyncio.sleep(0.1)
+    runtime.task_actions.mark_read(task["id"])
+    runtime.task_actions.settle_reports(datetime.now(UTC) + timedelta(minutes=11))
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+    runtime.publish_state()
+    return task
+
+
+async def fresh_home(browser):
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda note: errors.append(note.text) if note.type == "error" else None)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    return context, page, errors
+
+
+async def round_fresh_values(runtime, browser, failures: list[str]):
+    """0.1.64's final gate (also v0.1.63): an Undo of a report accepted for the owner, while a
+    read of the whole state asked for before it was on its way: that read, answered late, put
+    the task back as accepted (its card gone from Needs you; its report, opened, said it would
+    be accepted), and nothing read the state after it. What the page heard after it asked wins
+    now."""
+    task = await fresh_accepted(runtime, "Fresh compare the queues")
+    context, page, errors = await fresh_home(browser)
+    handled = page.locator("#needs details.handled")
+    await handled.locator("summary").click()
+    line = handled.locator("li", has_text="Fresh compare the queues")
+    back = page.locator("#needs .card.task", has_text="Fresh compare the queues")
+    async with held_reads(page) as held:
+        await stale_read(runtime, held)
+        await line.get_by_role("button", name="Undo").click()
+        await expect(page.locator(".toast", has_text="Fresh compare the queues")).to_be_visible()
+        await expect(back).to_be_visible()
+        held.release.set()  # The read from before the Undo lands now.
+        await page.wait_for_timeout(800)
+        await expect(back).to_be_visible()
+        await back.locator(":scope > .head .title").click()
+        await expect(back.locator(".report")).to_have_count(1)
+        await expect(back.locator(".report .settles")).to_have_count(0)
+    # (Its line under Handled for you: as the next read has it.)
+    await expect(line).to_contain_text("(undone)", timeout=10000)
+    assert runtime.tasks.get(task["id"])["status"] == "review"
+    assert not errors, errors
+    await context.close()
+    runtime.task_actions.accept(task["id"])
+    log("an Undo while an older read of the state was on its way: the result waits for you")
+
+
+async def round_fresh_sessions(runtime, browser, failures: list[str]):
+    """As round_fresh_values, for a worker closed and a card settled while an older read of the
+    whole state was on its way: they stay so when it lands."""
+    store = runtime.store
+    closing = await fresh_started(runtime, "Fresh tidy the notes")
+    drafted = store.create_draft(closing, "reply", {"to": "Maya", "where": "email"}, "Friday.")
+    runtime.bus.publish("draft", store.draft(drafted["id"]))
+    context, page, errors = await fresh_home(browser)
+    worker_row = page.locator(f'#sidebar button.item[data-id="{closing}"]')
+    card = page.locator(f'#needs .card.draft[data-id="{drafted["id"]}"]')
+    await expect(worker_row).to_be_visible()
+    await expect(card).to_be_visible()
+    async with held_reads(page) as held:
+        await stale_read(runtime, held)
+        store.update_draft(drafted["id"], status="expired", outcome="Settled elsewhere.")
+        runtime.bus.publish("draft", store.draft(drafted["id"]))
+        await runtime.workers.close(closing, by="you")
+        await expect(worker_row).to_have_count(0)
+        await expect(card).to_have_count(0)
+        held.release.set()
+        await page.wait_for_timeout(800)
+        await expect(worker_row).to_have_count(0)
+        await expect(card).to_have_count(0)
+    assert not errors, errors
+    await context.close()
+    log("a worker closed, a card settled, while an older read was on its way: they stay so")
+
+
+async def round_fresh_card(runtime, browser, failures: list[str]):
+    """0.1.64's final gate, round_qa8_approvals on a loaded machine: an Undo's two task events
+    drawn one by one (the result to accept, then that it is the owner's to accept, the same
+    update time): its card, made from the first and kept as the second came, opened as the
+    first ("accepted for you a few minutes after you've read it"), until the page was reloaded.
+    A card kept opens as its task is now."""
+    task = await fresh_accepted(runtime, "Fresh compare the caches")
+    context, page, errors = await fresh_home(browser)
+    handled = page.locator("#needs details.handled")
+    await handled.locator("summary").click()
+    publish = runtime.bus.publish
+    spaced = [0.0]
+
+    def apart(kind, data=None):
+        if kind not in ("task", "state"):
+            publish(kind, data)
+            return
+        spaced[0] += 0.4
+        asyncio.get_running_loop().call_later(spaced[0], publish, kind, data)
+
+    runtime.bus.publish = apart
+    try:
+        line = handled.locator("li", has_text="Fresh compare the caches")
+        await line.get_by_role("button", name="Undo").click()
+        await expect(line).to_contain_text("(undone)", timeout=10000)
+        await page.wait_for_timeout(int(spaced[0] * 1000) + 1000)
+    finally:
+        runtime.bus.publish = publish
+    assert spaced[0] >= 0.8, spaced  # (Its two task events, apart.)
+    back = page.locator("#needs .card.task", has_text="Fresh compare the caches")
+    await back.locator(":scope > .head .title").click()
+    await expect(back.locator(".report")).to_have_count(1)
+    await expect(back.locator(".report .settles")).to_have_count(0)
+    assert not errors, errors
+    await context.close()
+    runtime.task_actions.accept(task["id"])
+    log("a card kept as its task changed opens as the task is now")
+
+
+async def round_fresh_settings(runtime, browser, failures: list[str]):
+    """0.1.64's final gate, round_roles (also v0.1.63): saved while the state that says so was on
+    its way, and Settings → Agents & models opened meanwhile: the Router's menu kept the agent
+    it had (drawn once, from the state the page had). Once that state lands, its menus say what
+    is saved; what the owner changed there stays."""
+    from chiefofstaff import agents
+
+    store = runtime.store
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    store.delete("agentlimit:codex")
+    try:
+        await agents_saved(runtime, {"codex": {"enabled": True}})
+        context, page, errors, _ = await agents_page(browser, "light")
+        async with held_reads(page, before=False):
+            await agents_saved(runtime, {"roles": {"router": "codex"}})
+            assert agents.role_agent(store, "router") == "codex"
+            group = await open_agents(page)
+            choose = group.locator("select[name=work_router_agent]")
+            await expect(choose).to_have_value("copilot")  # (As the page knows it yet.)
+        await expect(choose).to_have_value("codex", timeout=10000)
+        await expect(choose).to_have_attribute("data-saved", "codex")
+        # Changed here, it stays as the owner put it while the state changes again.
+        await choose.select_option("copilot")
+        await agents_saved(runtime, {"roles": {"watchdog": "codex"}})
+        await expect(group.locator("select[name=work_watchdog_agent]")).to_have_value(
+            "codex", timeout=10000
+        )
+        await expect(choose).to_have_value("copilot")
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(page.locator("#settings-dialog")).to_be_hidden()
+        assert agents.role_agent(store, "router") == "copilot"
+        assert agents.role_agent(store, "watchdog") == "codex"
+        assert not errors, errors
+        await context.close()
+    finally:
+        await agents_saved(runtime, {"codex": {"enabled": False}})
+        codex_off_path(folder)
+    log("Settings open: what was saved meanwhile, its menus say; what the owner changed stays")
+
+
+async def round_kept_team_rows(runtime, browser, failures: list[str]):
+    """0.1.64's gate, round_teams_v2 under load (also v0.1.63): a team's row was made anew at
+    every change of one of its parts' tasks, so a click on it or on its Dismiss while it
+    changed was lost (pressed on the row that went, let go on the new one). Kept now, drawn
+    again in place: a press across a change still opens the team, or dismisses it."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+    done_goal = "Fresh: the release notes and the blog post, together"
+    teams_scene.owner_request(runtime, done_goal)
+    notes, notes_task = await teams_scene.spawned(runtime, "Fresh release notes")
+    post, post_task = await teams_scene.spawned(runtime, "Fresh blog post", works_with=[notes_task])
+    for worker, task in ((notes, notes_task), (post, post_task)):
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+    busy_goal = "Fresh: the export API and its page, side by side"
+    teams_scene.owner_request(runtime, busy_goal)
+    _, api_task = await teams_scene.spawned(runtime, "Fresh export API")
+    _, page_task = await teams_scene.spawned(runtime, "Fresh export page", works_with=[api_task])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    teams = runtime.snapshot()["teams"]
+
+    def team_of(task_id: str) -> dict:
+        return next(t for t in teams if any(task_id in m["tasks"] for m in t["members"]))
+
+    done, busy = team_of(notes_task)["id"], team_of(api_task)["id"]
+    busy_goal = team_of(api_task)["goal"]
+    context, page, errors = await fresh_home(browser)
+    wrap = page.locator(f'#tasks-teams .team2-wrap:has(.team2-row[data-team="{done}"])')
+    dismiss = wrap.locator(".dismiss")
+    await expect(dismiss).to_be_visible(timeout=15000)
+    await wrap.evaluate("node => { node.dataset.drawn = 'before'; }")
+    await dismiss.evaluate("node => { node.dataset.probe = 'kept'; }")
+
+    async def changed(task_id: str, words: str, team: str):
+        """A part's task changes (its news): its team's row is drawn again."""
+        selector = f'#tasks-teams .team2-wrap:has(.team2-row[data-team="{team}"])'
+        drawn = await page.locator(selector).evaluate(
+            "node => node.dataset.version || node.dataset.key"
+        )
+        runtime.tasks.update(task_id, progress=words)
+        await page.wait_for_function(
+            """([selector, drawn]) => {
+                const node = document.querySelector(selector);
+                return !node || (node.dataset.version || node.dataset.key) !== drawn;
+            }""",
+            arg=[selector, drawn],
+        )
+
+    await changed(post_task, "Fresh: a link to the post added.", done)
+    # The same row, the same Dismiss, drawn again in place.
+    await expect(wrap.locator('.dismiss[data-probe="kept"]')).to_have_count(1)
+    # A press across a change: it dismisses (the team goes to Past teams). (In sight: earlier
+    # rounds' rows may have put it below the fold.)
+    await dismiss.scroll_into_view_if_needed()
+    box = await dismiss.bounding_box()
+    await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    await page.mouse.down()
+    await changed(notes_task, "Fresh: the notes are linked from the post.", done)
+    await page.mouse.up()
+    await expect(wrap).to_have_count(0, timeout=10000)
+    # A team at work: its row, pressed across a change, opens its page.
+    busy_wrap = page.locator(f'#tasks-teams .team2-wrap:has(.team2-row[data-team="{busy}"])')
+    row = busy_wrap.locator(".team2-row")
+    await expect(row).to_be_visible()
+    await row.scroll_into_view_if_needed()
+    box = await row.bounding_box()
+    await page.mouse.move(box["x"] + 40, box["y"] + box["height"] / 2)
+    await page.mouse.down()
+    await changed(api_task, "Fresh: the endpoint answers.", busy)
+    await page.mouse.up()
+    await expect(page.locator("#session-title")).to_have_text(busy_goal, timeout=10000)
+    assert not errors, errors
+    await context.close()
+    for task in (api_task, page_task):
+        runtime.tasks.move(task, "cancelled")
+    runtime.publish_state()
+    log("a team's row kept while it changes: a press across a change opens it, or dismisses it")
+
+
+TO_END = (
+    "() => { const box = document.querySelector('#scroller');"
+    " return box.scrollHeight - box.scrollTop - box.clientHeight; }"
+)
+
+
+async def round_chat_end_and_back(runtime, browser, failures: list[str]):
+    """The launch bug bash: D5, a Router answer taller than "near the end" (160 px) that came
+    while the owner was at the end of the chat was left below the fold (measured after it was
+    added); the chat stays at its end now, and stays where the owner scrolled to otherwise. D7,
+    the browser's Back in a worker's chat left Chief of Staff (no view was a step of the tab's
+    history): Back goes Home, Forward to the chat again; a page opened at a chat goes Home on
+    Back too."""
+    store = runtime.store
+    router = store.get("router_id")
+    for index in range(30):
+        runtime.add_message(router, "assistant", f"Fresh line {index} of what came before.")
+    worker = await fresh_started(runtime, "Fresh back to Home")
+    context, page, errors = await fresh_home(browser)
+    await page.wait_for_function(f"() => ({TO_END})() <= 2")
+    tips = "Twelve tips for good code reviews:\n\n" + "\n".join(
+        f"{index}. Tip {index}: read the change once for what it does, then for how."
+        for index in range(1, 13)
+    )
+    runtime.add_message(router, "assistant", tips)
+    answer = page.locator("#timeline .msg", has_text="Tip 12: read the change")
+    await expect(answer).to_be_visible()
+    assert (await answer.bounding_box())["height"] > 160
+    await page.wait_for_timeout(300)
+    left = await page.evaluate(TO_END)
+    assert left <= 2, f"the chat stops {left}px above its end"
+    # Scrolled up: one more comes, the view stays where the owner is.
+    await page.locator("#scroller").evaluate("box => { box.scrollTop = 0; }")
+    await page.wait_for_timeout(100)
+    runtime.add_message(router, "assistant", tips.replace("Twelve", "Twelve more"))
+    await expect(page.locator("#timeline .msg", has_text="Twelve more tips")).to_have_count(1)
+    await page.wait_for_timeout(300)
+    assert await page.locator("#scroller").evaluate("box => box.scrollTop") == 0
+    log("D5: a long answer that comes at the chat's end shows; scrolled up, the view stays")
+
+    item = page.locator(f'#session-list .item[data-id="{worker}"]')
+    await item.click()
+    await expect(page.locator("#session-title")).to_have_text("Fresh back to Home")
+    await page.go_back()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    assert page.url.startswith(BASE), page.url
+    await page.go_forward()
+    await expect(page.locator(f'#session-list .item.selected[data-id="{worker}"]')).to_be_visible()
+    await expect(page.locator("#session-title")).to_have_text("Fresh back to Home")
+    assert not errors, errors
+    await context.close()
+    # Opened at a chat (the one shown last): Back goes Home.
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.add_init_script(f"localStorage.setItem('cos.selected', '{worker}')")
+    page = await context.new_page()
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator("#session-title")).to_have_text("Fresh back to Home", timeout=15000)
+    await page.go_back()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    await context.close()
+    log("D7: Back from a worker's chat goes Home, Forward back to it")
+
+
+async def round_paused_rows(runtime, browser, failures: list[str]):
+    """The launch bug bash, SET-07 (also v0.1.63): with Pause watching saved, Settings →
+    Connections still said Slack "Watching · checked just now" and Watches "1 on · scanned …"
+    with Scan now. What it pauses says Paused (the server's state as the page reads it)."""
+    from chiefofstaff.models import Watch
+
+    at = now()
+    watch = Watch(what="Fresh: mail from Acme legal").model_dump()
+    on = {
+        "settings": {"slack_enabled": True, "github_enabled": True, "github_repos": ["acme/app"],
+                     "away_notify": True, "watches": [watch]},
+        "slack": {"connected": True, "token_saved": True, "error": "", "last_checked": at},
+        "github": {"connected": True, "error": "", "last_checked": at},
+        "connector": {"scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
+                      "connection_needed": None, "scanning": False},
+    }  # fmt: skip
+    for paused, words in (
+        (False, ["Watching · checked just now", "Watching 1 repository · checked just now",
+                 "1 on · scanned just now · 0 found", "On"]),
+        (True, ["Paused", "Paused · 1 repository", "1 on · paused", "Paused"]),
+    ):  # fmt: skip
+        context = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        extra = {**on, "settings": {**on["settings"], "paused": paused}}
+        await patch_state(page, {}, extra)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        await page.locator("#settings-button").click()
+        await page.locator("#settings-tabs [data-tab=connections]").click()
+        for key, said in zip(("slack", "github", "watches", "away"), words, strict=True):
+            await expect(page.locator(f".conn[data-conn={key}] .state")).to_have_text(said)
+        scan = page.locator(".conn[data-conn=watches] .conn-act")
+        await (expect(scan).to_be_hidden() if paused else expect(scan).to_have_text("Scan now"))
+        assert not errors, errors
+        await context.close()
+    log("SET-07: Pause watching saved, Connections says Paused (Slack, GitHub, Watches, away)")
+
+
+async def round_back_past_gone(runtime, browser, failures: list[str]):
+    """fix-page's review (D7): Back that landed on a view that can't be shown again (a session
+    gone since, another Copilot session once Other sessions is off) fell back to Home by adding
+    a step: every Back after it landed there again, and the tab never got past it (nor after a
+    reload there). The step names Home instead now: history stays as long, and Back goes on to
+    where the tab came from. Another Copilot session opened with the setting off (as before it
+    existed) is shown again on Back."""
+    store = runtime.store
+    client = runtime.backend
+    was = store.settings().other_sessions
+    client.home = store.directory / "copilot-home"
+    outside = finished(client, "Fresh: notes from another session", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+
+    def delete(worker: str):
+        """Gone from Chief of Staff's data (as a session that failed to be adopted is)."""
+        for table in ("messages", "tasks", "sessions"):
+            column = "id" if table == "sessions" else "session_id"
+            store.execute(f"DELETE FROM {table} WHERE {column}=?", (worker,))  # noqa: S608
+        runtime.publish_state()
+
+    async def steps(page) -> int:
+        return await page.evaluate("history.length")
+
+    async def back_out(page, most: int = 6) -> int:
+        """Back until the page is no longer Chief of Staff's: how many it took (0: never)."""
+        for count in range(1, most + 1):
+            await page.go_back()
+            await page.wait_for_timeout(300)
+            if not page.url.startswith(BASE):
+                return count
+        return 0
+
+    try:
+        await others_setting(runtime, False)
+        first = await fresh_started(runtime, "Fresh: gone after a while")
+        again = await fresh_started(runtime, "Fresh: gone, then reloaded")
+        shown = await fresh_started(runtime, "Fresh: gone while shown")
+        context, page, _ = await fresh_home(browser)
+        home = page.locator(".home-item.selected")
+        title = page.locator("#session-title")
+        # A chat, Home, then the chat's session gone: Back leaves it behind.
+        await page.locator(f'#session-list .item[data-id="{first}"]').click()
+        await expect(title).to_have_text("Fresh: gone after a while")
+        await page.locator(".home-item").click()
+        await expect(home).to_be_visible()
+        before = await steps(page)
+        delete(first)
+        await expect(page.locator(f'#session-list .item[data-id="{first}"]')).to_have_count(0)
+        took = await back_out(page)
+        assert took, "Back never got past the session gone"
+        assert await steps(page) == before, (before, await steps(page))
+        await context.close()
+        # Gone while shown: Home in its place, no step more.
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        await page.locator(f'#session-list .item[data-id="{shown}"]').click()
+        await expect(title).to_have_text("Fresh: gone while shown")
+        before = await steps(page)
+        delete(shown)
+        await expect(home).to_be_visible(timeout=10000)
+        assert await steps(page) == before, (before, await steps(page))
+        assert await back_out(page), "Back never got past the session gone"
+        await context.close()
+        # Reloaded on a chat whose session is gone, the page not told yet (its read of the
+        # state held): no step more, and Back goes on.
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        await page.locator(f'#session-list .item[data-id="{again}"]').click()
+        await expect(title).to_have_text("Fresh: gone, then reloaded")
+        before = await steps(page)
+        async with held_reads(page, before=False):
+            delete(again)
+            await page.wait_for_timeout(500)
+            await page.reload()
+        await expect(home).to_be_visible(timeout=15000)
+        assert page.url == f"{BASE}/", page.url
+        assert await steps(page) == before, (before, await steps(page))
+        assert await back_out(page), "Back never got past the session gone"
+        await context.close()
+        log("D7: Back past a view gone since (shown then, reloaded there) goes on; no step more")
+
+        # With Other sessions off (as before it existed): one opened from the list is shown
+        # again on Back.
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        await page.locator("#external > summary").click()
+        row = page.locator("#external-list button.item", has_text="Fresh: notes from another")
+        await row.click()
+        await expect(title).to_have_text("Fresh: notes from another session")
+        await page.locator(".home-item").click()
+        await expect(home).to_be_visible()
+        before = await steps(page)
+        await page.go_back()
+        await expect(title).to_have_text("Fresh: notes from another session")
+        await page.go_back()
+        await expect(home).to_be_visible()
+        assert await steps(page) == before, (before, await steps(page))
+        await context.close()
+
+        # The review's case: opened with Other sessions on, then the setting turned off.
+        await others_setting(runtime, True)
+        await runtime.workers.refresh_elsewhere()
+        context, page, _ = await fresh_home(browser)
+        home, title = page.locator(".home-item.selected"), page.locator("#session-title")
+        row = page.locator(f'#external-list button.item[data-id="{outside}"]')
+        await expect(row).to_be_visible(timeout=15000)
+        await row.click()
+        await expect(title).to_have_text("Fresh: notes from another session")
+        await page.locator(".home-item").click()
+        await expect(home).to_be_visible()
+        before = await steps(page)
+        await others_setting(runtime, False)
+        await page.wait_for_timeout(1000)
+        assert await back_out(page), "Back never got past it"
+        assert await steps(page) == before, (before, await steps(page))
+        await context.close()
+        log("D7: Back to another Copilot session, the setting off; and once it was turned off")
+    finally:
+        await others_setting(runtime, was)
+        client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+        await runtime.workers.refresh_elsewhere()
 
 
 if __name__ == "__main__":

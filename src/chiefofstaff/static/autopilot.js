@@ -4,7 +4,7 @@
 
 import { $, api, el, moreMenu, toast } from "./dom.js";
 import { clock } from "./text.js";
-import { HOME, state } from "./state.js";
+import { HOME, noteView, state } from "./state.js";
 import { select, setLayout } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions, setRecipient } from "./mention.js";
@@ -218,6 +218,7 @@ export async function showRecord({ run = "", entry = "" } = {}) {
   closeMentions();
   setRecipient(null);
   state.selected = RECORD;
+  noteView();
   setLayout(false);
   renderSidebar();
   $("#back-home").hidden = false;

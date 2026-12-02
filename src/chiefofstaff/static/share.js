@@ -369,7 +369,7 @@ function sharedRow(row, confirming = false, error = "") {
   const copy = el("button", { type: "button", class: "link", text: "Copy link", onclick: async () => toast((await copyText(row.link)) ? "Link copied." : row.link) });
   node.append(
     text(small, said ? [el("small", { class: "error", text: said })] : []),
-    said ? gist : null,
+    ...(said && gist ? [gist] : []),
     copy,
     el("button", { type: "button", class: "link danger-text", text: "Revoke…", onclick: () => redraw(true) }),
   );
