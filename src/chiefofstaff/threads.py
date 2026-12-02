@@ -42,7 +42,7 @@ def links(text: str) -> list[str]:
                 url = url[:-1]
             else:
                 break
-        if re.match(r"https?://[^/\s]+\.[^/\s]", url) and url not in found:
+        if (re.match(r"https?://[^/\s]+\.[^/\s]", url) or jira_issue(url)) and url not in found:
             found.append(url)
     return found
 
@@ -100,6 +100,83 @@ GOOGLE_DOC = re.compile(r"^https://docs\.google\.com/.*?/d/(?:e/)?([\w-]{6,})")
 SHARING = re.compile(
     r"^(usp|utm_\w+|ref|ref_src|fbclid|gclid|si|authuser|ouid|rtpof|sd)$", re.IGNORECASE
 )
+JIRA_PATH = re.compile(r"((?:/[\w-]+)*)/browse/([A-Z][A-Z0-9_]*-[1-9][0-9]*)/?$", re.ASCII)
+NOT_JIRA = (
+    "github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "docs.google.com",
+    "slack.com",
+    "notion.so",
+    "notion.site",
+    "quip.com",
+)
+TICKET_REFERENCE = re.compile(
+    r"(?:^|[.;]\s+)(?:see also\b|for (?:background|reference|example)\b|"
+    r"(?:references?|examples?|logs?|background|unrelated)\s*:)",
+    re.IGNORECASE,
+)
+
+
+def jira_issue(url: str) -> str:
+    """Canonical Jira issue link, not a search, board, wiki page, nested log or quoted URL.
+    Self-hosted Jira can run at the host root or under a context path (e.g. /tools/jira)."""
+    if "/browse/" not in url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").rstrip("."), parts.port
+    except ValueError:
+        return ""
+    if (
+        parts.scheme not in {"https", "http"}
+        or not re.fullmatch(r"[a-z0-9._:-]+", host, re.ASCII)
+        or parts.username is not None
+        or "\\" in url
+        or not (path := JIRA_PATH.fullmatch(parts.path))
+    ):
+        return ""
+    if any(host == site or host.endswith("." + site) for site in NOT_JIRA):
+        return ""
+    if "atlassian.net" in host and (not host.endswith(".atlassian.net") or path[1]):
+        return ""  # Cloud issues are at the tenant's root, not in a wiki or a lookalike host.
+    context = path[1].lower().split("/")
+    if (
+        host.startswith("confluence")
+        or (host.split(".")[0] in {"log", "logs"} and not host.endswith(".atlassian.net"))
+        or any(part in {"wiki", "confluence", "logs", "log"} for part in context)
+    ):
+        return ""
+    if path[1] and not (
+        "jira" in context or host.split(".")[0] in {"jira", "issues", "tickets", "tracker", "bugs"}
+    ):
+        return ""  # A browse route nested under some other application.
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != {"http": 80, "https": 443}[parts.scheme]:
+        netloc += f":{port}"
+    return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}"
+
+
+def assigned_tickets(text: str) -> dict[str, str]:
+    """Issue links in the task's instructions (not quoted examples, code or reference lists)."""
+    found = {}
+    if "/browse/" not in text:
+        return found
+    references = False
+    for raw in CODE_SPAN.sub(" ", FENCE.sub(" ", text)).splitlines():
+        line = raw.strip()
+        if not line:
+            references = False
+        if references or line.startswith(">"):
+            continue
+        if ref := TICKET_REFERENCE.search(line):
+            references = not line[ref.end() :].strip(" :")
+            line = line[: ref.start()]
+        names = named_links(line)
+        for url in links(line):
+            if issue := jira_issue(url):
+                found[issue] = names.get(url) or found.get(issue, "")
+    return found
 
 
 def link_key(url: str) -> str:
