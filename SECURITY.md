@@ -234,20 +234,20 @@ Off by default; you tick it in Settings, then turn it on for a set time.
 
 ## Share links
 
-*Share…* on a finished card makes a link that works for 1, 7 or 30 days. Nothing is shared until
-you click *Create link*.
+*Share…* on a finished card offers two self-contained links and a script-free HTML file.
+No account is required, and no card is uploaded.
 
 - **What:** the card as its preview shows it, by an allow-list (title, result, checks and
   criteria, change counts, its PRs), never the conversation, the changes, cost or paths on your
   computer. Tokens, keys, passwords, internal addresses, Slack links and email addresses are
-  marked, and *Create link* waits until you remove or keep each one.
-- **Where:** a secret gist of your own GitHub account holding only ciphertext (AES-256-GCM, a
-  fresh key per link, the expiry inside). The key is only in the link's `#` fragment, which
-  browsers never send to a server: GitHub never sees the card.
-- **The viewer** (`site/`, on GitHub Pages) is a static page that decrypts in the browser, with a
-  strict Content-Security-Policy, no cookies, storage, analytics or third-party code.
-- **Ending:** *Revoke* deletes the gist and the link stops working at once; at expiry Chief of
-  Staff deletes it too. What people already saw or copied can't be taken back.
+  marked, and every export waits until you remove or keep each one.
+- **Where:** the link contains a compressed copy in its fragment. It is not secret or encrypted:
+  clipboard, browser history and anyone you send it to may keep it. Dates do not impose an expiry.
+- **The viewer** is a fixed document in the offline link, or served from `/s/` on loopback.
+  It reads bounded data as text and cannot make network requests. It has no launch key and never
+  stores anything. Home accepts the exact offline container, not arbitrary HTML or script.
+- **Sender not verified:** the report and its checks are the sender's assertions. Only old
+  gist-backed links have a GitHub owner, an encrypted expiry and revocation by gist deletion.
 - **Opening one here:** a share link pasted alone on Home is opened by Chief of Staff itself,
   never by a session; the card is someone else's words and reaches the Router only if you start
   a task from it, marked untrusted.
@@ -264,7 +264,7 @@ plus each agent's own session storage. What leaves, and only to where you alread
 - your code and prompts, to the coding agents you use (Copilot, Codex, Claude Code), under their
   terms;
 - Slack and GitHub, reached with your own sign-ins;
-- a share link you make, encrypted before it leaves (its key only in the link);
+- reading or revoking an older gist-backed share link; new links need no remote service;
 - its one request of its own: a daily read of its public PyPI page for a newer version, which
   sends nothing about you (Settings → General → More turns it off).
 

@@ -141,7 +141,7 @@ export async function api(path, { method = "GET", body } = {}) {
     // a session Copilot can't reopen, which a fresh one can go on for (freshButton).
     // `changed`: what it was about changed since the page showed it (Share…'s preview).
     // `answered`: the server said no (not a connection cut off before its answer).
-    throw Object.assign(new Error(errorText(data, response.status)), { fields, anyway: data.anyway || "", fresh: data.fresh || "", changed: Boolean(data.changed), answered: true });
+    throw Object.assign(new Error(errorText(data, response.status)), { fields, status: response.status, anyway: data.anyway || "", fresh: data.fresh || "", changed: Boolean(data.changed), answered: true });
   }
   if (method !== "GET" && data && typeof data === "object" && "settings" in data) written += 1;
   return data;

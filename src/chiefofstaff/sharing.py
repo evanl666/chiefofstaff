@@ -45,6 +45,7 @@ VERDICTS = frozenset({"verified", "partial", "unverified", "failed"})
 CRITERION_STATES = frozenset({"verified", "claimed", "contradicted", "not_met", "not_checked"})
 OUTCOMES = frozenset({"passed", "failed", "running", "none"})
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+LAUNCH_KEY = re.compile(r"https?://(?:127\.0\.0\.1|localhost):[0-9]+/#token=([A-Za-z0-9_-]+)")
 
 
 class DamagedError(ValueError):
@@ -151,6 +152,10 @@ def parse_link(text: str) -> dict | None:
     """A link as pasted (the whole address, or its fragment): {gist_id, key, expires_hint},
     {"newer": True} for a later format, or None."""
     value = (text or "").strip()
+    if len(value) > 400:
+        return None
+    if "#" in value and not value.startswith((VIEWER + "#", "#")):
+        return None
     fragment = value.split("#", 1)[1] if "#" in value else value
     found = FRAGMENT.fullmatch(fragment)
     if not found:
@@ -159,13 +164,20 @@ def parse_link(text: str) -> dict | None:
         return {"newer": True} if int(found[1]) > VERSION else None
     hint = ""
     if found[4]:
-        hint = datetime.fromtimestamp(int(found[4], 36), UTC).isoformat()
+        try:
+            hint = datetime.fromtimestamp(int(found[4], 36), UTC).isoformat()
+        except (OverflowError, OSError, ValueError):
+            return None
     return {"gist_id": found[2], "key": found[3], "expires_hint": hint}
 
 
 def link_alone(text: str) -> str:
     """The share link a message is, when it is that and nothing else ("" otherwise)."""
+    from . import offline
+
     value = (text or "").strip()
+    if offline.candidate(value):
+        return value if offline.encoded(value) else ""
     return value if LINK.fullmatch(value) else ""
 
 
@@ -460,6 +472,13 @@ def strings(card: dict) -> Iterator[tuple[str, str, Callable[[str], None]]]:
         yield "Warnings", flag, setter(card["flags"], index)
     for pr in card.get("prs") or []:
         yield "PR", pr.get("title") or "", setter(pr, "title")
+
+
+def remove_launch_keys(card: dict, current: str):
+    """Unlike a scan hit, the app's credential (also a prior run's private URL) cannot be kept."""
+    for _, text, put in strings(card):
+        redacted = LAUNCH_KEY.sub(REMOVED, text)
+        put(redacted.replace(current, REMOVED) if current else redacted)
 
 
 # Paths on this computer, shortened (a note in the preview, not a question): one inside a

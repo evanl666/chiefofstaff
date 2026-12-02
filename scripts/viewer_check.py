@@ -3,8 +3,8 @@ show, under its own Content-Security-Policy and Trusted Types, with no request b
 the gist (past GitHub's cache); hostile cards drawn as text; its keyboard order; and the format
 held to the same bytes by its WebCrypto and Chief's Python `cryptography`, both ways.
 
-GitHub's API is answered from fixtures (page.route); scripts/live_share.py runs it against a real
-secret gist. Screenshots at 1440, 800 and 390 px, light and dark, in browser-shots/viewer/.
+GitHub's API is answered from fixtures (page.route); no gist is created. Screenshots at 1440,
+800 and 390 px, light and dark, in browser-shots/viewer/.
 
     uv run --extra dev --with playwright python scripts/viewer_check.py [--site BUILT]
 

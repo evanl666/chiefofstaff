@@ -315,27 +315,26 @@ async def run(scheme: str):
             await page.click("#settings-cancel")
             log("Settings → Agents & models: the demo's Codex and Claude, ready and scripted")
 
-            # Share a result: the dialog says the link is the demo's, and the link opens here,
-            # pasted on Home (QA U6: a gist was promised, and the public viewer said revoked).
+            # Share a result without uploading anything; paste it on Home explicitly.
             finished = "Compare feature-flag services finished"
             line = page.locator("#timeline .event", has_text=finished).first
             await line.get_by_role("button", name="Share…").click()
             share = page.locator("dialog.share-dialog")
-            await expect(share).to_contain_text("nothing is uploaded")
+            await expect(share).to_contain_text("Nothing is uploaded")
             await expect(share).not_to_contain_text("secret gist of @")
             for keep in await share.get_by_role("button", name="Keep").all():
                 await keep.click()
-            await share.get_by_role("button", name="Create link").click()
-            await expect(share).to_contain_text("A demo link: nothing was uploaded")
+            await share.get_by_role("button", name="Create links").click()
+            await expect(share).to_contain_text("Nothing was uploaded")
             await expect(share).not_to_contain_text("deletes the gist")
-            link = await share.locator(".share-link input").input_value()
+            link = await share.get_by_role("textbox", name="Offline link").input_value()
             await share.get_by_role("button", name="Done", exact=True).click()
             await page.fill("#composer-input", link)
             await page.press("#composer-input", "Enter")
             await expect(page.locator("#timeline")).to_contain_text(
-                "Opened a card @you shared: Compare feature-flag services", timeout=10000
+                "Saved a shared card: Compare feature-flag services", timeout=10000
             )
-            log("shared a result: a demo link, said so, that opens here pasted on Home")
+            log("shared a result: an offline link saved on Home")
 
             # Long past the Slack reply, the watcher that follows Maya's DM reads it cleanly
             # (QA U3: "Slack: could not convert string to float" for the rest of the demo).

@@ -77,11 +77,11 @@ export function tooLong(text) {
   return count > MAX_CHARS ? `Too long: ${number(count)} characters, the limit is ${number(MAX_CHARS)}` : "";
 }
 // Near the limit, how much it holds; over it, by how much (sending is refused).
-export function showLength() {
+export function showLength(importing = false) {
   const node = $("#composer-count");
   const text = $("#composer-input").value.trim();
   const count = text.length >= NEAR_CHARS ? [...text].length : 0;
-  node.hidden = count < NEAR_CHARS;
+  node.hidden = count < NEAR_CHARS || importing;
   node.classList.toggle("over", count > MAX_CHARS);
   node.textContent = node.hidden ? "" : tooLong(text) || `${number(count)} of ${number(MAX_CHARS)} characters`;
 }

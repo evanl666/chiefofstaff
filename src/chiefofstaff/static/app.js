@@ -1,6 +1,6 @@
 // Chief of Staff's web UI: starts the page and wires its controls.
 
-import { $, api, closeMenus, closeOnBackdrop, FRESH_START, rememberKey, startFresh, submits, toast } from "./dom.js";
+import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, rememberKey, startFresh, submits, toast } from "./dom.js";
 import { byId, connectEvents, current, HOME, loadModels, loadState, markRead, othersOn, routerId, state, viewedId } from "./state.js";
 import { externalItem, bindSidebarToggle, loadExternal } from "./sidebar.js";
 import { agentModels, answerSending, appendMessages, chatAnchor, dropSending, followAnchor, forgetUnsent, noteUnsent, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending, unsentFor } from "./session.js";
@@ -13,7 +13,7 @@ import { bindSettings, openSettings, refreshUsageLink, showPlans, showUsage } fr
 import { bindSplitter } from "./splitter.js";
 import { bindStorage } from "./storage.js";
 import { watchFocus } from "./agentsetup.js";
-import { leaveOut, linkAlone, noteLink, openSharedLink, withCardBody } from "./share.js";
+import { confirmSave, leaveOut, linkAlone, noteLink, offlineCandidate, openSharedLink, withCardBody } from "./share.js";
 import { isTeamView } from "./team.js";
 import { tellTeam } from "./teampage.js";
 // Whether Other Copilot sessions are unfolded (kept with the setting on).
@@ -23,7 +23,7 @@ function bindUi() {
   const autosize = () => {
     input.style.height = "auto";
     input.style.height = `${input.scrollHeight}px`;
-    showLength();
+    showLength(state.selected === HOME && offlineCandidate(input.value.trim()));
   };
   input.addEventListener("input", () => {
     autosize();
@@ -43,6 +43,9 @@ function bindUi() {
     event.preventDefault();
     const text = input.value.trim();
     const sessionId = state.selected;
+    if (offlineCandidate(text) && (sessionId !== HOME || hasAttachments() || isTeamView())) {
+      return toast("Paste the shared link alone on Home to save a copy.", "error");
+    }
     if (isTeamView()) {
       // Tell the team (teampage.js): to the parts in its To line, only on this Send.
       if (!text) return;
@@ -298,7 +301,10 @@ function bindMenuKeys() {
   });
 }
 async function boot() {
-  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  const handoff = location.hash.startsWith("#save=");
+  const report = handoff && location.hash.length <= 30000 ? location.hash.slice(6) : "";
+  if (handoff) history.replaceState(null, "", "/");
+  const token = !handoff && new URLSearchParams(location.hash.slice(1)).get("token");
   if (token) {
     const response = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
     if (response.ok) rememberKey(token);
@@ -307,6 +313,7 @@ async function boot() {
   try {
     await loadState();
   } catch {
+    if (handoff && !$("#signin").hidden) $("#signin").append(el("p", { text: "Then paste the shared link alone on Home and press Enter to save it." }));
     return;
   }
   $("#application").hidden = false;
@@ -321,6 +328,10 @@ async function boot() {
   watchFocus();
   loadModels();
   refreshUsageLink();
-  await select(state.selected || HOME);
+  await select(handoff ? HOME : state.selected || HOME);
+  if (handoff) {
+    if (/^2\.[A-Za-z0-9_-]+$/.test(report)) confirmSave(report, (message) => appendMessages([message]));
+    else toast("This shared link is incomplete.", "error");
+  }
 }
 boot();

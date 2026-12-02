@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, ingress, watchtemplates
+from . import agents, ingress, offline, watchtemplates
 from .autopilot import view as autopilot_view
 from .bus import Bus
 from .models import (
@@ -49,7 +49,6 @@ from .models import (
     SessionYolo,
     Settings,
     SetupNotes,
-    ShareCreate,
     SharedLink,
     ShareFile,
     SkillUpload,
@@ -275,6 +274,7 @@ def create_app(
     store = Store(directory)
     bus = Bus()
     runtime = runtime_factory(store, bus)
+    runtime.shares.launch_key = token
     origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
 
     @asynccontextmanager
@@ -335,6 +335,11 @@ def create_app(
             "connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'self'"
         )
+        if path == "/s/":
+            response.headers["Content-Security-Policy"] = (
+                offline.viewer()[1] + "; frame-ancestors 'none'; sandbox allow-scripts "
+                "allow-top-navigation-by-user-activation"
+            )
         return response
 
     @app.exception_handler(ValueError)
@@ -357,6 +362,10 @@ def create_app(
     @app.get("/")
     async def index():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/s/")
+    async def offline_viewer():
+        return Response(offline.viewer()[0], media_type="text/html")
 
     @app.post("/api/auth")
     async def login(payload: Login, response: Response):
@@ -469,9 +478,14 @@ def create_app(
     @app.post("/api/sessions/{session_id}/messages")
     async def send(session_id: str, payload: OwnerMessage):
         async def sending() -> dict:
+            candidate = offline.candidate(payload.text.strip())
+            if candidate and (
+                session_id != runtime.router_id() or payload.attachments or payload.to
+            ):
+                raise ValueError("Paste the shared link alone on Home to save a copy.")
             if (
                 session_id == runtime.router_id()
-                and link_alone(payload.text)
+                and (candidate or link_alone(payload.text))
                 and not payload.attachments
             ):
                 # A share link alone on Home is opened by Chief itself: never sent to a session.
@@ -831,11 +845,11 @@ def create_app(
         return await runtime.shares.preview(task_id, message)
 
     @app.post("/api/tasks/{task_id}/share")
-    async def share_create(task_id: str, payload: ShareCreate):
+    async def share_create(task_id: str, payload: ShareFile):
         try:
-            return await runtime.shares.create(
-                task_id, payload.decisions, payload.digest, payload.days, payload.login
-            )
+            return runtime.shares.links(task_id, payload.decisions, payload.digest)
+        except offline.FileOnlyError as exc:
+            raise HTTPException(413, str(exc)) from exc
         except ChangedError as exc:
             return JSONResponse({"detail": str(exc), "changed": True}, status_code=409)
 

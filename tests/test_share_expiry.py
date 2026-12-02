@@ -8,9 +8,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import Harness
-from share_world import FakeGitHub, finished_task
+from share_world import FakeGitHub, legacy_share
+from test_share_import import CARD
 
-from chiefofstaff.shares import Shares
+from chiefofstaff.shares import CREATE_SETTLE, Shares, stamp
 from chiefofstaff.sources.github import GitHubSource
 
 
@@ -25,12 +26,42 @@ async def world(tmp_path):
 
 
 async def share(world, days: int = 1) -> dict:
-    task = await finished_task(world)
-    preview = await world.shares.preview(task["id"])
-    decisions = {hit["id"]: "remove" for hit in preview["hits"]}
-    return (await world.shares.create(task["id"], decisions, preview["digest"], days, "jordan"))[
-        "share"
-    ]
+    return legacy_share(world.runtime, world.fake, "t1", CARD, days)
+
+
+async def test_old_link_opens_and_revokes_as_its_owner(world):
+    row = await share(world)
+    world.shares.transport = world.fake.transport()
+    assert (await world.shares.opened(row["link"]))["login"] == "jordan"
+    world.fake.sign_out("jordan")
+    with pytest.raises(ValueError, match="isn't signed in"):
+        await world.shares.revoke(row["id"])
+    assert world.shares.listed()[0]["state"] == "live"
+    world.fake.accounts["jordan"]["in"] = True
+    revoked = await world.shares.revoke(row["id"])
+    assert revoked["state"] == "revoked" and not world.fake.gists
+    with pytest.raises(ValueError, match="was revoked"):
+        await world.shares.opened(row["link"])
+
+
+async def test_interrupted_legacy_create_is_still_reconciled(world):
+    now = world.shares.clock()
+    world.shares.table()
+    world.store.execute(
+        "INSERT INTO shares(id,task_id,title,login,created_at,expires_at,state) "
+        "VALUES('sh_0badf00d','t1','Notes','jordan',?,?,'creating')",
+        (stamp(now), stamp(now + timedelta(days=1))),
+    )
+    world.fake.sign_out("jordan")
+    await world.shares.resume()
+    assert world.shares.row("sh_0badf00d")["state"] == "creating"
+    world.fake.accounts["jordan"]["in"] = True
+    await world.shares.resume()
+    world.fake.made("jordan", 4242001, "x", "Chief of Staff share sh_0badf00d · encrypted")
+    keep = world.fake.made("jordan", 4242001, "unrelated")
+    world.shares.clock = lambda: now + timedelta(seconds=CREATE_SETTLE + 1)
+    await world.shares.sweep()
+    assert list(world.fake.gists) == [keep] and world.shares.row("sh_0badf00d")["state"] == "failed"
 
 
 def later(world, **delta):

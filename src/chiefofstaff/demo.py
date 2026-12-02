@@ -689,18 +689,15 @@ class DemoTokens:
         pass
 
 
-# The demo's GitHub account, and what its share dialogs and links say (QA U6).
+# The demo's GitHub account and its refusal to read legacy gists from the internet.
 DEMO_LOGIN = "you"
-DEMO_ONLY = (
-    "In the demo, only links made in this demo open: nothing leaves this machine, so a link "
-    "from anywhere else isn't fetched."
-)
+DEMO_ONLY = "This older link needs GitHub. The demo does not fetch gists. Ask for an offline link."
 
 
 class DemoGitHub:
     """GitHub as the demo has it, in place of `gh` (GitHubSource's gh_command): one account
-    signed in, no repository private, nobody posted anything, and gists kept here (a share link's
-    card, sealed as for real). What else is asked of it fails, saying so: nothing runs `gh` or
+    signed in, no repository private, nobody posted anything, and legacy gists kept here.
+    What else is asked of it fails, saying so: nothing runs `gh` or
     leaves this machine (QA U4)."""
 
     def __init__(self):
@@ -716,10 +713,6 @@ class DemoGitHub:
             return "demo"
         if said[:2] == ["api", "user"]:
             return json.dumps({"login": DEMO_LOGIN, "id": 1})
-        if said[:3] == ["api", "gists", "POST"] and payload:
-            gist = uuid4().hex
-            self.gists[gist] = payload["files"]["share.txt"]["content"]
-            return json.dumps({"id": gist})
         if said[:2] == ["api", "DELETE"] and said[2].startswith("gists/"):
             if (gist := said[2].removeprefix("gists/")) in self.gists:
                 self.gists[gist] = ""
@@ -733,8 +726,7 @@ class DemoGitHub:
 
 
 class DemoShares(Shares):
-    """Share links in the demo: sealed as for real, kept in the demo's GitHub, so a link opens
-    here (pasted on Home) until it is revoked or expires; the dialogs say it is the demo's."""
+    """Same self-contained exports; legacy gist operations can use only the demo's stand-in."""
 
     @property
     def gists(self) -> dict[str, str]:
@@ -750,12 +742,6 @@ class DemoShares(Shares):
             "owner": {"login": DEMO_LOGIN, "id": 1},
         }
         return 200, httpx.Headers(), json.dumps(gist).encode()
-
-    async def preview(self, task_id: str, message_id: int | None = None) -> dict:
-        return {**await super().preview(task_id, message_id), "demo": True}
-
-    async def create(self, *arguments, **options) -> dict:
-        return {**await super().create(*arguments, **options), "demo": True}
 
     def shown(self, row: dict) -> dict:
         return {**super().shown(row), "gist_url": "", "demo": True}

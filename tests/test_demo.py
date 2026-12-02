@@ -136,22 +136,14 @@ async def test_the_demo_scenario_plays_through(tmp_path, programs):
         await runtime.drafts.check_posted_by_owner(every=0)
         assert [d["status"] for d in store.drafts() if d["kind"] == "github"] == ["pending"]
 
-        # A share link is sealed as for real, but nothing is uploaded: it opens in this demo
-        # only, pasted on Home, and the dialog says so (QA U6: it promised a gist, and the
-        # public viewer said "revoked").
+        # A demo report uses the same offline format; importing an old external gist stays off.
         preview = await runtime.shares.preview(fix["id"])
-        assert [account["login"] for account in preview["accounts"]] == ["you"]
-        assert preview["demo"] is True
-        shared = await runtime.shares.create(fix["id"], {}, preview["digest"], 7, "you")
-        assert shared["demo"] is True and shared["share"]["state"] == "live"
-        opened = await runtime.shares.open_link(shared["link"])
+        shared = runtime.shares.links(fix["id"], {}, preview["digest"])
+        opened = await runtime.shares.open_link(shared["offline"])
         assert opened["message"]["meta"]["shared"]["card"]["title"] == "Fix the flaky login test"
-        await runtime.shares.revoke(shared["share"]["id"])
-        with pytest.raises(ValueError, match="turned it off"):
-            await runtime.shares.opened(shared["link"])
-        found = sharing.parse_link(shared["link"])
-        elsewhere = sharing.make_link("f" * 32, found["key"], shared["expires_at"])
-        with pytest.raises(ValueError, match="only links made in this demo"):
+        assert (await runtime.shares.open_link(shared["local"]))["duplicate"]
+        elsewhere = sharing.make_link("f" * 32, "k" * 43, "2030-01-01T00:00:00Z")
+        with pytest.raises(ValueError, match="demo does not fetch gists"):
             await runtime.shares.opened(elsewhere)  # (Never fetched from GitHub.)
 
         # The owner changes the decision: the finished rate limiting is redone and confirmed.

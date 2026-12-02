@@ -74,8 +74,8 @@ No `uv`? `pipx run chiefofstaff --demo` works too. The browser opens by itself.
    and sent when you say so. The floor is enforced, not requested: on every agent, no worker can
    comment, review, merge or close on GitHub as you, push to `main`, or force-push or delete
    someone else's branch.
-7. **Share in one link.** A finished result becomes an encrypted link that expires; anything
-   that looks private is flagged for you first.
+7. **Share a report offline.** Review what looks private, then copy a self-contained link or
+   download an HTML file. Nothing is uploaded; anyone holding a copy can keep it.
 8. **The basics.** Copilot CLI, Codex CLI and Claude Code, mixed per task on the plans you
    already have; when one hits its limit, new work starts on the next. It picks up sessions you
    started in a terminal. It runs on your machine, open source (MIT).
@@ -111,7 +111,7 @@ message with who sent it, so a Slack message can't pass itself off as you.
 | --- | --- |
 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-team.png" width="440" alt="A team's page: where the request stands, the plan, what the parts told each other, and what was decided"><br>**A team's page**: the plan, what the parts told each other, what you decided | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-decision.png" width="300" alt="A decision card: the question, why it comes up, three options with what each means, and a recommendation"><br>**One decision card**: options, what each means, a recommendation |
 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-receipts.png" width="300" alt="A result with receipts: verified, the failing test made to pass, one file changed, one commit"><br>**Receipts**: verified, the failing test made to pass, the diff, the commit | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-slack.png" width="300" alt="A Slack reply drafted in your voice, with Send"><br>**In your voice**: a Slack reply drafted, sent on your OK |
-| <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-team-talk.png" width="440" alt="Three tasks started on Copilot, Codex and Claude, and one worker telling another what it changed"><br>**Three agents, one request**: and a worker telling another what it changed | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-share.png" width="440" alt="A share link, ready: encrypted, expires on its date, can be turned off any time"><br>**Share in one link**: encrypted, and it expires |
+| <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-team-talk.png" width="440" alt="Three tasks started on Copilot, Codex and Claude, and one worker telling another what it changed"><br>**Three agents, one request**: and a worker telling another what it changed | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-share.png" width="440" alt="Two ways to copy a report: an offline link and a link for Chief of Staff"><br>**Share a report**: the link contains the report; nothing is uploaded |
 
 ## Safety and privacy
 
@@ -135,7 +135,7 @@ where you already work:
 - your code and prompts, to the coding agents you use (Copilot, Codex, Claude Code), under their
   terms;
 - Slack and GitHub, reached with your own sign-ins;
-- a share link you make: encrypted before it leaves, its key only in the link;
+- older gist-backed share links still use GitHub; new share links make no upload;
 - one daily look at PyPI for a newer version, which sends nothing about you (and can be turned
   off).
 

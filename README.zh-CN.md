@@ -54,7 +54,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 4. **在哪都能找到它。** 在 Slack 消息上点 🤖，这个讨论串就成了你和它的对话：它先说一声在办，用带编号的选项问你，最后把结果贴在那里。只认你自己的表情和回复。在任何 app 里按快捷键就能发任务；你不在电脑前时，需要你的事会送到你那里（比如 Slack 私信）。
 5. **只有决定来找你。** 一个问题，一张卡片，答一次，问过的 agent 都收到。每个结果都附带证据，而不是自述：它跑了哪些命令、退出码、diff。要走开一会儿？打开 *Autopilot*：它只根据你已经说过的话作答，并且要自己离线重跑一遍检查，才验收结果。
 6. **没有你点头，从不代表你。** Slack 回复和 PR review 用你的口吻起草，你说发才发。底线写在代码里，不靠嘱咐：在任何 agent 上，任何 worker 都不能以你的身份在 GitHub 上评论、review、合并或关闭，不能推到 `main`，也不能强推或删除别人的分支。
-7. **一个链接分享。** 做完的结果可以变成一个加密、会过期的链接；看起来私密的内容会先标出来给你看。
+7. **离线分享报告。** 先确认哪些私密内容要移除，再复制自包含链接或下载 HTML 文件。无需账号，不上传；收到副本的人可以一直保留它。
 8. **基本面。** Copilot CLI、Codex CLI、Claude Code 按任务混着用，用你已有的订阅；某个 agent 用到上限时，新任务在下一个上开始。能接着做你在终端里开的 session。跑在你自己的电脑上，开源（MIT）。
 
 ## 你不用再做的事
@@ -84,7 +84,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 | --- | --- |
 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-team.png" width="440" alt="团队页面：请求进展、计划、各部分之间说了什么、做了哪些决定"><br>**团队页面**：计划、各部分之间说了什么、你做了哪些决定 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-decision.png" width="300" alt="决定卡片：问题、为什么要决定、三个选项及含义、建议"><br>**一张决定卡片**：选项、各自的含义、建议 |
 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-receipts.png" width="300" alt="带证据的结果：已验证、失败的测试变通过、改了一个文件、一个提交"><br>**证据**：已验证、失败的测试修好了、diff、提交 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-slack.png" width="300" alt="用你的口吻起草的 Slack 回复，带发送按钮"><br>**你的口吻**：起草好的 Slack 回复，你同意才发 |
-| <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-team-talk.png" width="440" alt="三个任务分别在 Copilot、Codex、Claude 上启动，一个 worker 告诉另一个它改了什么"><br>**一个请求，三个 agent**：一个 worker 告诉另一个它改了什么 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-share.png" width="440" alt="分享链接已生成：加密、到期失效、随时可以关掉"><br>**一个链接分享**：加密，会过期 |
+| <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-team-talk.png" width="440" alt="三个任务分别在 Copilot、Codex、Claude 上启动，一个 worker 告诉另一个它改了什么"><br>**一个请求，三个 agent**：一个 worker 告诉另一个它改了什么 | <img src="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/tour-share.png" width="440" alt="两种链接：离线浏览和在本机 Chief of Staff 中打开"><br>**分享报告**：报告就在链接中，不上传 |
 
 ## 安全与隐私
 
@@ -101,7 +101,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 - 你的代码和提示词，发给你在用的编程 agent（Copilot、Codex、Claude Code），按它们各自的条款；
 - Slack 和 GitHub，用你自己的登录访问；
-- 你生成的分享链接：离开前就加密，密钥只在链接里；
+- 旧版 gist 分享链接仍使用 GitHub；新版链接不上传报告；
 - 每天看一次 PyPI 上有没有新版本，不带任何关于你的信息（可以关掉）。
 
 ## 它的位置
