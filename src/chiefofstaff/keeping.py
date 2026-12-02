@@ -340,7 +340,10 @@ class Keeping:
         self.store.set(f"handed:{target}", task_id)
         self.store.set(f"clickfirst:{target}", "1")
         self.runtime.follow(task["session_id"], [target], task_id=task_id, asked=[target])
-        return "Kept moving: its failing CI and review comments are fixed, and the fixes pushed."
+        return (
+            "Kept moving: its failing CI and review comments are fixed, and each fix goes out with "
+            "its replies as the owner chose (on their OK, or by itself)."
+        )
 
     def router_words(self: Shepherd, target: str) -> dict:  # type: ignore[misc]
         """What check_prs says of a PR Prepared for you keeps moving ({} for any other)."""
