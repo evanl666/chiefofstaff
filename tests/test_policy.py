@@ -3091,6 +3091,7 @@ def test_the_floor_refuses_slack_mcp_writes_under_any_name_in_any_mode(feature):
         assert "draft_slack_reply" in reason
     work = {"work": {"url": "https://mcp.slack.com/mcp"}}
     assert mcp("work", "chat_post", servers=work), "a Settings server that is Slack's"
+    assert mcp("work", "slack_send_message"), "a tool naming Slack, on a server of the agent's own"
     assert mcp("acme-slack", "slack_search_public", read_only=True) is None
     assert mcp("notes", "write_note") is None
     assert mcp("acme-slack", "slack_send_message", role="router") is None

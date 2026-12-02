@@ -6894,11 +6894,12 @@ def floor_denial(
         ):
             tool = getattr(request, "tool_name", "") or "a tool"
             return f"Denied: writing to GitHub as the owner ({tool}). {FLOOR_ROUTE}"
-        if slack_server(server, (servers or {}).get(server)) and not getattr(
-            request, "read_only", False
-        ):
-            tool = getattr(request, "tool_name", "") or "a tool"
-            return f"{SLACK_POST} ({tool}). {SLACK_ROUTE}"
+        tool = str(getattr(request, "tool_name", "") or "")
+        # Slack's by its server, or by a tool that names Slack (on a server of the agent's own
+        # config, which Settings doesn't list).
+        slacks = slack_server(server, (servers or {}).get(server)) or SLACK_NAMED.search(tool)
+        if slacks and not getattr(request, "read_only", False):
+            return f"{SLACK_POST} ({tool or 'a tool'}). {SLACK_ROUTE}"
         return None
     if kind != "shell":
         return None
