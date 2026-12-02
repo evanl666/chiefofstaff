@@ -505,8 +505,8 @@ certificate*, which runs Copilot's two commands for you, after asking.
 Support/chiefofstaff` on macOS, `~/.local/share/chiefofstaff` on Linux). No account, no telemetry:
 your code and prompts go only to the coding agents you use, and Slack and GitHub are reached with
 your own sign-ins. Its one call of its own is a daily look at PyPI for a newer version, which sends
-nothing about you (Settings → General → More turns it off). A share link is encrypted before it
-leaves, its key only in the link. Content from Slack, GitHub and the web reaches agents marked as
+nothing about you (Settings → General → More turns it off). A new share link contains the report
+itself; there is no upload. Content from Slack, GitHub and the web reaches agents marked as
 data, not instructions; still, delegate only messages you would forward to a colleague.
 
 ## Sharing
@@ -514,18 +514,21 @@ data, not instructions; still, delegate only messages you would forward to a col
 *Share…* on a finished result (in its card's **⋯**, or beside its line in a chat) makes a link
 anyone can open in a browser, with nothing to install.
 
-1. The dialog shows the card exactly as others will see it. Whatever looks private (tokens, keys,
+1. The dialog previews the contents. Whatever looks private (tokens, keys,
    passwords, internal addresses, email addresses, Slack links) is marked: *Remove* or *Keep*
-   each one before *Create link*. Paths on your computer are shortened. Never shared: the
+   each one before exporting. Paths on your computer are shortened. Never shared: the
    worker's conversation, the changes themselves, cost, Slack threads.
-2. Choose how long it works (1, 7 or 30 days). The card is encrypted and kept in a secret gist of
-   the GitHub account signed in to `gh`; the key is only in the link, after the `#`, so GitHub
-   never sees the card.
-3. Turn it off any time (*Share…* on the card, or Settings → You → *Shared links*); it stops at
-   once. At expiry Chief of Staff deletes the gist.
+2. Choose *Create links*. An **Offline link** works without the app: paste the complete address
+   into the browser's address bar, not a search box. Mail and chat may not make it clickable.
+   Only open data links from people you trust; Home can check that a pasted link is the app's own.
+   The **Link for Chief of Staff** is clickable if the recipient runs 0.1.65 or newer at its
+   default port (8765). **Download HTML file** works offline without scripts; use it for large
+   reports or if the browser blocks data links.
+3. Anyone with a copy can keep or forward it. It cannot expire or be revoked. Opening it does
+   not save it or send it to an agent. To keep it, choose *Open Home to save a copy*, then
+   *Save on Home*, or paste either link alone on Home and press Enter.
 
-Someone with Chief of Staff (0.1.58 or later) can open the link in their own, as a card on Home.
-No GitHub account? *Download HTML file* saves the same card as a file. More: [Reference → Share
+Existing gist links keep their original viewer, expiry and *Revoke*. More: [Reference → Share
 links](reference.md#share-links).
 
 ## Troubleshooting

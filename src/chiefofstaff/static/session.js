@@ -14,7 +14,7 @@ import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
 import { showLength } from "./composer.js";
 import { duck } from "./mascot.js";
-import { openShare, sharedEntry } from "./share.js";
+import { offlineCandidate, openShare, sharedEntry } from "./share.js";
 import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
 import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
 import { leaveTeamPage } from "./teampage.js";
@@ -782,7 +782,7 @@ function setDraft(text) {
   input.value = text;
   input.style.height = "auto";
   if (input.value && input.scrollHeight) input.style.height = `${input.scrollHeight}px`;
-  showLength();
+  showLength(state.selected === HOME && offlineCandidate(input.value.trim()));
 }
 // Sends on their way from this page, kept through a reload (its answer is lost with the page): by
 // the page's id for each, its chat, its words and whom it was to. One stored is forgotten (and
@@ -1620,7 +1620,7 @@ function ownerMessage(text, meta = {}, time = "", delivery = "", messageId = 0) 
   if (meta.agents?.length) node.append(el("span", { class: "to", text: `Compare on ${meta.agents.map(agentName).join(" and ")}` }));
   else if (meta.agent) node.append(el("span", { class: "to", text: `On ${[agentName(meta.agent), modelLabel(meta.agent, meta.agent_model)].filter(Boolean).join(" · ")}` }));
   // With a card someone shared, quoted as information.
-  if (meta.shared_card?.title) node.append(el("span", { class: "to", text: `With @${meta.shared_card.login}'s card “${meta.shared_card.title}”` }));
+  if (meta.shared_card?.title) node.append(el("span", { class: "to", text: `With ${meta.shared_card.login ? `@${meta.shared_card.login}'s card` : "shared card"} “${meta.shared_card.title}”` }));
   const files = meta.attachments || [];
   if (files.length) {
     node.append(

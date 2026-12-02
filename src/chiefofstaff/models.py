@@ -1158,14 +1158,7 @@ class ShareFile(StrictModel):
     digest: str = Field(default="", max_length=64)
 
 
-class ShareCreate(ShareFile):
-    """Create link: as ShareFile, with how long it works and the GitHub account it is made as."""
-
-    days: int = 7
-    login: str = Field(default="", max_length=100)
-
-
 class SharedLink(StrictModel):
     """A share link pasted alone into Home's message box, to open here."""
 
-    link: str = Field(max_length=400)
+    link: str = Field(max_length=30_000)

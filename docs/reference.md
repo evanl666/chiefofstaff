@@ -816,21 +816,22 @@ accept it).
 worker's chat, and its line on Home) makes a link to the card that anyone holding it can open in a
 browser, with nothing to install or sign in to.
 
-- **The preview** shows the card exactly as they will see it. What looks private (tokens, keys,
+- **The preview** shows what will be included. What looks private (tokens, keys,
   passwords, private or internal addresses, Slack links, email addresses) is in red: *Remove* (the
   whole secret: a private key's block, an AWS key with its secret, the password in a link) or
-  *Keep* each; *Create link* waits until all are decided. Paths are shortened. Never shared: the
+  *Keep* each; all exports wait until all are decided. Paths are shortened. Never shared: the
   worker's conversation, the changes themselves, cost and Slack threads. A card is shared as it is
   now: from an earlier report, the dialog says it shares the latest result.
-- **The link** works 1, 7 or 30 days. The card is encrypted and kept in a secret gist of your
-  GitHub account (the one signed in to `gh`; with several, you pick); the link, copied for you,
-  holds the key, and its page (`evanl666.github.io/chiefofstaff/s/`) decrypts it in the browser.
-- **Ending it.** *Share…* on a card with a live link shows it, to copy or *Revoke*; Settings → You
-  → *Shared links* lists yours. Revoke deletes the gist and the link stops at once; at expiry Chief
-  of Staff deletes it. What people already saw or copied can't be taken back. Without `gh`, or for
-  a copy that never ends, *Download HTML file* saves the card as one file.
-- **Opening one you received.** Paste it alone into Home's message box (the page's *Open in my
-  Chief* copies it): Chief of Staff opens the card itself, as a line in the chat, and sends the
+- **Offline link:** paste it into a browser address bar. No app, sign-in or web host needed.
+  **Link for Chief of Staff:** click it with 0.1.65 or later running locally on port 8765.
+  **Download HTML file:** a script-free copy, also usable when a link would be too large.
+  Anyone with a copy can keep or forward it. Sender not verified; dates are informational.
+- **Older links only:** *Share…* on a card with a live gist link shows it, to copy or *Revoke*;
+  Settings → You → *Shared links* lists those links. Their existing encrypted expiry and original
+  viewer still apply. New shares have no gist, expiry or revocation.
+- **Saving a report you received.** Paste a link alone into Home's message box and press Enter,
+  or use *Open Home to save a copy* and confirm *Save on Home*. Opening the viewer alone does
+  neither. Chief of Staff saves the card itself, as a line in the chat, and sends the
   link to no AI. It is someone else's words, read as information. *Start a task from this* puts it
   above the box: your words go to the Router with the card quoted. The same link again shows the
   copy you have, which stays after the link ends (⋯ *Remove* deletes it).
@@ -2588,23 +2589,28 @@ see):
   checks and criteria, change counts, the commit it is about, its PRs and warnings; never the
   conversation, the changes, cost, branches or paths. The HTML file is named for the card as
   shared.
-- **The gist** is made with that account's own token from `gh` (its identity checked, never
-  another account's) and holds only ciphertext: AES-256-GCM with a fresh key per link, bound to
+- **New links (format 2):** both forms carry the same `#2.` fragment: unpadded base64url of a
+  zlib-compressed UTF-8 JSON card. The data URL embeds the app's fixed viewer; Home matches its
+  exact container without evaluating it. The loopback viewer is static, read-only and needs no
+  token. Both render text with networking disabled. At most 30,000 characters per link and 64 KiB
+  uncompressed; larger snapshots are file only. Truncated streams, trailing bytes, unrelated
+  data URLs and invalid payloads are rejected. There is no authentication of the sender.
+- **Legacy gist links (format 1)** hold only ciphertext: AES-256-GCM with a fresh key, bound to
   your GitHub user id, at most 64 KiB, with the expiry inside. GitHub sees the gist's id, its size
   and who fetched it, never the card.
-- **The viewer** (`site/`, served on GitHub Pages) is a static page: it fetches the gist from
+- **The legacy viewer** (`site/`, served on GitHub Pages) is a static page: it fetches the gist from
   GitHub's API and decrypts it in the browser, under a Content-Security-Policy that allows its own
   scripts and GitHub's API only, with Trusted Types, no cookies, storage, analytics or third-party
   code, and no card drawn inside another page's frame. Who shared it is GitHub's owner of the
   gist, never what the card says.
-- **Ending.** At expiry Chief of Staff deletes the gist (at its next start if it was off), and an
+- **Ending legacy links.** At expiry Chief of Staff deletes the gist (at its next start if off), and an
   expired link opens nowhere even while its gist exists. A link a stop cut short while it was being
   made is looked for on GitHub by its share id at the next start, and every few minutes until
   GitHub answers, and its gist deleted; a request to GitHub under way ends with Chief of Staff. A
   downloaded HTML file has no script and can't expire or be revoked.
 - **Opening one here**: a link pasted alone on Home is opened by Chief of Staff itself, never sent
-  to the Router or a session (a link inside other words is your message). It reads the gist
-  without signing in, checks it as the viewer does, and keeps a copy of the card, never the link
+  to the Router or a session. It decodes the card locally (for a legacy link, it reads the gist
+  without signing in), checks it and keeps a copy of the card, never the link
   or its key. The copy is someone else's words: it starts no turn, and *Start a task from this*
   gives it to the Router after your own words, fenced and marked `trust="untrusted"`. A shared card
   has no *Share…*; sharing a task started from one says so first.

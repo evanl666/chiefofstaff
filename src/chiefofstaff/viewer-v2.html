@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{policy}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Shared report · Chief of Staff</title>
+<style>:root{color-scheme:light dark;background:Canvas;color:CanvasText}body{font:1rem/1.5 system-ui;margin:2rem auto;max-width:48rem;padding:0 1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap;font:inherit}button{font:inherit}</style>
+</head><body>
+<header>Chief of Staff · Read-only report</header>
+<p>Sender not verified. Anyone with a copy can read it. This report does not expire and cannot be revoked.</p>
+<main><h1 id="title">Opening report…</h1><pre id="report"></pre></main>
+<button id="home" hidden>Open Home to save a copy</button>
+<p>Offline link: paste the whole address into your browser’s address bar. To save a copy, paste either link into Home and press Enter.</p>
+<script>
+"use strict";
+// Frozen format 2 viewer. Every field is bounded before rendering; report content is only text.
+const fail = () => { throw Error("Invalid card"); };
+const text = (max) => (v) => typeof v === "string" && Array.from(v).length <= max;
+const one = (...words) => (v) => words.includes(v);
+const count = (v) => Number.isInteger(v) && v >= 0 && v < 1e9;
+const list = (n, check) => (v) => Array.isArray(v) && v.length <= n && v.every(check);
+const record = (shape) => (v) => v && typeof v === "object" && !Array.isArray(v)
+  && Object.keys(shape).join() === Object.keys(v).join()
+  && Object.keys(shape).every(k => Object.hasOwn(v, k) && shape[k](v[k]));
+const date = v => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(v)
+  && new Date(v).toISOString().replace(".000Z","Z") === v;
+const valid = record({
+  v: one(2), kind: one("card"), created_at: date,
+  card: record({
+    title: v => text(300)(v) && v.length > 0, status: one("", "review", "done"), status_words: text(60),
+    finished_at: text(40), result: text(40000 + "… (cut: a link holds at most 64 KB)".length + 2),
+    verdict: one("", "verified","partial","unverified","failed"),
+    criteria: list(50, record({text: text(2000), state: one("","verified","claimed","contradicted","not_met","not_checked"), check: text(2000)})),
+    checks: list(3, record({label: one("","tests","checks","build"), command: text(2000), outcome: one("","passed","failed","running","none"), failed_before: v => typeof v === "boolean", runs: count})),
+    changes: record({files: count, insertions: count, deletions: count, commits: count}),
+    at: v => v === "" || (text(40)(v) && /^[a-f0-9]{4,40}$/.test(v)),
+    prs: list(10,record({label:text(300),url:v=>text(300)(v) && /^https:\/\/github\.com\/[\p{L}\p{N}_.-]+\/[\p{L}\p{N}_.-]+\/pull\/[0-9]+$/u.test(v),title:text(300),state:one("","OPEN","CLOSED","MERGED"),checks:one("","passing","failing","pending","none"),review:one("","APPROVED","CHANGES_REQUESTED","REVIEW_REQUIRED")})),
+    flags: list(30,text(2000))
+  })
+});
+const plain = v => v.replace(/[\u202A-\u202E\u2066-\u2069]/g, "");
+async function show(fragment) {
+  const code = fragment.slice(3);
+  if (!fragment.startsWith("#2.") || location.href.length > 30000 || !/^[A-Za-z0-9_-]+$/.test(code)) fail();
+  const bytes = atob(code.replace(/-/g,"+").replace(/_/g,"/"));
+  if (btoa(bytes).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"") !== code) fail();
+  const stream = new Blob([Uint8Array.from(bytes, c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const reader = stream.getReader(), buffer = new Uint8Array(65536);
+  let length = 0;
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    if (length + value.length > buffer.length) { await reader.cancel(); fail(); }
+    buffer.set(value,length); length += value.length;
+  }
+  const source = new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,length));
+  const payload = JSON.parse(source);
+  if (!valid(payload) || JSON.stringify(payload) !== source) fail();
+  const c = payload.card, changes = c.changes;
+  if (location.hash !== fragment) return;
+  const verdict = c.verdict === "unverified" ? "Criteria not verified" : c.verdict;
+  const lines = ["Shared: " + payload.created_at, [c.status_words, verdict, c.finished_at].filter(Boolean).join(" · "), "", c.result];
+  if (c.criteria.length) lines.push("", "Done when", ...c.criteria.map(i => [i.text,i.state,i.check].filter(Boolean).join(" · ")));
+  if (c.checks.length) lines.push("", "Checks", ...c.checks.map(i => `${i.label}: ${i.command} · ${i.failed_before ? "failed first · " : ""}${i.outcome} · runs: ${i.runs}`));
+  if (changes.files || changes.commits || c.at) lines.push("", `Changes: +${changes.insertions} −${changes.deletions} in ${changes.files} files · ${changes.commits} commits`, c.at);
+  if (c.prs.length) lines.push("", "Pull requests", ...c.prs.map(p => [p.label,p.title,p.state,p.checks,p.review,p.url].filter(Boolean).join(" · ")));
+  if (c.flags.length) lines.push("", "Warnings", ...c.flags);
+  document.getElementById("title").textContent = plain(c.title);
+  document.getElementById("report").textContent = plain(lines.join("\n"));
+  const home = document.getElementById("home");
+  home.hidden = false;
+  home.onclick = () => {
+    const origin = location.protocol === "data:" ? "http://127.0.0.1:8765" : location.origin;
+    location.assign(origin + "/#save=" + fragment.slice(1));
+  };
+}
+function openCurrent() {
+  const fragment = location.hash;
+  document.getElementById("home").hidden = true;
+  document.getElementById("report").textContent = "";
+  document.getElementById("title").textContent = "Opening report…";
+  show(fragment).catch(() => {
+    if (location.hash === fragment) document.getElementById("title").textContent = "Could not open this report. Ask for the whole link or the HTML file.";
+  });
+}
+window.addEventListener("hashchange", openCurrent);
+openCurrent();
+</script></body></html>

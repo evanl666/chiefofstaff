@@ -1773,13 +1773,10 @@ async def open_share(page, title: str, width: int):
 
 
 async def share_views(runtime, browser, quality: Quality):
-    """Share links (share.js): a finished card's ⋯ menu with Share…, the preview with three
-    things that look private (one decided, then all), the link made, the card's live link with
-    Revoke asked in place, no gh sign-in, Settings → You → Shared links and the HTML file; 1440
-    and 800 px, light and dark (browser-shots/share/). On a fake gh: no gist is really made."""
-    from share_world import FakeGitHub
+    """Review and export signed out, then manage a seeded legacy link (mock GitHub only)."""
+    from share_world import FakeGitHub, legacy_share
 
-    from chiefofstaff import sharing
+    from chiefofstaff import offline
 
     folder = SHOTS / "share"
     folder.mkdir(exist_ok=True)
@@ -1813,6 +1810,7 @@ async def share_views(runtime, browser, quality: Quality):
                     )
 
                 where = f"share {width} {scheme}"
+                fake.sign_out("jordan")
                 menu = await open_share(page, SHARED_TITLE, width)
                 items = [
                     text.strip() for text in await menu.get_by_role("menuitem").all_inner_texts()
@@ -1830,7 +1828,7 @@ async def share_views(runtime, browser, quality: Quality):
                 await menu.get_by_role("menuitem", name="Share…").click()
                 dialog = page.locator("dialog.share-dialog")
                 await expect(dialog.locator(".share-flags li")).to_have_count(3)
-                create = dialog.get_by_role("button", name="Create link")
+                create = dialog.get_by_role("button", name="Create links")
                 if not await create.is_disabled():
                     quality.failures.append(
                         f"{where}: Create link is on before every hit is decided"
@@ -1860,7 +1858,7 @@ async def share_views(runtime, browser, quality: Quality):
                     .get_by_role("button", name="Keep")
                     .click()
                 )
-                await expect(dialog.get_by_role("button", name="Create link")).to_be_enabled()
+                await expect(create).to_be_enabled()
                 await expect(dialog.locator(".share-flags h3")).to_have_text(
                     "Checked: 2 removed, 1 kept"
                 )
@@ -1873,22 +1871,28 @@ async def share_views(runtime, browser, quality: Quality):
                 html = saved.read_text()
                 if "<script" in html or "ghp_" in html or "10.20.4.17" in html:
                     quality.failures.append(f"{where}: the HTML file has a script or a removed hit")
-                await dialog.get_by_role("button", name="Create link").click()
-                await expect(dialog.get_by_role("heading", name="Link ready")).to_be_visible()
-                link = await dialog.locator(".share-link input").input_value()
-                parsed = sharing.parse_link(link)
-                if not parsed or parsed["gist_id"] not in fake.gists:
-                    quality.failures.append(f"{where}: the link names no gist made ({link})")
-                elif await page.evaluate("navigator.clipboard.readText()") != link:
-                    quality.failures.append(f"{where}: the link was not copied")
+                await create.click()
+                await expect(dialog.get_by_role("heading", name="Links ready")).to_be_visible()
+                link = await dialog.get_by_role("textbox", name="Offline link").input_value()
+                local = await dialog.get_by_role(
+                    "textbox", name="Link for Chief of Staff"
+                ).input_value()
+                payload, fingerprint = offline.unpack(link)
+                assert offline.unpack(local)[1] == fingerprint and not fake.gists
+                await dialog.get_by_role("button", name="Copy Offline link").click()
+                if await page.evaluate("navigator.clipboard.readText()") != link:
+                    quality.failures.append(f"{where}: Copy did not copy the offline link")
                 await page.wait_for_timeout(250)
                 await shot("created")
                 await quality.check(page, f"{where} created", "dialog.share-dialog")
                 await quality.contrast(page, f"{where} created", "dialog.share-dialog")
                 await dialog.get_by_role("button", name="Done").click()
+                legacy_share(runtime, fake, task_id, payload["card"])
                 menu = await open_share(page, SHARED_TITLE, width)
                 await menu.get_by_role("menuitem", name="Share…").click()
-                await expect(dialog.get_by_text("This card has a link already.")).to_be_visible()
+                await expect(
+                    dialog.get_by_text("This card has an older gist link.")
+                ).to_be_visible()
                 await dialog.get_by_role("button", name="Revoke link…").click()
                 await expect(
                     dialog.get_by_role("button", name="Revoke link", exact=True)
@@ -1897,7 +1901,6 @@ async def share_views(runtime, browser, quality: Quality):
                 await quality.check(page, f"{where} manage", "dialog.share-dialog")
                 await dialog.get_by_role("button", name="Keep it").click()
                 await dialog.get_by_role("button", name="Close").click()
-                fake.sign_out("jordan")
                 menu = await open_share(page, SHARED_TITLE, width)
                 await menu.get_by_role("menuitem", name="Share…").click()
                 await dialog.get_by_role("button", name="New link…").click()
@@ -1908,7 +1911,7 @@ async def share_views(runtime, browser, quality: Quality):
                         .get_by_role("button", name="Remove")
                         .click()
                     )
-                await expect(dialog.locator(".share-blocked")).to_be_visible()
+                await expect(create).to_be_enabled()
                 await shot("nogh")
                 await quality.check(page, f"{where} no gh", "dialog.share-dialog")
                 fake.accounts["jordan"]["in"] = True
@@ -2020,7 +2023,7 @@ async def secret_views(runtime, browser, quality: Quality):
                 await quality.check(page, f"{where} marked", "dialog.share-dialog")
                 for row in range(len(preview["hits"])):
                     await rows.nth(row).get_by_role("button", name="Remove").click()
-                await expect(dialog.get_by_role("button", name="Create link")).to_be_enabled()
+                await expect(dialog.get_by_role("button", name="Create links")).to_be_enabled()
                 seen = await body.inner_text()
                 if left := [secret for secret in secrets if secret in seen]:
                     quality.failures.append(f"{where}: removed, yet the preview shows {left}")
@@ -2203,8 +2206,7 @@ async def import_views(runtime, browser, quality: Quality):
                 box = page.locator("#composer-input")
                 await box.fill(link)
                 await expect(page.locator("#composer-open")).to_have_text(
-                    "Press Enter to open this shared card here. Its link isn't sent to your chief "
-                    "of staff."
+                    "Press Enter to save this shared card on Home. Its link isn't sent to an agent."
                 )
                 await box.press("Enter")
                 line = page.locator("#timeline .event.shared-in").last

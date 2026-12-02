@@ -5,6 +5,7 @@ worker's task finished twice with its reports in its chat and on Home."""
 
 import json
 import secrets
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -133,6 +134,48 @@ class FakeGitHub:
             return httpx.Response(200, json=gist)
 
         return httpx.MockTransport(answer)
+
+
+def legacy_share(runtime, fake, task_id, card, days=1):
+    """A stored format 1 share from an older installation, backed only by the fake gist."""
+    from chiefofstaff import sharing
+    from chiefofstaff.shares import stamp
+
+    shares = runtime.shares
+    created = shares.clock()
+    until = stamp(created + timedelta(days=days))
+    owner = {"login": "jordan", "id": 4242001}
+    payload = {
+        "v": 1,
+        "kind": "card",
+        "created_at": stamp(created),
+        "expires_at": until,
+        "by": owner,
+        "app": "0.1.64",
+        "card": card,
+    }
+    blob, key = sharing.seal(payload, owner["id"])
+    gist = fake.made(owner["login"], owner["id"], blob)
+    link = sharing.make_link(gist, key, until)
+    share_id = f"sh_{secrets.token_hex(4)}"
+    shares.table()
+    runtime.store.execute(
+        "INSERT INTO shares(id,task_id,title,login,account_id,gist_id,link,created_at,"
+        "expires_at,state) VALUES(?,?,?,?,?,?,?,?,?,'live')",
+        (
+            share_id,
+            task_id,
+            card["title"],
+            owner["login"],
+            owner["id"],
+            gist,
+            link,
+            stamp(created),
+            until,
+        ),
+    )
+    shares.arm()
+    return shares.shown(shares.row(share_id))
 
 
 async def finished_task(harness, title="Fix the flaky login test", result=RESULT) -> dict:

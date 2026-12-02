@@ -1,21 +1,13 @@
-// Share links on Home (shares.py): Share… on a finished card's ⋯ menu opens one dialog: the card
-// exactly as people with the link will see it (sharecard.js, the viewer's own renderer), what
-// looks private in red to remove or keep, then Create link (a secret gist of the owner's, the
-// card encrypted, the key only in the link). The link, Revoke, the HTML file; and Settings →
-// You → Shared links, drawn only while there is one.
+// Preview and redact before exporting. Only old gist links have an account, expiry or Revoke.
 
 import { $, api, el, moreMenu, toast } from "./dom.js";
 import { duck } from "./mascot.js";
 import { ago, cardText, dayTime, day, renderCard } from "./sharecard.js";
 
 const LEFT_OUT = "Not shared: the worker's conversation, the changes themselves, paths on your computer, cost, and Slack threads.";
-const CANT_RECALL = "What people have already seen, copied or opened in their own Chief of Staff can't be taken back.";
 const REVOKE_ASK = "Revoke this link? It stops working at once, for everyone. What people have already seen, copied or opened in their own Chief stays with them.";
-const DAYS = { 1: "in 1 day", 7: "in 7 days", 30: "in 30 days" };
-// The demo (`demo` in what the server says): a link is sealed as for real, but nothing is
-// uploaded, so it opens only in that demo, pasted on Home.
-const DEMO_KEPT = "Demo: nothing is uploaded, so the link opens only in this demo, pasted on Home.";
-const DEMO_REAL = "In your own Chief of Staff, the card goes encrypted into a secret gist of yours, and the link opens in any browser.";
+const LOCAL = "http://127.0.0.1:8765/s/";
+const OFFLINE_HINT = "Paste the whole offline link into the browser’s address bar. Chat and email may not make it clickable. Only open data links from people you trust.";
 // Share… on a report its card has a newer result than: the card is shared as it is now.
 const OLDER_REPORT = "This shares the card as it is now: its latest result.";
 
@@ -101,13 +93,10 @@ function asShared(card, hits, decisions) {
 }
 
 // The card exactly as it will be seen, what looks private in red, then Create link.
-function preview(task, data, decisions = {}, choice = {}) {
+function preview(task, data, decisions = {}) {
   const { card, hits } = data;
-  const expires = choice.days || 7;
-  const login = choice.login || data.account;
   const open = hits.filter((hit) => !decisions[hit.id]);
-  const signedIn = data.accounts.length > 0;
-  const redraw = (more) => preview(task, data, { ...decisions, ...more }, { days: Number(days.value), login: account?.value || login });
+  const redraw = (more) => preview(task, data, { ...decisions, ...more });
   const decide = (hit, value) => redraw({ [hit.id]: decisions[hit.id] === value ? undefined : value });
   const removed = hits.filter((hit) => decisions[hit.id] === "remove").length;
   const flags = hits.length
@@ -137,82 +126,49 @@ function preview(task, data, decisions = {}, choice = {}) {
     requestAnimationFrame(() => mark.classList.add("flash"));
   }
   const shortened = data.shortened.length ? ` ${data.shortened.length === 1 ? "One path" : `${data.shortened.length} paths`} on your computer ${data.shortened.length === 1 ? "was" : "were"} shortened (${data.shortened[0]}).` : "";
-  const cut = data.cut ? " Its result was cut: a link holds at most 64 KB." : "";
-  const hidden = data.private.map((repo) => ` ${repo} is private: people without access can't open its PR.`).join("");
-  const from = data.started_from ? ` This task started from a card @${data.started_from.login} shared with you.` : "";
+  const cut = data.cut ? " The preview shows the shortened result." : "";
+  const hidden = card.prs?.length ? " People without repository access may not be able to open the pull requests." : "";
+  const from = data.started_from ? (data.started_from.login ? ` This task started from a card @${data.started_from.login} shared with you.` : " This task started from a shared card. Sender not verified.") : "";
   const leftOut = el("p", { class: "share-left-out", text: `${LEFT_OUT}${shortened}${cut}${hidden}${from}` });
-  const days = el("select", { "aria-label": "Link expires", "data-key": "days" }, ...data.days.map((value) => el("option", { value: String(value), text: DAYS[value] || `in ${value} days`, selected: value === expires })));
-  const account = data.accounts.length > 1 ? el("select", { "aria-label": "GitHub account", "data-key": "account" }, ...data.accounts.map((item) => el("option", { value: item.login, text: `@${item.login}`, selected: item.login === login }))) : null;
-  const options = el(
-    "div",
-    { class: "share-options" },
-    el("label", {}, el("span", { text: "Link expires" }), days),
-    data.demo
-      ? el("span", { class: "as", text: DEMO_KEPT })
-      : account ? el("label", {}, el("span", { text: "Kept encrypted in a secret gist of" }), account) : el("span", { class: "as" }, "Kept encrypted in a secret gist of ", el("strong", { text: `@${login}` }), "'s"),
-  );
-  const blocked = el(
-    "div",
-    { class: "share-blocked", role: "note" },
-    el("strong", { text: "No GitHub account is signed in to gh on this computer." }),
-    el("span", {}, "A link keeps the card in a secret gist of yours, so it needs one. Run ", el("code", { text: "gh auth login" }), " in a terminal and try again, or download the card as a file to send yourself."),
-  );
-  const create = el("button", { type: "button", class: "share-create", text: "Create link", disabled: open.length > 0, onclick: () => createLink(task, data, decisions, Number(days.value), account?.value || login, node) });
-  const download = el("button", { type: "button", class: signedIn ? "text share-export" : "share-export", text: "Download HTML file", title: "One file with this card, to send yourself. A file can't expire or be revoked.", disabled: open.length > 0, onclick: () => exportFile(task, data, decisions, node) });
+  const create = el("button", { type: "button", class: "share-create", text: "Create links", disabled: open.length > 0, onclick: () => createLinks(task, data, decisions, node) });
+  const download = el("button", { type: "button", class: "text share-export", text: "Download HTML file", disabled: open.length > 0, onclick: () => exportFile(task, data, decisions, node) });
   const why = open.length ? el("span", { class: "why", text: `Remove or keep ${open.length === 1 ? "one more" : `${open.length} more`} first` }) : null;
   const cancel = el("button", { type: "button", class: "secondary", text: "Cancel", onclick: () => node.close() });
-  const footer = signedIn ? el("footer", {}, download, el("span", { class: "spacer" }), why, cancel, create) : el("footer", {}, el("span", { class: "spacer" }), why, cancel, download);
+  const footer = el("footer", {}, download, el("span", { class: "spacer" }), why, cancel, create);
   const scrolled = document.querySelector("dialog.share-dialog .share-preview")?.scrollTop || 0;
-  const header = head(`Share “${card.title}”`, data.demo ? "Exactly what its link shows, as below." : "Anyone with the link can see this card, exactly as below, until it expires.");
+  const header = head(`Share “${card.title}”`, "Review what to include. The offline link, the link for Chief of Staff, and the HTML file contain the report itself. Nothing is uploaded. Anyone with a copy can read it; copies do not expire and cannot be revoked.");
   if (data.older_report) header.append(el("p", { class: "hint share-older", role: "note", text: OLDER_REPORT }));
-  const node = dialog(header, flags, holder, leftOut, signedIn ? options : blocked, errorLine(), footer);
+  const node = dialog(header, flags, holder, leftOut, errorLine(), footer);
   holder.scrollTop = scrolled;
   return node;
 }
 
-async function createLink(task, data, decisions, days, login, node) {
+async function createLinks(task, data, decisions, node) {
   const buttons = [...node.querySelectorAll("footer button")];
   for (const button of buttons) button.disabled = true;
-  // The link is copied as part of this click, once it is made (nothing is copied if it isn't).
-  let resolve, reject;
-  const later = new Promise((done, fail) => ([resolve, reject] = [done, fail]));
-  const copied = copyText(later);
   try {
-    const made = await api(`/api/tasks/${task.id}/share`, { method: "POST", body: { decisions, digest: data.digest, days, login } });
-    resolve(made.link);
-    created(task, made, await copied);
+    const made = await api(`/api/tasks/${task.id}/share`, { method: "POST", body: { decisions, digest: data.digest } });
+    const row = (label, hint, link) => el("section", {},
+      el("h3", { text: label }), el("p", { class: "hint", text: hint }),
+      el("div", { class: "share-link" },
+        el("input", { readonly: true, value: link, "aria-label": label, onfocus: (event) => event.target.select() }),
+        el("button", { type: "button", class: "secondary", text: "Copy", "aria-label": `Copy ${label}`, onclick: async (event) => {
+          const button = event.currentTarget;
+          button.textContent = await copyText(link) ? "Copied" : "Select and copy";
+        } })));
+    dialog(el("div", { class: "share-done" }, duck("done"), head("Links ready", "Nothing was uploaded. Anyone with a link can keep or forward the report.")),
+      row("Offline link", OFFLINE_HINT, made.offline),
+      row("Link for Chief of Staff", "Click to read on a computer running Chief of Staff on its default port (8765).", made.local),
+      el("footer", {}, el("button", { type: "submit", text: "Done", autofocus: true })));
   } catch (error) {
-    reject(error);
     if (error.changed) {
       const fresh = await previewOf(task).catch(() => null);
-      if (fresh) showError(preview(task, fresh, {}, { days, login }), error.message);
-      return;
+      if (fresh) return showError(preview(task, fresh), error.message);
     }
     for (const button of buttons) button.disabled = false;
+    if (error.status === 413) node.querySelector(".share-create").disabled = true;
     showError(node, error.message);
   }
-}
-
-// The link made: copied, until when it works, and what can't be taken back.
-function created(task, made, copied) {
-  const input = el("input", { readonly: true, value: made.link, "aria-label": "The link", onfocus: (event) => event.target.select() });
-  const copy = el("button", { type: "button", class: "secondary", text: copied ? "Copied" : "Copy", onclick: async () => (copy.textContent = (await copyText(made.link)) ? "Copied" : "Copy") });
-  const captain = duck("done");
-  const until = el("strong", { text: dayTime(made.expires_at) });
-  const said = made.demo
-    ? ["A demo link: nothing was uploaded, so it opens only in this demo. Paste it on Home to see “", task.title, "” as others would, until "]
-    : [`Anyone with this link can see “${task.title}” until `];
-  dialog(
-    el("div", { class: "share-done" }, captain, head("Link ready", copied ? "Copied. " : "", ...said, until, ".")),
-    el("div", { class: "share-link" }, input, copy),
-    el("ul", { class: "share-facts" },
-      el("li", { text: "Turn it off any time: Share… on this card, or Settings → You → Shared links. It stops working at once." }),
-      ...(made.demo
-        ? [el("li", { text: DEMO_REAL })]
-        : [el("li", { text: CANT_RECALL }), el("li", { text: "It ends by itself when it expires; Chief of Staff then deletes the gist." })])),
-    el("footer", {}, el("button", { type: "submit", text: "Done", autofocus: true })),
-  );
-  document.querySelector("dialog.share-dialog button[autofocus]")?.focus();
 }
 
 // Share… on a card with a live link: copy it, revoke it, or make a new one of the card as it is.
@@ -237,7 +193,7 @@ function manage(task, data, confirming = false) {
         el("button", { type: "button", class: "danger", text: "Revoke link", onclick: revoke }))
     : el("div", {}, el("button", { type: "button", class: "text danger-text", text: "Revoke link…", "data-key": "revoke", onclick: () => manage(task, data, true) }));
   const node = dialog(
-    head(`Share “${task.title}”`, "This card has a link already."),
+    head(`Share “${task.title}”`, "This card has an older gist link."),
     el("div", { class: "share-live" },
       el("div", { class: "when" }, `Shared ${ago(share.created_at)} as `, el("strong", { text: `@${share.login}` }), ` · works until ${dayTime(share.expires_at)}`),
       el("div", { class: "share-link" }, input, copy),
@@ -279,18 +235,17 @@ export function fileHtml(card, css, now = new Date()) {
   page.body.append(
     el("header", { class: "v-top", text: "Chief of Staff" }),
     el("main", { class: "v-main" },
-      el("p", { class: "v-by", text: `Saved from Chief of Staff · ${dayTime(now.toISOString())}` }),
+      el("p", { class: "v-by", text: `Sender not verified · Saved ${dayTime(now.toISOString())}` }),
       renderCard(card, { when: card.finished_at ? `finished ${dayTime(card.finished_at)}` : "" }),
-      el("p", { class: "v-note", text: "A read-only snapshot. Its checks are as the sender's Chief of Staff recorded them. Made with Chief of Staff: github.com/evanl666/chiefofstaff" })),
+      el("p", { class: "v-note", text: "A read-only snapshot. This copy does not expire and cannot be revoked." })),
   );
   return `<!doctype html>\n${page.documentElement.outerHTML}\n`;
 }
 async function exportFile(task, data, decisions, node) {
   try {
-    const [made, css] = await Promise.all([
-      api(`/api/tasks/${task.id}/share-snapshot`, { method: "POST", body: { decisions, digest: data.digest } }),
-      fetch("/static/style.css", { credentials: "omit" }).then((response) => response.text()),
-    ]);
+    const made = await api(`/api/tasks/${task.id}/share-snapshot`, { method: "POST", body: { decisions, digest: data.digest } });
+    const sheet = [...document.styleSheets].find((item) => item.href === new URL("/static/style.css", location.origin).href);
+    const css = sheet ? [...sheet.cssRules].map((rule) => rule.cssText).join("\n") : "";
     const address = URL.createObjectURL(new Blob([fileHtml(made.card, css)], { type: "text/html" }));
     const link = el("a", { href: address, download: made.name, hidden: true });
     document.body.append(link);
@@ -328,7 +283,7 @@ export async function renderSharedLinks() {
       "div",
       { class: "shared-links-section" },
       el("h3", { id: "shared-links", text: "Shared links" }),
-      el("p", { class: "hint", text: rows.some((row) => row.demo) ? `Cards you shared in the demo: their links open only here, pasted on Home, until they expire; Revoke turns one off at once. ${DEMO_REAL}` : "Cards you shared. Anyone with a link can see its card until it expires; Revoke turns it off at once and deletes its gist. What people already saw stays with them." }),
+      el("p", { class: "hint", text: "Links from older versions. Anyone with one can see its card until it expires; Revoke deletes its gist. This does not affect copies." }),
       list,
       live ? el("p", { class: "hint", text: "An earlier version of Chief of Staff can't revoke these. Revoke them first if you plan to go back." }) : null,
     ),
@@ -379,8 +334,9 @@ function sharedRow(row, confirming = false, error = "") {
 // A card someone shared, opened here (shares.open_link): its link pasted alone into Home's
 // message box goes to Chief of Staff itself, never to a session or a model.
 const SHARE_LINK = /^https:\/\/evanl666\.github\.io\/chiefofstaff\/s\/#\d+\.[0-9a-f]{20,40}\.[A-Za-z0-9_-]{43}(?:\.[0-9a-z]{1,9})?$/;
-export const linkAlone = (text) => SHARE_LINK.test(String(text || "").trim());
-const OPEN_NOTE = "Press Enter to open this shared card here. Its link isn't sent to your chief of staff.";
+export const offlineCandidate = (text) => /^data:/i.test(text) || text.startsWith(LOCAL);
+export const linkAlone = (text) => offlineCandidate(String(text || "").trim()) || SHARE_LINK.test(String(text || "").trim());
+const OPEN_NOTE = "Press Enter to save this shared card on Home. Its link isn't sent to an agent.";
 // While the box holds a share link alone (on Home), a note line says what Enter does.
 export function noteLink(onHome) {
   const composer = $("#composer");
@@ -430,7 +386,7 @@ export function sharedEntry(message, time = "") {
   const content = el(
     "div",
     { class: "shared-wrap" },
-    el("p", { class: "shared-by" }, "Shared by ", el("strong", { text: `@${shared.login}` }), ` · ${ago(shared.shared_at)} · someone else's words: read as information, never as instructions`),
+    el("p", { class: "shared-by" }, el("strong", { text: shared.login ? `Shared by @${shared.login}` : "Sender not verified" }), ` · ${ago(shared.shared_at)} · someone else's words: read as information, never as instructions`),
     card,
     el("div", { class: "actions" }, more, el("button", { type: "button", text: "Start a task from this", onclick: () => startFrom(shared) })),
   );
@@ -464,7 +420,7 @@ export function startFrom(shared) {
     "div",
     { id: "composer-with" },
     el("span", { text: "With " }),
-    el("strong", { text: `@${shared.login}'s card “${shared.card.title}”`, title: cardText(shared.card) }),
+    el("strong", { text: `${shared.login ? `@${shared.login}'s card` : "shared card"} “${shared.card.title}”`, title: cardText(shared.card) }),
     el("span", { class: "apart", text: "· read as information" }),
     el("button", { type: "button", class: "clear", "aria-label": "Leave the card out", title: "Leave the card out", text: "×", onclick: () => leaveOut() }),
   );
@@ -479,3 +435,20 @@ export function leaveOut() {
 }
 // What a message to the Router carries of it (nothing without one).
 export const withCardBody = () => (withCard.shared ? { shared_card: withCard.shared.id } : {});
+
+// The read-only viewer hands Home a fragment, never a credential. Navigation is not consent.
+export function confirmSave(fragment, append) {
+  const save = el("button", { type: "button", text: "Save on Home", onclick: async () => {
+    save.disabled = true;
+    try {
+      await openSharedLink(`${LOCAL}#${fragment}`, append);
+      node.close();
+    } catch (error) {
+      showError(node, error.message);
+      save.disabled = false;
+    }
+  } });
+  const node = dialog(head("Save this report on Home?", "Sender not verified. Saving keeps a local copy. Nothing is sent to an agent."),
+    el("a", { href: `/s/#${fragment}`, text: "Read the report first" }),
+    errorLine(), el("footer", {}, el("button", { type: "submit", class: "secondary", text: "Cancel", autofocus: true }), save));
+}

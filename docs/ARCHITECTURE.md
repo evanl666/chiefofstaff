@@ -204,6 +204,8 @@ session's lifecycle lock, its sending lock, then the worker slot lock.
 (`/api/state`, cut by `pagestate.py`) and applies SSE events; `board.js` (pure, tested with node)
 places each task under *Needs you*, *Running*, *Monitoring* or *Recently finished*; `inbox.js`
 renders Home, `session.js` the chats, `settings.js` Settings. Writes are REST calls authenticated
-by the launch key; cards are reconciled by key, so a half-typed reply survives updates. Share
-links (`sharing.py`, `shares.py`) are encrypted (AES-256-GCM, the key only in the link's
-fragment), kept in a secret gist of the owner's, and opened by the viewer in `site/`.
+by the launch key; cards are reconciled by key, so a half-typed reply survives updates. After
+redaction, `offline.py` encodes a bounded snapshot in a URL fragment. The same fixed viewer is
+embedded in the data URL and served at `/s/`; it has no API or storage access. Home imports
+only after consent. `shares.py` still opens and revokes older AES-GCM gist links; `site/s/`
+remains their viewer.

@@ -152,6 +152,18 @@ Settings is simpler for a new user.
 - A result now says *Criteria not verified* separately from the tests that passed.
 - Standup checks what is still blocked when the report is ready. Answered questions stay out;
   other open questions remain. New standups copy with plain headings and notes.
+- **Share a finished report without an account or upload.** After reviewing the card and
+  choosing *Remove* or *Keep* for every flagged value, copy an **Offline link** to paste into a
+  browser address bar, copy a **Link for Chief of Staff** for a recipient running 0.1.65 or later
+  on port 8765, or **Download HTML file**. If the links would be too large, use the file.
+- Each copy contains the report itself: **Sender not verified**; dates are informational. No
+  expiry, remote storage or revocation. Reading saves nothing on Home. Saving explicitly keeps a
+  local copy, not a message to an agent.
+- **E165–E167:** On 0.1.64, a signed-out sender could only download a file; a simulated
+  managed-account gist rejection (422) incorrectly suggested refreshing the gist scope and
+  offered the same failing action again. A successful old link needed the hosted viewer and
+  a GitHub read. New shares never offer gist creation, so the managed-account error and retry
+  (E165/E166) no longer apply. Existing encrypted gist links retain their viewer, expiry and Revoke.
 
 ## 0.1.64 (2026-12-01)
 
