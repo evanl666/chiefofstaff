@@ -106,6 +106,12 @@ WINDOWS_INSTALL = {
     ),
     "claude": "irm https://claude.ai/install.ps1 | iex",
 }
+# What an agent's installer or updater writes is the owner's install, made as in a terminal
+# (umask 022: 755 folders, 644 files), not private as Chief of Staff's own files are (__main__'s
+# umask 077): a global npm or Homebrew folder left owner-only is not what npm, brew or the
+# computer's other accounts expect. A sign-in's run keeps 077: what it writes is a secret.
+INSTALL_UMASK = 0o022
+INSTALLING = frozenset({"install", "update"})
 # How often a sign-in's agent is looked at while it runs, and how long one may take at most.
 POLL_SECONDS = 1.5
 RUN_SECONDS = 15 * 60
@@ -621,6 +627,9 @@ class SetupRun:
 
     async def start(self, arguments: list[str], cwd: Path, env: dict[str, str], secret: str = ""):
         stand_in_only(arguments[0])
+        spawn: dict[str, Any] = {}
+        if self.kind in INSTALLING and sys.platform != "win32":
+            spawn["umask"] = INSTALL_UMASK
         self.process = await asyncio.create_subprocess_exec(
             *arguments,
             cwd=cwd,
@@ -629,6 +638,7 @@ class SetupRun:
             stderr=asyncio.subprocess.PIPE,
             env=env,
             start_new_session=True,
+            **spawn,
         )
         for stream in ("stdout", "stderr"):
             self.readers.append(asyncio.ensure_future(self.reading(stream)))

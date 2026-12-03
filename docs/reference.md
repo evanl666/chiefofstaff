@@ -2093,6 +2093,8 @@ computer, and runs it only on your *Update*, with its output: the agent turns *R
 (Copilot's new version from its next start, at once where it could not start), or it says why
 not, with *Try again*. A Copilot whose binary its updater could not replace (installed with
 `sudo npm`) runs the newer version that updater downloaded, as `copilot` does in your terminal.
+Installers and updaters run as in a terminal (umask 022), so what they install is readable as
+usual; Chief of Staff's own files, and what a sign-in writes, stay yours alone (umask 077).
 
 **Keys and sign-in ends.** Where Claude Code says when your sign-in ends, the `@` list says so
 from a week before ("Claude sign-in ends Dec 11"). With `ANTHROPIC_API_KEY` set where Chief of

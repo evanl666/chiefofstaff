@@ -160,6 +160,10 @@
   that prefix. Before, Update could succeed but install somewhere else. An old npm-installed
   Copilot now updates with npm. Codex or Claude Code installed with `sudo npm` can't be updated
   without root, so Update runs its official installer for your account and then uses that copy.
+- **Agents installed or updated from Chief of Staff have normal file permissions.** Install and
+  Update left an npm or Homebrew install readable only by you (folders 700, files 600), because
+  they ran with Chief of Staff's private umask. They now run as in a terminal (umask 022).
+  Sign-ins still keep what they write private.
 - **Copilot uses the same version as your terminal.** When its updater couldn't replace a
   read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
   start now says so and offers **Update**, rather than showing a bare start error.

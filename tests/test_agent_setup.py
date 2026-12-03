@@ -777,6 +777,52 @@ async def test_a_failed_install_says_its_last_words(tmp_path, monkeypatch, quick
         await runtime.stop()
 
 
+@pytest.fixture
+def chiefs_umask():
+    """Chief of Staff's own umask, as its __main__ sets it (its files the owner's alone)."""
+    before = os.umask(0o077)
+    yield
+    os.umask(before)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+async def test_an_agent_installed_or_updated_is_readable_as_from_a_terminal_its_sign_in_private(
+    tmp_path, codex_installed, monkeypatch, quick, chiefs_umask
+):
+    """Chief of Staff keeps its own files to the owner alone (umask 077), but an agent it
+    installs or updates is the owner's install, made as in a terminal (umask 022: 755 folders,
+    644 files). RC4 left the npm Codex it installed or updated owner-only (700 folders, 600
+    files; reproduced with real npm in an isolated prefix), which npm, Homebrew and the computer's
+    other accounts don't expect. What a sign-in writes (a key, a token) stays the owner's alone."""
+    fake_home = Path(os.environ["FAKE_CODEX_HOME"])
+    package = tmp_path / "npm-global" / "lib" / "node_modules" / "@openai" / "codex"
+    script = f"mkdir -p '{package}' && printf '{{}}' > '{package}/package.json'"
+    monkeypatch.setattr(agentsetup, "INSTALLERS", {"codex": (("script", script, ""),),
+                                                   "claude": ()})  # fmt: skip
+    monkeypatch.setenv("FAKE_CODEX_SIGNED_OUT", "1")
+    _, runtime = await started(tmp_path)
+
+    async def ended():
+        await until(lambda: runtime.setups.view()["codex"]["state"] != "running", 20)
+        assert runtime.setups.view()["codex"]["state"] == "done", runtime.setups.view()
+
+    def mode(path: Path) -> int:
+        return path.stat().st_mode & 0o777
+
+    try:
+        await runtime.setups.sign_in("codex", "key", key="stand-in-key-" + "x" * 12)
+        await ended()
+        assert mode(fake_home / "api-key") == 0o600, "a sign-in's, the owner's alone"
+        await runtime.setups.install("codex")
+        await ended()
+        assert (mode(package), mode(package / "package.json")) == (0o755, 0o644)
+        await runtime.setups.update("codex")
+        await ended()
+        assert mode(fake_home / "updated") == 0o644, "what `codex update` wrote"
+    finally:
+        await runtime.stop()
+
+
 async def test_work_held_for_a_sign_in_starts_by_itself_once_signed_in_and_only_once(
     tmp_path, codex_installed, monkeypatch, quick
 ):
