@@ -18456,9 +18456,19 @@ async def round_own_changes_kept(runtime, browser, failures: list[str]):
     assert not errors, errors
     await context.close()
 
-    # Autopilot, on from Home's menu, then Stop.
+    # Autopilot, on from Home's menu, then Stop (its periodic work held meanwhile: other
+    # rounds' cards and results are not this round's).
+    autopilot = runtime.autopilot
+    if autopilot.run():
+        await autopilot.stop(by="you", why="you pressed Stop")
     before = store.settings()
     await ticked(runtime)
+    real_tick = autopilot.tick
+
+    async def no_tick():
+        return None
+
+    autopilot.tick = no_tick
     context, page, errors = await fresh_home(browser)
     menu = page.locator("#session-actions .menu-wrap.autopilot")
     opener = menu.locator("button.menu-button")
@@ -18486,12 +18496,13 @@ async def round_own_changes_kept(runtime, browser, failures: list[str]):
         await kept_over_older(page, "Autopilot on", autopilot_on, stop.is_visible)
         await expect(stop).to_be_visible()
         await kept_over_older(page, "Autopilot stopped", autopilot_stopped, no_stop)
-        await until(lambda: runtime.autopilot.run() is None, 10)
+        await until(lambda: autopilot.run() is None, 10)
         assert not errors, errors
     finally:
         await context.close()
-        if runtime.autopilot.run():
-            await runtime.autopilot.stop(by="you", why="you pressed Stop")
+        if autopilot.run():
+            await autopilot.stop(by="you", why="you pressed Stop")
+        autopilot.tick = real_tick
         now = store.settings()
         store.save_settings(before)
         await runtime.settings_changed(now, before)
@@ -18568,6 +18579,7 @@ async def round_own_changes_kept(runtime, browser, failures: list[str]):
         await context.close()
     finally:
         codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])  # Looked at the PATH again: gone from it.
 
     # An update's restart cancelled (its line in the sidebar).
     waiting = {"version": "9.9.9", "automatic": True, "command": "uv tool upgrade chiefofstaff",
