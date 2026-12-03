@@ -103,6 +103,10 @@
   team, or a worker answered another's question, the older update could put the card or row
   back. Notes and questions could stay until something else changed. Home now keeps the newer
   change.
+- **Settings shows an agent turned on elsewhere.** With *Settings → Agents & models* open, an
+  agent turned on in another tab, with the Router moved to it, still looked off there, and the
+  Router's row still said Copilot. Its *Use* switch and the menus now follow what is saved,
+  keeping anything you changed in that window.
 
 ## 0.1.65 (2026-12-02)
 

@@ -6763,7 +6763,7 @@ async def main():
                           round_slack_threads, round_watch_templates,
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
-                          round_fresh_notes,
+                          round_fresh_agent_switches, round_fresh_notes,
                           round_kept_team_rows, round_steady_team_rows, round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table):  # fmt: skip
@@ -17985,6 +17985,54 @@ async def round_fresh_settings(runtime, browser, failures: list[str]):
         await agents_saved(runtime, {"codex": {"enabled": False}})
         codex_off_path(folder)
     log("Settings open: what was saved meanwhile, its menus say; what the owner changed stays")
+
+
+async def round_fresh_agent_switches(runtime, browser, failures: list[str]):
+    """As round_fresh_settings, for an agent turned on elsewhere (another tab, say) while
+    Settings → Agents & models is open, with the Router put on it: its Use switch kept what it
+    was when Settings opened, so the Router's row still said Copilot, Codex saved for it (0.1.66
+    RC4; round_roles' "On Copilot for now"). Each switch says what is saved now once the state
+    that says so lands; one the owner changed here stays, and Save sends only that."""
+    from chiefofstaff import agents
+
+    store = runtime.store
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    store.delete("agentlimit:codex")
+    try:
+        await agents_saved(runtime, {"codex": {"enabled": False}})
+        context, page, errors, _ = await agents_page(browser, "light")
+        group = await open_agents(page)
+        codex = group.locator("#agent-codex input[type=checkbox]")
+        choose = group.locator("select[name=work_router_agent]")
+        router = group.locator('.work-row[data-kind="router"]')
+        await expect(codex).not_to_be_checked()
+        await expect(router.locator(".runs .plain")).to_have_text("Copilot")
+        # Elsewhere: Codex on, the Router on it.
+        await agents_saved(runtime, {"codex": {"enabled": True}, "roles": {"router": "codex"}})
+        assert agents.role_agent(store, "router") == "codex"
+        await expect(codex).to_be_checked(timeout=10000)
+        await expect(choose).to_be_visible()
+        await expect(choose).to_have_value("codex")
+        await expect(router.locator(".runs .agent-mark")).to_have_attribute("data-agent", "codex")
+        # Turned off here (not saved yet), then something else saved elsewhere: it stays off.
+        await codex.uncheck()
+        await agents_saved(runtime, {"roles": {"watchdog": "codex"}})
+        await expect(group.locator("select[name=work_watchdog_agent]")).to_have_attribute(
+            "data-saved", "codex", timeout=10000
+        )
+        await expect(codex).not_to_be_checked()
+        await expect(router.locator(".runs .plain")).to_have_text("Copilot")
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(page.locator("#settings-dialog")).to_be_hidden()
+        assert "codex" not in agents.turned_on(store)
+        assert agents.role_agent(store, "router") == "copilot"
+        assert not errors, errors
+        await context.close()
+    finally:
+        await agents_saved(runtime, {"codex": {"enabled": False}})
+        codex_off_path(folder)
+    log("Settings open: an agent turned on elsewhere is on here, the Router's menu with it")
 
 
 async def round_fresh_notes(runtime, browser, failures: list[str]):

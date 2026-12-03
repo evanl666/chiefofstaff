@@ -765,16 +765,26 @@ export function agentsStateChanged() {
   // Set up meanwhile (its Agent SDK; signed in, installed or updated from here): looked at
   // again, for its version, sign-in and models.
   if (looked && !looking && others.some(staleLook)) lookAtAgents();
+  savedAgain();
   for (const name of others) drawRow(name);
   drawCopilot();
-  savedAgain();
   syncWork();
 }
 // Who does the work as saved now (saved since Settings opened: by another tab, or before the
 // state that had it came): each menu says it, a value the owner changed here staying (round_roles:
-// the Router's menu kept the agent it had when Settings opened).
+// the Router's menu kept the agent it had when Settings opened). So does each agent's Use: one
+// turned on elsewhere with the Router put on it left that menu on Copilot.
 function savedAgain() {
   const saved = work();
+  for (const name of others) {
+    const on = Boolean(state.snapshot.agents?.on?.includes(name));
+    const look = lookOf(name);
+    if (look) look.enabled = on;
+    const box = field(`agent_${name}_enabled`);
+    if (box && !box.dataset.dirty) box.checked = on;
+  }
+  const copilot = field("agent_copilot_enabled");
+  if (copilot && !copilot.dataset.dirty) copilot.checked = copilotSaved();
   for (const [kind] of KINDS) {
     const select = form().querySelector(`#agents-page .work-row[data-kind="${kind}"] select[data-kind]`);
     if (select) select.dataset.saved = (kind === "workers" ? saved.new_workers : saved.roles?.[kind] || saved.default) || "copilot";
