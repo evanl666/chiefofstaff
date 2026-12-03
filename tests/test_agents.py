@@ -583,9 +583,16 @@ async def test_when_the_default_agent_cannot_run_a_new_worker_starts_on_copilot_
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
         assert notices == [
             "Started on Copilot: Codex could not start: Codex 0.160.0 is older than the versions "
-            "tested (0.167.0): update it with `codex update` (or `npm install -g "
-            "@openai/codex@latest`)."
-        ]
+            "tested (0.167.0): update it with `codex update`."
+        ], "what its Update runs, as its row says"
+        named = await spawn_on(
+            harness, runtime, title="Fix that", instructions="Do it.", agent="codex"
+        )
+        assert named.result_type == "failure"
+        card = harness.store.messages(harness.router_id)[-1]
+        assert card["meta"].get("agent_refused") and card["text"].endswith(
+            "update it with `codex update`."
+        ), card["text"]
     finally:
         await runtime.stop()
 

@@ -2298,6 +2298,9 @@ class Runtime:
         }
         if self.store.get(f"agentrefused:{agent}") != json.dumps(refused):
             self.store.set(f"agentrefused:{agent}", json.dumps(refused))
+        if refused["acting"] or refused["ask_first"]:
+            with suppress(Exception):  # (How its install updates, before Update is shown.)
+                await self.setups.update_recipe(agent)
         if not found.get("ran"):
             self.check_tries[agent] = self.check_tries.get(agent, 0) + 1
             self.arm_check(agent)
@@ -2910,6 +2913,7 @@ class Runtime:
         target, why = self.role_target(role)
         if not why:
             return ""
+        why = self.setups.update_said(wanted, why)
         if not target or self.role_wait(role):
             return f"Waits for {agents.display(wanted)}: {plain_why(why)}"
         return f"On {agents.display(target)} for now: {plain_why(why)}"
@@ -3020,7 +3024,7 @@ class Runtime:
         elif found["status"] == agents.UNCHECKED:
             needs = f"{self.check_unrun(wanted)}; it's tried again by itself"
         else:
-            needs = f"{name} can't run it: {plain_why(why)}"
+            needs = f"{name} can't run it: {plain_why(await self.update_words(wanted, why))}"
         router = self.store.get("router_id")
         card = self.add_message(
             router or row["id"],
@@ -3419,12 +3423,22 @@ class Runtime:
                     said = self.near_words(chosen, near)
                     return other, f"Started on {agents.display(other)}: {said}"
             return chosen, ""
+        why = await self.update_words(chosen, why)
         if named:
             raise ValueError(why)
         for other in agents.fallbacks(self.store, chosen):
             if not await self.worker_agent_why(other, row):
                 return other, f"Started on {agents.display(other)}: {why}"
         raise ValueError(why)
+
+    async def update_words(self, agent: str, said: str) -> str:
+        """`said` naming the command Update runs for that agent's install where it gives the
+        agent's general advice (agentsetup.update_said), how that install updates worked out
+        first where it isn't yet."""
+        if (general := agentsetup.general_update(agent)) and general in said:
+            with suppress(Exception):
+                await self.setups.update_recipe(agent)
+        return self.setups.update_said(agent, said)
 
     async def worker_agent_why(self, agent: str, row: dict) -> str:
         """Why a new worker can't start on this agent now ("" when it can): its agent started
@@ -5755,6 +5769,7 @@ class Runtime:
         else:
             # One line: why it cannot run (its status's words where they say it).
             said = f"{found['said'].lower()}." if found.get("fix") else why
+            said = self.setups.update_said(agent, said)
             line = (
                 f"“{title}” did not get this on {name}: {said}"
                 if worker
@@ -6897,6 +6912,7 @@ class Runtime:
         the one it runs on now ("" while it waits) and its model there, and why (role_line)."""
         wanted = agents.role_agent(self.store, role)
         target, why = self.role_target(role) if self.agents else (wanted, "")
+        why = self.setups.update_said(wanted, why)
         waits = bool(why) and (not target or bool(self.role_wait(role)))
         line = ""
         if why:
@@ -6921,7 +6937,7 @@ class Runtime:
         """New workers as Settings shows them: the agent chosen, and the one they start on now
         (the next that can, when that can't: why), as far as is known without starting any."""
         chosen = agents.new_workers(self.store)
-        why = self.agent_unavailable(chosen)
+        why = self.setups.update_said(chosen, self.agent_unavailable(chosen))
         now = chosen
         if not why and (near := self.near_limit(chosen)) and (other := self.next_not_near(chosen)):
             return {
@@ -6957,6 +6973,7 @@ class Runtime:
         )  # fmt: skip
         if "setup" in status:
             entry["problem"] = ""  # Its Agent SDK: its status says where its setup stands.
+        entry["problem"] = self.setups.update_said(name, entry["problem"])
         return entry | {key: status[key] for key in kept if key in status}
 
     async def looked_at_agent(self, name: str) -> dict:
@@ -7154,8 +7171,10 @@ class Runtime:
         found = self.agent_status_now(name, on, entry)
         if "update" in found:
             # The updater that reaches the install it runs (agentsetup.update_recipe), and why
-            # it is offered (`check`: its build's check kept Chief of Staff off it).
+            # it is offered (`check`: its build's check kept Chief of Staff off it); its words
+            # name that very command.
             found["update"] = found["update"] | self.setups.update_fix(name)
+            found["said"] = self.setups.update_said(name, found.get("said", ""))
         # Its plan's use, as it says it (its meter), while it can work: not from a reading
         # before it was signed out, or uninstalled, or while it starts.
         working = found.get("status") in {agents.READY, agents.LIMITED}

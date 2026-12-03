@@ -427,6 +427,20 @@ async def npm_prefix(npm: str) -> str:
     return ""
 
 
+def general_update(name: str) -> str:
+    """How an agent's own words say to update it whatever its install ("" for Copilot, whose
+    say none)."""
+    if name == "codex":
+        from .backend_codex import UPDATE_CODEX
+
+        return UPDATE_CODEX
+    if name == "claude":
+        from .backend_claude import UPDATE_CLAUDE
+
+        return UPDATE_CLAUDE
+    return ""
+
+
 # Each agent's npm package, where npm installed it (`<prefix>/lib/node_modules/<package>`).
 PACKAGES = {
     "codex": "@openai/codex",
@@ -894,6 +908,19 @@ class Setups:
         if (kept := self.recipes.get(name)) and kept[0] == path:
             return {"command": kept[1], "then": ""}
         return agents.UPDATE_FIX[name]
+
+    def update_said(self, name: str, said: str) -> str:
+        """An agent's own words on why it can't run, naming the command Update runs for the
+        install found now (update_recipe, once worked out for it) where they give the agent's
+        general advice (`codex update` (or `npm install -g …`), `claude update`), which may
+        update another install or none: its row says what its Update does."""
+        general = general_update(name)
+        if not general or general not in said:
+            return said
+        path = shutil.which(self.command(name)) or ""
+        if not (kept := self.recipes.get(name)) or kept[0] != path:
+            return said
+        return said.replace(general, f"`{kept[1]}`")
 
     async def trust_sandbox(self) -> dict:
         """Trust Copilot's sandbox certificate (`copilot sandbox ca create`, then `trust`; one

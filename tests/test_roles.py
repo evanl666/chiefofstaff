@@ -788,6 +788,36 @@ async def test_signed_in_from_the_page_the_router_goes_back_at_once(
         await runtime.stop()
 
 
+async def test_a_role_waiting_for_an_old_codex_names_what_its_update_runs(
+    tmp_path, codex_installed, monkeypatch
+):
+    """The Router's card for a role that waits for a Codex older than tested offers its Update:
+    its words name what that Update runs (`codex update`), not Codex's general advice (`codex
+    update` (or `npm install -g …`)), which may update another install."""
+    monkeypatch.setattr(runtime_module, "UNREADY_SECONDS", 0.0)
+    harness, runtime = await started(tmp_path)
+    router = harness.router_id
+    try:
+        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.160.0")
+        await saved(
+            runtime,
+            {
+                "codex": {"enabled": True},
+                "roles": {"router": "codex"},
+                "role_unavailable": {"router": "ask"},
+            },
+        )
+        (card,) = [m for m in harness.store.messages(router) if m["meta"].get("role_wait")]
+        assert card["text"] == (
+            "The Router waits for Codex. Codex can't run it: Codex 0.160.0 is older than the "
+            "versions tested (0.167.0): update it with `codex update`. What it is sent is kept "
+            "until then."
+        )
+        assert runtime.agent_status("codex")["update"]["command"] == "codex update"
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("then", ["copilot", "signed in"])
 async def test_ask_me_keeps_the_routers_messages_until_the_owner_says(
     tmp_path, codex_log, monkeypatch, then

@@ -532,12 +532,51 @@ async def test_update_reaches_the_codex_it_runs_where_npm_would_install_elsewher
         assert status["said"].startswith("Codex 0.150.1 is older than the versions tested")
         shown = f"npm install -g --prefix {shlex.quote(str(prefix))} @openai/codex@latest"
         assert status["update"] == {"command": shown, "then": ""}, "word for word"
+        assert status["said"].endswith(f": update it with `{shown}`."), "its row, the same"
+        row = await runtime.look_for_agent("codex")
+        assert row["problem"].endswith(f": update it with `{shown}`."), "Settings' row"
         view = await runtime.setups.update("codex")
         assert view["command"] == shown
         await until(lambda: runtime.setups.view()["codex"]["state"] != "running", 30)
         assert runtime.setups.view()["codex"]["state"] == "done", runtime.setups.view()
         assert runtime.agent_status("codex")["status"] == agents.READY
         assert not (elsewhere / "installed").exists(), "nothing installed elsewhere"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_codex_its_check_kept_off_names_the_update_that_reaches_its_install(
+    tmp_path, codex_installed, monkeypatch, quick
+):
+    """A tested Codex whose check on this computer found a command running without asking,
+    installed by npm in a prefix of its own: its row and Update named `codex update`, which
+    would update another install, while Update ran npm for its very prefix. Both now name, and
+    Update runs, that npm command."""
+    prefix = tmp_path / "codex-prefix"
+    package = prefix / "lib" / "node_modules" / "@openai" / "codex" / "bin"
+    package.mkdir(parents=True)
+    script = Path(__file__).parent / "fake_codex.py"
+    (package / "codex.js").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    (package / "codex.js").chmod(0o755)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / "codex").symlink_to(package / "codex.js")
+    npm = fake_npm(tmp_path / "npm-bin", tmp_path / "npm-own-prefix", prefix)
+    monkeypatch.setenv("PATH", f"{prefix / 'bin'}{os.pathsep}{npm.parent}{os.pathsep}"
+                               f"{os.environ['PATH']}")  # fmt: skip
+    monkeypatch.setenv("FAKE_CODEX_UNASKED", "shell")
+    from chiefofstaff.models import Settings
+
+    _, runtime = await started(tmp_path, Settings(worker_yolo=False))
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.connect_agent("codex")
+        status = runtime.agent_status("codex")
+        assert "did not ask first for a command" in status["said"], status
+        shown = f"npm install -g --prefix {shlex.quote(str(prefix))} @openai/codex@latest"
+        assert status["update"] == {"command": shown, "then": "", "check": True}
+        assert f"Update Codex with `{shown}`;" in status["said"]
+        assert "codex update" not in status["said"]
+        assert (await runtime.setups.update("codex"))["command"] == shown
     finally:
         await runtime.stop()
 
@@ -573,6 +612,7 @@ async def test_update_of_claude_from_homebrews_cask_runs_brew_and_turns_ready(
         status = runtime.agent_status("claude")
         assert status["said"].startswith("Claude Code 2.1.300 is older than the versions tested")
         assert status["update"] == {"command": "brew upgrade --cask claude-code", "then": ""}
+        assert status["said"].endswith(": update it with `brew upgrade --cask claude-code`.")
         await runtime.setups.update("claude")
         await until(lambda: runtime.setups.view()["claude"]["state"] != "running", 30)
         assert runtime.setups.view()["claude"]["state"] == "done", runtime.setups.view()
@@ -616,6 +656,7 @@ async def test_update_of_a_codex_npm_installed_as_root_installs_the_owners_own_a
         status = runtime.agent_status("codex")
         assert status["said"].startswith("Codex 0.150.1 is older than the versions tested")
         assert status["update"] == {"command": installer, "then": ""}, "word for word"
+        assert status["said"].endswith(f": update it with `{installer}`."), "its row, the same"
         await runtime.setups.update("codex")
         await until(lambda: runtime.setups.view()["codex"]["state"] != "running", 30)
         assert runtime.setups.view()["codex"]["state"] == "done", runtime.setups.view()
@@ -2044,8 +2085,8 @@ async def test_codex_older_than_tested_is_updated_and_a_failed_update_says_why_o
         assert status["status"] == agents.PROBLEM
         assert status["said"] == (
             "Codex 0.160.0 is older than the versions tested (0.167.0): update it with "
-            "`codex update` (or `npm install -g @openai/codex@latest`)."
-        )
+            "`codex update`."
+        ), "what Update runs, alone"
         assert status["update"] == {"command": "codex update", "then": ""}
         await runtime.setups.update("codex")
         await until(lambda: runtime.setups.view()["codex"]["state"] == "failed", 20)

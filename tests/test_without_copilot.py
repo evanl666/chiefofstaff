@@ -195,6 +195,10 @@ async def test_a_codex_that_cant_run_chief_of_staff_says_one_thing_everywhere(
         roles = (await runtime.look_for_agents())["roles"]
         router = next(view for view in roles if view["role"] == "router")
         assert router["waits"] and router["line"].startswith("Waits for Codex: ")
+        # What Update runs, as its row says it: not npm's command beside it.
+        for said in (status["said"], router["line"]):
+            assert "Update Codex with `codex update`;" in said, said
+            assert "`npm install -g" not in said, said
     finally:
         await runtime.stop()
 

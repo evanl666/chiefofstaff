@@ -2088,8 +2088,9 @@ own would update another install (`npm install -g --prefix <its folder> @openai/
 second Node, a one-off `--prefix`), and for an npm-installed Copilot it can write (an old one's
 own updater only downloads the new version); for Codex or Claude Code installed with `sudo npm`,
 which nothing can update without root, its official installer, which puts a copy for you alone in
-`~/.local/bin` that Chief of Staff then runs. It says it updates the agent for everything on your
-computer, and runs it only on your *Update*, with its output: the agent turns *Ready* by itself
+`~/.local/bin` that Chief of Staff then runs. The agent's row, Settings' lines and the Router's
+cards name that same command where they say how to update it. It says it updates the agent for
+everything on your computer, and runs it only on your *Update*, with its output: the agent turns *Ready* by itself
 (Copilot's new version from its next start, at once where it could not start), or it says why
 not, with *Try again*. A Copilot whose binary its updater could not replace (installed with
 `sudo npm`) runs the newer version that updater downloaded, as `copilot` does in your terminal.
@@ -2238,14 +2239,15 @@ adds them on a day with some.
 **What each needs** (macOS or Linux):
 
 - **Codex:** the Codex CLI 0.167.0 or later, signed in (`codex login`); an older one says how to
-  update it (`codex update`, or `npm install -g @openai/codex@latest`). There is no newest: a
+  update it, with the command its *Update* runs (`codex update`, for most). There is no newest: a
   version newer than those tested with this release (up to 0.173.0) runs once its check on your
   computer (below) passes, and Settings says *newer than the versions tested; checked on this
   computer* beside it. Nothing of Codex runs where
   it was never set up (no `~/.codex` or `CODEX_HOME`): a run would make that folder. Home's
   first-run card runs only `codex --version` and `codex login status`; Settings → *Agents &
   models* starts Codex to read its models and limits (without its plugin sync).
-- **Claude:** Claude Code 2.1.317 or later (an older one says to run `claude update`), with no
+- **Claude:** Claude Code 2.1.317 or later (an older one says to run its *Update*'s command,
+  `claude update` for most), with no
   newest, as for Codex (tested up to 2.1.335), signed in by running `claude` in a terminal; the SDK it
   needs is set up by itself (above). Home's first-run card runs only `claude --version`, and
   `claude auth status` where Claude was set up. Claude workers use whatever your `claude` is
