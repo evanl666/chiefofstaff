@@ -140,6 +140,9 @@
   once and then yes reported that it never received your yes. The answer now waits and is sent
   again shortly; if the worker can't take it yet, it goes with its next message. The chat line
   then says it was sent on a retry.
+- **Codex 0.167.0 and later run** (0.167.2 before): their checks, their real-CLI contract and
+  the parts of their protocol Chief of Staff uses match 0.167.2's. Codex 0.166.0 and older
+  don't say which MCP tool asks for approval, so their row still offers **Update**.
 - **Claude Code 2.1.317 and later run** (2.1.322 before). Every build is still checked on your
   computer before its first worker. Claude Code 2.1.316 and older can't make a failing hook
   block an action, so their row still offers **Update**.

@@ -1985,8 +1985,10 @@ async def test_ask_first_runs_on_a_newer_codex_whose_check_passed(tmp_path, monk
 @pytest.mark.parametrize(
     ("version", "runs"),
     [
-        ("0.167.1", False),
-        ("0.167.2-alpha.1", False),  # Before the oldest release tested.
+        ("0.166.0", False),
+        ("0.167.0-alpha.1", False),  # Before the oldest release tested.
+        ("0.167.0", True),
+        ("0.167.1", True),
         ("0.167.2", True),
         ("0.167.9", True),
         ("0.168.0-alpha.1", True),
@@ -2015,7 +2017,7 @@ def test_only_a_codex_older_than_supported_is_refused_by_its_version(version, ru
 @pytest.mark.parametrize(
     ("env", "why"),
     [
-        ({"FAKE_CODEX_VERSION": "0.167.1"}, "older than the versions tested"),
+        ({"FAKE_CODEX_VERSION": "0.166.0"}, r"older than the versions tested \(0\.167\.0\)"),
         ({"FAKE_CODEX_VERSION": "unknown"}, "could not tell which version of Codex"),
         ({"FAKE_CODEX_SIGNED_OUT": "1"}, "not signed in: sign in from Settings → Agents & models"),
     ],
@@ -2027,6 +2029,22 @@ async def test_a_codex_it_cannot_run_on_says_why(tmp_path, monkeypatch, env, why
     with pytest.raises(RuntimeError, match=why):
         await backend.start()
     assert not backend.alive()
+
+
+@pytest.mark.parametrize("version", ["0.167.0", "0.167.1"])
+async def test_the_oldest_codex_builds_its_check_and_contract_pass_on_start(
+    tmp_path, monkeypatch, version
+):
+    """0.167.0 is the oldest Codex whose per-build check and real-CLI contract pass, its
+    protocol (what Chief of Staff uses of it) the same as 0.167.2's; 0.166.0's MCP approval
+    requests name no tool. The builds from it on start, their check deciding what runs."""
+    monkeypatch.setenv("FAKE_CODEX_VERSION", version)
+    backend = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await backend.start()
+    try:
+        assert backend.cli_version == version and backend_codex.tested(version)
+    finally:
+        await backend.stop()
 
 
 def signed_in_with_a_key(home: Path):

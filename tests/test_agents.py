@@ -139,7 +139,7 @@ def test_agents_are_looked_for_only_once_the_group_is_opened(web, codex_on_path)
             {"FAKE_CODEX_SIGNED_OUT": "1"},
             "Codex is not signed in: sign in from Settings → Agents & models.",
         ),
-        ({"FAKE_CODEX_VERSION": "0.167.1"}, "Codex 0.167.1 is older than the versions tested"),
+        ({"FAKE_CODEX_VERSION": "0.166.0"}, "Codex 0.166.0 is older than the versions tested"),
         (
             {"FAKE_CODEX_REQUIREMENTS": json.dumps({"allowedApprovalsReviewers": ["auto_review"]})},
             "Your organization's Codex settings do not allow the approvals reviewer",
@@ -583,7 +583,7 @@ async def test_when_the_default_agent_cannot_run_a_new_worker_starts_on_copilot_
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
         assert notices == [
             "Started on Copilot: Codex could not start: Codex 0.160.0 is older than the versions "
-            "tested (0.167.2): update it with `codex update` (or `npm install -g "
+            "tested (0.167.0): update it with `codex update` (or `npm install -g "
             "@openai/codex@latest`)."
         ]
     finally:

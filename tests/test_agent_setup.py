@@ -1997,7 +1997,7 @@ async def test_codex_older_than_tested_is_updated_and_a_failed_update_says_why_o
         status = runtime.agent_status("codex")
         assert status["status"] == agents.PROBLEM
         assert status["said"] == (
-            "Codex 0.160.0 is older than the versions tested (0.167.2): update it with "
+            "Codex 0.160.0 is older than the versions tested (0.167.0): update it with "
             "`codex update` (or `npm install -g @openai/codex@latest`)."
         )
         assert status["update"] == {"command": "codex update", "then": ""}

@@ -2235,7 +2235,7 @@ adds them on a day with some.
 
 **What each needs** (macOS or Linux):
 
-- **Codex:** the Codex CLI 0.167.2 or later, signed in (`codex login`); an older one says how to
+- **Codex:** the Codex CLI 0.167.0 or later, signed in (`codex login`); an older one says how to
   update it (`codex update`, or `npm install -g @openai/codex@latest`). There is no newest: a
   version newer than those tested with this release (up to 0.173.0) runs once its check on your
   computer (below) passes, and Settings says *newer than the versions tested; checked on this

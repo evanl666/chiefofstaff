@@ -51,7 +51,7 @@ UV = shutil.which("uv") or ""
 # This checkout as a release PyPI does not have (so pip and pipx take it from its folder), and
 # the newer one Update and restart goes to.
 OURS, NEWER = "0.1.98", "0.1.99"
-OLD_CODEX = "0.167.1"  # Older than the versions tested (backend_codex.OLDEST_CODEX).
+OLD_CODEX = "0.166.0"  # Older than the versions tested (backend_codex.OLDEST_CODEX).
 
 
 def log(text: str):

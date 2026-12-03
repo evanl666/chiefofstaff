@@ -97,7 +97,9 @@ CODEX = Capabilities(
 # check on this computer found (check), never its number (the owner's decision, 0.1.66: a new
 # Codex must never leave a user without their agent). A build newer than those tested runs no
 # worker before its check has run, and says it was checked on this computer (version_note).
-OLDEST_CODEX = "0.167.2"
+# 0.167.0 is the oldest whose check and real-CLI contract pass, its protocol (what Chief of Staff
+# uses of it) the same as 0.167.2's; 0.166.0's MCP approval requests name no tool.
+OLDEST_CODEX = "0.167.0"
 NEWEST_TESTED_CODEX = "0.173.0"
 UPDATE_CODEX = "`codex update` (or `npm install -g @openai/codex@latest`)"
 # What to do where a build's check found an action not asking first: its own fix may be in a
