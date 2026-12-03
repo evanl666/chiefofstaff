@@ -2,6 +2,7 @@
 
 import { byId, otherItem } from "./state.js";
 import { select } from "./session.js";
+import { prepareReportTables } from "./tablewidths.js";
 export const $ = (selector) => document.querySelector(selector);
 // Controls that reorder the text after them (embeddings, overrides and isolates: U+202A–U+202E,
 // U+2066–U+2069): "\u202Eoverride" would read "edirrevo". Shown text goes without them;
@@ -22,6 +23,7 @@ export function el(tag, props = {}, ...children) {
   for (const child of children.flat()) {
     if (child !== null && child !== undefined && child !== false) node.append(typeof child === "string" ? withoutBidi(child) : child);
   }
+  if (typeof props.html === "string" && props.html.includes("<table")) prepareReportTables(node);
   return node;
 }
 function errorText(data, status) {
