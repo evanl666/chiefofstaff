@@ -796,6 +796,15 @@ The separate *✓ tests* chip means a test command passed, not that it proved th
 criterion is verified only by a run of all the tests it speaks of ("all tests pass" needs the
 whole suite, not one file), on the code as it is.
 
+**When you ask for changes, the criteria can change too.** After *Request changes* (or a
+follow-up that asks for more), the worker restates the *done when* criteria for the revised
+task: it keeps the ones that still apply, rewrites the ones your request changes and adds new
+ones. After *Request changes*, the first report that leaves them out is sent back to ask for
+them. The card then checks the restated criteria. The earlier ones stay visible but are not
+checked: *Done when rewritten by its worker after your changes · 2 earlier criteria not
+checked* (hover to see them). Nothing reported for the earlier criteria counts toward the new
+ones. Autopilot never accepts a result whose criteria its worker rewrote.
+
 **Evidence is about one version of the code.** The card shows the commit it was checked at (*at
 2dbecc5*, *+ edits* for uncommitted ones). When the code changes after that (more commits, edits,
 another task in the same worker), or a decision it relied on changes, the card says *Out of date*

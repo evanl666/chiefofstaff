@@ -440,8 +440,9 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "record_decision": (1350, "6bb2b66b7ffc77489af0d656deff47d74dc07cb9b87beb811d7f0c8a50d4ec41"),
     "record_setup": (822, "54b61514390daf8546f36c21eb89328e9db18d4b6bafe9b06f2f82e74fc815c5"),
     "rename_task": (677, "f53f147f83bb8cf3c1f82e207ffe1a90db2ba074f7db62c069caf2e006fc7feb"),
-    # A linked Jira issue may have a known name but no reported status yet.
-    "report": (6008, "f39b92a4a5c3a0f5e738a9221e67ab7ee89309c7c577bba9d4b916897578a60f"),
+    # A linked Jira issue may have a known name but no reported status yet. 0.1.66 (live L2):
+    # `done_when`, its criteria as they stand after more was asked of its result.
+    "report": (6362, "8905d2dc549cead356d9125b215272ee96d3917a4cdb57c2c1bed8bf90aa1a9a"),
     # 0.1.64 (bug bash SET-01): `searched` on an incomplete watch (one nothing could search).
     "report_found": (4295, "221bc70e963266669c2982f0e713c0607182b45ec2331d28d9779fcc8e25efcd"),
     "report_watch": (1227, "2e731ee28a480d7c19a46208585a008eb0eeef11df75d48f9d44aedbd1d7a76c"),

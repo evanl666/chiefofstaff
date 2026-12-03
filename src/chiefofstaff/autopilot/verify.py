@@ -588,6 +588,12 @@ async def verify(runtime: Runtime, task: dict, runner: Runner | None = None) -> 
         return failed("it worked in more than one repository")
     checkout = checkouts[0]
     path = checkout["path"]
+    if before := runtime.task_actions.criteria_before(task):
+        # Said again by its worker (live L2), not as the Router gave them from the owner's
+        # words: what they check now is the owner's to accept.
+        after = "you asked for changes" if before[-1].get("why") == "changes" else "more was asked"
+        return failed(f"its worker rewrote its Done when criteria after {after}: only you can "
+                      "accept what they check now")  # fmt: skip
     if why := await refusal(runtime):
         return failed(why)
     try:

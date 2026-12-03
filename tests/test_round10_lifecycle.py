@@ -6,6 +6,7 @@ import json
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import call_tool, settle
@@ -113,6 +114,103 @@ async def test_request_changes_sends_the_result_back_with_what_to_change(harness
     assert feedback["owner"] == "Add a latency table." and feedback["agreed"] == 0
     with pytest.raises(ValueError, match="finished result"):
         await runtime.task_actions.request_changes(task["id"], "More.")
+
+
+# Live L2 (RC4, C3): the owner gave a result back with more asked ("extend to 8 primes, and a sum
+# line"); the revised result was right, but its card still checked the task's first criteria
+# ("… with 5 primes", "Report lists the five primes"): Partly verified · 1/2.
+FIVE = "primes.txt exists in the worker's folder with 5 primes >100, one per line"
+LISTS_FIVE = "Report lists the five primes"
+EIGHT = "primes.txt holds the first 8 primes above 100, one per line, then a `sum: 928` line"
+LISTS_EIGHT = "Report lists the 8 primes and their sum"
+MORE_PRIMES = (
+    "Not quite what I need: please extend primes.txt to the first 8 primes greater than 100 and "
+    "add a last line 'sum: N' with their sum. Report the new list and the sum."
+)
+
+
+def ran(session, call, command, output, code=0):
+    session.emit("tool.execution_start", tool_name="bash", arguments={"command": command},
+                 tool_call_id=call)  # fmt: skip
+    done = SimpleNamespace(content=f"{output}\n<exited with exit code {code}>")
+    session.emit("tool.execution_complete", tool_call_id=call, success=code == 0, result=done)
+
+
+async def primes_given_back(harness, runtime):
+    """A worker's five primes, reported against its two criteria, given back for eight."""
+    worker, task = await spawn(runtime, harness.router_id, "Write first 5 primes above 100",
+                               done_when=[FIVE, LISTS_FIVE])  # fmt: skip
+    session = harness.session(worker)
+    ran(session, "c1", "cat primes.txt", "101\n103\n107\n109\n113")
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="101, 103, 107, 109, 113.",
+                    criteria=[{"criterion": FIVE, "result": "met",
+                               "evidence": "`cat primes.txt` shows 101 to 113"},
+                              {"criterion": LISTS_FIVE, "result": "met",
+                               "evidence": "The report lists them."}])  # fmt: skip
+    await settle(runtime)
+    await runtime.task_actions.request_changes(task["id"], MORE_PRIMES)
+    await settle(runtime)
+    ran(session, "c2", "cat primes.txt", "101\n103\n107\n109\n113\n127\n131\n137\nsum: 928")
+    await settle(runtime)
+    return worker, task, session
+
+
+async def test_changes_that_change_what_is_asked_check_its_criteria_as_they_are_now(harness):
+    runtime = await harness.connect()
+    worker, task, session = await primes_given_back(harness, runtime)
+    asked = session.sent[-1]
+    await call_tool(runtime, "report", worker, status="done",
+                    summary="101, 103, 107, 109, 113, 127, 131, 137; sum: 928.",
+                    done_when=[EIGHT, LISTS_EIGHT],
+                    criteria=[{"criterion": EIGHT, "result": "met",
+                               "evidence": "`cat primes.txt` shows the 8 primes and sum: 928"},
+                              {"criterion": LISTS_EIGHT, "result": "met",
+                               "evidence": "The report lists them and the sum."}])  # fmt: skip
+    await settle(runtime)
+    shown = view(runtime, task["id"])
+    checked = [(item["criterion"], item["state"]) for item in shown["receipts"]["criteria"]]
+    assert checked == [(EIGHT, "verified"), (LISTS_EIGHT, "claimed")], checked
+    assert runtime.tasks.criteria(runtime.tasks.get(task["id"])) == [EIGHT, LISTS_EIGHT]
+    # The earlier ones, kept to see, never checked.
+    [before] = shown["criteria_before"]
+    assert before["criteria"] == [FIVE, LISTS_FIVE] and before["by"] == "worker", before
+    # Its worker was asked to say them as they stand now.
+    assert "report(done_when=" in asked, asked
+
+
+async def test_criteria_said_again_check_nothing_the_earlier_ones_reported(harness):
+    """What the earlier result reported met (the five primes) never stands for what the
+    criteria say now: one the revised report leaves out is not checked."""
+    runtime = await harness.connect()
+    worker, task, _ = await primes_given_back(harness, runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="Eight primes; sum: 928.",
+                    done_when=[EIGHT, LISTS_EIGHT],
+                    criteria=[{"criterion": EIGHT, "result": "met",
+                               "evidence": "`cat primes.txt` shows the 8 primes"}])  # fmt: skip
+    await settle(runtime)
+    found = view(runtime, task["id"])["receipts"]["criteria"]
+    assert [(i["criterion"], i["state"], i["earlier"]) for i in found] == [
+        (EIGHT, "verified", False), (LISTS_EIGHT, "not_checked", False)
+    ], found  # fmt: skip
+
+
+async def test_a_result_given_back_is_reported_with_its_criteria_as_they_stand_now(harness):
+    """Asked for changes, a worker reporting the task done without its Done when criteria as
+    they stand now is asked for them once; the same criteria, said again, change nothing."""
+    runtime = await harness.connect()
+    worker, task, _ = await primes_given_back(harness, runtime)
+    said = await call_tool(runtime, "report", worker, status="done", summary="Eight primes.")
+    assert "Not reported yet" in said.text_result_for_llm, said.text_result_for_llm
+    assert "report(done_when=" in said.text_result_for_llm
+    assert runtime.tasks.get(task["id"])["status"] == "running"
+    await call_tool(runtime, "report", worker, status="done", summary="Eight primes.",
+                    done_when=[FIVE, f"  {LISTS_FIVE} "])  # fmt: skip
+    await settle(runtime)
+    shown = view(runtime, task["id"])
+    assert shown["status"] == "review"
+    assert runtime.tasks.criteria(runtime.tasks.get(task["id"])) == [FIVE, LISTS_FIVE]
+    assert shown.get("criteria_before", []) == []
 
 
 async def test_accepted_with_its_own_pr_open_it_is_monitored_until_that_is_over(harness):

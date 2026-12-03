@@ -11,6 +11,13 @@
   uncommitted, and, when asked, that the branch has main's latest commit. Every other criterion
   still needs a test, check or build that it runs again, and a result it can't check still waits
   for you with the reason.
+- **Request changes updates what the result is checked against.** When you gave back a result
+  with new requirements (*extend it to 8 primes and add their sum*), the revised card still
+  checked the original criteria (*… with 5 primes*) and showed *Partly verified · 1/2* on a
+  correct revision. The worker now restates the *done when* criteria for your changes, and the
+  card checks those. The earlier criteria are shown but not checked, and nothing reported for
+  them counts toward the new ones. Autopilot leaves a result whose criteria its worker rewrote
+  for you.
 - **Home refreshes faster when a worker has many tasks.** Reading Home used to search the
   same worker's history separately for each task row to find its name and current task.
   Each refresh now reads them once for those rows; the next refresh still picks up new work.

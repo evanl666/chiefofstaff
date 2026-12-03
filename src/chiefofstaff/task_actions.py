@@ -1101,6 +1101,13 @@ class TaskActions:
             return None
         claims = json.loads(latest["criteria"]) if latest and latest["criteria"] else []
         earlier, since = self.earlier_claims(runs) if criteria else ([], "")
+        if criteria and (said_at := self.criteria_said_at(task)):
+            # What its worker reported before its criteria were said again is about the earlier
+            # ones (live L2): it shows none of these met, nor stands for them.
+            now_runs = [run for run in runs if (run["started_at"] or "") >= said_at]
+            mine = bool(now_runs) and now_runs[0] is latest
+            claims = claims if mine else []
+            earlier, since = self.earlier_claims(now_runs) if mine else ([], "")
         said = self.store.get(f"saidchanged:{latest['id']}") if latest else None
         found = summarized(
             (str(self.store.directory), task["id"], version), commands, evidence,
@@ -1133,6 +1140,39 @@ class TaskActions:
             since = (runs[0]["started_at"] or "") if moved(then, later) else ""
             return json.loads(run["criteria"]), since
         return [], ""
+
+    def criteria_before(self, task: dict) -> list[dict]:
+        """Its earlier Done when criteria, oldest first, each as it was before it was said again
+        (restate_criteria): {criteria, by, why, at, since}. Kept to show, never checked."""
+        return json.loads(self.store.get(f"criteriawere:{task['id']}") or "[]")
+
+    def criteria_said_at(self, task: dict) -> str:
+        """The start of the run its Done when criteria were last said again in ("" if never):
+        what was reported before that is about the earlier ones."""
+        before = self.criteria_before(task)
+        return before[-1]["since"] if before else ""
+
+    def restate_criteria(self, task: dict, said: list[str], why: str) -> bool:
+        """Its Done when criteria as its worker says they stand now, after more was asked of its
+        result (`why`: "changes", the owner's Request changes; "more", a follow-up): live L2,
+        the owner asked for 8 primes and its card went on checking "5 primes". They replace the
+        task's: its receipts check these, and nothing reported on the earlier ones stands for
+        them; the earlier ones are kept to show (criteria_before). Only a task that has criteria
+        (the Router gave none to research). False when they are the same."""
+        old = self.tasks.criteria(task)
+        if not old or not said or said == old:
+            return False
+        run = self.store.one(
+            "SELECT started_at FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1",
+            (task["id"],),
+        )
+        stamp = now()
+        before = self.criteria_before(task)
+        before.append({"criteria": old, "by": "worker", "why": why, "at": stamp,
+                       "since": (run or {}).get("started_at") or stamp})  # fmt: skip
+        self.store.set(f"criteriawere:{task['id']}", json.dumps(before[-6:]))
+        self.tasks.update(task["id"], acceptance=json.dumps(said))
+        return True
 
     async def check_fresh(self, session_id: str, others: bool = True):
         """Mark the evidence of a worker's finished tasks out of date once its code changed:
@@ -4689,6 +4729,9 @@ class TaskActions:
                 f"{text}"
             )
             shown = f"Changes requested: {text}"
+            # Its next done report says its Done when criteria as they stand after these
+            # changes (Tools.t_report; live L2).
+            self.store.set(f"changesasked:{task_id}", "1")
         prompt = wrap("owner", "message", said, task=task_id, reply_in=spoken)
         notes = [f"This answers your decision card: {c['target']['question']}" for c in decided]
         notes += [
@@ -4762,6 +4805,8 @@ class TaskActions:
                 steer=True,
             )
         except Exception:
+            if changes:
+                self.store.delete(f"changesasked:{task_id}")
             if task["status"] != before:
                 self.store.delete(f"reopened:{task_id}")
                 self.tasks.move(task_id, before)  # The follow-up never reached its worker.
@@ -5258,6 +5303,8 @@ class TaskActions:
             "progress_updates": self.progress_updates(task),
             # What it reported before its latest result (see keep_earlier_result).
             "earlier_results": json.loads(self.store.get(f"results:{task['id']}") or "[]"),
+            # Its Done when criteria before they were said again (live L2): shown, not checked.
+            **({"criteria_before": was} if (was := self.criteria_before(task)) else {}),
             "decisions": self.runtime.decisions.for_task(task["id"]),
             "news": json.loads(self.store.get(f"news:{task['id']}") or "null"),
             # What tells a running task's state apart: woken later to check something, the

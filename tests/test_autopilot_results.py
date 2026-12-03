@@ -858,3 +858,32 @@ def test_criteria_about_how_a_result_is_kept_are_known_whole(criterion, checks):
 )
 def test_a_criterion_that_asks_more_than_how_it_is_kept_is_not_kept_alone(criterion, checks):
     assert verify.kept(criterion) == (checks, False)
+
+
+async def test_criteria_its_worker_rewrote_after_changes_wait_for_the_owner(
+    tmp_path, git_repo, offline
+):
+    """Live L2: after Request changes, a worker says its Done when criteria as they stand now.
+    Those are its words, not the Router's from the owner's: Autopilot never accepts what they
+    check (its own run of the tests passing or not)."""
+    harness, runtime = await buggy(tmp_path, git_repo)
+    info, tree = await fixed(harness, runtime, git_repo, [PASSES], [TESTS_MET])
+    task_id = info["task_id"]
+    await runtime.task_actions.request_changes(task_id, "Also make add() take a third number.")
+    await settle(runtime)
+    (tree / "calc.py").write_text("def add(a, b, c=0):\n    return a + b + c\n")
+    git(tree, "commit", "-qam", "Three numbers")
+    session = harness.session(info["session_id"])
+    bash(session, "c5", TEST_LINE, "1 passed in 0.01s", 0)
+    await settle(runtime)
+    three = "add(1, 2, 3) returns 6"
+    await call_tool(runtime, "report", info["session_id"], status="done", changed_code=True,
+                    summary="add() takes a third number.", done_when=[PASSES, three],
+                    criteria=[TESTS_MET, met(three, f"`{TEST_LINE}`: 1 passed")])  # fmt: skip
+    await receipts_of(runtime, task_id, lambda found: bool(found.get("tests")))
+    await settle(runtime)
+    assert runtime.tasks.criteria(runtime.tasks.get(task_id)) == [PASSES, three]
+    await verified(runtime)
+    assert runtime.tasks.get(task_id)["status"] == "review"
+    left = runtime.snapshot()["autopilot"]["set_aside"][task_id]
+    assert "its worker rewrote its Done when criteria after you asked for changes" in left, left

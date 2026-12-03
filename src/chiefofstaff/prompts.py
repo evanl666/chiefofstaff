@@ -927,14 +927,19 @@ RESTATE = (
 
 def restate(criteria: list[str]) -> str:
     """RESTATE, and for a task with Done when criteria, a report on each of them again: a
-    report without them would leave them unchecked."""
+    report without them would leave them unchecked. What this asks may change them (live L2:
+    the owner's changes asked for 8 primes, and the card went on checking "5 primes"): then
+    they are said as they stand now (report's done_when), and those are checked."""
     if not criteria:
         return RESTATE
     listed = "; ".join(" ".join(criterion.split())[:200] for criterion in criteria[:12])
     return (
         f"{RESTATE} Report on each of its Done when criteria again too, in "
         "report(criteria=…), as they stand now (run the check again where your change touches "
-        f"it): {listed}."
+        f"it): {listed}. If this message changes what the task must deliver, say its Done when "
+        "criteria as they stand now in report(done_when=…) (each one that still holds as it is, "
+        "those this changes rewritten, and what it adds, each a check you can run), and report "
+        "on those in report(criteria=…)."
     )
 
 

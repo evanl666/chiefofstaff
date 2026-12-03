@@ -2295,6 +2295,7 @@ select.verdict { margin-right: auto; field-sizing: content; }
 .criteria .fail .mark { color: var(--red); }
 .criteria .none { color: var(--muted); }
 .criteria code { font: var(--small) var(--mono); background: var(--hover); padding: 0 4px; border-radius: 4px; }
+.criteria-before { margin: 2px 0 0 22px; font-size: var(--small); color: var(--muted); }
 button.receipt.changes:hover { text-decoration: underline; }
 
 /* Changes: a task's diff, commented line by line */

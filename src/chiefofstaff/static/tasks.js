@@ -1546,12 +1546,17 @@ function report(task) {
         }),
       )
     : null;
+  // Its Done when said again by its worker after more was asked (live L2): the earlier criteria, kept to see, never checked.
+  const before = (task.criteria_before || []).at(-1);
+  const restated = before?.criteria?.length
+    ? el("div", { class: "criteria-before", "data-tip": `Earlier, not checked:\n${before.criteria.map((text) => `• ${text}`).join("\n")}` }, `Done when rewritten by its worker after ${before.why === "changes" ? "your changes" : "more was asked"} · ${before.criteria.length} earlier ${before.criteria.length === 1 ? "criterion" : "criteria"} not checked`)
+    : null;
   // A report only (no code, no PR, nothing failing): read, it is accepted for the owner (E123).
   const settles = task.report_only ? el("div", { class: "settles", text: "A report with no code or PR: accepted for you a few minutes after you've read it." }) : null;
   // A long one reads in a box of its own, Accept under it (as long text folds elsewhere).
   const body = text ? el("div", { class: "body markdown", html: markdown(text) }) : null;
   if (body && (text.length > 700 || text.split("\n").length > 10)) boxed(body, "Report");
-  return el("div", { class: "report" }, body, criteria, more.length ? el("div", { class: "receipts" }, ...more) : null, settles, earlierFold(task, keptWords(task.progress_updates), "updates"), earlierBlock(task));
+  return el("div", { class: "report" }, body, criteria, restated, more.length ? el("div", { class: "receipts" }, ...more) : null, settles, earlierFold(task, keptWords(task.progress_updates), "updates"), earlierBlock(task));
 }
 // Words of its worker's kept with a task (`progress_updates`, `earlier_results`): newest first,
 // each with when it was said.

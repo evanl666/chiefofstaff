@@ -534,6 +534,12 @@ class Report(NestedArguments):
         description="With status done, for a task with Done when criteria: each one's result "
         "and its evidence",
     )
+    done_when: list[str] = Field(
+        default_factory=list,
+        description="With status done, when what was asked of a result you reported changed "
+        "what the task must deliver: its Done when criteria as they stand now (they replace "
+        "the earlier ones; report on these in criteria). Empty otherwise",
+    )
     artifacts: list[ArtifactState] = Field(
         default_factory=list,
         max_length=12,
@@ -4994,6 +5000,31 @@ class Tools:
                 "report again unchanged."
             )
         more = self.store.get(f"morefor:{task['id']}") if task else None
+        changes = (self.store.get(f"changesasked:{task['id']}") or "") if task else ""
+        if (
+            task
+            and params.status == "done"
+            and task["status"] == "running"
+            and changes == "1"
+            and not params.done_when
+            and (stated := self.tasks.criteria(task))
+        ):
+            # The owner asked for changes (Request changes), which may change what shows it is
+            # done (live L2: asked for 8 primes, the card went on checking "5 primes"). Asked
+            # once: reported again without them, its criteria stay as they are.
+            self.store.set(f"changesasked:{task['id']}", "asked")
+            listed = "; ".join(stated[:12])
+            raise ValueError(
+                "Not reported yet: the owner asked for changes to this task, which may change "
+                "what shows it is done. Call report again with its Done when criteria as they "
+                f"stand after those changes in report(done_when=…) (now: {listed}): each one "
+                "that still holds as it is, those the changes change rewritten, and what they "
+                "add, each a check you can run; report on those in criteria. If they all still "
+                "hold as they are, pass them unchanged."
+            )
+        # Its Done when criteria may be said again, as they stand now (below): more was asked of
+        # its result.
+        restating = bool(task and (more or changes))
         if (
             task
             and params.status == "done"
@@ -5089,6 +5120,15 @@ class Tools:
             and (problem := await self.runtime.checks.before_done(row, task))
         ):
             raise ValueError(problem)
+        if task and params.status == "done" and params.done_when and restating:
+            # Its Done when criteria as they stand after more was asked of its result (live L2):
+            # these are checked from here, the earlier ones kept to show.
+            self.runtime.task_actions.restate_criteria(
+                task, clean_criteria(params.done_when), "changes" if changes else "more"
+            )
+            task = self.tasks.get(task["id"])
+        if task and params.status == "done" and changes:
+            self.store.delete(f"changesasked:{task['id']}")
         if task:
             self.runtime.task_actions.listed_runs(
                 task["id"],
