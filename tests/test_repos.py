@@ -7291,6 +7291,134 @@ async def test_work_in_place_asked_in_chinese_or_confirmed_on_a_card_starts_ther
     assert "expired unanswered" in harness.store.messages(router)[-1]["meta"]["prompt"]
 
 
+@pytest.mark.parametrize(
+    ("words", "asked"),
+    [
+        # Code review of RC5 (0b9ea75e): words that say not to, read as the owner's ask.
+        ("Please don't work in my folder without a worktree.", False),
+        ("Do not do this without a worktree.", False),
+        ("Do NOT under any circumstances work directly in my checkout.", False),
+        ("Write a proper fix, not a copy-paste of the old handler.", False),
+        ("Fix the flaky test. Do not do this without a worktree.", False),
+        ("don't work directly in my folder", False),
+        ("Do not run scripts/cleanup.sh directly in my repo.", False),
+        ("Never edit it in place; use a worktree.", False),
+        ("Working directly in my checkout is not ok.", False),
+        ("Don't make a copy of the database.", False),
+        ("Someone suggested working directly in my folder. Don't do that.", False),
+        ("Work directly in my folder? No.", False),
+        ("Do it directly in my folder. Never mind.", False),
+        # Unclear: about something else, or said both ways (the owner confirms on a card).
+        ("Use the real settings file, not a copy.", False),
+        ("Fix the parser to work in place on the buffer.", False),
+        ("Do it directly in my folder. No wait: do not do this without a worktree.", False),
+        ("Do it directly in my folder. Actually, use a worktree.", False),
+        ("不要直接在我的目录里改", False),
+        ("千万别原地修改，用 worktree。", False),  # noqa: RUF001
+        ("请勿直接在我的仓库里修改", False),
+        ("直接在我的目录里改是不行的", False),
+        ("不要在原目录里改，用副本", False),  # noqa: RUF001
+        ("直接在我的目录里改？不行。", False),  # noqa: RUF001
+        ("别不用 worktree", False),
+        # Asked in so many words.
+        ("Work in place, directly in my folder (not a copy): create NOTES.md", True),
+        ("Do it directly in my folder, no worktree.", True),
+        ("work directly in my project folder (no worktree, no commit)", True),
+        ("Don\u2019t make a copy, work directly in my folder.", True),
+        ("Not now, but do it directly in my folder.", True),
+        ("Don't touch the config, but do it directly in my folder.", True),
+        ("Do it directly in my folder. Don't commit it.", True),
+        ("Don't use a worktree; edit it in place.", True),
+        ("直接在我的目录里改，不要用副本：把 pkg 里的 TODO 删掉", True),  # noqa: RUF001
+        ("不用 worktree，原地修改就行", True),  # noqa: RUF001
+        ("不要用副本，而是直接在我的仓库里改", True),  # noqa: RUF001
+        ("不是用副本，而是直接在我的目录里改", True),  # noqa: RUF001
+    ],
+)
+def test_only_words_that_ask_for_work_in_the_owners_own_folder_count(words, asked):
+    """Each mention of work directly in the owner's own folder is judged in its whole clause: a
+    "not", "never", 不要, 别 or 勿 anywhere before it, "is not ok" after it, or a "Don't do that."
+    or "No." next turns it around, also for "without a worktree" and "not a copy". "In place"
+    or "not a copy" alone may be about something else (a buffer, a copy-paste), and words that
+    also ask for a worktree say it both ways: no ask."""
+    from chiefofstaff.tools import asks_in_place
+
+    assert asks_in_place(words) is asked
+
+
+async def test_words_that_say_not_to_never_put_a_worker_in_the_owners_checkout(tmp_path, git_repo):
+    """Code review of RC5 (0b9ea75e): "Fix the flaky test. Do not do this without a worktree."
+    was read as an ask for work in the owner's own folder: message_session refused it to the
+    worker in a worktree, saying to start one with spawn_worker in_place=true, and spawn_worker
+    let that through: that worker would edit their own checkout. Words that say not to ask for
+    nothing: the work goes to that worker, and in_place is refused."""
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    router = harness.router_id
+    tests = await spawn(runtime, router, title="Fix the flaky test · repo", instructions="Fix it",
+                        project=str(git_repo), isolate=True)  # fmt: skip
+    await settle(runtime)
+    await call_tool(runtime, "report", tests["session_id"], status="done", summary="Fixed.")
+    harness.session(router).emit("session.idle")
+    await settle(runtime)
+    await runtime.owner_send(router, "Fix the flaky test. Do not do this without a worktree.")
+    sent = await call_tool(
+        runtime, "message_session", router, session_id=tests["session_id"], task="new",
+        title="Fix the flaky test again · repo", text="It is flaky again.", why_new="t",
+    )  # fmt: skip
+    assert sent.result_type == "success", sent.error
+    refused = await call_tool(
+        runtime, "spawn_worker", router, title="Fix the flaky test again · repo",
+        instructions="Fix it", project=str(git_repo), in_place=True, why_new="t",
+    )  # fmt: skip
+    assert refused.result_type == "failure", "never in their checkout"
+    workers = harness.store.open_sessions("worker")
+    assert not any(runtime.toolset.works_in_place(row["id"]) for row in workers)
+
+
+async def test_words_that_may_ask_for_work_in_the_owners_folder_go_by_a_card(tmp_path, git_repo):
+    """Code review of RC5: words that only may ask for work in the owner's own folder ("not a
+    copy" alone, or said both ways) are no ask. message_session holds it once, saying to have
+    the owner confirm it on a card (spawn_worker in_place=true with confirm_in_place=true) or,
+    when the words are about something else, to send it again as it is; spawn_worker in_place
+    without the card is refused."""
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    router = harness.router_id
+    reader = await spawn(runtime, router, title="Read the settings · repo", instructions="Read",
+                         project=str(git_repo), isolate=True)  # fmt: skip
+    await settle(runtime)
+    await call_tool(runtime, "report", reader["session_id"], status="done", summary="Read.")
+    harness.session(router).emit("session.idle")
+    await settle(runtime)
+    await runtime.owner_send(router, "Use the real settings file, not a copy.")
+
+    def send():
+        return call_tool(
+            runtime, "message_session", router, session_id=reader["session_id"], task="new",
+            title="Use the real settings · repo", text="Use the real settings file.",
+            why_new="t",
+        )  # fmt: skip
+
+    held = await send()
+    assert (held.error or "").startswith("Not sent yet"), held
+    assert "confirm_in_place=true" in held.error and "again as it is" in held.error
+    assert (await send()).result_type == "success", "about something else: sent as it is"
+
+    def in_place(**more):
+        return call_tool(runtime, "spawn_worker", router, title="Use the real settings · repo",
+                         instructions="Use the real settings file", project=str(git_repo),
+                         in_place=True, why_new="t", **more)  # fmt: skip
+
+    refused = await in_place()
+    assert refused.result_type == "failure" and "confirm_in_place=true" in refused.error
+    asked = await in_place(confirm_in_place=True)
+    assert "Nothing started" in asked.text_result_for_llm, asked
+    assert not any(
+        runtime.toolset.works_in_place(row["id"]) for row in harness.store.open_sessions("worker")
+    )
+
+
 def test_a_file_url_with_a_space_in_its_path_is_a_git_url():
     """A local repository's file:// URL may have a space in its path, as git takes it (macOS's
     "Application Support", a "My Repos" folder): it is cloned from there, under its own name."""

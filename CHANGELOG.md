@@ -80,9 +80,10 @@
   about where (a cleanup with an approval card, say) could start a worker directly in your own
   folder, and once approved its command deleted tracked files there. Now Chief of Staff starts a
   worker there only when you ask in so many words (*directly in my folder*, *no worktree*,
-  *直接在我的目录里改*, *不要用副本*). Asked in words it does not know, such as another language,
-  you confirm it on a card first. Every decision or question such a worker asks you says *Acts
-  in your own checkout, not a copy* and names the folder.
+  *直接在我的目录里改*), never on words that say not to (*do not do this without a worktree*,
+  *不要直接在我的目录里改*). Asked in words it does not know, such as another language or only
+  *not a copy*, you confirm it on a card first. Every decision or question such a worker asks you
+  says *Acts in your own checkout, not a copy* and names the folder.
 - **A worker waits for its command when you write to it mid-step.** Writing to a worker while
   it runs a long command moves that command to the background. The worker could then report
   without the command's result, or work the result out another way. It is now told the command

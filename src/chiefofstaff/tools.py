@@ -269,43 +269,141 @@ ACK_CJK = re.compile(
 )
 # Chinese, Japanese or Korean writing.
 CJK_TEXT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
-# The owner asking for work done directly in their own folder (in place, not a copy): only a
-# worker started for it with in_place=true can (one they have works in a copy, or reads it). In
-# English or Chinese (直接在我的目录里改, 原地修改); words it does not know (another language) are
-# confirmed on a card (spawn_worker confirm_in_place).
-IN_PLACE_ASK = re.compile(
+# The owner asking for work done directly in their own folder (not a copy): only a worker
+# started for it with in_place=true can (one they have works in a copy, or reads it). In English
+# or Chinese (直接在我的目录里改, 在原目录里改), also as what not to use for it (no worktree, 不用
+# worktree); words it does not know (another language) are confirmed on a card (spawn_worker
+# confirm_in_place).
+IN_PLACE_ASK = (
     r"\bdirectly in (?:my|our|the|your|their) (?:own )?(?:project )?"
     r"(?:folder|checkout|repo|repository|project|directory|tree)\b"
-    r"|\b(?:work|working|change|edit|do (?:it|this|that|the work))(?: it)? in[- ]place\b"
+    r"|\bnot (?:in )?a copy of (?:my|our|the|your|their) (?:own )?(?:project )?"
+    r"(?:folder|checkout|repo|repository|project|directory|tree)\b"
+    r"|\b(?:no|without(?: a| any)?|no need (?:for|to (?:use|make|create|set up))(?: a| any)?)"
+    r" worktrees?\b"
+    r"|\b(?:don't|dont|do not|never) (?:use|make|create|want|need|bother with|set up) "
+    r"(?:a |any )?worktrees?\b"
     r"|直接在(?:我|我们|你|您)?(?:自己)?的?(?:本地)?(?:项目|代码)?"
     r"(?:目录|文件夹|仓库|代码库|项目|工作区|工作目录|checkout|repo)"
-    r"|在原(?:来的?)?(?:目录|文件夹|仓库|项目)|(?:原地|就地)(?:修改|改|操作|进行|做|执行|处理)",
-    re.IGNORECASE,
-)
-# The same asked as what not to use: a copy, a worktree ("not a copy", 不要用副本, 不用 worktree).
-NO_COPY_ASK = re.compile(
-    r"\bnot (?:in )?a copy\b|\b(?:no|without a) worktree\b"
-    r"|\b(?:don't|do not|never) (?:use|make|create) (?:a )?(?:copy|worktree)\b"
+    r"|在原(?:来的?)?(?:目录|文件夹|仓库|项目)"
     r"|(?:不要|别|不用|无需|不需要)(?:再)?(?:用|建|开|创建|新建|使用|做)?(?:一个)?\s*"
-    r"(?:副本|复制品|worktree|工作树)",
+    r"(?:worktree|工作树)"
+)
+# In place, or not a copy, of what unsaid ("edit it in place", "not a copy", 原地修改, 不要用副本):
+# it may ask the same, or be about something else (a list sorted in place; "not a copy-paste" and
+# "don't make a copy of the database" are not this): confirmed on a card.
+IN_PLACE_MAYBE = (
+    r"\b(?:work|working|change|edit|do (?:it|this|that|the work))(?: it)? in[- ]place\b"
+    r"|(?:\bnot (?:in )?a copy|\b(?:don't|dont|do not|never) (?:use|make|create|want|need) "
+    r"(?:a |any )?(?:copy|copies))(?![\w-]| of\b)"
+    r"|(?:原地|就地)(?:修改|改|操作|进行|做|执行|处理)"
+    r"|(?:不要|别|不用|无需|不需要)(?:再)?(?:用|建|开|创建|新建|使用|做|在)?(?:一个)?\s*"
+    r"(?:副本|复制品)"
+)
+IN_PLACE_SAID = re.compile(rf"(?P<ask>{IN_PLACE_ASK})|(?P<maybe>{IN_PLACE_MAYBE})", re.IGNORECASE)
+# Where a clause of the owner's words ends: each is judged whole. A sentence, a line, a ";", and
+# what follows a ", but" (", instead", 但是, 而是) stands on its own ("Not now, but do it
+# directly in my folder"); a comma or colon does not end one ("Do NOT, ever, work directly…").
+IN_PLACE_CLAUSE = re.compile(
+    r"(?<!\.)\.(?=\s|$)|[!?](?=\s|$)|[;\n。！？；]|,\s*(?:but|instead(?! of))\b"  # noqa: RUF001
+    r"|，\s*(?:但是|但|不过|可是|然而)|而是",  # noqa: RUF001
     re.IGNORECASE,
 )
-# Words before such an ask that turn it around ("don't work directly in my folder", 不要直接在…).
+# Words before such an ask in its clause that turn it around ("Do not do this without a
+# worktree", "Please don't work in my folder without a worktree", 不要直接在…, 请勿原地修改)…
 IN_PLACE_NOT = re.compile(
-    r"(?:\b(?:not|don't|do not|never|no need to|rather than|instead of)\b[\w ]{0,20}"
-    r"|(?:不要|别|不|勿|不能|不用|无需|不需要|而不是)\s*)$",
+    r"\b(?:not|never|nor|neither|cannot|without|nobody|nothing|none|avoid(?:ing)?|refrain"
+    r"|stop(?:ping)?"
+    r"|rather than|instead of|forbid(?:den)?|prohibit(?:ed)?|dont|doesnt|didnt|cant|wont"
+    r"|shouldnt|mustnt|isnt|arent|wouldnt|couldnt)\b|n't\b"
+    r"|\bno\b(?!\s*(?:[,.;:!?)\]}\u2014\u2013]|$))"
+    r"|(?<!要)不(?!过|错|少|管|论|仅|但|久|断|同|然|如)|(?<![特区分告级类个差性识辨离])别(?![的人处名])"
+    r"|勿|甭|毋|禁止|停止|无需|无须|避免|拒绝|没(?!问题|关系|事)",
     re.IGNORECASE,
 )
+# … or after it ("Working directly in my checkout is not ok", 直接在我的目录里改是不行的)…
+IN_PLACE_NOT_AFTER = re.compile(
+    r"\b(?:is|are|was|be)\s+(?:not|never)\b|'s\s+not\b|\b(?:isn't|aren't|wasn't)\b"
+    r"|\bnot (?:allowed|permitted|ok|okay|acceptable|an option)\b"
+    r"|\b(?:forbidden|prohibited|disallowed|banned|off[- ]limits|unacceptable"
+    r"|out of the question)\b|\b(?:never|not)\W*$|不行|不可以|不允许|不准|不许|禁止|不妥|不合适",
+    re.IGNORECASE,
+)
+# … or a clause after it that only says no to it ("… in my folder. Don't do that.", "That's not
+# ok.", 不行。, 别这样。), or one that starts with a no after it was asked ("… in place? No, …").
+IN_PLACE_THAT_NOT = re.compile(
+    r"^\W*(?:\w+\s+){0,2}?(?:never ?mind|forget (?:it|that)|scratch that|cancel that"
+    r"|(?:no|nope|nah|never|not|don't|dont|do not)"
+    r"(?:\s+(?:do|did|doing))?(?:\s+(?:that|this|it|so|like that|like this))?"
+    r"(?:\s+(?:again|ever|please|anymore|either|at all|way))?"
+    r"|(?:that|this|it)(?:'s|\s+is|\s+was|\s+would be|\s+will be)\s+"
+    r"(?:not\s+\w+|forbidden|wrong|unacceptable|a bad idea))\W*$"
+    r"|^\W*(?:千万|绝对|当然)?(?:(?:不要|别|不能|不准|不许|禁止|勿)(?:再)?(?:这样|那样|这么|那么)?"
+    r"(?:做|干|改|弄)?|(?:这样|那样)?(?:做)?(?:是)?(?:不行|不可以|不好|不对|不允许)(?:的)?|不)\W*$",
+    re.IGNORECASE,
+)
+# The other way: the work in a worktree or a copy of its own ("Actually, use a worktree.", 用
+# worktree), unless that is turned around too.
+IN_PLACE_COPY = re.compile(
+    r"\b(?:use|using|in|into|with|make|create|start|open|need|want|get)\s+(?:a|an|its own"
+    r"|their own)\s+(?:(?:git|separate|new|isolated|fresh)\s+)?(?:worktree|copy|clone)\b"
+    r"(?![\w-]| of\b)|(?:用|使用|在|建|开|新建|创建)(?:一个)?(?:新的?)?\s*(?:worktree|工作树|副本)",
+    re.IGNORECASE,
+)
+IN_PLACE_NO_TO_IT = re.compile(
+    r"^\W*(?:\w+\s+){0,2}?(?:no|nope|nah|never|not|\w+n't)\b|^\W*.{0,3}?[不别没勿]",
+    re.IGNORECASE,
+)
+
+
+def turned_around(clause: str, said: re.Match) -> bool:
+    """Whether a mention in a clause (the others in it masked) is turned around by its words."""
+    return any(cue.end() <= said.start() for cue in IN_PLACE_NOT.finditer(clause)) or any(
+        cue.start() >= said.end() for cue in IN_PLACE_NOT_AFTER.finditer(clause)
+    )
+
+
+def in_place_words(text: str) -> str:
+    """How the owner's words take work done directly in their own folder (in place, not a
+    copy), each mention judged in its whole clause: "asked" in so many words; "unsure" when they
+    may ask it ("not a copy" alone) or say it both ways (confirmed on a card); "" when they don't,
+    or turn it around ("Do not do this without a worktree", "不要直接在我的目录里改")."""
+    asked = maybe = turned = other_way = False
+    clauses: list[tuple[str, str]] = []
+    start = 0
+    text = text.replace("\u2019", "'")
+    for end in IN_PLACE_CLAUSE.finditer(text):
+        clauses.append((text[start : end.start()], end.group(0)))
+        start = end.end()
+    clauses.append((text[start:], ""))
+    for index, (clause, ended) in enumerate(clauses):
+        found = list(IN_PLACE_SAID.finditer(clause))
+        # Each mention judged without the others' words (“Don't make a copy, work directly…”).
+        masked = clause
+        for match in found:
+            masked = masked[: match.start()] + "x" * len(match.group(0)) + masked[match.end() :]
+        if any(not turned_around(masked, copy) for copy in IN_PLACE_COPY.finditer(masked)):
+            other_way = True
+        after = clauses[index + 1][0] if index + 1 < len(clauses) else ""
+        said_no = bool(IN_PLACE_THAT_NOT.search(after)) or (
+            ended in {"?", "？"} and bool(IN_PLACE_NO_TO_IT.search(after))  # noqa: RUF001
+        )
+        for match in found:
+            if said_no or turned_around(masked, match):
+                turned = True
+            elif match.group("ask"):
+                asked = True
+            else:
+                maybe = True
+    if asked and not turned and not other_way:
+        return "asked"
+    return "unsure" if asked or maybe else ""
 
 
 def asks_in_place(text: str) -> bool:
-    """Whether the owner's words ask for work done directly in their own folder (not a copy)."""
-    if NO_COPY_ASK.search(text):
-        return True
-    return any(
-        not IN_PLACE_NOT.search(text[max(0, found.start() - 24) : found.start()])
-        for found in IN_PLACE_ASK.finditer(text)
-    )
+    """Whether the owner's words ask for work done directly in their own folder (not a copy)
+    in so many words, and nowhere say not to."""
+    return in_place_words(text) == "asked"
 
 
 # The owner's choices on the card that confirms work in their own folder (confirm_in_place), and
@@ -2868,20 +2966,8 @@ class Tools:
                 f"Its task {task['id']} was cancelled. For new work in this worker use "
                 "task='new' with a title; to only tell it something, task='note'."
             )
-        if (
-            target["role"] == WORKER
-            and params.task in {"new", "continue"}
-            and asks_in_place(self.runtime.owner_words_now())
-            and not self.works_in_place(target["id"])
-        ):
-            # A worker given the owner's folder to read, or one in a copy, cannot do it (live
-            # r76 E5: given to one, it declined, and the task was replaced).
-            raise ValueError(
-                "Not sent: the owner asked for this to be done directly in their own folder (in "
-                "place, not a copy), and this worker works in a copy of it or only reads it: it "
-                "can't. Start a worker for it with spawn_worker in_place=true (context_from this "
-                "worker's task when its work helps), why_new quoting the owner's words."
-            )
+        if target["role"] == WORKER and params.task in {"new", "continue"}:
+            self.check_in_place_words(target["id"])
         if task and params.task == "continue" and task["status"] == "done":
             # Its one way on: a new task is never refused for it (recent_task, E141).
             raise ValueError(
@@ -4231,19 +4317,55 @@ class Tools:
             brief["progress"] = task["progress"][:300]
         return brief
 
+    def check_in_place_words(self, worker: str):
+        """Work the owner asks done directly in their own folder (in place, not a copy) is
+        refused to a worker in a copy of it, or one that only reads it: it can't (live r76 E5:
+        given to one, it declined, and the task was replaced). Words that may ask it, or say it
+        both ways, are held once: the owner confirms it on a card, or it goes as it is."""
+        words = self.runtime.owner_words_now()
+        said = in_place_words(words)
+        if not said or self.works_in_place(worker):
+            return
+        if said == "asked":
+            raise ValueError(
+                "Not sent: the owner asked for this to be done directly in their own folder (in "
+                "place, not a copy), and this worker works in a copy of it or only reads it: it "
+                "can't. Start a worker for it with spawn_worker in_place=true (context_from this "
+                "worker's task when its work helps), why_new quoting the owner's words."
+            )
+        flag = "inplaceunsure:" + hashlib.sha256(words.encode()).hexdigest()[:16]
+        if self.store.get(flag):
+            return
+        self.store.set(flag, "1")
+        raise ValueError(
+            "Not sent yet: the owner's words for this may ask for it to be done directly in their "
+            "own folder (in place, not a copy), or say it both ways, and this worker works in a "
+            "copy of it or only reads it. If they ask for that, start a worker for it with "
+            "spawn_worker in_place=true and confirm_in_place=true (context_from this worker's "
+            "task when its work helps): they confirm it on a card first. If their words are about "
+            "something else, call message_session again as it is."
+        )
+
     def in_place_allowed(self, params: SpawnWorker, caller: str) -> dict | None:
         """None when the owner's words for this request ask for the work in their own folder,
         or they confirmed it on a card: a worker may start there. Else, with confirm_in_place,
         a card asks them (what the Router hears); without, it is refused with what to do."""
         folders = self.in_place_folders(params)
-        if (
-            not folders
-            or asks_in_place(self.runtime.owner_words_now())
-            or self.in_place_granted(folders)
-        ):
+        said = in_place_words(self.runtime.owner_words_now()) if folders else ""
+        if not folders or said == "asked" or self.in_place_granted(folders):
             return None
         if getattr(params, "confirm_in_place", False):
             return self.confirm_in_place(caller, params, folders)
+        if said == "unsure":
+            raise ValueError(
+                "Not started: in_place puts the worker in the owner's own checkout "
+                f"({', '.join(folders)}), where it changes their files directly, and the owner's "
+                "words for this do not clearly ask for that (they may be about something else, "
+                "or also say not to). If they do ask for it, call spawn_worker again with "
+                "in_place=true and confirm_in_place=true: they confirm it on a card first. Else "
+                "start it with isolate=true (a worktree of its own, for any change: their "
+                "checkout stays as it is), or with neither to only read their folder."
+            )
         raise ValueError(
             "Not started: in_place puts the worker in the owner's own checkout "
             f"({', '.join(folders)}), where it changes their files directly, and nothing the "
