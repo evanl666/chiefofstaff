@@ -18311,13 +18311,20 @@ async def round_reads_in_order(runtime, browser, failures: list[str]):
     stale: list[str] = []
 
     async def older_last(name: str, ask, change, shown):
-        """`ask` makes a read of the state, held (answered as the server has it now); `change`
-        is made, and a newer read brings `shown`; the held read lands last: `shown` stays."""
+        """`ask` makes a read of the state, held (answered as the server has it now, as is
+        any other asked meanwhile: an event's); `change` is made, and a newer read (an
+        action's own: an event's may wait behind a held one) brings `shown`; the held reads
+        land last, later ones held back a while: `shown` stays."""
         held: list = []
-        release = asyncio.Event()
+        phase = {"now": "older"}
+        release, let_go = asyncio.Event(), asyncio.Event()
 
         async def hold(route):
-            if route.request.method != "GET" or held:
+            if route.request.method != "GET" or phase["now"] == "newer":
+                await route.fallback()
+                return
+            if phase["now"] == "after":
+                await let_go.wait()
                 await route.fallback()
                 return
             answer = await route.fetch()
@@ -18330,13 +18337,20 @@ async def round_reads_in_order(runtime, browser, failures: list[str]):
             await ask()
             await until(lambda: bool(held), 10)
             change()
+            phase["now"] = "newer"
+            await page.evaluate(
+                "async () => { const { loadState } = await import('/static/state.js');"
+                " await loadState(); }"
+            )
             await expect(shown()).to_have_count(1, timeout=10000)  # A newer read brought it.
-            release.set()  # The older read lands now.
+            phase["now"] = "after"
+            release.set()  # The older reads land now.
             await page.wait_for_timeout(800)
             if not await shown().count():
                 stale.append(name)
         finally:
             release.set()
+            let_go.set()
             await page.unroute("**/api/state")
 
     card = page.locator("#needs .card.task", has_text="Ordered: pick the city")
