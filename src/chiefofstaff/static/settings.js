@@ -651,11 +651,12 @@ export async function showUsage(range) {
     }
     // Premium requests as Copilot counts them: a call a user message started, at its model's
     // multiplier (not the agent's next calls); calls kept before that was known, apart.
-    const unread = Math.round(total.premium_unread);
+    const unread = total.premium_unread;
+    const requests = (n) => n.toLocaleString(undefined, { maximumSignificantDigits: 12 });
     const compacting = total.compactions ? `, ${total.compactions} of them to compact` : "";
     $("#usage-total").replaceChildren(
       el("strong", { text: credits(total.credits) }),
-      total.premium || unread ? el("span", { text: `${Math.round(total.premium).toLocaleString()} premium requests recorded${unread ? `, up to ${unread.toLocaleString()} more from older calls` : ""}` }) : "",
+      total.premium || unread ? el("span", { text: `${requests(total.premium)} premium requests recorded${unread ? `, up to ${requests(unread)} more from older calls` : ""}` }) : "",
       el("span", { text: `${total.calls.toLocaleString()} model calls${compacting}` }),
       el("span", { class: "tokens", text: `Tokens: ${tokens(total.output_tokens)} output, ${tokens(total.fresh_input_tokens)} fresh input, ${tokens(total.cache_read_tokens)} cache reads, ${tokens(total.cache_write_tokens)} cache writes; ${tokens(total.context_per_call)} context a call on average` }),
       // Two numbers that differ: what each is, in a line (Home shows the credits).

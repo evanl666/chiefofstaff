@@ -6841,9 +6841,9 @@ async def round_first_run(runtime, browser, failures: list[str]):
 
         await page.locator("#usage-button").click()
         await expect(page.locator("#usage-total .credits-note")).to_have_text(
-            "A credit is what Copilot says a model call cost, and every call counts. Your plan "
-            "counts premium requests: one for each message a session is sent, at its model's "
-            "multiplier."
+            "Credits are the cost Copilot reports across model calls. Token-based plans use AI "
+            "credits. On request-based plans, each message sent to a session counts at its "
+            "model's multiplier."
         )
         await page.locator("#usage-dialog").screenshot(path=shots / "usage-credits-1280-light.png")
         await page.keyboard.press("Escape")
@@ -8448,7 +8448,7 @@ def usage_seeded(runtime) -> dict:
     store.record_usage("wuse", "worker", "smart-model", 0.7, 0, 70_000, 2_000, run_id="rtuse3",
                        initiator="compaction", cache_read_tokens=65_000,
                        cache_write_tokens=4_900, kind="compaction")  # fmt: skip
-    store.record_usage(router, "router", "smart-model", 0.3, 1.0, 20_000, 300, initiator="")
+    store.record_usage(router, "router", "smart-model", 0.3, 0.33, 20_000, 300, initiator="")
     runtime.bus.publish("state")
     return {"worker": "wuse", "tasks": [task[2] for task in tasks[:3]]}
 
@@ -8704,7 +8704,7 @@ async def round_usage(runtime, browser, failures: list[str]):
     total = dialog.locator("#usage-total")
     await expect(total).to_contain_text("premium requests recorded")
     await expect(total).to_contain_text("Token-based plans use AI credits.")
-    await expect(total).to_contain_text("up to 1 more from older calls")
+    await expect(total).to_contain_text("up to 0.33 more from older calls")
     await expect(total).to_contain_text("of them to compact")
     await expect(total).to_contain_text("cache reads")
     await expect(total).to_contain_text("context a call on average")
@@ -8730,6 +8730,18 @@ async def round_usage(runtime, browser, failures: list[str]):
     await expect(dialog).to_be_visible()  # Its tasks unfold: the dialog stays.
     await expect(sub).to_be_visible()
     await expect(toggle).to_have_attribute("aria-expanded", "true")
+    period = runtime.store.usage(0, 1)
+    for known, earlier, line in (
+        (0.33, 0, "0.33 premium requests recorded"),
+        (0, 0.33, "0 premium requests recorded, up to 0.33 more from older calls"),
+    ):
+        period["total"].update(premium=known, premium_unread=earlier)
+        await page.route("**/api/usage?*", lambda route: route.fulfill(json=period))
+        await dialog.locator('[data-range="7"]').click()
+        await expect(
+            total.locator("span").filter(has_text="premium requests recorded")
+        ).to_have_text(line)
+        await page.unroute("**/api/usage?*")
     log("usage: premium as Copilot counts it, compactions, cache tokens, spend, by task")
     await page.keyboard.press("Escape")
     await context.close()
