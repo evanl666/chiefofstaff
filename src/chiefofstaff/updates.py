@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import metadata
 from pathlib import Path
 
@@ -34,7 +34,11 @@ LAST = "update_check"
 UPDATE_NOTE = "update-note"
 # What a restart to update was for (kv): the version it ran and the one it was to run.
 UPDATING = "updating_from"
-RELEASE = re.compile(r"\d+(?:\.\d+){1,3}")
+RELEASE = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
+
+
+def release(value: object) -> bool:
+    return isinstance(value, str) and len(value) <= 64 and RELEASE.fullmatch(value) is not None
 
 
 @functools.cache
@@ -51,7 +55,7 @@ def parts(version: str) -> tuple[int, ...]:
 
 def newer(latest: str, current: str) -> bool:
     """Whether a release (only numbers: never a pre-release) is newer than this one."""
-    if not RELEASE.fullmatch(latest or "") or not RELEASE.fullmatch(current or ""):
+    if not release(latest) or not release(current):
         return False
     return parts(latest) > parts(current)
 
@@ -65,15 +69,26 @@ class Launch:
     how: str
     command: str
     restart: tuple[str, ...] = ()
+    target: str = ""
 
     def to(self, version: str) -> Launch:
-        """What runs in its place to update to this version: with uvx, that very version (the
-        one the owner was told of), not whatever is newest by then."""
-        if self.how != "uvx" or not RELEASE.fullmatch(version):
+        """Bind the update to the release the owner saw, never an installer expression."""
+        if not release(version):
+            raise ValueError("Invalid Chief of Staff release; nothing was installed.")
+        if self.how == "tool":
+            return replace(self, target=version)
+        if self.how != "uvx":
             return self
         pinned = tuple(f"chiefofstaff@{version}" if word == "chiefofstaff@latest" else word
                        for word in self.restart)  # fmt: skip
         return Launch(self.how, self.command, pinned)
+
+
+@dataclass(frozen=True)
+class Install:
+    argv: list[str]
+    constraints: str = ""  # uv tool install -c - reads these from stdin.
+    bin_dir: str = ""
 
 
 @functools.cache
@@ -168,7 +183,7 @@ async def fetch_latest() -> str:
             latest = reply.json()["info"]["version"]
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return ""
-    return latest if isinstance(latest, str) and RELEASE.fullmatch(latest) else ""
+    return latest if isinstance(latest, str) and release(latest) else ""
 
 
 async def check(store: Store, now: float | None = None, force: bool = False) -> str:
@@ -182,11 +197,13 @@ async def check(store: Store, now: float | None = None, force: bool = False) -> 
     except ValueError:
         last = {}
     last = last if isinstance(last, dict) else {}
+    cached = last.get("latest")
+    known = cached if isinstance(cached, str) and release(cached) else ""
     if not force and now - float(last.get("at") or 0) < CHECK_EVERY:
-        return str(last.get("latest") or "")
+        return known
     latest = await fetch_latest()
-    store.set(LAST, json.dumps({"at": now, "latest": latest or last.get("latest") or ""}))
-    return latest or str(last.get("latest") or "")
+    store.set(LAST, json.dumps({"at": now, "latest": latest or known}))
+    return latest or known
 
 
 def notice(store: Store) -> dict | None:
@@ -196,11 +213,11 @@ def notice(store: Store) -> dict | None:
     if not store.settings().update_notice:
         return None
     try:
-        latest = str(json.loads(store.get(LAST) or "{}").get("latest") or "")
+        latest = json.loads(store.get(LAST) or "{}").get("latest")
     except (ValueError, AttributeError):
         return None
     launch = launch_now()
-    if not newer(latest, installed()) or launch.how == "source":
+    if not isinstance(latest, str) or not newer(latest, installed()) or launch.how == "source":
         return None
     return {"version": latest, "command": launch.command, "automatic": bool(launch.restart)}
 

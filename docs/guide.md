@@ -598,6 +598,13 @@ to start empty).
 says why and the version you had keeps running. Installed into a system's Python, or on Windows,
 update with the command the sidebar shows.
 
+**The button comes back on an older pinned uv install (such as `chiefofstaff==0.1.63`).**
+For a plain install, stop Chief of Staff with Ctrl+C when idle, run
+`uv tool install chiefofstaff@latest` once, then start `chiefofstaff` with your usual arguments.
+This keeps your data and removes the old package pin. If you installed extras or used custom
+options, repeat your original `uv tool install` command with those options, changing only the
+Chief of Staff version.
+
 **On Windows**, Send to Chief, the sandbox and folder sizes are unavailable, and only Copilot runs
 workers. See [Reference → Installing and running](reference.md#installing-and-running).
 
