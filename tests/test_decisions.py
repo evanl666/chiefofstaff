@@ -1242,3 +1242,140 @@ async def test_a_card_from_a_worker_in_the_owners_own_checkout_says_so(tmp_path,
         assert f"Acts in your own checkout, not a copy: {folder}" in shown, shown
     await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="No"))
     await asking
+
+
+APPROVED = "Approve once: write 27 and check it"
+ANSWER = f"The owner decided: {APPROVED}"  # (Not a "Decisions in force" line: the answer.)
+
+
+@pytest.mark.parametrize("then", ["retried", "stopped"])
+async def test_s12_an_answer_its_worker_could_not_be_sent_is_kept_not_dropped(
+    harness, monkeypatch, then
+):
+    """Live S12 (Codex): the owner's approval on a worker's decision card could not be sent (that
+    send failed) and was gone: nothing sent it again, the owner's next message did not carry it,
+    and the worker reported it never got it. Kept now, it goes on a retry, once, and the line
+    that said it failed says it went; a worker stopped meanwhile gets it with its next message,
+    as anything else it had not received."""
+    from chiefofstaff import delivery
+
+    monkeypatch.setattr(delivery, "RETRY_DELAY", 0.01 if then == "retried" else 0.3)
+    runtime = await harness.connect()
+    worker, session, card = await asked_in_turn(
+        runtime, harness, "Order 8EC4", "May I write 27 to optional-count.txt?"
+    )
+    sid = worker["session_id"]
+    session.emit("session.idle")  # Its turn over, as it was told.
+    await settle(runtime)
+    given, refused = session.send, []
+
+    async def send(prompt, mode=None, attachments=None):
+        if APPROVED in prompt and not refused:
+            refused.append(prompt)
+            raise RuntimeError("Session is busy")
+        return await given(prompt, mode=mode, attachments=attachments)
+
+    session.send = send
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text=APPROVED))
+    assert refused, "its first send failed"
+    if then == "stopped":
+        await runtime.workers.interrupt(sid)
+        await asyncio.sleep(0.5)
+        await settle(runtime)
+        assert not [p for p in session.sent if ANSWER in p], "no turn by itself once stopped"
+        await runtime.owner_send(sid, "Go on.")
+    await settle(runtime)
+    given_it = [p for p in session.sent if ANSWER in p]
+    assert len(given_it) == 1, session.sent
+    if then == "stopped":
+        assert "Go on." in given_it[0], "with its next message"
+    [line] = [m["text"] for m in harness.store.messages(sid) if m["kind"] == "error"]
+    assert line == "Delivery failed at first (Session is busy); sent on a retry."
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
+@pytest.mark.parametrize("failure", ["steer-refused", "start-error"])
+async def test_s12_a_codex_worker_gets_the_approval_of_its_second_card_after_a_denial(
+    tmp_path, monkeypatch, request, failure
+):
+    """Live S12 on the stand-in Codex (its real adapter): the owner denied a worker's card, then
+    approved its second one, asked in a chat follow-up on the finished task (no "Decisions in
+    force" line for it). Sending the answers failed: steered into the turn that asked, the steer
+    refused by something other than Codex (S12's test harness; Codex's own refusal falls back to
+    its queue), or the turn the approval was to start refused (Codex answered turn/start with an
+    error). Each was gone. Now each reaches the worker on a retry, once."""
+    from test_agents import saved, spawn_on
+
+    from chiefofstaff import backend_codex, delivery
+
+    request.getfixturevalue("codex_installed")
+    monkeypatch.setattr(delivery, "RETRY_DELAY", 0.2)
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    taken: list[str] = []
+    took = runtime.events.user_message
+
+    def spy(row, event):
+        if row["role"] == "worker":
+            taken.append(getattr(event.data, "content", "") or "")
+        took(row, event)
+
+    monkeypatch.setitem(runtime.events.handlers, "user.message", spy)
+    refuse = {"start": 0}
+    send_request = backend_codex.CodexBackend.send_request
+
+    class RefusedError(Exception):
+        pass
+
+    def gate(self, method, params):
+        if method == "turn/steer" and failure == "steer-refused":
+            raise RefusedError("a distinct unbudgeted immediate steer is not admitted")
+        if method == "turn/start" and refuse["start"]:
+            refuse["start"] -= 1
+            answered = asyncio.get_running_loop().create_future()
+            answered.set_exception(backend_codex.CodexError("a turn is already running"))
+            return answered
+        return send_request(self, method, params)
+
+    monkeypatch.setattr(backend_codex.CodexBackend, "send_request", gate)
+
+    async def until(check):
+        for _ in range(600):
+            if check():
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError("timed out")
+
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        asked = json.dumps({"question": "May I write the total 27 to optional-count.txt?"})
+        made = await spawn_on(
+            harness, runtime, title="Order 8EC4", agent="codex",
+            instructions=f"Call the ask_decision tool with arguments {asked}\n"
+            "Run the shell command `sleep 2`. Report done: 27 by hand, nothing written.",
+        )  # fmt: skip
+        sid, task = made["session_id"], made["task_id"]
+        await until(lambda: harness.store.drafts() and runtime.states[sid].steps)
+        [card] = harness.store.drafts()
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="Deny"))
+        await until(lambda: runtime.tasks.get(task)["status"] == "review")
+        await until(lambda: not runtime.states[sid].busy)
+        again = json.dumps({"question": "Order 8EC4, this time: may I write 27 to the file?"})
+        wait = "" if failure == "start-error" else "Run the shell command `sleep 2`. "
+        await runtime.owner_send(
+            sid, f"Call the ask_decision tool with arguments {again}\n{wait}Then reply: asked."
+        )
+        await until(lambda: [c for c in harness.store.drafts() if c["id"] != card["id"]])
+        [second] = [c for c in harness.store.drafts() if c["id"] != card["id"]]
+        if failure == "start-error":
+            await until(lambda: not runtime.states[sid].busy)  # It ended its turn on asking.
+            refuse["start"] = 1
+        await runtime.drafts.resolve(second["id"], DraftDecision(action="answer", text=APPROVED))
+        await until(lambda: any(ANSWER in text for text in taken))
+        await until(lambda: not runtime.states[sid].busy)
+        assert sum("The owner decided: Deny" in text for text in taken) == 1, taken
+        assert sum(ANSWER in text for text in taken) == 1, taken
+        lines = [m["text"] for m in harness.store.messages(sid) if m["kind"] == "error"]
+        assert lines and all(line.endswith("; sent on a retry.") for line in lines), lines
+    finally:
+        await runtime.stop()

@@ -863,6 +863,7 @@ class Decisions:
                         **({"decision": identifier} if identifier else {}),
                     },
                     steer=True,
+                    keep=True,  # Nobody sends it again: kept and tried again if it fails.
                 )
             except Exception:
                 logger.warning("Could not tell %s the decision.", row["id"], exc_info=True)

@@ -97,7 +97,9 @@ Sessions never talk directly: a session calls a tool and the runtime delivers th
   it next; another agent's adapter gives it back to the echo check). A message steered into a
   turn joins it, steps already run included: such a turn is asked to finish, not resent. A
   worker's retry waits for a turn its agent ran meanwhile (and says so), is dropped for a task
-  reported or ended since, and is held for the next message once the worker is stopped.
+  reported or ended since, and is held for the next message once the worker is stopped. A
+  message nobody sends again (the owner's answer to a card) is kept if its send fails: tried
+  again shortly, else it goes with the session's next message.
 - **Modes**: the owner's messages steer a working session within its turn; events for the Router
   are batched into one turn; the rest is queued until the session is idle.
 - **Delivery states**: queued, sent, received (the conversation shows it), processed. A message

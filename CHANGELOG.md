@@ -135,6 +135,11 @@
   artifact off *Artifacts*, setting Claude up again and cancelling an update's restart could
   also briefly show as before (*End focus* went, *Stop* came back). An older update now leaves
   newer ones and your own changes in place.
+- **Your answer to a worker's card is not lost when it can't be sent.** If sending it failed,
+  the worker never got it and the chat said only *Delivery failed*: a worker you had said no to
+  once and then yes reported that it never received your yes. The answer now waits and is sent
+  again shortly; if the worker can't take it yet, it goes with its next message. The chat line
+  then says it was sent on a retry.
 
 ## 0.1.65 (2026-12-02)
 

@@ -55,6 +55,8 @@ EVENT_DEBOUNCE = float(os.environ.get("CHIEFOFSTAFF_EVENT_DEBOUNCE", "2"))
 
 # Held messages that could not be sent are retried after this, doubling up to a minute.
 RETRY_DELAY = 2.0
+# Tries of a kept message whose send failed (Delivery.send_kept): about four minutes in all.
+KEPT_TRIES = 8
 
 # A message that starts a turn shows in the session's conversation at once (Copilot writes it
 # down before its first step). One that does not after this long was never started on.
@@ -225,6 +227,7 @@ class Delivery:
         steer: bool = False,
         batch: bool = False,
         check: Callable[[], None] | None = None,
+        keep: bool = False,
     ) -> dict:
         """Give a session a message: stored first, then sent with what else it has not received.
 
@@ -232,6 +235,8 @@ class Delivery:
         turn. `batch` (events and reports for the Router or the Slack session) waits until
         the session is idle and a short burst has passed, so several become one turn. `check`
         runs just before it is stored (nothing awaited between): it raises to store nothing.
+        `keep`: one nobody sends again if its send fails (the owner's answer to a card) waits
+        to be sent and is tried again (send_kept), rather than shown failed and dropped.
         """
         row = self.store.session(session_id)
         if row["closed_at"]:
@@ -326,13 +331,49 @@ class Delivery:
                 refused_for_version(exc) or isinstance(exc, TooLargeError)
             ):
                 raise self.fresh_needed(row) from exc  # Kept for it, unlike any other.
+            failed = reason(exc)
+            if keep:
+                # Live S12 (Codex): the owner's approval on a card failed to reach the worker,
+                # and was gone; it reported it never got it. Kept, it goes on a retry, or with
+                # its next message; the line saying so says once it went.
+                note = self.runtime.add_message(
+                    session_id,
+                    "error",
+                    f"Delivery failed: {failed}. Retrying.",
+                    {"undelivered": f"Delivery failed at first ({failed}); sent on a retry."},
+                )
+                self.note_undelivered(session_id, note["id"])
+                self.runtime.background(self.send_kept(session_id, message["id"]))
+                raise RuntimeError(f"Could not deliver the message yet: {failed}.") from exc
             # Not replayed later: the caller sees the error (a watcher re-polls the event).
             self.store.update_message_meta(message["id"], meta or {})
-            self.runtime.add_message(session_id, "error", f"Delivery failed: {reason(exc)}.")
-            raise RuntimeError(f"Could not deliver the message: {reason(exc)}.") from exc
+            self.runtime.add_message(session_id, "error", f"Delivery failed: {failed}.")
+            raise RuntimeError(f"Could not deliver the message: {failed}.") from exc
         if sent:
             self.runtime.update_session(session_id, status="working")
         return message
+
+    async def send_kept(self, session_id: str, message_id: int, attempt: int = 0):
+        """A message kept after its send failed (deliver's `keep`): sent again once its session
+        is not at work, a few times, waiting longer each time; meanwhile its session's next
+        message takes it too. Not once it went, was dropped (its task cancelled) or is held back
+        for the next message (the session was stopped)."""
+        await asyncio.sleep(min(60, RETRY_DELAY * 2**attempt))
+        row = self.store.find_session(session_id)
+        if not row or row["closed_at"]:
+            return
+        if message_id <= int(self.store.get(f"sent:{session_id}") or 0):
+            return  # It went, with another message.
+        try:
+            meta = self.store.message(message_id)["meta"]
+        except LookupError:
+            return
+        if "prompt" not in meta or meta.get("dropped") or meta.get("deferred"):
+            return
+        if row["status"] not in {"queued", "starting", "working"}:
+            await self.resume(session_id)
+        if attempt + 1 < KEPT_TRIES and message_id > int(self.store.get(f"sent:{session_id}") or 0):
+            self.runtime.background(self.send_kept(session_id, message_id, attempt + 1))
 
     def schedule_flush(self, session_id: str, delay: float = EVENT_DEBOUNCE, attempt: int = 0):
         """Flush once after `delay`, collecting whatever arrives meanwhile; retry on failure."""
