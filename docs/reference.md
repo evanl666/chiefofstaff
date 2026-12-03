@@ -125,7 +125,8 @@ tasks. Hover anything for more (its id, worker, credits).
   it finished, and listed under *Handled for you* with *Undo*. Nothing else is accepted for you:
   not by time, by its worker moving on, nor by its PR being merged. Your own *Accept* can be taken
   back too: *Undo* on its toast, or *Reopen* in the done card's **⋯** (not once a task that
-  waited for its acceptance has started on it).
+  waited for its acceptance has started on it). Taken back, it no longer counts for the task's
+  PR: *Merge when ready* turns off until you accept again.
 - **Running**: tasks being worked on now (a worker does one at a time). A result you asked more
   about shows here as *Following up* while its worker is at it.
 - **Monitoring**: tasks nobody has to act on now that wait for something: a review, CI or the
@@ -1562,7 +1563,9 @@ reads on GitHub what went out when it starts again and sends the rest once.
 task's result, even before this was on, or *Accept this commit…*), or fixes Chief of Staff
 pushed on it under your chosen publication mode, once its checks
 pass, its reviews approve and GitHub would merge it. A teammate's push pauses it until you accept
-the new commit. Merge queues aren't supported yet. A PR in a stack on GitHub merges through GitHub's
+the new commit. Undoing the task's acceptance (yours, one made for you under *Handled for you*, or
+Autopilot's) takes that commit back and turns *Merge when ready* off. Merge queues aren't
+supported yet. A PR in a stack on GitHub merges through GitHub's
 merge for stacks at that same commit, and waits while a PR below it is still open.
 
 Not yet: PRs from forks, stacked PRs, and Codex or Claude workers (Codex has no sandbox for it, and

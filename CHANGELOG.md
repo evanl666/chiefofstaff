@@ -122,7 +122,14 @@
 - **You can undo Accept.** The *Accepted.* message has *Undo*, and a result you accepted has
   *Reopen* in its **⋯** menu. The result waits for your *Accept* again, on Home and in its
   worker's chat, as with *Undo* under *Handled for you*. It can't be undone once a task that
-  waited for your acceptance has started.
+  waited for your acceptance has started. Taking an *Accept* back also takes back the commit
+  it accepted on the task's PR, and *Merge when ready* turns off: accept again, then turn it
+  back on.
+- **Undoing Autopilot's acceptance no longer lets its PR merge.** If you turned on *Merge when
+  ready* for a PR after Autopilot accepted its task's result, undoing that acceptance in
+  Autopilot's record left the PR's commit counted as accepted, so the PR still merged once it
+  was approved and its checks passed. The commit and *Merge when ready* now go with the
+  acceptance.
 - **Home shows when Autopilot is checking a result.** While Autopilot ran its own checks of a
   result, which can take minutes, Home showed the result as *Awaiting acceptance* under *Needs
   you* and counted it there. It now says *Autopilot is looking at this* under *Running*, as for

@@ -4361,8 +4361,9 @@ class TaskActions:
         """An acceptance undone: Handled for you's Undo of one made for the owner, or the
         owner's own (`by` "owner": Undo on Accept's toast, Reopen in a done card's ⋯, RC4 live
         L1). Its result waits for their Accept again, never accepted for them again (until a
-        newer result). Not once it moved on: set aside or ended otherwise since, accepted by
-        someone else, or a task that waited for its acceptance started on it."""
+        newer result), and the head it recorded on its PRs goes, Merge when ready with it
+        (Shepherd.unaccepted). Not once it moved on: set aside or ended otherwise since,
+        accepted by someone else, or a task that waited for its acceptance started on it."""
         task = self.tasks.find(task_id)
         if (
             not task
@@ -4385,6 +4386,7 @@ class TaskActions:
         self.store.delete(f"acceptedby:{task['id']}")
         task = self.tasks.get(task["id"])
         self.store.set(f"keepreview:{task['id']}", self.finished_at(task))
+        self.runtime.shepherd.unaccepted(task["id"])
         self.publish(task)
         return task
 

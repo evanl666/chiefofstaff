@@ -238,7 +238,8 @@ class Results:
         return ""
 
     def undo(self: Autopilot, entry_id: str) -> str:  # type: ignore[misc]
-        """Undo of an acceptance: back to review (what it started goes on); re-checked first."""
+        """Undo of an acceptance: back to review (what it started goes on), and a head Merge when
+        ready took from it goes (Shepherd.unaccepted); re-checked first."""
         entry = self.book.entry(entry_id)
         if not entry or entry["kind"] != "accepted":
             raise ValueError("Only an acceptance can be undone here.")
@@ -259,6 +260,7 @@ class Results:
                 state=UNDONE, of=entry_id, subject=entry["subject"], task_id=task["id"],
                 why={"rule": "owner", "by": "you"},
             )  # fmt: skip
+        self.runtime.shepherd.unaccepted(task["id"])
         self.runtime.task_actions.publish(tasks.get(task["id"]))
         self.runtime.publish_state()
         return f"“{task['title']}” waits for your Accept again."

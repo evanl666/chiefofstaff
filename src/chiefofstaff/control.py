@@ -320,6 +320,17 @@ class Control:
             )
         return self.claim(target) if cursor.rowcount else None
 
+    def unaccept(self, target: str, task_id: str) -> bool:
+        """That task's acceptance undone: the head it recorded (the owner's sign-off a merge
+        needs) goes, and Merge when ready with it. Not another task's acceptance."""
+        with self.store.lock, self.store.db:
+            cursor = self.store.db.execute(
+                "UPDATE pr_claims SET accepted='{}', merge_when_ready=0, updated_at=? "
+                "WHERE target=? AND json_extract(accepted, '$.task')=?",
+                (now(), target, task_id),
+            )
+        return bool(cursor.rowcount)
+
     def published(self, target: str, sha: str):
         """A head Chief of Staff pushed from a plan the owner approved: explained, and approved
         for merging after the accepted one."""

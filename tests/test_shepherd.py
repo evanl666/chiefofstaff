@@ -971,6 +971,100 @@ async def test_merge_when_ready_merges_exactly_the_accepted_head(world):
     assert merge[2] == "tok-me"  # As the bound account.
 
 
+@pytest.mark.parametrize("how", ["owner", "handled"])
+async def test_an_accept_undone_takes_back_the_head_merge_when_ready_merges_on(world, how):
+    """0.1.66 RC5 review: an Accept undone (Undo on its toast, Reopen in a done card's ⋯, or
+    Handled for you's Undo) left the head it recorded on the task's PR, the owner's sign-off
+    Merge when ready merges on: the result waited for their Accept again, and a teammate's
+    approval with its checks passing merged the PR all the same. The head goes with the Accept
+    now, and Merge when ready with it; accepted again, the head is recorded again, and Merge when
+    ready, on again, merges it."""
+    runtime = await claimed(world)
+    actions = runtime.task_actions
+    if how == "owner":
+        actions.accept(world.task)
+    else:
+        actions.accept(world.task, as_is=False, by="settled")
+        entry = runtime.handled.record("accepted", "Accepted it", ref=world.task, undo="Undo")
+    await runtime.shepherd.merge_when_ready(TARGET, True)
+    if how == "owner":
+        actions.reopen(world.task, by="owner")
+    else:
+        await runtime.handled.undo(entry["id"])
+    assert runtime.tasks.get(world.task)["status"] == "review"
+    green(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    await settle(runtime)
+    assert not world.github.merged, "merged on an Accept undone"
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert not claim["accepted"].get("sha") and not claim["merge_when_ready"], claim
+    with pytest.raises(ValueError, match="Accept it first"):
+        await runtime.shepherd.merge_when_ready(TARGET, True)
+    actions.accept(world.task)
+    assert runtime.shepherd.control.claim(TARGET)["accepted"]["sha"] == world.h0
+    await runtime.shepherd.merge_when_ready(TARGET, True)
+    await runtime.shepherd.read(TARGET)
+    await settle(runtime)
+    assert world.github.merged
+
+
+async def test_autopilots_accept_undone_takes_back_the_head_merge_when_ready_took(world):
+    """The same for Autopilot's Undo: a result it accepted, whose head the owner's Merge when
+    ready took as accepted (WK11: an accepted task has no Accept left to press). Undone in its
+    record, the result waits for the owner's Accept, and its PR does not merge."""
+    from autopilot_world import ticked
+
+    runtime = await claimed(world)
+    await ticked(runtime)
+    autopilot = runtime.autopilot
+    await autopilot.start(None, by="home")
+    record = {"commit": world.h0, "tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904"}
+    assert autopilot.accept_verified(runtime.tasks.get(world.task), record, autopilot.ticket())
+    entry = autopilot.accepted_entry(runtime.tasks.get(world.task))
+    assert entry and runtime.tasks.get(world.task)["status"] == "done"
+    await runtime.shepherd.merge_when_ready(TARGET, True)
+    assert runtime.shepherd.control.claim(TARGET)["accepted"]["sha"] == world.h0
+    autopilot.undo(entry)
+    assert runtime.tasks.get(world.task)["status"] == "review"
+    green(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    await settle(runtime)
+    assert not world.github.merged, "merged on an acceptance undone"
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert not claim["accepted"].get("sha") and not claim["merge_when_ready"], claim
+    await autopilot.stop(by="you", why="you pressed Stop")
+
+
+async def test_an_accept_undone_as_its_receipts_are_read_leaves_nothing_due(world):
+    """An Accept made as its result's receipts were read waits to be recorded (acceptdue): one
+    undone meanwhile leaves nothing to record, so Merge when ready can't be turned on on it."""
+    runtime = await claimed(world)
+    actions = runtime.task_actions
+    actions.result_due(world.task)
+    actions.accept(world.task)
+    assert runtime.store.get(f"acceptdue:{world.task}")
+    actions.reopen(world.task, by="owner")
+    assert not runtime.store.get(f"acceptdue:{world.task}")
+    with pytest.raises(ValueError, match="Accept it first"):
+        await runtime.shepherd.merge_when_ready(TARGET, True)
+
+
+async def test_an_accept_undone_takes_back_what_it_said_on_its_pr(world):
+    """An Accept that recorded no head says so on its PR ("Accepted, but … it won't merge by
+    itself"): undone, the result waits for the owner's Accept, and its PR says nothing of it."""
+    runtime = await claimed(world)
+    run_id = runtime.store.value("SELECT id FROM runs WHERE task_id=?", (world.task,))
+    evidence = json.loads(runtime.store.value("SELECT evidence FROM runs WHERE id=?", (run_id,)))
+    evidence["prs"] = []
+    runtime.store.execute("UPDATE runs SET evidence=? WHERE id=?", (json.dumps(evidence), run_id))
+    runtime.task_actions.accept(world.task)
+    view = runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]
+    assert view["accept_note"].startswith("Accepted, but")
+    runtime.task_actions.reopen(world.task, by="owner")
+    view = runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]
+    assert view["accept_note"] == ""
+
+
 def stacked(world, below: str = "closed"):
     """acme/api#12 second in a stack on GitHub, above #11 (merged, or still open); its merge
     followed with no wait between reads."""

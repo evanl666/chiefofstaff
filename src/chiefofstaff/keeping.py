@@ -285,6 +285,22 @@ class Keeping:
             for claim in self.control.held_by(task_id):
                 self.publish_holder(claim)
 
+    def unaccepted(self: Shepherd, task_id: str):  # type: ignore[misc]
+        """A task's acceptance undone (TaskActions.reopen: the owner's Undo or Reopen, Handled
+        for you's; Autopilot's Undo): the head it recorded on each of its PRs goes, and Merge
+        when ready with it (their sign-off was that Accept: a PR never merges on one undone),
+        as does one still due and what it said there. Off or paused too: it would merge once
+        on again."""
+        self.store.delete(f"acceptdue:{task_id}")
+        if not self.control.exists():
+            return
+        for claim in self.control.held_by(task_id):
+            if claim["state"] == CLAIM_ENDED:
+                continue
+            self.store.delete(f"acceptnote:{claim['target']}")
+            if self.control.unaccept(claim["target"], task_id):
+                self.publish_holder(claim)
+
     def require(self: Shepherd, target: str) -> dict:  # type: ignore[misc]
         if why := self.refusal():
             raise ValueError(why)
