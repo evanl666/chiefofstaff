@@ -597,6 +597,76 @@ async def test_settings_models_reach_live_sessions(tmp_path):
     assert harness.session(harness.router_id).models == ["fast-model"]
 
 
+async def test_new_workers_model_and_effort_leave_the_workers_already_started(tmp_path):
+    """Live QA L6 (RC4): each Save of Settings → Agents & models → New workers switched every
+    open worker without a model and effort of its own: one in review was moved to another model
+    at each of three Saves, and the follow-up it was given ran on the last. New workers' model
+    and effort are what new work starts with: a worker keeps those it started with (its ⋯
+    changes them), resumed too; the Router's row still reaches the Router."""
+    settings = Settings(role_models={"worker": "smart-model"}, role_efforts={"worker": "high"})
+    harness = Harness(tmp_path / "data", settings)
+    runtime = await harness.connect()
+    worker = (await spawn(runtime, harness.router_id, "Fix the tests"))["session_id"]
+    await call_tool(runtime, "report", worker, status="done", summary="Fixed.")
+    session = harness.session(worker)
+    started = (session.options["model"], session.options["reasoning_effort"])
+    assert started == ("smart-model", "high")
+    for model, effort in (("smart-model", "low"), ("auto", ""), ("fast-model", "")):
+        old = harness.store.settings()
+        new = old.model_copy(
+            update={
+                "role_models": {**old.role_models, "worker": model},
+                "role_efforts": {"worker": effort} if effort else {},
+            }
+        )
+        harness.store.save_settings(new)
+        await runtime.settings_changed(old, new)
+    assert (session.models, session.tunings) == ([], []), "never switched"
+    view = runtime.view(harness.store.session(worker))
+    assert (view["model"], view["effort"]) == started
+
+    # Its follow-up after a restart: resumed on what it started with.
+    await runtime.detach(worker)
+    await runtime.owner_send(worker, "Also the docs")
+    resumed = harness.session(worker)
+    assert resumed is not session and resumed.sent[-1].startswith(said("Also the docs"))
+    assert (resumed.options["model"], resumed.options.get("reasoning_effort")) == started
+    # Work started now has New workers' as saved last.
+    later = (await spawn(runtime, harness.router_id, "Docs", why_new="other"))["session_id"]
+    assert harness.session(later).options["model"] == "fast-model"
+    assert "reasoning_effort" not in harness.session(later).options
+    # Its ⋯ still switches it; the Router's row still reaches the Router.
+    await runtime.set_session_model(worker, "fast-model")
+    assert resumed.models == ["fast-model"]
+    old = harness.store.settings()
+    new = old.model_copy(update={"role_models": {**old.role_models, "router": "fast-model"}})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert harness.session(harness.router_id).models[-1] == "fast-model"
+    assert resumed.models == ["fast-model"]
+
+
+async def test_a_worker_an_earlier_version_started_keeps_what_it_had(tmp_path):
+    """L6, on updating: a worker an earlier version started (nothing kept of what it started
+    with) keeps the model and effort it had when New workers' are first changed, resumed too."""
+    settings = Settings(role_models={"worker": "smart-model"}, role_efforts={"worker": "high"})
+    harness = Harness(tmp_path / "data", settings)
+    runtime = await harness.connect()
+    worker = (await spawn(runtime, harness.router_id, "Fix the tests"))["session_id"]
+    harness.store.delete(f"startmodel:{worker}")  # As an earlier version left it.
+    old = harness.store.settings()
+    new = old.model_copy(
+        update={"role_models": {**old.role_models, "worker": "fast-model"}, "role_efforts": {}}
+    )
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert harness.session(worker).models == []
+    await runtime.detach(worker)
+    await runtime.session_for(worker)
+    resumed = harness.session(worker).options
+    assert (resumed["model"], resumed["reasoning_effort"]) == ("smart-model", "high")
+
+
 async def test_closed_workers_come_back_with_their_conversation(harness):
     runtime = await harness.connect()
     worker_id = (await spawn(runtime, harness.router_id, "Fix login"))["session_id"]

@@ -655,6 +655,14 @@ def default_effort(info: dict) -> str:
     return "medium" if "medium" in efforts else efforts[len(efforts) // 2]
 
 
+def model_effort(values: dict) -> dict[str, str]:
+    """A model and effort as kept (Runtime.kept_defaults): each a name, "" for the default."""
+    return {
+        key: value if isinstance(value := values.get(key), str) else ""
+        for key in ("model", "effort")
+    }
+
+
 def describe_model(model: Any) -> dict:
     """The model facts the UI and session options need."""
     prices = model.billing.token_prices if model.billing else None
@@ -3762,8 +3770,9 @@ class Runtime:
         """The owner saved Agents & models (or answered a first-run card): an agent turned on
         starts with its first worker; one turned off drains (more-agents.md 5.11): its workers
         stop at once with their commands, its process ends, and with none on the Router's tools
-        and prompt are as without agents. Workers whose model came from the group take the new
-        one with their next turn. Returns why each worker stopped."""
+        and prompt are as without agents. Workers keep the model they started with; Chief of
+        Staff's own sessions whose model came from the group take the new one with their next
+        turn. Returns why each worker stopped."""
         after = agents.configured(self.store)
         was_on = sorted(name for name, entry in before.items() if entry.get("enabled"))
         now = agents.turned_on(self.store)
@@ -3806,8 +3815,8 @@ class Runtime:
             await self.refresh(ROUTER)  # Its spawn_worker and prompt name the agents on.
         await self.place_roles()  # (Opened anew where it runs now, with those.)
         # Sessions that take an agent's model or effort from Settings take a new one at rest:
-        # its workers and the roles on it, each but for what it chose itself (its ⋯, a task's
-        # chip).
+        # the roles on it, each but for what it chose itself (its ⋯). (The owner's workers keep
+        # those they started with: New workers' are for workers started after.)
         changed = {
             name: {
                 key
@@ -3829,6 +3838,11 @@ class Runtime:
                 keys = keys if models is not None and agent != COPILOT_AGENT else set()
             else:
                 keys = changed.get(agent) or set()
+                if keys and self.made(row["id"]):
+                    # One an earlier version started keeps those it had (kept_defaults).
+                    self.keep_defaults(row, before.get(agent) or {})
+                if self.kept_defaults(row) is not None:
+                    continue  # An owner's worker keeps those it started with.
             own = self.agent_choice(row["id"])
             if any(not own.get(key) for key in keys):
                 await self.refresh_session(row)
@@ -5475,10 +5489,13 @@ class Runtime:
 
     def agent_model_choice(self, row: dict) -> dict:
         """The model and effort a session on another agent runs with: its own (its ⋯, the
-        Router's or a task's chip), else its kind of work's on that agent in Settings."""
+        Router's or a task's chip), else those an owner's worker started with (kept_defaults),
+        else its kind of work's on that agent in Settings."""
+        own = {key: value for key, value in self.agent_choice(row["id"]).items() if value}
+        if (kept := self.kept_defaults(row)) is not None:
+            return kept | own
         kind = agents.runs_as(row["role"], self.special(row))
-        chosen = agents.kind_model(self.store, kind, self.agent(row["id"]))
-        return chosen | {key: value for key, value in self.agent_choice(row["id"]).items() if value}
+        return agents.kind_model(self.store, kind, self.agent(row["id"])) | own
 
     def role_options(self, row: dict) -> dict:
         """What one of Chief of Staff's own sessions that needs only its own tools (the Router,
@@ -7507,12 +7524,14 @@ class Runtime:
         backend, _ = self.connection(agent)
         running = getattr(self.states.handle(row["id"]), "current_model", "")
         kind = agents.runs_as(row["role"], self.special(row))
-        chosen = agents.kind_model(self.store, kind, agent)
+        chosen = self.kept_defaults(row) or agents.kind_model(self.store, kind, agent)
         return {
             "agent": agent,
             "agent_name": agents.display(agent),
             "model": own.get("model") or running or chosen.get("model") or "",
             "model_choice": own.get("model") or "",
+            # What its Default is (its ⋯ menu says it): those it started with, for a worker.
+            "model_default": chosen.get("model") or "",
             "effort": own.get("effort") or "",
             "effort_choice": own.get("effort") or "",
             "context": "",
@@ -7527,12 +7546,41 @@ class Runtime:
 
     def chosen_model(self, row: dict) -> str:
         """The model chosen for the session on Copilot: its own, its kind of work's (Watch for
-        you's and the helpers' their own), or the default ("" for Copilot's)."""
+        you's and the helpers' their own; an owner's worker the one it started with), or the
+        default ("" for Copilot's)."""
         settings = self.store.settings()
         if kind := self.helper_kind(row):
             own = agents.kind_model(self.store, kind, COPILOT_AGENT, settings)["model"]
             return row.get("model") or own or settings.model
+        if not row.get("model") and (kept := self.kept_defaults(row)) is not None:
+            return kept["model"]
         return row.get("model") or settings.role_models.get(row["role"]) or settings.model
+
+    def kept_defaults(self, row: dict) -> dict[str, str] | None:
+        """The model and effort an owner's worker took from Settings as it started (New
+        workers' on its agent then): kept for its life, as Settings changed since are for
+        workers started after (its ⋯ chooses its own). None for any other session, and for a
+        worker not started yet."""
+        if row["role"] != WORKER or not row.get("id"):
+            return None
+        try:
+            kept = json.loads(self.store.get(f"startmodel:{row['id']}") or "null")
+        except ValueError:
+            return None
+        return model_effort(kept) if isinstance(kept, dict) else None
+
+    def keep_defaults(self, row: dict, had: dict | None = None):
+        """An owner's worker starts: the model and effort it takes from Settings now are kept
+        as its own (kept_defaults). `had`: those one an earlier version started took until
+        Settings changed."""
+        if row["role"] != WORKER or self.special(row) or self.kept_defaults(row) is not None:
+            return
+        if had is None:
+            agent = self.agent(row["id"])
+            had = agents.kind_model(self.store, agents.WORKERS, agent)
+            if agent == COPILOT_AGENT:
+                had["model"] = had["model"] or self.store.settings().model
+        self.store.set(f"startmodel:{row['id']}", json.dumps(model_effort(had)))
 
     def helper_kind(self, row: dict) -> str:
         """Watch for you's kind or the helpers' for one of Chief of Staff's helper workers ("" for
@@ -7584,6 +7632,8 @@ class Runtime:
         info = self.model_info(self.effective_model(row))
         if kind := self.helper_kind(row):
             own = agents.kind_model(self.store, kind, COPILOT_AGENT)["effort"]
+        elif not row.get("effort") and (kept := self.kept_defaults(row)) is not None:
+            own = kept["effort"]
         else:
             own = self.store.settings().role_efforts.get(row["role"], "")
         effort = row.get("effort") or own
@@ -7655,11 +7705,16 @@ class Runtime:
         self.store.set("refused_models", json.dumps(sorted(self.refused_models() | {chosen})))
         self.store.set(f"fallback:{row['id']}", "model")
         self.store.set(f"fallbackfor:{row['id']}", self.chosen_model(row))
+        where = (
+            "this worker's header, and for new workers in Settings → Agents & models"
+            if self.kept_defaults(row) is not None
+            else "Settings → Agents & models or in this worker's header"
+        )
         self.add_message(
             row["id"],
             "notice",
             f"Copilot does not offer the model {chosen}, so this worker uses Copilot's default "
-            "model. Choose another in Settings → Agents & models or in this worker's header.",
+            f"model. Choose another in {where}.",
         )
         return True
 
@@ -7676,12 +7731,17 @@ class Runtime:
             if stage == "tuning"
             else f"the model {chosen}"
         )
+        where = (
+            "this worker's header, and for new workers in Settings"
+            if self.kept_defaults(row) is not None
+            else "Settings or this session's header"
+        )
         self.add_message(
             session_id,
             "notice",
             f"Copilot refused {what} ({error.strip()[:160]}). It goes on with "
             + ("the model's own settings" if stage == "tuning" else "Copilot's default model")
-            + "; choose another in Settings or this session's header. Your message is sent again.",
+            + f"; choose another in {where}. Your message is sent again.",
         )
         if session := self.states.handle(session_id):
             model = self.effective_model(self.store.session(session_id)) or "auto"
@@ -8064,7 +8124,8 @@ class Runtime:
         if context:
             raise ValueError("That model has no long-context option.")
         await self.check_agent_model(agent, model)
-        configured = agents.configured(self.store).get(agent, {}).get("model") or ""
+        kept = self.kept_defaults(self.store.session(session_id))
+        configured = (kept or agents.configured(self.store).get(agent, {})).get("model") or ""
         info = self.agent_model_info(agent, model or configured)
         if effort and effort not in (info["efforts"] if info else []):
             supported = ", ".join(info["efforts"]) if info and info["efforts"] else "none"
@@ -8076,7 +8137,8 @@ class Runtime:
         else:
             self.store.delete(f"agentmodel:{session_id}")
         if session := self.states.handle(session_id):
-            # Back to the default: its agent's model in Settings, else that agent's own.
+            # Back to the default: the one it started with (kept_defaults), else its agent's
+            # model in Settings, else that agent's own.
             fallback = model or configured or (self.agent_model_info(agent, "") or {}).get("id", "")
             await session.set_model(fallback, reasoning_effort=effort or None)
         return self.view(self.store.session(session_id))
@@ -8113,6 +8175,7 @@ class Runtime:
             if line := await self.settings_refusal(row):
                 raise SettingsChangedError(line)
             await self.ready_caches(row)
+            self.keep_defaults(row)  # A worker starting: Settings' model and effort, for good.
             options, trusted = self.options(row), self.trust(row)
         else:
             if row["role"] == WORKER and self.shepherd.marked(row["id"]):
@@ -8127,6 +8190,7 @@ class Runtime:
                 if line := await self.settings_refusal(row):
                     raise SettingsChangedError(line)
                 await self.ready_caches(row)
+            self.keep_defaults(row)
             # Chief of Staff's own sessions that need only its own tools: nothing else there.
             placed = self.role_key(row) in PLACED_ROLES or self.special(row) in TOOLLESS
             options = self.role_options(row) if placed else self.agent_options(row)
@@ -8185,7 +8249,7 @@ class Runtime:
                 session = await self.without_unsupported_effort(
                     row,
                     options,
-                    lambda tuned: self.backend_for(row).resume_session(copilot_id, **tuned),
+                    lambda tuned: self.resume_or_fall_back(row, copilot_id, tuned),
                 )
             except Exception as exc:
                 if elsewhere := getattr(exc, "elsewhere", ""):
@@ -10496,6 +10560,32 @@ class Runtime:
                 "Copilot's default model takes no thinking effort (Auto picks a model each turn), "
                 "so this session uses the model's own. Choose a model in Settings to set one.",
             )
+        return session
+
+    async def resume_or_fall_back(self, row: dict, copilot_id: str, options: dict):
+        """Its session resumed. A worker's model Copilot offers no more (the one it started
+        with, kept since) is dropped as at a start (refused_at_start): it goes on with Copilot's
+        default model, as after a refused turn (recover_model), never failing each resume."""
+        try:
+            return await self.backend_for(row).resume_session(copilot_id, **options)
+        except Exception as exc:
+            error = describe(exc)
+            if (
+                row["role"] != WORKER
+                or compat.mismatch(exc)
+                or EFFORT_REFUSED.search(error)
+                or not self.refused_at_start(row, error)
+            ):
+                raise
+        model = self.effective_model(row) or "auto"
+        session = await self.backend_for(row).resume_session(
+            copilot_id, **(self.options(row) | {"model": model})
+        )
+        tuning = self.tuning(row, switching=True)
+        if model == "auto":
+            tuning.pop("reasoning_effort", None)
+        with suppress(Exception):
+            await switch_model(session, model, **tuning)
         return session
 
     async def refuse_if_open_elsewhere(self, row: dict, tell: bool = True):
@@ -13555,10 +13645,21 @@ class Runtime:
                 self.store.delete(key)
         defaults = ("model", "role_models", "role_efforts")
         if any(getattr(old, key) != getattr(new, key) for key in defaults):
+            # New workers' are for workers started after: one an earlier version started keeps
+            # those it had (one started since kept its own as it started: keep_defaults).
+            had = {
+                "model": old.role_models.get(WORKER) or old.model,
+                "effort": old.role_efforts.get(WORKER) or "",
+            }
+            for row in self.store.open_sessions(WORKER):
+                if self.on_copilot(row["id"]) and self.made(row["id"]):
+                    self.keep_defaults(row, had)
             # Models and efforts chosen now are tried, even where Copilot refused one before.
             for key in self.store.keys("fallback:"):
                 row = self.store.find_session(key.removeprefix("fallback:"))
-                if not (row and row["model"] and row["effort"]):  # Settings choose for it.
+                if not row or not (  # Settings choose for it.
+                    (row["model"] and row["effort"]) or self.kept_defaults(row) is not None
+                ):
                     self.forget_fallback(key.removeprefix("fallback:"))
             self.unrefuse(
                 *({new.model} - {old.model}),
@@ -13571,8 +13672,14 @@ class Runtime:
         if self.copilot_ready() and any(getattr(old, key) != getattr(new, key) for key in defaults):
             for session_id in self.states.live_ids():
                 row = self.store.find_session(session_id)
-                # Copilot's models: not for a worker on another agent (its own, in its group).
-                if row and not (row["model"] and row["effort"]) and self.on_copilot(row["id"]):
+                # Copilot's models: not for a worker on another agent (its own, in its group),
+                # nor for the owner's workers (each keeps those it started with).
+                if (
+                    row
+                    and not (row["model"] and row["effort"])
+                    and self.on_copilot(row["id"])
+                    and self.kept_defaults(row) is None
+                ):
                     with suppress(Exception):
                         await self.apply_model(row)
         changed = (

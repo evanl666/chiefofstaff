@@ -415,7 +415,7 @@ function agentBadge(session, text, title) {
   if (!session.untouched || session.closed_at || !severalAgents()) return el("span", { class: "agent-name", title: title || undefined }, mark, text);
   const button = el("button", { type: "button", class: "agent-chip", "aria-haspopup": "dialog", title: title || "Agent, model and effort, before it begins" }, mark, el("span", { text }), el("span", { class: "caret", "aria-hidden": "true", text: "▾" }));
   button.onclick = () =>
-    agentPopover(button, { agent, model: session.model_choice || "", effort: session.effort_choice || "" }, async (picked) => {
+    agentPopover(button, { agent, model: session.model_choice || "", effort: session.effort_choice || "", default: session.model_default }, async (picked) => {
       if (picked.agent !== agent) {
         closeAgentPopover();
         await restartOn(session, picked);
@@ -450,7 +450,7 @@ function renderTuning(session) {
   const show = (select, shown) => {
     select.closest("label").hidden = !shown;
   };
-  model.replaceChildren(...modelOptions(session.agent, shownModels, { selected: session.model_choice, label: `Default${fallback ? ` · ${fallback}` : ""}` }));
+  model.replaceChildren(...modelOptions(session.agent, shownModels, { selected: session.model_choice, label: `Default${fallback ? ` · ${fallback}` : ""}`, chosen: session.model_default }));
   model.value = session.model_choice || "";
   const info = modelInfo(session.model);
   const efforts = info?.efforts || [];

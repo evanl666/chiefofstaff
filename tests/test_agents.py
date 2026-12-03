@@ -1157,39 +1157,41 @@ async def test_the_router_gives_no_task_to_a_worker_whose_agent_is_off(tmp_path,
         await runtime.stop()
 
 
-async def test_codex_workers_take_a_new_model_from_the_group_with_their_next_turn(
-    tmp_path, codex_on_path
-):
+async def test_codex_workers_keep_the_model_and_effort_they_started_with(tmp_path, codex_on_path):
+    """Live QA L6 (RC4), as on Copilot: New workers' model or effort on Codex, changed, reached
+    every open Codex worker without its own (reconnected at rest, its next turn on them). They
+    are what workers started after use: one started before keeps those it started with (one an
+    earlier version started, those it had), its own stay, and its ⋯ still changes them
+    (Default: back to those it started with)."""
     harness, runtime, worker, _ = await codex_worker(tmp_path)
     try:
         own = (await spawn_on(harness, runtime, title="Own", instructions="Report done: Ok.",
-                              model="gpt-test"))["session_id"]  # fmt: skip
+                              model="gpt-test", effort="medium"))["session_id"]  # fmt: skip
         await until(lambda: harness.store.session(own)["status"] == "done", 30)
-        assert runtime.states.handle(worker) and runtime.states.handle(own)
-        await saved(runtime, {"codex": {"enabled": True, "model": "gpt-mini"}})
-        assert runtime.states.handle(worker) is None, "reconnects with the new model"
-        assert runtime.states.handle(own), "its own model stays"
-        assert runtime.agent_options(harness.store.session(worker))["model"] == "gpt-mini"
-    finally:
-        await runtime.stop()
+        session = runtime.states.handle(worker)
+        assert session and runtime.states.handle(own)
+        harness.store.delete(f"startmodel:{worker}")  # As an earlier version left it.
+        await saved(runtime, {"codex": {"enabled": True, "model": "gpt-mini", "effort": "high"}})
+        assert runtime.states.handle(worker) is session, "not reconnected"
+        assert runtime.states.handle(own), "its own stay"
+        options = runtime.agent_options(harness.store.session(worker))
+        assert "model" not in options and "reasoning_effort" not in options, "Codex's own still"
+        options = runtime.agent_options(harness.store.session(own))
+        assert (options["model"], options["reasoning_effort"]) == ("gpt-test", "medium")
+        later = (await spawn_on(harness, runtime, title="Later",
+                                instructions="Report done: Ok."))["session_id"]  # fmt: skip
+        await until(lambda: harness.store.session(later)["status"] == "done", 30)
+        started = runtime.states.handle(later)
+        await saved(runtime, {"codex": {"enabled": True, "model": "gpt-test", "effort": "low"}})
+        assert runtime.states.handle(later) is started
+        options = runtime.agent_options(harness.store.session(later))
+        assert (options["model"], options["reasoning_effort"]) == ("gpt-mini", "high")
 
-
-async def test_codex_workers_take_a_new_effort_from_the_group_unless_their_own(
-    tmp_path, codex_on_path
-):
-    """Settings v2 (§9.1, finding 15): a changed agent effort reached no open worker (only a
-    changed model did); a worker with an effort of its own keeps it."""
-    harness, runtime, worker, _ = await codex_worker(tmp_path)
-    try:
-        own = (await spawn_on(harness, runtime, title="Own", instructions="Report done: Ok.",
-                              effort="medium"))["session_id"]  # fmt: skip
-        await until(lambda: harness.store.session(own)["status"] == "done", 30)
-        assert runtime.states.handle(worker) and runtime.states.handle(own)
-        await saved(runtime, {"codex": {"enabled": True, "effort": "high"}})
-        assert runtime.states.handle(worker) is None, "reconnects with the new effort"
-        assert runtime.states.handle(own), "its own effort stays"
-        assert runtime.agent_options(harness.store.session(worker))["reasoning_effort"] == "high"
-        assert runtime.agent_options(harness.store.session(own))["reasoning_effort"] == "medium"
+        await runtime.set_session_model(worker, "gpt-mini", "low")
+        assert (session.model, session.effort) == ("gpt-mini", "low")
+        await runtime.set_session_model(worker, "")
+        assert session.model == "gpt-test", "Codex's own default, as it started"
+        assert "model" not in runtime.agent_options(harness.store.session(worker))
     finally:
         await runtime.stop()
 

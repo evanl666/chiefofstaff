@@ -29,6 +29,10 @@
   session classification as the app and no longer depends on importing the runtime first.
 - `chiefofstaff.__version__` reports the installed package version, like the command line,
   rather than always reporting `0.1.0`.
+- **Changing *New workers* leaves open workers on their model.** A model or effort chosen under
+  Settings → Agents & models → *New workers* is for workers started afterwards, on any agent.
+  Each Save used to switch every open worker without a model of its own, even one waiting for
+  review, so its next follow-up ran on the new model. To switch one worker, use its **⋯**.
 - *Usage* now labels a token-billed Copilot allowance as **AI credits**, not premium requests.
   Request-based plans still show premium requests, including fractional amounts; the two units
   are not interchangeable.

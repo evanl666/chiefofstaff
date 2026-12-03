@@ -4830,7 +4830,8 @@ async def r2_workers_on_a_model_without_effort_still_answer(ctx: Ctx):
                   "alpha and report it.")  # fmt: skip
         task = await titled(ctx, since, "effort echo")
         task = await task_status(ctx, task["id"], FINISHED, "alpha reported", 600)
-        await settings(ctx, role_models={"worker": plain}, role_efforts={})
+        # In its ⋯: New workers' model in Settings is for workers started after (L6).
+        await ctx.app.post(f"/api/sessions/{task['session_id']}/model", {"model": plain})
         asked = now()
         await ctx.app.post(f"/api/tasks/{task['id']}/follow-up",
                            {"text": "Now reply with the word beta and report it."})  # fmt: skip

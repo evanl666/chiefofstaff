@@ -12314,9 +12314,10 @@ CLAUDE_ROWS = [
 async def round_claude_models(runtime, browser, failures: list[str]):
     """A Claude worker's Model menu (the owner's, 0.1.53: "Default · Opus" and "Default
     (recommended)", whose was whose not said, and no exact version): its first choice is what
-    Settings chose, said as what it is, or Claude Code's own default where Settings chose none
-    (then not listed twice); each alias with the exact model it stands for now; each exact
-    model, pinned. Settings' row: Claude Code's default first, then the same."""
+    Settings chose as it started (a later choice is for workers started after: L6), said as
+    what it is, or Claude Code's own default where Settings chose none (then not listed twice);
+    each alias with the exact model it stands for now; each exact model, pinned. Settings' row:
+    Claude Code's default first, then the same."""
     from chiefofstaff import backend_claude
 
     store = runtime.store
@@ -12325,50 +12326,53 @@ async def round_claude_models(runtime, browser, failures: list[str]):
     version = "2.1.322"  # The stand-in's.
     backend_claude.LISTED[version] = backend_claude.picker_models(CLAUDE_ROWS)
     runtime.agent_models_cache.pop("claude", None)
-    worker = ""
+    started: dict[str, str] = {}  # Each worker, and what Settings chose as it started.
     pinned = ["claude-opus-4-8", "claude-opus-5-5", "claude-haiku-5-5"]
     rest = [
         "Opus (now claude-opus-5-5)",
         "Haiku (now claude-haiku-5-5)",
         *(f"{model} (pinned)" for model in pinned),
     ]
+    native = "Claude Code's default (now claude-opus-5-5)"
+    menus = {"": ([native], []), "opus": (["Settings: Opus (now claude-opus-5-5)"], [native])}
     try:
         await agents_saved(runtime, {"claude": {"enabled": True}})
         from copilot.tools import ToolInvocation
 
         spawn = runtime.toolset.spawn_on(["claude"])
-        made = await spawn.handler(
-            ToolInvocation(session_id=store.get("router_id"), tool_call_id="t",
-                           tool_name="spawn_worker",
-                           arguments={"title": "Tidy the notes", "agent": "claude",
-                                      "instructions": "Report done: Tidied.", "why_new": "t"})
-        )  # fmt: skip
-        worker = json.loads(made.text_result_for_llm)["session_id"]
-        await until(lambda: store.session(worker)["status"] not in {"queued", "working"}, 60)
-        for chosen, first, more in (
-            ("", ["Claude Code's default (now claude-opus-5-5)"], []),
-            (
-                "opus",
-                ["Settings: Opus (now claude-opus-5-5)"],
-                ["Claude Code's default (now claude-opus-5-5)"],
-            ),
-        ):
+        for chosen, title in (("", "Tidy the notes"), ("opus", "Tidy the logs")):
             await agents_saved(runtime, {"claude": {"enabled": True, "model": chosen}})
+            made = await spawn.handler(
+                ToolInvocation(session_id=store.get("router_id"), tool_call_id="t",
+                               tool_name="spawn_worker",
+                               arguments={"title": title, "agent": "claude",
+                                          "instructions": "Report done: Tidied.", "why_new": "t"})
+            )  # fmt: skip
+            worker = json.loads(made.text_result_for_llm)["session_id"]
+            started[worker] = chosen
+            await until(
+                lambda new=worker: store.session(new)["status"] not in {"queued", "working"}, 60
+            )
             for scheme in ("light", "dark"):
                 context, page, errors, _ = await agents_page(browser, scheme)
-                await page.evaluate(
-                    "id => import('/static/session.js').then((m) => m.select(id))", worker
-                )
-                # Its tabs, no team: nothing more beside them (0.1.55 said "null" there).
-                await expect(page.locator("#worker-tabs")).to_have_text("WorkToolsReports")
-                await page.locator("#session-more-button").click()
-                options = page.locator("#session-model option")
-                await expect(options).to_have_text([*first, *more, *rest], timeout=20000)
-                values = await options.evaluate_all("nodes => nodes.map((n) => n.value)")
-                assert values == ["", *(["default"] if more else []), "opus", "haiku", *pinned]
-                name = f"claude-models-menu{'-settings' if chosen else ''}"
-                await picker_shoot(page, name, scheme, "#session-tuning", focus=options.first)
-                await page.keyboard.press("Escape")
+                for shown, at_start in started.items():
+                    first, more = menus[at_start]
+                    await page.evaluate(
+                        "id => import('/static/session.js').then((m) => m.select(id))", shown
+                    )
+                    # Its tabs, no team: nothing more beside them (0.1.55 said "null" there).
+                    await expect(page.locator("#worker-tabs")).to_have_text("WorkToolsReports")
+                    await page.locator("#session-more-button").click()
+                    options = page.locator("#session-model option")
+                    await expect(options).to_have_text([*first, *more, *rest], timeout=20000)
+                    values = await options.evaluate_all("nodes => nodes.map((n) => n.value)")
+                    assert values == ["", *(["default"] if more else []), "opus", "haiku", *pinned]
+                    if shown == worker:
+                        name = f"claude-models-menu{'-settings' if chosen else ''}"
+                        await picker_shoot(
+                            page, name, scheme, "#session-tuning", focus=options.first
+                        )
+                    await page.keyboard.press("Escape")
                 if chosen and scheme == "light":
                     # Settings (New workers on Claude): Claude Code's default first, by the
                     # alias it stands for now (not listed twice), Opus chosen.
@@ -12381,12 +12385,13 @@ async def round_claude_models(runtime, browser, failures: list[str]):
                     await page.keyboard.press("Escape")
                 assert not errors, errors
                 await context.close()
-        log("claude models: what Settings chose or Claude Code's default, once; each alias with "
-            "what it stands for now; each exact model, to pin; Settings' row")  # fmt: skip
+        log("claude models: what Settings chose as it started or Claude Code's default, once; "
+            "each alias with what it stands for now; each exact model, to pin; Settings' "
+            "row")  # fmt: skip
     finally:
         os.environ.pop("FAKE_CLAUDE_INIT", None)
         backend_claude.LISTED.pop(version, None)
-        if worker:
+        for worker in started:
             with contextlib.suppress(Exception):
                 await runtime.workers.close(worker, by="you")
         await agents_saved(runtime, {"claude": {"enabled": False}})

@@ -431,9 +431,10 @@ Claude workers need Anthropic's Agent SDK for Python, which Chief of Staff insta
 you turn Claude on (usually under a minute).
 
 **Who does the work.** Settings → Agents & models → *Who does the work* sets the agent, model and
-effort for *New workers* and for each of Chief of Staff's own sessions. For one task, type
-`@codex` or `@claude` (a chip says *On Codex*; click it for model and effort), or just say it:
-"have Codex add rate limiting".
+effort for *New workers* and for each of Chief of Staff's own sessions. A change to *New workers*
+is for workers started afterwards: one already open keeps the model and effort it started with
+(its **⋯** switches them). For one task, type `@codex` or `@claude` (a chip says *On Codex*; click
+it for model and effort), or just say it: "have Codex add rate limiting".
 
 **Compare.** Pick two agents, or say "do this with Codex and Claude": the same task runs on each,
 in its own worktree (⇄ in the sidebar), and the Router gives you both results side by side.

@@ -1955,6 +1955,11 @@ agents](#workers-on-other-coding-agents)), and its *Model* and *Effort* there.
   which picks a model each turn, takes none); *Default* is the agent's own default, named where
   known. What a row had on each agent is kept for when it runs there again. A saved value its
   agent no longer lists stays, said *not offered now*.
+- *New workers*' model and effort are what a worker starts with, and it keeps them: a change
+  applies to workers started after it, not to those already open (waiting for review, say). A
+  worker's **⋯** switches its own; there, *Default* is what it started with. Chief of Staff's own
+  sessions take a change to their row from their next message. If Copilot stops offering a
+  worker's model, it goes on with Copilot's default model and says so.
 - The old single *Default* model is gone: on updating, each row that took it got it as its own
   (*Watch for you* and the *Helpers* took the workers' model), so nothing changed.
 - Copilot's row (unfold with **›**) has the *Limit per worker (credits)*, which stops runaway
@@ -2012,9 +2017,10 @@ installed says *Not installed*, so you can turn it off):
 
 *New workers* says the agent new work uses (Copilot by default; any agent on, one that can't run
 now with its status; picking one turns it on; or *Last used*), its model and effort there (also
-what `@codex` uses for one task), and whose plan it uses. A changed model or effort reaches the
-workers on that agent with none of their own, and Chief of Staff's own sessions, from their next
-turn. A worker keeps the agent it started on.
+what `@codex` uses for one task), and whose plan it uses. A changed model or effort is for workers
+started after it: a worker keeps the agent, model and effort it started with (its **⋯** changes
+its model and effort), and Chief of Staff's own sessions take a change to their row from their
+next turn.
 
 ### Without Copilot
 

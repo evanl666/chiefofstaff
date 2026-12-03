@@ -139,12 +139,13 @@ export function modelText(agent, model) {
 // A model menu's choices. Its first ("") is what Settings chose: for Claude, said as what it is
 // ("Settings: Opus (now …)"), or Claude Code's own default where Settings chose none, which is
 // then not listed again; where Settings chose another, Claude Code's default is a choice of its
-// own. In Settings (`settings`), its first is Claude Code's default.
-export function modelOptions(agent, models, { settings = false, selected = "", label = "Default" } = {}) {
+// own. In Settings (`settings`), its first is Claude Code's default. A session's own menu says
+// its own (`chosen`: a worker's, what Settings chose as it started).
+export function modelOptions(agent, models, { settings = false, selected = "", label = "Default", chosen = undefined } = {}) {
   if (agent !== "claude") return [el("option", { value: "", text: label }), ...models.map((model) => el("option", { value: model.id, text: model.name || model.id }))];
   const native = models.find((model) => model.id === "default");
   const nativeText = native ? modelText(agent, native) : "Claude Code's default";
-  const configured = settings ? "" : state.snapshot?.agents?.configured_models?.claude || "";
+  const configured = settings ? "" : (chosen ?? state.snapshot?.agents?.configured_models?.claude) || "";
   const chose = configured && configured !== "default";
   const own = models.find((model) => model.id === configured);
   const first = chose ? `Settings: ${own ? modelText(agent, own) : configured}` : nativeText;
@@ -221,7 +222,9 @@ export function agentPopover(anchor, chosen, onPick, { title = "Runs on" } = {})
     const agent = picked.agent;
     const models = await modelsOf(agent);
     if (openPopover !== node || picked.agent !== agent) return;
-    const model = el("select", { "aria-label": "Model" }, ...modelOptions(agent, models, { selected: picked.model }));
+    // (On its own agent, a worker's first choice is its own default: what it started with.)
+    const own = agent === (chosen.agent || "copilot") ? chosen.default : undefined;
+    const model = el("select", { "aria-label": "Model" }, ...modelOptions(agent, models, { selected: picked.model, chosen: own }));
     model.value = models.some((item) => item.id === picked.model) ? picked.model : "";
     const info = models.find((item) => item.id === picked.model) || models.find((item) => item.default);
     const efforts = info?.efforts || [];

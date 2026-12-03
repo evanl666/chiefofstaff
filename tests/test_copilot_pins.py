@@ -544,8 +544,8 @@ async def test_each_refusal_of_a_copilot_worker_falls_back_as_it_did(tmp_path):
     assert notices(harness, worker)[-1] == (
         "Copilot refused the thinking effort and context size chosen for it (Execution failed: "
         "400 The requested model is not supported. (Request ID: x)). It goes on with the model's "
-        "own settings; choose another in Settings or this session's header. Your message is sent "
-        "again."
+        "own settings; choose another in this worker's header, and for new workers in Settings. "
+        "Your message is sent again."
     )
     assert (
         harness.store.get(f"fallback:{worker}"),
@@ -560,7 +560,7 @@ async def test_each_refusal_of_a_copilot_worker_falls_back_as_it_did(tmp_path):
     assert notices(harness, worker)[-1] == (
         "Copilot refused the model smart-model (Execution failed: 400 The requested model is not "
         "supported. (Request ID: x)). It goes on with Copilot's default model; choose another in "
-        "Settings or this session's header. Your message is sent again."
+        "this worker's header, and for new workers in Settings. Your message is sent again."
     )
     assert harness.store.get(f"fallback:{worker}") == "model"
     assert harness.store.get("refused_models") == '["smart-model"]'
@@ -606,7 +606,8 @@ async def test_a_model_copilot_does_not_offer_at_a_start_falls_back_as_it_did(tm
     await settle(runtime)
     assert notices(harness, worker) == [
         "Copilot does not offer the model smart-model, so this worker uses Copilot's default "
-        "model. Choose another in Settings → Agents & models or in this worker's header."
+        "model. Choose another in this worker's header, and for new workers in Settings → Agents "
+        "& models."
     ]
     assert "model" not in harness.session(worker).options
     assert harness.store.get("refused_models") == '["smart-model"]'

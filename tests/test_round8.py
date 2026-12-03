@@ -246,9 +246,8 @@ async def test_a_worker_resumed_on_a_model_without_efforts_drops_the_one_it_had(
     runtime = await harness.connect()
     worker = (await spawn(runtime, harness.router_id, "Count words"))["session_id"]
     assert harness.session(worker).options["reasoning_effort"] == "low"
-    new = settings.model_copy(update={"role_models": {"worker": "fast-model"}})
-    harness.store.save_settings(new)
-    await runtime.settings_changed(settings, new)
+    # Switched in its ⋯ (New workers' model in Settings is for workers started after: L6).
+    await runtime.set_session_model(worker, "fast-model")
     live = harness.session(worker)
     assert (live.models[-1], live.tunings[-1]) == ("fast-model", {"reasoning_effort": None})
 

@@ -466,8 +466,53 @@ async def test_a_worker_whose_model_copilot_refuses_starts_on_the_default(tmp_pa
     shown = [m["text"] for m in harness.store.messages(worker) if m["kind"] in {"notice", "error"}]
     assert shown == [
         "Copilot does not offer the model claude-sonet-9.9, so this worker uses Copilot's "
-        "default model. Choose another in Settings → Agents & models or in this worker's header."
+        "default model. Choose another in this worker's header, and for new workers in Settings "
+        "→ Agents & models."
     ]
+
+
+async def test_a_worker_whose_model_copilot_stops_offering_resumes_on_the_default(tmp_path):
+    """L6: a worker keeps the model it started with when New workers' changes. Once Copilot
+    offers it no more (refused as the worker resumes), it goes on with Copilot's default model
+    and says so once, its message sent: not refused again at each message."""
+    harness = Harness(tmp_path / "data", Settings(role_models={"worker": "claude-sonet-9.9"}))
+    runtime = await harness.connect()
+    result = await call_tool(runtime, "spawn_worker", harness.router_id, title="Fix the parser",
+                             instructions="Fix the parser", why_new="test")  # fmt: skip
+    worker = json.loads(result.text_result_for_llm)["session_id"]
+    await call_tool(runtime, "report", worker, status="done", summary="Fixed.")
+    old = harness.store.settings()
+    new = old.model_copy(update={"role_models": {**old.role_models, "worker": "smart-model"}})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    await runtime.detach(worker)
+    resume = harness.client.resume_session
+
+    async def refusing(session_id, **options):
+        if options.get("model") == "claude-sonet-9.9":
+            raise RuntimeError(
+                "JSON-RPC Error -32603: Request session.resume failed with message: Model "
+                '"claude-sonet-9.9" is not available.'
+            )
+        return await resume(session_id, **options)
+
+    harness.client.resume_session = refusing
+    await runtime.owner_send(worker, "Also the tokenizer")
+    await settle(runtime)
+    session = harness.session(worker)
+    assert "Also the tokenizer" in session.sent[-1]
+    assert (session.options["model"], session.models) == ("auto", ["auto"]), "Copilot's default"
+    shown = [m["text"] for m in harness.store.messages(worker) if m["kind"] in {"notice", "error"}]
+    assert shown == [
+        "Copilot does not offer the model claude-sonet-9.9, so this worker uses Copilot's "
+        "default model. Choose another in this worker's header, and for new workers in Settings "
+        "→ Agents & models."
+    ]
+    await runtime.detach(worker)
+    await runtime.owner_send(worker, "And the lexer")
+    assert "And the lexer" in harness.session(worker).sent[-1]
+    said = [m["text"] for m in harness.store.messages(worker) if m["kind"] in {"notice", "error"}]
+    assert said == shown, "said once"
 
 
 # R6: a project whose folder is gone stays configured, shown as not found.
