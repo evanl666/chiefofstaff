@@ -28,11 +28,12 @@
   newer than the ones tested. Only a check that finds an action running without asking refuses
   *Ask first*, and it says what it found and how to update. A version older than supported says
   how to update (`codex update`, `claude update`).
-- **Something new in Codex or Claude Code is declined one action at a time.** A request a newer
-  Codex sends that Chief of Staff doesn't know yet is answered no for that action; the worker is
-  told why and its timeline says so once. On Claude Code, a tool Chief of Staff doesn't know yet
-  runs when Claude itself lets it run without asking (one that only reads), and is refused when
-  Claude asks about it, where the check showed Claude asking Chief of Staff first.
+- **Something new in Codex or Claude Code is declined one action at a time, not the whole
+  agent.** If a newer Codex sends a request Chief of Staff doesn't know yet, only that action is
+  refused; the worker is told why, and its timeline says so once. If Claude Code offers a tool
+  Chief of Staff doesn't know yet, Claude's own permission check decides: a tool that only reads
+  runs, and one Claude asks about is refused. That needs the check to have shown Claude asking
+  Chief of Staff first on your computer; otherwise a worker that asks first can't use that tool.
 - **Home and Settings agree.** When your only agent is installed and signed in but can't run Chief
   of Staff yet, Home says so and why, with one thing to do (*Update*, or wait while its check
   runs again), and Settings shows the same on its row.
