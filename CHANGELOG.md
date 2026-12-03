@@ -22,6 +22,10 @@
 - If Claude Code or Codex updates while Chief of Staff is open, a new worker checks the new
   build before sending its task. If the check passes, it starts without needing the request
   again. Sessions already running stay on their checked build.
+- On Home or in a worker's **⋯** menu, *Conversation width* can widen the chat or fill the
+  available space. This browser remembers the choice.
+- The daily compatibility workflow now also runs the app's checks against the newest Codex
+  and Claude Code CLIs on macOS and Linux, using local test responses without accounts.
 
 ## 0.1.65 (2026-12-02)
 

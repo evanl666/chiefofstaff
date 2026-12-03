@@ -1,4 +1,5 @@
-name: Copilot compatibility
+name: Coding agent compatibility
+# Codex and Claude Code: the same local checks the app makes before using a new CLI build.
 # Daily, the newest Copilot CLI (npm) against Chief of Staff, before users get it: the CLI
 # updates itself every few days, and a new protocol (as 4 was, with 1.0.113) is what can stop
 # Chief of Staff. scripts/compat_probe.py starts it with the SDK Chief of Staff ships (and its
@@ -22,6 +23,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  native:
+    name: Newest ${{ matrix.cli }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        cli: [codex, claude]
+        include:
+          - cli: codex
+            package: "@openai/codex@latest"
+            test: test_codexs_check_of_a_tested_version_finds_nothing
+          - cli: claude
+            package: "@anthropic-ai/claude-code@latest"
+            test: test_claudes_check_of_a_tested_version_finds_nothing_under_a_data_folder_with_a_space
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --extra dev
+      - name: Run the app's compatibility check on the real CLI with a local model fixture
+        env:
+          CLI: ${{ matrix.cli }}
+          PACKAGE: ${{ matrix.package }}
+          TEST: ${{ matrix.test }}
+          CHIEFOFSTAFF_TEST_CODEX: ${{ matrix.cli == 'codex' && '1' || '' }}
+          CHIEFOFSTAFF_TEST_CLAUDE: ${{ matrix.cli == 'claude' && '1' || '' }}
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/native-agent" "$PACKAGE"
+          export PATH="$RUNNER_TEMP/native-agent/bin:$PATH"
+          "$RUNNER_TEMP/native-agent/bin/$CLI" --version
+          uv run --locked --extra dev pytest -q --timeout 360 --junitxml="$RUNNER_TEMP/contract.xml" "tests/test_backend_contract.py::$TEST"
+          python - "$RUNNER_TEMP/contract.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 1 or cases[0].find("skipped") is not None:
+              sys.exit("The real CLI check did not run.")
+          PY
+
   compat:
     name: Newest Copilot CLI
     runs-on: ubuntu-latest
