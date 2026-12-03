@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from agent_paths import without_agents
 from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_once
 from conftest import Harness, call_tool, settle
 from copilot.tools import ToolInvocation
@@ -26,6 +27,7 @@ from test_floor_branches import remote_branches, teammate_repo
 
 from chiefofstaff import agents, backend_claude, policy, prompts
 from chiefofstaff.models import Settings
+from chiefofstaff.runtime import default_backend
 from chiefofstaff.settings_guard import SettingsChangedError
 from chiefofstaff.workers import SETTINGS_WAIT
 
@@ -322,6 +324,150 @@ async def test_the_check_is_kept_by_the_binary_it_checked(tmp_path, claude_on_pa
         await runtime.connect_agent("claude")
         assert len(checked) == 2 and checked[0] != checked[1], "a changed binary: checked again"
     finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("passes", [True, False], ids=["qualified", "refused"])
+async def test_native_update_before_the_first_worker_rechecks_without_resending(
+    tmp_path, claude_on_path, monkeypatch, passes
+):
+    """The Router already runs on Claude; the next worker sees a newer CLI before any send."""
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    checked_versions = []
+    refused = "The new Claude build did not pass the required compatibility check."
+
+    async def check(self, folder):
+        checked_versions.append(self.cli_version)
+        if self.cli_version == "2.1.335" and not passes:
+            return PASSED | {"ask_first": refused}
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = default_backend
+    runtime = await harness.connect()
+    try:
+        router = harness.router_id
+        assert runtime.ready() and runtime.agent(router) == "claude"
+        assert checked_versions == ["2.1.332"]
+        monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.335")
+        router_handle = runtime.states.handle(router)
+        result = await spawn_on(
+            harness, runtime, title="Count samples", instructions="Report done: Seven samples."
+        )
+        worker, task_id = result["session_id"], result["task_id"]
+        await until(lambda: runtime.tasks.get(task_id)["status"] in {"review", "failed"}, 30)
+        messages = harness.store.messages(worker)
+        assert checked_versions == ["2.1.332", "2.1.335"], [
+            m["text"] for m in messages if m["kind"] == "error"
+        ]
+        assert runtime.agent(worker) == "claude" and not runtime.copilot_ready()
+        assert runtime.states.handle(router) is router_handle
+        if passes:
+            assert runtime.tasks.get(task_id)["result"] == "Seven samples."
+            assert len([m for m in messages if m["kind"] == "report"]) == 1
+            assert not [m for m in messages if m["kind"] == "error"]
+            await runtime.owner_send(router, "Reply with just: present")
+            await until(lambda: ("assistant", "present") in harness.kinds(router))
+            assert runtime.states.handle(router) is router_handle
+        else:
+            assert runtime.tasks.get(task_id)["status"] == "failed"
+            assert any(refused in m["text"] for m in messages if m["kind"] == "error")
+            assert harness.store.agent_spent(worker) == 0
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("alone", [True, False], ids=["only-agent", "on-fallback"])
+async def test_rechecks_a_previously_ineligible_router_when_the_claude_cli_changes(
+    tmp_path, claude_on_path, monkeypatch, alone
+):
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    checked_versions = []
+
+    async def check(self, folder):
+        checked_versions.append(self.cli_version)
+        if self.cli_version == "2.1.332":
+            return PASSED | {"ask_first": "The old build did not pass its approval check."}
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    harness = Harness(tmp_path / "data")
+    if alone:
+        harness.runtime.backend_factory = default_backend
+    runtime = await harness.connect()
+    try:
+        if alone:
+            assert not runtime.ready() and runtime.status["waits"]
+        else:
+            await saved(runtime, {"claude": {"enabled": True}, "roles": {"router": "claude"}})
+            assert runtime.agent(harness.router_id) == "copilot"
+            assert "old build" in runtime.role_line("router")
+        monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.335")
+        if alone:
+            await runtime.recover_now()
+        else:
+            await runtime.roles_check()
+        assert runtime.ready() and runtime.agent(harness.router_id) == "claude", runtime.status
+        assert checked_versions == ["2.1.332", "2.1.335"]
+        if alone:
+            assert not runtime.copilot_ready() and not harness.client.sessions
+    finally:
+        await runtime.stop()
+
+
+async def test_two_workers_wait_for_one_new_claude_version_check(
+    tmp_path, claude_on_path, monkeypatch
+):
+    seen = []
+    checking, release = asyncio.Event(), asyncio.Event()
+
+    async def check(self, folder):
+        seen.append(self.cli_version)
+        if self.cli_version == "2.1.335":
+            checking.set()
+            await release.wait()
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        await runtime.connect_agent("claude")
+        monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.335")
+        spawning = asyncio.gather(
+            *(
+                spawn_on(
+                    harness,
+                    runtime,
+                    title=f"Count {word}",
+                    instructions=f"Report done: {word}",
+                    agent="claude",
+                )
+                for word in ("Seven", "Nine")
+            )
+        )
+        try:
+            await asyncio.wait_for(checking.wait(), 10)
+            await until(lambda: len(harness.store.open_sessions("worker")) == 2)
+            assert not any(runtime.made(r["id"]) for r in harness.store.open_sessions("worker"))
+        finally:
+            release.set()
+            results = await asyncio.wait_for(spawning, 30)
+        await until(
+            lambda: all(runtime.tasks.get(r["task_id"])["status"] == "review" for r in results)
+        )
+        assert [runtime.tasks.get(r["task_id"])["result"] for r in results] == ["Seven", "Nine"]
+        assert seen == ["2.1.332", "2.1.335"]
+    finally:
+        release.set()
         await runtime.stop()
 
 

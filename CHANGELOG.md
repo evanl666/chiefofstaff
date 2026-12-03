@@ -19,6 +19,9 @@
 - **Start with just Codex or Claude Code on macOS and Linux.** If your only agent needs sign-in,
   Home offers that first rather than asking you to install Copilot. Claude sign-in works before
   its optional Agent SDK is installed; Chief of Staff sets that up after you sign in.
+- If Claude Code or Codex updates while Chief of Staff is open, a new worker checks the new
+  build before sending its task. If the check passes, it starts without needing the request
+  again. Sessions already running stay on their checked build.
 
 ## 0.1.65 (2026-12-02)
 

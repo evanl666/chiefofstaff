@@ -70,6 +70,7 @@ from .backend import (
     OLDEST_CLI,
     REFUSED_CLI,
     AgentBackend,
+    AgentUpdatedError,
     CopilotBackend,
     NotReadyError,
     SandboxPolicy,
@@ -2121,7 +2122,13 @@ class Runtime:
                 # A plan's limit as a worker's stream said it (nothing about the account).
                 backend.on_limit = lambda limit: self.plan_limit_seen(agent, limit)  # type: ignore[attr-defined]
             if hasattr(backend, "on_refused"):
-                backend.on_refused = lambda why: self.agent_gate_failed(agent, backend, why)  # type: ignore[attr-defined]
+                backend.on_refused = lambda why, version, key: self.agent_gate_failed(  # type: ignore[attr-defined]
+                    agent, backend, why, version, key
+                )
+            if hasattr(backend, "on_update"):
+                backend.on_update = lambda worker, before, after: self.check_changed_build(  # type: ignore[attr-defined]
+                    agent, backend, before, after, worker
+                )
             entry.backend = backend
             entry.offline = False
             entry.watch = asyncio.ensure_future(self.watch_agent(agent, backend, entry.connections))
@@ -2270,27 +2277,66 @@ class Runtime:
             # Its check ran at last: what waited for it goes on (check_passed).
             self.background(self.check_passed(agent))
 
-    def agent_gate_failed(self, agent: str, backend: Any, why: str):
+    async def check_changed_build(
+        self, agent: str, backend: Any, before: str, after: str, worker: str = ""
+    ):
+        """Check the newly observed CLI before its first prompt. Existing workers keep their
+        processes and checked builds. Concurrent openers share the check, not their permissions."""
+        entry = self.agents[agent]
+
+        def still_on():
+            if self.stopping or not entry.enabled() or entry.backend is not backend:
+                raise RuntimeError(f"{agents.display(agent)} stopped during its version check.")
+
+        async with entry.lock:
+            still_on()
+            if backend.cli_version == before:
+                probe: Any = entry.start()
+                probe.command = backend.command
+                probe.folder = self.agent_folder(agent) / "build-check"
+                try:
+                    await probe.start()
+                    if (version := await probe.version()) != after:
+                        raise AgentUpdatedError(agents.display(agent), after, version)
+                    await self.check_agent(agent, probe)
+                    still_on()
+                    backend.use_checked_build(probe)
+                finally:
+                    await probe.stop()
+                self.publish_state()
+                self.background(self.place_roles())
+            still_on()
+            if backend.cli_version != after:
+                raise AgentUpdatedError(agents.display(agent), after, backend.cli_version)
+            if worker:
+                if not (backend.checked or {}).get("ran"):
+                    raise RuntimeError(
+                        self.check_unrun(agent) or "The new agent has not been checked."
+                    )
+                row = self.store.find_session(worker)
+                if not row or row["closed_at"] or self.agent(worker) != agent:
+                    raise RuntimeError("The session is no longer open on this agent.")
+                if why := self.blocked_on(agent, row):
+                    raise IneligibleError(why)
+
+    def agent_gate_failed(self, agent: str, backend: Any, why: str, version: str, checked: str):
         """Another agent began a turn its gate did not admit (more-agents.md 5.12.5): no worker
         runs on that version again, also after a restart (its check's record says why)."""
 
-        async def record():
-            checked = await backend.check_key() if hasattr(backend, "check_key") else ""
-            key = f"agentcheck:{agent}:{checked or await backend.version()}"
-            try:
-                found = json.loads(self.store.get(key) or "{}")
-            except ValueError:
-                found = {}
-            found = (found if isinstance(found, dict) else {}) | {"ran": True, "acting": why}
-            self.store.set(key, json.dumps(found))
+        key = f"agentcheck:{agent}:{checked or version}"
+        try:
+            found = json.loads(self.store.get(key) or "{}")
+        except ValueError:
+            found = {}
+        found = (found if isinstance(found, dict) else {}) | {"ran": True, "acting": why}
+        self.store.set(key, json.dumps(found))
+        if self.connection(agent)[0] is backend and checked == backend.key:
             backend.checked = found
             refused = {
-                "version": await backend.version(), "acting": why, "ask_first": why,
+                "version": version, "acting": why, "ask_first": why,
                 "sandbox": why, "ran": True,
             }  # fmt: skip
             self.store.set(f"agentrefused:{agent}", json.dumps(refused))
-
-        self.background(record())
 
     async def recheck_agent(self, agent: str):
         """A check that could not run (its version's workers wait meanwhile) is tried again
@@ -3218,13 +3264,18 @@ class Runtime:
                     await self.place_again(role)  # Another may run it now.
                 continue
             held = self.role_held(role, wanted)
-            if time.time() < float(held.get("until") or 0):
-                # Its wait goes on; one that could not start is glanced at meanwhile (signed in
-                # again, installed: tried at once).
-                if held.get("kind", "start") != "start" or wanted == COPILOT_AGENT:
-                    if waits:
-                        await self.place_again(role)
-                    continue
+            held_now = time.time() < float(held.get("until") or 0)
+            if held_now and (held.get("kind", "start") != "start" or wanted == COPILOT_AGENT):
+                if waits:
+                    await self.place_again(role)
+                continue
+            checked = getattr(entry.backend, "checked", None) if entry else None
+            # A completed refusal stands for that build, not a later one the owner installed.
+            if held_now or (
+                checked
+                and checked.get("ran")
+                and (checked.get("ask_first") or checked.get("acting"))
+            ):
                 if time.monotonic() - self.role_glanced.get(role, float("-inf")) < ROLE_GLANCE:
                     continue
                 self.role_glanced[role] = time.monotonic()
@@ -7194,6 +7245,13 @@ class Runtime:
         else:
             self.seen_ready(name, facts)
         self.status_changed(name, before)
+        # A previous build may have been refused before any worker could even reach its
+        # handshake. The CLI's normal sign-in/version check also notices a replacement.
+        backend, _ = self.connection(name)
+        previous = getattr(backend, "cli_version", "")
+        version = facts.get("version")
+        if previous and version and previous != version and getattr(backend, "on_update", None):
+            await self.check_changed_build(name, backend, previous, version)
         return facts
 
     def status_changed(self, name: str, before: str):

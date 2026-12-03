@@ -658,7 +658,7 @@ async def test_a_turn_no_gate_admitted_stops_its_worker_and_its_version(
 ):
     ended, refused = [], []
     agent.ended = lambda worker, epoch, why: ended.append(why)
-    agent.on_refused = refused.append
+    agent.on_refused = lambda why, version, key: refused.append((why, version, key))
     monkeypatch.setenv("FAKE_CLAUDE_ON_ITS_OWN", "1")
     session = await agent.create_session(session_id="a4" * 16, name="t", **options(tmp_path))
     turn = Turn(session)
@@ -671,7 +671,8 @@ async def test_a_turn_no_gate_admitted_stops_its_worker_and_its_version(
     assert ended and ended[0].startswith(
         "Stopped: Claude began a turn Chief of Staff did not admit"
     )
-    assert refused and "no Claude worker runs on this version" in agent.acting_refused
+    assert refused == [(agent.acting_refused, agent.cli_version, agent.key)]
+    assert "no Claude worker runs on this version" in agent.acting_refused
     with pytest.raises(RuntimeError, match="did not admit"):
         await agent.create_session(session_id="a5" * 16, name="t", **options(tmp_path))
 

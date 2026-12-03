@@ -176,6 +176,43 @@ async def test_copilot_signed_out_at_a_start_runs_on_codex_and_back_without_a_re
         await runtime.stop()
 
 
+async def test_codex_only_native_update_keeps_the_router_and_sends_the_new_worker_task_once(
+    tmp_path, codex_installed, monkeypatch
+):
+    from chiefofstaff.backend_codex import CodexAgent
+
+    checked = []
+
+    async def check(self, folder):
+        checked.append(self.cli_version)
+        return {"ran": True, "acting": "", "ask_first": ""}
+
+    monkeypatch.setattr(CodexAgent, "check", check)
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    harness = Harness(tmp_path / "data")
+    harness.runtime.backend_factory = runtime_module.default_backend
+    runtime = await harness.connect()
+    try:
+        router = runtime.states.handle(harness.router_id)
+        assert router is not None and runtime.agent(harness.router_id) == "codex"
+        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.167.3")
+        made = await call_tool(
+            runtime, "spawn_worker", harness.router_id, title="Count samples",
+            instructions="Report done: Seven samples.", why_new="test",
+        )  # fmt: skip
+        result = json.loads(made.text_result_for_llm)
+        worker, task = result["session_id"], result["task_id"]
+        await until(lambda: runtime.tasks.get(task)["status"] in {"review", "failed"}, 30)
+        assert runtime.tasks.get(task)["status"] == "review", harness.kinds(worker)
+        assert checked == ["0.167.2", "0.167.3"]
+        assert runtime.states.handle(harness.router_id) is router and not runtime.copilot_ready()
+        assert len([m for m in harness.store.messages(worker) if m["kind"] == "report"]) == 1
+    finally:
+        await runtime.stop()
+
+
 async def test_a_later_start_without_copilot_keeps_the_owners_choices(tmp_path, codex_installed):
     """Only a true first start turns Copilot off: a later one where Copilot is gone (not
     installed) runs on the agents the owner turned on, Copilot still on and their choices as

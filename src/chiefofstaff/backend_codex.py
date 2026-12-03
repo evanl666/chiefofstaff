@@ -61,6 +61,7 @@ from copilot.tools import ToolInvocation
 from . import agents, codex_check
 from .backend import (
     ATTACHED,
+    AgentUpdatedError,
     Capabilities,
     attached_text,
     attachment_paths,
@@ -1664,7 +1665,7 @@ class CodexBackend:
         """Why its workers cannot ask first ("" when they can): only a version tested for it,
         whose check here showed every kind of action asking Chief of Staff first, runs them
         (Runtime.agent_block). A worker's process answers as its owner does."""
-        if self.owner is not None:
+        if self.owner is not None and self.owner.cli_version == self.cli_version:
             return self.owner.ask_first_refused
         return ask_first_refusal(self.cli_version, self.checked)
 
@@ -1673,7 +1674,7 @@ class CodexBackend:
         """Why none of its workers runs, even acting on its own ("" when they do): its check
         here showed edits not asking Chief of Staff first (the owner's checkouts are kept by
         that ask, also for a worker acting on its own)."""
-        if self.owner is not None:
+        if self.owner is not None and self.owner.cli_version == self.cli_version:
             return self.owner.acting_refused
         return (self.checked or {}).get("acting") or ""
 
@@ -2137,6 +2138,7 @@ class CodexAgent:
         # Chief of Staff stopped it at once; and when one has started.
         self.ended: Callable[[str, str, str], None] | None = None
         self.on_start: Callable[[], None] | None = None
+        self.on_update: Callable[[str, str, str], Awaitable[None]] | None = None
         self.workers: dict[str, CodexBackend] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.running = False
@@ -2230,15 +2232,19 @@ class CodexAgent:
                     await asyncio.shield(process.retiring or process.stop())
             if not self.running:
                 raise RuntimeError("Codex is not running for Chief of Staff.")
-            process = self.process()
-            await process.start()
-            if process.cli_version != self.cli_version:
+            retried = False
+            while True:
+                expected = self.cli_version
+                process = self.process()
+                await process.start()
+                if expected == self.cli_version == process.cli_version:
+                    break
                 await process.stop()
-                self.running = False  # Checked again before its workers go on (Runtime).
-                raise RuntimeError(
-                    f"Codex was updated ({self.cli_version} to {process.cli_version}): Chief "
-                    "of Staff checks it again first; send it again."
-                )
+                if not self.on_update or retried:
+                    raise AgentUpdatedError("Codex", expected, process.cli_version)
+                retried = True
+                await self.on_update(worker, expected, process.cli_version)
+            process.checked = self.checked
             process.on_end = lambda by_itself: self.process_ended(worker, process, by_itself)
             self.workers[worker] = process
             process.opening += 1
@@ -2309,6 +2315,9 @@ class CodexAgent:
 
     async def version(self) -> str:
         return self.cli_version
+
+    def use_checked_build(self, probe: CodexAgent):
+        self.cli_version, self.checked = probe.cli_version, probe.checked
 
     async def get_auth_status(self) -> Any:
         return await self.any_process(lambda process: process.get_auth_status())

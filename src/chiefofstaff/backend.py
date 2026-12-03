@@ -462,6 +462,14 @@ class NotReadyError(RuntimeError):
     out, turned off): expected, so said in one line, no traceback (Runtime.connect)."""
 
 
+class AgentUpdatedError(RuntimeError):
+    """A new native process reported a different build before receiving a session prompt."""
+
+    def __init__(self, name: str, previous: str, current: str):
+        self.previous, self.current = previous, current
+        super().__init__(f"{name} changed from {previous} to {current} before work was sent.")
+
+
 class ExpectedRefusal(logging.Filter):
     """The SDK's warning, with its traceback, when it refuses a CLI that speaks a newer protocol:
     expected (FALLBACK_CLI runs then), and said in one line instead (CopilotBackend.start)."""

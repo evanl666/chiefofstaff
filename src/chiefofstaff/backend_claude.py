@@ -63,6 +63,7 @@ from copilot.tools import ToolInvocation
 from . import agents
 from .backend import (
     ATTACHED,
+    AgentUpdatedError,
     Capabilities,
     StepSandboxPolicy,
     attached_text,
@@ -1243,6 +1244,8 @@ class ClaudeWorker:
         checking: bool = False,
     ):
         self.agent = agent
+        self.build_version, self.build_key = agent.cli_version, agent.key
+        self.build_check = agent.checked or {}
         self.worker = worker
         self.session_id = session_id
         self.options = options
@@ -1518,6 +1521,24 @@ class ClaudeWorker:
     async def open(self):
         """Its process, started, connected and read back; a resumed session's totals read. Raises
         with why it cannot run."""
+        try:
+            await self.open_process()
+        except AgentUpdatedError as exc:
+            if self.checking or not self.agent.on_update:
+                raise
+            await self.agent.on_update(self.worker, exc.previous, exc.current)
+            await self.open_process()
+
+    async def open_process(self):
+        self.build_version, self.build_key = self.agent.cli_version, self.agent.key
+        self.build_check = self.agent.checked or {}
+        if not self.checking and self.agent.on_update:
+            if why := self.agent.acting_refused or (
+                (self.opened_asking or self.role_only) and self.agent.ask_first_refused
+            ):
+                raise RuntimeError(why)
+            if self.options.get("sandbox") and (why := self.agent.sandbox_refused):
+                raise RuntimeError(why)
         loop = asyncio.get_running_loop()
         self.ready = loop.create_future()
         self.stop_requested = asyncio.Event()
@@ -1682,11 +1703,8 @@ class ClaudeWorker:
         if (mode := initialized.get("current_permission_mode")) not in {None, "default"}:
             problems.append(f"permission mode {mode}")
         version = str(initialized.get("claude_code_version") or "")
-        if version and self.agent.cli_version and version != self.agent.cli_version:
-            raise RuntimeError(
-                f"Claude Code was updated ({self.agent.cli_version} to {version}): Chief of "
-                "Staff checks it again first; send it again."
-            )
+        if version and self.build_version and version != self.build_version:
+            raise AgentUpdatedError("Claude Code", self.build_version, version)
         if problems:
             raise RuntimeError(
                 "Claude did not start this worker with the settings Chief of Staff's checks need ("
@@ -1851,7 +1869,7 @@ class ClaudeWorker:
             # Into the turn while one of its tools runs (Claude reads it with that tool's
             # result), where its version's check showed that it does.
             steerable = self.turn and self.running_calls and not self.aborting
-            if mode == "immediate" and steerable and self.agent.steers:
+            if mode == "immediate" and steerable and self.build_check.get("steering") is not False:
                 sent = Sent(content, text, kind="steer", shown=prompt)
                 sent.steered = True
                 await self.write(sent)
@@ -2345,7 +2363,7 @@ class ClaudeWorker:
         if message.get("session_id") not in {None, self.session_id}:
             problems.append("another session")
         version = message.get("claude_code_version")
-        if version and self.agent.cli_version and version != self.agent.cli_version:
+        if version and self.build_version and version != self.build_version:
             problems.append(f"version {version}")
         if problems:
             self.stop_worker(
@@ -2714,7 +2732,9 @@ class ClaudeWorker:
         logger.warning("Claude answered a prompt Chief of Staff did not admit (%s).", self.worker)
         self.agent.gate_failed(
             "a turn began that Chief of Staff's gate did not admit; no Claude worker runs on "
-            "this version"
+            "this version",
+            self.build_version,
+            self.build_key,
         )
         self.stop_worker(
             "Stopped: Claude began a turn Chief of Staff did not admit, which its checks do not "
@@ -3140,7 +3160,7 @@ class ClaudeWorker:
         cloud only with the owner's OK; one whose definition Chief of Staff can't find, not for
         a worker that asks first (it may run in the cloud)."""
         kind = str(arguments.get("subagent_type") or "general-purpose")
-        builtin = kind in set((self.agent.checked or {}).get("agents") or BUILTIN_AGENTS)
+        builtin = kind in set(self.build_check.get("agents") or BUILTIN_AGENTS)
         definition = None
         if not builtin:
             folders = definition_folders(
@@ -3164,7 +3184,7 @@ class ClaudeWorker:
         checkout (worktrees_home): as EnterWorktree, only where the worker may write."""
         kind = str(arguments.get("subagent_type") or "general-purpose")
         definition = None
-        if kind not in set((self.agent.checked or {}).get("agents") or BUILTIN_AGENTS):
+        if kind not in set(self.build_check.get("agents") or BUILTIN_AGENTS):
             folders = definition_folders(
                 config_folder(), self.cwd, project=self.trusted, plugins=self.plugin_paths
             )
@@ -3601,7 +3621,8 @@ class ClaudeAgent:
         self.on_start: Callable[[], None] | None = None
         # Told when a plan limit changes, or when its gate was found missing a prompt.
         self.on_limit: Callable[[dict], None] | None = None
-        self.on_refused: Callable[[str], None] | None = None
+        self.on_refused: Callable[[str, str, str], None] | None = None
+        self.on_update: Callable[[str, str, str], Awaitable[None]] | None = None
         self.workers: dict[str, ClaudeWorker] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.retired: set[ClaudeWorker] = set()
@@ -3613,7 +3634,7 @@ class ClaudeAgent:
         # of the last turn that says how it is signed in (until the next look).
         self.limit: dict = {}
         self.trouble = ""
-        self.gate_failure = ""
+        self.gate_failures: dict[str, str] = {}
         self.key = ""
 
     def notes_for(self, ask_first: bool, sandboxed: bool = False) -> list[str]:
@@ -3624,12 +3645,16 @@ class ClaudeAgent:
     async def admit_turn(self, session: Any, woken: bool = False) -> str:
         """Chief of Staff's admission of a turn ("" when admitted): `woken`, one the worker
         starts by itself as a command it left running ended (Runtime.admit_turn)."""
+        if why := self.gate_failures.get(session.worker.build_key):
+            return why
         if not self.admit:
             return ""
         return await (self.admit(session, woken=True) if woken else self.admit(session))
 
     def begins_turn(self, session: Any) -> bool:
-        return self.begins(session) if self.begins else True
+        return session.worker.build_key not in self.gate_failures and (
+            self.begins(session) if self.begins else True
+        )
 
     async def start(self) -> None:
         """What each worker's process needs (the CLI, its version, the extra, the sign-in),
@@ -3706,6 +3731,10 @@ class ClaudeAgent:
     async def version(self) -> str:
         return self.cli_version
 
+    def use_checked_build(self, probe: ClaudeAgent):
+        self.cli_version, self.key, self.checked = probe.cli_version, probe.key, probe.checked
+        self.auth, self.trouble = probe.auth, probe.trouble
+
     async def get_auth_status(self) -> Any:
         return SimpleNamespace(
             isAuthenticated=bool(self.auth.get("loggedIn")), authType=signed_in(self.auth)
@@ -3769,8 +3798,8 @@ class ClaudeAgent:
 
     @property
     def acting_refused(self) -> str:
-        if self.gate_failure:
-            return self.gate_failure
+        if why := self.gate_failures.get(self.key):
+            return why
         if why := (self.checked or {}).get("acting"):
             return why
         return self.limit_refusal()
@@ -3813,13 +3842,12 @@ class ClaudeAgent:
         ):
             self.trouble = said[:300]
 
-    def gate_failed(self, why: str):
-        self.gate_failure = (
-            f"Chief of Staff's check of Claude Code {self.cli_version} found that {why}."
-        )
+    def gate_failed(self, why: str, version: str, key: str):
+        said = f"Chief of Staff's check of Claude Code {version} found that {why}."
+        self.gate_failures[key] = said
         if self.on_refused:
             with suppress(Exception):
-                self.on_refused(self.gate_failure)
+                self.on_refused(said, version, key)
 
     async def check(self, folder: Path) -> dict:
         from . import claude_check
