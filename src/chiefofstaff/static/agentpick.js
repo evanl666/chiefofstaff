@@ -3,7 +3,7 @@
 // agentsetup.js; its command to copy), whose plan or key it uses, and the one popover that
 // picks an agent with its model and effort. Nothing of it shows with Copilot alone.
 import { api, el, toast } from "./dom.js";
-import { state } from "./state.js";
+import { state, statusesNow } from "./state.js";
 import { setupLine, setupWords } from "./agentsetup.js";
 import { resetTime } from "./board.js";
 
@@ -106,7 +106,7 @@ export async function refreshStatuses(after) {
   asked = Date.now();
   try {
     const { agents_status: found } = await api("/api/agents/status", { method: "POST" });
-    state.snapshot = { ...state.snapshot, agents_status: found };
+    statusesNow(found);
     after?.();
   } catch {
     // (Shown as last known.)

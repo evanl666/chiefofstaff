@@ -8,7 +8,7 @@
 // Codex or Claude worker needs (from its card); each failure says why, with Try again, and the
 // command to run yourself under Details.
 import { api, el, toast } from "./dom.js";
-import { state } from "./state.js";
+import { state, statusesNow } from "./state.js";
 import { agentMark, agentName, closeAgentPopover, copyFix, statusOf, statuses } from "./agentpick.js";
 
 const TITLES = { copilot: "Copilot", codex: "Codex", claude: "Claude Code" };
@@ -80,7 +80,7 @@ export function setupKind(status) {
 export async function retrySetup(name, after) {
   try {
     const { agents_status: found } = await api(`/api/agents/${name}/setup/retry`, { method: "POST" });
-    state.snapshot = { ...state.snapshot, agents_status: found };
+    statusesNow(found);
     after?.();
   } catch (error) {
     toast(error.message, "error");
@@ -538,7 +538,7 @@ export function watchFocus() {
     looked = Date.now();
     try {
       const { agents_status: found } = await api("/api/agents/status", { method: "POST" });
-      state.snapshot = { ...state.snapshot, agents_status: found };
+      statusesNow(found);
     } catch {
       // (Shown as last known.)
     }

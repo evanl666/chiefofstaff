@@ -3,7 +3,7 @@
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
 import { $, api, checkTip, el, foldable, freshButton, keepingFocus, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
-import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, uncertainDrafts } from "./state.js";
+import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
 import { renderSidebar, renderStatusLine } from "./sidebar.js";
 import { renderHeader, scrollToBottom, select } from "./session.js";
@@ -168,7 +168,9 @@ function focusControl() {
   const focus = (minutes) =>
     api("/api/focus", { method: "POST", body: { minutes } })
       .then((focusState) => {
-        state.snapshot.focus = focusState;
+        ownChange(() => {
+          state.snapshot.focus = focusState;
+        });
         renderHeader();
         renderStatusLine();
         toast(minutes ? "Focusing: notifications wait until you are done." : "Focus ended.");
@@ -844,7 +846,7 @@ async function lookAtSetup() {
   looked = Date.now();
   try {
     const { agents_status: found } = await api("/api/agents/status", { method: "POST" });
-    if (found?.length) state.snapshot = { ...state.snapshot, agents_status: found };
+    if (found?.length) statusesNow(found);
     renderNotices();
   } catch {
     // (Shown as last known.)

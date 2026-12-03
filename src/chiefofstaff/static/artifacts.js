@@ -6,7 +6,7 @@
 
 import { api, el, reconcile, toast } from "./dom.js";
 import { ago, linkKey, linkName, prTitle, taskLinks } from "./text.js";
-import { state } from "./state.js";
+import { keepOverRead, ownChange, state } from "./state.js";
 import { howLong, prStatus } from "./board.js";
 
 // What a PR's state comes to: one rule with where its task is placed (board.js).
@@ -364,17 +364,26 @@ export async function setHidden(key, hidden, tone = "", together = [], said = ""
   const before = state.snapshot.artifacts_hidden || [];
   const keys = new Set([key, ...together.map((item) => item.key)]);
   const same = hiddenList().filter((item) => hiddenKey(item) === key).map((item) => item.key);
-  const others = hiddenList().filter((item) => !keys.has(hiddenKey(item)));
-  state.snapshot.artifacts_hidden = hidden ? [...others, { key, tone }, ...together.map((item) => ({ key: item.key, tone: item.tone }))] : others;
+  // Kept over a read on its way, asked before it or before the server had it (it came back
+  // until the next read), unless the server says no.
+  let kept = true;
+  const take = () => {
+    if (!kept) return;
+    const others = hiddenList().filter((item) => !keys.has(hiddenKey(item)));
+    state.snapshot.artifacts_hidden = hidden ? [...others, { key, tone }, ...together.map((item) => ({ key: item.key, tone: item.tone }))] : others;
+  };
+  ownChange(take);
   import("./inbox.js").then((module) => module.renderHome());
   if (!hidden) offNote?.remove();
   try {
     const also = same.filter((old) => old !== key);
     await api("/api/artifacts/hide", { method: "POST", body: { key, hidden, tone, ...(also.length ? { also } : {}), ...(together.length ? { together } : {}) } });
+    keepOverRead(take);
     offNote?.remove();
     const undo = hidden && together.length ? { text: "Undo", onclick: () => setHidden(key, false, tone, together) } : null;
     offNote = toast(hidden ? said || "Taken off Artifacts; its task keeps it." : "Back on Artifacts.", "", null, undo);
   } catch (error) {
+    kept = false;
     state.snapshot.artifacts_hidden = before;
     import("./inbox.js").then((module) => module.renderHome());
     toast(error.message, "error");

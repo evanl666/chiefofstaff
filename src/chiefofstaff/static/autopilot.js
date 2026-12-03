@@ -4,7 +4,7 @@
 
 import { $, api, el, moreMenu, toast } from "./dom.js";
 import { clock } from "./text.js";
-import { HOME, noteView, state } from "./state.js";
+import { HOME, noteView, ownChange, state } from "./state.js";
 import { select, setLayout } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions, setRecipient } from "./mention.js";
@@ -82,7 +82,9 @@ export function autopilotControl(rerender) {
   const start = (duration) =>
     api("/api/autopilot", { method: "POST", body: { duration } })
       .then((found) => {
-        state.snapshot.autopilot = { ...state.snapshot.autopilot, ...found };
+        ownChange(() => {
+          state.snapshot.autopilot = { ...state.snapshot.autopilot, ...found };
+        });
         rerender();
         toast(`Autopilot on ${untilWords()}.`);
       })
@@ -103,7 +105,9 @@ async function stopAutopilot(button, rerender) {
   button.disabled = true;
   try {
     const found = await api("/api/autopilot/stop", { method: "POST" });
-    state.snapshot.autopilot = { ...state.snapshot.autopilot, ...found };
+    ownChange(() => {
+      state.snapshot.autopilot = { ...state.snapshot.autopilot, ...found };
+    });
     rerender();
     toast(found.said);
   } catch (error) {

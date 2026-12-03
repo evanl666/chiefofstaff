@@ -4,7 +4,7 @@ import { autopilot, autopilotRun, showRecord, untilWords } from "./autopilot.js"
 import { $, api, el, submits, toast } from "./dom.js";
 import { lines, plural, since } from "./text.js";
 import { resetTime } from "./board.js";
-import { closedWorkers, followOthers, HOME, loadState, sessions, state } from "./state.js";
+import { closedWorkers, followOthers, HOME, loadState, readNow, readOlder, sessions, state } from "./state.js";
 import { renderSidebar } from "./sidebar.js";
 import { renderHeader, select } from "./session.js";
 import { agentsBody, agentsSaved, agentsShown, agentsStateChanged, modelsArrived, renderAgentsPage, setupChanged as agentSetupChanged } from "./agentspage.js";
@@ -103,9 +103,12 @@ export function openSettings(where = "") {
   showSettingsTab(where || localStorage.getItem(TAB) || "general", { focus: true });
   // The owner's share links, at the end of You: nothing is drawn without one.
   renderSharedLinks();
-  // Feedback, the owner's words and checks come in all the time; what was learned is read fresh.
+  // Feedback, the owner's words and checks come in all the time; what was learned is read fresh
+  // (not over what a read asked later brought already: state.js readOlder).
+  const read = readNow();
   api("/api/state")
     .then((data) => {
+      if (readOlder(read)) return;
       state.snapshot.learning = data.learning;
       state.snapshot.habits = data.habits;
       state.snapshot.checks = data.checks;

@@ -138,9 +138,32 @@ const meanwhile = new Set();
 export function keepOverRead(change) {
   for (const changes of meanwhile) changes.push(change);
 }
+// A change of the page's own, from the answer to one of the owner's actions (Focus, Autopilot
+// on or stopped, an artifact taken off, an update cancelled): made now, and kept over a read on
+// its way (0.1.66 RC4: End focus went, Stop came back, until the next read).
+export function ownChange(change) {
+  change();
+  keepOverRead(change);
+}
+// Each agent's status as the server says it now (a look, a setup started again): so kept too
+// (Claude's Retry showed again, its setup under way).
+export const statusesNow = (found) =>
+  ownChange(() => {
+    state.snapshot = { ...state.snapshot, agents_status: found };
+  });
+// Reads of the whole state by the order they were asked in: two may be on their way at once (an
+// action's own, as answering a question asks for, and an event's meanwhile). One answered after
+// the page has a read asked later is older than what it has: set aside (else what only reads
+// bring, as Handled for you's lines, went back until the next read). `readNow` for a read of
+// part of it (Settings' as it opens), `readOlder` to tell whether it lands too late.
+let readsAsked = 0;
+let readShown = 0;
+export const readNow = () => ++readsAsked;
+export const readOlder = (read) => read < readShown;
 // `again`: after the event stream was away (resync), what the index says is read again too.
 export async function loadState(again = false) {
   const asked = writes();
+  const read = readNow();
   const since = [];
   meanwhile.add(since);
   let data;
@@ -149,6 +172,10 @@ export async function loadState(again = false) {
   } finally {
     meanwhile.delete(since);
   }
+  if (state.snapshot && readOlder(read)) {
+    if (again && othersOn()) await syncOthers();
+    return;
+  }
   // Asked for before a change of the page's came back (Settings saved, say), it may be older
   // than what the page has from that change: it keeps that, and reads again (else Settings,
   // opened again, showed the watches as they were before the save).
@@ -156,6 +183,7 @@ export async function loadState(again = false) {
     scheduleReload();
     return;
   }
+  readShown = read;
   const first = !state.snapshot;
   const router = routerId();
   data.tasks = (data.tasks || []).map(withTexts);

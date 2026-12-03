@@ -6765,7 +6765,8 @@ async def main():
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
                           round_note_goes_with_its_card, round_accept_undo,
-                          round_autopilot_checks_a_result,
+                          round_autopilot_checks_a_result, round_reads_in_order,
+                          round_own_changes_kept,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
@@ -18292,6 +18293,299 @@ async def round_autopilot_checks_a_result(runtime, browser, failures: list[str])
     store.save_settings(before)
     await runtime.settings_changed(now, before)
     log("Autopilot checking a result: under Running, looking at it, counted for no one")
+
+
+async def round_reads_in_order(runtime, browser, failures: list[str]):
+    """Two reads of the state on their way at once, the older answered last: it took the newer
+    one's place (0.1.66 RC4). Home: an action's own read (answering a question) and an event's
+    meanwhile, and a line under Handled for you the newer brought went until the next read,
+    which nothing asked for. Settings: its own read as it opens, and a lesson a newer read
+    brought went from its list. A read older than one the page has already is set aside now."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "Ordered: pick the city for the offsite")
+    await call_tool(runtime, "report", worker, status="question",
+                    summary="Which city for the offsite: Lisbon or Porto?",
+                    options=["Lisbon", "Porto"])  # fmt: skip
+    await settle(runtime)
+    context, page, errors = await fresh_home(browser)
+    stale: list[str] = []
+
+    async def older_last(name: str, ask, change, shown):
+        """`ask` makes a read of the state, held (answered as the server has it now); `change`
+        is made, and a newer read brings `shown`; the held read lands last: `shown` stays."""
+        held: list = []
+        release = asyncio.Event()
+
+        async def hold(route):
+            if route.request.method != "GET" or held:
+                await route.fallback()
+                return
+            answer = await route.fetch()
+            held.append(answer)
+            await release.wait()
+            await route.fulfill(response=answer)
+
+        await page.route("**/api/state", hold)
+        try:
+            await ask()
+            await until(lambda: bool(held), 10)
+            change()
+            await expect(shown()).to_have_count(1, timeout=10000)  # A newer read brought it.
+            release.set()  # The older read lands now.
+            await page.wait_for_timeout(800)
+            if not await shown().count():
+                stale.append(name)
+        finally:
+            release.set()
+            await page.unroute("**/api/state")
+
+    card = page.locator("#needs .card.task", has_text="Ordered: pick the city")
+    said = "Replied in the thread in #offsite for you (you reacted :robot_face:)"
+    await expect(card.get_by_role("button", name="Porto", exact=True)).to_be_visible()
+    await older_last(
+        "Home",
+        lambda: card.get_by_role("button", name="Porto", exact=True).click(),
+        lambda: runtime.handled.record(
+            "slack-reply", said, data={"link": "https://acme.slack.com/x"}
+        ),
+        lambda: page.locator("#needs details.handled li", has_text=said),
+    )
+    lesson = "Ordered: run the smoke job on one partition first"
+
+    def kept():
+        store.execute(
+            "INSERT INTO lessons(id, text, scope, evidence, status, created_at, updated_at) "
+            "VALUES ('lordered', ?, '', '[]', 'active', 'now', 'now')",
+            (lesson,),
+        )
+        runtime.publish_state()
+
+    await older_last(
+        "Settings",
+        lambda: page.locator("#settings-button").click(),
+        kept,
+        lambda: page.locator("#lessons li", has_text=lesson),
+    )
+    await page.keyboard.press("Escape")
+    assert not errors, errors
+    await context.close()
+    for task in runtime.tasks.for_session(worker):
+        if task["status"] in {"queued", "running", "waiting", "review"}:
+            runtime.tasks.move(task["id"], "cancelled")
+    store.execute("DELETE FROM handled WHERE text=?", (said,))
+    store.execute("DELETE FROM lessons WHERE id='lordered'")
+    runtime.publish_state()
+    assert not stale, f"gone when the older read landed: {stale}"
+    log("two reads of the state at once, the older last: what the newer brought stays")
+
+
+async def round_own_changes_kept(runtime, browser, failures: list[str]):
+    """The owner's own changes, made while a read of the whole state asked before them was on
+    its way: that read landed after them, and the page showed things as before until the next
+    one (0.1.66 RC4: End focus went, Autopilot's Stop went or came back, an artifact taken off
+    came back, Claude's Retry, an update's Cancel). Kept over that read now."""
+    from autopilot_world import ticked
+
+    store = runtime.store
+    stale: list[str] = []
+
+    async def kept_over_older(page, name: str, act, kept, older=None):
+        """`act`: the owner's action, the page changed by its answer, while a read of the state
+        is on its way (answered as the server had it before; `older` says so where this page is
+        told otherwise); that read lands after it, later ones held back: `kept` still holds."""
+        first, fetched = [], asyncio.Event()
+        release, let_go = asyncio.Event(), asyncio.Event()
+
+        async def hold(route):
+            if route.request.method != "GET":
+                await route.fallback()
+                return
+            if first:
+                await let_go.wait()
+                await route.fallback()
+                return
+            first.append(route)
+            response = await route.fetch()
+            data = await response.json()
+            if older:
+                older(data)
+            fetched.set()
+            await release.wait()
+            await route.fulfill(response=response, json=data)
+
+        await page.route("**/api/state", hold)
+        try:
+            runtime.publish_state()  # An event's read, answered as things stand now.
+            await asyncio.wait_for(fetched.wait(), 10)
+            await act()
+            release.set()  # It lands after the action's answer.
+            await page.wait_for_timeout(800)
+            if not await kept():
+                stale.append(name)
+        finally:
+            release.set()
+            let_go.set()
+            await page.unroute("**/api/state")
+
+    # Focus, on from Home.
+    context, page, errors = await fresh_home(browser)
+    end = page.get_by_role("button", name="End focus")
+
+    async def focus_on():
+        await page.get_by_role("button", name="Focus", exact=True).click()
+        await page.get_by_role("menuitem", name="For 30 minutes").click()
+        await expect(end).to_be_visible()
+
+    await kept_over_older(page, "Focus on", focus_on, end.is_visible)
+    await end.click()
+    await expect(page.get_by_role("button", name="Focus", exact=True)).to_be_visible()
+    assert not errors, errors
+    await context.close()
+
+    # Autopilot, on from Home's menu, then Stop.
+    before = store.settings()
+    await ticked(runtime)
+    context, page, errors = await fresh_home(browser)
+    menu = page.locator("#session-actions .menu-wrap.autopilot")
+    opener = menu.locator("button.menu-button")
+    stop = page.locator("#session-actions .autopilot-stop")
+    await expect(opener).to_have_text("Autopilot")
+    for _ in range(40):  # The header as it stays (round_autopilot).
+        drawn = await opener.element_handle()
+        await quiet_for(page, 500)
+        if await drawn.evaluate("node => node.isConnected"):
+            break
+
+    async def autopilot_on():
+        await opener.click()
+        await menu.get_by_role("menuitem", name="Until I turn it off").click()
+        await expect(stop).to_be_visible()
+
+    async def autopilot_stopped():
+        await stop.click()
+        await expect(stop).to_have_count(0)
+
+    async def no_stop():
+        return not await stop.count()
+
+    try:
+        await kept_over_older(page, "Autopilot on", autopilot_on, stop.is_visible)
+        await expect(stop).to_be_visible()
+        await kept_over_older(page, "Autopilot stopped", autopilot_stopped, no_stop)
+        await until(lambda: runtime.autopilot.run() is None, 10)
+        assert not errors, errors
+    finally:
+        await context.close()
+        if runtime.autopilot.run():
+            await runtime.autopilot.stop(by="you", why="you pressed Stop")
+        now = store.settings()
+        store.save_settings(before)
+        await runtime.settings_changed(now, before)
+
+    # An artifact taken off Home's Artifacts.
+    hidden = store.get("artifacts_hidden")
+    title = "Kept: write the launch doc"
+    worker = await fresh_started(runtime, title)
+    doc = "https://docs.google.com/document/d/kept-launch-doc/edit"
+    await call_tool(runtime, "report", worker, status="done", summary=f"Wrote it: {doc}")
+    await settle(runtime)
+    context, page, errors = await fresh_home(browser)
+    row = page.locator("#tasks-artifacts tr.artifact", has_text=title)
+    await expect(row).to_have_count(1, timeout=10000)
+
+    async def taken_off():
+        await row.get_by_role("button", name=re.compile(r"^Take .* off this list$")).click()
+        await expect(row).to_have_count(0)
+
+    async def off():
+        return not await row.count()
+
+    await kept_over_older(page, "Artifact taken off", taken_off, off)
+    assert not errors, errors
+    await context.close()
+    if hidden is None:
+        store.delete("artifacts_hidden")
+    else:
+        store.set("artifacts_hidden", hidden)
+    for task in runtime.tasks.for_session(worker):
+        if task["status"] in {"queued", "running", "waiting", "review"}:
+            runtime.tasks.move(task["id"], "cancelled")
+
+    # Claude set up again (Settings → Agents & models: its setup failed, Retry).
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    try:
+        failed = {"name": "claude", "label": "Claude", "on": True} | SETUP_FAILED
+        context, page, errors, _ = await agents_page(browser, "light")
+        await page.route("**/api/state", with_status(failed))
+        await page.reload()
+        await expect(page.locator("#application")).to_be_visible()
+        claude = {
+            "name": "claude", "label": "Claude", "enabled": True, "model": "", "effort": "",
+            "limit": 0, "found": True, "state": "", "problem": "", "models": [],
+        } | SETUP_FAILED  # fmt: skip
+        answer = {"agents": [claude], "new_workers": "copilot", "sandboxed": False}
+        await page.route("**/api/agents", agents_answer(answer, asyncio.Event()))
+        section = await open_agents(page)
+        status = section.locator("#agent-claude .agent-line .status")
+        await expect(status).to_have_text("Not set up")
+
+        async def retry(route):
+            await route.fulfill(json={"agents_status": [
+                {"name": "copilot", "status": "ready", "said": "Ready", "on": True},
+                {"name": "claude", "label": "Claude", "on": True} | SETTING_UP,
+            ]})  # fmt: skip
+
+        await page.route("**/api/agents/claude/setup/retry", retry)
+
+        async def set_up_again():
+            await section.locator("#agent-claude .action-slot button").click()
+            await expect(status).to_have_text("Setting up Claude…")
+
+        def failed_then(data):
+            others = [item for item in data.get("agents_status") or [] if item["name"] != "claude"]
+            data["agents_status"] = [*others, failed]
+
+        async def setting_up():
+            return await status.inner_text() == "Setting up Claude…"
+
+        await kept_over_older(page, "Claude set up again", set_up_again, setting_up, failed_then)
+        assert not errors, errors
+        await context.close()
+    finally:
+        codex_off_path(folder)
+
+    # An update's restart cancelled (its line in the sidebar).
+    waiting = {"version": "9.9.9", "automatic": True, "command": "uv tool upgrade chiefofstaff",
+               "state": "waiting", "to": "9.9.9", "after": "the Router's turn ends"}  # fmt: skip
+    context, page, errors = await fresh_home(browser)
+    await patch_state(page, {}, {"update": waiting})
+    await page.reload()
+    update = page.locator("#status-line .update")
+    await expect(update).to_contain_text("Restarting after the Router's turn ends…")
+
+    out = {key: waiting[key] for key in ("version", "automatic", "command")}
+
+    async def cancelled(route):
+        await route.fulfill(json={"ok": True, "update": out})
+
+    await page.route("**/api/update", cancelled)
+
+    async def cancel():
+        await update.get_by_role("button", name="Cancel").click()
+        await expect(update).to_contain_text("Chief of Staff 9.9.9 is out")
+
+    async def is_out():
+        return "is out" in await update.inner_text()
+
+    def still_waiting(data):
+        data["update"] = waiting
+
+    await kept_over_older(page, "Update cancelled", cancel, is_out, still_waiting)
+    assert not errors, errors
+    await context.close()
+    assert not stale, f"as before once a read asked before the change landed: {stale}"
+    log("the owner's own changes, made while an older read was on its way: kept over it")
 
 
 async def round_kept_team_rows(runtime, browser, failures: list[str]):

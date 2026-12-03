@@ -124,6 +124,13 @@
   you* and counted it there. It now says *Autopilot is looking at this* under *Running*, as for
   a card Autopilot is deciding. It isn't counted as needing you, and *Accept* is still in its
   **⋯** menu.
+- **What you just did stays on screen while Home catches up.** When two updates of the page
+  were on their way at once and the older one arrived last, it replaced the newer one: a line
+  under *Handled for you* went away after you answered a question, and a lesson went from
+  *Settings* as it opened. Starting Focus, turning Autopilot on or stopping it, taking an
+  artifact off *Artifacts*, setting Claude up again and cancelling an update's restart could
+  also briefly show as before (*End focus* went, *Stop* came back). An older update now leaves
+  newer ones and your own changes in place.
 
 ## 0.1.65 (2026-12-02)
 
