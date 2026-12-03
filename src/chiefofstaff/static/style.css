@@ -272,7 +272,9 @@ summary { min-height: 28px; }
 
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #body { flex: 1; display: flex; min-height: 0; }
-#conversation { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#conversation { --chat-width: 760px; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#main:has(#session-menu:not([hidden])) #conversation[data-width="wide"] { --chat-width: 1120px; }
+#main:has(#session-menu:not([hidden])) #conversation[data-width="full"] { --chat-width: 100%; }
 
 #session-header {
   display: flex;
@@ -366,7 +368,7 @@ summary { min-height: 28px; }
 #session-actions { display: flex; gap: 4px; }
 
 #scroller { flex: 1; overflow-y: auto; padding: 24px 24px 8px; }
-#timeline { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; }
+#timeline { max-width: var(--chat-width); margin: 0 auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; }
 
 .empty { margin: 18vh auto 0; max-width: 420px; text-align: center; color: var(--muted); }
 .empty strong { display: block; color: var(--text); font-size: var(--title); margin-bottom: 6px; }
@@ -670,7 +672,7 @@ a.button:hover { text-decoration: none; opacity: 0.88; }
 
 #composer {
   margin: 0 auto 24px;
-  width: min(760px, calc(100% - 48px));
+  width: min(var(--chat-width), calc(100% - 48px));
   display: flex;
   align-items: flex-end;
   gap: 4px;
@@ -1466,7 +1468,7 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
    it in the middle and the others around it, a quiet curve to each, named for what passed (a
    dashed one: a wait; amber while it holds one up). Nothing in it moves. */
 /* At the top of its chat, before its history: it scrolls away with it. */
-#worker-map { max-width: 760px; margin: 0 auto 16px; }
+#worker-map { max-width: var(--chat-width); margin: 0 auto 16px; }
 #worker-tabs[hidden] ~ #body #worker-map { display: none; }
 .wmap { --ink: color-mix(in srgb, var(--muted) 55%, var(--line)); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
 .wmap-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; padding: 4px 10px 4px 4px; }
@@ -1890,7 +1892,7 @@ dialog.tp-confirm .row { display: flex; justify-content: flex-end; gap: 8px; }
 
 .home-item .label { font-weight: 600; }
 #notices { padding: 16px 24px 0; display: grid; gap: 12px; }
-#notices > .card { width: 100%; max-width: 760px; margin: 0 auto; }
+#notices > .card { width: 100%; max-width: var(--chat-width); margin: 0 auto; }
 /* A card above the timeline (where your code is, a focus summary) has room of its own: the
    timeline starts below it, and lines scrolled up fade out there rather than being cut at its
    edge, as if under it. */

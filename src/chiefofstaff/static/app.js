@@ -10,7 +10,7 @@ import { waitsForCopilot } from "./agentpick.js";
 import { scheduleHome, showHomeTab } from "./inbox.js";
 import { attachmentBody, bindAttachments, hasAttachments, restoreAttachments, showLength, takeAttachments, tooLong } from "./composer.js";
 import { bindSettings, openSettings, refreshUsageLink, showPlans, showUsage } from "./settings.js";
-import { bindSplitter } from "./splitter.js";
+import { bindConversationWidth, bindSplitter } from "./splitter.js";
 import { bindReportTables } from "./tablewidths.js";
 import { bindStorage } from "./storage.js";
 import { watchFocus } from "./agentsetup.js";
@@ -325,6 +325,7 @@ async function boot() {
   bindUi();
   bindSidebarToggle();
   bindSplitter();
+  bindConversationWidth();
   closeOnBackdrop();
   connectEvents();
   watchFocus();

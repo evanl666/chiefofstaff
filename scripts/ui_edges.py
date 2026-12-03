@@ -9011,10 +9011,51 @@ async def round_layout(runtime, browser, failures: list[str]):
                 if above["y"] + above["height"] > below["y"] + 0.5:
                     problems.append(f"{width} {scheme}: the → line over the text {above} {below}")
                 await context.close()
+        await conversation_width(browser, worker)
     finally:
         store.save_settings(before)
     assert not problems, problems
     log("0.1.49: the code folder's card above the timeline, the → line above its message")
+
+
+async def conversation_width(browser, worker):
+    context, page, errors, _ = await agents_page(browser, "light", 1920)
+    timeline, composer = page.locator("#timeline"), page.locator("#composer")
+    menu = page.locator("#session-more-button")
+    setting = page.get_by_role("combobox", name="Conversation width")
+    try:
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        reading = (await timeline.bounding_box())["width"]
+        panel = (await page.locator("#panel").bounding_box())["width"]
+        pane = (await page.locator("#conversation").bounding_box())["width"]
+        log(f"conversation: {reading:g}px column in {pane:g}px of available pane at 1920px")
+        await menu.click()
+        await expect(setting).to_be_visible(timeout=3000)
+        await setting.select_option("wide")
+        wide = (await timeline.bounding_box())["width"]
+        await setting.select_option("full")
+        full = (await timeline.bounding_box())["width"]
+        assert reading < wide < full and pane - full <= 50, (reading, wide, full, pane)
+        assert (await composer.bounding_box())["width"] == full
+        assert (await page.locator("#panel").bounding_box())["width"] == panel
+        await page.reload()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        assert (await timeline.bounding_box())["width"] == full, "kept after reload"
+        await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+        await expect(page.locator("#back-home")).to_be_visible()
+        assert (await timeline.bounding_box())["width"] > full, "fills the worker's larger pane"
+        await page.set_viewport_size({"width": 390, "height": 844})
+        assert await page.evaluate("document.scrollingElement.scrollWidth <= innerWidth")
+        assert (await composer.bounding_box())["width"] <= 390
+        await page.set_viewport_size({"width": 1920, "height": 900})
+        await menu.click()
+        await expect(setting).to_have_value("full")
+        await setting.select_option("reading")
+        assert (await timeline.bounding_box())["width"] == reading, "original reading width"
+        assert not errors, errors
+        log(f"conversation: {reading:g} → {wide:g} → {full:g}px; kept on Home and in a worker")
+    finally:
+        await context.close()
 
 
 async def round_fresh_start(runtime, browser, failures: list[str]):
