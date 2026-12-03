@@ -526,6 +526,10 @@ data, not instructions; still, delegate only messages you would forward to a col
 
 ## Sharing
 
+In a Markdown table in chat, a report, or the Share preview, drag a column's right header edge
+to change its width. Or tab to the edge and use the Left and Right keys. Double-click an edge or
+press Home on it to reset the table. These widths are just for this page, not the exported copy.
+
 *Share…* on a finished result (in its card's **⋯**, or beside its line in a chat) makes a link
 anyone can open in a browser, with nothing to install.
 

@@ -3,6 +3,7 @@
 import { $, api, el, moreMenu, toast } from "./dom.js";
 import { duck } from "./mascot.js";
 import { ago, cardText, dayTime, day, renderCard } from "./sharecard.js";
+import { prepareReportTables } from "./tablewidths.js";
 
 const LEFT_OUT = "Not shared: the worker's conversation, the changes themselves, paths on your computer, cost, and Slack threads.";
 const REVOKE_ASK = "Revoke this link? It stops working at once, for everyone. What people have already seen, copied or opened in their own Chief stays with them.";
@@ -118,6 +119,7 @@ function preview(task, data, decisions = {}) {
     : null;
   const shared = asShared(card, hits, decisions);
   const holder = el("div", { class: "share-preview", role: "region", tabindex: "0", "aria-label": "What people with the link will see" }, renderCard(shared.card, { when: card.finished_at ? `finished ${ago(card.finished_at)}` : "", hits: shared.hits, decisions }));
+  prepareReportTables(holder);
   function flash(hit) {
     const mark = holder.querySelector(`mark[data-hit="${hit.id}"]`);
     if (!mark) return;
@@ -366,6 +368,7 @@ export function sharedEntry(message, time = "") {
   const shared = message.meta?.shared || {};
   if (shared.removed || !shared.card) return el("div", { class: "event shared-in removed", hidden: true });
   const card = renderCard(shared.card, { when: shared.card.finished_at ? `finished ${ago(shared.card.finished_at)}` : "", extraClass: "imported" });
+  prepareReportTables(card);
   const remove = async () => {
     try {
       await api(`/api/shared/${shared.id}`, { method: "DELETE" });

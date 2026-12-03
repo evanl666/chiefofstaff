@@ -11,6 +11,7 @@ import { scheduleHome, showHomeTab } from "./inbox.js";
 import { attachmentBody, bindAttachments, hasAttachments, restoreAttachments, showLength, takeAttachments, tooLong } from "./composer.js";
 import { bindSettings, openSettings, refreshUsageLink, showPlans, showUsage } from "./settings.js";
 import { bindSplitter } from "./splitter.js";
+import { bindReportTables } from "./tablewidths.js";
 import { bindStorage } from "./storage.js";
 import { watchFocus } from "./agentsetup.js";
 import { confirmSave, leaveOut, linkAlone, noteLink, offlineCandidate, openSharedLink, withCardBody } from "./share.js";
@@ -301,6 +302,7 @@ function bindMenuKeys() {
   });
 }
 async function boot() {
+  bindReportTables();
   const handoff = location.hash.startsWith("#save=");
   const report = handoff && location.hash.length <= 30000 ? location.hash.slice(6) : "";
   if (handoff) history.replaceState(null, "", "/");

@@ -1,0 +1,225 @@
+"""Opt in with CHIEFOFSTAFF_TEST_TABLE_BROWSER=1 and Playwright installed."""
+
+import os
+from urllib.parse import urlsplit
+
+import pytest
+from conftest import FakeClient, FakeSlackMcp, FakeTokens
+from fastapi.testclient import TestClient
+from share_world import FakeGitHub
+
+from chiefofstaff.runtime import Runtime
+from chiefofstaff.sources.github import GitHubSource
+from chiefofstaff.sources.slack import SlackSource
+from chiefofstaff.web import create_app
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("CHIEFOFSTAFF_TEST_TABLE_BROWSER") != "1", reason="opt-in Chromium table gate"
+)
+
+TITLE = "Compare synthetic groups for qa@example.invalid"
+LONG_GROUP = "ThisSyntheticGroupNameHasNoNaturalBreakPoints12345"
+REPORT = f"""| Group | Active min | Min to save | Clicks | Edits | Launched % |
+|---|---:|---:|---:|---:|---:|
+| [English sample](https://example.invalid/notes) | 4,020.50 | 97 | 20 | 9 | 98.5% |
+| 小組測試 | 87 | 23.75 | 8 | 1 | 25% |
+| Long unbroken sample: {LONG_GROUP} | 430 | 31 | 712 | 22 | 100% |"""
+PORT = 28467  # Virtual origin: all requests go to TestClient, never a listening port.
+ORIGIN = f"http://127.0.0.1:{PORT}"
+
+
+@pytest.fixture
+def report_page(tmp_path, request):
+    from playwright.sync_api import expect, sync_playwright
+
+    backend = FakeClient()
+    github = FakeGitHub()
+
+    def factory(store, bus):
+        async def quiet(title, text):
+            pass
+
+        rt = Runtime(store, bus, backend_factory=lambda settings: backend, notifier=quiet)
+        rt.slack = SlackSource(store, rt, tokens=FakeTokens(""), mcp=FakeSlackMcp())
+        rt.github = GitHubSource(store, rt, gh_command=github)
+        rt.shares.transport = github.transport()
+        return rt
+
+    app = create_app(tmp_path / "table-store", "test-token", PORT, runtime_factory=factory)
+    with TestClient(app, base_url=ORIGIN) as http, sync_playwright() as pw:
+        rt = app.state.runtime
+        task = rt.tasks.create(rt.router_id(), TITLE, TITLE)
+        rt.tasks.move(task["id"], "review", result=REPORT)
+        rt.store.add_message(rt.router_id(), "assistant", REPORT)
+        browser = pw.chromium.launch(
+            executable_path=os.environ.get("CHIEFOFSTAFF_TEST_BROWSER"),
+            args=["--disable-background-networking", "--proxy-server=127.0.0.1:9"],
+        )
+        context = browser.new_context(
+            viewport={"width": 1440, "height": 900}, has_touch=getattr(request, "param", False)
+        )
+        context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
+        requests, errors = [], []
+
+        def serve(route):
+            req = route.request
+            url = urlsplit(req.url)
+            if url.netloc != f"127.0.0.1:{PORT}":
+                requests.append(req.url)
+                return route.fulfill(status=200, body="Synthetic link target")
+            if url.path == "/api/events":
+                return route.fulfill(status=204)
+            res = http.request(
+                req.method, req.url, headers=req.headers, content=req.post_data_buffer
+            )
+            return route.fulfill(
+                status=res.status_code, headers=dict(res.headers), body=res.content
+            )
+
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{ORIGIN}/#token=test-token")
+        card = page.locator("#needs .card.task", has_text=TITLE)
+        expect(page.locator("#application")).to_be_visible(timeout=5000)
+        expect(card).to_be_visible(timeout=5000)
+        if card.locator(".head .title[aria-expanded=false]").count():
+            card.locator(".head .title").click()
+        if not card.locator(".report table").is_visible():
+            card.get_by_role("button", name="Show report").click(timeout=5000)
+        expect(card.locator(".report table")).to_be_visible()
+        yield page, card
+        browser.close()
+        assert not errors and not github.reads
+        assert set(requests) <= {"https://example.invalid/notes"}
+        assert not any(session.sent for session in backend.sessions.values())
+
+
+def widths(table):
+    return table.locator("th").evaluate_all(
+        "cells => cells.map(c => c.getBoundingClientRect().width)"
+    )
+
+
+def test_drag_through_a_report_redraw_and_reset(report_page):
+    from playwright.sync_api import expect
+
+    page, card = report_page
+    table = card.locator(".report table")
+    chat = page.locator("#timeline .markdown table").first
+    original, untouched = widths(table), widths(chat)
+    edge = table.get_by_role("separator", name="Resize Group column")
+    edge.press("ArrowLeft")
+    assert widths(table)[0] < original[0]
+    card.evaluate("card => card.redraw()")
+    expect(edge).to_be_focused(timeout=1000)
+    page.keyboard.press("ArrowRight")
+    assert widths(table) == pytest.approx(original, abs=1)
+    edge.press("Home")
+
+    edge.scroll_into_view_if_needed()
+    box = edge.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 38, y, steps=3)
+    old = table.element_handle()
+    card.evaluate("card => card.redraw()")
+    assert not old.evaluate("table => table.isConnected")
+    assert widths(table) == pytest.approx([original[0] + 38, *original[1:]], abs=1)
+    page.mouse.move(x + 64, y, steps=3)
+    page.mouse.up()
+    card.evaluate("card => card.redraw()")
+    assert widths(table) == pytest.approx([original[0] + 64, *original[1:]], abs=1)
+    assert widths(chat) == untouched
+    edge.dblclick()
+    assert widths(table) == pytest.approx(original, abs=1)
+    for _ in range(24):
+        edge.press("ArrowRight")
+    assert widths(table)[0] == pytest.approx(
+        table.locator("..").evaluate("n => n.clientWidth"), abs=0.1
+    )
+    edge.press("Home")
+    assert widths(table) == pytest.approx(original, abs=1)
+
+
+@pytest.mark.parametrize("report_page", [True], indirect=True)
+def test_phone_touch_resize_scroll_selection_and_link(report_page):
+    page, card = report_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("#home-tabs [data-tab=needs]").click()
+    table = card.locator(".report table")
+    wrapper = table.locator("..")
+    assert wrapper.evaluate("n => (n.scrollLeft = n.scrollWidth, n.scrollLeft > 0)")
+    wrapper.evaluate("n => n.scrollLeft = 0")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    assert page.locator("#panel").evaluate("n => n.scrollWidth <= n.clientWidth")
+    before = widths(table)
+    edge = table.get_by_role("separator", name="Resize Group column")
+    edge.scroll_into_view_if_needed()
+    box = edge.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    touch = page.context.new_cdp_session(page)
+    for kind, points in (
+        ("touchStart", [{"x": x, "y": y}]),
+        ("touchMove", [{"x": x - 40, "y": y}]),
+        ("touchEnd", []),
+    ):
+        touch.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+    assert widths(table) == pytest.approx([before[0] - 40, *before[1:]], abs=1)
+    numeric = table.get_by_role("separator", name="Resize Active min column")
+    for _ in range(10):
+        numeric.press("ArrowLeft")
+    amount = table.get_by_role("cell", name="4,020.50", exact=True)
+    lines, right, cell_right = amount.evaluate("""cell => {
+      const r = document.createRange(); r.selectNodeContents(cell);
+      return [r.getClientRects().length, r.getBoundingClientRect().right,
+              cell.getBoundingClientRect().right];
+    }""")
+    assert lines == 1 and right <= cell_right
+    numeric.press("Home")
+    group = table.get_by_role("cell", name="小組測試", exact=True)
+    group.scroll_into_view_if_needed()
+    left, right, y = group.evaluate("""cell => {
+      const r = document.createRange(); r.selectNodeContents(cell);
+      const {left, right, top, height} = r.getBoundingClientRect();
+      return [left, right, top + height / 2];
+    }""")
+    page.mouse.move(left + 0.1, y)
+    page.mouse.down()
+    page.mouse.move(right + 1, y, steps=6)
+    page.mouse.up()
+    page.keyboard.press("ControlOrMeta+c")
+    assert page.evaluate("navigator.clipboard.readText()") == "小組測試"
+    with page.expect_popup() as opened:
+        table.get_by_role("link", name="English sample").click()
+    assert opened.value.url == "https://example.invalid/notes"
+    opened.value.close()
+
+
+def test_share_redraw_keeps_widths_but_file_has_no_controls(report_page, tmp_path):
+    from playwright.sync_api import expect
+
+    page, card = report_page
+    card.locator(".more-button").first.click()
+    card.get_by_role("menuitem", name="Share…").click()
+    dialog = page.locator("dialog.share-dialog")
+    table = dialog.locator(".markdown .table > table")
+    edge = table.get_by_role("separator", name="Resize Group column")
+    expect(edge).to_be_visible()
+    dialog.evaluate("n => Promise.all(n.getAnimations().map(a => a.finished))")
+    before = widths(table)
+    edge.press("ArrowRight")
+    adjusted = widths(table)
+    assert adjusted[0] > before[0]
+    dialog.get_by_role("button", name="Remove", exact=True).click()
+    assert widths(table) == pytest.approx(adjusted, abs=1)
+    with page.expect_download() as downloading:
+        dialog.get_by_role("button", name="Download HTML file").click()
+    report = tmp_path / "report.html"
+    downloading.value.save_as(report)
+    file = page.context.browser.new_page()
+    file.goto(report.as_uri())
+    expect(file.locator(".markdown table th")).to_have_count(6)
+    expect(file.locator("script, .markdown [role=separator]")).to_have_count(0)
+    file.close()

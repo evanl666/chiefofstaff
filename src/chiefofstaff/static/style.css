@@ -436,6 +436,19 @@ summary { min-height: 28px; }
 .markdown th, .markdown td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; min-width: 4ch; max-width: 36ch; overflow-wrap: break-word; word-break: normal; }
 .markdown th { font-weight: 600; color: var(--soft); }
 .markdown tr:last-child td { border-bottom: 0; }
+.markdown cos-report-table { display: block; overscroll-behavior-x: contain; }
+.markdown cos-report-table :is(th, td) { min-width: 5ch; max-width: 22ch; padding: 4px 8px 4px 0; }
+.markdown cos-report-table th { position: relative; padding-right: 10px; }
+.markdown cos-report-table table.sized { table-layout: fixed; }
+.markdown cos-report-table .sized :is(th, td) { max-width: none; overflow-wrap: anywhere; }
+.markdown .column-edge { position: absolute; inset: 0 0 0 auto; width: 10px; cursor: col-resize; touch-action: none; user-select: none; }
+.markdown .column-edge::after { content: ""; position: absolute; inset: 20% 2px 20% auto; width: 1px; background: var(--muted); }
+.markdown .column-edge:hover::after, .markdown .column-edge:focus-visible::after { width: 3px; background: var(--accent); }
+.markdown .column-edge:focus-visible { outline-offset: -2px; }
+@media (pointer: coarse) {
+  .markdown cos-report-table th { padding-right: 14px; }
+  .markdown .column-edge { width: 14px; }
+}
 .path {
   font: var(--small) var(--mono);
   color: var(--soft);
