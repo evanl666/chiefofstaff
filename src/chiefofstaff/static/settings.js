@@ -569,7 +569,7 @@ function planRow(agent, at, several) {
     const how = several ? "new work moves on only at its limit" : "nothing changes until its limit";
     return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: `Doesn't say how much of its plan is used: ${how}.` }));
   }
-  if (agent.unlimited) return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: "No limit on premium requests in your plan." }));
+  if (agent.unlimited) return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: "Copilot reports no limit on this allowance." }));
   const most = Math.max(...agent.usage.map((gauge) => gauge.used));
   const note = agent.near
     ? agent.moves_to
@@ -655,11 +655,11 @@ export async function showUsage(range) {
     const compacting = total.compactions ? `, ${total.compactions} of them to compact` : "";
     $("#usage-total").replaceChildren(
       el("strong", { text: credits(total.credits) }),
-      el("span", { text: `${Math.round(total.premium).toLocaleString()} premium requests (as Copilot counts them)${unread ? `, up to ${unread.toLocaleString()} more from older calls` : ""}` }),
+      total.premium || unread ? el("span", { text: `${Math.round(total.premium).toLocaleString()} premium requests recorded${unread ? `, up to ${unread.toLocaleString()} more from older calls` : ""}` }) : "",
       el("span", { text: `${total.calls.toLocaleString()} model calls${compacting}` }),
       el("span", { class: "tokens", text: `Tokens: ${tokens(total.output_tokens)} output, ${tokens(total.fresh_input_tokens)} fresh input, ${tokens(total.cache_read_tokens)} cache reads, ${tokens(total.cache_write_tokens)} cache writes; ${tokens(total.context_per_call)} context a call on average` }),
       // Two numbers that differ: what each is, in a line (Home shows the credits).
-      el("span", { class: "credits-note", text: "A credit is what Copilot says a model call cost, and every call counts. Your plan counts premium requests: one for each message a session is sent, at its model's multiplier." }),
+      el("span", { class: "credits-note", text: "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. On request-based plans, each message sent to a session counts at its model's multiplier." }),
     );
     refreshPrSpend();
     const roles = { router: "Router", slack: "Slack", worker: "Workers", watchdog: "Watchdog" };

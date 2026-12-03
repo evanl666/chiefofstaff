@@ -8702,7 +8702,8 @@ async def round_usage(runtime, browser, failures: list[str]):
     dialog = page.locator("#usage-dialog")
     await dialog.locator('[data-range="30"]').click()
     total = dialog.locator("#usage-total")
-    await expect(total).to_contain_text("premium requests (as Copilot counts them)")
+    await expect(total).to_contain_text("premium requests recorded")
+    await expect(total).to_contain_text("Token-based plans use AI credits.")
     await expect(total).to_contain_text("up to 1 more from older calls")
     await expect(total).to_contain_text("of them to compact")
     await expect(total).to_contain_text("cache reads")
@@ -14180,9 +14181,10 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
     # A Copilot plan that counts chat requests only, used up.
     chat = {**copilot, "near": True, "moves_to": "Codex",
             "usage": [{"label": "chat requests", "used": 100, "resets_at": week}]}  # fmt: skip
+    credit_plan = {**copilot, "usage": [{"label": "AI credits", "used": 27, "resets_at": 0}]}
     states = {
         "plans-three": ([copilot, codex, claude], 90),
-        "plans-close": ([copilot, close], 90),
+        "plans-close": ([credit_plan, close], 90),
         "plans-copilot-alone": ([{**copilot, "usage": [], "unlimited": True}], 90),
         "plans-copilot-chat": ([chat, {**close, "usage": [{**close["usage"][0], "used": 12}]}], 90),
     }
@@ -14219,6 +14221,9 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
                     "Settings → Agents & models."
                 )
             elif name == "plans-close":
+                await expect(plan_row(box, "copilot").get_by_role("meter")).to_have_text(
+                    "27% of its AI credits"
+                )
                 await expect(plan_row(box, "codex").locator(".plan-note.warn")).to_have_text(
                     "Close to its limit: new work moves on at 90%."
                 )
@@ -14232,7 +14237,7 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
                 )
                 await expect(box).not_to_contain_text("No limit")
             else:
-                await expect(rows).to_contain_text("No limit on premium requests in your plan.")
+                await expect(rows).to_contain_text("Copilot reports no limit on this allowance.")
                 await expect(box.locator(".plan-foot")).to_have_count(0)
             # The range's totals stay under it, as before.
             await expect(page.locator("#usage-total")).not_to_be_empty()

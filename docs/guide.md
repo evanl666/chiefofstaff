@@ -406,7 +406,7 @@ watcher and the helpers), run on any of three coding agents, each with your own 
 
 | Agent | Sign in with | Uses |
 | --- | --- | --- |
-| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot login` | Your Copilot plan (its premium requests; Chief of Staff shows credits too, see the [FAQ](#faq)) |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot login` | Your Copilot plan (AI credits or requests; see the [FAQ](#faq)) |
 | [Codex CLI](https://developers.openai.com/codex/cli) | `codex login` | Your ChatGPT sign-in, or an API key |
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | `claude auth login` | Your Claude plan, or an API key |
 
@@ -447,7 +447,7 @@ in its own worktree (⇄ in the sidebar), and the Router gives you both results 
   go back once theirs can.
 
 **Usage.** Each agent's row shows its plan's limits and resets, as the agent says them: Copilot
-its premium requests, or chat requests on a plan that counts only those (newer Copilot CLIs),
+its AI credits, premium requests, or chat requests according to the quota its CLI reports;
 Codex its 5-hour and weekly limits, Claude Code its limit once a worker's run reports it. *Usage* starts with them (*Plans now*) and notes calmly
 when one is close (80%). Copilot work counts in credits, Codex and Claude work in tokens, on each
 worker and in *Usage*. A *Limit per worker* (unfold the agent's row) stops a worker once it has
@@ -606,10 +606,10 @@ or from the command line.
 shows the Copilot credits each task used, and Usage every agent's.
 
 **What is a credit?** What Copilot says a model call cost. Every call counts, the ones a model
-makes on its own within a turn too, and a long context or a costly model costs more. Your Copilot
-plan counts **premium requests** instead: one for each message a session is sent, at its model's
-multiplier. So a small fix can be 30 credits and 5 premium requests; *Usage* shows both, and how
-much of your plan is used. Codex and Claude Code work shows in tokens.
+makes on its own within a turn too, and a long context or a costly model costs more. Token-based
+Copilot plans count AI credits. On a request-based plan each message sent to a session counts
+at its model's multiplier; *Usage* also shows the premium requests recorded for those calls.
+There is no fixed credit-to-request conversion. Codex and Claude Code work shows in tokens.
 
 **Can I keep using my agents directly?** Yes. Sessions you start in a terminal are yours; Chief of
 Staff lists them under *Other sessions* and writes to none that is open elsewhere.

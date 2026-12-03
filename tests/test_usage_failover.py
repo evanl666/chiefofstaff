@@ -220,6 +220,44 @@ def test_copilots_quota_is_its_premium_requests_with_a_reset_only_ahead():
     assert quota_usage({"premium_interactions": unlimited}, now) == []
 
 
+async def test_copilot_keeps_the_billing_unit_from_the_same_quota_read():
+    from types import SimpleNamespace
+
+    from copilot.generated.rpc import AccountGetQuotaResult
+
+    from chiefofstaff.backend import CopilotBackend
+
+    reads = []
+    premium = {
+        "entitlementRequests": 1000,
+        "usedRequests": 270,
+        "remainingPercentage": 73.0,
+        "isUnlimitedEntitlement": False,
+        "overage": 0.0,
+        "overageAllowedWithExhaustedQuota": False,
+        "usageAllowedWithExhaustedQuota": False,
+        "resetDate": "2020-01-01T00:00:00Z",
+        "tokenBasedBilling": True,
+    }
+
+    async def request(method, params, **kwargs):
+        reads.append(method)
+        return {"quotaSnapshots": {"premium_interactions": premium}}
+
+    async def get_quota(params, **kwargs):
+        return AccountGetQuotaResult.from_dict(await request("account.getQuota", {}, **kwargs))
+
+    client: Any = SimpleNamespace(
+        _client=SimpleNamespace(request=request),
+        rpc=SimpleNamespace(account=SimpleNamespace(get_quota=get_quota)),
+    )
+    backend = CopilotBackend(client)
+    assert await backend.quota() == [{"label": "AI credits", "used": 27, "resets_at": 0}]
+    del premium["tokenBasedBilling"]
+    assert await backend.quota() == [{"label": "premium requests", "used": 27, "resets_at": 0}]
+    assert reads == ["account.getQuota", "account.getQuota"]
+
+
 async def test_an_agent_that_cant_run_shows_no_plan_from_before(
     tmp_path, codex_installed, monkeypatch
 ):

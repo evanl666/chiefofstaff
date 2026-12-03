@@ -1099,6 +1099,10 @@ class CopilotBackend:
         be read now (timed out, Copilot reconnecting): the reading before stands then."""
         client = await self.ready_client()
         try:
+            if (transport := getattr(client, "_client", None)) is not None:
+                # The SDK's typed snapshot drops tokenBasedBilling from the CLI's response.
+                raw = await transport.request("account.getQuota", {}, timeout=QUOTA_TIMEOUT)
+                return quota_usage(raw["quotaSnapshots"])
             answer = await client.rpc.account.get_quota(
                 AccountGetQuotaRequest(), timeout=QUOTA_TIMEOUT
             )
@@ -1383,7 +1387,7 @@ QUOTA_TIMEOUT = 10.0
 
 def quota_usage(snapshots: dict, now: float | None = None) -> list[dict] | None:
     """Copilot's quota snapshots (account.getQuota's) as a plan's use is said for every agent
-    ({label, used: percent, resets_at}): its premium requests, the work Chief of Staff spends
+    ({label, used: percent, resets_at}): its AI credits or premium requests
     (none: an unlimited entitlement); a plan without them (Copilot Free), its chat requests
     when they have a limit. None when it says neither. A reset not ahead of now is not known
     (said 0)."""
@@ -1401,6 +1405,8 @@ def quota_usage(snapshots: dict, now: float | None = None) -> list[dict] | None:
         if not isinstance(limit, int | float) or limit <= 0:
             return None  # (No limit it counts: a plan billed by use.)
         label, said = "chat requests", chat
+    if said.get("tokenBasedBilling") is True:
+        label = "AI credits"
     left = said.get("remainingPercentage")
     if isinstance(left, bool) or not isinstance(left, int | float):
         return None

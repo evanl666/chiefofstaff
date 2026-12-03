@@ -1930,11 +1930,11 @@ totals credits by session, task, model and role for any date range; every task s
 (hover its time).
 
 - A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
-  counts, and a long context or a costly model costs more. **Premium requests** are what your
-  Copilot plan counts, as Copilot counts them: one per message a session is sent, at its model's
-  multiplier, not for calls the model makes on its own after it. So the two differ (a small fix can
-  be 30 credits and 5 premium requests); Usage shows both. Totals also show compactions and how
-  many tokens were fresh, read from the prompt cache or written to it.
+  counts, and a long context or a costly model costs more. A token-based Copilot plan counts AI
+  credits. **Premium requests** apply to request-based plans: one per message a session is sent,
+  at its model's multiplier, not for calls the model makes on its own after it. For example, a
+  small fix can be 30 credits and 5 premium requests on a request-based plan. Totals also show
+  compactions and how many tokens were fresh, read from the prompt cache or written to it.
 - *Tasks with spend in this range* says what credits went to: tasks finished and accepted (each
   one's cost), tasks in progress, and what no task spent (the Router, Watch for you…). A worker's
   row unfolds to its tasks. It includes what a worker used while open in a terminal, read from
@@ -2167,9 +2167,9 @@ In *Who does the work*, each of them runs on any agent on (Copilot by default).
 ### Usage and requirements
 
 **Usage.** Each agent's row says how much of its plan's limits is used and when they reset, where
-the agent says it (Copilot its premium requests, or its chat requests on a plan that counts only
-those, from CLIs that answer its quota; Codex reads its own limits; Claude's come from what its
-workers last heard), with a chip from 80%. *Usage* starts
+the agent says it (Copilot its AI credits or premium requests, or its chat requests on a plan
+that counts only those, from CLIs that answer its quota; Codex reads its own limits; Claude's
+come from what its workers last heard), with a chip from 80%. *Usage* starts
 with *Plans now*: each agent on, each limit's use and reset, a note from 80%, and where new work
 goes once one is past the point (*Before a plan's limit*, above). A worker's spend is in tokens,
 never credits: in its header (against its limit), its tasks' tips and *Usage*; the daily summary

@@ -9,6 +9,8 @@
   session classification as the app and no longer depends on importing the runtime first.
 - `chiefofstaff.__version__` reports the installed package version, like the command line,
   rather than always reporting `0.1.0`.
+- *Usage* now labels a token-billed Copilot allowance as **AI credits**, not premium requests.
+  Request-based plans still show premium requests; the two units are not interchangeable.
 
 ## 0.1.65 (2026-12-02)
 
