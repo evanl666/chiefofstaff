@@ -95,6 +95,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "tests"))
 import live_e2e
 import live_parity  # noqa: F401  (it sets its own port: this one is set after)
+from agent_paths import without_agents
 
 live_e2e.PORT = int(os.environ.get("LIVE_AUTOPILOT_PORT", "21650"))
 live_e2e.SLACK_PORT = live_e2e.PORT + 1
@@ -1266,8 +1267,11 @@ def stand_ins(root: Path) -> dict:
     claude_config.mkdir()
     (claude_config / ".claude.json").write_text("{}\n")
     (root / "codex-home").mkdir()
+    # The rest of the PATH without the owner's Claude and Codex, never run for a --version as
+    # a second install of either (Copilot's stays: the Router runs on it).
+    rest = without_agents(os.environ["PATH"], root / "path")
     return {
-        "PATH": f"{stand_in}{os.pathsep}{os.environ['PATH']}",
+        "PATH": f"{stand_in}{os.pathsep}{rest}",
         "FAKE_CLAUDE_RUNS": str(root / "claude-runs.jsonl"),
         "FAKE_CODEX_LOG": str(root / "codex-log.jsonl"),
         "FAKE_CLAUDE_HOME": str(root / "fake-claude"),

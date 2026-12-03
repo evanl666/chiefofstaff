@@ -2862,6 +2862,7 @@ Most settings are in the UI. Environment variables for tuning and tests:
 | `CHIEFOFSTAFF_DISK_WARNING_GB`, `_WARNING_PERCENT` | `30`, `5` | Below this much free space (whichever is more) the disk is low: an alert |
 | `CHIEFOFSTAFF_DISK_CRITICAL_GB`, `_CRITICAL_PERCENT` | `10`, `2` | Below this, new worker turns wait for space |
 | `CHIEFOFSTAFF_UPDATE_CHECK` | | `0`: never read PyPI for a newer release (tests), whatever Settings says |
+| `CHIEFOFSTAFF_AGENT_DIRS` | | Folders (`:` apart) to look in for an agent's CLI beside the PATH, instead of where installers put one (`~/.local/bin`, npm's and nvm's folders, Homebrew's…); empty: the PATH only (tests) |
 
 Chief of Staff removes its own `CHIEFOFSTAFF_*` variables from the environment its agents and
 their commands run in.

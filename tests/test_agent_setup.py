@@ -449,6 +449,27 @@ def test_a_cli_a_node_version_manager_installed_is_found(
     assert said.stdout.strip() == "codex-cli 0.173.0"
 
 
+def test_agent_dirs_named_are_the_only_ones_looked_in_beside_the_path(
+    tmp_path, monkeypatch, agents_where_installers_put
+):
+    """CHIEFOFSTAFF_AGENT_DIRS names the folders looked in beside the PATH, as a script's
+    computer of its own has them (where its stand-ins' installers put them), never where
+    installers put this computer's own (Homebrew's, ~/.local/bin): not found, nor run for a
+    --version; empty, the PATH alone."""
+    home, system = agents_where_installers_put
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    own = tmp_path / "own"
+    for folder in (home / ".local" / "bin", system / "homebrew", own):
+        node_script(folder, "codex", "codex-cli 0.173.0")
+    monkeypatch.setenv("CHIEFOFSTAFF_AGENT_DIRS", str(own))
+    assert agentsetup.installs("codex") == [own / "codex"]
+    assert agentsetup.find_agents(["codex"]) == [str(own)]
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    monkeypatch.setenv("CHIEFOFSTAFF_AGENT_DIRS", "")
+    assert agentsetup.installs("codex") == []
+    assert agentsetup.find_agents(["codex"]) == []
+
+
 async def test_an_agent_installed_twice_runs_the_tested_install_whatever_comes_first(
     tmp_path, codex_installed, agents_where_installers_put, monkeypatch, quick
 ):

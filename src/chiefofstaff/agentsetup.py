@@ -188,7 +188,11 @@ def known_dirs() -> list[Path]:
     Staff started with: a launchd job, a desktop shortcut or `uv tool` started without a login
     shell has the system's PATH only (/usr/bin:/bin:/usr/sbin:/sbin). The official installers'
     ~/.local/bin, npm's global bin (its prefix from the environment or ~/.npmrc), nvm's, fnm's,
-    Volta's, asdf's, mise's, bun's and pnpm's, Homebrew's, MacPorts', snap's."""
+    Volta's, asdf's, mise's, bun's and pnpm's, Homebrew's, MacPorts', snap's. Where
+    CHIEFOFSTAFF_AGENT_DIRS is set, its folders instead (none when empty: the PATH alone), as a
+    script's computer of its own has them: never this computer's own agents."""
+    if (named := os.environ.get("CHIEFOFSTAFF_AGENT_DIRS")) is not None:
+        return [Path(folder) for folder in named.split(os.pathsep) if folder]
     home = Path.home()
     found = [home / ".local" / "bin", home / ".npm-global" / "bin"]
     for prefix in (os.environ.get("NPM_CONFIG_PREFIX"), npmrc_prefix(home / ".npmrc")):

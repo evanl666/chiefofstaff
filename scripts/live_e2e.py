@@ -90,7 +90,8 @@ def run_root(data: Path) -> Path:
 class App:
     """Chief of Staff, run as the owner runs it. `agents`: with the owner's own coding agents
     (codex, claude) found on the PATH, for the suites about them; else not, so that no first-run
-    card for them comes into suites about other things."""
+    card for them comes into suites about other things. Either way only on the PATH (unless the
+    suite names folders of its own): never where installers put them, beside it."""
 
     def __init__(
         self, data: Path, logfile: Path, extra_env: dict | None = None, agents: bool = False
@@ -113,6 +114,8 @@ class App:
         }
         if not self.agents:
             env["PATH"] = without_agents(env.get("PATH", ""), self.data.parent / "path")
+        # (Homebrew's folder and ~/.local/bin have this computer's own agents, the PATH aside.)
+        env.setdefault("CHIEFOFSTAFF_AGENT_DIRS", "")
         self.process = subprocess.Popen(
             [
                 sys.executable,

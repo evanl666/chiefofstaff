@@ -81,6 +81,7 @@ class World:
             "UV_TOOL_DIR": str(s / "tools"),
             "UV_TOOL_BIN_DIR": str(s / "bin"),
             "CHIEFOFSTAFF_UPDATE_CHECK": "0",
+            "CHIEFOFSTAFF_AGENT_DIRS": "",  # (Its PATH's agents alone: none of this computer's.)
             "LANG": "en_US.UTF-8",
             **more,
         }

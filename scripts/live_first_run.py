@@ -109,7 +109,7 @@ class Terminal:
             "HOME": str(home), "PATH": path, "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
             "TMPDIR": str(root / "tmp"), "COPILOT_HOME": str(copilot_home),
             "CODEX_HOME": str(root / "codex"), "CLAUDE_CONFIG_DIR": str(root / "claude"),
-            "CHIEFOFSTAFF_UPDATE_CHECK": "0", **env,
+            "CHIEFOFSTAFF_UPDATE_CHECK": "0", "CHIEFOFSTAFF_AGENT_DIRS": "", **env,
         }  # fmt: skip
         (root / "tmp").mkdir(exist_ok=True)
         self.output = bytearray()

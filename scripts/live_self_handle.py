@@ -98,6 +98,9 @@ class World:
             "CLAUDE_CONFIG_DIR": str(s / "claude-config"),
             "COPILOT_HOME": str(s / "home" / ".copilot"),
             "CHIEFOFSTAFF_UPDATE_CHECK": "0",
+            # Agents found on its PATH and where installers put them in its home, never in
+            # Homebrew's folder (this computer's own).
+            "CHIEFOFSTAFF_AGENT_DIRS": f"{s}/home/.local/bin",
             "LANG": "en_US.UTF-8",
             **more,
         }

@@ -823,7 +823,8 @@ def agents_where_installers_put(tmp_path, monkeypatch):
     its own, the system's folders (Homebrew's…) folders of the test's, no version manager's
     variable of the owner's. (its home, its system folders' root)"""
     for name in ("NVM_DIR", "FNM_DIR", "VOLTA_HOME", "ASDF_DATA_DIR", "MISE_DATA_DIR",
-                 "BUN_INSTALL", "PNPM_HOME", "NPM_CONFIG_PREFIX", "XDG_DATA_HOME"):  # fmt: skip
+                 "BUN_INSTALL", "PNPM_HOME", "NPM_CONFIG_PREFIX", "XDG_DATA_HOME",
+                 "CHIEFOFSTAFF_AGENT_DIRS"):  # fmt: skip
         monkeypatch.delenv(name, raising=False)
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)

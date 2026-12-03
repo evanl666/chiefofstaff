@@ -264,6 +264,8 @@ def stand_ins(root: Path) -> dict[str, str]:
         # Its models as Claude Code lists them to a worker (M9).
         "FAKE_CLAUDE_INIT": json.dumps({"models": CLAUDE_MODELS}),
         "CHIEFOFSTAFF_MIN_FREE_MEMORY": "0",
+        # Where the stand-in installer puts Codex, and never Homebrew's folder (the owner's).
+        "CHIEFOFSTAFF_AGENT_DIRS": str(home / ".local" / "bin"),
     }
     if (runtime := SDK_CACHE / FALLBACK_CLI).is_dir():
         env["COPILOT_CLI_EXTRACT_DIR"] = str(runtime)
