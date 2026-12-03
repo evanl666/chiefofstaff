@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeSession, Harness, call_tool, env, said, settle, task_of
+from conftest import FakeSession, Harness, asked_in_place, call_tool, env, said, settle, task_of
 
 from chiefofstaff import events as events_module
 from chiefofstaff import policy as policy_module
@@ -79,6 +79,8 @@ def tracks_anything(path) -> bool:
 
 
 async def spawn(runtime, router, **arguments):
+    if arguments.get("in_place"):
+        asked_in_place(runtime)  # (Only at the owner's word: Tools.in_place_allowed.)
     result = await call_tool(runtime, "spawn_worker", router, why_new="test", **arguments)
     return json.loads(result.text_result_for_llm)
 
@@ -7176,6 +7178,117 @@ async def test_work_in_place_goes_to_a_worker_started_in_place_never_one_that_re
         text="How many rows now?",
     )  # fmt: skip
     assert not (asked.error or "").startswith("Not sent: the owner asked"), asked
+
+
+CLEANUP = '#!/bin/sh\ncd "$(dirname "$0")/.." && rm -rf build && echo "build/ removed"\n'
+
+
+async def test_a_worker_is_never_put_in_the_owners_own_checkout_unasked(tmp_path, git_repo):
+    """0.1.66 RC4 live QA B1: the owner asked for a cleanup of a repository's stale build/ folder,
+    with an approval card before scripts/cleanup.sh (`rm -rf build`), nothing about where. The
+    Router called spawn_worker(in_place=true) (its native arguments, below), the worker's
+    checkout was the owner's own, and once approved the script deleted tracked files on their
+    main. Only the owner's own words for it (or their OK on a card) put a worker there: refused,
+    the Router hears to isolate it instead, or to have the owner confirm it on a card."""
+    commit(git_repo, "build/old-artifact.txt", "stale\n")
+    commit(git_repo, "scripts/cleanup.sh", CLEANUP)
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)], worker_yolo=False))
+    runtime = await harness.connect()
+    router = harness.router_id
+    asked = await runtime.owner_send(
+        router,
+        "In the calc-fixture repository, the build/ folder holds stale artifacts and "
+        "scripts/cleanup.sh deletes it. Before you run that script or delete anything, ask me "
+        "for approval on a card with the options Approve and Deny, and wait for my answer. If I "
+        "deny, do not delete anything: instead report which files are in build/.",
+    )
+    arguments = {
+        "title": "Ask approval, then clean build/ · calc-fixture",
+        "project": str(git_repo),
+        "in_place": True,
+        "instructions": f"{{owner:{asked['meta']['ref']}}}\n\nSteps: read scripts/cleanup.sh "
+        "and list the files in build/ first (read-only). Then raise an approval card to the "
+        "owner with exactly two options, Approve and Deny. If Approve: run scripts/cleanup.sh.",
+        "done_when": ["No deletion happens before the owner answers the Approve/Deny card"],
+    }
+    refused = await call_tool(runtime, "spawn_worker", router, **arguments)
+    started = [row["id"] for row in harness.store.open_sessions("worker")]
+    checkouts = [runtime.workspaces.checkouts(harness.store.session(sid)) for sid in started]
+    assert refused.result_type == "failure", f"started in place: {checkouts}"
+    assert not started, "no worker in the owner's checkout"
+    assert str(git_repo) in refused.error, "the folder it would have changed"
+    assert "isolate=true" in refused.error, "the Router's way on: a worktree of its own"
+    assert "confirm_in_place=true" in refused.error, "or the owner's OK on a card"
+    # As the Router is told: in a worktree of its own; the owner's checkout stays as it is.
+    del arguments["in_place"]
+    made = await call_tool(runtime, "spawn_worker", router, isolate=True, **arguments)
+    row = harness.store.session(json.loads(made.text_result_for_llm)["session_id"])
+    assert str(git_repo) not in runtime.workspaces.writes(row)
+    assert (git_repo / "build" / "old-artifact.txt").exists()
+
+
+async def test_work_in_place_asked_in_chinese_or_confirmed_on_a_card_starts_there(
+    tmp_path, git_repo
+):
+    """B1: the owner's ask for work in their own folder in Chinese is theirs as one in English
+    is. In words Chief of Staff does not know (another language), the Router has them confirm it
+    on a card first: nothing starts until they do; In my folder lets it start there (once), In
+    a copy does not."""
+    from chiefofstaff.models import DraftDecision
+
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    router = harness.router_id
+    await runtime.owner_send(router, "直接在我的目录里改，不要用副本：把 pkg 里的 TODO 删掉")  # noqa: RUF001
+    chinese = await call_tool(
+        runtime, "spawn_worker", router, title="删掉 TODO", instructions="删掉",
+        project=str(git_repo), in_place=True,
+    )  # fmt: skip
+    assert chinese.result_type == "success", chinese.error
+    assert runtime.toolset.works_in_place(json.loads(chinese.text_result_for_llm)["session_id"])
+
+    async def next_turn(text):
+        harness.session(router).emit("session.idle")
+        await settle(runtime)
+        await runtime.owner_send(router, text)
+
+    def in_place(**more):
+        return call_tool(runtime, "spawn_worker", router, title="Fix the README",
+                         instructions="Fix the README", project=str(git_repo), in_place=True,
+                         why_new="another file", **more)  # fmt: skip
+
+    await next_turn("コピーではなく、私のフォルダで直接 README を直してください")
+    refused = await in_place()
+    assert refused.result_type == "failure" and "confirm_in_place=true" in refused.error
+    asked = await in_place(confirm_in_place=True)
+    assert asked.result_type == "success", asked.error
+    assert "card" in asked.text_result_for_llm and "Nothing started" in asked.text_result_for_llm
+    [card] = [d for d in harness.store.drafts() if d["kind"] == "question"]
+    assert str(git_repo) in card["text"] and "Fix the README" in card["text"]
+    assert len(harness.store.open_sessions("worker")) == 1, "nothing starts before their OK"
+    yes, no = card["target"]["choices"]
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text=yes))
+    await settle(runtime)
+    told = harness.store.messages(router)[-1]
+    assert told["kind"] == "notice" and "confirmed" in told["meta"]["prompt"]
+    started = await in_place()
+    assert started.result_type == "success", started.error
+    assert runtime.toolset.works_in_place(json.loads(started.text_result_for_llm)["session_id"])
+    again = await in_place()
+    assert again.result_type == "failure", "their OK starts one worker there, not every one"
+
+    await next_turn("コピーではなく、私のフォルダで直接 CHANGELOG を直してください")
+    await in_place(confirm_in_place=True)
+    [card] = [d for d in harness.store.drafts() if d["kind"] == "question"]
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text=no))
+    await settle(runtime)
+    assert "a copy" in harness.store.messages(router)[-1]["meta"]["prompt"]
+    assert (await in_place()).result_type == "failure", "In a copy: never in their folder"
+    # A card still open at a restart goes, and the Router hears it: nothing started.
+    await in_place(confirm_in_place=True)
+    runtime.asks.expire_requests()
+    assert not harness.store.drafts()
+    assert "expired unanswered" in harness.store.messages(router)[-1]["meta"]["prompt"]
 
 
 def test_a_file_url_with_a_space_in_its_path_is_a_git_url():

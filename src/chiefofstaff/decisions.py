@@ -459,6 +459,9 @@ class Decisions:
                 # Its own words, shown on the card when they are not the card's (QA 0.1.61 Q3).
                 own = {} if same_words(question, target["question"]) else {"question": question}
                 target["askers"].append({**asker, **({"joined": True} if auto else {}), **own})
+                if folders := self.runtime.owners_folders(caller):
+                    known = target.get("owners_checkout") or []
+                    target["owners_checkout"] = list(dict.fromkeys([*known, *folders]))
                 self.bus.publish("draft", self.store.update_draft_target(card["id"], target))
             ledger.file(
                 "decision",
@@ -499,6 +502,9 @@ class Decisions:
                 "askers": [asker],
                 "precedents": [p["text"] for p in precedents],
             }
+            if folders := self.runtime.owners_folders(caller):
+                # Its asker changes the owner's own checkout: the card says so, and where (B1).
+                target["owners_checkout"] = folders
             if changes:
                 target |= {
                     "changes": changes["id"],

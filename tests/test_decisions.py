@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from conftest import Harness, call_tool, env, settle
 from test_round13_ui import BOARD
-from test_ui_text import run_js
+from test_ui_text import STATIC, run_js
 
-from chiefofstaff.models import DraftDecision
+from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.scripted import CallTool, Say, ScriptedBackend, Shell
 
 
@@ -1184,3 +1184,61 @@ async def test_a_routers_side_question_on_the_same_task_leaves_the_blocked_ask_o
     assert not runtime.asks.session_questions(sid), "answered: it leaves Needs you"
     assert runtime.tasks.get(task)["status"] == "running"
     assert "stays open" not in session.sent[-1]
+
+
+async def test_a_card_from_a_worker_in_the_owners_own_checkout_says_so(tmp_path, git_repo):
+    """0.1.66 RC4 live QA B1: a worker in the owner's own checkout asked "Delete build/ with
+    scripts/cleanup.sh?" on a card that said "The script runs `rm -rf build` in calc-fixture",
+    nothing of that folder being the owner's own checkout; Approve deleted tracked files there.
+    Each card such a worker asks the owner (a decision, its question on its task, a question
+    card) says it acts in their own checkout, with the folder."""
+    from test_round9_ui import module
+
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    router = harness.router_id
+    await runtime.owner_send(router, "Clean up build/ directly in my folder, no worktree.")
+    folder = str(git_repo.resolve())
+    workers = [
+        (await spawn(runtime, router, title, project=str(git_repo), in_place=True,
+                     why_new="test"))["session_id"]
+        for title in ("Clean up build/ · repo", "Clean up dist/ · repo", "Clean up logs/ · repo")
+    ]  # fmt: skip
+    await call_tool(
+        runtime, "ask_decision", workers[0], question="Delete build/ with scripts/cleanup.sh?",
+        why="The script runs `rm -rf build` in calc-fixture.",
+        options=[{"choice": "Approve", "effect": "Runs scripts/cleanup.sh; build/ is deleted"},
+                 {"choice": "Deny", "effect": "Nothing is deleted"}],
+        recommendation="Approve: the artifacts are stale",
+    )  # fmt: skip
+    [decision] = [d for d in harness.store.drafts() if d["kind"] == "decision"]
+    assert decision["target"]["owners_checkout"] == [folder]
+    await call_tool(runtime, "report", workers[1], status="question",
+                    summary="Delete dist/ now?", options=["Delete it", "Keep it"])  # fmt: skip
+    [question] = runtime.asks.session_questions(workers[1])
+    assert question["owners_checkout"] == [folder]
+    view = runtime.task_actions.view(runtime.tasks.current(workers[1]))
+    assert view["question"]["owners_checkout"] == [folder]
+    asking = asyncio.ensure_future(
+        runtime.asks.on_user_input(
+            {"question": "Delete logs/?", "choices": ["Yes", "No"]}, {"sessionId": workers[2]}
+        )
+    )
+    await settle(runtime)
+    [card] = [d for d in harness.store.drafts() if d["kind"] == "question"]
+    assert card["target"]["owners_checkout"] == [folder]
+    found = run_js(
+        module("drafts.js")
+        + f"const k = await import({json.dumps((STATIC / 'tasks.js').as_uri())});\n"
+        + "const text = (node) => typeof node === 'string' ? node"
+        " : node.textContent + node.children.map(text).join('');\n"
+        + "s.state.snapshot = { sessions: [], tasks: [], drafts: [] };\n"
+        f"const decision = m.draftCard({json.dumps(decision)});\n"
+        f"const card = m.draftCard({json.dumps(card)});\n"
+        f"const parts = k.questionParts({json.dumps(view['question'])}, () => {{}});\n"
+        "return [text(decision), text(card), parts.map(text).join(' ')];"
+    )
+    for shown in found:
+        assert f"Acts in your own checkout, not a copy: {folder}" in shown, shown
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="No"))
+    await asking

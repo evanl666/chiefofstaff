@@ -5866,8 +5866,11 @@ class TaskActions:
                         {"updated_at": question["updated_at"]} if question.get("updated_at") else {}
                     ),
                     # Asked on a card nobody answered in time: its worker went on without it.
+                    # Asked by a worker in the owner's own checkout: where (B1).
                     **{
-                        key: question[key] for key in ("went_on", "moved_from") if question.get(key)
+                        key: question[key]
+                        for key in ("went_on", "moved_from", "owners_checkout")
+                        if question.get(key)
                     },
                 }
         return None

@@ -141,8 +141,14 @@ class SpawnWorker(BaseModel):
     in_place: bool = Field(
         default=False,
         description="Only when the owner asks in so many words for the work to be done directly "
-        "in their own project folder (no worktree): the worker may change files there. "
-        "Otherwise a worker given the folder only reads it",
+        "in their own project folder (no worktree, not a copy): the worker may change files "
+        "there. Otherwise a worker given the folder only reads it",
+    )
+    confirm_in_place: bool = Field(
+        default=False,
+        description="With in_place, only when spawn_worker refused it although the owner did ask "
+        "for the work in their own folder (in words it does not know, another language): they "
+        "confirm it on a card first, and nothing starts until they do",
     )
     more_projects: list[str] = Field(
         default_factory=list,
@@ -264,14 +270,49 @@ ACK_CJK = re.compile(
 # Chinese, Japanese or Korean writing.
 CJK_TEXT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 # The owner asking for work done directly in their own folder (in place, not a copy): only a
-# worker started for it with in_place=true can (one they have works in a copy, or reads it).
+# worker started for it with in_place=true can (one they have works in a copy, or reads it). In
+# English or Chinese (直接在我的目录里改, 原地修改); words it does not know (another language) are
+# confirmed on a card (spawn_worker confirm_in_place).
 IN_PLACE_ASK = re.compile(
     r"\bdirectly in (?:my|our|the|your|their) (?:own )?(?:project )?"
     r"(?:folder|checkout|repo|repository|project|directory|tree)\b"
     r"|\b(?:work|working|change|edit|do (?:it|this|that|the work))(?: it)? in[- ]place\b"
-    r"|\bnot (?:in )?a copy\b|\b(?:no|without a) worktree\b",
+    r"|直接在(?:我|我们|你|您)?(?:自己)?的?(?:本地)?(?:项目|代码)?"
+    r"(?:目录|文件夹|仓库|代码库|项目|工作区|工作目录|checkout|repo)"
+    r"|在原(?:来的?)?(?:目录|文件夹|仓库|项目)|(?:原地|就地)(?:修改|改|操作|进行|做|执行|处理)",
     re.IGNORECASE,
 )
+# The same asked as what not to use: a copy, a worktree ("not a copy", 不要用副本, 不用 worktree).
+NO_COPY_ASK = re.compile(
+    r"\bnot (?:in )?a copy\b|\b(?:no|without a) worktree\b"
+    r"|\b(?:don't|do not|never) (?:use|make|create) (?:a )?(?:copy|worktree)\b"
+    r"|(?:不要|别|不用|无需|不需要)(?:再)?(?:用|建|开|创建|新建|使用|做)?(?:一个)?\s*"
+    r"(?:副本|复制品|worktree|工作树)",
+    re.IGNORECASE,
+)
+# Words before such an ask that turn it around ("don't work directly in my folder", 不要直接在…).
+IN_PLACE_NOT = re.compile(
+    r"(?:\b(?:not|don't|do not|never|no need to|rather than|instead of)\b[\w ]{0,20}"
+    r"|(?:不要|别|不|勿|不能|不用|无需|不需要|而不是)\s*)$",
+    re.IGNORECASE,
+)
+
+
+def asks_in_place(text: str) -> bool:
+    """Whether the owner's words ask for work done directly in their own folder (not a copy)."""
+    if NO_COPY_ASK.search(text):
+        return True
+    return any(
+        not IN_PLACE_NOT.search(text[max(0, found.start() - 24) : found.start()])
+        for found in IN_PLACE_ASK.finditer(text)
+    )
+
+
+# The owner's choices on the card that confirms work in their own folder (confirm_in_place), and
+# how long their yes stands for the Router's next spawn_worker of it.
+IN_PLACE_YES = "In my folder"
+IN_PLACE_NO = "In a copy"
+IN_PLACE_MINUTES = 30
 
 
 def acknowledgement(text: str) -> bool:
@@ -1880,7 +1921,7 @@ class Tools:
         """spawn_worker with `shepherd`: the new task keeps that PR moving (as Hand to a
         worker does), when it is the owner's own and eligible."""
         result = await self.t_spawn_worker(params, caller)
-        if not (kept := (getattr(params, "shepherd", "") or "").strip()):
+        if not (kept := (getattr(params, "shepherd", "") or "").strip()) or "asked" in result:
             return result
         if "task_id" not in result:
             # A Compare: a task on each agent, each in a worktree of its own.
@@ -2119,6 +2160,7 @@ class Tools:
         instead: str = "",
         fork: Second | None = None,
         request: str | None = None,
+        in_place_asked: bool = False,
     ):
         """`untrusted`: a helper that reads untrusted content (the connector) runs as a worker
         that reads Slack does, whether or not Slack is connected. `agent`: the one the owner
@@ -2126,8 +2168,20 @@ class Tools:
         adds then (" on Copilot instead"). `fork`: a second worker of another (forks.py), on its
         agent: the session it runs on (a fork of that worker's, or a new one with a brief).
         `request`: the owner request a replay was asked in (its record's; "" for none), never
-        the turn running now; left out, this Router tool call's own (TURN_REQUEST)."""
+        the turn running now; left out, this Router tool call's own (TURN_REQUEST).
+        `in_place_asked`: a replay of one whose in_place the owner asked for when it was made
+        (in_place_allowed then)."""
         self.caller(caller, ROUTER)
+        if (
+            params.in_place
+            and not params.isolate  # (Both: refused below, as they exclude each other.)
+            and not special
+            and not in_place_asked
+            and (asked := self.in_place_allowed(params, caller))
+        ):
+            # Never in the owner's own checkout but at their word (0.1.66 live QA B1): checked
+            # first, before a second worker or a card stands for it. Asked on a card: said so.
+            return asked
         replay = request is not None
         request = "" if special else self.request_of(request)
         if not request and not special and not replay:
@@ -2206,9 +2260,9 @@ class Tools:
                 if named and named != agents.COPILOT:
                     # Never started on another: the owner chooses (their card's actions). The
                     # card says why: the Router does not say it again.
-                    self.runtime.agent_refused_card(
-                        named, str(exc), params.model_dump(), request=request
-                    )
+                    # (Its in_place, if any, was the owner's ask: a replay need not ask.)
+                    kept = params.model_dump() | {"in_place_checked": params.in_place}
+                    self.runtime.agent_refused_card(named, str(exc), kept, request=request)
                     instead = agents.display(self.runtime.instead_of(named))
                     status = agents.status_of(named, str(exc))["status"]
                     can = (
@@ -2320,6 +2374,8 @@ class Tools:
         if params.in_place:
             # The owner asked for it: their folder is its to change (see Workspaces.writes).
             checkouts = [{**c, "in_place": True} if c.get("shared") else c for c in checkouts]
+            for folder in self.in_place_folders(params):
+                self.store.delete(f"inplace:{folder}")  # Their OK on a card: for this one.
         # It starts in its main checkout; the workspace around it is all its own.
         cwd = checkouts[0]["path"] if checkouts else str(workspace)
         branch = checkouts[0]["branch"] if checkouts else ""
@@ -2799,7 +2855,7 @@ class Tools:
         if (
             target["role"] == WORKER
             and params.task in {"new", "continue"}
-            and IN_PLACE_ASK.search(self.runtime.owner_words_now())
+            and asks_in_place(self.runtime.owner_words_now())
             and not self.works_in_place(target["id"])
         ):
             # A worker given the owner's folder to read, or one in a copy, cannot do it (live
@@ -4149,6 +4205,103 @@ class Tools:
         elif task["progress"]:
             brief["progress"] = task["progress"][:300]
         return brief
+
+    def in_place_allowed(self, params: SpawnWorker, caller: str) -> dict | None:
+        """None when the owner's words for this request ask for the work in their own folder,
+        or they confirmed it on a card: a worker may start there. Else, with confirm_in_place,
+        a card asks them (what the Router hears); without, it is refused with what to do."""
+        folders = self.in_place_folders(params)
+        if (
+            not folders
+            or asks_in_place(self.runtime.owner_words_now())
+            or self.in_place_granted(folders)
+        ):
+            return None
+        if getattr(params, "confirm_in_place", False):
+            return self.confirm_in_place(caller, params, folders)
+        raise ValueError(
+            "Not started: in_place puts the worker in the owner's own checkout "
+            f"({', '.join(folders)}), where it changes their files directly, and nothing the "
+            "owner wrote for this asks for that. Start it with isolate=true instead (a worktree "
+            "of its own, for any change: their checkout stays as it is), or with neither to only "
+            "read their folder. Only if the owner did ask in so many words for the work to be "
+            "done directly in their own folder (in words not known here, another language), call "
+            "spawn_worker again with in_place=true and confirm_in_place=true: they confirm it on "
+            "a card first."
+        )
+
+    def in_place_folders(self, params: SpawnWorker) -> list[str]:
+        """The owner's own folders a worker started in place would change."""
+        projects = self.workspaces.projects()
+        named = dict.fromkeys(name for name in [params.project, *params.more_projects] if name)
+        return [str(resolve_project(name, projects)) for name in named]
+
+    def in_place_granted(self, folders: list[str]) -> bool:
+        """Whether the owner confirmed on a card, a short while ago, that a worker works in
+        these folders of theirs (one worker: taken as it starts)."""
+        stamps = [self.store.get(f"inplace:{folder}") or "" for folder in folders]
+        return all(stamp and ago_minutes(stamp) <= IN_PLACE_MINUTES for stamp in stamps)
+
+    def confirm_in_place(self, caller: str, params: SpawnWorker, folders: list[str]) -> dict:
+        """The owner asked for work in their own folder in words not known here: their card says
+        where and what, and nothing starts until they answer (In my folder, In a copy)."""
+        title = deliverable_title(params.title)
+        where = ", ".join(folders)
+        draft = self.runtime.asks.offer(
+            caller,
+            "question",
+            {
+                "choices": [IN_PLACE_YES, IN_PLACE_NO],
+                "allow_freeform": False,
+                "owners_checkout": folders,
+                "in_place": {"title": title},
+            },
+            f"Work directly in your own checkout, not a copy? “{title}” would change files in "
+            f"{where} itself.",
+            lambda result: self.in_place_answered(caller, title, folders, result),
+            title="Your own folder?",
+        )
+        return {
+            "asked": draft["id"],
+            "note": f"Nothing started yet: asked the owner on a card ({draft['id']}) to confirm "
+            f"that “{title}” works directly in their own folder ({where}). Their answer reaches "
+            "you as a draft-outcome message: start it then as it says. Tell them it waits for "
+            "their OK on the card.",
+        }
+
+    async def in_place_answered(self, router: str, title: str, folders: list[str], result: dict):
+        """The owner's answer on the card that asked whether a worker works in their own folder:
+        In my folder lets the Router start one there (once, for a while); In a copy, or no
+        answer, never there."""
+        answer = str((result or {}).get("answer") or "")
+        where = ", ".join(folders)
+        if answer == IN_PLACE_YES:
+            for folder in folders:
+                self.store.set(f"inplace:{folder}", now())
+            text = (
+                f"The owner confirmed on the card that “{title}” works directly in their own "
+                f"folder ({where}). Call spawn_worker for it again now with in_place=true (the "
+                "same title and instructions): it starts there."
+            )
+            shown = f"You confirmed: “{title}” works in your own folder, {where}."
+        elif answer == IN_PLACE_NO:
+            text = (
+                f"The owner chose a copy on the card: start “{title}” with isolate=true (a "
+                "worktree of its own), never in their own folder."
+            )
+            shown = f"You chose a copy for “{title}”: your folder stays as it is."
+        else:
+            text = (
+                f"The owner did not confirm on the card that “{title}” works in their own folder: "
+                "nothing started. Start it with isolate=true, or ask them how they want it done."
+            )
+            shown = f"Not in your own folder: “{title}” did not start there."
+        try:
+            await self.delivery.deliver(
+                router, wrap("system", "draft-outcome", text), kind="notice", display=shown
+            )
+        except Exception:
+            logger.warning("Could not tell the Router the owner's in-place answer.", exc_info=True)
 
     def works_in_place(self, session_id: str, project: str = "") -> bool:
         """Whether a worker was started to change the owner's own folder itself (in_place): in

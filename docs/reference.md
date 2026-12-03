@@ -550,8 +550,12 @@ You set one **code folder**: where your repositories live, like `~/workspace`.
   it is told which). On Windows, PowerShell and cmd lines are read the same way. A worker in its
   own worktree can't write in the checkout it came from either; a build or test it runs there runs
   in such a copy, on your files as they are.
-- **Working in place.** Ask in so many words for the work to be done in your folder (no worktree)
-  and a worker started for it may change it.
+- **Working in place.** A worker starts in your own folder (no worktree), and may change it, only
+  when you ask in so many words for the work to be done there (*directly in my folder*, *in
+  place*, *not a copy*, *no worktree*; in Chinese *直接在我的目录里改*, *原地修改*, *不要用副本*).
+  Asked in other words, such as another language, you confirm it on a card first (*In my folder*
+  or *In a copy*); otherwise the worker gets a worktree of its own. Each decision or question such
+  a worker asks you says *Acts in your own checkout, not a copy* and names the folder.
 - **Follow-ups** go to the same worker and folder. When a worker closes, its worktrees are removed
   if they hold nothing uncommitted (branches stay); reopening brings them back. A worktree with
   ignored files you may want (an edited `.env`, a report) is kept, its build output deleted (see

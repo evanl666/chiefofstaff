@@ -525,6 +525,12 @@ async def settle(runtime: Runtime):
             await asyncio.gather(*list(runtime.jobs), return_exceptions=True)
 
 
+def asked_in_place(runtime: Runtime, words: str = "Do it directly in my folder, no worktree."):
+    """The owner's words to the Router in its turn, asking for the work in their own folder: what
+    lets spawn_worker(in_place) start a worker there (Tools.in_place_allowed)."""
+    runtime.add_message(runtime.router_id(), "owner", words)
+
+
 async def call_tool(runtime: Runtime, name: str, caller: str, **arguments):
     return await runtime.tools[name].handler(
         ToolInvocation(session_id=caller, tool_call_id="t1", tool_name=name, arguments=arguments)

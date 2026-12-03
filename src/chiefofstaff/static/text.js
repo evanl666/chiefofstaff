@@ -263,6 +263,9 @@ export function linkLabel(url) {
   const plain = url.replace(/^https?:\/\/(www\.)?/, "");
   return plain.length > 64 ? `${plain.slice(0, 61)}…` : plain;
 }
+// A card a worker asks the owner on while it works in their own checkout (spawn_worker
+// in_place): it says so, and where, whole ("" for any other).
+export const ownersCheckoutText = (folders) => (folders?.length ? `Acts in your own checkout, not a copy: ${folders.join(", ")}` : "");
 export function displayPath(full) {
   const data = state.snapshot?.data_directory;
   const home = state.snapshot?.home;

@@ -655,3 +655,19 @@ async def test_the_scripted_backends_fork_has_what_came_before_the_turn_in_progr
     forked = await backend.fork_session("s1", "fork")
     assert backend.histories[forked] == [("user", "remember BLUEBIRD"), ("assistant", "ok")]
     await session.disconnect()
+
+
+async def test_a_second_worker_is_not_put_in_the_owners_own_checkout_unasked(tmp_path):
+    """0.1.66 RC4 live QA B1, by another way: spawn_worker(fork_of) with in_place puts the second
+    worker in the owner's own checkout only when they asked for that, as spawn_worker does."""
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)]))
+    runtime = await harness.connect()
+    source = await finished(runtime, harness, "Read the spec", project=str(api), isolate=True)
+    await runtime.owner_send(harness.router_id, "A new worker for this: delete api's stale build/")
+    result = await spawn_from(runtime, harness, "Delete build/ · api",
+                              instructions="Delete build/.", why_new="“a new worker for this”",
+                              fork_of=source, project=str(api), in_place=True)  # fmt: skip
+    assert isinstance(result, str) and result.startswith("Error: Not started"), result
+    assert "isolate=true" in result and not harness.client.forks
+    assert [row["id"] for row in harness.store.open_sessions("worker")] == [source]

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from conftest import Harness, call_tool, settle
+from conftest import Harness, asked_in_place, call_tool, settle
 from test_round7_split import based, commit, published, receipts, run, shell, spawn
 
 from chiefofstaff.models import Settings
@@ -408,6 +408,7 @@ async def test_a_worker_the_owner_asked_to_work_in_their_folder_can_write_there(
     assert refused.result_type == "failure" and "exclude each other" in (
         refused.text_result_for_llm
     )
+    asked_in_place(runtime, "work directly in my project folder (no worktree, no commit)")
     info = await spawn(runtime, harness.router_id, title="Shout Fn", instructions="append shout",
                        project=str(app), in_place=True)  # fmt: skip
     row = harness.store.session(info["session_id"])

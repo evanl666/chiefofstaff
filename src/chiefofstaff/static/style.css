@@ -2561,6 +2561,8 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .card.question-card .asked { margin-left: 0; }
 .card .asked .q-text { font-size: var(--body); color: var(--text); max-height: 9em; overflow-y: auto; overflow-wrap: anywhere; }
 .card .asked :is(.q-why, .q-next) { overflow-wrap: anywhere; }
+/* A card from a worker that changes the owner's own checkout says so, with the folder. */
+.card .owners-checkout { color: var(--amber); font-size: var(--small); font-weight: 600; overflow-wrap: anywhere; }
 .card .asked .q-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .card .asked .q-option { min-height: 28px; max-width: 100%; white-space: normal; text-align: left; }
 .card .asked .error:empty { display: none; }

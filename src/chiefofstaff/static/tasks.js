@@ -2,7 +2,7 @@
 
 import { api, boxed, el, foldable, FRESH_START, freshButton, moreMenu, once, startFresh, submits, toast } from "./dom.js";
 import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
-import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
+import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, ownersCheckoutText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
 import { openFile } from "./files.js";
 import { byId, closedWorkers, DELIVERY_WORDS, forkOrigin, keepOverRead, latestDelivery, loadState, ownerQuestions, pendingDrafts, sessions, state, tasks } from "./state.js";
@@ -389,6 +389,8 @@ export function questionParts(question, answer) {
     question.updated_at ? el("div", { class: "q-updated", text: `Updated ${clock(question.updated_at)}` }) : "",
     question.went_on ? el("div", { class: "q-went-on", text: `It went on without your answer; a reply still reaches it${movedFrom}.` }) : "",
     question.why ? el("div", { class: "q-why" }, el("span", { class: "muted", text: "Why: " }), question.why) : "",
+    // Asked by a worker that changes the owner's own checkout: said, with the folder.
+    ownersCheckoutText(question.owners_checkout) ? el("div", { class: "owners-checkout", text: ownersCheckoutText(question.owners_checkout) }) : "",
     options.length ? el("div", { class: "q-options", role: "group", "aria-label": "Answers it offers" }, ...options.map((option) => el("button", { type: "button", class: "secondary q-option", text: option, "data-tip": `Answer “${option}”`, onclick: () => answer(option) }))) : "",
     question.next ? el("div", { class: "q-next" }, el("span", { class: "muted", text: "Then: " }), question.next) : "",
   ].filter(Boolean);

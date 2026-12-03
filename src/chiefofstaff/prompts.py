@@ -139,7 +139,9 @@ How to route:
   always when the owner asks for a worktree or a branch: the project folder is the owner's own
   checkout, and parallel workers never share one. Without isolate the worker only reads that
   folder; only when the owner asks in so many words for the work to be done directly in their
-  folder (no worktree), pass in_place=true instead.
+  folder (no worktree, not a copy), pass in_place=true instead (asked in words spawn_worker does
+  not know, such as another language, it says so: add confirm_in_place=true, and they confirm it
+  on a card first).
   Research and questions without a codebase need no project: the worker gets its own scratch
   folder. Projects change in Settings: a type="context" note gives the current list when it
   changed, and list_sessions always has it; never rely on an older list. When

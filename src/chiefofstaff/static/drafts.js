@@ -3,7 +3,7 @@
 // leaves as soon as the owner acts, and comes back with the reason if that did not work.
 
 import { api, el, moreMenu, once, submits, toast, withoutBidi } from "./dom.js";
-import { clipWords, clock, codeHtml, displayPath, inlineHtml, markdown, slackText } from "./text.js";
+import { clipWords, clock, codeHtml, displayPath, inlineHtml, markdown, ownersCheckoutText, slackText } from "./text.js";
 import { applyDraft, finalText, pendingDrafts, state } from "./state.js";
 import { select } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
@@ -15,6 +15,8 @@ import { earlierLine } from "./autopilot.js";
 function card(draft, className, label, ...content) {
   return el("div", { class: `card draft ${className}`.trim(), "data-id": draft.id, "data-session": draft.session_id || undefined }, el("div", { class: "head" }, el("span", { class: "label" }, label)), ...content);
 }
+// Asked by a worker that changes the owner's own checkout: said on its card, with the folder.
+const ownersCheckout = (target) => (ownersCheckoutText(target?.owners_checkout) ? el("div", { class: "owners-checkout", text: ownersCheckoutText(target.owners_checkout) }) : null);
 // A text box as tall as its text, up to `max` lines; it grows as the owner writes.
 export function fitting(text, { label = "", max = 12 } = {}) {
   const box = el("textarea", { rows: 1, "aria-label": label || undefined });
@@ -216,7 +218,7 @@ function requestCard(draft) {
   const target = draft.target;
   const error = el("span", { class: "error" });
   const label = draft.kind === "form" && draft.target?.watch ? "New watch" : REQUEST_LABELS[draft.kind];
-  const node = card(draft, `request ${draft.kind}`, label, el("div", { class: "body markdown", html: markdown(draft.text) }));
+  const node = card(draft, `request ${draft.kind}`, label, el("div", { class: "body markdown", html: markdown(draft.text) }), ownersCheckout(target));
   const decide = decider(draft, node, error);
   const decline = (text) => ({ text, onclick: () => decide({ action: "reject" }, "Declined.") });
   const link = (url, text) => (/^https?:\/\//.test(url) ? el("a", { class: "button", href: url, target: "_blank", rel: "noreferrer", text }) : null);
@@ -359,6 +361,7 @@ function decisionCard(draft) {
     fold.part(el("div", { class: "question" }), target.question, 300, inlineHtml),
     ...also.map((asker) => el("div", { class: "asked-also" }, taskLink(asker), " asked: ", fold.part(el("span", { class: "said" }), `“${asker.question}”`, 200, inlineHtml))),
     target.why && !answered ? fold.part(el("div", { class: "why" }), target.why, 400, inlineHtml) : null,
+    ownersCheckout(target),
   );
   // Asked again by its worker with what it found since: the same card, saying when.
   if (target.updated_at) node.querySelector(":scope > .head").append(el("span", { class: "updated", text: `updated ${clock(target.updated_at)}` }));

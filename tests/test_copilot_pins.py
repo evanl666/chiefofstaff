@@ -324,16 +324,17 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
         "191b56edb83b3a16d25742a53b3a83a1af3d0f2f178d0ce510c61cdf892b3c3f",
     ),
     # Busy workers, timed check-backs, Slack approval and the default Pull requests rule.
+    # 0.1.66 (live QA B1): in_place only at the owner's word, confirm_in_place otherwise.
     "router with Slack, created": (
-        32863,
-        "c710875111397bd04e9adb921b17a73984d81ebc1dff5c99f4e58cafe5d8ac37",
+        33027,
+        "88e3dd5a71e80454b0b1d617c58b3db0db24e27c60cedf199691dbfc9c3b4720",
     ),
     "router with Slack, resumed": (
-        32827,
-        "b2890462a31df2fa853fbbd9c14516d713453a519b1e4d6f74a47e81e591388c",
+        32991,
+        "54ee529c48eac2c56847afc3fc007b692195ec76acd7ccf0c0abb4dc485550ad",
     ),
-    "router, created": (32863, "c169624eadfa202950e734d2e5d7e315ec878195894d6c61a67ba72a4c034fc6"),
-    "router, resumed": (32827, "f07344ac9b5218cd7a0f81dea99f357d189f6dec843f3dfe674cfa9018413f86"),
+    "router, created": (33027, "8ac6542b576bee4c59d0cec3bb3b9e8dc9b789d16fa7b5746ae8728c947f79d7"),
+    "router, resumed": (32991, "1dafa25b4ab02c463c68fdb0b99b448d674f8ebf7782fd2773df31ca43ed4782"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
@@ -457,8 +458,9 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
         659,
         "5d94cdef48c7ace23d40cd0facfeffbdcef3b3c47a28038c44833d4f0493fbf2",
     ),
-    # Its Slack ack goes out immediately only in the owner's own thread.
-    "spawn_worker": (7171, "54a3cdceb2d8ee1d08f582386487b29ac67f1bee8ad86b87bd853e8e0a2d22c8"),
+    # Its Slack ack goes out immediately only in the owner's own thread. 0.1.66 (live QA B1):
+    # in_place only at the owner's word; confirm_in_place has them confirm it on a card.
+    "spawn_worker": (7535, "fcd5594ebb054e9f68aba4ac9d32a510f6e54bd190344f57834a6ab6fae5d86d"),
     "split_task": (752, "6501cb51d7f895cb168b16561e04a5a95f226d8eef72f6efe38ab3113a89233d"),
     "stop_following": (1066, "dc8a7dfa8d265d7c10a47e6ccc054bb3a490074a3dcff0e3ce206c39baa51987"),
     "stop_worker": (697, "f0f6bbf65ce2804ce4434cbff704516cc9feb28227982e9289ff3afe66320d9f"),

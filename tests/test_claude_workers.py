@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from agent_paths import without_agents
 from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_once
-from conftest import Harness, call_tool, settle
+from conftest import Harness, asked_in_place, call_tool, settle
 from copilot.tools import ToolInvocation
 from test_floor_branches import remote_branches, teammate_repo
 
@@ -1612,6 +1612,7 @@ async def test_a_folder_handed_to_an_unsandboxed_claude_worker_is_kept_as_handed
     try:
         await saved(runtime, {"claude": {"enabled": True}})
         await runtime.connect_agent("claude")
+        asked_in_place(runtime, "With Claude, do it directly in my folder, no worktree.")
         result = await spawn_on(
             harness, runtime, title="Feature", agent="claude", project=str(app), in_place=True,
             instructions="Report done: made",

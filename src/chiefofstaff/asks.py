@@ -283,6 +283,8 @@ class Asks:
         }
         if about_draft:
             question["about_draft"] = True
+        if folders := self.runtime.owners_folders(session_id):
+            question["owners_checkout"] = folders  # What it asks acts in the owner's own.
         if before and not before.get("went_on"):
             changed = any(question[k] != before.get(k) for k in ("text", "why", "options", "next"))
             question["at"] = before.get("at") or question["at"]
@@ -807,6 +809,24 @@ class Asks:
                     kind="notice",
                     display=f"Watch not added (its card expired at a restart): {what}"[:300],
                 )
+        # So does one that asked the owner whether a worker works in their own folder
+        # (Tools.confirm_in_place): nothing started; it may ask again.
+        for draft in self.store.drafts():
+            if draft["kind"] == "question" and (asked := draft["target"].get("in_place")):
+                title = asked.get("title") or "the task"
+                text = (
+                    f"Your card {draft['id']} asking the owner to confirm work in their own "
+                    f"folder for “{title}” expired unanswered: Chief of Staff restarted. Nothing "
+                    "started there; ask again with confirm_in_place if it is still wanted, or "
+                    "start it with isolate=true."
+                )
+                self.delivery.hold(
+                    draft["session_id"],
+                    wrap("system", "draft-outcome", text),
+                    kind="notice",
+                    display=f"Not started in your own folder (its card expired at a restart): "
+                    f"{title}"[:300],
+                )
         kinds = ",".join(f"'{kind}'" for kind in sorted(REQUEST_KINDS))  # Constant SQL.
         self.store.execute(
             f"UPDATE drafts SET status='expired', outcome=?, resolved_at=? "  # noqa: S608
@@ -1016,6 +1036,8 @@ class Asks:
             "allow_freeform": request.get("allowFreeform", True) is not False,
         }
         row = self.store.find_session(session_id)
+        if folders := self.runtime.owners_folders(session_id):
+            target["owners_checkout"] = folders  # Its card says it acts in the owner's own.
         if row and row["role"] == "worker":
             # The task it asks on: where its question stays if nobody answers in time.
             task = self.runtime.at_work(session_id)

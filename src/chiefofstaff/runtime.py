@@ -3458,6 +3458,14 @@ class Runtime:
             if message["kind"] == "owner" and not (message["meta"] or {}).get("to")
         )
 
+    def owners_folders(self, session_id: str) -> list[str]:
+        """The owner's own folders a worker changes in place (spawn_worker in_place, at their
+        word): every card it asks them on says it acts there, not in a copy."""
+        row = self.store.find_session(session_id)
+        if not row or row["role"] != WORKER:
+            return []
+        return [c["path"] for c in self.workspaces.checkouts(row) if c.get("in_place")]
+
     def owner_messages_in(self, content: str) -> list[dict]:
         """The owner's messages to the Router a message it received brought (by the ref each
         carries), oldest first."""
@@ -5837,6 +5845,7 @@ class Runtime:
                     agent=agent,
                     instead=f" on {name}: {after}",
                     request=found.get("request", ""),
+                    in_place_asked=bool(found["params"].get("in_place_checked")),
                 )
         except ValueError as exc:
             # Refused again: its new card says why (spawn_worker's, message_session's).
@@ -5956,6 +5965,7 @@ class Runtime:
             agent=instead,
             instead=f" on {agents.display(instead)} instead",
             request=found.get("request", ""),
+            in_place_asked=bool(found["params"].get("in_place_checked")),
         )
         return {}
 
