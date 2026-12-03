@@ -1337,7 +1337,8 @@ class Runtime:
             text += f" ({why})" if why else ""
             text += f"; it runs {running} as before."
             self.updating = {
-                "to": wanted, "state": "failed",
+                "to": wanted,
+                "state": "failed",
                 "error": why or f"Still running {running}. Check your installer's version pin.",
             }
             self.publish_state()

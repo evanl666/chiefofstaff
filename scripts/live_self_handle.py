@@ -374,13 +374,24 @@ async def s5(world: World, browser, port: int):
     world.run(str(world.venv / "bin" / "pip"), "download", "--only-binary=:all:", "--dest",
               str(wheels), str(next((world.s / "dist-a").glob("*.whl"))))  # fmt: skip
     uv = {
-        "UV_TOOL_DIR": str(tools), "UV_TOOL_BIN_DIR": str(bin_dir), "UV_NO_INDEX": "1",
-        "UV_OFFLINE": "1", "UV_FIND_LINKS": str(wheels), "UV_NO_CONFIG": "1",
+        "UV_TOOL_DIR": str(tools),
+        "UV_TOOL_BIN_DIR": str(bin_dir),
+        "UV_NO_INDEX": "1",
+        "UV_OFFLINE": "1",
+        "UV_FIND_LINKS": str(wheels),
+        "UV_NO_CONFIG": "1",
     }
     world.run(UV, "tool", "install", "--python", sys.executable, f"chiefofstaff=={OURS}", **uv)
     await restarted_updated(
-        world, browser, [str(bin_dir / "chiefofstaff")],
-        tools / "chiefofstaff" / "bin" / "python", world.s / "data-s5", port, "s5", str(path), **uv,
+        world,
+        browser,
+        [str(bin_dir / "chiefofstaff")],
+        tools / "chiefofstaff" / "bin" / "python",
+        world.s / "data-s5",
+        port,
+        "s5",
+        str(path),
+        **uv,
     )
 
 

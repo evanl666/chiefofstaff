@@ -625,13 +625,25 @@ find-links = ["file:///my/wheels"]
 """
     receipt.write_text(original)
     plan = uv_tool.upgrade("uv", prefix, "0.1.63", "0.1.65")
-    assert plan.argv == ["uv", "tool", "install", "chiefofstaff[claude]==0.1.65", "--with=other<2",
-                         "--constraints", "-", "--python=3.12", "--find-links=file:///my/wheels"]
+    assert plan.argv == [
+        "uv",
+        "tool",
+        "install",
+        "chiefofstaff[claude]==0.1.65",
+        "--with=other<2",
+        "--constraints",
+        "-",
+        "--python=3.12",
+        "--find-links=file:///my/wheels",
+    ]
     assert (plan.constraints, plan.bin_dir) == ("dep==1", "/my/bin")
     # Don't replace a deliberate range just because the advertised release is outside it.
     receipt.write_text(original.replace("==0.1.63", "<0.1.65"))
     assert uv_tool.upgrade("uv", prefix, "0.1.63", "0.1.65").argv == [
-        "uv", "tool", "upgrade", "chiefofstaff==0.1.65"
+        "uv",
+        "tool",
+        "upgrade",
+        "chiefofstaff==0.1.65",
     ]
     # A custom index the reinstall cannot reproduce is never silently lost.
     receipt.write_text(original + 'default-index = "https://example.invalid/simple"\n')

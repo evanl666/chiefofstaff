@@ -24,6 +24,8 @@
   again. Sessions already running stay on their checked build.
 - On Home or in a worker's **⋯** menu, *Conversation width* can widen the chat or fill the
   available space. This browser remembers the choice.
+- **Update and restart** now updates a `uv tool` install pinned to an exact release. It installs
+  the version shown in the sidebar instead of restarting on the old version with the same notice.
 - The daily compatibility workflow now also runs the app's checks against the newest Codex
   and Claude Code CLIs on macOS and Linux, using local test responses without accounts.
 

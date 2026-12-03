@@ -185,8 +185,14 @@ def restart_into(launch: Launch, token: str, directory: Path):
             elif keep and not claude_setup.kept_through_upgrade():
                 # If uv kept an explicitly requested SDK, its version is the owner's choice.
                 # Otherwise restore the new release's extra, respecting the replayed constraints.
-                restore = [install.argv[0], "pip", "install", "--python", sys.executable,
-                           claude_setup.requirement()]
+                restore = [
+                    install.argv[0],
+                    "pip",
+                    "install",
+                    "--python",
+                    sys.executable,
+                    claude_setup.requirement(),
+                ]
                 if install.constraints:
                     restore.extend(["--constraints", "-"])
                 subprocess.run(  # noqa: S603  (uv, and the Claude extra's own requirement)
