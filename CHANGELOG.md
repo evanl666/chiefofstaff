@@ -110,6 +110,11 @@
 - **A new team shows up on Home right away.** A team formed after Home was opened appeared in
   *Teams* only after you reloaded the page. Home now updates when a request's tasks become a
   team, when a part joins, and when its parts message each other.
+- **The Router's reminder about a worker's question goes away once you answer the question.**
+  If the Router repeated a worker's question in a note of its own (*Packing list worker needs
+  an answer on its card: Paris or Rome?*), answering on the worker's card left the note under
+  *Needs you*. A Router note that names that worker and every option of its question now
+  leaves with your answer. A note about another choice with the same options stays.
 
 ## 0.1.65 (2026-12-02)
 

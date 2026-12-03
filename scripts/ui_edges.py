@@ -6764,6 +6764,7 @@ async def main():
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
+                          round_note_goes_with_its_card,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
@@ -18130,6 +18131,41 @@ async def round_fresh_notes(runtime, browser, failures: list[str]):
     runtime.publish_state()
     assert not stale, f"back after an older read landed: {stale}"
     log("a note answered or seen, a question answered, a team dismissed: an older read keeps none")
+
+
+async def round_note_goes_with_its_card(runtime, browser, failures: list[str]):
+    """RC4's live L5: the Router said a worker's question again in a note of its own ("Packing
+    list worker needs an answer on its card: Paris or Rome?"), only possibly the same as it, so
+    a card of its own under Needs you. Answered on the worker's card, the note stayed there,
+    first ("Possibly the same as … (decided: Rome)"). It goes with the answer now, no reload."""
+    router = runtime.store.get("router_id")
+    packing = await fresh_started(runtime, "Write weekend packing list for Paris or Rome")
+    hashing = await fresh_started(runtime, "Hash the release notes")
+    # (Six jobs at once in the live run: the Router's turn brought more than this question.)
+    await call_tool(runtime, "report", hashing, status="done", summary="c442f237.")
+    await call_tool(runtime, "report", packing, status="question",
+                    summary="Which city is the weekend trip to: Paris or Rome?",
+                    options=["Paris", "Rome"])  # fmt: skip
+    await settle(runtime)
+    note = "Packing list worker needs an answer on its card: Paris or Rome?"
+    said = await call_tool(runtime, "notify_owner", router, needs_action=True, text=note)
+    assert said.text_result_for_llm == "Shown to the owner.", said.text_result_for_llm
+    context, page, errors = await fresh_home(browser)
+    update = page.locator("#needs .card.update-card", has_text=note)
+    await expect(update).to_be_visible()
+    card = page.locator("#needs .card.task", has_text="Write weekend packing list")
+    await card.get_by_role("button", name="Rome", exact=True).click()
+    await expect(page.locator(".toast", has_text="Sent to the worker.")).to_be_visible()
+    await expect(update).to_have_count(0, timeout=10000)
+    assert not [u for u in runtime.owner_updates() if u["text"] == note]
+    assert not errors, errors
+    await context.close()
+    for session in (packing, hashing):
+        for task in runtime.tasks.for_session(session):
+            if task["status"] in {"queued", "running", "waiting", "review"}:
+                runtime.tasks.move(task["id"], "cancelled")
+    runtime.publish_state()
+    log("a Router note saying a worker's question again goes with its answer on the card")
 
 
 async def round_kept_team_rows(runtime, browser, failures: list[str]):

@@ -739,6 +739,17 @@ class Ledger:
                         "INSERT OR IGNORE INTO task_decisions(task_id, decision_id) VALUES (?,?)",
                         (ask["task_id"], decision["id"]),
                     )
+        if restated := self.restating(subjects, every):
+            # The Router's notes saying this choice again, apart (only possibly the same):
+            # answered with it, as on its subject (RC4 live L5: one stayed under Needs you).
+            stamp = now()
+            for ask in restated:
+                self.store.execute(
+                    "UPDATE asks SET status='settled', answer=?, settled_at=? WHERE id=? "
+                    "AND status='open'",
+                    (answer[:2000], stamp, ask["id"]),
+                )
+            others = [*others, *restated]
         if not others:
             self.runtime.publish_state()
             return []
@@ -1173,6 +1184,48 @@ class Ledger:
                 }
             )
         return found[:3]
+
+    def restating(self, subjects: set[str], asks: list[dict]) -> list[dict]:
+        """The Router's notes open on a subject of their own that say again a worker's choice
+        answered now ("Packing list worker needs an answer on its card: Paris or Rome?" of its
+        "Which city …: Paris or Rome?"): possibly the same, naming every option of it and its
+        asker (two words of its name or task, not the options'). Never a note of a choice of
+        no telling options (Yes or No), nor one that only shares words (another server's port).
+        """
+        options = self.choices(asks)
+        named = [topic(option) for option in options or []]
+        if not named or not all(named):
+            return []
+        router = self.store.get("router_id") or ""
+        values = option_words(options or [])
+        askers: set[str] = set()
+        for ask in asks:
+            row = self.store.find_session(ask["session_id"]) if ask["session_id"] else None
+            if not row or row["id"] == router:
+                continue
+            task = self.runtime.tasks.find(ask["task_id"]) if ask["task_id"] else None
+            for name in (self.runtime.display_title(row), row["title"], (task or {}).get("title")):
+                askers |= topic(name or "")
+        askers -= values
+        texts = [found["title"] for key in subjects if (found := self.subject(key))]
+        texts += [ask["text"] for ask in asks]
+        restated = []
+        for ask in self.live():
+            if (
+                ask["subject_id"] in subjects
+                or ask["channel"] != "notify"
+                or ask["session_id"] != router
+                or not ask["ref"].isdigit()
+            ):
+                continue
+            words = topic(ask["text"])
+            if (
+                all(option <= words for option in named)
+                and len(words & askers) >= 2
+                and any(likeness(ask["text"], said, values)[0] for said in texts)
+            ):
+                restated.append(ask)
+        return restated
 
     def router_lines(self) -> list[str]:
         """Open asks by subject, for the Router: only those asked more than once."""

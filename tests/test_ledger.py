@@ -802,3 +802,65 @@ async def test_t11_two_parts_waiting_on_each_other_ask_the_owner_one_choice(harn
     assert not runtime.asks.session_questions(right["session_id"]), "its ask answered too"
     assert "Left uses 60" in harness.session(right["session_id"]).sent[-1]
     assert needs(runtime).count() == 0
+
+
+async def test_l5_a_routers_note_saying_a_workers_choice_again_goes_with_its_answer(harness):
+    """RC4's live L5: a worker asked on its card "Which city …: Paris or Rome?", and the Router
+    said it again in a note of its own ("Packing list worker needs an answer on its card: Paris
+    or Rome?"), only possibly the same, so shown apart. Answered on the card, the note stayed
+    first under Needs you ("Possibly the same as … (decided: Rome) Merge"). A note of the
+    Router's naming the worker that asked and every option of its choice goes with its answer;
+    another choice answered leaves it."""
+    runtime = await harness.connect()
+    packing = await spawn(
+        runtime, harness.router_id, "Write weekend packing list for Paris or Rome"
+    )
+    travel = await spawn(runtime, harness.router_id, "Book the travel", why_new="parallel")
+    # (Six jobs at once in the live run: what the Router's turn brought was not only these
+    # questions, so its note was shown.)
+    sums = await spawn(runtime, harness.router_id, "Hash the release notes", why_new="parallel")
+    await call_tool(runtime, "report", sums["session_id"], status="done", summary="c442f237.")
+    await call_tool(runtime, "report", packing["session_id"], status="question",
+                    summary="Which city is the weekend trip to: Paris or Rome?",
+                    options=["Paris", "Rome"])  # fmt: skip
+    await call_tool(runtime, "report", travel["session_id"], status="question",
+                    summary="Train or plane to get there?", options=["Train", "Plane"])  # fmt: skip
+    note = "Packing list worker needs an answer on its card: Paris or Rome?"
+    noted = await call_tool(runtime, "notify_owner", harness.router_id, needs_action=True,
+                            text=note)  # fmt: skip
+    assert noted.text_result_for_llm == "Shown to the owner."
+    assert [update["text"] for update in runtime.owner_updates()] == [note]
+    mine = next(s for s in runtime.snapshot()["subjects"] if s["asks"][0]["text"] == note)
+    assert mine["possibly"], "only possibly the same: shown apart (Merge)"
+
+    [plane] = runtime.asks.session_questions(travel["session_id"])
+    await runtime.task_actions.answer_question(plane["id"], "Train")
+    await settle(runtime)
+    assert [update["text"] for update in runtime.owner_updates()] == [note], "another choice"
+    [city] = runtime.asks.session_questions(packing["session_id"])
+    await runtime.task_actions.answer_question(city["id"], "Rome")
+    await settle(runtime)
+    assert runtime.owner_updates() == [], "answered with the card it says again"
+    assert not [item for item in needs(runtime).items if item["kind"] == "note"]
+
+
+async def test_l5_a_routers_note_of_another_choice_with_the_same_options_stays(harness):
+    """L5's guard: the Router's note about the API server's port is not the metrics server's
+    question, however many words they share (8080 or 9090, server, port): answered, the
+    metrics port leaves the note under Needs you."""
+    runtime = await harness.connect()
+    metrics = await spawn(runtime, harness.router_id, "Metrics server setup")
+    sums = await spawn(runtime, harness.router_id, "Hash the release notes", why_new="parallel")
+    await call_tool(runtime, "report", sums["session_id"], status="done", summary="c442f237.")
+    await call_tool(runtime, "report", metrics["session_id"], status="question",
+                    summary="Which port should the metrics server use: 8080 or 9090?",
+                    options=["8080", "9090"])  # fmt: skip
+    note = "The API server needs your call on its port: 8080 or 9090?"
+    for said in ("Not shown", "Shown to the owner."):  # Sent again: about something else.
+        noted = await call_tool(runtime, "notify_owner", harness.router_id, needs_action=True,
+                                text=note)  # fmt: skip
+        assert noted.text_result_for_llm.startswith(said)
+    [port] = runtime.asks.session_questions(metrics["session_id"])
+    await runtime.task_actions.answer_question(port["id"], "9090")
+    await settle(runtime)
+    assert [update["text"] for update in runtime.owner_updates()] == [note]
