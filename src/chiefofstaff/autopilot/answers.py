@@ -291,7 +291,8 @@ class Answers:
         return f"Instructions: {task.get('goal', '')}\n\nLatest report: {latest}"
 
     def looked_at(self: Autopilot) -> tuple[set[str], set[str]]:  # type: ignore[misc]
-        """The cards it is judging now and their tasks: Autopilot's until it sets them aside or
+        """The cards it is judging now and their tasks, and the result it checks now (RC4 live
+        L3: it said "Awaiting acceptance" meanwhile): Autopilot's until it sets them aside or
         gives them back, so never the owner's to count (Needs you, the Router's needs_owner)."""
         cards: set[str] = set()
         tasks: set[str] = set()
@@ -307,6 +308,9 @@ class Answers:
             tasks |= {asker.get("task_id") or "" for asker in askers}
             if not askers and (task := self.runtime.drafts.task_of(draft)):
                 tasks.add(task["id"])
+        checked = self.runtime.tasks.find(self.verifying) if self.verifying else None
+        if checked and checked["status"] == "review":  # (Not once the owner took it first.)
+            tasks.add(checked["id"])
         tasks.discard("")
         return cards, tasks
 

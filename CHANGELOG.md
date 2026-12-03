@@ -119,6 +119,11 @@
   *Reopen* in its **⋯** menu. The result waits for your *Accept* again, on Home and in its
   worker's chat, as with *Undo* under *Handled for you*. It can't be undone once a task that
   waited for your acceptance has started.
+- **Home shows when Autopilot is checking a result.** While Autopilot ran its own checks of a
+  result, which can take minutes, Home showed the result as *Awaiting acceptance* under *Needs
+  you* and counted it there. It now says *Autopilot is looking at this* under *Running*, as for
+  a card Autopilot is deciding. It isn't counted as needing you, and *Accept* is still in its
+  **⋯** menu.
 
 ## 0.1.65 (2026-12-02)
 

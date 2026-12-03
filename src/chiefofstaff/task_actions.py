@@ -5288,10 +5288,11 @@ class TaskActions:
                 and not self.store.get(f"setaside:{task['id']}")
                 else {}
             ),
-            # Its card is Autopilot's to judge now (a minute or two): not the owner's yet.
+            # Its card is Autopilot's to judge now (a minute or two), or its result is checked
+            # by it now: not the owner's yet.
             **(
                 {"autopilot_looking": True}
-                if self.runtime.autopilot.deciding
+                if (self.runtime.autopilot.deciding or self.runtime.autopilot.verifying)
                 and task["id"] in self.runtime.autopilot.looked_at()[1]
                 else {}
             ),

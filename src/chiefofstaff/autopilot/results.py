@@ -58,6 +58,8 @@ class Results:
             self.store.set(f"autopilot:tried:{task['id']}", version)
             self.verifying = task["id"]
             self.verify_job = self.runtime.background(self.verify_and_accept(task, ticket))
+            # Its row says Autopilot is looking at it while its checks run (RC4 live L3).
+            self.runtime.task_actions.publish(self.runtime.tasks.get(task["id"]))
             return
 
     def result_version(self: Autopilot, task: dict) -> str:  # type: ignore[misc]

@@ -150,8 +150,12 @@ def needs(runtime: Runtime, moment: datetime | None = None) -> Needs:
     found = Needs(monitored=runtime.task_actions.monitoring_words,
                   by_autopilot=runtime.autopilot.accepted_entry)  # fmt: skip
     drafts = store.drafts()
-    # Cards Autopilot is judging, and their tasks: its, not the owner's, until set aside.
-    judged, looked = runtime.autopilot.looked_at() if runtime.autopilot.deciding else (set(), set())
+    # Cards Autopilot is judging, and their tasks, and the result it checks now: its, not the
+    # owner's, until set aside.
+    autopilot = runtime.autopilot
+    judged, looked = (
+        autopilot.looked_at() if autopilot.deciding or autopilot.verifying else (set(), set())
+    )
     deciding = {
         asker.get("task_id")
         for draft in drafts

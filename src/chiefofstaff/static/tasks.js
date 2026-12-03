@@ -785,6 +785,11 @@ function taskCard(task, phase = phaseOf(task)) {
       main = el("button", { type: "button", text: ended.text, "data-tip": ended.tip, onclick: ended.onclick });
       shown = [quiet(untracked.text, untracked.onclick, untracked.tip)];
       more = [followUp, copy, share, pr, named, splitOff, reopen, worker];
+    } else if (task.status === "review" && task.autopilot_looking) {
+      // Autopilot runs its own checks of this result now: nothing asked of the owner yet, who
+      // may still accept it (RC4 live L3: it said "Awaiting acceptance" meanwhile).
+      shown = [viewing];
+      more = [{ text: "Accept", onclick: accept }, followUp, copy, share, named, worker];
     } else if (task.status === "review") {
       // Every result waits for the owner's Accept, a report that only informs too. On the card
       // of what its worker drafted for it, that card's own action accepts it (bug QA6-2: two

@@ -887,3 +887,47 @@ async def test_criteria_its_worker_rewrote_after_changes_wait_for_the_owner(
     assert runtime.tasks.get(task_id)["status"] == "review"
     left = runtime.snapshot()["autopilot"]["set_aside"][task_id]
     assert "its worker rewrote its Done when criteria after you asked for changes" in left, left
+
+
+async def test_l3_a_result_autopilot_checks_is_its_while_it_checks(tmp_path, git_repo, offline):
+    """RC4's live L3: while Autopilot ran its own checks of a result (minutes by design), Home
+    said "Awaiting acceptance" with Accept, the owner's to do and counted for them; a card it
+    judges says "Autopilot is looking at this" under Running instead. So does a result it
+    checks now: its task says so (the page hears it as the checks start), it is not counted for
+    the owner, and once they end it is as they came out (accepted here)."""
+    from chiefofstaff.digest import needs
+
+    harness, runtime = await project(tmp_path, git_repo)
+    info, _ = await finished(harness, runtime, git_repo)
+    task = info["task_id"]
+    assert needs(runtime).markers[task] == "review"
+    started, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow(copy, steps):
+        started.set()
+        await gate.wait()
+        return await local(copy, steps)
+
+    heard = []
+    publish = runtime.bus.publish
+
+    def listened(kind, data=None):
+        heard.append((kind, data))
+        publish(kind, data)
+
+    runtime.bus.publish = listened
+    runtime.autopilot.runner = slow
+    await runtime.autopilot.check_results()
+    await asyncio.wait_for(started.wait(), 10)
+    assert runtime.task_actions.view(runtime.tasks.get(task)).get("autopilot_looking") is True
+    assert any(
+        kind == "task" and data.get("id") == task and data.get("autopilot_looking")
+        for kind, data in heard
+    ), "the page hears it as the checks start"
+    found = needs(runtime)
+    assert found.markers[task] == "autopilot"
+    assert task not in [item["task"]["id"] for item in found.of("task")], "not the owner's"
+    gate.set()
+    await verified(runtime)
+    assert runtime.tasks.get(task)["status"] == "done"
+    assert "autopilot_looking" not in runtime.task_actions.view(runtime.tasks.get(task))

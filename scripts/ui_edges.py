@@ -6765,6 +6765,7 @@ async def main():
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
                           round_note_goes_with_its_card, round_accept_undo,
+                          round_autopilot_checks_a_result,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
@@ -18210,6 +18211,87 @@ async def round_accept_undo(runtime, browser, failures: list[str]):
     await context.close()
     runtime.task_actions.accept(task)
     log("Accept: Undo on its toast; Reopen in the done card's menu; its worker's chat agrees")
+
+
+async def round_autopilot_checks_a_result(runtime, browser, failures: list[str]):
+    """RC4's live L3: while Autopilot ran its own checks of a result (minutes, by design), Home
+    showed it as the owner's to do ("Awaiting acceptance" with Accept, under Needs you, counted
+    in its badge); a card it judges says "Autopilot is looking at this" under Running instead.
+    So does a result it checks now, counted for no one, Accept still in its ⋯; once its checks
+    end (Stop here), it is the owner's again."""
+    from autopilot_world import ticked
+
+    from chiefofstaff.autopilot import verify as checks
+    from chiefofstaff.digest import needs_you
+
+    store = runtime.store
+    autopilot = runtime.autopilot
+    title = "Checked: round invoice totals to cents"
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="Rounded; tests pass.")
+    await settle(runtime)
+    task = runtime.tasks.current(worker)["id"]
+    await until(lambda: task not in runtime.task_actions.receipts_due, 30)
+    before = store.settings()
+    # On for every repository (round_autopilot left it on two), with credits to spare.
+    await ticked(runtime, autopilot_repos=[], autopilot_credits=100)
+    await autopilot.start(None, by="home")
+    # Only this result is checked now (other rounds' results wait as tried).
+    others = [
+        row["id"]
+        for row in store.all("SELECT * FROM tasks WHERE status='review' AND id!=?", (task,))
+        if not store.get(f"autopilot:tried:{row['id']}")
+    ]
+    for other in others:
+        store.set(f"autopilot:tried:{other}", autopilot.result_version(runtime.tasks.get(other)))
+    context, page, errors = await fresh_home(browser)
+    card = page.locator("#needs .card.task", has_text=title)
+    await expect(card.get_by_role("button", name="Accept", exact=True)).to_be_visible()
+    owed = needs_you(runtime)
+    started, gate = asyncio.Event(), asyncio.Event()
+    real = checks.verify
+
+    async def slow(runtime, task, runner):
+        started.set()
+        await gate.wait()
+        return await real(runtime, task, runner)
+
+    checks.verify = slow
+    # (Other rounds' workers waiting for a slot hold Autopilot's checks back: not this round's.)
+    wants, runtime.workers.wants_slot = runtime.workers.wants_slot, lambda row: False
+    try:
+        await autopilot.check_results()
+        runtime.workers.wants_slot = wants
+        await asyncio.wait_for(started.wait(), 10)
+        row = page.locator("#tasks-running .card.task", has_text=title)
+        await expect(row).to_contain_text("Autopilot is looking at this", timeout=10000)
+        await expect(card).to_have_count(0)
+        assert needs_you(runtime) == owed - 1, (needs_you(runtime), owed)
+        badge = page.locator(".home-item .badge")
+        if owed - 1:
+            await expect(badge).to_have_text(str(owed - 1))
+        else:
+            await expect(badge).to_have_count(0)
+        await row.locator(".more-button").click()
+        await expect(row.get_by_role("menuitem", name="Accept")).to_be_visible()
+        await page.keyboard.press("Escape")
+    finally:
+        runtime.workers.wants_slot = wants
+        await autopilot.stop(by="you", why="you pressed Stop")
+        gate.set()
+        checks.verify = real
+    await expect(card.get_by_role("button", name="Accept", exact=True)).to_be_visible(timeout=10000)
+    assert needs_you(runtime) == owed
+    assert not errors, errors
+    await context.close()
+    for other in others:
+        store.delete(f"autopilot:tried:{other}")
+    store.delete(f"autopilot:tried:{task}")
+    runtime.task_actions.accept(task)
+    now = store.settings()
+    store.save_settings(before)
+    await runtime.settings_changed(now, before)
+    log("Autopilot checking a result: under Running, looking at it, counted for no one")
 
 
 async def round_kept_team_rows(runtime, browser, failures: list[str]):
