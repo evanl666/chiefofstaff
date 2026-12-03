@@ -3435,7 +3435,7 @@ class Runtime:
         """`said` naming the command Update runs for that agent's install where it gives the
         agent's general advice (agentsetup.update_said), how that install updates worked out
         first where it isn't yet."""
-        if (general := agentsetup.general_update(agent)) and general in said:
+        if agentsetup.general_update(agent, said):
             with suppress(Exception):
                 await self.setups.update_recipe(agent)
         return self.setups.update_said(agent, said)
@@ -7518,19 +7518,28 @@ class Runtime:
         as a terminal's PATH would have them (agentsetup.find_agents)."""
         if getattr(self, "demo", False) or sys.platform == "win32":
             return
-        if put := agentsetup.find_agents(list(self.agent_commands())):
+        if put := agentsetup.find_agents(self.agent_commands()):
             logger.info("Found agents outside the PATH Chief of Staff started with: %s", put)
 
-    def agent_commands(self) -> dict[str, str]:
-        """Each agent's command and the oldest version of it tested: Copilot's where Settings
-        names a command (not a path to one)."""
-        from .backend_claude import OLDEST_CLAUDE
-        from .backend_codex import OLDEST_CODEX
-
+    def agent_commands(self) -> list[str]:
+        """Each agent's command: Copilot's where Settings names a command (not a path to one).
+        Nothing of another agent is imported for it (a Copilot-only user's promise)."""
         copilot = self.store.settings().copilot_command or "copilot"
-        found = {copilot: OLDEST_CLI} if os.sep not in copilot else {}
-        return found | {agents.COMMANDS["codex"]: OLDEST_CODEX,
-                        agents.COMMANDS["claude"]: OLDEST_CLAUDE}  # fmt: skip
+        return [*([copilot] if os.sep not in copilot else []), *agents.COMMANDS.values()]
+
+    @staticmethod
+    def oldest_tested(command: str) -> str:
+        """The oldest version of an agent's command this release was tested with, its module
+        imported only now: for an agent installed more than once (choose_installs)."""
+        if command == agents.COMMANDS["codex"]:
+            from .backend_codex import OLDEST_CODEX
+
+            return OLDEST_CODEX
+        if command == agents.COMMANDS["claude"]:
+            from .backend_claude import OLDEST_CLAUDE
+
+            return OLDEST_CLAUDE
+        return OLDEST_CLI
 
     async def choose_agents(self):
         """An agent installed more than once: the install Chief of Staff uses, the same for
@@ -7542,7 +7551,9 @@ class Runtime:
         self.chosen_at = time.monotonic()
         shims = self.store.directory / "agents" / "bin"
         try:
-            linked = await agentsetup.choose_installs(shims, self.agent_commands())
+            linked = await agentsetup.choose_installs(
+                shims, self.agent_commands(), self.oldest_tested
+            )
         except OSError:
             logger.warning("Could not choose among the agents installed twice.", exc_info=True)
             return

@@ -5,6 +5,7 @@ codes). Copilot's sessions are every session that names no other agent, and stay
 (test_copilot_pins.py)."""
 
 import asyncio
+import contextlib
 import json
 import re
 import shutil
@@ -35,6 +36,41 @@ from chiefofstaff.scripted import (
 )
 
 PROFILES = {"codex-like": CODEX_LIKE, "claude-like": CLAUDE_LIKE}
+# Other agents' modules (Chief of Staff's, their SDKs', their tests' stand-ins).
+OTHER_AGENTS = re.compile(r"claude|codex|agent_client")
+
+
+@contextlib.contextmanager
+def agent_modules_unloaded():
+    """Other agents' modules taken out of sys.modules, for a test to see whether a run imports
+    them, and put back as they were after it, their packages' names for them too: a copy
+    imported meanwhile never stays (a later test would patch that copy while Chief of Staff runs
+    the module it had: test_decisions' Codex S12 tests failed after this one)."""
+    kept = {name: module for name, module in sys.modules.items() if OTHER_AGENTS.search(name)}
+    absent = object()
+    # What each one's package named by its name (not always it: claude_agent_sdk's `query` is
+    # a function, not its submodule).
+    named = []
+    for name in kept:
+        parent, _, child = name.rpartition(".")
+        if (package := sys.modules.get(parent)) is not None:
+            named.append((package, child, getattr(package, child, absent)))
+    for name in kept:
+        del sys.modules[name]
+    try:
+        yield
+    finally:
+        for name in [name for name in sys.modules if OTHER_AGENTS.search(name)]:
+            module = sys.modules.pop(name)
+            parent, _, child = name.rpartition(".")
+            if getattr(sys.modules.get(parent), child, None) is module:
+                delattr(sys.modules[parent], child)
+        sys.modules.update(kept)
+        for package, child, value in named:
+            if value is not absent:
+                setattr(package, child, value)
+            elif hasattr(package, child):
+                delattr(package, child)
 
 
 @pytest.fixture(autouse=True)
@@ -189,17 +225,43 @@ async def test_with_no_other_agent_nothing_of_one_is_run_imported_or_stored(harn
     monkeypatch.setattr(shutil, "which", looking)
     # Imported by another test in this process, an agent's module is taken out to be seen if
     # this run imports it again.
-    for name in [name for name in sys.modules if re.search(r"claude|codex|agent_client", name)]:
-        monkeypatch.delitem(sys.modules, name)
-    runtime = await harness.connect()
-    await runtime.recover_agents()
-    worker = await spawn(runtime, harness, "Fix the login test")
-    await call_tool(runtime, "report", worker, status="done", summary="Fixed.")
-    await runtime.stop()
+    with agent_modules_unloaded():
+        runtime = await harness.connect()
+        await runtime.recover_agents()
+        worker = await spawn(runtime, harness, "Fix the login test")
+        await call_tool(runtime, "report", worker, status="done", summary="Fixed.")
+        await runtime.refresh_agent_status()  # The page asks (the @ list opened)…
+        await runtime.look_for_agents()  # … and Settings → Agents & models.
+        await runtime.stop()
+        imported = [name for name in sys.modules if OTHER_AGENTS.search(name)]
     found = [name for name in looked if re.search(r"codex|claude", str(name), re.IGNORECASE)]
     assert set(found) <= {"codex", "claude"}, "only the PATH, by their commands' names"
-    assert not [name for name in sys.modules if re.search(r"claude|codex|agent_client", name)]
+    assert not imported
     assert not harness.store.keys("agent"), "nothing stored about other agents"
+
+
+def test_agent_modules_taken_out_for_a_test_come_back_as_they_were():
+    """What a run imports meanwhile is dropped, and each module taken out is the one both
+    sys.modules and its package name again: a test after it patches what Chief of Staff runs.
+    A package's own name that is not its submodule stays as it was."""
+    import chiefofstaff
+    import chiefofstaff.backend_codex as before
+
+    sdk = pytest.importorskip("claude_agent_sdk")
+    query = sdk.query
+    with agent_modules_unloaded():
+        assert "chiefofstaff.backend_codex" not in sys.modules
+        import claude_agent_sdk.query  # noqa: F401  (A copy of it, under its package's copy.)
+
+        import chiefofstaff.backend_codex as during
+
+        assert during is not before
+    assert sys.modules["chiefofstaff.backend_codex"] is before
+    assert chiefofstaff.backend_codex is before
+    from chiefofstaff import backend_codex
+
+    assert backend_codex is before
+    assert sys.modules["claude_agent_sdk"] is sdk and sdk.query is query, "its function"
 
 
 async def test_a_worker_of_an_agent_this_one_does_not_run_fails_and_is_never_copilots(harness):

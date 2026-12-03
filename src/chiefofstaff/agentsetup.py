@@ -358,23 +358,25 @@ def version_key(version: str) -> tuple[int, ...]:
     return (*map(int, found.group(1, 2, 3)), 0 if found.group(4) else 1)
 
 
-async def choose_installs(shims: Path, commands: dict[str, str]) -> dict[str, str]:
+async def choose_installs(
+    shims: Path, commands: list[str], oldest: Callable[[str], str]
+) -> dict[str, str]:
     """Where an agent is installed more than once (an old npm install first on the PATH, a new
     one of its own installer after it), the one Chief of Staff uses, for everything (its looks,
-    checks, workers, Update): the first in PATH order of a version tested (`commands`: each
-    command's oldest tested version), else the newest; reached through a link of that name in
-    `shims`, first on the PATH (only agents' names are there: the owner's git or Python stay
-    theirs). Where the first on the PATH is that one, or there is one alone, no link. Each
-    command linked: the path it stands for."""
+    checks, workers, Update): the first in PATH order of a version tested (`oldest`: a
+    command's oldest tested version, asked only then), else the newest; reached through a link
+    of that name in `shims`, first on the PATH (only agents' names are there: the owner's git or
+    Python stay theirs). Where the first on the PATH is that one, or there is one alone, no
+    link. Each command linked: the path it stands for."""
     linked: dict[str, str] = {}
-    for command, oldest in commands.items():
+    for command in commands:
         link = shims / command
         found = [path for path in installs(command) if path.parent != shims]
         chosen = found[0] if found else None
         if len(found) > 1:
             versions = await asyncio.gather(*(said_version(path) for path in found))
             said = [(path, version_key(v)) for path, v in zip(found, versions, strict=True) if v]
-            tested = [path for path, key in said if key >= version_key(oldest)]
+            tested = [path for path, key in said if key >= version_key(oldest(command))]
             if tested:
                 chosen = tested[0]
             elif said:
@@ -427,18 +429,20 @@ async def npm_prefix(npm: str) -> str:
     return ""
 
 
-def general_update(name: str) -> str:
-    """How an agent's own words say to update it whatever its install ("" for Copilot, whose
-    say none)."""
+def general_update(name: str, said: str) -> str:
+    """How an agent's own words say to update it whatever its install, where `said` says it
+    ("" otherwise, and for Copilot, whose say none): its module imported only then (nothing of
+    an agent not in use is)."""
+    command = agents.COMMANDS.get(name)
+    if not command or f"`{command} update`" not in said:
+        return ""
     if name == "codex":
         from .backend_codex import UPDATE_CODEX
 
-        return UPDATE_CODEX
-    if name == "claude":
-        from .backend_claude import UPDATE_CLAUDE
+        return UPDATE_CODEX if UPDATE_CODEX in said else ""
+    from .backend_claude import UPDATE_CLAUDE
 
-        return UPDATE_CLAUDE
-    return ""
+    return UPDATE_CLAUDE if UPDATE_CLAUDE in said else ""
 
 
 # Each agent's npm package, where npm installed it (`<prefix>/lib/node_modules/<package>`).
@@ -914,8 +918,7 @@ class Setups:
         install found now (update_recipe, once worked out for it) where they give the agent's
         general advice (`codex update` (or `npm install -g …`), `claude update`), which may
         update another install or none: its row says what its Update does."""
-        general = general_update(name)
-        if not general or general not in said:
+        if not (general := general_update(name, said)):
             return said
         path = shutil.which(self.command(name)) or ""
         if not (kept := self.recipes.get(name)) or kept[0] != path:
