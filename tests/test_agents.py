@@ -1353,13 +1353,15 @@ async def test_each_agent_continues_in_a_terminal_with_its_own_command_and_is_se
     thread = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"
     opened = await asyncio.create_subprocess_exec(str(fake), "resume", thread)
     try:
+        # Only its own thread is looked at: any other session open on this computer meanwhile
+        # (the owner's in a terminal, a second test run's) is not this one.
         for _ in range(100):
-            if found := resumed_elsewhere("codex", set()):
+            if thread in (found := resumed_elsewhere("codex", set())):
                 break
             await asyncio.sleep(0.02)
-        assert found == {thread: opened.pid}
-        assert resumed_elsewhere("codex", {opened.pid}) == {}, "never one of its own"
-        assert resumed_elsewhere("claude", set()) == {}
+        assert found.get(thread) == opened.pid
+        assert thread not in resumed_elsewhere("codex", {opened.pid}), "never one of its own"
+        assert thread not in resumed_elsewhere("claude", set())
     finally:
         opened.kill()
         await opened.wait()

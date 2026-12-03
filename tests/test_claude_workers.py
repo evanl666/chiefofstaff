@@ -91,6 +91,14 @@ async def until(check, seconds: float = 20):
         await asyncio.sleep(0.05)
 
 
+async def elsewhere_of(runtime, worker: str) -> set[str]:
+    """Which of a worker's own ids Claude finds open in another process: never another session
+    open on this computer meanwhile (the owner's in a terminal, a second test run's)."""
+    session = backend_claude.dashed(runtime.copilot_id(worker))
+    found = await runtime.agents["claude"].backend.open_elsewhere()
+    return {session, session.replace("-", ""), worker} & set(found)
+
+
 async def claude_worker(tmp_path, instructions="Report done: Fixed it.", named=True):
     harness, runtime = await started(tmp_path)
     await saved(runtime, {"claude": {"enabled": True}})
@@ -926,7 +934,7 @@ async def test_a_claude_worker_continues_in_a_terminal_and_is_left_alone_there(
             "agent": "claude",
         }
         assert not runtime.states.is_live(worker), "let go of first"
-        assert await runtime.agents["claude"].backend.open_elsewhere() == {}, "not its own"
+        assert not await elsewhere_of(runtime, worker), "not its own"
         # The owner runs it in a terminal: Chief of Staff writes nothing to it meanwhile.
         fake = tmp_path / "bin" / "claude"
         fake.parent.mkdir()
@@ -1058,13 +1066,13 @@ async def test_a_worker_let_go_is_its_own_until_its_process_has_ended(
         backend = runtime.agents["claude"].backend
         assert any(backend_claude.claude_program(c) for c in backend.processes().values())
         await runtime.terminal_command(worker)
-        assert await backend.open_elsewhere() == {}
+        assert not await elsewhere_of(runtime, worker)
         # Not opened in a terminal after all: the owner's next message, at once, goes as usual
         # (once its old process has ended: never two writing to one conversation).
         await runtime.owner_send(worker, "Reply with just: back")
         await until(lambda: ("assistant", "back") in harness.kinds(worker), 30)
         assert not [text for kind, text in harness.kinds(worker) if "another Claude" in text]
-        assert await backend.open_elsewhere() == {}, "nor what the old one left once it ended"
+        assert not await elsewhere_of(runtime, worker), "nor what the old one left once it ended"
     finally:
         await runtime.stop()
 

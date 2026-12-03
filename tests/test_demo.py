@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_send import free_port
 
 from chiefofstaff import demo, sharing
 from chiefofstaff.bus import Bus
@@ -225,8 +226,10 @@ def test_the_demo_says_it_first_and_leaves_no_folder_behind(tmp_path):
     server had stopped. Now that line comes with the others, and Ctrl+C deletes the folder."""
     scratch = tmp_path / "tmp"
     scratch.mkdir()
+    # A port free now: a second test run on this computer may hold any fixed one.
     process = subprocess.Popen(
-        [sys.executable, "-m", "chiefofstaff", "--demo", "--no-browser", "--port", "26111"],
+        [sys.executable, "-m", "chiefofstaff", "--demo", "--no-browser", "--port",
+         str(free_port())],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         env={**os.environ, "TMPDIR": str(scratch), "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
     )  # fmt: skip

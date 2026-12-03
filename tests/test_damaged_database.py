@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 import pytest
+from test_send import free_port
 
 from chiefofstaff import store as store_module
 from chiefofstaff.store import DB_NAME, Store
@@ -22,8 +23,9 @@ PROBLEM = getattr(store_module, "DatabaseProblemError", sqlite3.Error)
 
 
 def start(data) -> subprocess.CompletedProcess:
+    # A port free now: a second test run on this computer may hold any fixed one.
     return subprocess.run(
-        [sys.executable, "-m", "chiefofstaff", "--no-browser", "--port", "23101",
+        [sys.executable, "-m", "chiefofstaff", "--no-browser", "--port", str(free_port()),
          "--data-dir", str(data)],
         capture_output=True, text=True, timeout=60,
         env={**os.environ, "CHIEFOFSTAFF_UPDATE_CHECK": "0"},
