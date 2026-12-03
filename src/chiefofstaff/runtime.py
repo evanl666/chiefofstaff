@@ -897,6 +897,8 @@ class Runtime:
         # Other agents installed here (agents_found), and the first-run cards for those
         # installed and signed in that the owner was never asked about (offer_agents).
         self.found_cache: tuple[float, list[str]] = (float("-inf"), [])
+        # When an agent installed more than once was last chosen among (choose_agents).
+        self.chosen_at = float("-inf")
         self.offers: dict[str, dict] = {}
         self.offering: asyncio.Task | None = None
         # Each agent's last glance (its version and sign-in, or why it cannot run), and when:
@@ -1147,6 +1149,8 @@ class Runtime:
         self.asks.expire_requests()
         self.accounts.restore()
         agentsetup.kept_paths(self.store)  # Agents installed from here, found as before.
+        self.find_agents()  # And those a terminal's PATH would find, started without one.
+        await self.choose_agents()  # One installed twice: the same install for everything.
         if not getattr(self, "demo", False):
             # Claude's Agent SDK: as set up before, else set up now while Claude is in use.
             self.claude_setup.load()
@@ -1427,6 +1431,7 @@ class Runtime:
         if freed := agents.migrate(self.store):
             # Chosen before for an agent an earlier version kept it off: said once, on Home.
             self.store.set("rolesfreed", json.dumps(freed))
+        self.find_agents()  # (Copilot's too, before it starts: installed meanwhile.)
         async with self.connect_lock:
             # What other agents' workers left in their private files when an earlier Chief of
             # Staff was killed (this one's own workers' files are theirs until each ends).
@@ -1458,6 +1463,9 @@ class Runtime:
                     # Chief of Staff runs on another agent on that can, Copilot tried again by
                     # itself (recover); none can, it waits for one (recover too).
                     self.copilot_problem = self.copilot_why(failed)
+                    if agents.TOO_OLD.search(self.copilot_problem):
+                        with suppress(Exception):  # (How its install updates, for Update.)
+                            await self.setups.update_recipe(COPILOT_AGENT)
                     if not await self.host_without_copilot():
                         self.agent_waits = True
                         raise self.no_agent(failed)
@@ -1884,6 +1892,8 @@ class Runtime:
         # Older than tested: its row and this line offer Update (agentsetup.py), asked first.
         self.copilot_older = version if older(version, OLDEST_CLI) else ""
         if self.copilot_older:
+            with suppress(Exception):  # (How its install updates, for Update.)
+                await self.setups.update_recipe(COPILOT_AGENT)
             name = backend.capabilities.name
             return f"{name} CLI {version} is older than the versions tested ({OLDEST_CLI})."
         return ""
@@ -7142,6 +7152,10 @@ class Runtime:
         )
         entry: dict[str, Any] = {"name": name, "label": agents.display(name), "on": on}
         found = self.agent_status_now(name, on, entry)
+        if "update" in found:
+            # The updater that reaches the install it runs (agentsetup.update_recipe), and why
+            # it is offered (`check`: its build's check kept Chief of Staff off it).
+            found["update"] = found["update"] | self.setups.update_fix(name)
         # Its plan's use, as it says it (its meter), while it can work: not from a reading
         # before it was signed out, or uninstalled, or while it starts.
         working = found.get("status") in {agents.READY, agents.LIMITED}
@@ -7288,6 +7302,9 @@ class Runtime:
         signed in is looked at by its sign-in (agentsetup.POLL_SECONDS)."""
         if time.monotonic() - self.found_cache[0] > UNREADY_SECONDS:
             self.found_cache = (float("-inf"), [])  # Installed meanwhile: found now.
+            self.find_agents()
+            if time.monotonic() - self.chosen_at > FOUND_SECONDS:
+                await self.choose_agents()
         looks = []
         for name in self.agents_found():
             at = self.glanced.get(name, (float("-inf"), None))[0]
@@ -7333,6 +7350,10 @@ class Runtime:
         except Exception as exc:
             said = describe(exc)
             self.glanced[name] = (time.monotonic(), said)
+            if agents.status_of(name, said).get("update"):
+                # Older than tested: how its very install updates, before Update is shown.
+                with suppress(Exception):
+                    await self.setups.update_recipe(name)
             if agents.status_of(name, said)["status"] in agents.HELD:
                 self.glance_failures.pop(name, None)
                 failed = self.agent_failed.get(name)
@@ -7459,15 +7480,55 @@ class Runtime:
                 logger.warning("Could not put the %s back on %s.", role, name, exc_info=True)
 
     def agents_found(self) -> list[str]:
-        """The other agents installed here (their CLI on the PATH: nothing runs), looked at a
-        minute apart at most; none on Windows, nor in the demo (its own world)."""
+        """The other agents installed here (their CLI on the PATH, or where installers put it:
+        find_agents; nothing runs), looked at a minute apart at most; none on Windows, nor in
+        the demo (its own world)."""
         if getattr(self, "demo", False):
             return []
         at, found = self.found_cache
         if time.monotonic() - at > FOUND_SECONDS:
+            self.find_agents()
             found = agents.found()
             self.found_cache = (time.monotonic(), found)
         return found
+
+    def find_agents(self):
+        """The agents' CLIs (Copilot's, where Settings names a command rather than a path)
+        installed where installers and version managers put them but not on the PATH Chief of
+        Staff started with (a launchd job's, a desktop shortcut's: the system's only), put on it
+        as a terminal's PATH would have them (agentsetup.find_agents)."""
+        if getattr(self, "demo", False) or sys.platform == "win32":
+            return
+        if put := agentsetup.find_agents(list(self.agent_commands())):
+            logger.info("Found agents outside the PATH Chief of Staff started with: %s", put)
+
+    def agent_commands(self) -> dict[str, str]:
+        """Each agent's command and the oldest version of it tested: Copilot's where Settings
+        names a command (not a path to one)."""
+        from .backend_claude import OLDEST_CLAUDE
+        from .backend_codex import OLDEST_CODEX
+
+        copilot = self.store.settings().copilot_command or "copilot"
+        found = {copilot: OLDEST_CLI} if os.sep not in copilot else {}
+        return found | {agents.COMMANDS["codex"]: OLDEST_CODEX,
+                        agents.COMMANDS["claude"]: OLDEST_CLAUDE}  # fmt: skip
+
+    async def choose_agents(self):
+        """An agent installed more than once: the install Chief of Staff uses, the same for
+        everything, the first tested one in PATH order, else the newest
+        (agentsetup.choose_installs): never a stale one first on the PATH while a tested one is
+        there too."""
+        if getattr(self, "demo", False) or sys.platform == "win32":
+            return
+        self.chosen_at = time.monotonic()
+        shims = self.store.directory / "agents" / "bin"
+        try:
+            linked = await agentsetup.choose_installs(shims, self.agent_commands())
+        except OSError:
+            logger.warning("Could not choose among the agents installed twice.", exc_info=True)
+            return
+        if linked:
+            logger.info("Agents installed more than once, the ones used: %s", linked)
 
     async def offer_agents(self):
         """Each agent installed and signed in that the owner was never asked about: a first-run

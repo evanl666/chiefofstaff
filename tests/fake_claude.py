@@ -1724,6 +1724,14 @@ def main():
         if failed := os.environ.get("FAKE_CLAUDE_UPDATE_FAILS"):
             sys.stderr.write(f"Error: {failed}\n")
             sys.exit(1)
+        if os.environ.get("FAKE_CLAUDE_MANAGED_BY") == "homebrew":
+            # As Claude Code (2.1.300…2.1.335) run from Homebrew's Caskroom: it says what to run
+            # and updates nothing, exiting 0.
+            sys.stdout.write(
+                f"Current version: {VERSION}\nClaude is managed by Homebrew.\nUpdate available: "
+                f"{VERSION} → 2.1.331\n\nTo update, run:\n  brew upgrade claude-code\n"
+            )
+            return
         HOME.mkdir(parents=True, exist_ok=True)
         (HOME / "updated").write_text(newest := os.environ.get("FAKE_CLAUDE_UPDATE_TO", "2.1.332"))
         sys.stdout.write(f"Successfully updated from {VERSION} to version {newest}\n")

@@ -2067,18 +2067,30 @@ keychain above all); it only runs the agent's program and its status command. Th
 `curl -fsSL https://chatgpt.com/codex/install.sh | sh`, Claude Code's `curl -fsSL
 https://claude.ai/install.sh | bash`, Copilot's `curl -fsSL https://gh.io/copilot-install | bash`;
 Homebrew or npm under *Other ways*), runs it with its output shown, finds the agent where
-installers put it (that folder goes after yours on the path), and goes on to *Sign in*. On Windows
+installers put it (that folder goes after yours on the path), and goes on to *Sign in*. Started
+without your terminal's path (a launchd job, a desktop shortcut), Chief of Staff still finds an
+agent you installed: in `~/.local/bin`, npm's global folder (`~/.npm-global`, or the `prefix` in
+`~/.npmrc`), nvm's, fnm's, Volta's, asdf's, mise's, bun's or pnpm's folders, Homebrew's, with
+Node beside an npm-installed one. An agent installed twice (an old npm install first on the
+path, a newer one after it) runs as the first one of a tested version, else the newest, the same
+one for everything, and its row says that version. On Windows
 it shows the command to copy (`winget install GitHub.Copilot` for Copilot). Home's card lists each
 agent with what it needs and its button, and the terminal commands under *Or in a terminal*. An
 agent set up in a terminal while no agent could run starts Chief of Staff at once (*Chief of
 Staff is starting on it…*).
 
 **Update.** An agent older than the versions Chief of Staff was tested with says so (Codex and
-Claude Code can't run then; Copilot runs, with a line in the sidebar) with *Update*, which shows
-the agent's own updater word for word (`copilot update`, `codex update`, `claude update`), says it
-updates the agent for everything on your computer, and runs it only on your *Update*, with its
-output: the agent turns *Ready* by itself (Copilot's new version from its next start), or it says
-why not, with *Try again*.
+Claude Code can't run then; Copilot runs, with a line in the sidebar, or says why it can't start)
+with *Update*, which shows the updater that reaches the very install Chief of Staff runs, word for
+word: the agent's own (`copilot update`, `codex update`, `claude update`); Homebrew's for a cask
+(`brew upgrade --cask claude-code`: Claude Code's own only says to run it); npm's where the agent's
+own would update another install (`npm install -g --prefix <its folder> @openai/codex@latest`: a
+second Node, a one-off `--prefix`), and for an npm-installed Copilot it can write (an old one's
+own updater only downloads the new version). It says it updates the agent for everything on your
+computer, and runs it only on your *Update*, with its output: the agent turns *Ready* by itself
+(Copilot's new version from its next start, at once where it could not start), or it says why
+not, with *Try again*. A Copilot whose binary its updater could not replace (installed with
+`sudo npm`) runs the newer version that updater downloaded, as `copilot` does in your terminal.
 
 **Keys and sign-in ends.** Where Claude Code says when your sign-in ends, the `@` list says so
 from a week before ("Claude sign-in ends Dec 11"). With `ANTHROPIC_API_KEY` set where Chief of

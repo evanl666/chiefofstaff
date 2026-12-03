@@ -8,6 +8,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import time
 from importlib import metadata
@@ -297,8 +299,6 @@ async def test_install_runs_the_official_installer_finds_it_and_goes_on_to_sign_
     the one workers run), kept for next time; signed out, it says Sign-in needed (no longer Not
     installed, as the start that held work found it) and Sign in follows at once; signed in,
     the work held goes on, once."""
-    import shutil
-
     from conftest import fake_codex
 
     home = tmp_path / "home"
@@ -344,6 +344,245 @@ async def test_install_runs_the_official_installer_finds_it_and_goes_on_to_sign_
         assert len(harness.store.open_sessions(WORKER)) == 1
     finally:
         await runtime.stop()
+
+
+def node_script(folder: Path, name: str, said: str) -> Path:
+    """A CLI as npm installs one: a Node script (`#!/usr/bin/env node`), saying `said`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    script = folder / name
+    script.write_text(f"#!/usr/bin/env node\nconsole.log({json.dumps(said)})\n")
+    script.chmod(0o755)
+    return script
+
+
+def stand_in_node(folder: Path) -> Path:
+    """A `node` that runs a script's console.log line (enough for --version)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    node = folder / "node"
+    node.write_text(
+        "#!/bin/sh\n"
+        "sed -n 's/^console.log(\"\\(.*\\)\")$/\\1/p' \"$1\"\n"
+    )  # fmt: skip
+    node.chmod(0o755)
+    return node
+
+
+async def test_agents_installed_where_installers_put_them_are_found_without_a_login_shell(
+    tmp_path, monkeypatch, agents_where_installers_put, quick
+):
+    """Started as a launchd job or a desktop shortcut starts it (the system's PATH only, no
+    login shell): Codex in npm's global folder (~/.npm-global, ~/.npmrc's prefix), Claude where
+    its installer puts it (~/.local/bin) and a Codex under nvm are found where a terminal's PATH
+    would have them, never said to be Not installed; their folders go after the PATH's own."""
+    from conftest import fake_claude, fake_codex
+
+    home, _ = agents_where_installers_put
+    (home / ".codex").mkdir()
+    (home / ".npmrc").write_text("prefix=~/.npm-global\n")
+    fake_codex(home / ".npm-global" / "bin", monkeypatch)
+    fake_claude(home / ".local" / "bin", monkeypatch)
+    before = os.environ["PATH"]
+    assert not shutil.which("codex") and not shutil.which("claude")
+    _, runtime = await started(tmp_path)
+    try:
+        assert set(runtime.agents_found()) == {"codex", "claude"}
+        await runtime.refresh_agent_status()
+        for name in ("codex", "claude"):
+            assert runtime.agent_status(name)["status"] != agents.MISSING, name
+        parts = os.environ["PATH"].split(os.pathsep)
+        assert parts[: len(before.split(os.pathsep))] == before.split(os.pathsep), "theirs first"
+        assert {str(home / ".npm-global" / "bin"), str(home / ".local" / "bin")} <= set(parts)
+    finally:
+        await runtime.stop()
+
+
+def test_an_npm_installed_cli_under_a_version_manager_is_found_with_its_node(
+    tmp_path, monkeypatch, agents_where_installers_put
+):
+    """nvm's newest Node first (its npm's CLIs beside it); a CLI npm installed under Homebrew's
+    Node but in ~/.npm-global (a script run by `node`) is found with Homebrew's `node` too, which
+    is not on a launchd job's PATH."""
+    home, system = agents_where_installers_put
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    nvm = home / ".nvm" / "versions" / "node"
+    node_script(nvm / "v20.19.1" / "bin", "codex", "codex-cli 0.150.1")
+    node_script(nvm / "v22.22.0" / "bin", "codex", "codex-cli 0.173.0")
+    stand_in_node(nvm / "v22.22.0" / "bin")
+    assert agentsetup.find_agents(["codex"]) == [str(nvm / "v22.22.0" / "bin")]
+    assert shutil.which("codex") == str(nvm / "v22.22.0" / "bin" / "codex")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    for folder in (nvm / "v20.19.1", nvm / "v22.22.0"):
+        shutil.rmtree(folder)
+    node_script(home / ".npm-global" / "bin", "claude", "2.1.335 (Claude Code)")
+    stand_in_node(system / "homebrew")
+    assert agentsetup.find_agents(["claude"]) == [
+        str(home / ".npm-global" / "bin"),
+        str(system / "homebrew"),
+    ]
+    said = subprocess.run(["claude", "--version"], capture_output=True, text=True, check=True)
+    assert said.stdout.strip() == "2.1.335 (Claude Code)"
+
+
+async def test_an_agent_installed_twice_runs_the_tested_install_whatever_comes_first(
+    tmp_path, codex_installed, agents_where_installers_put, monkeypatch, quick
+):
+    """A stale Codex first on the PATH (an old global npm install, 0.150.1) and a tested one
+    after it: Chief of Staff uses the tested one for everything (its looks, its workers, Update)
+    and its row says that version, rather than refusing Codex as too old. The owner's PATH
+    order is kept for all else. Once the first is updated, it is the one used again."""
+    command, _ = codex_installed
+    stale = tmp_path / "old-npm" / "bin"
+    stale.mkdir(parents=True)
+    script = Path(__file__).parent / "fake_codex.py"
+    (stale / "codex").write_text(
+        f'#!/bin/sh\nFAKE_CODEX_VERSION=0.150.1 exec "{sys.executable}" "{script}" "$@"\n'
+    )
+    (stale / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stale}{os.pathsep}{os.environ['PATH']}")
+    _, runtime = await started(tmp_path)
+    try:
+        await runtime.refresh_agent_status()
+        status = runtime.agent_status("codex")
+        assert status["status"] == agents.READY, status
+        assert (await runtime.looked_at_agent("codex"))["version"] == "0.167.2"
+        used, tested = shutil.which("codex") or "", command
+        assert await asyncio.to_thread(os.path.samefile, used, tested), "the tested one"
+        assert os.environ["PATH"].split(os.pathsep)[1] == str(stale), "theirs, in their order"
+        (stale / "codex").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        runtime.chosen_at = float("-inf")
+        runtime.found_cache = (float("-inf"), [])
+        await runtime.refresh_agent_status()
+        assert shutil.which("codex") == str(stale / "codex"), "the first on the PATH again"
+    finally:
+        await runtime.stop()
+
+
+def fake_npm(folder: Path, own_prefix: Path, codex_prefix: Path) -> Path:
+    """An npm whose own global prefix is `own_prefix`: `npm install -g` installs there, or in
+    the prefix --prefix names; installing @openai/codex into `codex_prefix` updates the stand-in
+    Codex installed there (FAKE_CODEX_HOME/updated). Each call is listed in `folder/npm.log`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    npm = folder / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{folder}/npm.log"\n'
+        f'[ "$1 $2" = "prefix -g" ] && echo "{own_prefix}" && exit 0\n'
+        f'target="{own_prefix}"\n'
+        'while [ $# -gt 0 ]; do [ "$1" = --prefix ] && target="$2"; shift; done\n'
+        f'mkdir -p "$target" && touch "$target/installed"\n'
+        f'[ "$target" = "{codex_prefix}" ] && mkdir -p "$FAKE_CODEX_HOME" && '
+        'printf 0.173.0 > "$FAKE_CODEX_HOME/updated"\n'
+        "exit 0\n"
+    )
+    npm.chmod(0o755)
+    return npm
+
+
+async def test_update_reaches_the_codex_it_runs_where_npm_would_install_elsewhere(
+    tmp_path, codex_installed, monkeypatch, quick
+):
+    """Codex installed by npm in a prefix of its own (a second Node's, a one-off --prefix) while
+    the npm on the PATH installs elsewhere: Codex's own `codex update` (`npm install -g
+    @openai/codex`) would update another install, and its row would stay too old for ever.
+    Update shows and runs npm for its very prefix, and Codex turns Ready, without a restart."""
+    prefix = tmp_path / "codex-prefix"
+    package = prefix / "lib" / "node_modules" / "@openai" / "codex" / "bin"
+    package.mkdir(parents=True)
+    script = Path(__file__).parent / "fake_codex.py"
+    (package / "codex.js").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    (package / "codex.js").chmod(0o755)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / "codex").symlink_to(package / "codex.js")
+    elsewhere = tmp_path / "npm-own-prefix"
+    npm = fake_npm(tmp_path / "npm-bin", elsewhere, prefix)
+    monkeypatch.setenv("PATH", f"{prefix / 'bin'}{os.pathsep}{npm.parent}{os.pathsep}"
+                               f"{os.environ['PATH']}")  # fmt: skip
+    monkeypatch.setenv("FAKE_CODEX_VERSION", "0.150.1")
+    monkeypatch.setenv("FAKE_CODEX_MANAGED_BY_NPM", "1")
+    _, runtime = await started(tmp_path)
+    try:
+        await runtime.refresh_agent_status()
+        status = runtime.agent_status("codex")
+        assert status["said"].startswith("Codex 0.150.1 is older than the versions tested")
+        shown = f"npm install -g --prefix {shlex.quote(str(prefix))} @openai/codex@latest"
+        assert status["update"] == {"command": shown, "then": ""}, "word for word"
+        view = await runtime.setups.update("codex")
+        assert view["command"] == shown
+        await until(lambda: runtime.setups.view()["codex"]["state"] != "running", 30)
+        assert runtime.setups.view()["codex"]["state"] == "done", runtime.setups.view()
+        assert runtime.agent_status("codex")["status"] == agents.READY
+        assert not (elsewhere / "installed").exists(), "nothing installed elsewhere"
+    finally:
+        await runtime.stop()
+
+
+async def test_update_of_claude_from_homebrews_cask_runs_brew_and_turns_ready(
+    tmp_path, monkeypatch, quick
+):
+    """Claude Code from Homebrew's cask: its own `claude update` only says to run `brew upgrade
+    claude-code` and updates nothing (exit 0), so its row stayed too old for ever. Update shows
+    and runs that Homebrew's brew for its cask, and Claude turns Ready, without a restart."""
+    from conftest import fake_claude
+
+    homebrew = tmp_path / "homebrew"
+    cask = homebrew / "Caskroom" / "claude-code" / "2.1.300"
+    fake_claude(cask, monkeypatch)
+    (homebrew / "bin").mkdir(parents=True)
+    (homebrew / "bin" / "claude").symlink_to(cask / "claude")
+    brew = homebrew / "bin" / "brew"
+    brew.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{homebrew}/brew.log"\n'
+        '[ "$*" = "upgrade --cask claude-code" ] || exit 1\n'
+        'mkdir -p "$FAKE_CLAUDE_HOME" && printf 2.1.331 > "$FAKE_CLAUDE_HOME/updated"\n'
+        "echo '==> Upgrading 1 outdated package: claude-code 2.1.300 -> 2.1.331'\n"
+    )
+    brew.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{homebrew / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.300")
+    monkeypatch.setenv("FAKE_CLAUDE_MANAGED_BY", "homebrew")
+    _, runtime = await started(tmp_path)
+    try:
+        await runtime.refresh_agent_status()
+        status = runtime.agent_status("claude")
+        assert status["said"].startswith("Claude Code 2.1.300 is older than the versions tested")
+        assert status["update"] == {"command": "brew upgrade --cask claude-code", "then": ""}
+        await runtime.setups.update("claude")
+        await until(lambda: runtime.setups.view()["claude"]["state"] != "running", 30)
+        assert runtime.setups.view()["claude"]["state"] == "done", runtime.setups.view()
+        assert (homebrew / "brew.log").read_text() == "upgrade --cask claude-code\n"
+        assert runtime.agent_status("claude")["status"] == agents.READY
+    finally:
+        await runtime.stop()
+
+
+async def test_an_old_copilot_npm_install_updates_by_npm_one_it_cant_write_by_its_own_updater(
+    tmp_path, monkeypatch
+):
+    """Copilot's own updater only downloads the new version beside an old npm install (0.0.400:
+    `copilot --version` still says 0.0.400 after `copilot update`): an npm install Chief of Staff
+    can write is updated by that npm, a read-only one (a root-owned prefix) by its own updater,
+    whose download Chief of Staff then runs (backend's as_a_terminal_runs)."""
+    prefix = tmp_path / "npm-prefix"
+    package = prefix / "lib" / "node_modules" / "@github" / "copilot"
+    package.mkdir(parents=True)
+    (package / "npm-loader.js").write_text("#!/bin/sh\necho 'GitHub Copilot CLI 0.0.400.'\n")
+    (package / "npm-loader.js").chmod(0o755)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / "copilot").symlink_to(package / "npm-loader.js")
+    npm = fake_npm(tmp_path / "npm-bin", prefix, tmp_path / "unused")
+    monkeypatch.setenv("PATH", f"{prefix / 'bin'}{os.pathsep}{npm.parent}{os.pathsep}"
+                               f"{os.environ['PATH']}")  # fmt: skip
+    assert await agentsetup.update_recipe("copilot", "copilot") == (
+        "npm install -g @github/copilot@latest",
+        [str(npm), "install", "-g", "@github/copilot@latest"],
+    )
+    package.chmod(0o555)
+    try:
+        shown, argv = await agentsetup.update_recipe("copilot", "copilot")
+    finally:
+        package.chmod(0o755)
+    assert (shown, argv) == ("copilot update", [str(prefix / "bin" / "copilot"), "update"])
 
 
 async def test_an_agent_turned_off_or_stopped_while_it_starts_is_not_left_running(

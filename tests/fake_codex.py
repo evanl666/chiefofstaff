@@ -1468,10 +1468,23 @@ def login(arguments: list[str]):
 
 def update():
     """`codex update`: to FAKE_CODEX_UPDATE_TO (0.167.2), or failing as FAKE_CODEX_UPDATE_FAILS
-    says."""
+    says. Launched by npm's shim (FAKE_CODEX_MANAGED_BY_NPM, as the real one's sets
+    CODEX_MANAGED_BY_NPM), as Codex's own does: `npm install -g @openai/codex`, the npm on the
+    PATH, wherever that installs."""
     if failed := os.environ.get("FAKE_CODEX_UPDATE_FAILS"):
         sys.stderr.write(f"Error: {failed}\n")
         sys.exit(1)
+    if os.environ.get("FAKE_CODEX_MANAGED_BY_NPM"):
+        sys.stdout.write("Updating Codex via `npm install -g @openai/codex`...\n")
+        sys.stdout.flush()
+        import subprocess
+
+        done = subprocess.run(["npm", "install", "-g", "@openai/codex"], check=False)
+        if done.returncode:
+            sys.stderr.write(f"Error: `npm install -g @openai/codex` failed: {done.returncode}\n")
+            sys.exit(1)
+        sys.stdout.write("\U0001f389 Update ran successfully! Please restart Codex.\n")
+        return
     newest = os.environ.get("FAKE_CODEX_UPDATE_TO", "0.167.2")
     sys.stdout.write(f"Updating Codex from {VERSION} to {newest}…\n")
     HOME.mkdir(parents=True, exist_ok=True)

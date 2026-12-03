@@ -143,6 +143,22 @@
 - **Claude Code 2.1.317 and later run** (2.1.322 before). Every build is still checked on your
   computer before its first worker. Claude Code 2.1.316 and older can't make a failing hook
   block an action, so their row still offers **Update**.
+- **Agents you installed are found when Chief of Staff starts without your terminal's PATH**
+  (a launchd job, a desktop shortcut). They were shown as *Not installed*. It now looks in
+  `~/.local/bin`, npm's global folder (including the `prefix` in `~/.npmrc`), nvm, fnm, Volta,
+  asdf, mise, bun, pnpm and Homebrew. When an npm-installed agent needs Node, Chief of Staff
+  finds that too.
+- **An agent installed twice uses a tested copy.** An old copy earlier on the PATH no longer
+  makes Codex or Claude Code too old when a newer copy is also installed. Chief of Staff uses the
+  first tested copy on the PATH for everything, otherwise the newest copy, and shows its version.
+- **Update updates the copy Chief of Staff runs.** Claude Code from Homebrew's cask now runs
+  `brew upgrade --cask claude-code`, because `claude update` only printed instructions. For an
+  agent installed by npm in a different prefix from the npm on the PATH, Update now runs npm for
+  that prefix. Before, Update could succeed but install somewhere else. An old npm-installed
+  Copilot now updates with npm.
+- **Copilot uses the same version as your terminal.** When its updater couldn't replace a
+  read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
+  start now says so and offers **Update**, rather than showing a bare start error.
 
 ## 0.1.65 (2026-12-02)
 

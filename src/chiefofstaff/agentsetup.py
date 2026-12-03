@@ -178,14 +178,217 @@ def sign_in_methods(name: str) -> list[dict[str, str]]:
 
 
 def known_dirs() -> list[Path]:
-    """Where installers put an agent's CLI, beside the PATH Chief of Staff started with (a new
-    terminal's): the official installers' ~/.local/bin, npm's global bin, Homebrew's."""
+    """Where installers and Node's version managers put an agent's CLI, beside the PATH Chief of
+    Staff started with: a launchd job, a desktop shortcut or `uv tool` started without a login
+    shell has the system's PATH only (/usr/bin:/bin:/usr/sbin:/sbin). The official installers'
+    ~/.local/bin, npm's global bin (its prefix from the environment or ~/.npmrc), nvm's, fnm's,
+    Volta's, asdf's, mise's, bun's and pnpm's, Homebrew's, MacPorts', snap's."""
     home = Path.home()
     found = [home / ".local" / "bin", home / ".npm-global" / "bin"]
-    if prefix := os.environ.get("NPM_CONFIG_PREFIX"):
-        found.append(Path(prefix) / "bin")
-    found += [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    for prefix in (os.environ.get("NPM_CONFIG_PREFIX"), npmrc_prefix(home / ".npmrc")):
+        if prefix:
+            found.append(Path(prefix).expanduser() / "bin")
+    found += manager_dirs(home)
+    found += [Path(folder) for folder in SYSTEM_DIRS]
+    return list(dict.fromkeys(found))
+
+
+# Package managers' own folders for programs, the system's (after a user's own, which come first).
+SYSTEM_DIRS = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+    "/opt/local/bin",
+    "/snap/bin",
+)
+
+
+def npmrc_prefix(npmrc: Path) -> str:
+    """The global prefix ~/.npmrc names (`prefix=~/.npm-global`), "" when none."""
+    try:
+        lines = npmrc.read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key.strip() == "prefix" and (value := value.strip().strip("\"'")):
+            return value.replace("${HOME}", str(Path.home())).replace("$HOME", str(Path.home()))
+    return ""
+
+
+def manager_dirs(home: Path) -> list[Path]:
+    """The folders of Node's version managers where `npm install -g` (or the manager) puts a
+    CLI: each Node version's under nvm and fnm (the newest first), Volta's, asdf's and mise's
+    shims, bun's and pnpm's global folders."""
+    env = os.environ.get
+    data = Path(env("XDG_DATA_HOME") or home / ".local" / "share")
+    found = newest_first(Path(env("NVM_DIR") or home / ".nvm") / "versions" / "node", "bin")
+    fnm = [Path(env("FNM_DIR") or "")] if env("FNM_DIR") else [
+        data / "fnm", home / "Library" / "Application Support" / "fnm"
+    ]  # fmt: skip
+    for root in fnm:
+        found += [root / "aliases" / "default" / "bin"]
+        found += newest_first(root / "node-versions", "installation/bin")
+    found += [
+        Path(env("VOLTA_HOME") or home / ".volta") / "bin",
+        Path(env("ASDF_DATA_DIR") or home / ".asdf") / "shims",
+        Path(env("MISE_DATA_DIR") or data / "mise") / "shims",
+        Path(env("BUN_INSTALL") or home / ".bun") / "bin",
+    ]
+    found += [Path(pnpm)] if (pnpm := env("PNPM_HOME")) else [home / "Library" / "pnpm",
+                                                                data / "pnpm"]  # fmt: skip
     return found
+
+
+def newest_first(versions: Path, inner: str) -> list[Path]:
+    """Each version's folder under `versions` (v22.22.0, v20.19.1…), the newest first, each with
+    `inner` joined."""
+    try:
+        names = [entry.name for entry in versions.iterdir() if entry.is_dir()]
+    except OSError:
+        return []
+
+    def order(name: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in re.findall(r"\d+", name)[:3])
+
+    return [versions / name / inner for name in sorted(names, key=order, reverse=True)]
+
+
+def executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def find_agents(commands: list[str]) -> list[str]:
+    """Each agent's CLI that is not on Chief of Staff's PATH but where installers and version
+    managers put it (known_dirs): its folder put on the PATH (after the owner's own, as an
+    install from here does: locate), and Node's folder too where an npm-installed CLI needs it
+    and none is on the PATH. The folders put there."""
+    put: list[str] = []
+    for command in commands:
+        if shutil.which(command):
+            continue
+        for folder in known_dirs():
+            if executable(folder / command):
+                on_path(folder)
+                put.append(str(folder))
+                if (node := with_node(folder / command)) is not None:
+                    put.append(str(node))
+                break
+    return put
+
+
+def with_node(cli: Path) -> Path | None:
+    """For a CLI that is a Node script (`#!/usr/bin/env node`: an npm install's) where no `node`
+    is on the PATH, the first known folder with one, put on the PATH; None otherwise."""
+    try:
+        with cli.open("rb") as file:
+            first = file.readline(200)
+    except OSError:
+        return None
+    if not first.startswith(b"#!") or b"node" not in first or shutil.which("node"):
+        return None
+    for folder in [cli.parent, *known_dirs()]:
+        if executable(folder / "node"):
+            on_path(folder)
+            return folder
+    return None
+
+
+# A version as an agent's `--version` says it ("codex-cli 0.173.0", "2.1.335 (Claude Code)",
+# "GitHub Copilot CLI 1.0.119."), on its last line that has one (Codex may warn first).
+SAID_VERSION = re.compile(r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)")
+
+
+def installs(command: str) -> list[Path]:
+    """Every program named `command` Chief of Staff can run: those on its PATH in their order,
+    then those where installers put one (known_dirs); one path for each real file."""
+    found: list[Path] = []
+    seen: set[str] = set()
+    folders = [Path(part) for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+    for folder in [*folders, *known_dirs()]:
+        if not executable(candidate := folder / command):
+            continue
+        real = os.path.realpath(candidate)
+        if real not in seen:
+            seen.add(real)
+            found.append(candidate)
+    return found
+
+
+async def said_version(path: Path) -> str:
+    """The version a CLI says it is (`--version`, its process group ended if it does not answer
+    in 30 seconds); "" when it does not say."""
+    try:
+        stand_in_only(str(path))
+        process = await asyncio.create_subprocess_exec(
+            str(path), "--version", stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )  # fmt: skip
+    except (OSError, RuntimeError):
+        return ""
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 30)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.wait()
+        return ""
+    if process.returncode != 0:
+        return ""
+    for line in reversed(output.decode(errors="replace").splitlines()):
+        if found := SAID_VERSION.search(line):
+            return found.group(1)
+    return ""
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """A version, comparable: a pre-release before its release; () when there is none."""
+    found = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?", version or "")
+    if not found:
+        return ()
+    return (*map(int, found.group(1, 2, 3)), 0 if found.group(4) else 1)
+
+
+async def choose_installs(shims: Path, commands: dict[str, str]) -> dict[str, str]:
+    """Where an agent is installed more than once (an old npm install first on the PATH, a new
+    one of its own installer after it), the one Chief of Staff uses, for everything (its looks,
+    checks, workers, Update): the first in PATH order of a version tested (`commands`: each
+    command's oldest tested version), else the newest; reached through a link of that name in
+    `shims`, first on the PATH (only agents' names are there: the owner's git or Python stay
+    theirs). Where the first on the PATH is that one, or there is one alone, no link. Each
+    command linked: the path it stands for."""
+    linked: dict[str, str] = {}
+    for command, oldest in commands.items():
+        link = shims / command
+        found = [path for path in installs(command) if path.parent != shims]
+        chosen = found[0] if found else None
+        if len(found) > 1:
+            versions = await asyncio.gather(*(said_version(path) for path in found))
+            said = [(path, version_key(v)) for path, v in zip(found, versions, strict=True) if v]
+            tested = [path for path, key in said if key >= version_key(oldest)]
+            if tested:
+                chosen = tested[0]
+            elif said:
+                chosen = max(said, key=lambda each: each[1])[0]
+        if chosen is None or chosen == found[0]:
+            with contextlib.suppress(FileNotFoundError):
+                link.unlink()
+            continue
+        linked[command] = str(chosen)
+        if not (link.is_symlink() and link.readlink() == chosen):
+            await asyncio.to_thread(shims.mkdir, mode=0o700, parents=True, exist_ok=True)
+            fresh = shims / f".{command}.{os.getpid()}"
+            with contextlib.suppress(FileNotFoundError):
+                fresh.unlink()
+            fresh.symlink_to(chosen)
+            fresh.replace(link)  # (At once: never a moment without one.)
+        with_node(chosen)
+    if linked:
+        parts = [part for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+        if str(shims) not in parts:
+            os.environ["PATH"] = os.pathsep.join([str(shims), *parts])
+    return linked
 
 
 async def npm_bin() -> Path | None:
@@ -193,6 +396,14 @@ async def npm_bin() -> Path | None:
     npm = shutil.which("npm")
     if not npm:
         return None
+    if prefix := await npm_prefix(npm):
+        return Path(prefix) / "bin"
+    return None
+
+
+async def npm_prefix(npm: str) -> str:
+    """The global prefix of this npm (`npm prefix -g`): where its `npm install -g` installs;
+    "" when it does not say."""
     with contextlib.suppress(Exception):
         process = await asyncio.create_subprocess_exec(
             npm,
@@ -203,9 +414,59 @@ async def npm_bin() -> Path | None:
             stderr=asyncio.subprocess.DEVNULL,
         )
         out, _ = await asyncio.wait_for(process.communicate(), 20)
-        if process.returncode == 0 and (prefix := out.decode().strip()):
-            return Path(prefix) / "bin"
-    return None
+        if process.returncode == 0:
+            return out.decode().strip()
+    return ""
+
+
+# Each agent's npm package, where npm installed it (`<prefix>/lib/node_modules/<package>`).
+PACKAGES = {
+    "codex": "@openai/codex",
+    "claude": "@anthropic-ai/claude-code",
+    agents.COPILOT: "@github/copilot",
+}
+
+
+async def update_recipe(name: str, command: str) -> tuple[str, list[str]]:
+    """How the install of an agent that `command` runs updates: the command shown, word for
+    word, and what runs. Its own updater (`codex update`), but where that would not update this
+    very install: Homebrew's cask (Claude Code's updater only says to run brew; Codex's needs
+    brew on the PATH), `brew upgrade --cask <cask>`, by that Homebrew's own brew; an npm install
+    in another prefix than the npm on the PATH installs to (a second Node, a one-off
+    `--prefix`), `npm install -g --prefix <its prefix> <package>@latest`. Copilot updates itself
+    (`copilot update`), but an npm install it can write is updated by npm (an old one's own
+    updater only downloads the new version beside it: 0.0.400)."""
+    path = shutil.which(command) or ""
+    own = (f"{command} update", [path or command, "update"])
+    if name not in PACKAGES or not path:
+        return own
+    real = await asyncio.to_thread(os.path.realpath, path)
+    if name != agents.COPILOT and (cask := re.match(r"(.+)/Caskroom/([^/]+)/", real)):
+        brew = Path(cask.group(1)) / "bin" / "brew"
+        found = str(brew) if executable(brew) else shutil.which("brew")
+        what = cask.group(2)
+        return (f"brew upgrade --cask {what}", [found, "upgrade", "--cask", what]) if found else own
+    marker = f"/lib/node_modules/{PACKAGES[name]}/"
+    if marker not in real or "/.volta/" in real:
+        return own  # (Volta's `npm install -g` is Volta's own: its updater's reaches it.)
+    prefix = real.split(marker)[0]
+    if name == agents.COPILOT and not os.access(f"{prefix}{marker}", os.W_OK):
+        return own  # (Not npm's to update without root: Copilot's updater keeps it its own.)
+    npm = shutil.which("npm") or str(Path(prefix) / "bin" / "npm")
+    if not executable(Path(npm)):
+        return own
+    try:
+        stand_in_only(npm)
+    except RuntimeError:
+        return own
+    theirs = await npm_prefix(npm)
+    package = f"{PACKAGES[name]}@latest"
+    if theirs and await asyncio.to_thread(os.path.realpath, theirs) == prefix:
+        if name == agents.COPILOT:
+            return f"npm install -g {package}", [npm, "install", "-g", package]
+        return own  # (Its own updater's `npm install -g` reaches it.)
+    shown = f"npm install -g --prefix {shlex.quote(prefix)} {package}"
+    return shown, [npm, "install", "-g", "--prefix", prefix, package]
 
 
 def on_path(folder: Path):
@@ -227,12 +488,12 @@ async def locate(name: str) -> str:
         if (npm := await npm_bin()) and npm not in places:
             places.append(npm)
         for folder in places:
-            candidate = folder / command
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+            if executable(candidate := folder / command):
                 path = str(candidate)
                 break
     if not path:
         return ""
+    with_node(Path(path))  # (An npm install's script runs on Node: found too.)
     try:
         stand_in_only(path)
         process = await asyncio.create_subprocess_exec(
@@ -444,6 +705,8 @@ class Setups:
         self.runs: dict[str, SetupRun] = {}
         self.sent_at: dict[str, float] = {}
         self.later: set[str] = set()
+        # How each agent's install updates (update_recipe), by the path it was worked out for.
+        self.recipes: dict[str, tuple[str, str, list[str]]] = {}
 
     def view(self) -> dict[str, dict]:
         """Each agent's run, while it runs and a little after (its last words)."""
@@ -574,10 +837,11 @@ class Setups:
 
     async def update(self, name: str) -> dict:
         """Update an agent older than the versions tested, or whose build's check on this
-        computer kept Chief of Staff off it, with its own updater (`copilot update`, `codex
-        update`, `claude update`), which the page showed, word for word, and the owner said yes
-        to: it changes that agent for every use of it here. Then it is looked at again (a new
-        build is checked before its workers run): its row says Ready, or why not."""
+        computer kept Chief of Staff off it, with the updater that reaches the very install Chief
+        of Staff runs (update_recipe: its own, `copilot update`, `codex update`, `claude update`,
+        unless that would update another one), which the page showed, word for word, and the
+        owner said yes to: it changes that agent for every use of it here. Then it is looked at
+        again (a new build is checked before its workers run): its row says Ready, or why not."""
         self.check(name)
         command = self.command(name)
         if sys.platform == "win32":
@@ -586,13 +850,31 @@ class Setups:
             if run.kind == "update":
                 return run.view()
             raise ValueError(f"{agents.display(name)} is being set up: let that finish first.")
-        path = shutil.which(command)
-        if not path:
+        if not shutil.which(command):
             raise ValueError(f"{agents.display(name)} is not installed: install it first.")
-        run = SetupRun(name, "update", "update", f"{command} update")
+        shown, argv = await self.update_recipe(name)
+        run = SetupRun(name, "update", "update", shown)
         return await self.begin(
-            run, [path, "update"], Path.home(), environment(name), failed=agents.display(name)
+            run, argv, Path.home(), environment(name), failed=agents.display(name)
         )
+
+    async def update_recipe(self, name: str) -> tuple[str, list[str]]:
+        """How the install of an agent Chief of Staff runs updates (update_recipe), kept for that
+        install: what Update shows is what it runs."""
+        path = shutil.which(self.command(name)) or ""
+        if (kept := self.recipes.get(name)) and kept[0] == path:
+            return kept[1], kept[2]
+        shown, argv = await update_recipe(name, self.command(name))
+        self.recipes[name] = (path, shown, argv)
+        return shown, argv
+
+    def update_fix(self, name: str) -> dict[str, str]:
+        """Update's command as the page shows it, for the install found now (update_recipe, as
+        last worked out for it), else the agent's own updater."""
+        path = shutil.which(self.command(name)) or ""
+        if (kept := self.recipes.get(name)) and kept[0] == path:
+            return {"command": kept[1], "then": ""}
+        return agents.UPDATE_FIX[name]
 
     async def trust_sandbox(self) -> dict:
         """Trust Copilot's sandbox certificate (`copilot sandbox ca create`, then `trust`; one
@@ -870,20 +1152,29 @@ class Setups:
     async def updated(self, run: SetupRun, code: int):
         """An update's end: done once the agent is no longer older than the versions tested
         (Codex and Claude Code looked at again, their rows saying so; Copilot's version asked:
-        Chief of Staff runs the new one from Copilot's next start), else why not."""
+        Chief of Staff runs the new one from Copilot's next start, at once where it could not
+        run), else why not. Copilot's updater may fail to replace a binary it can't write yet
+        leave the new version where `copilot` (and Chief of Staff, as a terminal: backend's
+        as_a_terminal_runs) runs it: done then too."""
         name = run.agent
         if run.state != "running":
             return
-        if code != 0:
-            run.finish("failed", run.last_words() or "The update did not finish: try again.")
-            return
         if name == agents.COPILOT:
             version = await cli_version(shutil.which(self.command(name)) or self.command(name))
-            if version and older(version, OLDEST_CLI):
+            fresh = bool(version) and not older(version, OLDEST_CLI)
+            if code != 0 and not fresh:
+                run.finish("failed", run.last_words() or "The update did not finish: try again.")
+                return
+            if version and not fresh:
                 run.finish("failed", f"Copilot CLI is still {version} after its update.")
                 return
             self.runtime.copilot_updated(version)
+            if self.runtime.copilot_problem:
+                await self.copilot_up()  # (It could not start before: it starts now.)
             run.finish("done")
+            return
+        if code != 0:
+            run.finish("failed", run.last_words() or "The update did not finish: try again.")
             return
         ready = await self.ready_now(name)
         status = self.runtime.agent_status(name)

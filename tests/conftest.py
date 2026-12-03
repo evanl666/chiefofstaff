@@ -34,7 +34,7 @@ from agent_paths import without_agents
 from copilot.tools import ToolInvocation
 from policy_oracle import owners_git_configuration
 
-from chiefofstaff import machine
+from chiefofstaff import agentsetup, machine
 from chiefofstaff.backend import TESTED_CLI, Capabilities
 from chiefofstaff.bus import Bus
 from chiefofstaff.envelope import language
@@ -798,6 +798,43 @@ def path_without_claude(tmp_path_factory) -> str:
 @pytest.fixture(autouse=True)
 def owners_claude_hidden(monkeypatch, path_without_claude):
     monkeypatch.setenv("PATH", path_without_claude)
+
+
+# Where installers and version managers put agents (agentsetup.known_dirs: Homebrew's, nvm's,
+# ~/.local/bin…) is where the owner's own CLIs are, and choosing among an agent's installs runs
+# each one's --version: no test does either, but those about them (agents_where_installers_put).
+KNOWN_DIRS = agentsetup.known_dirs
+CHOOSE_INSTALLS = agentsetup.choose_installs
+
+
+async def chooses_nothing(*_args) -> dict:
+    return {}
+
+
+@pytest.fixture(autouse=True)
+def agents_found_only_on_the_path(monkeypatch):
+    monkeypatch.setattr(agentsetup, "known_dirs", list)
+    monkeypatch.setattr(agentsetup, "choose_installs", chooses_nothing)
+
+
+@pytest.fixture
+def agents_where_installers_put(tmp_path, monkeypatch):
+    """known_dirs and choose_installs as the app has them, in the test's own world: a HOME of
+    its own, the system's folders (Homebrew's…) folders of the test's, no version manager's
+    variable of the owner's. (its home, its system folders' root)"""
+    for name in ("NVM_DIR", "FNM_DIR", "VOLTA_HOME", "ASDF_DATA_DIR", "MISE_DATA_DIR",
+                 "BUN_INSTALL", "PNPM_HOME", "NPM_CONFIG_PREFIX", "XDG_DATA_HOME"):  # fmt: skip
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    system = tmp_path / "system"
+    monkeypatch.setattr(
+        agentsetup, "SYSTEM_DIRS", tuple(str(system / name) for name in ("homebrew", "local"))
+    )
+    monkeypatch.setattr(agentsetup, "known_dirs", KNOWN_DIRS)
+    monkeypatch.setattr(agentsetup, "choose_installs", CHOOSE_INSTALLS)
+    return home, system
 
 
 @pytest.fixture
