@@ -98,6 +98,11 @@
   moment did nothing. Rows that stay are left in place now, and *Teams* holds still under the
   mouse, as Home's other lists do: a team that comes meanwhile is added at the end until the
   pointer leaves.
+- **What you just answered or dismissed on Home stays that way.** If Home was still loading an
+  update when you wrote to the Router after one of its notes, chose *Got it*, dismissed a done
+  team, or a worker answered another's question, the older update could put the card or row
+  back. Notes and questions could stay until something else changed. Home now keeps the newer
+  change.
 
 ## 0.1.65 (2026-12-02)
 

@@ -6763,6 +6763,7 @@ async def main():
                           round_slack_threads, round_watch_templates,
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
+                          round_fresh_notes,
                           round_kept_team_rows, round_steady_team_rows, round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table):  # fmt: skip
@@ -17984,6 +17985,102 @@ async def round_fresh_settings(runtime, browser, failures: list[str]):
         await agents_saved(runtime, {"codex": {"enabled": False}})
         codex_off_path(folder)
     log("Settings open: what was saved meanwhile, its menus say; what the owner changed stays")
+
+
+async def round_fresh_notes(runtime, browser, failures: list[str]):
+    """As round_fresh_values, for what Home changes as it hears it, without reading the whole
+    state again: the Router's note answered by writing to it (D4) or put away with Got it, a
+    question that held a worker up answered, a done team dismissed. A read of the whole state
+    asked for before and handed to the page after put each back (0.1.66 RC4: the note and the
+    question until the next read, which nothing asked for; the others until the read their
+    own change asked for came)."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    stale: list[str] = []
+
+    async def across_read(name: str, shown, change):
+        """`shown` (a locator) is there; `change` takes it away while an older read is held;
+        once that read lands, it stays away (no newer read lands meanwhile)."""
+        context, page, errors = await fresh_home(browser)
+        try:
+            await expect(shown(page)).to_have_count(1, timeout=15000)
+            async with held_reads(page) as held:
+                await stale_read(runtime, held)
+                await change(page)
+                await expect(shown(page)).to_have_count(0, timeout=10000)
+                held.release.set()  # The read from before it lands now.
+                await page.wait_for_timeout(800)
+                if await shown(page).count():
+                    stale.append(name)
+            assert not errors, errors
+        finally:
+            await context.close()
+
+    def note(text: str):
+        runtime.add_message(router, "update", text, {"needs_action": True, "urgent": False},
+                            unread=True)  # fmt: skip
+        return lambda page: page.locator("#needs .card.update-card", has_text=text)
+
+    async def write_to_router(page):
+        composer = page.locator("#composer-input")
+        await composer.fill("Fresh: on main.")
+        await composer.press("Enter")
+
+    async def got_it(page):
+        card = page.locator("#needs .card.update-card", has_text="Fresh: the release moved")
+        await card.get_by_role("button", name="Got it").click()
+
+    await across_read(
+        "note answered", note("Fresh: which branch should the notes go on?"), write_to_router
+    )
+    await across_read("note seen", note("Fresh: the release moved to Friday."), got_it)
+    assert not [u for u in runtime.owner_updates() if u["text"].startswith("Fresh:")]
+
+    held = await teams_scene.held_unteamed(runtime)
+
+    async def answered(page):
+        await call_tool(runtime, "answer_session", held["expert"], question_id=held["question"],
+                        answer="total_cents, in cents.")  # fmt: skip
+
+    await across_read(
+        "question answered",
+        lambda page: page.locator(f'#needs .card.team-wait[data-id="teamwait:{held["question"]}"]'),
+        answered,
+    )
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+    teams_scene.owner_request(runtime, "Fresh: the changelog and the release post")
+    first, first_task = await teams_scene.spawned(runtime, "Fresh changelog")
+    second, second_task = await teams_scene.spawned(
+        runtime, "Fresh release post", works_with=[first_task]
+    )
+    for worker, task in ((first, first_task), (second, second_task)):
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    team = next(
+        t["id"]
+        for t in runtime.snapshot()["teams"]
+        if any(first_task in m["tasks"] for m in t["members"])
+    )
+    row = f'#tasks-teams .team2-wrap:has(.team2-row[data-team="{team}"])'
+    await across_read(
+        "team dismissed",
+        lambda page: page.locator(row),
+        lambda page: page.locator(f"{row} .dismiss").click(),
+    )
+    for task_id in (
+        held["asker_task"],
+        *(t["id"] for t in runtime.tasks.for_session(held["expert"])),
+    ):
+        if runtime.tasks.get(task_id)["status"] in {"queued", "running", "waiting", "review"}:
+            runtime.tasks.move(task_id, "cancelled")
+    runtime.publish_state()
+    assert not stale, f"back after an older read landed: {stale}"
+    log("a note answered or seen, a question answered, a team dismissed: an older read keeps none")
 
 
 async def round_kept_team_rows(runtime, browser, failures: list[str]):

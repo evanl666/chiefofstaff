@@ -7,7 +7,7 @@
 
 import { api, el, reconcile, toast } from "./dom.js";
 import { firstLine } from "./text.js";
-import { byId, closedWorkers, loadState, state } from "./state.js";
+import { byId, closedWorkers, keepOverRead, loadState, state } from "./state.js";
 import { select } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { needsYou, scheduleHome, steady } from "./inbox.js";
@@ -185,7 +185,14 @@ export async function postSeen(look, dismissed = false) {
   if (!dismissed && team?.seen?.key === look.key) return;
   try {
     const mark = await api(`/api/teams/${encodeURIComponent(look.team)}/${dismissed ? "dismiss" : "seen"}`, { method: "POST", body: { key: look.key } });
-    if (team) team.seen = mark;
+    // On the team as the page has it now (a read may have come meanwhile), and over a read of
+    // the whole state answered before it (a team dismissed came back until the next read).
+    const place = () => {
+      const now = teamById(look.team);
+      if (now) now.seen = mark;
+    };
+    place();
+    keepOverRead(place);
     scheduleDeadline();
     if (dismissed) {
       scheduleHome();

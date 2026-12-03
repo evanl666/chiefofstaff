@@ -387,34 +387,50 @@ function notify({ text = "", session_id: sessionId, needs_action: needsAction, u
   if (draftId) node.dataset.draft = draftId;
 }
 // A question one worker asked another waits until its answer comes (Home: "1 waiting 9 min"):
-// as their rows reach the Router, without reading the whole state again.
+// as their rows reach the Router, without reading the whole state again (and over a read of it
+// answered before: a question answered meanwhile held its asker up again).
 function notePeer(message) {
   const meta = message.meta || {};
   if (!state.snapshot || message.amended || message.kind !== "peer" || message.session_id !== routerId()) return;
   scheduleTeam();
   if (!meta.question_id) return;
-  const others = (state.snapshot.peer_waiting || []).filter((item) => item.id !== meta.question_id);
-  const asked = meta.peer_kind === "asked" ? [{ id: meta.question_id, asker: meta.peer_from, target: meta.peer_to, asked: message.created_at }] : [];
-  state.snapshot.peer_waiting = [...others, ...asked];
-  if (meta.peer_kind === "answered") {
+  const place = () => {
+    const others = (state.snapshot.peer_waiting || []).filter((item) => item.id !== meta.question_id);
+    const asked = meta.peer_kind === "asked" ? [{ id: meta.question_id, asker: meta.peer_from, target: meta.peer_to, asked: message.created_at }] : [];
+    state.snapshot.peer_waiting = [...others, ...asked];
+    if (meta.peer_kind !== "answered") return;
     // Answered: its team waits on it no more (Teams, Needs you).
     for (const team of state.snapshot.teams || []) team.waiting = (team.waiting || []).filter((item) => item.id !== meta.question_id);
     if (state.snapshot.held_questions) state.snapshot.held_questions = state.snapshot.held_questions.filter((item) => item.id !== meta.question_id);
+  };
+  place();
+  keepOverRead(place);
+  if (meta.peer_kind === "answered") {
     renderSidebar();
     scheduleHome();
   }
 }
 // A note of the Router's that needs the owner waits under Needs you; what the owner writes to
-// the Router after it answers it (as the server counts it; not what they told one worker).
+// the Router after it answers it (as the server counts it; not what they told one worker). Each
+// is kept over a read of the whole state answered before it (D4: an answered note came back).
 function noteUpdate(message) {
   if (!state.snapshot || message.amended || message.session_id !== routerId()) return;
   const meta = message.meta || {};
   if (message.kind === "owner") {
-    if (meta.to || !ownerUpdates().length) return;
-    state.snapshot.updates = ownerUpdates().filter((update) => update.id > message.id);
+    if (meta.to) return;
+    const answered = () => {
+      state.snapshot.updates = ownerUpdates().filter((update) => update.id > message.id);
+    };
+    keepOverRead(answered);
+    if (!ownerUpdates().length) return;
+    answered();
   } else if (message.kind === "update" && (meta.needs_action || meta.urgent)) {
     const update = { id: message.id, text: message.text, urgent: Boolean(meta.urgent), at: message.created_at };
-    state.snapshot.updates = [...ownerUpdates().filter((item) => item.id !== message.id), update];
+    const waits = () => {
+      state.snapshot.updates = [...ownerUpdates().filter((item) => item.id !== message.id), update];
+    };
+    waits();
+    keepOverRead(waits);
   } else {
     return;
   }

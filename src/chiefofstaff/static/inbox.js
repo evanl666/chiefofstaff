@@ -3,7 +3,7 @@
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
 import { $, api, checkTip, el, foldable, freshButton, keepingFocus, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
-import { byId, closedWorkers, DOT_HELP, HOME, loadState, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, uncertainDrafts } from "./state.js";
+import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
 import { renderSidebar, renderStatusLine } from "./sidebar.js";
 import { renderHeader, scrollToBottom, select } from "./session.js";
@@ -753,7 +753,12 @@ function updateCard(update) {
     renderSidebar();
     try {
       await api(`/api/messages/${update.id}/seen`, { method: "POST" });
-      state.snapshot.updates = ownerUpdates().filter((item) => item.id !== update.id);
+      // Kept over a read of the whole state answered before it (it came back until the next).
+      const gone = () => {
+        state.snapshot.updates = ownerUpdates().filter((item) => item.id !== update.id);
+      };
+      gone();
+      keepOverRead(gone);
     } catch (failure) {
       node.classList.remove("leaving");
       error.textContent = failure.message;
