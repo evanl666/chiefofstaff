@@ -1,0 +1,7 @@
+
+#report { white-space: pre-wrap; }
+.table { max-width: 100%; overflow-x: auto; }
+table { border-collapse: collapse; width: max-content; min-width: 100%; }
+th, td { border: 1px solid GrayText; padding: .3em .65em; max-width: 32rem; text-align: left; vertical-align: top; }
+.align-right { text-align: right; }
+.align-center { text-align: center; }
