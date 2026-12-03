@@ -29,7 +29,9 @@ jobs:
     # The app's whole decision on the newest CLI, as a first run where it is the only agent takes
     # it: its version runs, its check on this computer passes, the Router (which always asks
     # first) starts on it and workers that ask first may run there. A release Chief of Staff
-    # would refuse turns this red the day it is out.
+    # would refuse turns this red the day it is out. For Codex, a worker's turn that names
+    # another worker's thread must still be seen and stopped (0.175.0-alpha.18 no longer
+    # reported it).
     name: Newest ${{ matrix.cli }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -44,6 +46,7 @@ jobs:
             tests: >-
               test_codexs_check_of_a_tested_version_finds_nothing
               test_the_codex_on_this_computer_runs_chief_of_staff_asking_first
+              test_a_codex_worker_reaches_no_other_workers_thread
           - cli: claude
             package: "@anthropic-ai/claude-code@latest"
             tests: >-
