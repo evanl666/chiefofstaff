@@ -8,6 +8,20 @@ const MIN = 280;
 const CHAT_MIN = 360;  // The chat keeps room to read and write.
 const STEP = 32;
 
+export function bindConversationWidth() {
+  const key = "cos.conversationWidth";
+  const select = $("#conversation-width");
+  const saved = localStorage.getItem(key);
+  select.value = ["wide", "full"].includes(saved) ? saved : "reading";
+  const applyWidth = () => { $("#conversation").dataset.width = select.value; };
+  applyWidth();
+  select.addEventListener("change", () => {
+    applyWidth();
+    if (select.value === "reading") localStorage.removeItem(key);
+    else localStorage.setItem(key, select.value);
+  });
+}
+
 const limits = () => {
   const body = $("#body").getBoundingClientRect();
   return [MIN, Math.max(MIN, body.width - CHAT_MIN)];

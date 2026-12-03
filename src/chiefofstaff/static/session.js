@@ -41,7 +41,7 @@ function sessionMenu(session, items = []) {
   if (session) renderTuning(session);
   else $("#session-tuning").hidden = true;
   $("#session-menu-items").replaceChildren(...items.filter(Boolean));
-  $("#session-menu").hidden = $("#session-tuning").hidden && !$("#session-menu-items").children.length;
+  $("#session-menu").hidden = !session && !$("#session-menu-items").children.length;
 }
 const menuButton = (text, onclick, className = "") => el("button", { type: "button", class: className, text, onclick });
 export function renderHeader() {
