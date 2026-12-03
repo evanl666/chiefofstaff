@@ -11862,6 +11862,44 @@ class Runtime:
             return f"It reads this when its current turn ends. {line}"
         return f"It reads this now; the step it is in goes on in the background. {line}"
 
+    def steer_note(self, session_id: str) -> str:
+        """What a worker is told with what goes into its turn at once (steered) while a command
+        of its runs ("" when none does): Copilot moves that command to the background so that it
+        reads this, Claude may (2.1.335: one that sleeps or has run a while). It goes on there,
+        its result to come: answered, the worker reported its task without it, or made its
+        result up (0.1.66 live QA B3). Codex reads a steered message after the step's end."""
+        row = self.store.find_session(session_id)
+        agent = self.agent(session_id)
+        calls = list(self.states[session_id].steps)
+        if not row or row["role"] != WORKER or agent not in {COPILOT_AGENT, "claude"} or not calls:
+            return ""
+        marks = ",".join("?" * len(calls))
+        running = self.store.one(
+            "SELECT command FROM commands WHERE session_id=? AND ended_at IS NULL AND shell='' "  # noqa: S608
+            f"AND call_id IN ({marks}) ORDER BY id LIMIT 1",  # (marks: constant SQL)
+            (session_id, *calls),
+        )
+        if not running:
+            return ""
+        command = " ".join(running["command"].split())
+        command = command if len(command) <= 120 else command[:119] + "…"
+        wait = (
+            "answer this, but wait for it to end and read its result (you are told when it "
+            "ends{how}) before you report anything that depends on it. Never report your task "
+            "done, or work its result out another way, before then."
+        )
+        if agent == COPILOT_AGENT:
+            return (
+                f"The step you were in, `{command}`, is still running in the background: Copilot "
+                "moved it there so that you can read this, and it has not finished. So "
+                + wait.format(how="; then read its output with read_bash")
+            )
+        return (
+            f"If the step you were in, `{command}`, was moved to the background so that you can "
+            "read this, it is still running in the background and has not finished. Then "
+            + wait.format(how="")
+        )
+
     async def owner_send_to(
         self,
         router_id: str,

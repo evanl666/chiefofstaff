@@ -28,6 +28,7 @@ from .asks import AnswerSession, AskSession, RecordSetup, clock
 from .autopilot.core import AutopilotLog
 from .autopilot.judge import ProposeAnswer
 from .autopilot.origin import CARRIED
+from .backend import shells_running
 from .checks import ProposeChecks
 from .decisions import AckDecision, AskDecision, RecordDecision
 from .digest import NEEDS_WORDS, Needs, needs, task_words, waiting_parts
@@ -4563,6 +4564,52 @@ class Tools:
         )
         return bool(given) and last == given
 
+    async def left_running(self, session_id: str, task: dict) -> list[dict]:
+        """The commands a worker ran for this task to wait for their result that were moved to
+        the background (for a message steered into its turn) and run on there, oldest first: no
+        result of the task is taken while one does. Those Copilot says run no more (its notice
+        lost: a stop, say) hold nothing."""
+        went = sorted(self.states[session_id].moved)
+        if not went:
+            return []
+        marks = ",".join("?" * len(went))
+        found = self.store.all(
+            "SELECT * FROM commands WHERE session_id=? AND ended_at IS NULL AND shell!='' "  # noqa: S608
+            f"AND id IN ({marks}) AND run_id IN (SELECT id FROM runs WHERE task_id=?) "
+            "ORDER BY id",  # (marks: constant SQL)
+            (session_id, *went, task["id"]),
+        )
+        handle = self.states.handle(session_id)
+        live = await shells_running(handle) if found and handle is not None else None
+        if live is None:
+            return found
+        # Its shells by their ids; none of them named so, the record stands (ids said otherwise).
+        return [ran for ran in found if ran["shell"] in live] or (found if live else [])
+
+    def still_running(self, session_id: str, running: list[dict]) -> str:
+        """Why a result is not taken while commands it ran for the task run on, and its ways
+        on: wait for them and read what they show, stop one its result does not need, or say
+        what is pending meanwhile (status progress)."""
+
+        def shown(command: str) -> str:
+            command = " ".join(command.split())
+            return f"`{command if len(command) <= 80 else command[:79] + '…'}`"
+
+        named = ", ".join(shown(ran["command"]) for ran in running[:3])
+        shells = ", ".join(ran["shell"] for ran in running[:3])
+        one = len(running) == 1
+        copilot = self.runtime.on_copilot(session_id)
+        read = "read its output with read_bash" if copilot else "read what it printed"
+        return (
+            f"Not reported: {named}, which you ran for this task, "
+            f"{'is' if one else 'are'} still running in the background "
+            f"({'shell' if one else 'shells'} {shells}), so {'its' if one else 'their'} result "
+            f"is not in yet. Wait for it: end your turn now (you are told when it ends), then "
+            f"{read} and report with what it shows. If your result does not depend on it, stop "
+            f"it{' with stop_bash' if copilot else ''} first. To tell the owner where things stand "
+            'meanwhile, report status="progress" with what is still pending.'
+        )
+
     async def t_report(self, params: Report, caller: str):
         row = self.caller(caller, WORKER, SLACK)
         task = (
@@ -4603,6 +4650,17 @@ class Tools:
             params = params.model_copy(update={"status": "done"})
         progress_answer = params.status == "progress" and self.answers_instruction(caller)
         answer = params.status == "answer" or progress_answer
+        if (
+            task
+            and row["role"] == WORKER
+            and params.status in {"done", "failed"}
+            and not params.new_task_title.strip()
+            and task["status"] != "cancelled"
+            and (running := await self.left_running(caller, task))
+        ):
+            # Its result without what a command it ran for it shows (0.1.66 live QA B3: moved to
+            # the background for the owner's message, it reported before that command ended).
+            raise ValueError(self.still_running(caller, running))
         split_note = ""
         if task and params.status == "done" and task["status"] != "cancelled":
             # Never the result of a task it is not: work apart from it (the worker says so, or

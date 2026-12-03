@@ -727,6 +727,15 @@ class Delivery:
             prompts.insert(0, in_force)
         if preamble := self.store.get(f"preamble:{session_id}"):
             prompts.insert(0, preamble)  # A new Router's handover, before what is new.
+        if (
+            worker["role"] == WORKER
+            and mode == "immediate"
+            and busy
+            and (note := self.runtime.steer_note(session_id))
+        ):
+            # Steered into its turn while a command of its runs, which goes on in the
+            # background: it waits for its result before a report that depends on it (B3).
+            prompts.append(wrap("system", "context", note))
         text = "\n\n".join(prompts)
         marker = {"upto": pending[-1]["id"], "digest": digest(text)}
         self.store.set(f"sending:{session_id}", json.dumps(marker))

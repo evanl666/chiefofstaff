@@ -202,6 +202,8 @@ class Fake:
         self.turning = False
         self.interrupted = False
         self.running: asyncio.subprocess.Process | None = None
+        # A message that came while a command ran (FAKE_CLAUDE_MOVES_FOR_MESSAGES, see bash).
+        self.message_came = asyncio.Event()
         self.background: dict[str, dict] = {}
         self.responses = 0
         self.mcp_ready = False
@@ -352,6 +354,7 @@ class Fake:
                 entry = {"content": content, "uuid": message.get("uuid")}
                 if self.turning:
                     self.steering.append(entry)
+                    self.message_came.set()
                 else:
                     self.prompts.put_nowait(entry)
         await self.end()
@@ -1514,7 +1517,30 @@ class Fake:
             is_backgrounded=False,
             task_type="local_bash",
         )
-        output, _ = await process.communicate()
+        self.message_came.clear()
+        ran = asyncio.ensure_future(process.communicate())
+        came = asyncio.ensure_future(self.message_came.wait())
+        moves = os.environ.get("FAKE_CLAUDE_MOVES_FOR_MESSAGES")
+        await asyncio.wait({ran, came} if moves else {ran}, return_when=asyncio.FIRST_COMPLETED)
+        came.cancel()
+        if not ran.done():
+            # As 2.1.335 moves a command a message came behind, so that it reaches the model
+            # (its Bash result's backgroundedToDeliverMessage): on in the background, not ended.
+            self.running = None
+            self.background[task_id] = {
+                "process": process, "call": call, "description": data.get("description") or "",
+            }  # fmt: skip
+            self.tasks.add(asyncio.ensure_future(self.background_ended(task_id)))
+            return self.tool_result(
+                call,
+                f"Command was moved to the background (ID: {task_id}) so that a message that "
+                "arrived while it was running can reach you; it was not interrupted. Output is "
+                f"being written to: /tmp/{task_id}.output. You will be notified when it completes.",
+                False,
+                {"stdout": "", "stderr": "", "interrupted": False, "backgroundTaskId": task_id,
+                 "backgroundedToDeliverMessage": True},
+            )  # fmt: skip
+        output, _ = ran.result()
         self.running = None
         text = output.decode(errors="replace").rstrip("\n")
         if self.interrupted:

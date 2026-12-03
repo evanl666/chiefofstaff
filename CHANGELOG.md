@@ -52,6 +52,11 @@
   Codex and Claude Code CLIs on macOS and Linux, as a first run with that CLI alone makes it: its
   version, its check, and the Router asking first on it. It uses local test responses without
   accounts, and a release Chief of Staff would refuse turns it red the same day.
+- **A worker waits for its command when you write to it mid-step.** Writing to a worker while
+  it runs a long command moves that command to the background. The worker could then report
+  without the command's result, or work the result out another way. It is now told the command
+  is still running and to wait for its result. A done report is not taken until the command
+  has ended. Its record no longer says the command ended, exit 0, when it was moved.
 
 ## 0.1.65 (2026-12-02)
 

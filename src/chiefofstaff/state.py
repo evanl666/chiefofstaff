@@ -162,6 +162,10 @@ class SessionState:
     mcp_calls: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Its calls that read, type into or stop a shell, by call id: (tool, shell id).
     shell_calls: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Its commands (their rows) it ran to wait for their result that were moved to the
+    # background (for a message steered into its turn): no result of a task is taken while one
+    # of that task's runs on (Tools.left_running).
+    moved: set[int] = field(default_factory=set)
     # Calls of a tool that opens a PR (a GitHub MCP server's create_pull_request): its result
     # names the PR, which is then the task's own.
     pr_calls: set[str] = field(default_factory=set)

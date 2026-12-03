@@ -289,7 +289,10 @@ doesn't repeat it.
   line marked *Answer*; it changes nothing about the task. Routine progress reports stay on the
   task's card (the latest, four before it under *Earlier updates*).
 - **A message during a long step** (a query, a build) reaches the worker at once: Copilot moves
-  the running command to the background, and a note says so.
+  the running command to the background, and a note says so. The worker is told the command is
+  still running and to wait for its result before it reports anything that depends on it; a
+  done report is not taken until that command has ended. (Claude Code can move a command for a
+  message too; Codex takes the message after the step.)
 
 Instructions you keep giving ("run a small smoke job before the full one") are
 [learned](#how-you-work-learned-and-kept-up-to-date). `chiefofstaff --demo` shows all this

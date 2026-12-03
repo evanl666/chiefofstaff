@@ -1325,6 +1325,24 @@ async def running_background(session: Any) -> int:
     )
 
 
+async def shells_running(session: Any) -> set[str] | None:
+    """The shells (by id: Copilot's task for each is its shell's) a session's commands still run
+    in, as Copilot says now; None when it cannot say (another agent's: its adapter settles its
+    commands' receipts itself)."""
+    tasks = getattr(getattr(session, "rpc", None), "tasks", None)
+    if tasks is None:
+        return None
+    try:
+        listed = await tasks.list()
+    except Exception:
+        return None
+    return {
+        str(getattr(task, "id", "") or "")
+        for task in getattr(listed, "tasks", None) or []
+        if _word(getattr(task, "status", None)) == "running"
+    }
+
+
 async def running_detached(session: Any) -> int:
     """How many commands a session started detached still run (a dev server it was asked to
     leave running): they hold no turn's end, and end with its worker's Close or Chief of

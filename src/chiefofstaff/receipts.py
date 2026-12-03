@@ -19,10 +19,19 @@ SHELL_TOOLS = frozenset({"bash", "shell", "powershell", "run_in_terminal"})
 # The tools that read, type into or stop a command still running in one of their shells.
 SHELL_READERS = frozenset({"read_bash", "write_bash", "read_powershell", "write_powershell"})
 SHELL_STOPPERS = frozenset({"stop_bash", "stop_powershell"})
-# A command Copilot left running (past its wait, or started in the background): its result comes
-# later, from reading its shell or from the notice that it ended.
+# A command Copilot left running (past its wait, started in the background, or moved there for
+# a message steered into its turn: "moved to background by the user", "is running in the
+# background after the user moved it off the main turn"): its result comes later, from reading
+# its shell or from the notice that it ended.
 STILL_RUNNING = re.compile(
-    r"with shellId: ([^\s>]+) is still running|started in background with shellId: ([^\s>]+)"
+    r"with shellId: ([^\s>]+) (?:is still running|moved to background|is running in the "
+    r"background)|started in background with shellId: ([^\s>]+)"
+)
+# One of those the worker ran to wait for its result that was moved there (for a message steered
+# into its turn, or by a person): not one it started there, nor one past its wait.
+MOVED = re.compile(
+    r"with shellId: [^\s>]+ (?:moved to background|is running in the background after the user "
+    r"moved it)"
 )
 SHELL_DONE = re.compile(r"<shellId: ([^\s>]+) completed with exit code (-?\d+)>")
 # Copilot's own lines about a command (started, still running, ended), not what it printed.
@@ -567,6 +576,12 @@ def running_shell(output: str) -> str:
     """The shell of a command Copilot left running, from its output ("" once it ended)."""
     found = STILL_RUNNING.search((output or "")[-600:])
     return (found.group(1) or found.group(2)) if found else ""
+
+
+def moved(output: str) -> bool:
+    """Whether a command left running was one the worker ran to wait for its result that was
+    moved to the background (for a message steered into its turn), not one it started there."""
+    return bool(MOVED.search((output or "")[-600:]))
 
 
 def shell_done(output: str) -> tuple[str, int] | None:

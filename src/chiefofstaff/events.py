@@ -386,6 +386,8 @@ class Events:
                 "UPDATE commands SET shell=?, output=? WHERE id=?",
                 (shell, output[-600:], ran["id"]),
             )
+            if receipts.moved(output):
+                self.states[session_id].moved.add(ran["id"])
             self.command_changed(ran)
             return
         execution = getattr(data, "shell_execution", None)
@@ -399,6 +401,7 @@ class Events:
     def settle_command(self, session_id: str, ran: dict, code: int | None, output: str):
         """A command ended: its kind (a test run may show only by its output), and for test
         runs whether the tests passed rather than the command line."""
+        self.states[session_id].moved.discard(ran["id"])
         kind = ran["kind"] or receipts.output_kind(ran["command"], output)
         if kind == "test":
             code = receipts.test_exit(ran["command"], output, code)
@@ -471,6 +474,7 @@ class Events:
                 "UPDATE commands SET output=?, ended_at=? WHERE id=?",
                 (text[-600:], now(), ran["id"]),
             )
+            self.states[session_id].moved.discard(ran["id"])
             self.command_changed(ran)  # Stopped: no result.
         elif ran["ended_at"] is None:
             self.store.execute("UPDATE commands SET output=? WHERE id=?", (text[-600:], ran["id"]))

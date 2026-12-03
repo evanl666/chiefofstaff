@@ -176,6 +176,25 @@ PROBE = (
 NOTICE_CODE = re.compile(r"\(exit code (-?\d+)\)")
 RESULT_CODE = re.compile(r"\AExit code (-?\d+)(?:\n|\Z)")
 BACKGROUND_ID = re.compile(r"Command running in background with ID: (\S+?)\.?(?:\s|$)")
+# How Claude says a command run to wait for its result went on in the background (2.1.335):
+# moved there so that a message that came reaches the model, by a person or a plugin (its Bash
+# result's marks of that move), or past its timeout (as Copilot's past its wait). Not one the
+# worker started there itself.
+MOVED_ID = re.compile(
+    r"Command (?:was moved to the background \(ID: (\S+?)\)|was manually backgrounded by user "
+    r"with ID: (\S+?)\.(?:\s|$))"
+)
+TIMED_OUT_ID = re.compile(
+    r"Command did not complete within its \d+s timeout and was moved to the background \(ID: "
+    r"(\S+?)\)"
+)
+MOVED_MARKS = (
+    "backgroundedToDeliverMessage",
+    "backgroundedForAgentReport",
+    "backgroundedByUser",
+    "backgroundedByPlugin",
+    "backgroundedByTurnAbort",
+)
 TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 NOTIFICATION = "<task-notification>"
 # A server that is GitHub's (its name, command or URL): its writes are the owner's to approve.
@@ -2565,20 +2584,32 @@ class ClaudeWorker:
             never_ran = mapping(meta.get(call_id)).get("non_execution_kind") == "permission-rule"
             stopped = mapping(meta.get(call_id)).get("non_execution_kind") == "user-rejected"
             if name == "Bash" and not failed:
-                found_id = mapping(single).get("backgroundTaskId") or (
-                    match.group(1) if (match := BACKGROUND_ID.search(text)) else ""
+                said = mapping(single)
+                moved = MOVED_ID.search(text)
+                timed_out = TIMED_OUT_ID.search(text)
+                found_id = (
+                    said.get("backgroundTaskId")
+                    or (match.group(1) if (match := BACKGROUND_ID.search(text)) else "")
+                    or (next(filter(None, moved.groups()), "") if moved else "")
+                    or (timed_out.group(1) if timed_out else "")
                 )
                 if found_id:
-                    # Shaped as Copilot says it, so receipts know the command runs on.
+                    # Shaped as Copilot says it, so receipts know the command runs on: moved
+                    # there (for a message, say) or past its wait, as Copilot's own are.
                     self.background[str(found_id)] = call_id
                     self.known_tasks.add(str(found_id))
+                    if moved or any(said.get(mark) is True for mark in MOVED_MARKS):
+                        shown = f"<command with shellId: {found_id} moved to background>"
+                    elif timed_out or said.get("timedOutAfterMs") is not None:
+                        shown = f"<command with shellId: {found_id} is still running after its "
+                        shown += "timeout>"
+                    else:
+                        shown = f"<command started in background with shellId: {found_id}>"
                     self.emit(
                         "tool.execution_complete",
                         tool_call_id=call_id,
                         success=True,
-                        result=SimpleNamespace(
-                            content=f"<command started in background with shellId: {found_id}>"
-                        ),
+                        result=SimpleNamespace(content=shown),
                         **extra,
                     )
                     continue

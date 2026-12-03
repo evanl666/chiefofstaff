@@ -952,3 +952,49 @@ async def test_a_look_at_a_file_is_no_edit(harness):
     run(session, "c2", "uv run pytest -q subtract", "1 passed in 0.1s\n<exited with exit code 0>")
     await settle(runtime)
     assert observed_tests(runtime, worker)["failed_before"] is False
+
+
+# Copilot's own words for a command a message steered into the turn moved to the background, and
+# for reading it there (CLI 1.0.118; 0.1.66 RC4 live QA B3, C20 run 2).
+MOVED = (
+    "<command with shellId: 1 moved to background by the user. You will be automatically "
+    "notified when it completes. The user has already seen a UI confirmation — do NOT respond to "
+    "them about this and do NOT call any more tools for this command. Wait for the user's next "
+    "instruction.>"
+)
+MOVED_READ = (
+    "<command with shellId: 1 is running in the background after the user moved it off the main "
+    "turn. Respond to the user now and stop calling tools for this command — you will be "
+    "notified when it completes.>"
+)
+
+
+async def test_a_command_a_message_moved_to_the_background_runs_on_until_it_ends(harness):
+    """0.1.66 RC4 live QA B3: the owner wrote to a worker in `sleep 80; … | wc -w`; Copilot moved
+    the command to the background, and its receipt said it had ended at once, exit 0 (the store of
+    that run: ended 16 s after it began, its output Copilot's line). It runs on until Copilot
+    says it ended, or reading its shell shows it."""
+    assert receipts.running_shell(MOVED) == "1"
+    assert receipts.running_shell(MOVED_READ) == "1"
+    # Moved there while the worker waited for it (what its report waits for, not one it started
+    # in the background itself, nor one past its wait).
+    assert receipts.moved(MOVED) and receipts.moved(MOVED_READ)
+    assert not receipts.moved("<command with shellId: 4 is still running after 30 seconds.>")
+    assert not receipts.moved("<command started in background with shellId: 5>")
+    runtime, _, session = await worker_with_task(harness)
+    count = "sleep 80; echo 'the quick brown fox jumps over the lazy dog' | wc -w"
+    run(session, "c1", count, MOVED)
+    read(session, "r1", "1", MOVED_READ)
+    await settle(runtime)
+    ran = harness.store.one("SELECT * FROM commands WHERE call_id='c1'")
+    assert ran["ended_at"] is None and ran["exit_code"] is None, "not ended: it runs on"
+    assert ran["shell"] == "1"
+    ended = SimpleNamespace(type="shell_completed", shell_id="1", exit_code=0)
+    event = SimpleNamespace(type=SimpleNamespace(value="system.notification"),
+                            data=SimpleNamespace(content="ended", kind=ended))  # fmt: skip
+    for handler in session.handlers:
+        handler(event)
+    read(session, "r2", "1", "       9\n<shellId: 1 completed with exit code 0>")
+    await settle(runtime)
+    ran = harness.store.one("SELECT * FROM commands WHERE call_id='c1'")
+    assert ran["ended_at"] and ran["exit_code"] == 0

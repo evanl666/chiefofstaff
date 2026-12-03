@@ -396,3 +396,162 @@ async def test_a_worker_waiting_on_its_command_is_not_asked_for_a_report_meanwhi
     session.emit("session.idle")  # It did not go on.
     await settle(runtime)
     assert nudged(), "its turn is over now: asked"
+
+
+# 0.1.66 RC4 live QA B3 (C20 run 2): a worker's `sleep 100`, as Copilot ran it, and its own words
+# when the owner's message steered into that step moved the command to the background (CLI
+# 1.0.118, the run's events).
+SLEEP = "toolu_01YN9934gac7nusUEaVDigm3"
+MOVED = (
+    "<command with shellId: 0 moved to background by the user. You will be automatically "
+    "notified when it completes. The user has already seen a UI confirmation — do NOT respond to "
+    "them about this and do NOT call any more tools for this command. Wait for the user's next "
+    "instruction.>"
+)
+FIB = "1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144"
+ALSO = "Please also include the 13th Fibonacci number in your report."
+ENDED = "\n<shellId: 0 completed with exit code 0>"
+
+
+def notify_ended(session, shell: str):
+    """Copilot's notice that a command it left running ended (system.notification)."""
+    kind = SimpleNamespace(type="shell_completed", shell_id=shell, exit_code=0)
+    event = SimpleNamespace(
+        type=SimpleNamespace(value="system.notification"),
+        data=SimpleNamespace(content="Shell command completed", kind=kind),
+    )
+    for handler in session.handlers:
+        handler(event)
+
+
+async def in_sleep(runtime, harness):
+    """The live QA's worker, in its first step: `sleep 100`."""
+    worker = await spawn(
+        runtime, harness.router_id, "Write first 12 Fibonacci numbers to fib.txt",
+        instructions="Run `sleep 100`, then write the first 12 Fibonacci numbers (starting 1, 1) "
+        "to fib.txt and report them.",
+    )  # fmt: skip
+    session = harness.session(worker)
+    session.emit("user.message", content=session.sent[0])
+    session.emit("assistant.turn_start", turn_id="0")
+    await settle(runtime)
+    runtime.update_session(worker, status="working")
+    arguments = {"command": "sleep 100", "description": "Sleep 100 seconds as asked",
+                 "initial_wait": 120}  # fmt: skip
+    session.emit("tool.execution_start", tool_name="bash", arguments=arguments,
+                 tool_call_id=SLEEP)  # fmt: skip
+    await settle(runtime)
+    return worker, session
+
+
+async def test_a_message_steered_into_a_command_tells_the_worker_to_wait_for_it(harness):
+    """0.1.66 RC4 live QA B3: the owner's message to a worker in a long command steers in at
+    once, and Copilot moves that command to the background; the worker heard nothing of it from
+    Chief of Staff, answered, and reported its task without the command's result. What it is
+    sent says its step goes on in the background, and to wait for its result and read it before
+    it reports anything that depends on it."""
+    runtime = await harness.connect()
+    worker, session = await in_sleep(runtime, harness)
+    await runtime.owner_send_to(harness.router_id, worker, ALSO)
+    assert session.modes[-1] == "immediate", "steered in at once"
+    told = session.sent[-1]
+    assert ALSO in told
+    assert "`sleep 100`" in told and "still running in the background" in told, told
+    assert "wait for it to end and read its result" in told
+    assert "before you report anything that depends on it" in told
+    # Claude may move such a command (2.1.335: one that sleeps); Codex reads it after the step.
+    harness.store.set(f"agent:{worker}", "claude")
+    assert runtime.steer_note(worker).startswith("If the step you were in, `sleep 100`, was moved")
+    harness.store.set(f"agent:{worker}", "codex")
+    assert runtime.steer_note(worker) == ""
+    harness.store.delete(f"agent:{worker}")
+    # Between steps, nothing goes on in the background: nothing said of it.
+    session.emit("tool.execution_complete", tool_call_id=SLEEP, success=True,
+                 result=SimpleNamespace(content=ENDED))  # fmt: skip
+    await settle(runtime)
+    await runtime.owner_send_to(harness.router_id, worker, "And the 14th.")
+    assert "still running in the background" not in session.sent[-1]
+
+
+async def test_a_worker_reports_its_task_once_the_command_moved_to_the_background_ended(harness):
+    """0.1.66 RC4 live QA B3, Copilot's events as they came (C20 run 2): `sleep 100`; the owner's
+    message steered in; Copilot moved the command to the background; the worker wrote fib.txt
+    and reported done 1.5 min before the command ended ("I wrote the file without separately
+    confirming it finished"). Its result is not taken while the command it ran for this task
+    runs on: it is told which, and to wait for it (or say what is pending); once the command
+    ended (Copilot's notice, then read_bash), its report is."""
+    runtime = await harness.connect()
+    worker, session = await in_sleep(runtime, harness)
+    task = runtime.tasks.current(worker)
+    await runtime.owner_send_to(harness.router_id, worker, ALSO)
+    session.background = {"0": "running"}  # Copilot's task for its shell, as it lists it.
+    session.emit("tool.execution_complete", tool_call_id=SLEEP, success=True,
+                 result=SimpleNamespace(content=MOVED))  # fmt: skip
+    session.emit("assistant.turn_end", turn_id="0")
+    session.emit("assistant.turn_start", turn_id="1")
+    session.emit("user.message", content=session.sent[-1])
+    made = {"path": "fib.txt", "file_text": "\n".join(FIB.split(", ")) + "\n"}
+    session.emit("tool.execution_start", tool_name="create", arguments=made,
+                 tool_call_id="toolu_create")  # fmt: skip
+    session.emit("tool.execution_complete", tool_call_id="toolu_create", success=True,
+                 result=SimpleNamespace(content="Created file fib.txt"))  # fmt: skip
+    session.emit("assistant.turn_end", turn_id="1")
+    session.emit("assistant.turn_start", turn_id="2")
+    await settle(runtime)
+    early = await call_tool(
+        runtime, "report", worker, status="done", changed_code=True,
+        summary=f"Wrote fib.txt (one number per line): {FIB}. The 13th Fibonacci number is "
+        "**233** (not written to the file, as asked). Note: the `sleep 100` was moved to the "
+        "background by the UI; I wrote the file without separately confirming it finished.",
+    )  # fmt: skip
+    assert early.result_type == "failure", "taken while the command it ran runs on"
+    assert "`sleep 100`" in early.error and "still running in the background" in early.error
+    assert "read_bash" in early.error and 'status="progress"' in early.error
+    assert runtime.tasks.get(task["id"])["status"] == "running"
+    assert not runtime.tasks.get(task["id"])["result"]
+    failed = await call_tool(runtime, "report", worker, status="failed", summary="Gave up.")
+    assert failed.result_type == "failure", "a result too"
+    pending = await call_tool(
+        runtime, "report", worker, status="progress", summary="fib.txt is written; still waiting."
+    )
+    assert pending.result_type == "success", pending.error
+    session.background = {"0": "completed"}
+    notify_ended(session, "0")
+    session.emit("assistant.turn_start", turn_id="0")
+    session.emit("tool.execution_start", tool_name="read_bash",
+                 arguments={"shellId": "0", "delay": 0}, tool_call_id="r1")  # fmt: skip
+    session.emit("tool.execution_complete", tool_call_id="r1", success=True,
+                 result=SimpleNamespace(content=ENDED))  # fmt: skip
+    await settle(runtime)
+    ran = harness.store.one("SELECT * FROM commands WHERE call_id=?", (SLEEP,))
+    assert ran["ended_at"] and ran["exit_code"] == 0
+    # One it started in the background itself (a server to try fib.txt with) holds nothing.
+    session.emit("tool.execution_start", tool_name="bash", tool_call_id="toolu_serve",
+                 arguments={"command": "python3 -m http.server 8000", "mode": "async"})  # fmt: skip
+    serving = SimpleNamespace(content="<command started in background with shellId: 1>")
+    session.emit("tool.execution_complete", tool_call_id="toolu_serve", success=True,
+                 result=serving)  # fmt: skip
+    await settle(runtime)
+    done = await call_tool(
+        runtime, "report", worker, status="done", changed_code=True,
+        summary=f"`sleep 100` finished (exit 0). Then I wrote fib.txt (one number per line): "
+        f"{FIB}. The 13th Fibonacci number is **233** (not written to the file, as asked).",
+    )  # fmt: skip
+    assert done.result_type == "success", done.error
+    assert runtime.tasks.get(task["id"])["status"] == "review"
+
+
+async def test_a_moved_command_copilot_says_runs_no_more_holds_no_report(harness):
+    """B3: its receipt left open (Copilot's notice of its end lost: a stop cancelled it, say), a
+    command Copilot lists as running no more holds the worker's report back no longer."""
+    runtime = await harness.connect()
+    worker, session = await in_sleep(runtime, harness)
+    await runtime.owner_send_to(harness.router_id, worker, ALSO)
+    session.emit("tool.execution_complete", tool_call_id=SLEEP, success=True,
+                 result=SimpleNamespace(content=MOVED))  # fmt: skip
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    session.background = {"0": "cancelled"}
+    said = f"Wrote fib.txt: {FIB}. The 13th Fibonacci number is 233."
+    done = await call_tool(runtime, "report", worker, status="done", summary=said)
+    assert done.result_type == "success", done.error

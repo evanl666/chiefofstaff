@@ -17,7 +17,7 @@ import pytest
 from conftest import SHADOWED, cwd_of, fake_claude, shadowing_repository
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
-from chiefofstaff import backend_claude, claude_tools
+from chiefofstaff import backend_claude, claude_tools, receipts
 from chiefofstaff.backend import copilot_orphans, copilot_records
 from chiefofstaff.backend_claude import claude_backend
 
@@ -466,6 +466,35 @@ async def test_a_note_sent_during_a_command_steers_the_turn(agent, tmp_path):
     assert turn.said() == ["steered"]
     assert [m.delivery.value for m in turn.of("user.message")] == ["", "steering"]
     assert turn.kinds().count("session.idle") == 1, "one turn"
+
+
+async def test_a_command_claude_moved_to_the_background_for_a_note_runs_on(
+    agent, tmp_path, monkeypatch
+):
+    """0.1.66 RC4 live QA B3, on Claude: 2.1.335 moves a command a message came behind to the
+    background so that the message reaches the model ("Command was moved to the background (ID:
+    …) so that a message that arrived while it was running can reach you", its Bash result's
+    backgroundedToDeliverMessage), as Copilot does. Its receipt is a command moved there that runs
+    on, as Copilot's is, never one the worker chose to start in the background; its end settles
+    it."""
+    monkeypatch.setenv("FAKE_CLAUDE_MOVES_FOR_MESSAGES", "1")
+    session = await agent.create_session(session_id="3b" * 16, name="t", **options(tmp_path))
+    turn = Turn(session)
+    await session.send("Run the shell command `sleep 1; echo 9`, then reply with just: first")
+    await until(lambda: "tool.execution_start" in turn.kinds())
+    await session.send("Also count the letters. Reply with just: steered", mode="immediate")
+    await turn.ended()
+    (done,) = turn.of("tool.execution_complete")
+    shell = receipts.running_shell(done.result.content)
+    assert shell and "moved to background" in done.result.content, done.result.content
+    assert turn.said() == ["steered"]
+    await until(lambda: bool(turn.of("system.notification")))
+    (ended,) = turn.of("system.notification")
+    assert (ended.kind.type, ended.kind.shell_id, ended.kind.exit_code) == (
+        "shell_completed",
+        shell,
+        0,
+    )
 
 
 async def test_what_waits_for_the_turn_is_taken_back_or_starts_once_admitted(agent, tmp_path):
