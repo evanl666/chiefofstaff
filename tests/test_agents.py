@@ -590,6 +590,43 @@ async def test_when_the_default_agent_cannot_run_a_new_worker_starts_on_copilot_
         await runtime.stop()
 
 
+async def test_what_an_earlier_chief_of_staff_found_of_an_agent_is_found_again(
+    tmp_path, codex_on_path, monkeypatch
+):
+    """Bug (0.1.66 candidate): 0.1.63 to 0.1.65 kept their refusal of Ask first on Codex
+    0.168.0 and later, by its version alone (`agentrefused:codex`), read before Codex starts
+    again: after the update, a new worker that asks first still started on Copilot, saying
+    Codex had not passed the checks for Ask first (tested before 0.168.0). What another version
+    of Chief of Staff found is not taken as found: Codex starts, its build's check decides."""
+    monkeypatch.setenv("FAKE_CODEX_VERSION", "0.173.0")
+    harness, runtime = await started(tmp_path, Settings(worker_yolo=False))
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "new_workers": "codex"})
+    finally:
+        await runtime.stop()
+    left = {
+        "version": "0.173.0",
+        "acting": "",
+        "ask_first": "Codex 0.173.0 has not passed Chief of Staff's checks for Ask first "
+        "(tested from 0.167.2, before 0.168.0): let this worker act on its own, or use a tested "
+        "version.",
+        "sandbox": "its sandbox has not passed Chief of Staff's checks yet",
+        "ran": True,
+    }
+    harness.store.set("agentrefused:codex", json.dumps(left))
+    again = Harness(harness.store.directory, client=harness.client)
+    runtime = await again.connect()
+    try:
+        result = await spawn_on(again, runtime, title="Fix it", instructions="Do it.")
+        worker = result["session_id"]
+        assert runtime.agent(worker) == "codex"
+        assert runtime.agent_options(again.store.session(worker))["ask_first"] is True
+        assert [text for kind, text in again.kinds(worker) if kind == "notice"] == []
+        assert "0.168.0" not in again.store.get("agentrefused:codex")
+    finally:
+        await runtime.stop()
+
+
 async def test_new_workers_use_the_default_agent_also_those_that_read_slack(
     tmp_path, codex_on_path
 ):

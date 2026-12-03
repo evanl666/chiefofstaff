@@ -27,7 +27,9 @@
   oldest supported one runs as its own check on your computer finds, and Settings notes a version
   newer than the ones tested. Only a check that finds an action running without asking refuses
   *Ask first*, and it says what it found and how to update. A version older than supported says
-  how to update (`codex update`, `claude update`).
+  how to update (`codex update`, `claude update`). A refusal remembered by an earlier version of
+  Chief of Staff no longer carries over: the first time the agent is needed, its check is read
+  again under the new rules.
 - **Something new in Codex or Claude Code is declined one action at a time, not the whole
   agent.** If a newer Codex sends a request Chief of Staff doesn't know yet, only that action is
   refused; the worker is told why, and its timeline says so once. If Claude Code offers a tool

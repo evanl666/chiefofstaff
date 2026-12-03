@@ -2275,6 +2275,8 @@ class Runtime:
             # Whether its check ran (one that could not is never final: check_later).
             "ran": bool(found.get("ran")),
             **({"unrun": str(found.get("unrun") or "")} if not found.get("ran") else {}),
+            # Which Chief of Staff found it (agent_refused).
+            "by": updates.installed(),
         }
         if self.store.get(f"agentrefused:{agent}") != json.dumps(refused):
             self.store.set(f"agentrefused:{agent}", json.dumps(refused))
@@ -2342,7 +2344,7 @@ class Runtime:
             backend.checked = found
             refused = {
                 "version": version, "acting": why, "ask_first": why,
-                "sandbox": why, "ran": True,
+                "sandbox": why, "ran": True, "by": updates.installed(),
             }  # fmt: skip
             self.store.set(f"agentrefused:{agent}", json.dumps(refused))
 
@@ -3336,10 +3338,11 @@ class Runtime:
 
     def agent_refused(self, agent: str, row: dict | None = None) -> dict:
         """What the check of an agent's version found it may not do (acting on its own, Ask
-        first): from its backend while it runs, else as it was last found (a worker may be
-        refused before any process of it starts; a new version is checked as it starts). `row`:
-        a session whose own process may still run the build it was checked on, the agent updated
-        under it: its turns are that build's to admit (live_build), never the new one's."""
+        first): from its backend while it runs, else as this version of Chief of Staff last found
+        it (a worker may be refused before any process of it starts; a new version is checked as
+        it starts). `row`: a session whose own process may still run the build it was checked
+        on, the agent updated under it: its turns are that build's to admit (live_build), never
+        the new one's."""
         entry = self.agents.get(agent)
         if entry and entry.backend and getattr(entry.backend, "checked", None) is not None:
             found = {
@@ -3352,7 +3355,12 @@ class Runtime:
             found = json.loads(self.store.get(f"agentrefused:{agent}") or "{}")
         except ValueError:
             return {}
-        return found if isinstance(found, dict) else {}
+        if not isinstance(found, dict) or found.get("by") != updates.installed():
+            # Kept by another version of Chief of Staff, whose rules may differ (0.1.63 to
+            # 0.1.65 refused Ask first by a CLI's version alone): not known until the agent
+            # starts and its check is read again under these (check_agent).
+            return {}
+        return found
 
     def live_build(self, agent: str, row: dict | None) -> dict | None:
         """What the check of the build a session's live process runs found, where that is not
