@@ -174,6 +174,12 @@ def find_uv(environ: Mapping[str, str] | None = None, home: Path | None = None) 
     return ""
 
 
+def uv_named(uv: str) -> str:
+    """uv as a command shown to the owner says it: by name where their PATH finds that one,
+    else by its path."""
+    return "uv" if shutil.which("uv") == uv else uv
+
+
 def has_pip() -> bool:
     """Whether Chief of Staff's own Python has pip (a `uv tool` environment has none)."""
     return importlib.util.find_spec("pip") is not None
@@ -300,8 +306,13 @@ def use_folder(side: Path) -> bool:
 
 def manual_command(how: str = "") -> str:
     """The command that installs the extra by hand, as Chief of Staff was installed: under
-    Details, a last resort."""
+    Details, a last resort. Installed with pip into a virtual environment, uv's pip for its
+    Python where uv is, as the set-up itself runs it (an environment uv made has no pip)."""
     how = how or updates.launch_now().how
+    if how == "pip" and sys.prefix != sys.base_prefix and (uv := find_uv()):
+        return shlex.join(
+            [uv_named(uv), "pip", "install", "--python", sys.executable, "chiefofstaff[claude]"]
+        )
     return {
         "tool": "uv tool install 'chiefofstaff[claude]'",
         "uvx": "uvx 'chiefofstaff[claude]'",

@@ -12,6 +12,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -132,7 +133,23 @@ def launched(prefix: str = sys.prefix, argv: tuple[str, ...] | None = None) -> L
         restart = (str(entry), *args) if shutil.which("pipx") and not windows else ()
         return Launch("pipx", "pipx upgrade chiefofstaff", restart)
     restart = (str(entry), *args) if not windows and own_venv(here) else ()
-    return Launch("pip", "pip install --upgrade chiefofstaff", restart)
+    return Launch("pip", pip_command(here), restart)
+
+
+def pip_command(prefix: Path) -> str:
+    """The command that updates a pip install of Chief of Staff, as its own update runs it
+    (__main__.upgrader): in a virtual environment of its own, uv's pip for its Python where uv
+    is (an environment uv made has no pip); else that Python's own pip. Never a bare `pip`: the
+    PATH's may be another Python's, or none."""
+    from .claude_setup import find_uv, uv_named
+
+    own = prefix == Path(sys.prefix).resolve()  # (This Python's: else one named, as tests do.)
+    python = sys.executable if own else str(prefix / "bin" / "python")
+    join = subprocess.list2cmdline if sys.platform == "win32" else shlex.join
+    if (prefix / "pyvenv.cfg").is_file() and (uv := find_uv()):
+        return join([uv_named(uv), "pip", "install", "--python", python, "--upgrade",
+                     "chiefofstaff"])  # fmt: skip
+    return join([python, "-m", "pip", "install", "--upgrade", "chiefofstaff"])
 
 
 def own_venv(prefix: Path) -> bool:
@@ -228,8 +245,10 @@ def launch_now() -> Launch:
 
 
 def start_hint(store: Store) -> str:
-    """Said when Copilot would not start at all: a newer Chief of Staff may run it (as 0.1.46 did
-    a Copilot CLI that had updated itself past 0.1.45)."""
+    """Said when Copilot would not start at all and a newer Chief of Staff may run it (its CLI
+    newer than this release speaks or was tested with, as 0.1.46 ran one that had updated
+    itself past 0.1.45: Runtime.copilot_start_fix), with the command that updates it as it was
+    installed."""
     command = upgrade_command()
     if found := notice(store):
         return f"Chief of Staff {found['version']} is out and may fix this: {command}"

@@ -69,6 +69,7 @@ from .backend import (
     COPILOT_AGENT,
     OLDEST_CLI,
     REFUSED_CLI,
+    TESTED_CLI,
     AgentBackend,
     AgentUpdatedError,
     CopilotBackend,
@@ -84,6 +85,7 @@ from .backend import (
     copilot_tree,
     copilot_trusts,
     end_processes,
+    newer_protocol,
     older,
     owner_tool_search,
     sandbox_supported,
@@ -1506,9 +1508,10 @@ class Runtime:
                 else:
                     logger.exception("Copilot runtime failed to start")
                 error = describe(exc)[:500]
-                if self.copilot_starting:
-                    # Copilot would not start at all: a newer Chief of Staff may run it.
-                    error += " " + updates.start_hint(self.store)
+                if self.copilot_starting and (fix := self.copilot_start_fix()):
+                    # Copilot would not start at all: what is likely to make it (its Update, or
+                    # a newer Chief of Staff), where one is.
+                    error += " " + fix
                 self.status = {"state": "error", "error": error}
                 if self.agent_waits:
                     # No agent can run it: it goes on by itself once one can (recover);
@@ -1642,6 +1645,22 @@ class Runtime:
     @staticmethod
     def copilot_why(failed: BaseException) -> str:
         return COPILOT_OFF if str(failed) == COPILOT_OFF else describe(failed)[:300]
+
+    def copilot_start_fix(self) -> str:
+        """What is likely to make a Copilot that would not start at all start, said after why
+        (copilot_problem): for a CLI older than the versions tested, its Update and the command
+        that runs (Home's card offers it); for one newer than this release speaks or was tested
+        with, a newer Chief of Staff and the command that updates it as it was installed (0.1.46
+        ran a CLI that had updated itself past 0.1.45); else nothing: neither would fix it."""
+        why = self.copilot_problem
+        if agents.TOO_OLD.search(why):
+            command = self.setups.update_fix(COPILOT_AGENT)["command"]
+            return f"Update Copilot to fix this: {command}"
+        said = getattr(self.backend, "cli_said", "")
+        refused = getattr(self.backend, "refused", None) is not None  # (Its newer protocol.)
+        if refused or newer_protocol(why) or (said and older(TESTED_CLI, said)):
+            return updates.start_hint(self.store)
+        return ""
 
     def first_run(self) -> bool:
         """A data directory Chief of Staff never ran in: no Router yet, no agent chosen."""

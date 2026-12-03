@@ -383,6 +383,90 @@ async def test_a_copilot_too_old_to_start_says_it_is_older_than_tested_with_upda
     assert agents.status_of("copilot", str(raised.value))["update"]["command"] == "copilot update"
 
 
+def copilot_that_wont_start(path: Path, version: str, said: str) -> Path:
+    """A stand-in Copilot CLI at `path`: `--version` says `version`; started, it says `said` and
+    exits."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *" --version "*) echo "GitHub Copilot CLI {version}."; exit 0;; esac\n'
+        f'echo "{said}" >&2; exit 1\n'
+    )
+    path.chmod(0o755)
+    return path
+
+
+@needs_sh
+async def test_a_copilot_too_old_to_start_says_its_update_fixes_it_with_its_command(
+    tmp_path, monkeypatch
+):
+    """Copilot 0.0.400, installed with npm, can't start: what Home says names its Update and the
+    very command Update runs for that install, never a newer Chief of Staff, which would not
+    start it either."""
+    from test_agent_setup import fake_npm
+
+    prefix = tmp_path / "npm-prefix"
+    package = prefix / "lib" / "node_modules" / "@github" / "copilot"
+    loader = copilot_that_wont_start(
+        package / "npm-loader.js", "0.0.400", "error: unknown option '--headless'"
+    )
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / "copilot").symlink_to(loader)
+    npm = fake_npm(tmp_path / "npm-bin", prefix, tmp_path / "unused")
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(prefix / "bin"), str(npm.parent), os.environ["PATH"]])
+    )
+    harness = Harness(tmp_path / "data", Settings())
+    runtime = await harness.connect()
+    runtime.backend_factory = lambda settings: backend_module.copilot_backend(
+        str(prefix / "bin" / "copilot")
+    )
+    try:
+        await runtime.reconnect()
+        assert runtime.status["state"] == "error"
+        assert runtime.status["error"] == (
+            "Copilot CLI 0.0.400 is older than the versions tested (1.0.100) and could not start "
+            "(error: unknown option '--headless'). Update Copilot to fix this: "
+            "npm install -g @github/copilot@latest"
+        )
+    finally:
+        await runtime.stop()
+
+
+@needs_sh
+@pytest.mark.parametrize(
+    ("version", "hint"),
+    [
+        ("1.0.105", ""),
+        ("1.0.130", " A newer Chief of Staff may fix this: uv tool upgrade chiefofstaff"),
+    ],
+)
+async def test_a_newer_chief_of_staff_is_suggested_only_for_a_copilot_newer_than_tested(
+    tmp_path, monkeypatch, version, hint
+):
+    """A Copilot CLI that would not start for a reason of its own (neither too old nor of a newer
+    protocol): a newer Chief of Staff, with the command that updates it as it was installed, is
+    said to may fix it only for a CLI newer than this release was tested with (0.1.46 ran one
+    that had updated itself past 0.1.45); for one of the versions tested, nothing is claimed."""
+    from chiefofstaff import updates
+
+    monkeypatch.setattr(updates, "upgrade_command", lambda: "uv tool upgrade chiefofstaff")
+    owner = copilot_that_wont_start(
+        tmp_path / "bin" / "copilot", version, "Error: the session store could not be opened"
+    )
+    harness = Harness(tmp_path / "data", Settings())
+    runtime = await harness.connect()
+    runtime.backend_factory = lambda settings: backend_module.copilot_backend(str(owner))
+    try:
+        await runtime.reconnect()
+        assert runtime.status["state"] == "error"
+        error = runtime.status["error"]
+        assert error.endswith(hint)
+        assert error.count("Chief of Staff may fix this") == (1 if hint else 0), error
+    finally:
+        await runtime.stop()
+
+
 async def test_a_cli_updating_itself_while_chief_of_staff_runs_is_chosen_again(
     tmp_path, monkeypatch
 ):

@@ -797,6 +797,9 @@ class CopilotBackend:
         # When the owner's CLI speaks a newer protocol than this SDK: (its version, the version
         # of the SDK's own Copilot runtime used instead).
         self.fallback: tuple[str, str] | None = None
+        # The version the owner's CLI said it is as it was last started ("" when it did not):
+        # what a start that failed is likely to be fixed by (Runtime.copilot_start_fix).
+        self.cli_said = ""
         # Done once start() is over (it ran, or failed); a client Copilot's SDK refused, which
         # is never started again (the SDK starts a client on its first use).
         self.starting: asyncio.Future | None = None
@@ -834,6 +837,7 @@ class CopilotBackend:
         or, when it speaks a newer one (its package says so, its handshake did now, or at an
         earlier start of the same CLI and SDK, kept in `refusals`), Copilot FALLBACK_CLI."""
         theirs = await cli_version(self.command)
+        self.cli_said = theirs
         await self.as_a_terminal_runs(theirs)
         protocol = await asyncio.to_thread(compat.cli_protocol, self.command, theirs)
         known = await asyncio.to_thread(read_refusal, self.refusals) if self.refusals else {}

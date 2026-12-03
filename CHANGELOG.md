@@ -49,7 +49,9 @@
   block an action, so their row still offers **Update**.
 - **Copilot uses the same version as your terminal.** When its updater couldn't replace a
   read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
-  start now says so and offers **Update**, rather than showing a bare start error.
+  start now says so and offers **Update**, naming the command it runs, rather than showing a bare
+  start error. It no longer adds that a newer Chief of Staff may fix it: that is said only for a
+  Copilot newer than the versions this release was tested with.
 - **Agents installed or updated from Chief of Staff have normal file permissions.** Install and
   Update left an npm or Homebrew install readable only by you (folders 700, files 600), because
   they ran with Chief of Staff's private umask. They now run as in a terminal (umask 022).
@@ -166,6 +168,12 @@
   available space. This browser remembers the choice.
 - **Update and restart** now updates a `uv tool` install pinned to an exact release. It installs
   the version shown in the sidebar instead of restarting on the old version with the same notice.
+- Installed with pip into a virtual environment of its own, Chief of Staff names the command
+  that updates it as its own update runs it: `uv pip install --python <its Python> --upgrade
+  chiefofstaff` where uv is (an environment uv made has no pip), else `<its Python> -m pip
+  install --upgrade chiefofstaff`. It said `pip install --upgrade chiefofstaff`, which may be
+  another Python's pip, or none. Claude's Agent SDK by hand, under *Details*, follows the same
+  rule.
 - *Usage* now labels a token-billed Copilot allowance as **AI credits**, not premium requests.
   Request-based plans still show premium requests, including fractional amounts; the two units
   are not interchangeable.

@@ -4,6 +4,7 @@ update shown as new, and one piece of work shown twice."""
 
 import asyncio
 import json
+import shlex
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -536,7 +537,10 @@ def test_how_it_updates_is_how_it_was_launched(monkeypatch):
         ("/Users/acme/.local/pipx/venvs/chiefofstaff/bin/chiefofstaff", *args, "--no-browser"),
     )
     venv = updates.launched("/Users/acme/tools/.venv", args)
-    assert (venv.command, venv.restart) == ("pip install --upgrade chiefofstaff", ())
+    assert (venv.command, venv.restart) == (
+        "/Users/acme/tools/.venv/bin/python -m pip install --upgrade chiefofstaff",
+        (),
+    ), "its own Python's pip, never a bare `pip` (another Python's, or none)"
     monkeypatch.setattr(updates.sys, "platform", "win32")
     assert updates.launched("/Users/acme/.cache/uv/archive-v0/x1y2", args).restart == ()
     monkeypatch.setattr(updates, "editable", lambda: True)
@@ -564,14 +568,32 @@ def test_pipx_and_a_pip_install_of_its_own_update_themselves_too(monkeypatch, tm
     for name in ("chiefofstaff", "pip"):
         (venv / "bin" / name).write_text("#!/bin/sh\n")
     pip = updates.launched(str(venv), ("--port", "8800"))
-    assert (pip.how, pip.command) == ("pip", "pip install --upgrade chiefofstaff")
+    python = str(venv / "bin" / "python")
+    assert (pip.how, pip.command) == (
+        "pip",
+        shlex.join([python, "-m", "pip", "install", "--upgrade", "chiefofstaff"]),
+    )
     assert pip.restart == (str(venv / "bin" / "chiefofstaff"), "--port", "8800", "--no-browser")
     (venv / "bin" / "pip").unlink()
     assert updates.launched(str(venv), ()).restart == (), "nothing to update it with"
     monkeypatch.setattr(claude_setup, "find_uv", lambda: "/u/uv")
+    # An environment uv made has no pip: the command is uv's pip for it, as its update runs it.
     assert updates.launched(str(venv), ()).restart, "uv's pip"
+    assert updates.launched(str(venv), ()).command == shlex.join(
+        ["/u/uv", "pip", "install", "--python", python, "--upgrade", "chiefofstaff"]
+    )
+    monkeypatch.setattr(claude_setup, "find_uv", lambda: "/bin/uv")
+    assert updates.launched(str(venv), ()).command == shlex.join(
+        ["uv", "pip", "install", "--python", python, "--upgrade", "chiefofstaff"]
+    ), "uv by name where the PATH finds it"
     (tmp_path / "system" / "bin").mkdir(parents=True)
-    assert updates.launched(str(tmp_path / "system"), ()).restart == (), "a system's Python"
+    system = updates.launched(str(tmp_path / "system"), ())
+    assert system.restart == (), "a system's Python"
+    assert system.command == shlex.join(
+        [str(tmp_path / "system" / "bin" / "python"), "-m", "pip", "install", "--upgrade",
+         "chiefofstaff"]
+    ), "its own pip there (uv's would need --system)"  # fmt: skip
+    monkeypatch.setattr(claude_setup, "find_uv", lambda: "/u/uv")
     ran = []
     monkeypatch.setattr(main_module.subprocess, "run", lambda command, **options: (
         ran.append(command) or SimpleNamespace(returncode=0, stderr="", stdout="")))  # fmt: skip
@@ -589,6 +611,28 @@ def test_pipx_and_a_pip_install_of_its_own_update_themselves_too(monkeypatch, tm
         [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
          "--upgrade", "chiefofstaff"],
     ]  # fmt: skip
+
+
+def test_claudes_sdk_by_hand_is_installed_as_chief_of_staffs_own_set_up_does(monkeypatch):
+    """Details' last-resort command for Claude's Agent SDK, for Chief of Staff installed with pip
+    into a virtual environment: uv's pip for its Python where uv is, as the set-up itself runs
+    it (an environment uv made has no pip); that Python's pip only without uv."""
+    import sys
+
+    from chiefofstaff import claude_setup
+
+    monkeypatch.setattr(claude_setup.sys, "prefix", "/v")
+    monkeypatch.setattr(claude_setup.sys, "base_prefix", "/usr")
+    monkeypatch.setattr(claude_setup.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(claude_setup, "find_uv", lambda: "/bin/uv")
+    assert claude_setup.manual_command("pip") == shlex.join(
+        ["uv", "pip", "install", "--python", sys.executable, "chiefofstaff[claude]"]
+    )
+    monkeypatch.setattr(claude_setup, "find_uv", lambda: "")
+    assert claude_setup.manual_command("pip") == (
+        f"{shlex.quote(sys.executable)} -m pip install 'chiefofstaff[claude]'"
+    )
+    assert claude_setup.manual_command("tool") == "uv tool install 'chiefofstaff[claude]'"
 
 
 def test_a_uv_tool_install_is_known_through_a_link(monkeypatch, tmp_path):
