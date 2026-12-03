@@ -470,6 +470,45 @@ class Delivery:
         if last:
             self.publish_range(session_id, sent + 1, last)
 
+    def again(self, session_id: str) -> list[int]:
+        """The messages (ids) a failed turn took up that go to it again (give_again), but those
+        a send carries now, waiting for its conversation to show it: once it does, they went
+        (echoed). Until then a rewind of what was sent (a new connection, a role moved) leaves
+        none of them behind."""
+        given = json.loads(self.store.get(f"again:{session_id}") or "[]")
+        if not given:
+            return []
+        state = self.states[session_id]
+        carried = {
+            message_id
+            for key, ids in state.echo_ids.items()
+            if key in state.echo_wait
+            for message_id in ids
+        }
+        return [message_id for message_id in given if message_id not in carried]
+
+    def give_again(self, session_id: str, ids: list[int]):
+        """A turn that failed before it acted is given what it took up again, with its next
+        send, and only that: what was sent while it ran its agent has. Copilot runs that as a
+        turn of its own right after the failed one (1.0.118, as live); another agent's adapter
+        gives back what it queued, and the echo check sends that again (check_echo). Rewound
+        to before the failed turn's messages instead, those went twice (Copilot's turn, then
+        this), and the failed turn's own never went again when another came meanwhile."""
+        given = json.loads(self.store.get(f"again:{session_id}") or "[]")
+        again = sorted({*given, *ids})
+        self.store.set(f"again:{session_id}", json.dumps(again))
+        self.publish_range(session_id, again[0], again[-1])
+
+    def drop_again(self, session_id: str, ids: tuple[int, ...]):
+        """Those of a failed turn's messages its conversation shows it took up again."""
+        given = json.loads(self.store.get(f"again:{session_id}") or "[]")
+        if not given:
+            return
+        if left := [message_id for message_id in given if message_id not in ids]:
+            self.store.set(f"again:{session_id}", json.dumps(left))
+        else:
+            self.store.delete(f"again:{session_id}")
+
     def hold_offline(self, session_id: str, error: str):
         """Its turn could not reach its model (OFFLINE): what it was given waits, said once in
         a plain line (with Retry), and goes out once the connection is back."""
@@ -624,7 +663,7 @@ class Delivery:
         """Whether it has messages to receive that are worth a turn (a deferred note, such as
         a cancellation, only rides along with the next one): also what a turn of it cut short
         was given (settle_cut)."""
-        if self.store.get(f"cutshort:{session_id}"):
+        if self.store.get(f"cutshort:{session_id}") or self.again(session_id):
             return True
         mark = int(self.store.get(f"sent:{session_id}") or 0)
         return any(
@@ -688,6 +727,14 @@ class Delivery:
             self.runtime.resume_over(session_id)
         mark = int(self.store.get(f"sent:{session_id}") or 0)
         pending = self.store.prompts(session_id, after=mark)
+        if again := self.again(session_id):
+            # A failed turn's messages go again (Events.turn_again), with what was never sent;
+            # not what was sent while that turn ran (its agent has it, see give_again).
+            pending = [
+                message
+                for message in self.store.prompts(session_id, after=min(again) - 1)
+                if message["id"] in again or message["id"] > mark
+            ]
         if not pending:
             return False
         worker = self.store.session(session_id)
@@ -737,7 +784,8 @@ class Delivery:
             # background: it waits for its result before a report that depends on it (B3).
             prompts.append(wrap("system", "context", note))
         text = "\n\n".join(prompts)
-        marker = {"upto": pending[-1]["id"], "digest": digest(text)}
+        upto = max(mark, pending[-1]["id"])
+        marker = {"upto": upto, "digest": digest(text)}
         self.store.set(f"sending:{session_id}", json.dumps(marker))
         row = self.store.session(session_id)
         state = self.states[session_id]
@@ -767,6 +815,24 @@ class Delivery:
         )
         if starts:
             state.awaiting = (marker["digest"], mark)
+        tracked = bool(state.echoes or self.runtime.backend_echoes(session_id))
+        # (The same words sent before and not shown yet: theirs again, should this send fail.)
+        before_wait = state.echo_wait.get(marker["digest"])
+        before_ids = state.echo_ids.get(marker["digest"])
+        if tracked:
+            # Until its conversation shows it: lost on the way, it is sent again. Marked before
+            # the send: an agent may show it before its send returns (Codex, a steer).
+            state.echo_wait[marker["digest"]] = (
+                pending[0]["id"],
+                pending[-1]["id"],
+                text,
+                attachments,
+                0,
+            )
+            state.echo_ids = {
+                key: ids for key, ids in state.echo_ids.items() if key in state.echo_wait
+            }
+            state.echo_ids[marker["digest"]] = tuple(message["id"] for message in pending)
         try:
             if attachments:
                 await session.send(text, mode=mode, attachments=attachments)
@@ -777,6 +843,13 @@ class Delivery:
             self.store.delete(f"sending:{session_id}")
             if starts:
                 state.awaiting = None
+            if tracked:
+                state.echo_wait.pop(marker["digest"], None)
+                state.echo_ids.pop(marker["digest"], None)
+                if before_wait is not None:
+                    state.echo_wait[marker["digest"]] = before_wait
+                if before_ids is not None:
+                    state.echo_ids[marker["digest"]] = before_ids
             raise
         self.runtime.ledger.given(session_id, given)
         if worker["role"] == ROUTER:
@@ -828,15 +901,7 @@ class Delivery:
                 about = message["meta"].get("task_id") if message["kind"] == "owner" else ""
                 if about and self.store.get(f"stopped:{about}"):
                     self.store.set(f"goingon:{about}", "1")
-        if state.echoes or self.runtime.backend_echoes(session_id):
-            # Until its conversation shows it: lost on the way, it is sent again.
-            state.echo_wait[marker["digest"]] = (
-                pending[0]["id"],
-                pending[-1]["id"],
-                text,
-                attachments,
-                0,
-            )
+        if tracked:
             self.check_echo_later(session_id, session, marker["digest"])
         if row["role"] == WORKER and (state.echoes or self.runtime.backend_echoes(session_id)):
             # Until its conversation shows it: a stop before then sends it again.
@@ -856,7 +921,7 @@ class Delivery:
                     tuple(m["meta"].get("task_id") or "" for m in orders),
                 )
         self.store.set(f"prevsent:{session_id}", str(mark))  # To send again after a failure.
-        self.store.set(f"sent:{session_id}", str(pending[-1]["id"]))
+        self.store.set(f"sent:{session_id}", str(upto))
         if digest_upto:
             self.store.set("teamdigest:upto", str(digest_upto))
         self.store.delete(f"sending:{session_id}")
@@ -1044,7 +1109,7 @@ class Delivery:
     def delivery_marks(self, session_id: str) -> dict:
         seen = self.store.get(f"seen:{session_id}")
         handled = self.store.get(f"handled:{session_id}")
-        waiting = self.states[session_id].echo_wait.values()
+        state = self.states[session_id]
         sent = int(self.store.get(f"sent:{session_id}") or 0)
         if (cut := self.cut_record(session_id)) is not None:
             # What a turn cut short by a restart was given waits to go to it again.
@@ -1053,7 +1118,13 @@ class Delivery:
             "sent": sent,
             "seen": int(seen) if seen else None,
             "handled": int(handled) if handled else None,
-            "waiting": [(first, last, resent) for first, last, _, _, resent in waiting],
+            # Each send not shown yet: the messages it carried (all those between its first and
+            # last, unless it left some out: give_again).
+            "waiting": [
+                (first, last, resent, state.echo_ids.get(key))
+                for key, (first, last, _, _, resent) in state.echo_wait.items()
+            ],
+            "again": set(self.again(session_id)),
         }
 
     @staticmethod
@@ -1065,11 +1136,11 @@ class Delivery:
             return ""
         if meta.get("undelivered"):
             return "undelivered"
-        if message["id"] > marks["sent"]:
+        if message["id"] > marks["sent"] or message["id"] in marks["again"]:
             # Held back for its next message (it was stopped, or failed): no turn of its own.
             return "held" if meta.get("deferred") else "queued"
-        for first, last, resent in marks["waiting"]:
-            if first <= message["id"] <= last:
+        for first, last, resent, ids in marks["waiting"]:
+            if (message["id"] in ids) if ids else (first <= message["id"] <= last):
                 return "resending" if resent else "sent"
         if marks["handled"] is not None and message["id"] <= marks["handled"]:
             return "processed"
@@ -1140,19 +1211,23 @@ class Delivery:
         )
         self.publish_delivery(session_id, [self.store.message(row["id"]) for row in found])
 
-    def echoed(self, session_id: str, content: str):
-        """Its conversation shows a message it was sent: received."""
+    def echoed(self, session_id: str, content: str) -> tuple[int, ...] | None:
+        """Its conversation shows a message it was sent: received. The ids of the messages that
+        send carried; None when nothing it was sent was waiting to be shown."""
         state = self.states[session_id]
         if not state.echo_wait:
-            return
+            return None
         seen = digest(content)
         # That one (or, changed on the way, the oldest).
-        first, last, *_ = state.echo_wait.pop(
-            seen if seen in state.echo_wait else next(iter(state.echo_wait))
-        )
+        key = seen if seen in state.echo_wait else next(iter(state.echo_wait))
+        first, last, *_ = state.echo_wait.pop(key)
+        ids = state.echo_ids.pop(key, None)
+        if ids:
+            self.drop_again(session_id, ids)
         mark = int(self.store.get(f"seen:{session_id}") or 0)
         self.store.set(f"seen:{session_id}", str(max(mark, last)))
         self.publish_range(session_id, first, last)
+        return ids
 
     def handled(self, session_id: str):
         """Its turn ended: what it received is processed."""
@@ -1233,6 +1308,8 @@ class Delivery:
         first, last, text, attachments, resent = state.echo_wait[sent]
         if resent >= ECHO_RESENDS:
             state.echo_wait.pop(sent, None)
+            # (A failed turn's messages it carried: said not to get through, as the rest.)
+            self.drop_again(session_id, state.echo_ids.pop(sent, ()))
             self.undelivered_after_resends(session_id, first, last)
             return
         if row["role"] == WORKER and await self.runtime.settings_refusal(row):

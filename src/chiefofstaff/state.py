@@ -136,6 +136,12 @@ class SessionState:
     # -> the first and last message ids it carried, the text and attachments as sent and how
     # many times it was sent again. See Delivery.check_echo.
     echo_wait: dict[str, tuple[int, int, str, list, int]] = field(default_factory=dict)
+    # The ids of the messages each of those sends carried, by the same digest: one that gives a
+    # failed turn's messages again leaves out those sent meanwhile (Delivery.give_again).
+    echo_ids: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    # The messages (ids) its turn in progress took up, as its conversation showed them; None
+    # when not known. A turn that fails before it acted is given these again, and only these.
+    run_ids: list[int] | None = None
     # It was stopped and its turn aborted: the next message steers (until a turn ends or
     # starts, Copilot may still hold the session busy). Its first steps after the stop are not
     # work on the stopped task until a new message started a turn.

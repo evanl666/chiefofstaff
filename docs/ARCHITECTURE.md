@@ -92,6 +92,9 @@ Sessions never talk directly: a session calls a tool and the runtime delivers th
 - **Outbox** (`delivery.py`): a message is stored first (its exact prompt), then sent with
   everything after the session's `sent:` mark as one message. A `sending:` marker brackets each
   send, so after a crash the session's history shows whether it arrived and nothing is sent twice.
+  A Router turn that fails before it acts (its model gave no answer) gets what it took up again
+  with its next send, once per failure; what was sent while it ran stays with its agent
+  (Copilot runs it next; another agent's adapter gives it back to the echo check).
 - **Modes**: the owner's messages steer a working session within its turn; events for the Router
   are batched into one turn; the rest is queued until the session is idle.
 - **Delivery states**: queued, sent, received (the conversation shows it), processed. A message

@@ -575,7 +575,13 @@ class Events:
         state.woken = False  # A turn on a message.
         state.echoes = True
         state.awaiting = None  # It took up what it was sent.
-        self.delivery.echoed(row["id"], getattr(event.data, "content", "") or "")
+        taken = self.delivery.echoed(row["id"], getattr(event.data, "content", "") or "")
+        # What its turn took up (a turn that fails is given it again: turn_again); a message
+        # steered into the turn is that turn's too.
+        if getattr(getattr(event.data, "delivery", None), "value", "") != "steering":
+            state.run_ids = list(taken) if taken is not None else None
+        elif state.run_ids is not None:
+            state.run_ids = [*state.run_ids, *taken] if taken is not None else None
         # Another agent's adapter says "stopped" of a message its turn took up as Chief of Staff
         # stopped that turn (said only after the stop): seen, yet no work goes on from it.
         stopped = getattr(getattr(event.data, "delivery", None), "value", "") == "stopped"
@@ -994,6 +1000,7 @@ class Events:
         state.retuned = False
         state.turn_owner, state.turn_picks, state.turn_asked = [], set(), set()
         state.steered.clear()
+        state.run_ids = None
         last = self.store.value("SELECT max(id) FROM messages WHERE session_id=?", (session_id,))
         self.store.set(f"idle:{session_id}", str(last or 0))
         status = row["status"]
@@ -1210,7 +1217,8 @@ class Events:
             self.store.delete(f"retries:{session_id}")
             return False
         self.store.set(f"retries:{session_id}", json.dumps([*recent, time.time()]))
-        self.turn_again(row, message)
+        # (A worker's last send goes again, as before; the Router's what that turn took up.)
+        self.turn_again(row, message, taken_up=row["role"] != WORKER)
         if row["role"] != WORKER:
             self.delivery.unhandled(session_id)
             self.runtime.update_session(session_id, status="idle", activity="")
@@ -1223,15 +1231,18 @@ class Events:
         logger.info("Retrying %s after %s", session_id, message[:200])
         return True
 
-    def turn_again(self, row: dict, message: str):
+    def turn_again(self, row: dict, message: str, taken_up: bool = False):
         """A failed turn goes again with the session's next send: as it was given when nothing
         was done yet; after some steps, a note to finish it (sending it again could do those
-        steps twice)."""
+        steps twice). `taken_up`: what its conversation showed it took up, when known (others
+        sent while it ran are its agent's: Delivery.give_again); else its last send."""
         session_id = row["id"]
         state = self.states[session_id]
         acted = state.turn_tools > 0
         state.turn_tools = 0
-        if not acted and (before := self.store.get(f"prevsent:{session_id}")) is not None:
+        if not acted and taken_up and state.run_ids:
+            self.delivery.give_again(session_id, state.run_ids)
+        elif not acted and (before := self.store.get(f"prevsent:{session_id}")) is not None:
             self.store.set(f"sent:{session_id}", before)  # What the failed turn was given.
         elif acted:
             note = (
