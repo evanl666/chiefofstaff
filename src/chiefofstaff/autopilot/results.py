@@ -73,8 +73,8 @@ class Results:
         filed = False
         try:
             outcome = await verify.verify(self.runtime, task, self.runner)
-            if outcome["passed"] and not await self.head_holds(task, outcome["record"]["commit"]):
-                outcome = {**outcome, "passed": False, "why": "its branch moved on since"}
+            if outcome["passed"] and (moved := await self.moved_since(task, outcome["record"])):
+                outcome = {**outcome, "passed": False, "why": moved}
             if outcome["passed"]:
                 filed = self.accept_verified(task, outcome["record"], ticket)
             else:
@@ -88,6 +88,34 @@ class Results:
             self.verifying = ""
             self.verify_job = None
             self.runtime.publish_state()
+
+    async def moved_since(self: Autopilot, task: dict, record: dict) -> str:  # type: ignore[misc]
+        """Why what it was verified at no longer holds ("" when it does), re-read just before
+        accepting: its branch's head is still the commit verified, on the branch it was on, and
+        each branch its criteria rest on still at the tip it was checked against."""
+        if not await self.head_holds(task, record["commit"]):
+            return "its branch moved on since"
+        refs = record.get("refs") or {}
+        if not refs:
+            return ""
+        row = self.store.find_session(task["session_id"])
+        checkout = next(
+            (c for c in self.runtime.workspaces.checkouts(row) if not c.get("shared")), None
+        ) if row else None  # fmt: skip
+        if checkout is None:
+            return "its branch moved on since"
+        for ref, tip in refs.items():
+            try:
+                if ref == "HEAD":
+                    now = await checkout_git(checkout, checkout["path"], "symbolic-ref", "-q", ref)
+                else:
+                    now = await checkout_git(checkout, checkout["path"], "rev-parse", "--verify",
+                                             "--quiet", f"{ref}^{{commit}}")  # fmt: skip
+            except ValueError:
+                now = ""
+            if now.strip() != tip:
+                return f"{'its branch' if ref == 'HEAD' else verify.ref_name(ref)} moved on since"
+        return ""
 
     async def head_holds(self: Autopilot, task: dict, commit: str) -> bool:  # type: ignore[misc]
         """Its branch's head is still the commit verified (re-read just before accepting)."""
@@ -139,11 +167,16 @@ class Results:
             # Who accepted it, as the Router is told (TaskActions.finished_words): never the owner.
             self.store.set(f"acceptedby:{task['id']}", "autopilot")
             tasks.move(task["id"], "done")
+            # What its criteria ask of how it is kept, Chief read itself in its repository.
+            kept = "; ".join(item["criterion"] for item in record.get("checked") or [])
+            verification = "Chief's own run, offline" + (
+                f"; read in its repository by Chief itself: {kept}" if kept else ""
+            )
             entry = self.book.append(
                 run.get("id", ""), "accepted",
                 f"Accepted “{task['title']}”: its checks pass at {verify.short(record['commit'])}",
                 subject=f"task:{task['id']}", task_id=task["id"],
-                why={"rule": "verified", "verification": "Chief's own run, offline"},
+                why={"rule": "verified", "verification": verification},
                 evidence=record, payload={"commit": record["commit"], "tree": record["tree"]},
             )  # fmt: skip
             self.store.set(

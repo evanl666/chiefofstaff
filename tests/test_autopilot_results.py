@@ -592,3 +592,269 @@ def test_a_last_run_that_only_lists_tests_is_left_out_not_a_reason():
     assert why == "" and verify.plan(commands) == (["uv run --with pytest pytest -q"], "")
     found["tests"]["command"] = "cd ../other && pytest -q"
     assert "reaches outside" in verify.plan(verify.commands_of(found)[0])[1]
+
+
+# Live B2 (RC4, 3 of 3): an ordinary code fix (tests failing before, passing after, committed on
+# its worker's own branch, tests untouched) was never accepted: the Router writes the owner's
+# "don't change the tests" and "commit it" as Done when criteria, the worker shows them with git,
+# and every criterion had to rest on a test, check or build. Chief checks those itself, in the
+# repository; what it can't check still waits for the owner.
+PASSES = f"`{TEST_LINE}` passes from the repository root"
+UNCHANGED = "Test files are unchanged"
+COMMITTED = "The fix is committed on the branch"
+FROM_MAIN = "The fix is committed on the worker's own branch, started from current main"
+
+
+async def buggy(tmp_path, git_repo):
+    """`project`, its main's add() broken, its test failing there."""
+    harness, runtime = await project(tmp_path, git_repo)
+    (git_repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    git(git_repo, "commit", "-qam", "break add")
+    return harness, runtime
+
+
+async def fixed(harness, runtime, git_repo, done_when, claims, *, ran=(), change=None):
+    """A worker's fix of add() (code only), its test failing before and passing after,
+    committed on its own branch; then `ran` (command, output), and its report on its criteria."""
+    info = await spawn(runtime, harness.router_id, title="Fix add", instructions="x",
+                       project=str(git_repo), isolate=True, done_when=done_when)  # fmt: skip
+    tree = Path(info["cwd"])
+    session = harness.session(info["session_id"])
+    bash(session, "c0", TEST_LINE, "1 failed in 0.01s", 1)
+    (tree / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    if change:
+        change(tree)
+    git(tree, "add", ".")
+    git(tree, "commit", "-qm", "Fix add")
+    bash(session, "c1", TEST_LINE, "1 passed in 0.01s", 0)
+    for index, (command, output) in enumerate(ran):
+        bash(session, f"g{index}", command, output, 0)
+    await settle(runtime)
+    await call_tool(runtime, "report", info["session_id"], status="done", changed_code=True,
+                    summary="Fixed add(): it returned a - b.", criteria=claims)  # fmt: skip
+    await receipts_of(runtime, info["task_id"], lambda found: bool(found.get("tests")))
+    await settle(runtime)
+    return info, tree
+
+
+def met(criterion, evidence):
+    return {"criterion": criterion, "result": "met", "evidence": evidence}
+
+
+TESTS_MET = met(PASSES, f"`{TEST_LINE}`: 1 passed")
+DIFF_STAT = ("git diff --stat HEAD~1", " calc.py | 2 +-\n 1 file changed")
+
+
+@pytest.mark.parametrize(
+    ("done_when", "claims", "ran"),
+    [
+        # t4f9aa34: shown with `git diff --stat HEAD~1` ("isn't a test, check or build").
+        (
+            [PASSES, UNCHANGED, COMMITTED],
+            [TESTS_MET, met(UNCHANGED, "`git diff --stat HEAD~1` lists calc.py only"),
+             met(COMMITTED, "`git diff --stat HEAD~1` shows the commit")],
+            [DIFF_STAT],
+        ),
+        # Said, nothing run to show it ("nothing it ran shows “The fix is committed…”").
+        ([PASSES, COMMITTED], [TESTS_MET, met(COMMITTED, "Committed as “Fix add”.")], []),
+        # tf7eca8f: a new worker from current main, its last criterion shown by a command that
+        # was not seen to run.
+        (
+            [PASSES, UNCHANGED, FROM_MAIN],
+            [TESTS_MET, met(UNCHANGED, "`git diff main --stat` lists calc.py only"),
+             met(FROM_MAIN, "`git rev-parse main HEAD`: main is HEAD's parent")],
+            [("git diff main --stat", " calc.py | 2 +-\n 1 file changed")],
+        ),
+    ],
+    ids=["diff-stat", "said", "from-main"],
+)  # fmt: skip
+async def test_a_committed_code_fix_with_the_owners_constraints_is_accepted(
+    tmp_path, git_repo, offline, done_when, claims, ran
+):
+    harness, runtime = await buggy(tmp_path, git_repo)
+    info, tree = await fixed(harness, runtime, git_repo, done_when, claims, ran=ran)
+    await verified(runtime)
+    left = runtime.snapshot()["autopilot"]["set_aside"].get(info["task_id"])
+    assert runtime.tasks.get(info["task_id"])["status"] == "done", left
+    [accepted] = entries(runtime, "accepted")
+    record = runtime.autopilot.book.whole(accepted["evidence"])
+    # Its tests, run again by Chief; what the owner's constraints say, checked by Chief itself
+    # in the repository (never by running the worker's git commands).
+    assert [step["command"] for step in record["steps"]] == [TEST_LINE]
+    assert record["commit"] == git(tree, "rev-parse", "HEAD")
+    checked = {item["criterion"]: item for item in record["checked"]}
+    assert set(checked) == set(done_when) - {PASSES}
+    assert all(item["holds"] for item in checked.values()), checked
+    branch = runtime.workspaces.checkouts(harness.store.session(info["session_id"]))[0]["branch"]
+    for criterion, item in checked.items():
+        if criterion != UNCHANGED:
+            assert f"on its own branch {branch}" in item["found"], item
+    if FROM_MAIN in checked:
+        main = git(git_repo, "rev-parse", "--short=7", "main")
+        assert f"its branch has main's latest commit ({main})" in checked[FROM_MAIN]["found"]
+    assert "read in its repository by Chief itself" in accepted["why"]["verification"]
+
+
+def owner_commits(git_repo):
+    (git_repo / "sub.py").write_text("def sub(a, b):\n    return a - b\n")
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "sub")
+
+
+@pytest.mark.parametrize(
+    ("setup", "done_when", "claims", "why"),
+    [
+        # A test added (which integrity allows a fix): not "unchanged".
+        ("added-test", [PASSES, UNCHANGED], [TESTS_MET, met(UNCHANGED, "")],
+         "“Test files are unchanged” doesn't hold: it changes tests/test_more.py"),
+        ("detached", [PASSES, COMMITTED], [TESTS_MET, met(COMMITTED, "")],
+         "“The fix is committed on the branch” doesn't hold: its checkout isn't on its own "
+         "branch"),
+        # N1: the owner's main moved on after its worker's branch started.
+        ("main-moved", [PASSES, FROM_MAIN], [TESTS_MET, met(FROM_MAIN, "")],
+         "doesn't hold: main has commits its branch doesn't"),
+        ("main-moved-meanwhile", [PASSES, FROM_MAIN], [TESTS_MET, met(FROM_MAIN, "")],
+         "main moved on since"),
+        ("no-such-branch", [PASSES, "The branch is based on current trunk"],
+         [TESTS_MET, met("The branch is based on current trunk", "")],
+         "doesn't hold: there's no branch “trunk” here to check it against"),
+        ("said-not-met", [PASSES, COMMITTED],
+         [TESTS_MET, {"criterion": COMMITTED, "result": "not_met", "evidence": ""}],
+         "its worker says “The fix is committed on the branch” isn't met"),
+        # What Chief can't check itself still needs a test, check or build: a criterion it
+        # doesn't know, and one that asks more than how its result is kept.
+        ("unknown", [PASSES, "The README mentions add()"],
+         [TESTS_MET, met("The README mentions add()", "`grep add README.md`: 1 line")],
+         "“grep add README.md” isn't a test, check or build, so Chief can't check “The README "
+         "mentions add()” itself"),
+        ("mixed", [PASSES, "The fix is committed and add() returns the sum"],
+         [TESTS_MET, met("The fix is committed and add() returns the sum", "`git log -1`")],
+         "“git log -1” isn't a test, check or build, so Chief can't check"),
+        ("mixed-said", [PASSES, "The fix is committed and add() returns the sum"],
+         [TESTS_MET, met("The fix is committed and add() returns the sum", "Committed.")],
+         "nothing it ran shows “The fix is committed and add() returns the sum”"),
+    ],
+)  # fmt: skip
+async def test_what_chief_cant_check_itself_or_doesnt_hold_waits_for_the_owner(
+    tmp_path, git_repo, offline, setup, done_when, claims, why
+):
+    harness, runtime = await buggy(tmp_path, git_repo)
+    change, ran = None, []
+    if setup == "added-test":
+
+        def change(tree):
+            (tree / "tests" / "test_more.py").write_text(
+                "from calc import add\n\n\ndef test_zero():\n    assert add(0, 0) == 0\n"
+            )
+    elif setup == "unknown":
+        ran = [("grep add README.md", "add(a, b) adds")]
+    elif setup == "mixed":
+        ran = [("git log -1", "Fix add")]
+    if setup == "main-moved":
+        original = fixed
+
+        async def fixed_then_moved(*args, **kwargs):
+            found = await original(*args, **kwargs)
+            owner_commits(git_repo)
+            return found
+
+        made = fixed_then_moved
+    else:
+        made = fixed
+    info, tree = await made(harness, runtime, git_repo, done_when, claims, ran=ran, change=change)
+    if setup == "detached":
+        git(tree, "checkout", "-q", "--detach")
+    if setup == "main-moved-meanwhile":
+        original_runner = runtime.autopilot.runner
+
+        async def then_moved(copy, steps):
+            found = await original_runner(copy, steps)
+            owner_commits(git_repo)
+            return found
+
+        runtime.autopilot.runner = then_moved
+    await verified(runtime)
+    assert runtime.tasks.get(info["task_id"])["status"] == "review"
+    [left] = entries(runtime, "not-done")
+    assert why in left["why"]["reason"], left["why"]
+    assert why in runtime.snapshot()["autopilot"]["set_aside"][info["task_id"]]
+
+
+async def test_a_later_task_that_committed_nothing_of_its_own_isnt_committed(
+    tmp_path, git_repo, offline
+):
+    """Live B2/N1 (t87e44b5): a follow-up went to the worker that fixed add() before; it changed
+    nothing. Its branch has a commit, its earlier task's: not this task's work."""
+    harness, runtime = await buggy(tmp_path, git_repo)
+    info, _ = await fixed(harness, runtime, git_repo, [PASSES], [TESTS_MET])
+    await verified(runtime)
+    assert runtime.tasks.get(info["task_id"])["status"] == "done"
+    said = await call_tool(runtime, "message_session", harness.router_id,
+                           session_id=info["session_id"], task="new", title="Fix sub",
+                           text="The tests fail again: fix it and commit it.",
+                           done_when=[PASSES, COMMITTED])  # fmt: skip
+    assert "Error" not in said.text_result_for_llm, said.text_result_for_llm
+    await settle(runtime)
+    later = runtime.tasks.current(info["session_id"])
+    assert later["id"] != info["task_id"]
+    session = harness.session(info["session_id"])
+    bash(session, "c9", TEST_LINE, "1 passed in 0.01s", 0)
+    await settle(runtime)
+    await call_tool(runtime, "report", info["session_id"], status="done", task_id=later["id"],
+                    summary="It passes here: nothing to fix.", changed_code=False,
+                    criteria=[TESTS_MET, met(COMMITTED, "Committed before.")])  # fmt: skip
+    await receipts_of(runtime, later["id"], lambda found: bool(found.get("tests")))
+    await settle(runtime)
+    await verified(runtime)
+    assert runtime.tasks.get(later["id"])["status"] == "review"
+    left = runtime.snapshot()["autopilot"]["set_aside"][later["id"]]
+    assert "nothing is committed for it on its branch" in left, left
+
+
+@pytest.mark.parametrize(
+    ("criterion", "checks"),
+    [
+        ("Test files are unchanged", [("tests", "")]),
+        ("Tests must remain unchanged", [("tests", "")]),
+        ("The existing tests are not modified.", [("tests", "")]),
+        ("No changes to the tests", [("tests", "")]),
+        ("The fix doesn't change any test files", [("tests", "")]),
+        ("`tests/` is unchanged", [("tests", "")]),
+        ("The fix is committed on the branch", [("committed", "")]),
+        ("The fix should be committed on its own branch", [("committed", "")]),
+        ("All changes are committed to the worker\u2019s own branch", [("committed", "")]),
+        ("Committed on its branch; the working tree is clean", [("committed", ""), ("clean", "")]),
+        ("git status shows nothing to commit, working tree clean", [("clean", ""), ("clean", "")]),
+        (FROM_MAIN, [("committed", ""), ("based", "main")]),
+        ("The branch is up to date with origin/main", [("based", "origin/main")]),
+        ("Branched from the latest master branch", [("based", "master")]),
+        ("Started from the default branch", [("based", "default")]),
+        ("测试文件未改动", [("tests", "")]),
+        ("修复已提交到其分支\uff0c基于最新的 main", [("committed", ""), ("based", "main")]),
+        ("基于最新的main分支", [("based", "main")]),
+    ],
+)
+def test_criteria_about_how_a_result_is_kept_are_known_whole(criterion, checks):
+    assert verify.kept(criterion) == (checks, True)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "checks"),
+    [
+        (PASSES, []),
+        ("add() returns the sum", []),
+        ("The fix is committed and add() returns the sum", [("committed", "")]),
+        ("Tests pass and are unchanged", []),
+        ("The fix is committed with a clear message", []),
+        ("The fix is committed and pushed", [("committed", "")]),
+        ("The tests are unchanged except test_add", []),
+        ("No test is skipped", []),
+        ("The README mentions that tests are unchanged", []),
+        # A spec may be a document; made "on main" is a commit to main.
+        ("The spec is unchanged", []),
+        ("The change is made on main", []),
+        ("The fix is created on main", []),
+    ],
+)
+def test_a_criterion_that_asks_more_than_how_it_is_kept_is_not_kept_alone(criterion, checks):
+    assert verify.kept(criterion) == (checks, False)

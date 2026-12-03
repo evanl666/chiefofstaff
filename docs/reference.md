@@ -1136,7 +1136,15 @@ and the sidebar *Autopilot until 6:00 PM*.
   that can't run offline wait for you (*Couldn't verify offline: it waits for you*); uv before
   0.9.29 crashes in the macOS sandbox, and its card says so (*Couldn't verify: uv 0.9.21 crashes
   in the sandbox; uv 0.9.29 or newer fixes it*). On a new Copilot version it
-  waits for that version's safety check first. An accepted result says *Accepted by Autopilot*
+  waits for that version's safety check first. *Done when* criteria about how the work is kept,
+  such as *Test files are unchanged*, *The fix is committed on its branch*, *started from
+  current main* or *the working tree is clean*, it checks itself in the repository (no test
+  file in the branch's changes, a commit of the task's own on the worker's own branch, the
+  branch has main's latest commit, nothing uncommitted), never by running the worker's `git`
+  commands again; if one doesn't hold, the result waits for you and says why (*“Test files are
+  unchanged” doesn't hold: it changes tests/test_more.py*). Every other criterion needs a
+  test, check or build it runs again, or the result waits for you (*“git log -1” isn't a test,
+  check or build, so Chief can't check “…” itself*). An accepted result says *Accepted by Autopilot*
   (*Why* opens its entry), never yours. What waited on it starts; a stalled worker is asked once
   more where it stands.
 - **Nothing goes out in your name**: no Slack reply, PR, comment or merge. What a turn it

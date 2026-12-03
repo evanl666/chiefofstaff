@@ -381,6 +381,8 @@ function entryDetail(entryId) {
     for (const step of steps) {
       parts.push(el("details", { class: "autopilot-step" }, el("summary", {}, el("code", { text: step.command }), ` · exit ${step.exit}`), el("pre", { text: String(step.output || "").slice(-20000) })));
     }
+    // Criteria about how a result is kept (tests unchanged, committed on its branch…): read in its repository by Chief itself.
+    for (const item of entry.evidence?.checked || []) parts.push(el("p", { class: "autopilot-checked" }, el("strong", { text: `${item.holds ? "✓" : "✗"} ${item.criterion}: ` }), String(item.found || "")));
     if (entry.payload?.answer) parts.push(el("p", {}, el("strong", { text: "Exactly what: " }), entry.payload.answer));
     if (entry.payload?.choice) parts.push(el("p", {}, el("strong", { text: "Decided: " }), entry.payload.choice));
     for (const later of entry.later || []) parts.push(el("p", { class: "autopilot-later" }, el("time", { text: clock(later.at) }), ` ${later.text}`));

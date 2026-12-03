@@ -13,6 +13,11 @@ copy of the exact commit, and records what it ran and what came of it.
    paths relative to it. Rejected: a path outside the copy (absolute, `..`, `~`, variables), a
    change of directory or root (`cd`, `-C`, `--rootdir`, `--prefix`), anything chained but
    `&&`, pipes and redirections, and what masks a failure (`|| true`, `--exit-zero`).
+   A criterion about how the result is kept, not what it does (KEPT: tests unchanged,
+   committed on its own branch, started from the current main, nothing uncommitted; live B2:
+   the owner's "don't change the tests", "commit it"), needs no command: Chief checks it
+   itself in the repository (kept_checks), never by running what the worker ran. One its
+   worker says isn't met is not; any other criterion still needs its command.
 4. **Offline**: run in a session of Chief's own, no model and no credits, in an OS sandbox with
    no network at all, no credentials (an empty environment but for the path, the home folder
    and the offline switches of package managers), no keychain, and nothing readable of the
@@ -21,8 +26,8 @@ copy of the exact commit, and records what it ran and what came of it.
    Where that can't be had (no sandbox here, its check not passed), or a step needs more (the
    network, what its sandbox holds), nothing is verified: *Couldn't verify offline: it waits
    for you*.
-5. **Passed** when every step exits 0, at least one test ran, and C changes no test, CI or
-   check configuration against its base (integrity.classify).
+5. **Passed** when every step exits 0, at least one test ran, C changes no test, CI or check
+   configuration against its base (integrity.classify), and each kept criterion holds.
 
 Research without code is never verified (so never accepted by Autopilot)."""
 
@@ -30,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import shlex
@@ -43,7 +49,7 @@ from uuid import uuid4
 
 from .. import caches, integrity, receipts
 from ..backend import StepSandboxPolicy
-from ..workspaces import base_of, checkout_git, worth_committing
+from ..workspaces import base_of, checkout_git, local_default, worth_committing
 
 if TYPE_CHECKING:
     from ..runtime import Runtime
@@ -91,8 +97,9 @@ UV_FIX = "Couldn't verify: {uv} crashes in the sandbox; uv {fixed} or newer fixe
 SEED_SECONDS = 120
 
 
-def plan(commands: list[str]) -> tuple[list[str], str]:
-    """The steps to run (each `a && b` split into its parts), or why the plan is rejected."""
+def plan(commands: list[str], about: dict[str, str] | None = None) -> tuple[list[str], str]:
+    """The steps to run (each `a && b` split into its parts), or why the plan is rejected.
+    `about`: the criterion a command shows, by command (named when that is no check)."""
     steps: list[str] = []
     for command in commands:
         for part in (piece.strip() for piece in command.split("&&")):
@@ -101,7 +108,10 @@ def plan(commands: list[str]) -> tuple[list[str], str]:
             if OUTSIDE.search(part):
                 return [], f"its check “{receipts.shown(part, 80)}” reaches outside its copy"
             if receipts.kind(part) not in {"test", "check", "build"}:
-                return [], f"“{receipts.shown(part, 80)}” isn't a test, check or build"
+                why = f"“{receipts.shown(part, 80)}” isn't a test, check or build"
+                if criterion := (about or {}).get(command):
+                    why += f", so Chief can't check “{receipts.shown(criterion, 80)}” itself"
+                return [], why
             if part not in steps:
                 steps.append(part)
     if not steps:
@@ -109,15 +119,125 @@ def plan(commands: list[str]) -> tuple[list[str], str]:
     return steps, ""
 
 
+# A Done when criterion about how a result is kept, not what it does (live B2: the Router writes
+# the owner's "don't change the tests", "commit it on its branch", "start from current main" as
+# criteria, and workers show them with git): its clauses (KEPT_CLAUSES splits it), each one
+# whole one of these, as Chief checks it itself in the repository (kept_checks). "tests": no
+# test file changed; "committed": a commit of its own, on its own branch; "clean": nothing
+# uncommitted; "based": its branch has the current tip of the branch it names. Nothing else is.
+KEPT_CLAUSES = re.compile(
+    r"\s*(?:[,;()\uff0c\uff1b\u3001\uff08\uff09]+\s*(?:and\s+)?|\s+and\s+|\u5e76\u4e14)\s*",
+    re.IGNORECASE,
+)
+_THE = r"(?:(?:the|its|all|any|this|their|my|your)\s+)?"
+_WORK = (
+    r"(?:(?:code|bug|worker's|own|whole)\s+)*(?:fix(?:es)?|changes?|work|code|result|edits?|"
+    r"patch|commits?|diff|everything)"
+)
+_BE = (
+    r"(?:(?:is|are|was|were|be|been|has|have|gets?|got|stays?|remains?|left|kept|still|must|"
+    r"should|will|shall|needs?\s+to)\s+)*"
+)
+_TESTS = (
+    r"(?:(?:the|all|any|its)\s+)?(?:(?:existing|original|current|old|unit)\s+)*"
+    r"(?:tests?(?:\s+(?:files?|suites?|code|cases?|folder|directory))?|tests?/)"
+)
+_UNCHANGED = (
+    r"(?:unchanged|untouched|unmodified|unedited|intact|(?:not|never|aren't|weren't|isn't|"
+    r"wasn't|haven't|hasn't)\s+(?:been\s+)?(?:changed|modified|touched|edited|altered))"
+)
+_BRANCH = (
+    r"(?:(?:the|its|a|their)\s+)?(?:(?:worker's|own|separate|feature|working|new|task|local)\s+)*"
+    r"(?:branch|worktree)"
+)
+_ITS = (
+    rf"(?:{_THE}(?:(?:worker's|own|fix|feature|task)\s+)*(?:branch|fix|work|changes?|commits?)"
+    r"\s+)?"
+)
+_ONTO = (
+    r"(?:the\s+)?(?:(?:tip|head|current\s+state)\s+of\s+)?(?:the\s+)?(?:(?:current|latest|"
+    r"newest|most\s+recent|up-to-date|up\s+to\s+date|fresh)\s+)?(?:the\s+)?"
+    r"(?P<name>[A-Za-z0-9][A-Za-z0-9_./-]*)(?:\s+branch)?(?:'s\s+(?:latest|newest|current)\s+"
+    r"(?:commit|tip|head))?"
+)
+_NAME_ZH = r"\s*(?P<name>[A-Za-z0-9][A-Za-z0-9_./-]*)\s*"
+KEPT = [
+    (name, re.compile(pattern, re.IGNORECASE))
+    for name, pattern in (
+        ("tests", rf"{_TESTS}\s+{_BE}{_UNCHANGED}"),
+        ("tests", rf"(?:no|zero)\s+(?:changes?|edits?|modifications?)\s+(?:to|in|of)\s+{_TESTS}"),
+        ("tests", rf"no\s+{_TESTS}\s+{_BE}(?:changed|modified|touched|edited|altered)"),
+        ("tests", rf"(?:{_THE}{_WORK}\s+)?(?:does\s+not|doesn't|did\s+not|didn't|do\s+not|"
+                  rf"don't|never|must\s+not|won't)\s+(?:change|modify|touch|edit|alter)\s+{_TESTS}"),
+        ("tests", rf"(?:{_THE}{_WORK}\s+)?(?:leaves?|left|keeps?|kept)\s+{_TESTS}\s+"
+                  r"(?:unchanged|untouched|unmodified|intact|as\s+(?:they\s+)?(?:are|were))"),
+        ("committed", rf"(?:{_THE}{_WORK}\s+)?{_BE}committed(?:\s+(?:on|to|in|into)\s+{_BRANCH})?"),
+        ("clean", rf"{_THE}(?:working\s+(?:tree|directory|copy)|work\s*tree|checkout|repo|"
+                  rf"repository|git\s+status)\s+{_BE}clean"),
+        ("clean", r"(?:there\s+(?:are|is)\s+|with\s+|leaving\s+|leaves\s+)?no\s+uncommitted\s+"
+                  r"(?:changes|work|files|edits)(?:\s+(?:remain|remaining|are\s+left|left))?"),
+        ("clean", r"nothing\s+(?:is\s+)?(?:left\s+)?uncommitted"),
+        ("clean", r"git\s+status\s+(?:shows|reports|says)\s+(?:a\s+clean\s+(?:working\s+)?tree|"
+                  r"nothing\s+to\s+commit)"),
+        # Never "made on main" or "created on main": that is a commit to main itself.
+        ("based", rf"{_ITS}{_BE}(?:(?:started|branched|created|cut|forked)\s+(?:off\s+of|off|"
+                  rf"from)|based\s+(?:off\s+of|off|on\s+top\s+of|on|upon)|built\s+on\s+top\s+"
+                  rf"of)\s+{_ONTO}"),
+        ("based", rf"{_ITS}{_BE}(?:up\s+to\s+date|up-to-date)\s+with\s+{_ONTO}"),
+        ("based", rf"{_ITS}{_BE}rebased\s+(?:on|onto)\s+{_ONTO}"),
+        ("tests", r"(?:所有|现有的?|原有的?)?测试(?:文件|用例|代码)?(?:都|均)?(?:未|没有|没|不)被?"
+                  r"(?:改动|修改|更改|改变|动)过?"),
+        ("tests", r"(?:不|未|没有|没)(?:改动|修改|更改|动)(?:任何)?的?测试(?:文件|用例|代码)?"),
+        ("tests", r"测试(?:文件|用例|代码)?保持不变"),
+        ("committed", r"(?:修复|改动|更改|修改|代码)?(?:已经?|均已|都已)提交(?:到|在|至)?"
+                      r"(?:其|它的|工作者的|自己的|该)?(?:自己的)?(?:工作)?分支上?"),
+        ("committed", r"(?:修复|改动|更改|修改|代码)(?:已经?|均已|都已)提交"),
+        ("clean", r"(?:工作区|工作树|工作目录)(?:是|保持)?干净的?"),
+        ("clean", r"(?:没有|无)未提交的?(?:改动|更改|修改|文件)"),
+        ("based", rf"(?:分支)?(?:基于|从)(?:当前|最新)?的?{_NAME_ZH}(?:分支)?"
+                  r"(?:创建|开始|拉出|切出|新建)?的?(?:分支)?"),
+    )
+]  # fmt: skip
+
+
+def kept(criterion: str) -> tuple[list[tuple[str, str]], bool]:
+    """What a criterion asks of how its result is kept: each clause's check (KEPT) and the
+    branch it names; and whether that is all it asks (else a check it ran must show the rest)."""
+    text = " ".join(criterion.replace("`", "").replace("\u2019", "'").split()).strip(
+        " .!\u3002\uff01"
+    )
+    clauses = [part.strip(" .\u3002") for part in KEPT_CLAUSES.split(text)]
+    found: list[tuple[str, str]] = []
+    whole = True
+    for clause in filter(None, clauses):
+        match = next(
+            ((name, hit) for name, pattern in KEPT if (hit := pattern.fullmatch(clause))), None
+        )
+        if match is None:
+            whole = False
+            continue
+        name, hit = match
+        found.append((name, hit.groupdict().get("name") or ""))
+    return found, whole and bool(found)
+
+
 def commands_of(found: dict | None) -> tuple[list[str], str]:
     """From a task's receipts: each criterion's backing command and its last test command, or
-    why not (a criterion nothing observed backs)."""
+    why not (a criterion nothing observed backs). One about how its result is kept alone needs
+    no command (Chief checks it itself, kept_checks), unless its worker says it isn't met."""
     if not found:
         return [], "it has no receipts"
     commands = []
     for item in found.get("criteria") or []:
+        said = receipts.shown(item["criterion"], 80)
+        if kept(item["criterion"])[1]:
+            if item.get("result") == "not_met" or item.get("state") == "not_met":
+                return [], f"its worker says “{said}” isn't met"
+            if item.get("state") == "contradicted":
+                return [], f"what its worker ran for “{said}” failed"
+            continue
         if item.get("state") != "verified" or not item.get("command"):
-            return [], f"nothing it ran shows “{receipts.shown(item['criterion'], 80)}”"
+            return [], f"nothing it ran shows “{said}”"
         commands.append(item["command"])
     tests = found.get("tests") or {}
     # The worker's last test run, again: one that is no test (only lists tests) is left out.
@@ -126,6 +246,143 @@ def commands_of(found: dict | None) -> tuple[list[str], str]:
     if not commands:
         return [], "it ran no tests"
     return commands, ""
+
+
+def backed(found: dict | None) -> dict[str, str]:
+    """The criterion each backing command shows, by command (see plan)."""
+    return {
+        item["command"]: item["criterion"]
+        for item in (found or {}).get("criteria") or []
+        if item.get("command") and item.get("state") == "verified"
+    }
+
+
+def test_file(item: integrity.FileDiff) -> bool:
+    """A test file, as Chief's check of a change to tests knows one (integrity.TEST_PATH), or a
+    snapshot or golden file."""
+    paths = (item.path, item.old_path)
+    return any(
+        integrity.TEST_PATH.search(path) or integrity.SNAPSHOT_PATH.search(path) for path in paths
+    )
+
+
+def ref_name(ref: str) -> str:
+    """A ref as a branch is named: main, origin/main."""
+    for prefix in ("refs/heads/", "refs/remotes/"):
+        if ref.startswith(prefix):
+            return ref.removeprefix(prefix)
+    return ref
+
+
+async def ancestor(checkout: dict, path: str, older: str, newer: str) -> bool:
+    try:
+        await checkout_git(checkout, path, "merge-base", "--is-ancestor", older, newer)
+    except ValueError:
+        return False
+    return True
+
+
+async def default_ref(checkout: dict, path: str) -> str:
+    """The default branch, as git here has it: origin's, else the branch of the owner's own
+    checkout (local_default); "" for none."""
+    with contextlib.suppress(ValueError):
+        ref = await checkout_git(checkout, path, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+        if ref.strip():
+            return ref.strip()
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        with contextlib.suppress(ValueError):
+            await checkout_git(checkout, path, "rev-parse", "--verify", "--quiet", ref)
+            return ref
+    return await local_default(checkout, path)
+
+
+async def tips_of(checkout: dict, path: str, name: str) -> dict[str, str]:
+    """The current tip of each ref here of the branch a criterion names, by ref: its local
+    branch and origin's (as last fetched: nothing is fetched); for the default (or base)
+    branch, default_ref's."""
+    if name.lower() in {"default", "base"}:
+        refs = [await default_ref(checkout, path)]
+    else:
+        refs = [f"refs/heads/{name}", f"refs/remotes/origin/{name}"]
+        refs += [f"refs/remotes/{name}"] if "/" in name else []
+    tips: dict[str, str] = {}
+    for ref in filter(None, refs):
+        with contextlib.suppress(ValueError):
+            tip = await checkout_git(
+                checkout, path, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"
+            )
+            if tip.strip():
+                tips[ref] = tip.strip()
+    return tips
+
+
+async def committed_why(
+    runtime: Runtime, task: dict, checkout: dict, commit: str, start: str
+) -> tuple[str, str]:
+    """(the branch its checkout is on, why its work is not committed on its own branch: ""
+    when it is). On the branch made for it, at a commit of this task's own since it took it up
+    (an earlier task's commits on that branch are not its own), that changes files."""
+    path = checkout["path"]
+    try:
+        on = (await checkout_git(checkout, path, "symbolic-ref", "-q", "HEAD")).strip()
+    except ValueError:
+        on = ""  # Detached.
+    if not checkout.get("branch") or on != f"refs/heads/{checkout['branch']}":
+        return on, "its checkout isn't on its own branch"
+    taken = json.loads(runtime.store.get(f"taskbase:{task['id']}") or "{}")
+    own = (taken.get("commits") or {}).get(path) or start
+    if own != commit and not await ancestor(checkout, path, own, commit):
+        return on, "its branch was rewritten since it took this task up"
+    changed = "" if own == commit else await checkout_git(
+        checkout, path, "diff", "--name-only", own, commit
+    )  # fmt: skip
+    return on, "" if changed.strip() else "nothing is committed for it on its branch"
+
+
+async def kept_checks(
+    runtime: Runtime, task: dict, checkout: dict, found: dict | None, facts: dict
+) -> tuple[list[dict], dict[str, str], str]:
+    """Each criterion about how its result is kept (kept), checked by Chief itself in its
+    repository, at `facts`' commit (its start: where its branch left its base; its files: what
+    it changes from there), never by running what its worker ran: what each found, the refs
+    whose tips they rest on (each must hold until it is accepted, see Results.moved_since), and
+    why one doesn't hold ("" when all do)."""
+    path, commit, start = checkout["path"], facts["commit"], facts["start"]
+    checked: list[dict] = []
+    refs: dict[str, str] = {}
+    for item in (found or {}).get("criteria") or []:
+        said, why = [], ""
+        for name, branch in kept(item["criterion"])[0]:
+            if name == "tests":
+                touched = [f.path for f in facts["files"] if test_file(f)]
+                why = f"it changes {receipts.listed(touched)}" if touched else ""
+                said.append(f"no test file changed from {short(start)} to {short(commit)}")
+            elif name == "committed":
+                on, why = await committed_why(runtime, task, checkout, commit, start)
+                refs["HEAD"] = on
+                said.append(f"committed at {short(commit)} on its own branch {checkout['branch']}")
+            elif name == "clean":
+                said.append("nothing uncommitted in its checkout")  # (Read first, see verify.)
+            elif name == "based":
+                tips = await tips_of(checkout, path, branch)
+                behind = [ref for ref, tip in tips.items() if not await ancestor(
+                    checkout, path, tip, commit)]  # fmt: skip
+                refs |= tips
+                why = (
+                    f"there's no branch “{branch}” here to check it against" if not tips
+                    else f"{ref_name(behind[0])} has commits its branch doesn't" if behind
+                    else ""
+                )  # fmt: skip
+                said += [f"its branch has {ref_name(ref)}'s latest commit ({short(tip)})"
+                         for ref, tip in tips.items()]  # fmt: skip
+            if why:
+                break
+        if said or why:
+            checked.append({"criterion": item["criterion"], "holds": not why,
+                            "found": why or "; ".join(said)})  # fmt: skip
+        if why:
+            return checked, refs, f"“{receipts.shown(item['criterion'], 80)}” doesn't hold: {why}"
+    return checked, refs, ""
 
 
 # The copy's git folder, beside it (never in it: its checks write the copy, and git runs what
@@ -348,14 +605,25 @@ async def verify(runtime: Runtime, task: dict, runner: Runner | None = None) -> 
     objects = str((Path(path) / common / "objects").resolve())
     record |= {"repository": checkout.get("repo") or path, "branch": checkout.get("branch", ""),
                "base": base, "base_commit": start, "commit": commit}  # fmt: skip
-    findings = await asyncio.to_thread(integrity.classify, integrity.parse_diff(diff))
+    files = integrity.parse_diff(diff)
+    findings = await asyncio.to_thread(integrity.classify, files)
     record["integrity"] = integrity.verdict(findings)
     if record["integrity"] != integrity.ELIGIBLE:
         return failed("it changes tests, CI or checks, which only you may accept")
-    commands, why = commands_of(runtime.task_actions.receipts(task))
+    found = runtime.task_actions.receipts(task)
+    commands, why = commands_of(found)
     if why:
         return failed(why)
-    steps, why = plan(commands)
+    steps, why = plan(commands, backed(found))
+    if why:
+        return failed(why)
+    try:
+        facts = {"commit": commit, "start": start, "files": files}
+        record["checked"], record["refs"], why = await kept_checks(
+            runtime, task, checkout, found, facts
+        )
+    except ValueError as exc:
+        return failed(f"its checkout couldn't be read ({str(exc)[:200]})")
     if why:
         return failed(why)
     # A private folder of its own (0700) beside workers' caches, where no worker writes (not the

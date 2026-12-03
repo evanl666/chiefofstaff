@@ -2,6 +2,15 @@
 
 ## 0.1.66 (2026-12-02)
 
+- **Autopilot accepts an ordinary committed code fix.** When you ask for a fix that leaves the
+  tests alone and is committed on its branch, the Router writes those constraints as *Done when*
+  criteria (*Test files are unchanged*, *The fix is committed on the branch*). Autopilot left
+  every such fix for you, even after its own run of the tests passed (*“git diff --stat HEAD~1”
+  isn't a test, check or build*). It now checks those criteria itself in the repository: no test
+  file in the branch's changes, a commit of the task's own on the worker's own branch, nothing
+  uncommitted, and, when asked, that the branch has main's latest commit. Every other criterion
+  still needs a test, check or build that it runs again, and a result it can't check still waits
+  for you with the reason.
 - **Home refreshes faster when a worker has many tasks.** Reading Home used to search the
   same worker's history separately for each task row to find its name and current task.
   Each refresh now reads them once for those rows; the next refresh still picks up new work.
