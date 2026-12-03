@@ -84,12 +84,15 @@
   without the command's result, or work the result out another way. It is now told the command
   is still running and to wait for its result. A done report is not taken until the command
   has ended. Its record no longer says the command ended, exit 0, when it was moved.
-- **A Router turn that gets no answer is retried without losing or repeating a message.** If you
-  wrote again, or a worker reported, while that turn ran (*No response was returned*), the retry
-  used to resend only the newest message: the one the failed turn was answering never reached
-  the Router again, and on Copilot your newer message was answered twice. The retry now resends
-  what the failed turn received, once for each failure. Anything that arrived during the turn
-  is delivered once.
+- **A turn that gets no answer is retried without losing or repeating a message.** If you wrote
+  again, or a worker reported, while a Router or worker turn ran (*No response was returned*),
+  the retry used to resend only the newest message: the task or message the failed turn was
+  answering never arrived again, and on Copilot your newer message was answered twice. The
+  retry now resends what the failed turn received, once for each failure. Anything that arrived
+  during the turn is delivered once. A worker's retry is skipped if its task was reported or
+  ended in the meantime, and a worker you stop gets it with your next message. A turn that ran
+  a step before your message joined it is never resent from the start: it is asked to finish
+  what is left, so no step runs twice.
 
 ## 0.1.65 (2026-12-02)
 

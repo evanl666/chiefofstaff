@@ -42,6 +42,7 @@ from .envelope import news_tasks, tasks_named, wrap
 from .roles import ROUTER, SLACK, WORKER
 from .settings_guard import SettingsChangedError
 from .sources.slack import describe
+from .tasks import ENDED
 
 if TYPE_CHECKING:
     from .backend import SendMode
@@ -67,6 +68,13 @@ ECHO_CHECK = float(os.environ.get("CHIEFOFSTAFF_ECHO_CHECK", "20"))
 ECHO_RESENDS = 2
 # What a turn cut short is given again with (Delivery.settle_cut, Runtime.continue_working).
 RESTART_NOTE = '<message from="system" type="restart"'
+# With a failed turn's messages given again once the session took up others since (give_again):
+# those others' turn had these in view, and may have done what they ask.
+GIVEN_AGAIN = (
+    "Your turn on the message(s) below ended with an error before you answered or did anything, "
+    "and you have taken up other messages since. They come again: do what they ask, unless you "
+    "did it since."
+)
 # Kinds of messages whose delivery the chats show as it changes (the owner's and the Router's
 # words to a session; not every event batched to the Router).
 TRACKED = {"owner", "router"}
@@ -470,12 +478,21 @@ class Delivery:
         if last:
             self.publish_range(session_id, sent + 1, last)
 
+    def again_record(self, session_id: str) -> dict:
+        """What goes again of a failed turn (give_again): its messages (`ids`), the last message
+        of the session as it failed (`after`), and whether it took up others since (`others`)."""
+        try:
+            found = json.loads(self.store.get(f"again:{session_id}") or "null")
+        except ValueError:
+            return {}
+        return found if isinstance(found, dict) and found.get("ids") else {}
+
     def again(self, session_id: str) -> list[int]:
         """The messages (ids) a failed turn took up that go to it again (give_again), but those
         a send carries now, waiting for its conversation to show it: once it does, they went
         (echoed). Until then a rewind of what was sent (a new connection, a role moved) leaves
         none of them behind."""
-        given = json.loads(self.store.get(f"again:{session_id}") or "[]")
+        given = self.again_record(session_id).get("ids") or []
         if not given:
             return []
         state = self.states[session_id]
@@ -494,20 +511,68 @@ class Delivery:
         gives back what it queued, and the echo check sends that again (check_echo). Rewound
         to before the failed turn's messages instead, those went twice (Copilot's turn, then
         this), and the failed turn's own never went again when another came meanwhile."""
-        given = json.loads(self.store.get(f"again:{session_id}") or "[]")
-        again = sorted({*given, *ids})
-        self.store.set(f"again:{session_id}", json.dumps(again))
+        record = self.again_record(session_id)
+        again = sorted({*record.get("ids", []), *ids})
+        after = record.get("after") or self.store.value(
+            "SELECT max(id) FROM messages WHERE session_id=?", (session_id,)
+        )
+        record = {"ids": again, "after": int(after or 0), "others": bool(record.get("others"))}
+        self.store.set(f"again:{session_id}", json.dumps(record))
         self.publish_range(session_id, again[0], again[-1])
 
-    def drop_again(self, session_id: str, ids: tuple[int, ...]):
-        """Those of a failed turn's messages its conversation shows it took up again."""
-        given = json.loads(self.store.get(f"again:{session_id}") or "[]")
-        if not given:
+    def took_up_again(self, session_id: str, ids: tuple[int, ...]):
+        """Its conversation shows it took up a send (echoed): those of a failed turn's messages
+        it carried went again; one with none of them is another it took up first (Copilot runs
+        what came during the failed turn right after it), whose turn had those in view."""
+        record = self.again_record(session_id)
+        if not record:
             return
-        if left := [message_id for message_id in given if message_id not in ids]:
-            self.store.set(f"again:{session_id}", json.dumps(left))
+        left = [message_id for message_id in record["ids"] if message_id not in ids]
+        if not left:
+            self.store.delete(f"again:{session_id}")
+            return
+        others = record.get("others") or not set(ids) & set(record["ids"])
+        self.store.set(f"again:{session_id}", json.dumps(record | {"ids": left, "others": others}))
+
+    def drop_again(self, session_id: str, ids: set[int] | tuple[int, ...]):
+        """Those of a failed turn's messages that do not go again after all: a send of them that
+        never got through (said so, as the rest), or about a worker's task since reported or
+        ended (settled_again)."""
+        record = self.again_record(session_id)
+        if not record or not (dropped := sorted(set(record["ids"]) & set(ids))):
+            return
+        if left := [message_id for message_id in record["ids"] if message_id not in ids]:
+            self.store.set(f"again:{session_id}", json.dumps(record | {"ids": left}))
         else:
             self.store.delete(f"again:{session_id}")
+        self.publish_range(session_id, dropped[0], dropped[-1])
+
+    def again_due(self, session_id: str) -> bool:
+        """Whether a failed turn's messages go again by themselves: not once they are held back
+        for its next message (defer_pending: it was stopped, paused, or its task cancelled)."""
+        return not self.again_record(session_id).get("deferred") and bool(self.again(session_id))
+
+    def settled_again(self, session_id: str, again: list[int]) -> set[int]:
+        """Of a worker's failed turn's messages, those about a task it reported on since (in a
+        turn it took up meanwhile, with them in view) or that ended (done, cancelled, failed):
+        sent again, it would do that work twice, or work called off."""
+        after = int(self.again_record(session_id).get("after") or 0)
+        reported = {
+            row["task"]
+            for row in self.store.all(
+                "SELECT json_extract(meta, '$.task_id') AS task FROM messages "
+                "WHERE session_id=? AND kind='report' AND id>?",
+                (session_id, after),
+            )
+        }
+        settled = set()
+        for message in self.store.prompts(session_id, after=min(again) - 1):
+            if message["id"] not in again or not (about := message["meta"].get("task_id")):
+                continue
+            task = self.runtime.tasks.find(about)
+            if not task or task["status"] in ENDED or about in reported:
+                settled.add(message["id"])
+        return settled
 
     def hold_offline(self, session_id: str, error: str):
         """Its turn could not reach its model (OFFLINE): what it was given waits, said once in
@@ -580,7 +645,8 @@ class Delivery:
 
     def defer_pending(self, session_id: str):
         """Whatever it has not received yet rides along with its next message (it was stopped
-        or its task cancelled): a restart must not start a turn for it. The chats say so (held)."""
+        or its task cancelled): a restart must not start a turn for it. The chats say so (held).
+        So does what a failed turn of it was to be given again (give_again)."""
         mark = int(self.store.get(f"sent:{session_id}") or 0)
         held = []
         for message in self.store.prompts(session_id, after=mark):
@@ -589,6 +655,9 @@ class Delivery:
                 self.store.update_message_meta(message["id"], message["meta"])
                 held.append(message)
         self.publish_delivery(session_id, held)
+        if (record := self.again_record(session_id)) and not record.get("deferred"):
+            self.store.set(f"again:{session_id}", json.dumps(record | {"deferred": True}))
+            self.publish_range(session_id, record["ids"][0], record["ids"][-1])
 
     def undefer(self, session_id: str) -> bool:
         """What was held back for its next message (it was stopped) is due now; whether any."""
@@ -599,6 +668,10 @@ class Delivery:
                 kept = {k: v for k, v in message["meta"].items() if k != "deferred"}
                 self.store.update_message_meta(message["id"], kept)
                 found = True
+        if (record := self.again_record(session_id)).get("deferred"):
+            record.pop("deferred")
+            self.store.set(f"again:{session_id}", json.dumps(record))
+            found = True
         return found
 
     def unsee(self, session_id: str) -> bool:
@@ -663,7 +736,7 @@ class Delivery:
         """Whether it has messages to receive that are worth a turn (a deferred note, such as
         a cancellation, only rides along with the next one): also what a turn of it cut short
         was given (settle_cut)."""
-        if self.store.get(f"cutshort:{session_id}") or self.again(session_id):
+        if self.store.get(f"cutshort:{session_id}") or self.again_due(session_id):
             return True
         mark = int(self.store.get(f"sent:{session_id}") or 0)
         return any(
@@ -727,7 +800,15 @@ class Delivery:
             self.runtime.resume_over(session_id)
         mark = int(self.store.get(f"sent:{session_id}") or 0)
         pending = self.store.prompts(session_id, after=mark)
-        if again := self.again(session_id):
+        again = self.again(session_id)
+        if (
+            again
+            and self.store.session(session_id)["role"] == WORKER
+            and (settled := self.settled_again(session_id, again))
+        ):
+            self.drop_again(session_id, settled)
+            again = [message_id for message_id in again if message_id not in settled]
+        if again:
             # A failed turn's messages go again (Events.turn_again), with what was never sent;
             # not what was sent while that turn ran (its agent has it, see give_again).
             pending = [
@@ -757,6 +838,11 @@ class Delivery:
         # A restart's note goes before what it is about (Delivery.settle_cut).
         ordered = sorted(pending, key=lambda message: not message["meta"].get("restart"))
         prompts = [self.runtime.told_prompt(message) for message in ordered]
+        if any(message["id"] in again for message in pending) and self.again_record(session_id).get(
+            "others"
+        ):
+            # It took up other messages after the turn on these failed, with these in view.
+            prompts.insert(0, wrap("system", "retry", GIVEN_AGAIN))
         # What workers that work together told each other since: who and how often, with what
         # still waits (Teams.digest), riding along with this turn of the Router's.
         team_digest, digest_upto = (
@@ -1125,6 +1211,7 @@ class Delivery:
                 for key, (first, last, _, _, resent) in state.echo_wait.items()
             ],
             "again": set(self.again(session_id)),
+            "again_held": bool(self.again_record(session_id).get("deferred")),
         }
 
     @staticmethod
@@ -1138,7 +1225,8 @@ class Delivery:
             return "undelivered"
         if message["id"] > marks["sent"] or message["id"] in marks["again"]:
             # Held back for its next message (it was stopped, or failed): no turn of its own.
-            return "held" if meta.get("deferred") else "queued"
+            again_held = message["id"] in marks["again"] and marks.get("again_held")
+            return "held" if meta.get("deferred") or again_held else "queued"
         for first, last, resent, ids in marks["waiting"]:
             if (message["id"] in ids) if ids else (first <= message["id"] <= last):
                 return "resending" if resent else "sent"
@@ -1223,7 +1311,7 @@ class Delivery:
         first, last, *_ = state.echo_wait.pop(key)
         ids = state.echo_ids.pop(key, None)
         if ids:
-            self.drop_again(session_id, ids)
+            self.took_up_again(session_id, ids)
         mark = int(self.store.get(f"seen:{session_id}") or 0)
         self.store.set(f"seen:{session_id}", str(max(mark, last)))
         self.publish_range(session_id, first, last)
@@ -1308,8 +1396,9 @@ class Delivery:
         first, last, text, attachments, resent = state.echo_wait[sent]
         if resent >= ECHO_RESENDS:
             state.echo_wait.pop(sent, None)
-            # (A failed turn's messages it carried: said not to get through, as the rest.)
-            self.drop_again(session_id, state.echo_ids.pop(sent, ()))
+            if carried := state.echo_ids.pop(sent, ()):
+                # (A failed turn's messages it carried: said not to get through, as the rest.)
+                self.drop_again(session_id, carried)
             self.undelivered_after_resends(session_id, first, last)
             return
         if row["role"] == WORKER and await self.runtime.settings_refusal(row):

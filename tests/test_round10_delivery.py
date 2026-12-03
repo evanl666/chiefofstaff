@@ -255,17 +255,18 @@ NO_ANSWER = "No response was returned. Send your message again to retry."
 FIRST, SECOND, REPORT = "First: what is open?", "Second: and what is blocked?", "Counted: 42 rows."
 
 
-class RouterAgent:
-    """The Router's agent as it runs its turns, each message sent while it is idle a turn of its
-    own. Copilot (its 1.0.118 CLI on a local stand-in model, no account): one sent while a turn
-    runs waits (queued, or a steer held for its next step); a turn whose model call returns
-    nothing ends with session.error, then what waited runs as a turn of its own (user.message
-    "queued"), with no session.idle between. Codex's and Claude's adapters ("adapter", their
-    end_turn): a failed turn drops what they queued, for Chief of Staff to send again, and ends
-    with session.error alone; Codex takes a steer into its turn at once ("codex-steer")."""
+class Agent:
+    """A session's agent (the Router's, `session_id` a worker's) as it runs its turns, each
+    message sent while it is idle a turn of its own. Copilot (its 1.0.118 CLI on a local
+    stand-in model, no account): one sent while a turn runs waits (queued, or a steer held for
+    its next step); a turn whose model call returns nothing ends with session.error, then what
+    waited runs as a turn of its own (user.message "queued"), with no session.idle between.
+    Codex's and Claude's adapters ("adapter", their end_turn): a failed turn drops what they
+    queued, for Chief of Staff to send again, and ends with session.error alone; Codex takes a
+    steer into its turn at once ("codex-steer")."""
 
-    def __init__(self, harness, kind: str):
-        self.session = harness.session(harness.router_id)
+    def __init__(self, harness, kind: str, session_id: str = ""):
+        self.session = harness.session(session_id or harness.router_id)
         self.kind = kind
         self.turn = False
         self.by_hand = False  # The next message sent: its turn run by the test.
@@ -322,7 +323,8 @@ class RouterAgent:
                 self.unanswered[fails] -= 1
             self.loop.call_later(0.02, self.end, not fails)
 
-    def end(self, answered: bool):
+    def end(self, answered: bool, auto: bool = True):
+        """`auto`: the turn it takes up next (what waited) runs by itself, else by the test."""
         self.session.emit("assistant.message", content="Done." if answered else "")
         self.session.emit("assistant.turn_end")
         if not answered:
@@ -332,7 +334,7 @@ class RouterAgent:
                 self.turn = False
                 return
         if self.waiting:
-            self.run(self.waiting.pop(0), "queued" if self.kind == "copilot" else "")
+            self.run(self.waiting.pop(0), "queued" if self.kind == "copilot" else "", auto)
             return
         self.turn = False
         self.session.emit("session.idle")
@@ -370,7 +372,7 @@ async def test_a_router_turn_given_no_answer_is_tried_again_and_each_message_goe
         made = await call_tool(runtime, "spawn_worker", router_id, title="Count",
                                instructions="Count", why_new="test")  # fmt: skip
         worker = json.loads(made.text_result_for_llm)["session_id"]
-    agent = RouterAgent(harness, kind)
+    agent = Agent(harness, kind)
     router = agent.session
     agent.by_hand = True
     await runtime.owner_send(router_id, FIRST)
@@ -408,3 +410,162 @@ async def test_a_router_turn_given_no_answer_is_tried_again_and_each_message_goe
     assert "error" not in [kind for kind, _ in kinds]
     assert set(states(runtime, harness, router_id).values()) == {"processed"}
     assert harness.store.session(router_id)["status"] == "idle"
+
+
+INSTRUCTION, MESSAGE, ALSO = "INSTR-A: lint the parser", "MSG-A: and the tokenizer", "ALSO-B: lexer"
+
+
+@pytest.mark.parametrize("kind", ["copilot", "adapter", "codex-steer"])
+@pytest.mark.parametrize("case", ["instruction", "message", "retry-fails"])
+async def test_a_worker_turn_given_no_answer_is_tried_again_and_each_message_goes_once(
+    harness, monkeypatch, kind, case
+):
+    """The same for a worker: its turn on its task's instruction (or on the owner's message)
+    got no answer while the owner wrote to it. Its retry sent the owner's message again (twice
+    in all: Copilot had run it) and never the instruction or message that turn was on."""
+    from conftest import call_tool
+
+    monkeypatch.setattr(events, "RETRY_DELAY", 0.05)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    runtime = await echoing(harness)
+    made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Lint",
+                           instructions=INSTRUCTION, why_new="test")  # fmt: skip
+    worker_id = json.loads(made.text_result_for_llm)["session_id"]
+    agent = Agent(harness, kind, worker_id)
+    worker = agent.session
+    failing = INSTRUCTION
+    if case == "message":
+        agent.run(worker.raw_sent[-1], "idle")  # Its task's turn, answered.
+        await quiet(runtime, worker)
+        agent.by_hand = True
+        await runtime.owner_send(worker_id, MESSAGE)
+        failing = MESSAGE
+    agent.run(worker.raw_sent[-1], "idle", auto=False)
+    await settle(runtime)
+    await runtime.owner_send(worker_id, ALSO)
+    if case == "retry-fails":
+        agent.unanswered[INSTRUCTION] = 1
+    agent.end(answered=False)
+    await quiet(runtime, worker)
+
+    def times(words: str) -> int:
+        return sum(words in prompt for prompt in worker.sent)
+
+    tries = 3 if case == "retry-fails" else 2
+    also = {"copilot": 1, "adapter": 2, "codex-steer": tries}[kind]
+    assert (times(failing), times(ALSO)) == (tries, also), worker.sent
+    owners = [text for kind, text in harness.kinds(worker_id) if kind == "owner"]
+    assert owners == ([MESSAGE, ALSO] if case == "message" else [ALSO]), "each once in its chat"
+    assert "error" not in [kind for kind, _ in harness.kinds(worker_id)]
+    assert set(states(runtime, harness, worker_id).values()) == {"processed"}
+
+
+@pytest.mark.parametrize("role", ["router", "worker"])
+async def test_a_turn_that_ran_a_tool_before_a_steer_is_not_given_again(harness, monkeypatch, role):
+    """A turn that ran a tool, then had a message steered into it, got no answer: what it was
+    given is never sent again (its tool would run twice), a note asks it to finish what is left.
+    The steer had counted it as a turn that ran nothing."""
+    from conftest import call_tool
+
+    monkeypatch.setattr(events, "RETRY_DELAY", 0.05)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    runtime = await echoing(harness)
+    if role == "router":
+        session_id, first = harness.router_id, FIRST
+        agent = Agent(harness, "copilot")
+        agent.by_hand = True
+        await runtime.owner_send(session_id, FIRST)
+    else:
+        made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Lint",
+                               instructions=INSTRUCTION, why_new="test")  # fmt: skip
+        session_id, first = json.loads(made.text_result_for_llm)["session_id"], INSTRUCTION
+        agent = Agent(harness, "copilot", session_id)
+    session = agent.session
+    agent.run(session.raw_sent[-1], "idle", auto=False)
+    session.emit("tool.execution_start", tool_name="bash", tool_call_id="c1",
+                 arguments={"command": "make migrate"})  # fmt: skip
+    session.emit("tool.execution_complete", tool_call_id="c1", success=True,
+                 result=SimpleNamespace(content="migrated"))  # fmt: skip
+    await settle(runtime)
+    await runtime.owner_send(session_id, ALSO)
+    assert session.modes[-1] == "immediate"
+    agent.waiting.remove(session.raw_sent[-1])  # Taken into its turn at its next step.
+    agent.shown.append(session.raw_sent[-1])
+    session.emit("user.message", content=session.raw_sent[-1],
+                 delivery=SimpleNamespace(value="steering"))  # fmt: skip
+    await settle(runtime)
+    agent.end(answered=False)
+    await quiet(runtime, session)
+    assert sum(first in prompt for prompt in session.sent) == 1, session.sent
+    assert sum(ALSO in prompt for prompt in session.sent) == 1, session.sent
+    assert any("finish what is left of it" in prompt for prompt in session.sent), session.sent
+
+
+@pytest.mark.parametrize("reported", [False, True], ids=["goes-again", "reported-since"])
+async def test_a_worker_turn_given_no_answer_goes_again_once_the_turn_after_it_is_over(
+    harness, monkeypatch, reported
+):
+    """Copilot ran the owner's message that came during the failed turn (that turn in view) for
+    longer than the retry waits: the retry found it at work and never went. Now the failed
+    turn's instruction goes once that turn is over, with a note that it took up others since;
+    not if that turn reported its task (it would do that work twice)."""
+    from conftest import call_tool
+
+    monkeypatch.setattr(events, "RETRY_DELAY", 0.05)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    runtime = await echoing(harness)
+    made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Lint",
+                           instructions=INSTRUCTION, why_new="test")  # fmt: skip
+    worker_id = json.loads(made.text_result_for_llm)["session_id"]
+    agent = Agent(harness, "copilot", worker_id)
+    worker = agent.session
+    agent.run(worker.raw_sent[-1], "idle", auto=False)
+    await settle(runtime)
+    await runtime.owner_send(worker_id, ALSO)
+    agent.end(answered=False, auto=False)
+    await wait(runtime, 0.3)  # Longer than the retry waits.
+    if reported:
+        await call_tool(runtime, "report", worker_id, status="done", summary="Linted: no issues.")
+        await settle(runtime)
+    agent.end(answered=True)
+    await quiet(runtime, worker)
+    given = [prompt for prompt in worker.sent if INSTRUCTION in prompt]
+    assert len(given) == (1 if reported else 2), worker.sent
+    if not reported:
+        assert "you have taken up other messages since" in given[-1]
+    assert sum(ALSO in prompt for prompt in worker.sent) == 1, worker.sent
+    assert "error" not in [kind for kind, _ in harness.kinds(worker_id)]
+
+
+async def test_a_worker_stopped_before_its_failed_turn_goes_again_has_it_with_its_next_message(
+    harness, monkeypatch
+):
+    """Stopped while its failed turn waits to be tried again: no turn by itself, and not lost;
+    it goes with the owner's next message, as what a stopped worker never received does."""
+    from conftest import call_tool
+
+    monkeypatch.setattr(events, "RETRY_DELAY", 0.2)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    runtime = await echoing(harness)
+    made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Lint",
+                           instructions=INSTRUCTION, why_new="test")  # fmt: skip
+    worker_id = json.loads(made.text_result_for_llm)["session_id"]
+    agent = Agent(harness, "adapter", worker_id)
+    worker = agent.session
+    agent.run(worker.raw_sent[-1], "idle", auto=False)
+    await settle(runtime)
+    agent.end(answered=False)
+    for _ in range(20):  # (Not settle: that waits for the retry too.)
+        await asyncio.sleep(0.005)
+    assert runtime.states[worker_id].retrying, "its retry waits"
+    await runtime.workers.interrupt(worker_id)
+    await wait(runtime, 0.5)  # Past the retry's wait.
+    assert sum(INSTRUCTION in prompt for prompt in worker.sent) == 1, worker.sent
+    [instruction] = [m for m in harness.store.messages(worker_id) if INSTRUCTION in m["text"]]
+    marks = runtime.delivery.delivery_marks(worker_id)
+    assert runtime.delivery.delivery_of(instruction, marks) == "held"
+    await runtime.owner_send(worker_id, ALSO)
+    await quiet(runtime, worker)
+    assert sum(INSTRUCTION in prompt for prompt in worker.sent) == 2, worker.sent
+    [next_message] = [prompt for prompt in worker.sent if ALSO in prompt]
+    assert INSTRUCTION in next_message

@@ -577,8 +577,9 @@ class Events:
         state.awaiting = None  # It took up what it was sent.
         taken = self.delivery.echoed(row["id"], getattr(event.data, "content", "") or "")
         # What its turn took up (a turn that fails is given it again: turn_again); a message
-        # steered into the turn is that turn's too.
-        if getattr(getattr(event.data, "delivery", None), "value", "") != "steering":
+        # steered into the turn is that turn's too, as what it ran in it before (turn_tools).
+        joined = getattr(getattr(event.data, "delivery", None), "value", "") == "steering"
+        if not joined:
             state.run_ids = list(taken) if taken is not None else None
         elif state.run_ids is not None:
             state.run_ids = [*state.run_ids, *taken] if taken is not None else None
@@ -641,7 +642,8 @@ class Events:
         state.turn_runs = {}
         state.turn_reported = set()
         state.turn_restated = {}
-        state.turn_tools = 0
+        if not joined:
+            state.turn_tools = 0
 
     def assistant_message(self, row: dict, event: Any):
         data = event.data
@@ -1031,13 +1033,16 @@ class Events:
             state.close_after_turn = False
         # Decided now: closing, or a refresh that brings its own message (it goes on), clears
         # these. Held: it waits for a command it left running, whose end wakes it to go on (a
-        # report now would be asked of work in the middle); asked once it is free.
+        # report now would be asked of work in the middle); asked once it is free. A failed
+        # turn of it that goes again (Delivery.give_again): asked once that one is over.
+        again = row["role"] == WORKER and self.delivery.again_due(session_id)
         owed = (
             row["role"] == WORKER
             and not (state.close_after_turn or state.after_refresh)
             and not state.retrying
             and not aborted
             and not held
+            and not again
         )
         if state.close_after_turn:
             self.runtime.background(self.runtime.workers.close(session_id))
@@ -1059,6 +1064,12 @@ class Events:
             self.runtime.background(self.runtime.workers.pump())
             if owed:
                 self.owes_report(row, state)
+            elif again and not (
+                aborted or state.retrying or held or state.close_after_turn or state.stale
+            ):
+                # A turn it took up after the failed one (Copilot runs what came during that
+                # one right after it) outlasted the retry's wait: the failed one goes now.
+                self.runtime.background(self.delivery.resume(session_id))
             # A turn may have changed code whose evidence was already collected.
             self.runtime.background(self.runtime.task_actions.check_fresh(session_id))
 
@@ -1217,8 +1228,7 @@ class Events:
             self.store.delete(f"retries:{session_id}")
             return False
         self.store.set(f"retries:{session_id}", json.dumps([*recent, time.time()]))
-        # (A worker's last send goes again, as before; the Router's what that turn took up.)
-        self.turn_again(row, message, taken_up=row["role"] != WORKER)
+        self.turn_again(row, message, taken_up=True)
         if row["role"] != WORKER:
             self.delivery.unhandled(session_id)
             self.runtime.update_session(session_id, status="idle", activity="")
