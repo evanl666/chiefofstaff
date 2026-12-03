@@ -6764,7 +6764,7 @@ async def main():
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
-                          round_note_goes_with_its_card,
+                          round_note_goes_with_its_card, round_accept_undo,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
@@ -18166,6 +18166,50 @@ async def round_note_goes_with_its_card(runtime, browser, failures: list[str]):
                 runtime.tasks.move(task["id"], "cancelled")
     runtime.publish_state()
     log("a Router note saying a worker's question again goes with its answer on the card")
+
+
+async def round_accept_undo(runtime, browser, failures: list[str]):
+    """RC4's live L1: an explicit Accept had no way back: its toast said only "Accepted.", and
+    the done card's ⋯ had Follow up…, Copy report, Share… and Rename… (only a result accepted
+    for the owner had Undo, under Handled for you). Accept's toast has Undo now, and a done card
+    the owner accepted has Reopen in its ⋯: the result waits for their Accept again, on Home and
+    in its worker's chat."""
+    title = "Undo: compare the two exporters"
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="CSV is twice as fast.")
+    await settle(runtime)
+    task = runtime.tasks.current(worker)["id"]
+    context, page, errors = await fresh_home(browser)
+    card = page.locator("#needs .card.task", has_text=title)
+    accept = card.get_by_role("button", name="Accept", exact=True)
+    await expect(accept).to_be_visible()
+    # Accept, then Undo on its toast: back under Needs you, for the owner's Accept.
+    await accept.click()
+    toast = page.locator(".toast", has_text="Accepted.")
+    await expect(toast.get_by_role("button", name="Undo")).to_be_visible()
+    assert runtime.tasks.get(task)["status"] == "done"
+    await toast.get_by_role("button", name="Undo").click()
+    await expect(page.locator(".toast", has_text="waits for your Accept again")).to_be_visible()
+    await expect(accept).to_be_visible(timeout=10000)
+    assert runtime.tasks.get(task)["status"] == "review"
+    # Accepted again: later, Reopen in its done card's ⋯ (Recently finished).
+    await accept.click()
+    done = page.locator("#tasks-recent .card.task", has_text=title)
+    await expect(done).to_be_visible(timeout=10000)
+    await done.locator(".more-button").click()
+    await done.get_by_role("menuitem", name="Reopen").click()
+    await expect(accept).to_be_visible(timeout=10000)
+    assert runtime.tasks.get(task)["status"] == "review"
+    assert not runtime.store.get(f"acceptedby:{task}")
+    # Its worker's chat says it waits for the owner's Accept too.
+    await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+    await expect(page.locator(f'#timeline .chip[data-task="{task}"]').first).to_have_text(
+        "Awaiting acceptance", timeout=10000
+    )
+    assert not errors, errors
+    await context.close()
+    runtime.task_actions.accept(task)
+    log("Accept: Undo on its toast; Reopen in the done card's menu; its worker's chat agrees")
 
 
 async def round_kept_team_rows(runtime, browser, failures: list[str]):

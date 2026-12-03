@@ -904,6 +904,11 @@ def create_app(
     async def accept_task(task_id: str):
         return fresh(runtime.task_actions.accept(task_id))
 
+    @app.post("/api/tasks/{task_id}/reopen")
+    async def reopen_task(task_id: str):
+        """The owner's own Accept undone (its toast's Undo, Reopen in its card's ⋯)."""
+        return fresh(runtime.task_actions.reopen(task_id, by="owner"))
+
     @app.post("/api/questions/{question_id}/answer")
     async def answer_question(question_id: str, payload: OwnerMessage):
         store.session(question_id.split(":", 1)[0])

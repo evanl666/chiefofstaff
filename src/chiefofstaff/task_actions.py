@@ -4354,15 +4354,39 @@ class TaskActions:
     async def unaccept(self, entry: dict) -> str:
         """Undo of an acceptance settle_reports made: the result waits for the owner's Accept
         again, never accepted for them again (until a newer result)."""
-        task = self.tasks.find(entry["ref"])
-        if not task or task["status"] != "done" or self.store.get(f"setaside:{task['id']}"):
+        task = self.reopen(entry["ref"])
+        return f"“{task['title']}” waits for your Accept again."
+
+    def reopen(self, task_id: str, by: str = "") -> dict:
+        """An acceptance undone: Handled for you's Undo of one made for the owner, or the
+        owner's own (`by` "owner": Undo on Accept's toast, Reopen in a done card's ⋯, RC4 live
+        L1). Its result waits for their Accept again, never accepted for them again (until a
+        newer result). Not once it moved on: set aside or ended otherwise since, accepted by
+        someone else, or a task that waited for its acceptance started on it."""
+        task = self.tasks.find(task_id)
+        if (
+            not task
+            or task["status"] != "done"
+            or self.store.get(f"setaside:{task['id']}")
+            or (by and self.store.get(f"acceptedby:{task['id']}") != by)
+        ):
             raise ValueError("It moved on since: there's nothing to undo.")
+        started = self.store.one(
+            "SELECT t.title FROM task_deps d JOIN tasks t ON t.id=d.task_id WHERE "
+            "d.depends_on=? AND d.needs='accepted' AND t.status!='queued' LIMIT 1",
+            (task["id"],),
+        )
+        if started:
+            raise ValueError(
+                f"“{started['title']}” started on its result already: it can't wait for your "
+                "Accept again."
+            )
         self.tasks.move(task["id"], "review")
         self.store.delete(f"acceptedby:{task['id']}")
         task = self.tasks.get(task["id"])
         self.store.set(f"keepreview:{task['id']}", self.finished_at(task))
         self.publish(task)
-        return f"“{task['title']}” waits for your Accept again."
+        return task
 
     def finished_words(self, task: dict) -> str:
         """How a cancelled or done task ended, as the Router is told ("its task t1 “X” …"):
@@ -5254,6 +5278,14 @@ class TaskActions:
             **(
                 {"accepted_by": "autopilot", "accepted_entry": entry}
                 if (entry := self.runtime.autopilot.accepted_entry(task))
+                else {}
+            ),
+            # Accepted by the owner: Reopen in its card's ⋯ takes that back (reopen).
+            **(
+                {"reopens": True}
+                if task["status"] == "done"
+                and self.store.get(f"acceptedby:{task['id']}") == "owner"
+                and not self.store.get(f"setaside:{task['id']}")
                 else {}
             ),
             # Its card is Autopilot's to judge now (a minute or two): not the owner's yet.

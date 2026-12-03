@@ -743,7 +743,13 @@ function taskCard(task, phase = phaseOf(task)) {
     const from = until ? tasks().find((item) => item.id === task.split_from.task_id)?.title || "the task it came from" : "";
     const undo = until ? el("button", { type: "button", class: "secondary", text: "Undo split", "data-tip": `Back into “${from}” (until ${clockTime(until)})`, onclick: () => act(`/api/tasks/${task.id}/merge-back`, {}, `Back in “${from}”.`) }) : null;
     const followUp = { text: "Follow up…", onclick: () => reply("What else should it do?", "Sent to the worker.") };
-    const accept = () => act(`/api/tasks/${task.id}/accept`, {}, "Accepted.");
+    // Accepted: Undo on its toast takes it back (RC4 live L1), as Reopen in a done card's ⋯ does.
+    const accept = () =>
+      act(`/api/tasks/${task.id}/accept`, {}, (view) => {
+        toast("Accepted.", "", null, { text: "Undo", onclick: () => reopenTask(view.id) });
+        return "";
+      });
+    const reopen = task.reopens ? { text: "Reopen", onclick: () => act(`/api/tasks/${task.id}/reopen`, {}, waitsAgain) } : null;
     // A result to accept: its report in sight, a follow-up, changes to make, or Accept.
     const quiet = (text, onclick, tip = "") => el("button", { type: "button", class: "text", text, "data-tip": tip || undefined, onclick });
     const viewing = quiet("View report", viewReport, "Its whole result, and what it delivered");
@@ -771,14 +777,14 @@ function taskCard(task, phase = phaseOf(task)) {
       // about it (a result not accepted yet can be, as it is).
       const about = { "pr-failing": "the failing checks", "pr-conflicts": "the merge conflicts", "pr-changes": "the changes asked for" }[phase.marker];
       main = el("button", { type: "button", text: "Ask it to fix…", onclick: () => reply(`What should it do about ${about}?`, "Sent to the worker.") });
-      more = [followUp, copy, share, named, worker];
+      more = [followUp, copy, share, named, reopen, worker];
     } else if (task.status === "done" && phase.marker === "runs-unknown") {
       // Runs its worker said go on that nothing told of for a day, and nothing else to wait
       // on: the owner says what became of them, here; of several, which (bug E78).
       const [ended, untracked] = runActions();
       main = el("button", { type: "button", text: ended.text, "data-tip": ended.tip, onclick: ended.onclick });
       shown = [quiet(untracked.text, untracked.onclick, untracked.tip)];
-      more = [followUp, copy, share, pr, named, splitOff, worker];
+      more = [followUp, copy, share, pr, named, splitOff, reopen, worker];
     } else if (task.status === "review") {
       // Every result waits for the owner's Accept, a report that only informs too. On the card
       // of what its worker drafted for it, that card's own action accepts it (bug QA6-2: two
@@ -830,9 +836,9 @@ function taskCard(task, phase = phaseOf(task)) {
       // News about finished work: seen, it goes back where it was (on a draft's card, with
       // that draft: its own action).
       main = phase.inDraft ? null : el("button", { type: "button", text: "Got it", onclick: () => act(`/api/tasks/${task.id}/news-seen`, {}, "") });
-      more = [{ text: "Follow up…", onclick: () => reply("What should it do about it?", "Sent to the worker.") }, copy, share, pr, named, worker];
+      more = [{ text: "Follow up…", onclick: () => reply("What should it do about it?", "Sent to the worker.") }, copy, share, pr, named, reopen, worker];
     } else if (task.status === "done") {
-      more = [followUp, copy, share, pr, named, splitOff, worker];
+      more = [followUp, copy, share, pr, named, splitOff, reopen, worker];
     } else {
       more = [named, worker];
     }
@@ -866,6 +872,18 @@ function taskCard(task, phase = phaseOf(task)) {
   }
   return node;
 }
+// The owner's own Accept undone (Undo on its toast, Reopen in a done card's ⋯): its result waits
+// for their Accept again, on Home and in its worker's chat (its report's chip).
+const waitsAgain = (view) => `“${view.title}” waits for your Accept again.`;
+export async function reopenTask(taskId) {
+  try {
+    const view = await api(`/api/tasks/${taskId}/reopen`, { method: "POST" });
+    upsertTask(view, true);
+    toast(waitsAgain(view));
+  } catch (failure) {
+    toast(failure.message, "error");
+  }
+}
 // What an action on a task card does while it takes a moment (by the last part of its path).
 const SLOW_ACTION = 400;
 const WORKING = {
@@ -880,7 +898,7 @@ const WORKING = {
   save: "Saving…",
   kept: "Working on it…",
 };
-for (const path of ["runs", "rename", "split", "merge-back", "news-seen", "go-on-at-reset"]) WORKING[path] = WORKING.save;
+for (const path of ["runs", "rename", "split", "merge-back", "news-seen", "go-on-at-reset", "reopen"]) WORKING[path] = WORKING.save;
 // A Nudge that could not ask its worker, said once as it comes (its card says it as long as it
 // holds; one from before the page opened only there).
 const nudgeFailures = new Set();

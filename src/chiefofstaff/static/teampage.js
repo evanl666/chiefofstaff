@@ -17,6 +17,7 @@ import { renderSidebar } from "./sidebar.js";
 import { closeMentions, setRecipient } from "./mention.js";
 import { markOf } from "./agentpick.js";
 import { needsYou } from "./inbox.js";
+import { reopenTask } from "./tasks.js";
 import { deliverablesOf } from "./artifacts.js";
 import { duck, setMood } from "./mascot.js";
 import * as ts from "./teamstate.js";
@@ -790,7 +791,8 @@ function reviewDrawer(model, part) {
       try {
         await api(`/api/tasks/${encodeURIComponent(part.task)}/accept`, { method: "POST" });
         page.review = "";
-        toast(`Accepted ${part.name}.`);
+        // As on Home: Undo on its toast (RC4 live L1).
+        toast(`Accepted ${part.name}.`, "", null, { text: "Undo", onclick: () => reopenTask(part.task).then(scheduleRefresh) });
         await loadState();
         scheduleRefresh();
       } catch (failure) {

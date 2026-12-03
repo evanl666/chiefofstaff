@@ -115,6 +115,10 @@
   an answer on its card: Paris or Rome?*), answering on the worker's card left the note under
   *Needs you*. A Router note that names that worker and every option of its question now
   leaves with your answer. A note about another choice with the same options stays.
+- **You can undo Accept.** The *Accepted.* message has *Undo*, and a result you accepted has
+  *Reopen* in its **⋯** menu. The result waits for your *Accept* again, on Home and in its
+  worker's chat, as with *Undo* under *Handled for you*. It can't be undone once a task that
+  waited for your acceptance has started.
 
 ## 0.1.65 (2026-12-02)
 

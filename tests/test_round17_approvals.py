@@ -9,6 +9,7 @@ merges and sign-ins are never approved for them."""
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from conftest import call_tool, settle
 
 from chiefofstaff.digest import needs, needs_you, waiting_parts
@@ -66,6 +67,40 @@ async def test_a_report_with_no_code_or_pr_is_accepted_once_read_with_undo(harne
     assert runtime.task_actions.settle_reports(later(days=3)) == [], "theirs to accept now"
     assert runtime.handled.get(entry["id"])["status"] == "undone"
     assert needs(runtime).markers[task["id"]] == "review"
+
+
+async def test_l1_the_owners_own_accept_reopens_and_only_theirs(harness):
+    """RC4's live L1: an explicit Accept had no way back (only a result accepted for the owner
+    had Undo). Their own Accept reopens (its toast's Undo, Reopen in its card's ⋯) as Handled
+    for you's Undo does: the result waits for their Accept again, never accepted for them by
+    itself after. Not a result accepted for them (that Undo is under Handled for you), nor one a
+    task waiting for its acceptance started on."""
+    runtime = await harness.connect()
+    _, task = await reported(runtime, harness.router_id, "Compare vector databases")
+    runtime.task_actions.accept(task["id"])
+    assert runtime.task_actions.view(runtime.tasks.get(task["id"]))["reopens"] is True
+    reopened = runtime.task_actions.reopen(task["id"], by="owner")
+    assert reopened["status"] == "review" and "reopens" not in runtime.task_actions.view(reopened)
+    runtime.task_actions.mark_read(task["id"])
+    assert runtime.task_actions.settle_reports(later(days=3)) == [], "theirs to accept now"
+    assert needs(runtime).markers[task["id"]] == "review"
+
+    _, settled = await reported(runtime, harness.router_id, "Summarize the outage")
+    runtime.task_actions.mark_read(settled["id"])
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [settled["id"]]
+    assert "reopens" not in runtime.task_actions.view(runtime.tasks.get(settled["id"]))
+    with pytest.raises(ValueError, match="nothing to undo"):  # (Handled for you's Undo.)
+        runtime.task_actions.reopen(settled["id"], by="owner")
+
+    _, first = await reported(runtime, harness.router_id, "Draft the schema")
+    _, after = await spawn(runtime, harness.router_id, "Write the migration",
+                           after=[first["id"]], wait_for="accepted")  # fmt: skip
+    runtime.task_actions.accept(first["id"])
+    await settle(runtime)
+    assert runtime.tasks.get(after["id"])["status"] != "queued", "it started on that result"
+    with pytest.raises(ValueError, match="“Write the migration” started on its result"):
+        runtime.task_actions.reopen(first["id"], by="owner")
+    assert runtime.tasks.get(first["id"])["status"] == "done"
 
 
 async def test_an_unread_report_is_accepted_a_day_after_it_finished(harness):
