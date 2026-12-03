@@ -107,6 +107,9 @@
   agent turned on in another tab, with the Router moved to it, still looked off there, and the
   Router's row still said Copilot. Its *Use* switch and the menus now follow what is saved,
   keeping anything you changed in that window.
+- **A new team shows up on Home right away.** A team formed after Home was opened appeared in
+  *Teams* only after you reloaded the page. Home now updates when a request's tasks become a
+  team, when a part joins, and when its parts message each other.
 
 ## 0.1.65 (2026-12-02)
 

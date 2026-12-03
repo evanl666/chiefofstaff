@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections import defaultdict
@@ -40,6 +41,8 @@ from .teams import BLOCKING_MINUTES, FACES, iso, minutes_between, short_label
 
 if TYPE_CHECKING:
     from .runtime import Runtime
+
+logger = logging.getLogger(__name__)
 
 # An owner message to the Router, as its turn receives it: its ref says which row it is.
 OWNER_REF = re.compile(r'^<message from="owner" type="message" ref="(o[0-9a-f]{6})"', re.MULTILINE)
@@ -133,6 +136,12 @@ class TeamsLite:
         # Each part's tasks' name in its team, as read: a worker's short name is its first
         # task's (Teams.label: one name everywhere, bug bash WK5).
         self.names: dict[str, str] = {}
+        # What the page was last told of each request's teams (a `state` event when that
+        # changed), and the requests to look at again once what changes them now is done (B4:
+        # a team made after Home was opened never showed there until a reload).
+        self.marks: dict[str, str] = {}
+        self.to_mark: set[str] = set()
+        self.marking: asyncio.Handle | None = None
 
     # Stamps, as things happen (passive: never read back to change what is done).
 
@@ -199,6 +208,7 @@ class TeamsLite:
         if merged != known:
             self.store.set(f"with:{task_id}", json.dumps(merged))
         self.dirty.add(request)
+        self.soon(request)
 
     def resolve_pending(self, task: dict, request: str):
         """A task made (or renamed) in a request whose earlier task named it before it was made:
@@ -253,6 +263,8 @@ class TeamsLite:
         for task in dict.fromkeys(stamped.values()):
             known = loads(self.store.get(f"xchg:{task}"), [])
             self.store.set(f"xchg:{task}", json.dumps([*known, message_id][-EXCHANGES_KEPT:]))
+            if request := self.store.get(f"req:{task}"):
+                self.soon(request)  # (A team's newest exchange: its row on Home says it.)
 
     def task_changed(self, task: dict, was: str | None = None):
         """A task was made or changed: its request's teams are read again (and a name an earlier
@@ -261,8 +273,58 @@ class TeamsLite:
         if request := self.store.get(f"req:{task['id']}"):
             self.dirty.add(request)
             self.resolve_pending(task, request)
+            self.soon(request)
         if was == "queued" and task["status"] in {"running", "waiting"}:
             self.give_notes(task)
+
+    def soon(self, request: str):
+        """A request's teams may have changed: looked at again once what changes them now is
+        done (a spawn's links, a cancel's, all in one go), and the page told if what it shows of
+        them changed (B4). Nothing outside the event loop: no page reads that."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self.to_mark.add(request)
+        if not self.marking:
+            self.marking = loop.call_soon(self.mark_changes)
+
+    def mark_changes(self):
+        """The requests changed since: read again, and a `state` event published when what the
+        page shows of their teams is not what it was told last (a team made, a part joining or
+        leaving, a link, its newest exchange, a past one current again). Where its parts stand
+        is not in it: the page has that from its tasks' own events."""
+        self.marking = None
+        requests, self.to_mark = self.to_mark, set()
+        try:
+            found = self.read(self.made(sorted(requests)))
+            self.put(found)
+            news = self.news([team for entry in found.values() for team in entry.teams])
+            changed = False
+            for request, entry in found.items():
+                mark = (
+                    json.dumps(
+                        {
+                            "teams": [shown_of(team, news.get(team["id"])) for team in entry.teams],
+                            "current": request in self.recent,
+                        },
+                        sort_keys=True,
+                    )
+                    if entry.teams
+                    else ""
+                )
+                if self.marks.get(request, "") != mark:
+                    changed = True
+                    if mark:
+                        self.marks[request] = mark
+                    else:
+                        self.marks.pop(request, None)
+        except Exception:
+            logger.warning("Could not look at teams changed.", exc_info=True)
+            return
+        if changed:
+            self.memo = None
+            self.runtime.publish_state()
 
     # Reading, by key or by an index only.
 
@@ -1385,6 +1447,20 @@ def stored_time(text: str | None) -> datetime | None:
     except ValueError:
         return None
     return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def shown_of(team: dict, news: dict | None) -> dict:
+    """What a page shows of a team that its tasks' own events do not tell it: the team, its
+    parts (not where each stands: its task says that), the links between them, its newest
+    exchange."""
+    return {
+        **{key: value for key, value in team.items() if key not in {"members", "news"}},
+        "members": [
+            {key: value for key, value in member.items() if key not in {"status", "ended_at"}}
+            for member in team["members"]
+        ],
+        "news": news,
+    }
 
 
 def seen_mark(raw: str | None) -> dict | None:

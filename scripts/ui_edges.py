@@ -6764,7 +6764,8 @@ async def main():
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
-                          round_kept_team_rows, round_steady_team_rows, round_chat_end_and_back,
+                          round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
+                          round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -18213,6 +18214,57 @@ async def round_kept_team_rows(runtime, browser, failures: list[str]):
         runtime.tasks.move(task, "cancelled")
     runtime.publish_state()
     log("a team's row kept while it changes: a press across a change opens it, or dismisses it")
+
+
+async def round_live_team_rows(runtime, browser, failures: list[str]):
+    """B4 (0.1.66 RC4's live QA, 2 of 2): a team made after Home was opened got no row in Teams
+    until the page was loaded again: the state's teams change only with a read of the whole
+    state, and nothing asked for one when a request's tasks became a team (busy workers kept
+    the 60 s fallback from ever reading). Its row comes as the team forms, its segments fill as
+    its parts finish, and once done, Dismiss takes it to Past teams, all without a reload. (No
+    state event is published here: the server's own, if any, bring it.)"""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+    context, page, errors = await fresh_home(browser)
+    goal = "Live: the pricing page and its FAQ, together"
+    teams_scene.owner_request(runtime, goal)
+    first, first_task = await teams_scene.spawned(runtime, "Live pricing page")
+    second, second_task = await teams_scene.spawned(
+        runtime, "Live pricing FAQ", works_with=[first_task]
+    )
+    runtime.states[router].turn_request = ""
+    team = next(
+        t["id"]
+        for t in runtime.snapshot()["teams"]
+        if any(first_task in m["tasks"] for m in t["members"])
+    )
+    row = page.locator(f'#tasks-teams .team2-row[data-team="{team}"]')
+    await expect(row).to_be_visible(timeout=10000)
+    segments = row.locator(".segs > i")
+    await expect(segments).to_have_count(2)
+    await expect(row.locator(".segs > i.done")).to_have_count(0)
+    # A part done and accepted: its segment fills, live.
+    for worker, task in ((first, first_task), (second, second_task)):
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+        done = 1 if task == first_task else 2
+        await expect(row.locator(".segs > i.done")).to_have_count(done, timeout=10000)
+    # Done: its Dismiss takes it to Past teams, one more there.
+    wrap = page.locator(f'#tasks-teams .team2-wrap:has(.team2-row[data-team="{team}"])')
+    past = page.locator("#tasks-teams .past-teams summary")
+    await expect(wrap.locator(".dismiss")).to_be_visible(timeout=10000)
+    before = await past.text_content() if await past.is_visible() else "Past teams · 0"
+    count = int(before.rsplit(" ", 1)[-1])
+    await wrap.locator(".dismiss").click()
+    await expect(wrap).to_have_count(0, timeout=10000)
+    await expect(past).to_have_text(f"Past teams · {count + 1}")
+    assert not errors, errors
+    await context.close()
+    log("Teams: a team made after Home opened comes at once; its segments fill; Dismiss, Past")
 
 
 async def round_steady_team_rows(runtime, browser, failures: list[str]):

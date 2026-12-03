@@ -3,6 +3,7 @@ and what the owner sees of a team from them. Workers, the Router and delivery ar
 
 import json
 import re
+import sys
 from pathlib import Path
 
 from conftest import call_tool, settle
@@ -400,6 +401,44 @@ async def test_a_request_split_into_parts_is_one_team_named_from_its_words(harne
     )
     assert team["seen"] is None and team["waiting"] == []
     assert runtime.snapshot()["past_teams"] == 0
+
+
+async def test_b4_a_team_made_or_changed_asks_the_page_to_read_it_again(harness):
+    """B4 (0.1.66 RC4's live QA): a team made after Home was opened never showed there until a
+    reload: the page has teams only from a read of the whole state, and nothing asked for one.
+    The page is told (a state event) when a request's tasks become a team, when a part joins
+    it and when its parts exchange a note; never for a part's progress, which its task's own
+    event tells."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    told: list[str] = []
+    publish = runtime.publish_state
+
+    def publish_state():
+        told.append(sys._getframe(1).f_code.co_name)
+        publish()
+
+    runtime.publish_state = publish_state
+    teams = lambda: told.count("mark_changes")  # noqa: E731
+    await owner_turn(harness, runtime, "Ship checkout v2: the API and the UI side by side.")
+    api = await spawn(runtime, router, "Checkout API: the v2 endpoints")
+    await settle(runtime)
+    assert teams() == 0, "one task: no team"
+    ui = await spawn(runtime, router, "Checkout UI: the v2 pages", works_with=[api["task_id"]])
+    await settle(runtime)
+    assert teams() == 1, "a team made: the page reads it"
+    runtime.tasks.update(api["task_id"], progress="The endpoints answer.")
+    await settle(runtime)
+    assert teams() == 1, "a part's progress: its task's own event"
+    await call_tool(runtime, "tell_session", api["session_id"], session_id=ui["session_id"],
+                    text="The v2 endpoints are up.")  # fmt: skip
+    await settle(runtime)
+    assert teams() == 2, "its newest exchange: its row says it"
+    await spawn(runtime, router, "Checkout tests: end to end", after=[api["task_id"]])
+    await settle(runtime)
+    assert teams() == 3, "a part joined"
+    [team] = teams_of(runtime)
+    assert len(team["members"]) == 3
 
 
 async def bridge(harness, runtime, order: str) -> list[dict]:
