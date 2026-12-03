@@ -2921,7 +2921,9 @@ async def test_the_codex_on_this_computer_runs_chief_of_staff_asking_first(tmp_p
     model = scripted_model.Model()
     # Its model, from a catalog on this machine; OpenAI's own provider (that of a user signed in
     # with a key, which Codex says it is) pointed at the stand-in: nothing leaves this machine.
+    # Its made-up key is kept in its own CODEX_HOME's file, never a keyring the owner's shares.
     chosen = [s for s in model.arguments(tmp_path)[1::2] if s.startswith(("model=", "model_cat"))]
+    chosen.append('cli_auth_credentials_store="file"')
     (home / ".codex" / "config.toml").write_text("\n".join(chosen) + "\n")
     monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{model.server_address[1]}/v1")
     signed = await asyncio.to_thread(
