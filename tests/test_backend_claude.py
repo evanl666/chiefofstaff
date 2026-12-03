@@ -739,7 +739,9 @@ async def test_a_turn_no_gate_admitted_stops_its_worker_and_its_version(
 @pytest.mark.parametrize(
     ("env", "problem"),
     [
-        ({"FAKE_CLAUDE_VERSION": "2.1.300"}, "2.1.300 is older than the versions tested (2.1.322)"),
+        ({"FAKE_CLAUDE_VERSION": "2.1.300"}, "2.1.300 is older than the versions tested (2.1.317)"),
+        # Its check can't run there: hooks that fail would not block (version matrix).
+        ({"FAKE_CLAUDE_VERSION": "2.1.316"}, "2.1.316 is older than the versions tested (2.1.317)"),
         ({"FAKE_CLAUDE_VERSION": "nonsense"}, "could not tell which version"),
         ({"FAKE_CLAUDE_SIGNED_OUT": "1"}, "Not signed in to Claude Code: sign in from Settings"),
     ],
@@ -757,8 +759,10 @@ async def test_a_claude_that_cannot_run_says_why(tmp_path, monkeypatch, env, pro
 @pytest.mark.parametrize(
     ("version", "runs"),
     [
-        ("2.1.321", False),
-        ("2.1.322-beta.1", False),
+        ("2.1.316", False),
+        ("2.1.317-beta.1", False),
+        ("2.1.317", True),
+        ("2.1.321", True),
         ("2.1.322", True),
         ("2.1.335", True),
         ("2.2.0-beta.1", True),
@@ -780,6 +784,25 @@ def test_only_a_claude_code_older_than_supported_is_refused_by_its_version(versi
         assert bool(noted) is not backend_claude.tested(version)
     else:
         assert "`claude update`" in backend_claude.claude_refused(version)
+
+
+@pytest.mark.parametrize("version", ["2.1.317", "2.1.321"])
+async def test_the_oldest_claude_builds_its_check_and_contract_pass_on_start(
+    tmp_path, monkeypatch, version
+):
+    """2.1.317 is the oldest Claude Code whose per-build check and real-CLI contract pass
+    (2.1.316's check can't run: a failing hook would not block); the builds from it on start,
+    their check deciding what runs, as for any newer one."""
+    command = fake_claude(tmp_path / "fake", monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+    agent = claude_backend(command, folder=tmp_path / "agent")
+    await agent.start()
+    try:
+        assert agent.cli_version == version
+        assert backend_claude.tested(version)
+    finally:
+        await agent.stop()
+    assert (await backend_claude.look(command))["version"] == version
 
 
 async def test_without_its_extra_claude_says_so_without_a_command_to_run(tmp_path, monkeypatch):

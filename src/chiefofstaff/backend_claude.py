@@ -116,7 +116,9 @@ CLAUDE = Capabilities(
 # (every version, patches included, is checked once before its workers run), never its number
 # (the owner's decision, 0.1.66: a new Claude Code must never leave a user without their agent).
 # A build newer than those tested runs no worker before its check has run (version_note).
-OLDEST_CLAUDE = "2.1.322"
+# 2.1.317 is the oldest whose check and real-CLI contract pass (2.1.316's check can't run: a
+# hook that fails would not block).
+OLDEST_CLAUDE = "2.1.317"
 NEWEST_TESTED_CLAUDE = "2.1.335"
 UPDATE_CLAUDE = "`claude update`"
 # What to do where a build's check found an action not asking first (claude_check).

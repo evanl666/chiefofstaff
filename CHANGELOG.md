@@ -140,6 +140,9 @@
   once and then yes reported that it never received your yes. The answer now waits and is sent
   again shortly; if the worker can't take it yet, it goes with its next message. The chat line
   then says it was sent on a retry.
+- **Claude Code 2.1.317 and later run** (2.1.322 before). Every build is still checked on your
+  computer before its first worker. Claude Code 2.1.316 and older can't make a failing hook
+  block an action, so their row still offers **Update**.
 
 ## 0.1.65 (2026-12-02)
 

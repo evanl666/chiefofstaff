@@ -2229,7 +2229,7 @@ adds them on a day with some.
   it was never set up (no `~/.codex` or `CODEX_HOME`): a run would make that folder. Home's
   first-run card runs only `codex --version` and `codex login status`; Settings → *Agents &
   models* starts Codex to read its models and limits (without its plugin sync).
-- **Claude:** Claude Code 2.1.322 or later (an older one says to run `claude update`), with no
+- **Claude:** Claude Code 2.1.317 or later (an older one says to run `claude update`), with no
   newest, as for Codex (tested up to 2.1.335), signed in by running `claude` in a terminal; the SDK it
   needs is set up by itself (above). Home's first-run card runs only `claude --version`, and
   `claude auth status` where Claude was set up. Claude workers use whatever your `claude` is
