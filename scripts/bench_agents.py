@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import claude_standin  # noqa: E402
 import scripted_model  # noqa: E402
+from agent_paths import found_only_on_the_path  # noqa: E402
 from conftest import CODEX_COMMAND, REAL_CLAUDE, Harness, call_tool  # noqa: E402
 from copilot import define_tool  # noqa: E402
 from copilot.generated.rpc import PermissionDecisionApproveOnce  # noqa: E402
@@ -450,6 +451,9 @@ async def real_agent(name: str, runs: int, folder: Path) -> dict[str, list[float
 
 
 async def main():
+    # The runtime as tests run it: nothing looked for beside the PATH (the real CLIs this
+    # benchmarks are run by their own paths).
+    found_only_on_the_path()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--only", choices=("codex", "claude"))

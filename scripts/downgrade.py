@@ -583,6 +583,13 @@ def main():
     parser.add_argument("--run", type=Path)
     parser.add_argument("--rows", default="{}")
     args = parser.parse_args()
+    if args.side in ("new", "teams-new", "teams-again"):
+        # This tree, on its stand-in Codex: nothing looked for where installers put this
+        # computer's own agents (an earlier release, the other side, never looks there).
+        sys.path.append(str(ROOT / "tests"))
+        from agent_paths import found_only_on_the_path
+
+        found_only_on_the_path()
     if args.side == "new":
         asyncio.run(new_side(args.run))
     elif args.side == "old":

@@ -27,7 +27,7 @@ from playwright.async_api import async_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
-from agent_paths import without_agents  # noqa: E402
+from agent_paths import found_only_on_the_path, without_agents  # noqa: E402
 from conftest import (  # noqa: E402
     FakeClient,
     FakeSession,
@@ -6396,8 +6396,10 @@ async def main():
     # every path Chief of Staff puts in a command must keep it whole. No longer for it, so Send
     # to Chief's socket in its data folder still fits a socket's path.
     with tempfile.TemporaryDirectory(prefix="cos ui-") as temporary:
-        # The owner's own agents are never found here: stand-ins are put on the PATH where used.
+        # The owner's own agents are never found here: stand-ins are put on the PATH where used,
+        # and nothing is looked for where installers put agents (Homebrew's: this computer's own).
         os.environ["PATH"] = without_agents(os.environ["PATH"], Path(temporary) / "bin")
+        found_only_on_the_path()
         # Nor this machine's free disk space (low, it would be a card under Needs you): room
         # enough, but where the Storage round reads its own.
         from chiefofstaff import machine

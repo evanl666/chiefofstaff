@@ -2420,6 +2420,11 @@ class Scenario:
 def serve(spec: dict):
     scenario = Scenario(spec)
     scenario.prepare()
+    # Its stand-ins only: nothing looked for where installers put this computer's own agents.
+    sys.path.append(str(ROOT / "tests"))
+    from agent_paths import found_only_on_the_path
+
+    found_only_on_the_path()
     asyncio.run(scenario.main())
 
 

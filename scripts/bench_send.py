@@ -31,6 +31,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 
+from agent_paths import found_only_on_the_path  # noqa: E402
 from conftest import FakeClient, Harness, call_tool, settle  # noqa: E402
 
 from chiefofstaff import caches, machine, processes  # noqa: E402
@@ -314,6 +315,7 @@ def report(title: str, steps: Steps):
 
 
 async def main():
+    found_only_on_the_path()  # The runtime as tests run it: nothing looked for beside the PATH.
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--listing-ms", type=float, default=800)

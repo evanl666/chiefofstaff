@@ -27,6 +27,7 @@ from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
+from agent_paths import found_only_on_the_path, without_agents  # noqa: E402
 from conftest import FakeClient, FakeSlackMcp, FakeTokens, call_tool, settle  # noqa: E402
 
 from chiefofstaff.models import DraftDecision  # noqa: E402
@@ -116,6 +117,9 @@ async def subject(runtime) -> str:
 async def photograph(out: Path, scene: str = "reconsideration"):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cos-decision-scene-") as temporary:
+        # On a stand-in Copilot: this computer's own agents never found, nor looked for.
+        os.environ["PATH"] = without_agents(os.environ["PATH"], Path(temporary) / "bin")
+        found_only_on_the_path()
         holder: dict = {}
 
         def factory(store, bus):
