@@ -1263,13 +1263,13 @@ class Runtime:
         if not launch.restart or not self.restarter:
             raise ValueError(f"Update it with: {launch.command}")
         if not (self.updater and not self.updater.done()):
+            launch = launch.to(found["version"])
             after = self.turns_running()
             self.updating = {
                 "to": found["version"],
                 "state": "waiting",
                 **({"after": after} if after else {}),
             }
-            launch = launch.to(found["version"])
             self.updater = self.background(self.update_when_idle(launch, found["version"]))
         self.publish_state()
         return self.snapshot().get("update") or {}
@@ -1323,8 +1323,10 @@ class Runtime:
             note.unlink()
         try:
             asked_for = json.loads(asked)
-            wanted, before = str(asked_for["to"]), str(asked_for["from"])
+            wanted, before = asked_for["to"], asked_for["from"]
         except (ValueError, TypeError, KeyError):
+            return
+        if not updates.release(wanted) or not updates.release(before):
             return
         running = updates.installed()
         if updates.newer(running, before) and not updates.newer(wanted, running):
@@ -1333,6 +1335,11 @@ class Runtime:
             text = f"Chief of Staff could not update to {wanted}"
             text += f" ({why})" if why else ""
             text += f"; it runs {running} as before."
+            self.updating = {
+                "to": wanted, "state": "failed",
+                "error": why or f"Still running {running}. Check your installer's version pin.",
+            }
+            self.publish_state()
         if router := self.store.get("router_id"):
             self.add_message(router, "notice", text)
 
@@ -13180,6 +13187,9 @@ class Runtime:
     def snapshot(self) -> dict:
         listed = self.tasks.listed(include_ended_since=hours_ago(TASKS_SHOWN_HOURS))
         settings = self.store.settings()
+        notice = updates.notice(self.store)
+        if notice and self.updating and self.updating.get("to") == notice["version"]:
+            notice.update(self.updating)
         return {
             "runtime": self.status,
             # Why Send to Chief's socket is not open, while the setting is on.
@@ -13193,11 +13203,7 @@ class Runtime:
             ),
             "demo": getattr(self, "demo", False),
             # A newer Chief of Staff, how it updates, and where its update stands (no line).
-            **(
-                {"update": {**notice, **(self.updating or {})}}
-                if (notice := updates.notice(self.store))
-                else {}
-            ),
+            **({"update": notice} if notice else {}),
             "focus": self.focus.state(),
             "router_id": self.store.get("router_id"),
             "sessions": [self.view(row) for row in self.store.open_sessions()],

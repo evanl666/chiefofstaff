@@ -178,7 +178,8 @@ own; then run `chiefofstaff`.
 It opens in your browser through a private link printed in the terminal. Tell it where your code
 lives (`~/workspace`, say) and type what you need. Optional: `gh auth login` for GitHub reviews and
 PRs, and a Slack user token in Settings ([how](docs/guide.md#slack)). Update with **Update and
-restart** in the sidebar, or `uv tool upgrade chiefofstaff`.
+restart** in the sidebar, or `uv tool upgrade chiefofstaff` for an unpinned uv install.
+[Older pinned install stuck on the same version?](docs/guide.md#troubleshooting)
 
 **Uninstall:** stop it, remove your Slack token in Settings if you saved one, run `uv tool
 uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`), then delete its data folder (the `Data:`

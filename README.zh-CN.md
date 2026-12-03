@@ -127,7 +127,7 @@ uv tool install chiefofstaff && chiefofstaff
 
 你的 agent 已经登录的话，启动后就能用。还没登录，可以在 Home 点登录，也可以只运行自己那个 agent 的命令：`codex login`、`claude auth login` 或 `copilot login`。如果用 pipx，运行 `pipx install chiefofstaff`；也可以在单独的虚拟环境里 `pip install chiefofstaff`。装好后运行 `chiefofstaff`。
 
-它通过终端里打印的私密链接在浏览器里打开。告诉它你的代码放在哪（比如 `~/workspace`），然后说你要做什么。可选：`gh auth login` 用来 review 和开 PR；在 Settings 里填 Slack user token（[怎么做](docs/guide.md#slack)）。更新：点侧边栏里的 **Update and restart**，或者 `uv tool upgrade chiefofstaff`。
+它通过终端里打印的私密链接在浏览器里打开。告诉它你的代码放在哪（比如 `~/workspace`），然后说你要做什么。可选：`gh auth login` 用来 review 和开 PR；在 Settings 里填 Slack user token（[怎么做](docs/guide.md#slack)）。更新：点侧边栏里的 **Update and restart**；未固定版本的 uv 安装也可以用 `uv tool upgrade chiefofstaff`。[旧版固定安装点更新后版本没变？](docs/guide.md#troubleshooting)
 
 **卸载：** 先停掉它；如果在 Settings 里存过 Slack token，先把它删掉。然后 `uv tool uninstall chiefofstaff`（或者 `pipx uninstall chiefofstaff`），再删掉它的数据文件夹（启动时 `Data:` 那一行）、代码文件夹里的 `.chief/`，以及它下载的 Copilot runtime（macOS 上是 `~/Library/Caches/github-copilot-sdk`，Linux 上是 `~/.cache/github-copilot-sdk`）。详见 [FAQ](docs/guide.md#faq)（英文）。
 

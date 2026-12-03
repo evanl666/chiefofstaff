@@ -21,9 +21,9 @@ from typing import NoReturn
 import uvicorn
 from platformdirs import user_data_path
 
-from . import claude_setup, stderr_relay
+from . import claude_setup, stderr_relay, uv_tool
 from .store import DatabaseProblemError
-from .updates import UPDATE_NOTE, Launch, own_args
+from .updates import UPDATE_NOTE, Install, Launch, own_args
 from .web import create_app
 from .workspaces import GIT_MISSING
 
@@ -114,20 +114,22 @@ def launch_token() -> tuple[str, bool]:
     return secrets.token_urlsafe(32), False
 
 
-def upgrader(launch: Launch) -> list[str]:
+def upgrader(launch: Launch) -> Install | None:
     """What updates Chief of Staff where it was installed (none for uvx: the new version runs in
     its place): `uv tool upgrade`, `pipx upgrade`, or, in its own virtual environment, uv's pip
     or that environment's own."""
     if launch.how == "tool":
-        return [shutil.which("uv") or "uv", "tool", "upgrade", "chiefofstaff"]
+        uv = shutil.which("uv") or "uv"
+        return uv_tool.upgrade(uv, Path(sys.prefix), version(), launch.target)
     if launch.how == "pipx":
-        return [shutil.which("pipx") or "pipx", "upgrade", "chiefofstaff"]
+        return Install([shutil.which("pipx") or "pipx", "upgrade", "chiefofstaff"])
     if launch.how == "pip":
         if uv := claude_setup.find_uv():
-            return [uv, "pip", "install", "--python", sys.executable, "--upgrade", "chiefofstaff"]
-        return [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                "--no-input", "--upgrade", "chiefofstaff"]  # fmt: skip
-    return []
+            return Install([uv, "pip", "install", "--python", sys.executable,
+                            "--upgrade", "chiefofstaff"])  # fmt: skip
+        return Install([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                        "--no-input", "--upgrade", "chiefofstaff"])  # fmt: skip
+    return None
 
 
 def startable_streams():
@@ -163,27 +165,37 @@ def restart_into(launch: Launch, token: str, directory: Path):
     environment = {**os.environ, RESTART_TOKEN: token}
     note = directory / UPDATE_NOTE
     note.unlink(missing_ok=True)
-    if upgrade := upgrader(launch):
-        # Claude's Agent SDK, which `uv tool upgrade` removes (its tool's record does not name
-        # it: Chief of Staff installed it), put back at once; else the new version's start sets
-        # it up (claude_setup.py). (pipx and pip leave it.)
-        keep = claude_setup.kept_through_upgrade() if launch.how == "tool" else ""
-        try:
+    try:
+        if install := upgrader(launch):
+            # Keep an SDK Chief of Staff added outside uv's recorded tool requirements.
+            keep = claude_setup.kept_through_upgrade() if launch.how == "tool" else ""
+            env = None
+            if launch.how == "tool":
+                env = {**os.environ, "UV_TOOL_DIR": str(Path(sys.prefix).parent)}
+                if install.bin_dir:
+                    env["UV_TOOL_BIN_DIR"] = install.bin_dir
             done = subprocess.run(  # noqa: S603  (its installer, and its package)
-                upgrade, capture_output=True, text=True, timeout=900, check=False,
-                stdin=subprocess.DEVNULL,
+                install.argv, capture_output=True, text=True, timeout=900, check=False, env=env,
+                input=install.constraints or None,
+                stdin=None if install.constraints else subprocess.DEVNULL,
             )  # fmt: skip
             if done.returncode:
                 said = (done.stderr or done.stdout).strip()[-500:]
-                note.write_text(said or f"{' '.join(upgrade[:3])} failed")
-            elif keep:
+                note.write_text(said or f"{' '.join(install.argv[:3])} failed")
+            elif keep and not claude_setup.kept_through_upgrade():
+                # If uv kept an explicitly requested SDK, its version is the owner's choice.
+                # Otherwise restore the new release's extra, respecting the replayed constraints.
+                restore = [install.argv[0], "pip", "install", "--python", sys.executable,
+                           claude_setup.requirement()]
+                if install.constraints:
+                    restore.extend(["--constraints", "-"])
                 subprocess.run(  # noqa: S603  (uv, and the Claude extra's own requirement)
-                    [upgrade[0], "pip", "install", "--python", sys.executable, keep],
-                    capture_output=True, text=True, timeout=claude_setup.SETUP_SECONDS,
-                    check=False, stdin=subprocess.DEVNULL,
+                    restore, capture_output=True, text=True, timeout=claude_setup.SETUP_SECONDS,
+                    check=False, input=install.constraints or None,
+                    stdin=None if install.constraints else subprocess.DEVNULL,
                 )  # fmt: skip
-        except (OSError, subprocess.SubprocessError) as exc:
-            note.write_text(str(exc))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        note.write_text(str(exc))
     sys.stderr.flush()
     stderr_relay.stop()  # The new one starts its own.
     startable_streams()

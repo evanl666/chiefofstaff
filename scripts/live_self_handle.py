@@ -15,19 +15,22 @@ home or accounts.
       restart updates it with that environment's installer and starts the new version in its
       place (the same port and private link).
   S4  The same for a pipx install (pipx itself in a scratch environment, its home there).
+  S5  A uv tool installed with an exact pin: update to the advertised wheel, preserving the
+      existing tab, process, port and private link (as in S3 and S4).
 
 Codex's account is never used (its home is the scratch one: signed out). Copilot is never started
 (off, or not installed). Downloads Copilot CLI, Codex and Chief of Staff's dependencies once each;
-takes 3 to 6 minutes. Ports: LIVE_SELF_HANDLE_PORT (18960) and the three after it. Scratch: a
+takes 3 to 6 minutes. Ports: LIVE_SELF_HANDLE_PORT (18960) and the four after it. Scratch: a
 folder in TMPDIR, removed at the end (--keep keeps it); screenshots go to LIVE_SELF_HANDLE_SHOTS
 (browser-shots/self-handle-live).
 
-    uv run --extra dev --with playwright python scripts/live_self_handle.py [S1 S2 S3 S4]
+    uv run --extra dev --with playwright python scripts/live_self_handle.py [S1 S2 S3 S4 S5]
 """
 
 import asyncio
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -178,9 +181,13 @@ def answered(process, data: Path, port: int, log_file: Path, seconds: float = 18
                     return launch.read_text().strip()
             except OSError:
                 pass
-        assert process.poll() is None, log_file.read_text()[-3000:]
+        assert process.poll() is None, log_tail(log_file)
         time.sleep(0.2)
     raise AssertionError("Chief of Staff did not answer")
+
+
+def log_tail(path: Path) -> str:
+    return re.sub(r"(?:#token=|[?&]key=)[A-Za-z0-9_-]+", "[private]", path.read_text())[-3000:]
 
 
 def stop(process: subprocess.Popen):
@@ -302,6 +309,7 @@ async def restarted_updated(world: World, browser, command: list[str], python: P
     offline = {
         "PIP_FIND_LINKS": str(world.s / "dist-b"), "PIP_NO_INDEX": "1",
         "UV_FIND_LINKS": str(world.s / "dist-b"), "UV_NO_INDEX": "1",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "FAKE_CODEX_HOME": str(world.s / "codex-home"),
         **more,
     }  # fmt: skip
@@ -312,20 +320,24 @@ async def restarted_updated(world: World, browser, command: list[str], python: P
         await expect(line).to_contain_text(NEWER, timeout=30000)
         button = line.get_by_role("button", name="Update and restart")
         await expect(button).to_be_visible()
+        connected = """async version => {
+            const { state } = await import('/static/state.js');
+            return state.connectedOnce && state.version === version;
+        }"""
+        await page.wait_for_function(connected, arg=before)
         await line.screenshot(path=shot_path(f"{name}-update-line"))
         pid = process.pid
         await button.click()
         deadline = time.time() + 300
         while world.version(python) != NEWER:
-            assert time.time() < deadline, (world.s / f"chief-{port}.log").read_text()[-3000:]
-            assert process.poll() is None, (world.s / f"chief-{port}.log").read_text()[-3000:]
+            assert time.time() < deadline, log_tail(world.s / f"chief-{port}.log")
+            assert process.poll() is None, log_tail(world.s / f"chief-{port}.log")
             await asyncio.sleep(1)
-        answered(process, data, port, world.s / f"chief-{port}.log", 120)
+        assert answered(process, data, port, world.s / f"chief-{port}.log", 120) == url
         assert process.pid == pid and process.poll() is None, "in its place"
-        # (The page it had reloads by itself once the new version answers: a page of its own.)
-        await page.close()
-        page = await opened(browser, url)
-        line = page.locator("#status-line")
+        # Only the application's SSE reconnect/reload may bring this tab back.
+        await page.wait_for_function(connected, arg=NEWER, timeout=60000)
+        await expect(page.locator("#application")).to_be_visible()
         await expect(line).not_to_contain_text("Update and restart", timeout=30000)
         await page.screenshot(path=shot_path(f"{name}-updated"))
     finally:
@@ -353,10 +365,29 @@ async def s4(world: World, browser, port: int):
                             str(tools / "bin"), **pipx)  # fmt: skip
 
 
+async def s5(world: World, browser, port: int):
+    tools, bin_dir, path = (world.s / p for p in ("uv-tools", "uv-bin", "uv-only"))
+    path.mkdir()
+    (path / "uv").symlink_to(UV)
+    wheels = world.s / "dist-b"
+    # Include the dependency wheels: --no-index must work even with a cold uv cache.
+    world.run(str(world.venv / "bin" / "pip"), "download", "--only-binary=:all:", "--dest",
+              str(wheels), str(next((world.s / "dist-a").glob("*.whl"))))  # fmt: skip
+    uv = {
+        "UV_TOOL_DIR": str(tools), "UV_TOOL_BIN_DIR": str(bin_dir), "UV_NO_INDEX": "1",
+        "UV_OFFLINE": "1", "UV_FIND_LINKS": str(wheels), "UV_NO_CONFIG": "1",
+    }
+    world.run(UV, "tool", "install", "--python", sys.executable, f"chiefofstaff=={OURS}", **uv)
+    await restarted_updated(
+        world, browser, [str(bin_dir / "chiefofstaff")],
+        tools / "chiefofstaff" / "bin" / "python", world.s / "data-s5", port, "s5", str(path), **uv,
+    )
+
+
 async def main():
     assert UV, "uv is needed"
     wanted = [arg.upper() for arg in sys.argv[1:] if not arg.startswith("--")] or [
-        "S1", "S2", "S3", "S4"
+        "S1", "S2", "S3", "S4", "S5"
     ]  # fmt: skip
     scratch = Path(tempfile.mkdtemp(prefix="cos-self-handle-"))
     try:

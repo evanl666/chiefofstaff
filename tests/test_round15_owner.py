@@ -607,6 +607,55 @@ def test_a_uv_tool_install_is_known_through_a_link(monkeypatch, tmp_path):
     assert updates.launched(str(tmp_path / "link" / "tools" / "chiefofstaff"), ()).how == "tool"
 
 
+def test_uv_tool_retargets_only_its_own_exact_pin(tmp_path):
+    from chiefofstaff import uv_tool
+
+    prefix = tmp_path / "chiefofstaff"
+    prefix.mkdir()
+    receipt = prefix / "uv-receipt.toml"
+    original = """[tool]
+requirements = [
+    {name="chiefofstaff", extras=["claude"], specifier="==0.1.63"}, {name="other", specifier="<2"}
+]
+constraints = [{name="dep", specifier="==1"}]
+entrypoints = [{name="chiefofstaff", install-path="/my/bin/chiefofstaff"}]
+python = "3.12"
+[tool.options]
+find-links = ["file:///my/wheels"]
+"""
+    receipt.write_text(original)
+    plan = uv_tool.upgrade("uv", prefix, "0.1.63", "0.1.65")
+    assert plan.argv == ["uv", "tool", "install", "chiefofstaff[claude]==0.1.65", "--with=other<2",
+                         "--constraints", "-", "--python=3.12", "--find-links=file:///my/wheels"]
+    assert (plan.constraints, plan.bin_dir) == ("dep==1", "/my/bin")
+    # Don't replace a deliberate range just because the advertised release is outside it.
+    receipt.write_text(original.replace("==0.1.63", "<0.1.65"))
+    assert uv_tool.upgrade("uv", prefix, "0.1.63", "0.1.65").argv == [
+        "uv", "tool", "upgrade", "chiefofstaff==0.1.65"
+    ]
+    # A custom index the reinstall cannot reproduce is never silently lost.
+    receipt.write_text(original + 'default-index = "https://example.invalid/simple"\n')
+    with pytest.raises(ValueError, match="original uv tool install command"):
+        uv_tool.upgrade("uv", prefix, "0.1.63", "0.1.65")
+
+
+@pytest.mark.parametrize(
+    "bad", [1.65, "", "latest", "0.1.65rc1", "0.1.65 --with other", "0.1.\uff16"]
+)
+def test_malformed_update_targets_never_resolve_to_latest(tmp_path, harness, monkeypatch, bad):
+    from chiefofstaff import updates, uv_tool
+
+    monkeypatch.setattr(updates, "installed", lambda: "0.1.63")
+    monkeypatch.setattr(updates, "launch_now", lambda: UVX)
+    harness.store.set(updates.LAST, json.dumps({"latest": bad}))
+    assert updates.notice(harness.store) is None
+    for launch in (UVX, Launch("tool", "", ("/bin/chiefofstaff",))):
+        with pytest.raises(ValueError, match="Invalid Chief of Staff release"):
+            launch.to(bad)
+    with pytest.raises(ValueError, match="Invalid Chief of Staff release"):
+        uv_tool.upgrade("uv", tmp_path, "0.1.63", bad)
+
+
 async def test_copilot_that_cannot_start_says_how_to_update_chief_of_staff(harness, monkeypatch):
     from chiefofstaff import updates
 
@@ -740,7 +789,9 @@ async def test_an_update_that_failed_says_why_and_runs_as_before(harness, monkey
     from chiefofstaff import updates
 
     monkeypatch.setattr(updates, "installed", lambda: "0.1.47")
+    monkeypatch.setattr(updates, "launch_now", lambda: UVX)
     runtime = await harness.connect()
+    harness.store.set(updates.LAST, json.dumps({"at": time.time(), "latest": "9.0.0"}))
     harness.store.set(updates.UPDATING, json.dumps({"from": "0.1.47", "to": "9.0.0"}))
     (harness.store.directory / updates.UPDATE_NOTE).write_text("error: no network")
     runtime.after_update()
@@ -751,6 +802,9 @@ async def test_an_update_that_failed_says_why_and_runs_as_before(harness, monkey
         "Chief of Staff could not update to 9.0.0 (error: no network); it runs 0.1.47 as before."
     )
     assert not (harness.store.directory / updates.UPDATE_NOTE).exists()
+    assert runtime.snapshot()["update"]["error"] == "error: no network"
+    harness.store.set(updates.LAST, json.dumps({"at": time.time(), "latest": "9.1.0"}))
+    assert "error" not in runtime.snapshot()["update"], "a different release has not failed"
     monkeypatch.setattr(updates, "launch_now", lambda: SimpleNamespace(
         how="pip", command="pip install --upgrade chiefofstaff", restart=()))  # fmt: skip
     harness.store.set(updates.LAST, json.dumps({"at": time.time(), "latest": "9.0.0"}))
@@ -772,17 +826,22 @@ def test_a_restart_to_update_keeps_claudes_sdk_that_uv_tool_upgrade_removes(tmp_
     monkeypatch.setattr(main_module.os, "execve", lambda *arguments: None)
     monkeypatch.setattr(main_module.shutil, "which", lambda name: f"/owner/bin/{name}")
     wanted = "claude-agent-sdk<0.3,>=0.2.182"
-    monkeypatch.setattr(claude_setup, "kept_through_upgrade", lambda: wanted)
+    monkeypatch.setattr(main_module.sys, "prefix", str(tmp_path / "chiefofstaff"))
+    monkeypatch.setattr(main_module, "version", lambda: "0.1.63")
+    remaining = iter([wanted, ""])
+    monkeypatch.setattr(claude_setup, "kept_through_upgrade", lambda: next(remaining))
+    monkeypatch.setattr(claude_setup, "requirement", lambda: wanted)
     tool = Launch("tool", "uv tool upgrade chiefofstaff", ("/t/bin/chiefofstaff", "--no-browser"))
-    main_module.restart_into(tool, "k" * 43, tmp_path)
+    main_module.restart_into(tool.to("0.1.65"), "k" * 43, tmp_path)
     assert ran == [
-        ["/owner/bin/uv", "tool", "upgrade", "chiefofstaff"],
+        ["/owner/bin/uv", "tool", "upgrade", "chiefofstaff==0.1.65"],
         ["/owner/bin/uv", "pip", "install", "--python", main_module.sys.executable, wanted],
     ]
-    ran.clear()
-    monkeypatch.setattr(claude_setup, "kept_through_upgrade", lambda: "")  # (Not there.)
-    main_module.restart_into(tool, "k" * 43, tmp_path)
-    assert ran == [["/owner/bin/uv", "tool", "upgrade", "chiefofstaff"]]
+    for existing in ("", wanted):  # Not there before, or retained by the owner's --with pin.
+        ran.clear()
+        monkeypatch.setattr(claude_setup, "kept_through_upgrade", lambda kept=existing: kept)
+        main_module.restart_into(tool.to("0.1.65"), "k" * 43, tmp_path)
+        assert ran == [["/owner/bin/uv", "tool", "upgrade", "chiefofstaff==0.1.65"]]
 
 
 def test_a_restart_to_update_runs_the_new_version_in_its_place(tmp_path, monkeypatch):
@@ -806,9 +865,11 @@ def test_a_restart_to_update_runs_the_new_version_in_its_place(tmp_path, monkeyp
     monkeypatch.setattr(main_module.subprocess, "run", run)
     monkeypatch.setattr(main_module.os, "execve", execve)
     monkeypatch.setattr(main_module.sys, "argv", ["chiefofstaff", "--port", "8800"])
+    monkeypatch.setattr(main_module.sys, "prefix", str(tmp_path / "chiefofstaff"))
+    monkeypatch.setattr(main_module, "version", lambda: "0.1.63")
     tool = Launch("tool", "uv tool upgrade chiefofstaff", ("/t/bin/chiefofstaff", "--no-browser"))
-    main_module.restart_into(tool, "k" * 43, tmp_path)
-    assert ran[0][1:] == ["tool", "upgrade", "chiefofstaff"]
+    main_module.restart_into(tool.to("0.1.65"), "k" * 43, tmp_path)
+    assert ran[0][1:] == ["tool", "upgrade", "chiefofstaff==0.1.65"]
     assert execs[0] == ("/t/bin/chiefofstaff", ["/t/bin/chiefofstaff", "--no-browser"], "k" * 43)
     assert execs[1][1][1:] == ["-m", "chiefofstaff", "--port", "8800", "--no-browser"]
     assert "could not be started" in (tmp_path / UPDATE_NOTE).read_text()

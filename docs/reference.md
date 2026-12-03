@@ -2829,16 +2829,21 @@ and restart** does the rest:
 - it waits for running turns to end (the line says which, *Restarting after the Router's turn
   ends…*; two minutes at most, after which a turn goes on after the restart; a worker waiting for
   your answer doesn't count; *Cancel* stops waiting);
-- it gets the new version (`uvx chiefofstaff@<version>`, `uv tool upgrade chiefofstaff`, `pipx
-  upgrade chiefofstaff`, or that environment's `uv pip` or `pip install --upgrade`), stops as on
+- it gets the new version (`uvx chiefofstaff@<version>`, `uv tool upgrade 'chiefofstaff==<version>'`,
+  `pipx upgrade chiefofstaff`, or that environment's `uv pip` or `pip install --upgrade`), stops as on
   Ctrl+C and starts again in its place: same terminal, port and private link;
+- for a uv tool installed with an exact package pin, uv cannot upgrade past that pin. Chief of
+  Staff asks uv to reinstall at the displayed version with the same extras, additional registry
+  requirements and constraints. A custom recipe it cannot preserve is left alone; repeat the
+  original install command, changing only the Chief of Staff version;
 - the page reloads, every session goes on as after any restart, and Home says it updated (or why
   not: it then runs the version it had).
 
 Installed into a system's Python, or on Windows, the line gives the command to run. It reads its
 own PyPI page at most once a day, sending nothing about you; *Say when a newer Chief of Staff is
 out* (Settings → General → More) turns that off. When Copilot can't start at all, the error gives
-the command that updates Chief of Staff.
+the command that updates Chief of Staff. If an older pinned release just restarts without updating,
+see the [one-time recovery for a plain uv install](guide.md#troubleshooting).
 
 **A restart loses no message.** A session at work when Chief of Staff (or its agent) stops or
 crashes is given again, once, what that turn was given and didn't finish, as soon as its agent has
