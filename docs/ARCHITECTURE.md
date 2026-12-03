@@ -209,7 +209,8 @@ session's lifecycle lock, its sending lock, then the worker slot lock.
 places each task under *Needs you*, *Running*, *Monitoring* or *Recently finished*; `inbox.js`
 renders Home, `session.js` the chats, `settings.js` Settings. Writes are REST calls authenticated
 by the launch key; cards are reconciled by key, so a half-typed reply survives updates. After
-redaction, `offline.py` encodes a bounded snapshot in a URL fragment. The same fixed viewer is
-embedded in the data URL and served at `/s/`; it has no API or storage access. Home imports
-only after consent. `shares.py` still opens and revokes older AES-GCM gist links; `site/s/`
-remains their viewer.
+redaction, `offline.py` encodes a bounded snapshot in a URL fragment. `/s/` serves the
+table-capable viewer; the data URL embeds it only for tables, otherwise the smaller original
+viewer. Home accepts the exact bytes of either container and imports only after consent. Neither
+viewer has API or storage access. `shares.py` still opens and revokes older AES-GCM gist links;
+`site/s/` remains their viewer.

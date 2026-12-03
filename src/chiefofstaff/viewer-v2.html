@@ -4,16 +4,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Shared report · Chief of Staff</title>
-<style>:root{color-scheme:light dark;background:Canvas;color:CanvasText}body{font:1rem/1.5 system-ui;margin:2rem auto;max-width:48rem;padding:0 1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap;font:inherit}button{font:inherit}</style>
+<style>:root{color-scheme:light dark;background:Canvas;color:CanvasText}body{font:1rem/1.5 system-ui;margin:2rem auto;max-width:48rem;padding:0 1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap;font:inherit}button{font:inherit}{{table_style}}</style>
 </head><body>
 <header>Chief of Staff · Read-only report</header>
 <p>Sender not verified. Anyone with a copy can read it. This report does not expire and cannot be revoked.</p>
-<main><h1 id="title">Opening report…</h1><pre id="report"></pre></main>
+<main><h1 id="title">Opening report…</h1><{{report_tag}} id="report"></{{report_tag}}></main>
 <button id="home" hidden>Open Home to save a copy</button>
-<p>Offline link: paste the whole address into your browser’s address bar. To save a copy, paste either link into Home and press Enter.</p>
+<p>Offline link: paste the whole address into your browser’s address bar. {{save_hint}}</p>
 <script>
 "use strict";
-// Frozen format 2 viewer. Every field is bounded before rendering; report content is only text.
+{{table_script}}// Frozen format 2 viewer. Every field is bounded before rendering; report content is only text.
 const fail = () => { throw Error("Invalid card"); };
 const text = (max) => (v) => typeof v === "string" && Array.from(v).length <= max;
 const one = (...words) => (v) => words.includes(v);
@@ -59,14 +59,14 @@ async function show(fragment) {
   const c = payload.card, changes = c.changes;
   if (location.hash !== fragment) return;
   const verdict = c.verdict === "unverified" ? "Criteria not verified" : c.verdict;
-  const lines = ["Shared: " + payload.created_at, [c.status_words, verdict, c.finished_at].filter(Boolean).join(" · "), "", c.result];
+  const lines = ["Shared: " + payload.created_at, [c.status_words, verdict, c.finished_at].filter(Boolean).join(" · "), "", {{result}}];
   if (c.criteria.length) lines.push("", "Done when", ...c.criteria.map(i => [i.text,i.state,i.check].filter(Boolean).join(" · ")));
   if (c.checks.length) lines.push("", "Checks", ...c.checks.map(i => `${i.label}: ${i.command} · ${i.failed_before ? "failed first · " : ""}${i.outcome} · runs: ${i.runs}`));
   if (changes.files || changes.commits || c.at) lines.push("", `Changes: +${changes.insertions} −${changes.deletions} in ${changes.files} files · ${changes.commits} commits`, c.at);
   if (c.prs.length) lines.push("", "Pull requests", ...c.prs.map(p => [p.label,p.title,p.state,p.checks,p.review,p.url].filter(Boolean).join(" · ")));
   if (c.flags.length) lines.push("", "Warnings", ...c.flags);
   document.getElementById("title").textContent = plain(c.title);
-  document.getElementById("report").textContent = plain(lines.join("\n"));
+  {{render}}
   const home = document.getElementById("home");
   home.hidden = false;
   home.onclick = () => {

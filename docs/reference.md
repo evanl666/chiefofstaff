@@ -2685,11 +2685,15 @@ see):
   conversation, the changes, cost, branches or paths. The HTML file is named for the card as
   shared.
 - **New links (format 2):** both forms carry the same `#2.` fragment: unpadded base64url of a
-  zlib-compressed UTF-8 JSON card. The data URL embeds the app's fixed viewer; Home matches its
-  exact container without evaluating it. The loopback viewer is static, read-only and needs no
-  token. Both render text with networking disabled. At most 30,000 characters per link and 64 KiB
+  zlib-compressed UTF-8 JSON card. The data URL embeds a fixed viewer; Home matches the exact
+  container without evaluating it. Reports with Markdown tables get a table viewer; other
+  reports keep the compact original. The loopback viewer is static, read-only and needs no
+  token. Once open, neither fetches anything. At most 30,000 characters per link and 64 KiB
   uncompressed; larger snapshots are file only. Truncated streams, trailing bytes, unrelated
   data URLs and invalid payloads are rejected. There is no authentication of the sender.
+  Already-issued data URLs keep their original display. To save a new table report on 0.1.65,
+  use its **Link for Chief of Staff**, or open the offline link in a browser and choose **Open
+  Home to save a copy**. Pasting the new table viewer's whole data URL into 0.1.65 Home won't work.
 - **Legacy gist links (format 1)** hold only ciphertext: AES-256-GCM with a fresh key, bound to
   your GitHub user id, at most 64 KiB, with the expiry inside. GitHub sees the gist's id, its size
   and who fetched it, never the card.

@@ -25,15 +25,15 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
     rt = client.runtime
     origin = "http://127.0.0.1:8765"
     title = "Review the weekly report"
-    # Text that looks like markup is still text. No external URL is needed to test this.
     headers = ["Group", "Active min", "Min to save", "Clicks", "Edits", "Launched %"]
+    cell = '25% · `x|y` · [notes](https://example.org/notes) · <img alt="chart">'
+    fenced = "````markdown\r\n```\r\n| Not | a table |\r\n| --- | --- |\r\n````"
     result = (
         "Ready for review. <b>literal text</b>\n\n"
         "| Group | Active min | Min to save | Clicks | Edits | Launched % |\n"
         "| :--- | ---: | ---: | ---: | ---: | ---: |\n"
         "| A \\| B | 12 | 3 | 7 | 2 | 50% |\n\n"
-        "| sample@example.org | 8 | 2 | 5 | 1 | 25% |\n\n"
-        "```text\n| Not | a table |\n| --- | --- |\n```"
+        f"| sample@example.org | 8 | 2 | 5 | 1 | {cell} |\n\n{fenced}"
     )
     task = rt.tasks.create(rt.router_id(), title, title)
     rt.tasks.move(task["id"], "review", result=result)
@@ -119,14 +119,19 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
             expect(viewer.locator("body")).to_contain_text("Sender not verified")
             expect(viewer.locator("body")).to_contain_text("<b>literal text</b>")
             expect(viewer.locator("body")).not_to_contain_text("sample@example.org")
-            if address == saved.as_uri():
-                expect(viewer.locator("thead th")).to_have_text(headers)
-                expect(viewer.locator("tbody tr")).to_have_count(2)
-                expect(viewer.locator("tbody tr").nth(1).locator("td").first).to_have_text(
-                    "[removed]"
-                )
+            expect(viewer.locator("thead th")).to_have_text(headers)
+            rows = viewer.locator("tbody tr")
+            expect(rows).to_have_count(2)
+            expect(rows.first.locator("td")).to_have_text(["A | B", "12", "3", "7", "2", "50%"])
+            expect(rows.nth(1).locator("td").first).to_have_text("[removed]")
             if address != saved.as_uri():
+                expect(rows.nth(1).locator("td").last).to_have_text(cell)
+                expect(rows.first.locator("td").nth(1)).to_have_css("text-align", "right")
+                assert fenced in viewer.locator("#report").text_content()
                 assert viewer.locator("main a, main img, main b").count() == 0
+                scroller = viewer.locator("#report .table")
+                expect(scroller).to_have_css("overflow-x", "auto")
+                assert scroller.evaluate("el => { el.scrollLeft = 100; return el.scrollLeft > 0 }")
                 assert viewer.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert requests[before:] == [("GET", "/s/")]
         assert not rt.shares.exists("shared_cards")
@@ -135,9 +140,11 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
         assert not rt.shares.exists("shared_cards")
 
         # NU5: a passed test does not mean every acceptance criterion was verified.
+        example = "    | Literal | sample |\r\n    | --- | --- |\r\n    | A | B |"
         card = sharing.clean_card(
             {
                 "title": title,
+                "result": example,
                 "verdict": "unverified",
                 "criteria": [{"text": "Review the totals", "state": "not_checked"}],
                 "checks": [{"label": "tests", "command": "pytest", "outcome": "passed", "runs": 1}],
@@ -149,12 +156,18 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
             expect(report).to_contain_text("Criteria not verified")
             expect(report).to_contain_text("tests: pytest · passed")
             expect(report).not_to_contain_text("unverified")
+            expect(report.locator("table")).to_have_count(0)
+            assert example in report.text_content()
 
         packed = sharing.unb64u(local.split("#2.")[1])
-        for invalid in (packed[:-1], packed + b"x", zlib.compress(b"x" * 65537)):
-            viewer.goto(local.split("#")[0] + "#2." + sharing.b64u(invalid))
-            expect(viewer.get_by_role("heading")).to_contain_text("Could not open")
-            expect(viewer.get_by_role("button")).to_have_count(0)
+        noncanonical = zlib.compress(b" " + zlib.decompress(packed))
+        for base in (data.split("#")[0], local.split("#")[0]):
+            for invalid in (packed[:-1], packed + b"x", zlib.compress(b"x" * 65537), noncanonical):
+                viewer.goto(base + "#2." + sharing.b64u(invalid))
+                expect(viewer.get_by_role("heading")).to_contain_text("Could not open")
+                expect(viewer.get_by_role("button")).to_have_count(0)
+                expect(viewer.locator("#report")).to_be_empty()
+        assert not rt.shares.exists("shared_cards")
         recipient.close()
 
         # Now already authenticated: neither clicking through nor cancelling stores anything.

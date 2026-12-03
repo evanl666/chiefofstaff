@@ -1,6 +1,7 @@
 """Format 2 exports and imports use only a reviewed snapshot and the authenticated local API."""
 
 import base64
+import hashlib
 import json
 import random
 import zlib
@@ -159,6 +160,59 @@ def test_api_creates_both_links_and_never_exports_the_launch_key(client):  # noq
     assert client.get("/api/shares").json() == []
 
 
+def test_issued_format2_table_and_new_viewer_are_one_copy(client):  # noqa: F811
+    # Issued by the unmodified 0.1.65 writer. Pin the WHOLE address, not just its fragment.
+    code = (
+        "eNpFj0FrwzAMhf-K8TkZSQ47-NZddttpMFhTirGVVsSxg6xklCb_vfaabGCZT-89JHSXs1RNIXv0Vipp"
+        "NFlZSEOgGexZc9Kaqnkt66as6s-6UVWV3nfO5Ki6S0Z2kGJfAL27CYIxECc_suYpJuOPzz-B7KZ06DF"
+        "e9xVJIIiTy7yIdwrTKBZxMIwziAG9WFpq_SJUWZbJSL_apYNo20W8JfVIMIQZ7Olp5foIDPGl9Wn-DGT"
+        "RbMsMIQOhlup4St0VTB931v4CMR_WoctQFRJ9BGIM_tlacPDfmTAMyJnXQu7XjLTN65y-_OK6PgApX3LE"
+    )
+    old = offline.data_base() + "#2." + code
+    assert hashlib.sha256(old.encode()).hexdigest() == (
+        "8f94385893a1acd8edaf80d5b0a2238e105e8073efdbbf78df3d1bc9e5dbeecc"
+    )
+    result = "| Group | Active min |\r\n| :--- | ---: |\r\n| A \\| B | [removed] |\r\n\r\nNotes.\n"
+    card = sharing.clean_card({"title": "Weekly report", "result": result})
+    created = "2026-12-01T12:00:00Z"
+    new = offline.links(card, created)
+    base, _, fragment = new["offline"].partition("#")
+    # This revision, too, must remain importable when presentation code changes again.
+    assert hashlib.sha256(base.encode()).hexdigest() == (
+        "5e8259eb17a3781083417e41f3281ba9d756279cfa3df590b009ddba56492842"
+    )
+    assert new["local"] == offline.LOCAL + "#" + fragment
+    sent = router_prompts(client)
+    for link in (old, offline.LOCAL + "#2." + code, *new.values()):
+        assert sharing.link_alone(link) == link
+        payload, fingerprint = offline.unpack(link)
+        assert sharing.encode(payload) == zlib.decompress(sharing.unb64u(code))
+        assert payload["card"] == card and payload["created_at"] == created
+        assert fingerprint == "v2:97256fe67f14baef1043fd0b138cc9546d258d62cc8da2623e337d22fe59b96b"
+        opened = client.post("/api/shared/open", json={"link": link}, headers=ORIGIN).json()
+        assert opened["duplicate"] == (link != old)
+        shared = opened["message"]["meta"]["shared"]
+        assert shared["login"] == "" and shared["card"]["result"] == result
+    assert client.runtime.store.value("SELECT count(*) FROM shared_cards") == 1
+    assert router_prompts(client) == sent and not client.fake.reads
+
+
+def test_literal_pipes_keep_the_compact_viewer_and_its_link_budget():
+    # This fits the original container, but not the table container. Fences stay literal.
+    notes = base64.b64encode(random.Random(166).randbytes(14_000)).decode()  # noqa: S311
+    rows = "Group | Week\r\n:--- | ---:\r\nA | 1"
+    result = f"~~~~markdown\r\n~~~\r\n{rows}\r\n~~~~\n\n    A | B\n    --- | ---\n\nA | B\n{notes}"
+    card = sharing.clean_card({"title": "Notes", "result": result})
+    link = offline.links(card, "2026-12-01T12:00:00Z")["offline"]
+    base, fragment = link.split("#")
+    assert base == offline.data_base()
+    assert offline.unpack(link)[0]["card"] == card
+    with pytest.raises(ValueError, match="not a complete"):
+        offline.unpack(offline.data_base(tables=True) + "#" + fragment)
+    with pytest.raises(offline.FileOnlyError, match="Download the HTML file"):
+        offline.links({**card, "result": f"{rows}\n\n{notes}"}, "2026-12-01T12:00:00Z")
+
+
 def test_only_canonical_bounded_complete_cards_are_imported(client):  # noqa: F811
     good = offline.links(sharing.clean_card(CARD), "2026-01-02T03:04:05Z")
     data, code = good["offline"].split("#2.")
@@ -185,6 +239,11 @@ def test_only_canonical_bounded_complete_cards_are_imported(client):  # noqa: F8
         link(zlib.compress(sharing.encode(payload).replace(b'"v":2', b'"v":1,"v":2', 1))),
         link(zlib.compress(b"[" * 5000 + b"]" * 5000)),
     ]
+    for base in (data, offline.data_base(tables=True)):
+        # Valid payload and identical CSP/script, but one extra harmless document byte.
+        prefix, baked = base.split(",")
+        edited = base64.b64encode(base64.b64decode(baked) + b"\n").decode()
+        invalid.extend((f"{prefix},{edited}#2.{code}", base + "#2." + sharing.b64u(packed[:-1])))
     assert not sharing.link_alone(invalid[3])
     for bad in invalid:
         rejected = client.post("/api/shared/open", json={"link": bad}, headers=ORIGIN)
