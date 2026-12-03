@@ -1,8 +1,10 @@
 // One shared card, drawn the same way everywhere it shows: Share…'s preview, the viewer page
 // (site/s/, which copies this file), the HTML file and a card opened from a pasted link. DOM
 // calls only, never innerHTML: what it draws may be someone else's words, and the viewer runs
-// under Trusted Types. Imports nothing, so the viewer can load it alone. Home's own classes
+// under Trusted Types. Uses only the bundled report table parser and Home's own classes
 // (style.css: .card.task, .receipts, .criteria, .markdown).
+
+import { isTable, readTable, tableElement } from "./reporttable.js";
 
 // Controls that reorder the text after them (as dom.js's withoutBidi): never shown.
 const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
@@ -106,7 +108,7 @@ function inline(text, ctx) {
   return out;
 }
 
-// Markdown as reports use it: paragraphs, lists, headings, quotes, code. Nothing else is markup;
+// Markdown as reports use it: paragraphs, lists, headings, quotes, code and tables. Nothing else is markup;
 // no image is ever loaded.
 export function markdown(text, ctx = {}) {
   const root = el("div", { class: "body markdown" });
@@ -129,6 +131,14 @@ export function markdown(text, ctx = {}) {
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
       i += 1;
       root.append(el("pre", {}, el("code", {}, ...marked(body.join("\n"), ctx.hits, ctx.decisions))));
+      continue;
+    }
+    if (isTable(lines, i)) {
+      flush();
+      list = null;
+      const table = readTable(lines, i);
+      root.append(tableElement(table, (value) => inline(value, ctx).map((part) => typeof part === "string" ? plain(part) : part)));
+      i = table.end;
       continue;
     }
     const item = /^\s*(?:[-*•+]|(\d+)[.)])\s+(.*)$/.exec(line);

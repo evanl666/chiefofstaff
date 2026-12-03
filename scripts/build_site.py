@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 STATIC = ROOT / "src" / "chiefofstaff" / "static"
-FROM_HOME = ("sharecard.js", "style.css", "mascot.css", "favicon.svg")
+FROM_HOME = ("sharecard.js", "reporttable.js", "style.css", "mascot.css", "favicon.svg")
 CAPTAIN = "<!--captain-->"
 
 

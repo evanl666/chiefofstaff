@@ -10,6 +10,7 @@ on:
     paths:
       - "site/**"
       - "src/chiefofstaff/static/sharecard.js"
+      - "src/chiefofstaff/static/reporttable.js"
       - "src/chiefofstaff/static/style.css"
       - "src/chiefofstaff/static/mascot.css"
       - "src/chiefofstaff/static/mascot.js"

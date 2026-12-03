@@ -1,6 +1,7 @@
 // Text for display: a safe Markdown subset, links and short paths.
 
 import { escapeHtml, withoutBidi } from "./dom.js";
+import { isTable, readTable } from "./reporttable.js";
 import { state } from "./state.js";
 // Markdown: a small, safe subset. Text is escaped first; only these tags are produced.
 
@@ -342,34 +343,7 @@ const QUOTE_DEPTH = 6;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s*>/;
 const ITEM = /^(\s*)([-*•+]|\d+[.)])\s+(.*)$/;
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
-const isTable = (lines, i) => lines[i].includes("|") && TABLE_RULE.test(lines[i + 1] || "") && /\||--/.test(lines[i + 1] || "");
 const startsBlock = (lines, i) => [FENCE, HEADING, RULE, QUOTE, ITEM].some((re) => re.test(lines[i])) || isTable(lines, i);
-// A table row's cells: a "|" inside `code` or escaped ("\\|") is part of its cell.
-function cells(line) {
-  const row = line.trim().replace(/^\|/, "");
-  const found = [];
-  let cell = "";
-  let code = false;
-  for (let i = 0; i < row.length; i += 1) {
-    const char = row[i];
-    if (char === "\\" && row[i + 1] === "|") {
-      cell += "|";
-      i += 1;
-    } else if (char === "`") {
-      code = !code;
-      cell += char;
-    } else if (char === "|" && !code) {
-      found.push(cell.trim());
-      cell = "";
-    } else {
-      cell += char;
-    }
-  }
-  if (cell.trim() || !row.endsWith("|")) found.push(cell.trim());
-  return found;
-}
-const ALIGN = (rule) => cells(rule).map((cell) => (cell.startsWith(":") && cell.endsWith(":") ? "center" : cell.endsWith(":") ? "right" : ""));
 function renderList(items) {
   let html = "";
   const stack = [];
@@ -403,22 +377,12 @@ export function markdown(text, depth = 0) {
       i += 1;
       out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
     } else if (isTable(lines, i)) {
-      const head = cells(line);
-      const align = ALIGN(lines[i + 1]);
+      const { head, align, rows, end } = readTable(lines, i);
+      i = end;
       const style = (n) => (align[n] ? ` class="align-${align[n]}"` : "");
-      const rows = [];
-      for (i += 2; i < lines.length; i += 1) {
-        // A blank line inside a table, with more rows after it, does not end it.
-        if (!lines[i].trim() && lines[i + 1]?.trim().startsWith("|") && !isTable(lines, i + 1)) continue;
-        if (!lines[i].includes("|") || !lines[i].trim()) break;
-        const row = cells(lines[i]);
-        if (row.some(Boolean)) rows.push(row);  // An empty row shows as nothing, not a gap.
-      }
-      const width = Math.max(head.length, ...rows.map((row) => row.length));
-      const columns = [...Array(width).keys()];
       out.push(
-        `<div class="table"><table><thead><tr>${columns.map((n) => `<th${style(n)}>${inline(head[n] || "")}</th>`).join("")}</tr></thead>` +
-          `<tbody>${rows.map((row) => `<tr>${columns.map((n) => `<td${style(n)}>${inline(row[n] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`,
+        `<div class="table"><table><thead><tr>${head.map((value, n) => `<th scope="col"${style(n)}>${inline(value)}</th>`).join("")}</tr></thead>` +
+          `<tbody>${rows.map((row) => `<tr>${row.map((value, n) => `<td${style(n)}>${inline(value)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`,
       );
     } else if (HEADING.test(line)) {
       const title = HEADING.exec(line)[2].trimEnd().replace(/(^|\s)#+$/, "").trimEnd();

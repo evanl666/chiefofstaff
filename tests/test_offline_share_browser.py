@@ -26,7 +26,15 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
     origin = "http://127.0.0.1:8765"
     title = "Review the weekly report"
     # Text that looks like markup is still text. No external URL is needed to test this.
-    result = "Ready for review. <b>literal text</b>\nContact: sample@example.org"
+    headers = ["Group", "Active min", "Min to save", "Clicks", "Edits", "Launched %"]
+    result = (
+        "Ready for review. <b>literal text</b>\n\n"
+        "| Group | Active min | Min to save | Clicks | Edits | Launched % |\n"
+        "| :--- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| A \\| B | 12 | 3 | 7 | 2 | 50% |\n\n"
+        "| sample@example.org | 8 | 2 | 5 | 1 | 25% |\n\n"
+        "```text\n| Not | a table |\n| --- | --- |\n```"
+    )
     task = rt.tasks.create(rt.router_id(), title, title)
     rt.tasks.move(task["id"], "review", result=result)
     del client.headers["X-Chief-Key"]
@@ -71,7 +79,13 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
         file = dialog.get_by_role("button", name="Download HTML file")
         expect(create).to_be_disabled()
         expect(file).to_be_disabled()
+        preview = dialog.locator(".share-preview table")
+        expect(preview.locator("th")).to_have_text(headers)
+        expect(preview.locator("tbody tr")).to_have_count(2)
+        expect(preview.locator("td").first).to_have_text("A | B")
+        expect(preview.locator("td mark")).to_have_text("sample@example.org")
         dialog.get_by_role("button", name="Remove").click()
+        expect(preview.locator("td mark.removed .instead")).to_have_text("[removed]")
         with page.expect_download() as downloading:
             file.click()
         saved = tmp_path / "report.html"
@@ -105,6 +119,12 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
             expect(viewer.locator("body")).to_contain_text("Sender not verified")
             expect(viewer.locator("body")).to_contain_text("<b>literal text</b>")
             expect(viewer.locator("body")).not_to_contain_text("sample@example.org")
+            if address == saved.as_uri():
+                expect(viewer.locator("thead th")).to_have_text(headers)
+                expect(viewer.locator("tbody tr")).to_have_count(2)
+                expect(viewer.locator("tbody tr").nth(1).locator("td").first).to_have_text(
+                    "[removed]"
+                )
             if address != saved.as_uri():
                 assert viewer.locator("main a, main img, main b").count() == 0
                 assert viewer.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -146,6 +166,7 @@ def test_offline_export_view_and_save(client, tmp_path):  # noqa: F811
             dialog.get_by_role("button", name=confirm, exact=True).click()
             expect(dialog).to_have_count(0)
         expect(page.locator(".shared-by")).to_contain_text("Sender not verified")
+        expect(page.locator("article.imported thead th")).to_have_text(headers)
         box = page.locator("#composer-input")
         box.fill(data)
         expect(page.locator("#composer-open")).to_contain_text("Press Enter to save")
