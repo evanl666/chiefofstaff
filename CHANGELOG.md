@@ -1,48 +1,7 @@
 # Changelog
 
-## 0.1.66 (2026-12-02)
+## 0.1.66 (2026-12-03)
 
-- **Autopilot accepts an ordinary committed code fix.** When you ask for a fix that leaves the
-  tests alone and is committed on its branch, the Router writes those constraints as *Done when*
-  criteria (*Test files are unchanged*, *The fix is committed on the branch*). Autopilot left
-  every such fix for you, even after its own run of the tests passed (*“git diff --stat HEAD~1”
-  isn't a test, check or build*). It now checks those criteria itself in the repository: no test
-  file in the branch's changes, a commit of the task's own on the worker's own branch, nothing
-  uncommitted, and, when asked, that the branch has main's latest commit. Every other criterion
-  still needs a test, check or build that it runs again, and a result it can't check still waits
-  for you with the reason.
-- **Request changes updates what the result is checked against.** When you gave back a result
-  with new requirements (*extend it to 8 primes and add their sum*), the revised card still
-  checked the original criteria (*… with 5 primes*) and showed *Partly verified · 1/2* on a
-  correct revision. The worker now restates the *done when* criteria for your changes, and the
-  card checks those. The earlier criteria are shown but not checked, and nothing reported for
-  them counts toward the new ones. Autopilot leaves a result whose criteria its worker rewrote
-  for you.
-- **A follow-up for a worker whose branch is behind says so.** After you committed on main, a
-  follow-up (*the tests fail again*) went to the worker that had fixed them before. Its branch
-  predated your commit, so it couldn't reproduce the failure. The worker is now told which
-  branch has commits its own branch doesn't have, and it can bring them in before it starts.
-- **Home refreshes faster when a worker has many tasks.** Reading Home used to search the
-  same worker's history separately for each task row to find its name and current task.
-  Each refresh now reads them once for those rows; the next refresh still picks up new work.
-- The standalone benchmark for the *Other Copilot sessions* list runs again. It uses the same
-  session classification as the app and no longer depends on importing the runtime first.
-- `chiefofstaff.__version__` reports the installed package version, like the command line,
-  rather than always reporting `0.1.0`.
-- **Changing *New workers* leaves open workers on their model.** A model or effort chosen under
-  Settings → Agents & models → *New workers* is for workers started afterwards, on any agent.
-  Each Save used to switch every open worker without a model of its own, even one waiting for
-  review, so its next follow-up ran on the new model. To switch one worker, use its **⋯**.
-- *Usage* now labels a token-billed Copilot allowance as **AI credits**, not premium requests.
-  Request-based plans still show premium requests, including fractional amounts; the two units
-  are not interchangeable.
-- **Report tables keep their rows and columns when you share them.** The Share preview, new
-  offline links, downloaded HTML and the copy saved on Home show a table instead of one long
-  line of pipe characters. In chat, reports and the Share preview, drag a header edge to resize
-  a column. You can also use the arrow keys, or press Home to reset the widths.
-- **Start with just Codex or Claude Code on macOS and Linux.** If your only agent needs sign-in,
-  Home offers that first rather than asking you to install Copilot. Claude sign-in works before
-  its optional Agent SDK is installed; Chief of Staff sets that up after you sign in.
 - **New Codex and Claude Code releases no longer lock you out.** Codex 0.168.0 and later (npm's
   newest was 0.173.0) were refused for *Ask first* by their version number alone, even when
   Chief of Staff's own check of that build on your computer passed. With Codex as your only
@@ -63,19 +22,43 @@
 - **Home and Settings agree.** When your only agent is installed and signed in but can't run Chief
   of Staff yet, Home says so and why, with one thing to do (*Update*, or wait while its check
   runs again), and Settings shows the same on its row.
+- **Start with just Codex or Claude Code on macOS and Linux.** If your only agent needs sign-in,
+  Home offers that first rather than asking you to install Copilot. Claude sign-in works before
+  its optional Agent SDK is installed; Chief of Staff sets that up after you sign in.
+- **Agents you installed are found when Chief of Staff starts without your terminal's PATH**
+  (a launchd job, a desktop shortcut). They were shown as *Not installed*. It now looks in
+  `~/.local/bin`, npm's global folder (including the `prefix` in `~/.npmrc`), nvm, fnm, Volta,
+  asdf, mise, bun, pnpm and Homebrew. When an npm-installed agent needs Node, Chief of Staff
+  finds that too.
+- **An agent installed twice uses a tested copy.** An old copy earlier on the PATH no longer
+  makes Codex or Claude Code too old when a newer copy is also installed. Chief of Staff uses the
+  first tested copy on the PATH for everything, otherwise the newest copy, and shows its version.
+- **Update updates the copy Chief of Staff runs.** Claude Code from Homebrew's cask now runs
+  `brew upgrade --cask claude-code`, because `claude update` only printed instructions. For an
+  agent installed by npm in a different prefix from the npm on the PATH, Update now runs npm for
+  that prefix. Before, Update could succeed but install somewhere else. An old npm-installed
+  Copilot now updates with npm. Codex or Claude Code installed with `sudo npm` can't be updated
+  without root, so Update runs its official installer for your account and then uses that copy.
+  The agent's row, Settings and the Router's cards now name the same command Update runs, not
+  `codex update` (or npm's command) for every install.
+- **Codex 0.167.0 and later run** (0.167.2 before): their checks, their real-CLI contract and
+  the parts of their protocol Chief of Staff uses match 0.167.2's. Codex 0.166.0 and older
+  don't say which MCP tool asks for approval, so their row still offers **Update**.
+- **Claude Code 2.1.317 and later run** (2.1.322 before). Every build is still checked on your
+  computer before its first worker. Claude Code 2.1.316 and older can't make a failing hook
+  block an action, so their row still offers **Update**.
+- **Copilot uses the same version as your terminal.** When its updater couldn't replace a
+  read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
+  start now says so and offers **Update**, rather than showing a bare start error.
+- **Agents installed or updated from Chief of Staff have normal file permissions.** Install and
+  Update left an npm or Homebrew install readable only by you (folders 700, files 600), because
+  they ran with Chief of Staff's private umask. They now run as in a terminal (umask 022).
+  Sign-ins still keep what they write private.
 - If Claude Code or Codex updates while Chief of Staff is open, a new worker checks the new
   build before sending its task. If the check passes, it starts without needing the request
   again. The Router and workers already running stay on their checked build, and keep taking
   messages even when the new build fails its check (they stopped before); only new processes
   wait for a build that passes.
-- On Home or in a worker's **⋯** menu, *Conversation width* can widen the chat or fill the
-  available space. This browser remembers the choice.
-- **Update and restart** now updates a `uv tool` install pinned to an exact release. It installs
-  the version shown in the sidebar instead of restarting on the old version with the same notice.
-- The daily compatibility workflow now also runs the app's whole decision against the newest
-  Codex and Claude Code CLIs on macOS and Linux, as a first run with that CLI alone makes it: its
-  version, its check, and the Router asking first on it. It uses local test responses without
-  accounts, and a release Chief of Staff would refuse turns it red the same day.
 - **A worker starts in your own checkout only when you ask for that.** A request with nothing
   about where (a cleanup with an approval card, say) could start a worker directly in your own
   folder, and once approved its command deleted tracked files there. Now Chief of Staff starts a
@@ -98,28 +81,35 @@
   ended in the meantime, and a worker you stop gets it with your next message. A turn that ran
   a step before your message joined it is never resent from the start: it is asked to finish
   what is left, so no step runs twice.
-- **Dismissing done teams one after another no longer loses a click.** When a team came or
-  left, Home took every *Teams* row out of the page and put it back, and a × pressed at that
-  moment did nothing. Rows that stay are left in place now, and *Teams* holds still under the
-  mouse, as Home's other lists do: a team that comes meanwhile is added at the end until the
-  pointer leaves.
-- **What you just answered or dismissed on Home stays that way.** If Home was still loading an
-  update when you wrote to the Router after one of its notes, chose *Got it*, dismissed a done
-  team, or a worker answered another's question, the older update could put the card or row
-  back. Notes and questions could stay until something else changed. Home now keeps the newer
-  change.
-- **Settings shows an agent turned on elsewhere.** With *Settings → Agents & models* open, an
-  agent turned on in another tab, with the Router moved to it, still looked off there, and the
-  Router's row still said Copilot. Its *Use* switch and the menus now follow what is saved,
-  keeping anything you changed in that window.
-- **A new team shows up on Home right away.** A team formed after Home was opened appeared in
-  *Teams* only after you reloaded the page. Home now updates when a request's tasks become a
-  team, when a part joins, and when its parts message each other.
-- **The Router's reminder about a worker's question goes away once you answer the question.**
-  If the Router repeated a worker's question in a note of its own (*Packing list worker needs
-  an answer on its card: Paris or Rome?*), answering on the worker's card left the note under
-  *Needs you*. A Router note that names that worker and every option of its question now
-  leaves with your answer. A note about another choice with the same options stays.
+- **Your answer to a worker's card is not lost when it can't be sent.** If sending it failed,
+  the worker never got it and the chat said only *Delivery failed*: a worker you had said no to
+  once and then yes reported that it never received your yes. The answer now waits and is sent
+  again shortly; if the worker can't take it yet, it goes with its next message. The chat line
+  then says it was sent on a retry.
+- **Changing *New workers* leaves open workers on their model.** A model or effort chosen under
+  Settings → Agents & models → *New workers* is for workers started afterwards, on any agent.
+  Each Save used to switch every open worker without a model of its own, even one waiting for
+  review, so its next follow-up ran on the new model. To switch one worker, use its **⋯**.
+- **Autopilot accepts an ordinary committed code fix.** When you ask for a fix that leaves the
+  tests alone and is committed on its branch, the Router writes those constraints as *Done when*
+  criteria (*Test files are unchanged*, *The fix is committed on the branch*). Autopilot left
+  every such fix for you, even after its own run of the tests passed (*“git diff --stat HEAD~1”
+  isn't a test, check or build*). It now checks those criteria itself in the repository: no test
+  file in the branch's changes, a commit of the task's own on the worker's own branch, nothing
+  uncommitted, and, when asked, that the branch has main's latest commit. Every other criterion
+  still needs a test, check or build that it runs again, and a result it can't check still waits
+  for you with the reason.
+- **Request changes updates what the result is checked against.** When you gave back a result
+  with new requirements (*extend it to 8 primes and add their sum*), the revised card still
+  checked the original criteria (*… with 5 primes*) and showed *Partly verified · 1/2* on a
+  correct revision. The worker now restates the *done when* criteria for your changes, and the
+  card checks those. The earlier criteria are shown but not checked, and nothing reported for
+  them counts toward the new ones. Autopilot leaves a result whose criteria its worker rewrote
+  for you.
+- **A follow-up for a worker whose branch is behind says so.** After you committed on main, a
+  follow-up (*the tests fail again*) went to the worker that had fixed them before. Its branch
+  predated your commit, so it couldn't reproduce the failure. The worker is now told which
+  branch has commits its own branch doesn't have, and it can bring them in before it starts.
 - **You can undo Accept.** The *Accepted.* message has *Undo*, and a result you accepted has
   *Reopen* in its **⋯** menu. The result waits for your *Accept* again, on Home and in its
   worker's chat, as with *Undo* under *Handled for you*. It can't be undone once a task that
@@ -136,6 +126,19 @@
   you* and counted it there. It now says *Autopilot is looking at this* under *Running*, as for
   a card Autopilot is deciding. It isn't counted as needing you, and *Accept* is still in its
   **⋯** menu.
+- **A new team shows up on Home right away.** A team formed after Home was opened appeared in
+  *Teams* only after you reloaded the page. Home now updates when a request's tasks become a
+  team, when a part joins, and when its parts message each other.
+- **The Router's reminder about a worker's question goes away once you answer the question.**
+  If the Router repeated a worker's question in a note of its own (*Packing list worker needs
+  an answer on its card: Paris or Rome?*), answering on the worker's card left the note under
+  *Needs you*. A Router note that names that worker and every option of its question now
+  leaves with your answer. A note about another choice with the same options stays.
+- **What you just answered or dismissed on Home stays that way.** If Home was still loading an
+  update when you wrote to the Router after one of its notes, chose *Got it*, dismissed a done
+  team, or a worker answered another's question, the older update could put the card or row
+  back. Notes and questions could stay until something else changed. Home now keeps the newer
+  change.
 - **What you just did stays on screen while Home catches up.** When two updates of the page
   were on their way at once and the older one arrived last, it replaced the newer one: a line
   under *Handled for you* went away after you answered a question, and a lesson went from
@@ -143,40 +146,37 @@
   artifact off *Artifacts*, setting Claude up again and cancelling an update's restart could
   also briefly show as before (*End focus* went, *Stop* came back). An older update now leaves
   newer ones and your own changes in place.
-- **Your answer to a worker's card is not lost when it can't be sent.** If sending it failed,
-  the worker never got it and the chat said only *Delivery failed*: a worker you had said no to
-  once and then yes reported that it never received your yes. The answer now waits and is sent
-  again shortly; if the worker can't take it yet, it goes with its next message. The chat line
-  then says it was sent on a retry.
-- **Codex 0.167.0 and later run** (0.167.2 before): their checks, their real-CLI contract and
-  the parts of their protocol Chief of Staff uses match 0.167.2's. Codex 0.166.0 and older
-  don't say which MCP tool asks for approval, so their row still offers **Update**.
-- **Claude Code 2.1.317 and later run** (2.1.322 before). Every build is still checked on your
-  computer before its first worker. Claude Code 2.1.316 and older can't make a failing hook
-  block an action, so their row still offers **Update**.
-- **Agents you installed are found when Chief of Staff starts without your terminal's PATH**
-  (a launchd job, a desktop shortcut). They were shown as *Not installed*. It now looks in
-  `~/.local/bin`, npm's global folder (including the `prefix` in `~/.npmrc`), nvm, fnm, Volta,
-  asdf, mise, bun, pnpm and Homebrew. When an npm-installed agent needs Node, Chief of Staff
-  finds that too.
-- **An agent installed twice uses a tested copy.** An old copy earlier on the PATH no longer
-  makes Codex or Claude Code too old when a newer copy is also installed. Chief of Staff uses the
-  first tested copy on the PATH for everything, otherwise the newest copy, and shows its version.
-- **Update updates the copy Chief of Staff runs.** Claude Code from Homebrew's cask now runs
-  `brew upgrade --cask claude-code`, because `claude update` only printed instructions. For an
-  agent installed by npm in a different prefix from the npm on the PATH, Update now runs npm for
-  that prefix. Before, Update could succeed but install somewhere else. An old npm-installed
-  Copilot now updates with npm. Codex or Claude Code installed with `sudo npm` can't be updated
-  without root, so Update runs its official installer for your account and then uses that copy.
-  The agent's row, Settings and the Router's cards now name the same command Update runs, not
-  `codex update` (or npm's command) for every install.
-- **Agents installed or updated from Chief of Staff have normal file permissions.** Install and
-  Update left an npm or Homebrew install readable only by you (folders 700, files 600), because
-  they ran with Chief of Staff's private umask. They now run as in a terminal (umask 022).
-  Sign-ins still keep what they write private.
-- **Copilot uses the same version as your terminal.** When its updater couldn't replace a
-  read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
-  start now says so and offers **Update**, rather than showing a bare start error.
+- **Settings shows an agent turned on elsewhere.** With *Settings → Agents & models* open, an
+  agent turned on in another tab, with the Router moved to it, still looked off there, and the
+  Router's row still said Copilot. Its *Use* switch and the menus now follow what is saved,
+  keeping anything you changed in that window.
+- **Dismissing done teams one after another no longer loses a click.** When a team came or
+  left, Home took every *Teams* row out of the page and put it back, and a × pressed at that
+  moment did nothing. Rows that stay are left in place now, and *Teams* holds still under the
+  mouse, as Home's other lists do: a team that comes meanwhile is added at the end until the
+  pointer leaves.
+- **Report tables keep their rows and columns when you share them.** The Share preview, new
+  offline links, downloaded HTML and the copy saved on Home show a table instead of one long
+  line of pipe characters. In chat, reports and the Share preview, drag a header edge to resize
+  a column. You can also use the arrow keys, or press Home to reset the widths.
+- **Home refreshes faster when a worker has many tasks.** Reading Home used to search the
+  same worker's history separately for each task row to find its name and current task.
+  Each refresh now reads them once for those rows; the next refresh still picks up new work.
+- On Home or in a worker's **⋯** menu, *Conversation width* can widen the chat or fill the
+  available space. This browser remembers the choice.
+- **Update and restart** now updates a `uv tool` install pinned to an exact release. It installs
+  the version shown in the sidebar instead of restarting on the old version with the same notice.
+- *Usage* now labels a token-billed Copilot allowance as **AI credits**, not premium requests.
+  Request-based plans still show premium requests, including fractional amounts; the two units
+  are not interchangeable.
+- The daily compatibility workflow now also runs the app's whole decision against the newest
+  Codex and Claude Code CLIs on macOS and Linux, as a first run with that CLI alone makes it: its
+  version, its check, and the Router asking first on it. It uses local test responses without
+  accounts, and a release Chief of Staff would refuse turns it red the same day.
+- The standalone benchmark for the *Other Copilot sessions* list runs again. It uses the same
+  session classification as the app and no longer depends on importing the runtime first.
+- `chiefofstaff.__version__` reports the installed package version, like the command line,
+  rather than always reporting `0.1.0`.
 
 ## 0.1.65 (2026-12-02)
 
