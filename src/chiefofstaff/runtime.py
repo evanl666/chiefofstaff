@@ -1491,6 +1491,8 @@ class Runtime:
                     # the only one, and says so calmly while Claude is being set up (it starts
                     # once that is done: claude_setup_changed).
                     self.status |= {"waits": True, "setup": isinstance(exc, NoAgentError)}
+                    if self.status["setup"] and self.first_run():
+                        self.status["first_run"] = True
                     if self.claude_setup.running():
                         self.status["settingup"] = True
                     if sys.platform == "win32":
@@ -1629,12 +1631,7 @@ class Runtime:
             return ""  # (Codex and Claude need macOS or Linux for now.)
         for name in agents.NAMES:
             try:
-                if name == "claude" and self.claude_setup.refused(fresh=True):
-                    # Installed and signed in is enough: its Agent SDK is Chief of Staff's to set
-                    # up (claude_setup.py), started as it is turned on here.
-                    facts = await agents.glance(name, self.agent_folder(name), sdk=False)
-                else:
-                    facts = await self.glance_agent(name)
+                facts = await self.glance_agent(name)
             except Exception:  # noqa: S112 (Not ready: the next one is looked at.)
                 continue
             config = agents.stored(self.store)
@@ -7037,9 +7034,13 @@ class Runtime:
             return entry | self.copilot_status(on)
         if name not in self.agents_found():
             return entry | self.unready(name, "not installed")
-        if name == "claude" and (setup := self.claude_setup.status()):
-            return entry | setup  # Its Agent SDK, being set up or not yet.
         seen = self.glanced.get(name, (0.0, None))[1]
+        if name == "claude" and (setup := self.claude_setup.status()):
+            if setup["status"] == agents.NOT_SET_UP and isinstance(seen, str) and self.first_run():
+                problem = self.unready(name, seen)
+                if problem["status"] == agents.SIGN_IN or problem.get("update"):
+                    return entry | problem
+            return entry | setup  # Its Agent SDK, being set up or not yet.
         facts = seen if isinstance(seen, dict) else {}
         backend, _ = self.connection(name)
         why = "" if backend and backend.alive() else self.agent_failed.get(name, "")
@@ -7168,8 +7169,11 @@ class Runtime:
         """An agent's glance (agents.glance), kept as its status: raises with why it cannot
         run, kept too. The page is told where its status changed."""
         before = self.agent_status(name)["status"]
+        # On first use Claude's own sign-in comes before the optional SDK, including when
+        # checking whether sign-in just finished. Only a full check can mark workers ready.
+        cli_only = name == "claude" and self.first_run() and bool(self.claude_setup.refused())
         try:
-            facts = await agents.glance(name, self.agent_folder(name))
+            facts = await agents.glance(name, self.agent_folder(name), sdk=not cli_only)
         except Exception as exc:
             said = describe(exc)
             self.glanced[name] = (time.monotonic(), said)
@@ -7185,7 +7189,10 @@ class Runtime:
             self.status_changed(name, before)
             raise
         self.glance_failures.pop(name, None)
-        self.seen_ready(name, facts)
+        if cli_only:
+            self.glanced.pop(name, None)
+        else:
+            self.seen_ready(name, facts)
         self.status_changed(name, before)
         return facts
 

@@ -852,11 +852,17 @@ function agentStep(name) {
 }
 function setupCard() {
   const snap = state.snapshot;
-  const key = `${snap.runtime.state}:${snap.runtime.error}:${Boolean(snap.runtime.settingup)}:${snap.settings.projects.length}:${snap.settings.code_folder}:${snap.code_folder_offer || ""}:${snap.runtime.state === "error" ? setupState() : ""}`;
+  const key = `${snap.runtime.state}:${snap.runtime.error}:${Boolean(snap.runtime.first_run)}:${Boolean(snap.runtime.settingup)}:${snap.settings.projects.length}:${snap.settings.code_folder}:${snap.code_folder_offer || ""}:${snap.runtime.state === "error" ? setupState() : ""}`;
   let node = document.getElementById("home-setup");
   if (node?.dataset.key === key) return node;
   if (snap.runtime.state === "error") {
-    if (offered().some((name) => statusFor(name)?.status === "checking")) lookAtSetup();
+    const names = offered();
+    if (names.some((name) => statusFor(name)?.status === "checking")) lookAtSetup();
+    const installed = names.filter((name) => statusFor(name)?.status !== "missing");
+    const [only] = installed;
+    const solo = snap.runtime.first_run && installed.length === 1 && only !== "copilot" && setupKind(statusFor(only)) === "signin" ? only : "";
+    const primary = solo ? [solo] : names;
+    const alternatives = solo ? names.filter((name) => name !== solo) : [];
     const retry = el("button", { type: "button", text: "Retry", onclick: async () => {
       retry.disabled = true;
       try {
@@ -879,12 +885,13 @@ function setupCard() {
       ? el(
           "div",
           { id: "home-setup", class: "card setup" },
-          el("div", { class: "head" }, el("span", { class: "label", text: "Set up a coding agent" })),
-          el("p", { text: "Chief of Staff runs your work in GitHub Copilot, Codex or Claude Code sessions, and none of them is ready yet:" }),
-          el("p", { class: "muted", text: snap.runtime.error }),
-          el("p", { text: `${setupLead(offered())} Chief of Staff runs each step for you. ${then}` }),
-          el("ul", { class: "setup-agents" }, ...offered().map(agentStep)),
-          inTerminalFold(offered()),
+          el("div", { class: "head" }, el("span", { class: "label", text: solo ? `Sign in to ${agentName(solo)}` : "Set up a coding agent" })),
+          el("p", { text: solo ? `Your Router and workers can run on ${agentName(solo)}. You don't need another coding agent.` : "Chief of Staff runs your work in GitHub Copilot, Codex or Claude Code sessions, and none of them is ready yet:" }),
+          solo ? "" : el("p", { class: "muted", text: snap.runtime.error }),
+          el("p", { text: solo ? "Sign in below. Chief of Staff starts automatically after sign-in." : `${setupLead(primary)} Chief of Staff runs each step for you. ${then}` }),
+          el("ul", { class: "setup-agents" }, ...primary.map(agentStep)),
+          inTerminalFold(primary),
+          solo ? el("details", {}, el("summary", { text: "Use a different coding agent" }), el("ul", { class: "setup-agents" }, ...alternatives.map(agentStep)), inTerminalFold(alternatives)) : "",
           el("div", { class: "actions" }, el("span", { class: "muted", text: "Or look around first: chiefofstaff --demo" }), retry),
         )
       : el(

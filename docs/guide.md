@@ -34,16 +34,18 @@ Answer the card, open a report, accept a result, share it. Anything you type get
 
 **2. Install it.** You need macOS or Linux (Windows is experimental, on Copilot only), Python
 3.11+, git, [uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding
-agent signed in: the GitHub Copilot CLI, the Codex CLI or Claude Code.
+agent: the GitHub Copilot CLI, the Codex CLI or Claude Code. On macOS or Linux, if you already
+use Codex or Claude Code, you do not need to install or subscribe to Copilot.
 
 ```bash
-npm install -g @github/copilot && copilot login   # or: codex login, or: claude auth login
-uv tool install chiefofstaff && chiefofstaff       # or: pipx install chiefofstaff
+uv tool install chiefofstaff && chiefofstaff
 ```
 
-`uvx chiefofstaff@latest` runs the newest version without installing (plain `uvx chiefofstaff`
-runs whatever uv cached first). No agent ready yet? Start anyway: Home's card has *Install* and
-*Sign in* for each agent and runs them for you.
+Alternatively, `pipx install chiefofstaff` and then `chiefofstaff`, or `uvx chiefofstaff@latest`
+to run the newest version without installing (plain `uvx chiefofstaff` runs whatever uv cached
+first). No agent ready yet? Start anyway: use *Install* or *Sign in* on Home. In a terminal,
+run only the sign-in for your agent: `codex login`, `claude auth login` or `copilot login`.
+Chief of Staff sets up Claude's optional Agent SDK when it starts using Claude.
 
 **3. First start.** The terminal prints a private link and opens it; keep it to yourself. Chief
 of Staff runs on the first agent it finds ready (Copilot, then Codex, then Claude Code) and says

@@ -119,14 +119,13 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 ## 安装
 
-Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及登录好的任意一个 coding agent：[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)、[Codex CLI](https://developers.openai.com/codex/cli) 或 [Claude Code](https://docs.claude.com/en/docs/claude-code)。
+Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运行。需要 macOS 或 Linux（Windows 处于实验阶段，只支持 Copilot）、Python 3.11+、git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 或 pipx，以及**一个** coding agent：[Codex CLI](https://developers.openai.com/codex/cli)、[Claude Code](https://docs.claude.com/en/docs/claude-code) 或 [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli)。在 macOS 和 Linux 上，只装 Codex 或只装 Claude Code 就能运行 Router 和 worker，不需要安装或订阅 Copilot。
 
 ```bash
-npm install -g @github/copilot && copilot login   # 或者：codex login，或者：claude auth login
-uv tool install chiefofstaff && chiefofstaff       # 或者：pipx install chiefofstaff
+uv tool install chiefofstaff && chiefofstaff
 ```
 
-也可以在单独的虚拟环境里 `pip install chiefofstaff`。不需要别的准备：不用架服务器，不用注册账号。
+你的 agent 已经登录的话，启动后就能用。还没登录，可以在 Home 点登录，也可以只运行自己那个 agent 的命令：`codex login`、`claude auth login` 或 `copilot login`。如果用 pipx，运行 `pipx install chiefofstaff`；也可以在单独的虚拟环境里 `pip install chiefofstaff`。装好后运行 `chiefofstaff`。
 
 它通过终端里打印的私密链接在浏览器里打开。告诉它你的代码放在哪（比如 `~/workspace`），然后说你要做什么。可选：`gh auth login` 用来 review 和开 PR；在 Settings 里填 Slack user token（[怎么做](docs/guide.md#slack)）。更新：点侧边栏里的 **Update and restart**，或者 `uv tool upgrade chiefofstaff`。
 

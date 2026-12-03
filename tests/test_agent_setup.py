@@ -14,6 +14,7 @@ from importlib import metadata
 from pathlib import Path
 
 import pytest
+from agent_paths import without_agents
 from conftest import Harness, call_tool
 from test_agent_picker import started, until
 from test_agents import ran, saved, spawn_on
@@ -1222,6 +1223,37 @@ async def test_a_first_start_with_claude_alone_and_no_sdk_sets_it_up_and_starts_
         assert len(installer.calls) == 1
         assert agents.default_agent(harness.store) == "claude"
         assert agents.role_agent(harness.store, "connector") == "claude"
+    finally:
+        await runtime.stop()
+
+
+async def test_first_start_can_sign_in_to_claude_before_its_sdk_is_installed(
+    tmp_path, claude_on_path, sdk, quick, monkeypatch
+):
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+    monkeypatch.setattr(runtime_module, "RECONNECT_DELAY", 300.0)
+    harness = Harness(tmp_path / "data")
+    runtime = harness.runtime
+    runtime.backend_factory = runtime_module.default_backend
+    installer = runtime.claude_setup.runner = Installer(sdk)
+    await runtime.start()
+    try:
+        assert runtime.status.get("first_run") and not runtime.ready()
+        status = {row["name"]: row for row in runtime.snapshot()["agents_status"]}
+        assert status["copilot"]["status"] == status["codex"]["status"] == agents.MISSING
+        assert status["claude"]["status"] == agents.SIGN_IN, status["claude"]
+        assert status["claude"]["ways"] and not installer.calls
+        await runtime.setups.sign_in("claude")
+        await until(lambda: runtime.setups.view()["claude"].get("url"))
+        approve(folder=Path(os.environ["CLAUDE_CONFIG_DIR"]))
+        await until(lambda: runtime.setups.view()["claude"]["state"] != "running", 30)
+        assert runtime.setups.view()["claude"]["state"] == "done"
+        await until(runtime.ready, 30)
+        assert runtime.agent(harness.router_id) == agents.default_agent(harness.store) == "claude"
+        assert not agents.copilot_on(harness.store) and len(installer.calls) == 1
     finally:
         await runtime.stop()
 

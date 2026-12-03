@@ -13991,6 +13991,37 @@ async def round_agent_words(runtime, browser, failures: list[str]):
     await expect(others).to_have_text("Shown once Chief of Staff has started.")
     assert not errors, errors
     await context.close()
+    # Only one CLI is installed: signing in to it is the first action, not installing Copilot.
+    for name, label in (("codex", "Codex"), ("claude", "Claude Code")):
+        statuses = [
+            {
+                "name": agent,
+                **Runtime.unready(agent, "not signed in" if agent == name else "not installed"),
+            }
+            for agent in ("copilot", "codex", "claude")
+        ]
+        solo = first | {
+            "runtime": {**first["runtime"], "first_run": True},
+            "agents_status": statuses,
+        }
+        context, page, errors, _, _ = await settings_page(
+            browser, routes={"**/api/state": state_as(["copilot"], **solo)}
+        )
+        try:
+            card = page.locator("#home-setup")
+            await expect(card.get_by_role("button").first).to_have_accessible_name(
+                f"Sign in to {label}"
+            )
+            assert "Copilot CLI 'copilot' not found" not in await card.inner_text()
+            await card.get_by_text("Or in a terminal", exact=True).first.click()
+            await expect(card.locator(".setup-manual[open] code")).to_have_text(
+                "codex login" if name == "codex" else "claude auth login"
+            )
+            await card.get_by_text("Use a different coding agent", exact=True).click()
+            await expect(card.get_by_role("button", name="Install Copilot")).to_be_visible()
+        finally:
+            await context.close()
+        assert not errors, errors
     # Copilot's own card (Copilot the only agent on, not ready): another agent can run it too.
     failed = {
         "runtime": {"state": "error", "error": "Copilot is not signed in.", "waits": True},

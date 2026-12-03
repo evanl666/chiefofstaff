@@ -160,17 +160,20 @@ no phone app.
 
 Chief of Staff is a Python package on PyPI, installed and run on your own computer. You need macOS
 or Linux (Windows is experimental, on Copilot only), Python 3.11+, git,
-[uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and one coding agent signed
-in: the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli), the
-[Codex CLI](https://developers.openai.com/codex/cli) or [Claude Code](https://docs.claude.com/en/docs/claude-code).
+[uv](https://docs.astral.sh/uv/getting-started/installation/) or pipx, and **one** coding agent:
+the [Codex CLI](https://developers.openai.com/codex/cli), [Claude Code](https://docs.claude.com/en/docs/claude-code)
+or the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli). On macOS and
+Linux, Codex or Claude Code alone can run the Router and workers. No Copilot install or
+subscription is needed.
 
 ```bash
-npm install -g @github/copilot && copilot login   # or: codex login, or: claude auth login
-uv tool install chiefofstaff && chiefofstaff       # or: pipx install chiefofstaff
+uv tool install chiefofstaff && chiefofstaff
 ```
 
-Or `pip install chiefofstaff` in a virtual environment of its own. There is nothing else to set
-up: no server to run, no account to make.
+Already signed in to your agent? Start working. Otherwise Home offers sign-in, or run just your
+agent's command: `codex login`, `claude auth login` or `copilot login`. To install with pipx, use
+`pipx install chiefofstaff`, or use `pip install chiefofstaff` in a virtual environment of its
+own; then run `chiefofstaff`.
 
 It opens in your browser through a private link printed in the terminal. Tell it where your code
 lives (`~/workspace`, say) and type what you need. Optional: `gh auth login` for GitHub reviews and

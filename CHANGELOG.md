@@ -12,10 +12,13 @@
 - *Usage* now labels a token-billed Copilot allowance as **AI credits**, not premium requests.
   Request-based plans still show premium requests, including fractional amounts; the two units
   are not interchangeable.
-- **Report tables keep their rows and columns when you share them.** The Share preview, a
-  downloaded HTML file and the copy saved on Home show a table instead of one long line of
-  pipe characters. In chat, reports and the Share preview, drag a header edge to resize a
-  column. You can also use the arrow keys, or press Home to reset the widths.
+- **Report tables keep their rows and columns when you share them.** The Share preview, new
+  offline links, downloaded HTML and the copy saved on Home show a table instead of one long
+  line of pipe characters. In chat, reports and the Share preview, drag a header edge to resize
+  a column. You can also use the arrow keys, or press Home to reset the widths.
+- **Start with just Codex or Claude Code on macOS and Linux.** If your only agent needs sign-in,
+  Home offers that first rather than asking you to install Copilot. Claude sign-in works before
+  its optional Agent SDK is installed; Chief of Staff sets that up after you sign in.
 
 ## 0.1.65 (2026-12-02)
 
