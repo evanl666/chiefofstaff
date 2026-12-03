@@ -850,6 +850,18 @@ async def opened_elsewhere(name: str) -> dict[str, int]:
     return await asyncio.to_thread(found)
 
 
+def version_note(name: str, version: str, checked: dict | None) -> str:
+    """What Settings says beside an agent's version newer than those this release was tested
+    with: that it runs all the same, checked on this computer ("" for a version tested)."""
+    if name == "codex":
+        from .backend_codex import version_note as noted
+    elif name == "claude":
+        from .backend_claude import version_note as noted
+    else:
+        return ""
+    return noted(version, checked)
+
+
 def ever_used(store: Store) -> bool:
     """Whether a worker ever ran on another agent than Copilot here, or one's processes did."""
     return any(agent != COPILOT for agent in store.items("agent:").values()) or bool(

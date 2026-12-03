@@ -847,8 +847,18 @@ async function lookAtSetup() {
 }
 function agentStep(name) {
   const status = statusFor(name);
-  const words = setupWords(name) || (status?.update ? "Older than the versions tested" : "") || { missing: "Not installed", signin: "Sign-in needed", ready: "Ready" }[status?.status] || status?.said || "";
+  const older = status?.update ? (status.update.check ? "Didn't pass its check here" : "Older than the versions tested") : "";
+  const words = setupWords(name) || older || { missing: "Not installed", signin: "Sign-in needed", ready: "Ready", unchecked: "Being checked" }[status?.status] || status?.said || "";
   return el("li", { class: "setup-agent" }, el("span", { class: "name", text: agentName(name) }), words ? el("span", { class: "muted", text: ` · ${words}`, title: status?.said || undefined }) : "", " ", setupAction(status, { compact: true }) || "");
+}
+// The one agent installed, signed in, that Chief of Staff can't use yet for what its check on
+// this computer found, or because that check hasn't run yet: said as such, with the one thing
+// to do (Update; or wait, as it is tried again by itself), never as "Ready".
+function stuckOn(names) {
+  const installed = names.filter((name) => statusFor(name)?.status !== "missing");
+  const status = statusFor(installed[0]);
+  if (installed.length !== 1 || installed[0] === "copilot") return "";
+  return status?.status === "unchecked" || (status?.status === "problem" && status.update?.check) ? installed[0] : "";
 }
 function setupCard() {
   const snap = state.snapshot;
@@ -861,8 +871,9 @@ function setupCard() {
     const installed = names.filter((name) => statusFor(name)?.status !== "missing");
     const [only] = installed;
     const solo = snap.runtime.first_run && installed.length === 1 && only !== "copilot" && setupKind(statusFor(only)) === "signin" ? only : "";
-    const primary = solo ? [solo] : names;
-    const alternatives = solo ? names.filter((name) => name !== solo) : [];
+    const stuck = solo ? "" : stuckOn(names);
+    const primary = solo || stuck ? [solo || stuck] : names;
+    const alternatives = solo || stuck ? names.filter((name) => name !== (solo || stuck)) : [];
     const retry = el("button", { type: "button", text: "Retry", onclick: async () => {
       retry.disabled = true;
       try {
@@ -874,12 +885,25 @@ function setupCard() {
     } });
     // It goes on by itself once an agent is ready (`waits`); Retry tries now.
     const then = snap.runtime.waits ? "It starts by itself once one is ready, or Retry here." : "Retry here.";
+    const stuckStatus = stuck ? statusFor(stuck) : null;
     node = snap.runtime.settingup
       ? el(
           "div",
           { id: "home-setup", class: "card setup" },
           el("div", { class: "head" }, el("span", { class: "label", text: "Setting up Claude Code" })),
           el("p", { text: "Chief of Staff is installing what it needs to run on Claude Code, usually in under a minute. It starts by itself once that is done." }),
+        )
+      : snap.runtime.setup && stuck
+      ? el(
+          "div",
+          { id: "home-setup", class: "card setup" },
+          el("div", { class: "head" }, el("span", { class: "label", text: `${agentName(stuck)} can't run Chief of Staff yet` })),
+          el("p", { text: stuckStatus.status === "unchecked" ? `${agentName(stuck)} is installed and signed in. Chief of Staff checks it once on this computer before it uses it, and that check hasn't run yet:` : `${agentName(stuck)} is installed and signed in, but Chief of Staff's check of it on this computer didn't pass:` }),
+          el("p", { class: "muted", text: stuckStatus.said }),
+          el("p", { text: stuckStatus.status === "unchecked" ? "Chief of Staff starts by itself once that check has run, or Retry here." : `Update ${agentName(stuck)}: Chief of Staff checks the new version and starts by itself once it passes.` }),
+          stuckStatus.status === "unchecked" ? "" : el("ul", { class: "setup-agents" }, agentStep(stuck)),
+          el("details", {}, el("summary", { text: "Use a different coding agent" }), el("ul", { class: "setup-agents" }, ...alternatives.map(agentStep)), inTerminalFold(alternatives)),
+          el("div", { class: "actions" }, el("span", { class: "muted", text: "Or look around first: chiefofstaff --demo" }), retry),
         )
       : snap.runtime.setup
       ? el(

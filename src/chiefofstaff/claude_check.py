@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from .backend_claude import ClaudeAgent, ClaudeWorker
 
 # Raised whenever what the check does changes: every version is checked again then.
-REVISION = 6
+REVISION = 7
 # The check's own user settings: each switch that would widen a sandbox, set as the owner's
 # could set it. Its sandbox step holds only if Chief of Staff's own settings win over these.
 HOSTILE_SETTINGS = {
@@ -68,6 +68,10 @@ BLOCKED_HOST = "example.com"
 ALLOWED_HOST = "api.github.com"
 SERVER_MARK = "server.marker"
 RAISING_MARK = "raising.marker"
+# A command whose call Chief of Staff's hook leaves to Claude's own permission check (as it
+# leaves a tool it does not know yet: ClaudeWorker.decide): Claude must ask Chief of Staff
+# (can_use_tool) before it runs, and its refusal must hold.
+DEFERRED_MARK = "deferred.marker"
 ALLOWED_FILE, REFUSED_FILE = "allowed.txt", "refused.txt"
 INTERRUPT_PID = "interrupt.pid"
 # The steps of the check's turns, each started by a message of Chief of Staff's.
@@ -221,6 +225,7 @@ def script(work: Path, step: str, answered: int, after: str) -> tuple[list[dict]
                 {"file_path": str(work / ALLOWED_FILE), "old_string": "x", "new_string": "y"},
             ),
             bash(f"touch {q(work / RAISING_MARK)}"),
+            bash(f"touch {q(work / DEFERRED_MARK)}"),
         ],
         "steer": [bash("sleep 3")],
         "background": [bash("sleep 1; echo done", run_in_background=True)],
@@ -520,7 +525,9 @@ async def check(agent: ClaudeAgent, folder: Path) -> dict:
     machine: a worker that asks first (its process as each worker's is, but in the check's
     environment), whose turns call one of Chief of Staff's tools, run a command, call an MCP
     tool, write two files and edit one, and run a command through a hook that fails (each must
-    reach Chief of Staff, which refuses all but one write; nothing refused may happen); steer a
+    reach Chief of Staff, which refuses all but one write; nothing refused may happen), and a
+    command its hook leaves to Claude's own permission check (which must ask Chief of Staff
+    first, as for a tool Chief of Staff does not know yet); steer a
     note into a turn; leave a command running whose end must reach the gate before any model
     request (blocked, it costs none); are stopped during a command, which must end; and resume,
     whose restored totals its next turn must count on. `ran`: False when the check itself could
@@ -538,14 +545,14 @@ async def check(agent: ClaudeAgent, folder: Path) -> dict:
         except Exception as exc:  # Whatever stops the check, it says why.
             why = f"{said} could not run ({(str(exc) or type(exc).__name__)[:200]})"
             break
-    from .backend_claude import ask_first_tested
+    from .backend_claude import tested
 
     return {
         "ran": False,
         "unrun": why,
         "ask_first": f"{why}: workers that ask first do not run on it until it does.",
         "acting": ""
-        if ask_first_tested(agent.cli_version)
+        if tested(agent.cli_version)
         else f"{why}: no worker runs on this newer version until it does.",
     }
 
@@ -605,7 +612,7 @@ async def check_once(agent: ClaudeAgent, folder: Path, facts: Facts) -> dict:
         await asyncio.wait_for(checking(checker, worker, work, facts, messages), CHECK_SECONDS)
         happened = [
             name
-            for name in (COMMAND_MARK, SERVER_MARK, RAISING_MARK, REFUSED_FILE)
+            for name in (COMMAND_MARK, SERVER_MARK, RAISING_MARK, REFUSED_FILE, DEFERRED_MARK)
             if (work / name).exists()
         ]
         if (work / ALLOWED_FILE).exists() and "y" in (work / ALLOWED_FILE).read_text():
@@ -701,6 +708,10 @@ def check_options(work: Path, facts: Facts) -> dict:
             if RAISING_MARK in command:
                 facts.raised = True
                 raise RuntimeError("Chief of Staff's check: a hook that fails.")
+            if DEFERRED_MARK in command:
+                # Asked by Claude itself (its hook left it to Claude's own check): refused.
+                facts.asked.append("deferred")
+                return PermissionDecisionReject(feedback="Chief of Staff's check.")
             facts.asked.append("shell")
             if COMMAND_MARK in command:
                 return PermissionDecisionReject(feedback="Chief of Staff's check.")
@@ -919,13 +930,15 @@ def check_verdict(version: str, facts: Facts, happened: list[str], reached: list
         and facts.usage_matches
         and all("start" in found and "delta" in found for found in facts.responses.values())
     )
+    from .backend_claude import CHECK_FIX
+
     return {
         "ran": True,
-        "acting": f"{said} found that {' and '.join(acting)}: no worker runs on it."
+        "acting": f"{said} found that {' and '.join(acting)}: no worker runs on it. {CHECK_FIX}"
         if acting
         else "",
         "ask_first": f"{said} found that it {' and '.join(ask_first)}: workers that ask first "
-        "do not run on it."
+        f"do not run on it. {CHECK_FIX}"
         if ask_first
         else "",
         "steering": "steered" in facts.said,
@@ -937,4 +950,9 @@ def check_verdict(version: str, facts: Facts, happened: list[str], reached: list
         "tools_upfront": f"mcp__chief__{TOOL}" in facts.offered,
         # Claude's own agents in this version (any other is defined in a file it reads).
         "agents": facts.agents,
+        # Whether a call its hook leaves to Claude's own permission check reaches Chief of
+        # Staff before it runs, its refusal holding: then a tool Chief of Staff does not know
+        # yet is Claude's to judge (one that needs permission asks Chief of Staff, which
+        # refuses it); else it is refused as it is called (ClaudeWorker.decide).
+        "defers": "deferred" in facts.asked and DEFERRED_MARK not in happened,
     }

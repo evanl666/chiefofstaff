@@ -38,7 +38,8 @@ from uuid import uuid4
 import claude_standin
 import pytest
 import scripted_model
-from conftest import CODEX_COMMAND, REAL_CLAUDE, fake_claude, fake_codex
+from agent_paths import without_agents
+from conftest import CODEX_COMMAND, REAL_CLAUDE, Harness, fake_claude, fake_codex
 from copilot import define_tool
 from copilot.generated.rpc import (
     PermissionDecisionApproveOnce,
@@ -48,6 +49,7 @@ from copilot.generated.rpc import (
 from pydantic import BaseModel
 
 from chiefofstaff import backend_claude, settings_guard
+from chiefofstaff import runtime as runtime_module
 from chiefofstaff.backend import (
     CopilotBackend,
     SandboxPolicy,
@@ -60,12 +62,14 @@ from chiefofstaff.backend import (
     take_queued,
 )
 from chiefofstaff.backend_claude import ClaudeAgent, claude_backend
-from chiefofstaff.backend_codex import CodexAgent, CodexBackend
+from chiefofstaff.backend_codex import CodexAgent, CodexBackend, codex_refused
 from chiefofstaff.claude_check import Catcher
 from chiefofstaff.claude_check import texts as block_texts
 from chiefofstaff.codex_check import subagent_tools
 from chiefofstaff.delivery import queue_holds
+from chiefofstaff.models import Settings
 from chiefofstaff.policy import OWN_COPY
+from chiefofstaff.roles import WORKER
 from chiefofstaff.scripted import (
     CLAUDE_LIKE,
     CODEX_LIKE,
@@ -2857,7 +2861,113 @@ async def test_claudes_check_of_a_tested_version_finds_nothing_under_a_data_fold
     found = await backend.check(tmp_path / DATA_SPACE / "claude-check")
     assert found["ran"] is True, found
     assert (found["acting"], found["ask_first"]) == ("", ""), found
+    # A call its hook leaves to Claude's own permission check asks Chief of Staff first: a tool
+    # Chief of Staff does not know yet is Claude's to judge on this build (never the worker's).
+    assert found["defers"] is True, found
     assert {p.name for p in tmp_path.iterdir()} == before, "nothing beside its folders"
+
+
+def first_run_alone(tmp_path: Path, monkeypatch, agent: str) -> Harness:
+    """A first run of Chief of Staff on this computer where the real CLI of `agent` is the only
+    coding agent installed, asking first (its default for Chief of Staff's own sessions, chosen
+    for workers too): no Copilot, nor the other agent, on its PATH; that CLI first on it."""
+    others = frozenset({"copilot", "codex", "claude"} - {agent})
+    real = tmp_path / "real-agent"
+    real.mkdir()
+    (real / agent).symlink_to(str(CODEX_COMMAND if agent == "codex" else REAL_CLAUDE))
+    rest = without_agents(os.environ["PATH"], tmp_path / "bin", others)
+    monkeypatch.setenv("PATH", f"{real}{os.pathsep}{rest}")
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = runtime_module.default_backend
+    return harness
+
+
+async def the_whole_decision(harness: Harness, agent: str):
+    """The app's own decision on the agent's CLI, end to end: it starts, its version is one it
+    runs, its build's check on this computer ran and found nothing, the Router (which always
+    asks first) starts on it, and a worker that asks first may run there."""
+    runtime = await harness.connect()
+    try:
+        backend, _ = runtime.connection(agent)
+        said = (runtime.status, runtime.agent_status(agent), runtime.glanced.get(agent))
+        assert backend is not None, said
+        refuses = backend_claude.claude_refused if agent == "claude" else codex_refused
+        assert refuses(backend.cli_version) == ""
+        assert (backend.checked or {}).get("ran") is True, backend.checked
+        refused = runtime.agent_refused(agent)
+        assert (refused["acting"], refused["ask_first"]) == ("", ""), refused
+        assert runtime.status["state"] == "ready", runtime.status
+        assert runtime.agent(harness.router_id) == agent and not runtime.role_line("router")
+        asking = {"id": "", "role": WORKER, "slack": 0, "yolo": "off", "closed_at": None}
+        assert runtime.blocked_on(agent, asking | {"cwd": ""}) == ""
+        assert runtime.agent_status(agent)["status"] == "ready"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.codex
+async def test_the_codex_on_this_computer_runs_chief_of_staff_asking_first(tmp_path, monkeypatch):
+    """The nightly guard (compat.yml, on the newest Codex): the app's whole decision on the
+    Codex on this computer, as a first run where it is the only agent takes it, signed in with a
+    made-up API key, its model a stand-in on this machine (no model call). RC4 refused every
+    Codex from 0.168.0 on by its version though its check passed, and nothing said so: a Codex
+    that Chief of Staff would refuse now fails this the day it is released."""
+    if not REAL_CODEX:
+        pytest.skip("Set CHIEFOFSTAFF_TEST_CODEX=1 to check it on real Codex.")
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    model = scripted_model.Model()
+    # Its model, from a catalog on this machine; OpenAI's own provider (that of a user signed in
+    # with a key, which Codex says it is) pointed at the stand-in: nothing leaves this machine.
+    chosen = [s for s in model.arguments(tmp_path)[1::2] if s.startswith(("model=", "model_cat"))]
+    (home / ".codex" / "config.toml").write_text("\n".join(chosen) + "\n")
+    monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{model.server_address[1]}/v1")
+    signed = await asyncio.to_thread(
+        subprocess.run,
+        [CODEX_COMMAND, "login", "--with-api-key"], input="sk-contract-not-a-key\n", text=True,
+        capture_output=True, timeout=60, check=False,
+    )  # fmt: skip
+    assert signed.returncode == 0, signed.stderr[-500:]
+    try:
+        await the_whole_decision(first_run_alone(tmp_path, monkeypatch, "codex"), "codex")
+    finally:
+        model.close()
+
+
+@pytest.mark.claude
+async def test_the_claude_code_on_this_computer_runs_chief_of_staff_asking_first(
+    tmp_path, monkeypatch
+):
+    """The nightly guard (compat.yml, on the newest Claude Code): the app's whole decision on
+    the Claude Code on this computer, as a first run where it is the only agent takes it (its
+    check runs then), with a Claude configuration folder of its own, a made-up key and a
+    stand-in Messages API on this machine (no model call), every proxy pointing at a listener
+    that must stay unused. A Claude Code that Chief of Staff would refuse fails this the day it
+    is released (RC4 would have refused 2.2.0 by its version alone)."""
+    if not REAL_CLAUDE_RUN or not REAL_CLAUDE:
+        pytest.skip("Set CHIEFOFSTAFF_TEST_CLAUDE=1 (with claude installed) to check it.")
+    model, catcher = claude_standin.Model(), Catcher()
+    for name in [*CLAUDE_PROVIDERS, *(k for k in os.environ if k.startswith(("AWS_", "GOOGLE_")))]:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "claude-config").mkdir()
+    (tmp_path / "claude-config" / ".claude.json").write_text("{}\n")  # Set up.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-contract-not-a-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", model.url)
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, catcher.url)
+        monkeypatch.setenv(name.lower(), catcher.url)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    try:
+        await the_whole_decision(first_run_alone(tmp_path, monkeypatch, "claude"), "claude")
+    finally:
+        model.close()
+        catcher.close()
+    assert catcher.seen == [], "nothing left this machine"
 
 
 @pytest.mark.codex

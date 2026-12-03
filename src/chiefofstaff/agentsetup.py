@@ -573,10 +573,11 @@ class Setups:
         return await self.begin(run, argv, Path.home(), environment(name), failed="The installer")
 
     async def update(self, name: str) -> dict:
-        """Update an agent older than the versions tested with its own updater (`copilot
-        update`, `codex update`, `claude update`), which the page showed, word for word, and the
-        owner said yes to: it changes that agent for every use of it here. Then it is looked at
-        again: its row says Ready, or why not."""
+        """Update an agent older than the versions tested, or whose build's check on this
+        computer kept Chief of Staff off it, with its own updater (`copilot update`, `codex
+        update`, `claude update`), which the page showed, word for word, and the owner said yes
+        to: it changes that agent for every use of it here. Then it is looked at again (a new
+        build is checked before its workers run): its row says Ready, or why not."""
         self.check(name)
         command = self.command(name)
         if sys.platform == "win32":
@@ -886,8 +887,9 @@ class Setups:
             return
         ready = await self.ready_now(name)
         status = self.runtime.agent_status(name)
-        if status.get("update"):
-            run.finish("failed", f"Still not a version tested: {status.get('said', '')}".strip())
+        if fix := status.get("update"):
+            words = "Still can't run" if fix.get("check") else "Still not a version tested"
+            run.finish("failed", f"{words}: {status.get('said', '')}".strip())
             return
         if ready:
             await self.ready_here(run)

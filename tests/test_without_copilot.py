@@ -141,6 +141,83 @@ async def test_a_first_run_with_only_codex_ready_runs_everything_there(tmp_path,
         await runtime.stop()
 
 
+@pytest.mark.parametrize("version", ["0.173.0", "0.180.0"])
+async def test_a_first_run_with_only_a_newer_codex_asks_first_there(
+    tmp_path, codex_installed, monkeypatch, version
+):
+    """Bug (RC4): with Codex 0.168.0 or later as the only agent (npm's latest was 0.173.0),
+    Ask first was refused by the version alone though the check of that build passed, so the
+    Router, the Watchdog and every worker that asks first waited for good. Its check decides:
+    everything runs there, asking first."""
+    monkeypatch.setenv("FAKE_CODEX_VERSION", version)
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = not_installed([])
+    runtime = await harness.connect()
+    try:
+        assert runtime.status["state"] == "ready", runtime.status
+        router = harness.router_id
+        assert runtime.agent(router) == "codex"
+        looked = await runtime.look_for_agents()
+        assert not any(view["line"] for view in looked["roles"])
+        (row,) = [entry for entry in looked["agents"] if entry["name"] == "codex"]
+        newer = "newer than the versions tested; checked on this computer"
+        assert row.get("version_note", "") == ("" if version == "0.173.0" else newer)
+        worker = await spawned(runtime, harness)
+        assert runtime.agent(worker) == "codex"
+        assert runtime.agent_options(harness.store.session(worker))["ask_first"] is True
+        await until(lambda: harness.store.session(worker)["status"] in {"idle", "done"}, 30)
+        assert ("assistant", "done") in harness.kinds(worker)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_codex_that_cant_run_chief_of_staff_says_one_thing_everywhere(
+    tmp_path, codex_installed, monkeypatch
+):
+    """RC4's Home said "none of them is ready yet" beside "Codex · Ready" while its only agent's
+    check kept the Router off it. What keeps it is now its status, the same on Home's card, in
+    Settings and in the @ list, with the one thing to do: here Update (its check found a
+    command that ran without asking)."""
+    monkeypatch.setenv("FAKE_CODEX_UNASKED", "shell")
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = not_installed([])
+    runtime = await harness.connect()
+    try:
+        assert runtime.status["state"] == "error" and runtime.status["setup"], runtime.status
+        status = runtime.agent_status("codex")
+        assert status["status"] == "problem", status
+        assert "did not ask first for a command" in status["said"]
+        assert "`codex update`" in status["said"]
+        assert status["update"] == {"command": "codex update", "then": "", "check": True}
+        shown = {entry["name"]: entry for entry in runtime.snapshot()["agents_status"]}
+        assert shown["codex"]["status"] == "problem", "Home's card"
+        assert (await runtime.look_for_agent("codex"))["status"] == "problem", "Settings"
+        roles = (await runtime.look_for_agents())["roles"]
+        router = next(view for view in roles if view["role"] == "router")
+        assert router["waits"] and router["line"].startswith("Waits for Codex: ")
+    finally:
+        await runtime.stop()
+
+
+async def test_a_codex_whose_check_could_not_run_yet_is_not_said_ready(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Its check could not run yet (a machine busy with other work): its status says so, and
+    that it is tried again by itself, not Ready."""
+    monkeypatch.setenv("FAKE_CODEX_FAILS_ON", "Move the file")
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await runtime.connect_agent("codex")
+        status = runtime.agent_status("codex")
+        assert status["status"] == "unchecked", status
+        assert "could not run (The model is overloaded.)" in status["said"]
+        assert status["said"].endswith("It's tried again by itself.")
+    finally:
+        await runtime.stop()
+
+
 async def test_copilot_signed_out_at_a_start_runs_on_codex_and_back_without_a_restart(
     tmp_path, codex_installed
 ):
@@ -209,6 +286,67 @@ async def test_codex_only_native_update_keeps_the_router_and_sends_the_new_worke
         assert checked == ["0.167.2", "0.167.3"]
         assert runtime.states.handle(harness.router_id) is router and not runtime.copilot_ready()
         assert len([m for m in harness.store.messages(worker) if m["kind"] == "report"]) == 1
+    finally:
+        await runtime.stop()
+
+
+async def test_codex_only_a_refused_new_build_leaves_live_sessions_on_their_checked_build(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Codex updates under a running Router and a worker that asks first, and the new build
+    fails its check: their processes, still on the build that passed, take their next turns;
+    the Router is not moved; only a process started on the new build is refused, saying why."""
+    from chiefofstaff.backend_codex import CodexAgent
+
+    refused = "The new Codex build ran a command without asking first."
+
+    async def check(self, folder):
+        found = {"ran": True, "acting": "", "ask_first": ""}
+        return found | ({"ask_first": refused} if self.cli_version == "0.167.3" else {})
+
+    monkeypatch.setattr(CodexAgent, "check", check)
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = runtime_module.default_backend
+    runtime = await harness.connect()
+    try:
+        router = harness.router_id
+        router_handle = runtime.states.handle(router)
+        assert router_handle is not None and runtime.agent(router) == "codex"
+        made = await call_tool(
+            runtime, "spawn_worker", router, title="Count", instructions="Report done: 7.",
+            why_new="test",
+        )  # fmt: skip
+        result = json.loads(made.text_result_for_llm)
+        worker = result["session_id"]
+        await until(lambda: runtime.tasks.get(result["task_id"])["status"] == "review", 30)
+        worker_handle = runtime.states.handle(worker)
+        assert worker_handle is not None and runtime.agent(worker) == "codex"
+
+        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.167.3")
+        await runtime.glance_agent("codex")  # Sees the new build: checked, refused.
+        await settle(runtime)
+        backend, _ = runtime.connection("codex")
+        assert backend.cli_version == "0.167.3" and backend.ask_first_refused == refused
+
+        assert runtime.agent_block(harness.store.session(router)) == ""
+        assert runtime.agent_block(harness.store.session(worker)) == ""
+        await runtime.owner_send(router, "Reply with just: present")
+        await until(lambda: ("assistant", "present") in harness.kinds(router), 30)
+        await runtime.owner_send(worker, "Reply with just: here")
+        await until(lambda: ("assistant", "here") in harness.kinds(worker), 30)
+        assert runtime.states.handle(router) is router_handle
+        assert runtime.states.handle(worker) is worker_handle
+        assert runtime.agent(router) == "codex" and not runtime.role_line("router")
+
+        # A new worker would start a process on the new build: refused, saying why.
+        later = await call_tool(
+            runtime, "spawn_worker", router, title="Next", instructions="Report done: 8.",
+            why_new="test",
+        )  # fmt: skip
+        assert later.result_type == "failure" and refused in later.text_result_for_llm, later
     finally:
         await runtime.stop()
 

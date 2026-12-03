@@ -2177,11 +2177,16 @@ adds them on a day with some.
 
 **What each needs** (macOS or Linux):
 
-- **Codex:** the Codex CLI 0.167.2 or later, signed in (`codex login`). Nothing of Codex runs where
+- **Codex:** the Codex CLI 0.167.2 or later, signed in (`codex login`); an older one says how to
+  update it (`codex update`, or `npm install -g @openai/codex@latest`). There is no newest: a
+  version newer than those tested with this release (up to 0.173.0) runs once its check on your
+  computer (below) passes, and Settings says *newer than the versions tested; checked on this
+  computer* beside it. Nothing of Codex runs where
   it was never set up (no `~/.codex` or `CODEX_HOME`): a run would make that folder. Home's
   first-run card runs only `codex --version` and `codex login status`; Settings → *Agents &
   models* starts Codex to read its models and limits (without its plugin sync).
-- **Claude:** Claude Code 2.1.322 or later, signed in by running `claude` in a terminal; the SDK it
+- **Claude:** Claude Code 2.1.322 or later (an older one says to run `claude update`), with no
+  newest, as for Codex (tested up to 2.1.335), signed in by running `claude` in a terminal; the SDK it
   needs is set up by itself (above). Home's first-run card runs only `claude --version`, and
   `claude auth status` where Claude was set up. Claude workers use whatever your `claude` is
   signed in with (a Claude plan, an API key, Amazon Bedrock, Google Cloud, Foundry or a gateway),
@@ -2195,14 +2200,25 @@ adds them on a day with some.
   stops mid-turn, that spend isn't known: a worker with a limit waits for *Go on* (or *Retry*);
   without one, it is recorded as unknown in *Usage*.
 - **Ask first:** every command, edit and MCP call asks Chief of Staff, which answers as for a
-  Copilot worker, on versions its check (on this machine, without a model, before the first
-  worker) showed doing so: Codex before 0.168, Claude from 2.1.322. Claude Code's check takes a
+  Copilot worker, on every version whose check (on this machine, without a model, before the
+  first worker) showed doing so; a version's number never refuses it. Each new build is checked
+  once, as Codex or Claude Code updates. Claude Code's check takes a
   few minutes: the Router's line says *Checking Claude Code once before its first worker (a few
   minutes)* meanwhile. A check that couldn't finish is retried by itself. On Codex, its subagents are off for such a worker (ChatGPT's apps for every
   worker), and your own Codex rules and `PermissionRequest` hooks can allow what the checks would
   refuse; on Claude, your own Claude hooks are off for it (one could approve what was refused),
-  said in its tooltip. On a version not shown to ask first, workers act on their own and their
-  **⋯** says why. Codex takes up a switch to *Ask first* only in a new process: a worker at work
+  said in its tooltip. Only a check that found an action running without asking refuses *Ask
+  first* on that build: workers then act on their own, their **⋯** says why, and the agent's row
+  (and Home's card, where nothing else can run Chief of Staff) says what the check found, with
+  *Update*. Something a newer CLI asks that Chief of Staff doesn't know yet is declined for that
+  one action, never the whole worker: Codex's request is answered no, and the worker and its
+  timeline are told; on Claude Code, a tool Chief of Staff doesn't know yet is Claude's own to
+  judge where the check showed Claude asking Chief of Staff about what needs permission (one that
+  only reads, or that your own Claude permission rules allow, runs; one that asks is refused, said
+  once in the timeline), else it is refused as it
+  is called. When Codex or Claude Code updates while Chief of Staff runs, the Router and workers
+  already running keep their checked build; new processes use the new build once it is checked.
+  Codex takes up a switch to *Ask first* only in a new process: a worker at work
   stops, and *Go on* continues asking first.
 - **Sandbox:** off, commands run as you, as for Copilot. **Claude** workers run in Claude's own
   sandbox, set as Chief of Staff's is for Copilot (writes only in its folders, your secrets

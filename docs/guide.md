@@ -424,6 +424,9 @@ One agent is enough, any of them.
 workers may use it. Settings → Agents & models has a row per agent with its status (*Ready*,
 *Sign in needed*, *At its limit · resets …*), a meter of its plan's limits, *Sign in* (the agent's
 own sign-in, in your browser) and *Use*; an agent older than the versions tested offers *Update*.
+A newer version than Chief of Staff was tested with works as soon as Chief of Staff's own check of
+it on your computer passes (a few seconds for Codex, a few minutes for Claude Code, without any
+model call); its row says so beside the version.
 Claude workers need Anthropic's Agent SDK for Python, which Chief of Staff installs itself when
 you turn Claude on (usually under a minute).
 

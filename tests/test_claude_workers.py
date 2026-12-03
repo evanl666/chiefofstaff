@@ -327,6 +327,35 @@ async def test_the_check_is_kept_by_the_binary_it_checked(tmp_path, claude_on_pa
         await runtime.stop()
 
 
+@pytest.mark.parametrize("version", ["2.2.0", "3.0.0"])
+async def test_a_newer_claude_code_whose_check_passed_runs_the_router_and_asks_first(
+    tmp_path, claude_on_path, monkeypatch, version
+):
+    """Bug (RC4): from Claude Code 2.2.0 on, Ask first was refused by the version alone though
+    the check of that build passed: with Claude the only agent, the Router (which always asks
+    first) and every worker that asks first would wait for good. Its check decides."""
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = default_backend
+    runtime = await harness.connect()
+    try:
+        router = harness.router_id
+        assert runtime.ready() and runtime.agent(router) == "claude", runtime.status
+        assert not runtime.role_line("router")
+        result = await spawn_on(harness, runtime, title="Count", instructions="Report done: 7.")
+        await until(lambda: runtime.tasks.get(result["task_id"])["status"] == "review", 30)
+        worker = harness.store.session(result["session_id"])
+        assert runtime.agent(worker["id"]) == "claude"
+        assert runtime.agent_options(worker)["ask_first"] is True
+        entry = await runtime.look_for_agent("claude")
+        assert entry["version_note"] == "newer than the versions tested; checked on this computer"
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("passes", [True, False], ids=["qualified", "refused"])
 async def test_native_update_before_the_first_worker_rechecks_without_resending(
     tmp_path, claude_on_path, monkeypatch, passes
@@ -377,6 +406,62 @@ async def test_native_update_before_the_first_worker_rechecks_without_resending(
             assert runtime.tasks.get(task_id)["status"] == "failed"
             assert any(refused in m["text"] for m in messages if m["kind"] == "error")
             assert harness.store.agent_spent(worker) == 0
+            # The Router's own process is still the build that passed: it goes on there.
+            await runtime.owner_send(router, "Reply with just: present")
+            await until(lambda: ("assistant", "present") in harness.kinds(router))
+            assert runtime.states.handle(router) is router_handle
+            assert runtime.agent(router) == "claude" and not runtime.role_line("router")
+    finally:
+        await runtime.stop()
+
+
+async def test_a_refused_new_claude_build_leaves_live_sessions_on_their_checked_build(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Claude Code updates under a running Router and a worker that asks first, and the new
+    build fails its check: their processes, still on the build that passed, take their next
+    turns; only a process started on the new build is refused, saying why."""
+    monkeypatch.setenv(
+        "PATH", without_agents(os.environ["PATH"], tmp_path / "bin", frozenset({"copilot"}))
+    )
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    refused = "The new Claude build ran a command without asking first."
+
+    async def check(self, folder):
+        return PASSED | ({"ask_first": refused} if self.cli_version == "2.1.335" else {})
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    harness = Harness(tmp_path / "data", Settings(worker_yolo=False))
+    harness.runtime.backend_factory = default_backend
+    runtime = await harness.connect()
+    try:
+        router = harness.router_id
+        router_handle = runtime.states.handle(router)
+        result = await spawn_on(harness, runtime, title="Count", instructions="Report done: 7.")
+        worker = result["session_id"]
+        await until(lambda: runtime.tasks.get(result["task_id"])["status"] == "review", 30)
+        worker_handle = runtime.states.handle(worker)
+        assert worker_handle is not None and runtime.agent(worker) == "claude"
+
+        monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.335")
+        await runtime.glance_agent("claude")  # Sees the new build: checked, refused.
+        await settle(runtime)
+        backend, _ = runtime.connection("claude")
+        assert backend.cli_version == "2.1.335" and backend.ask_first_refused == refused
+
+        assert runtime.agent_block(harness.store.session(router)) == ""
+        assert runtime.agent_block(harness.store.session(worker)) == ""
+        await runtime.owner_send(router, "Reply with just: present")
+        await until(lambda: ("assistant", "present") in harness.kinds(router))
+        await runtime.owner_send(worker, "Reply with just: here")
+        await until(lambda: ("assistant", "here") in harness.kinds(worker), 30)
+        assert runtime.states.handle(router) is router_handle
+        assert runtime.states.handle(worker) is worker_handle
+        assert runtime.agent(router) == "claude" and not runtime.role_line("router")
+
+        # A new worker would start a process on the new build: refused, saying why.
+        later = await spawn_on(harness, runtime, title="Next", instructions="Report done: 8.")
+        assert not isinstance(later, dict) and refused in later.text_result_for_llm, later
     finally:
         await runtime.stop()
 

@@ -19,15 +19,36 @@
 - **Start with just Codex or Claude Code on macOS and Linux.** If your only agent needs sign-in,
   Home offers that first rather than asking you to install Copilot. Claude sign-in works before
   its optional Agent SDK is installed; Chief of Staff sets that up after you sign in.
+- **New Codex and Claude Code releases no longer lock you out.** Codex 0.168.0 and later (npm's
+  newest was 0.173.0) were refused for *Ask first* by their version number alone, even when
+  Chief of Staff's own check of that build on your computer passed. With Codex as your only
+  agent, the Router never started: Home said *none of them is ready yet* beside *Codex · Ready*,
+  and you couldn't type. Claude Code 2.2.0 would have done the same. Now any version from the
+  oldest supported one runs as its own check on your computer finds, and Settings notes a version
+  newer than the ones tested. Only a check that finds an action running without asking refuses
+  *Ask first*, and it says what it found and how to update. A version older than supported says
+  how to update (`codex update`, `claude update`).
+- **Something new in Codex or Claude Code is declined one action at a time.** A request a newer
+  Codex sends that Chief of Staff doesn't know yet is answered no for that action; the worker is
+  told why and its timeline says so once. On Claude Code, a tool Chief of Staff doesn't know yet
+  runs when Claude itself lets it run without asking (one that only reads), and is refused when
+  Claude asks about it, where the check showed Claude asking Chief of Staff first.
+- **Home and Settings agree.** When your only agent is installed and signed in but can't run Chief
+  of Staff yet, Home says so and why, with one thing to do (*Update*, or wait while its check
+  runs again), and Settings shows the same on its row.
 - If Claude Code or Codex updates while Chief of Staff is open, a new worker checks the new
   build before sending its task. If the check passes, it starts without needing the request
-  again. Sessions already running stay on their checked build.
+  again. The Router and workers already running stay on their checked build, and keep taking
+  messages even when the new build fails its check (they stopped before); only new processes
+  wait for a build that passes.
 - On Home or in a worker's **⋯** menu, *Conversation width* can widen the chat or fill the
   available space. This browser remembers the choice.
 - **Update and restart** now updates a `uv tool` install pinned to an exact release. It installs
   the version shown in the sidebar instead of restarting on the old version with the same notice.
-- The daily compatibility workflow now also runs the app's checks against the newest Codex
-  and Claude Code CLIs on macOS and Linux, using local test responses without accounts.
+- The daily compatibility workflow now also runs the app's whole decision against the newest
+  Codex and Claude Code CLIs on macOS and Linux, as a first run with that CLI alone makes it: its
+  version, its check, and the Router asking first on it. It uses local test responses without
+  accounts, and a release Chief of Staff would refuse turns it red the same day.
 
 ## 0.1.65 (2026-12-02)
 

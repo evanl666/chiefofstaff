@@ -561,6 +561,36 @@ async def test_a_tool_chief_of_staff_does_not_know_runs_only_for_a_worker_acting
         assert "doesn't know Claude's FutureTool tool yet" in done.error.message
 
 
+@pytest.mark.parametrize("tool", ["FutureTool", "ReportFindings"])
+async def test_a_tool_chief_of_staff_does_not_know_is_claudes_to_judge_where_it_asks_first(
+    agent, tmp_path, tool
+):
+    """On a build whose check showed Claude asking Chief of Staff about a call its hook left to
+    Claude (`defers`), a tool Chief of Staff does not know yet is Claude's own to judge for a
+    worker that asks first (the owner's decision, 0.1.66: per action, never the worker): one
+    Claude runs as only reading runs (ReportFindings, 2.1.322's); one Claude asks about is
+    refused, the turn told why and the owner shown it once."""
+    agent.checked = {"ran": True, "acting": "", "ask_first": "", "defers": True}
+    session = await agent.create_session(
+        session_id="9" * 32, name="t", **options(tmp_path, ask_first=True)
+    )
+    turn = Turn(session)
+    for _ in range(2):
+        await session.send(f"Use Claude's {tool} tool, then reply with just: ok")
+        await turn.ended()
+    done = turn.of("tool.execution_complete")
+    notices = [data.text for data in turn.of("agent.notice")]
+    if tool == "ReportFindings":
+        assert [found.success for found in done] == [True, True] and not notices
+        return
+    assert [found.success for found in done] == [False, False]
+    assert "doesn't know Claude's FutureTool tool yet" in done[0].error.message
+    assert notices == [
+        "Claude Code asked to use its FutureTool tool, which Chief of Staff doesn't know yet: "
+        "refused, as this worker asks first."
+    ], "said once"
+
+
 async def test_a_question_for_the_owner_is_their_card_and_its_answer_reaches_claude(
     agent, tmp_path
 ):
@@ -693,6 +723,34 @@ async def test_a_claude_that_cannot_run_says_why(tmp_path, monkeypatch, env, pro
         await claude_backend(command, folder=tmp_path / "agent").start()
     with pytest.raises(RuntimeError, match=problem.replace("(", r"\(").replace(")", r"\)")):
         await backend_claude.look(command)
+
+
+@pytest.mark.parametrize(
+    ("version", "runs"),
+    [
+        ("2.1.321", False),
+        ("2.1.322-beta.1", False),
+        ("2.1.322", True),
+        ("2.1.335", True),
+        ("2.2.0-beta.1", True),
+        ("2.2.0", True),
+        ("3.0.0", True),
+        ("", False),
+    ],
+)
+def test_only_a_claude_code_older_than_supported_is_refused_by_its_version(version, runs):
+    """Bug (RC4): Ask first was refused from Claude Code 2.2.0 on by the version alone, whatever
+    the check of that build found. A minimum only, which says how to update; Ask first is the
+    check's on this machine."""
+    assert (backend_claude.claude_refused(version) == "") is runs
+    passed = {"ran": True, "ask_first": "", "acting": ""}
+    if runs:
+        assert backend_claude.ask_first_refusal(passed) == ""
+        assert backend_claude.ask_first_refusal(passed | {"ask_first": "No."}) == "No."
+        noted = backend_claude.version_note(version, passed)
+        assert bool(noted) is not backend_claude.tested(version)
+    else:
+        assert "`claude update`" in backend_claude.claude_refused(version)
 
 
 async def test_without_its_extra_claude_says_so_without_a_command_to_run(tmp_path, monkeypatch):
@@ -1391,6 +1449,7 @@ async def test_the_check_of_a_claude_that_keeps_the_contract_finds_nothing(
         "sandbox": "",
         "tools_upfront": True,
         "agents": ["Explore", "Plan", "claude", "general-purpose", "statusline-setup"],
+        "defers": True,
     }
     assert not (tmp_path / "check").exists(), "its folder goes"
 

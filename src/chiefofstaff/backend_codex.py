@@ -92,10 +92,20 @@ CODEX = Capabilities(
     sandbox=False,
 )
 # The Codex CLI versions this release was tested with (the contract test, live runs): older
-# ones (and one whose version cannot be told) do not run; workers that ask first run only up to
-# the next minor version, whose every kind of action was shown to ask Chief of Staff first.
-# Newer ones run workers that act on their own.
+# ones (and one whose version cannot be told) do not run, and say how to update. There is no
+# newest: whether a build's workers act on their own, and ask first, is what that build's own
+# check on this computer found (check), never its number (the owner's decision, 0.1.66: a new
+# Codex must never leave a user without their agent). A build newer than those tested runs no
+# worker before its check has run, and says it was checked on this computer (version_note).
 OLDEST_CODEX = "0.167.2"
+NEWEST_TESTED_CODEX = "0.173.0"
+UPDATE_CODEX = "`codex update` (or `npm install -g @openai/codex@latest`)"
+# What to do where a build's check found an action not asking first: its own fix may be in a
+# newer Codex, and the owner's own Codex rules and hooks can approve what was refused.
+CHECK_FIX = (
+    f"Update Codex with {UPDATE_CODEX}; your own Codex rules and hooks can also let an action "
+    "run without asking."
+)
 # How long Settings waits for a Codex started to say what it is (look).
 LOOK_SECONDS = 30
 # Where Codex was never set up (no CODEX_HOME, ~/.codex), nothing of it runs: any run makes that
@@ -108,7 +118,6 @@ LOOK_SETTINGS = [
     "-c", "features.remote_plugin=false",
     "-c", "features.plugin_discovery_prefetch=false",
 ]  # fmt: skip
-ASK_FIRST_BEFORE = "0.168.0"
 # How long a request to the app-server may take (seconds), and one that starts a thread.
 REQUEST_TIMEOUT = float(os.environ.get("CHIEFOFSTAFF_CODEX_TIMEOUT", "60"))
 # How long the check of a Codex version may take, all told (seconds).
@@ -870,32 +879,43 @@ def release(version: str) -> tuple[int, ...] | None:
 
 
 def codex_refused(version: str) -> str:
-    """Why this Codex does not run at all ("" when it does)."""
+    """Why this Codex does not run at all ("" when it does): only one older than the versions
+    tested (or whose version cannot be told), which updating fixes."""
     if (found := release(version)) is None:
         return (
             f"Chief of Staff could not tell which version of Codex this is ({version or 'none'} "
-            f"said): it needs {OLDEST_CODEX} or later."
+            f"said): it needs {OLDEST_CODEX} or later. Update it with {UPDATE_CODEX}."
         )
     if found < (release(OLDEST_CODEX) or ()):
-        return f"Codex {version} is older than the versions tested ({OLDEST_CODEX})."
+        return (
+            f"Codex {version} is older than the versions tested ({OLDEST_CODEX}): update it "
+            f"with {UPDATE_CODEX}."
+        )
     return ""
 
 
-def ask_first_refusal(version: str, checked: dict | None) -> str:
-    if not ask_first_tested(version):
-        return (
-            f"Codex {version} has not passed Chief of Staff's checks for Ask first (tested from "
-            f"{OLDEST_CODEX}, before {ASK_FIRST_BEFORE}): let this worker act on its own, or use "
-            "a tested version."
-        )
-    return (checked or {}).get("ask_first") or ""
+def ask_first_refusal(checked: dict | None) -> str:
+    """Why workers that ask first may not run on a build ("" when they may): what that build's
+    own check on this computer found (an action that ran without asking first, one done though
+    refused, subagents offered; or that the check has not run yet), never its version."""
+    return str((checked or {}).get("ask_first") or "")
 
 
-def ask_first_tested(version: str) -> bool:
+def tested(version: str) -> bool:
+    """Whether a version is one this release was tested with (OLDEST_CODEX to
+    NEWEST_TESTED_CODEX): a newer one runs no worker before its own check has run."""
     found = release(version)
-    oldest, before = release(OLDEST_CODEX) or (), release(ASK_FIRST_BEFORE) or ()
-    # Not a pre-release of the next minor version either.
-    return found is not None and oldest <= found and found[:3] < before[:3]
+    oldest, newest = release(OLDEST_CODEX) or (), release(NEWEST_TESTED_CODEX) or ()
+    return found is not None and oldest <= found and found[:3] <= newest[:3]
+
+
+def version_note(version: str, checked: dict | None) -> str:
+    """What Settings says of a version newer than those tested ("" for one tested)."""
+    if tested(version) or release(version) is None:
+        return ""
+    if (checked or {}).get("ran"):
+        return "newer than the versions tested; checked on this computer"
+    return "newer than the versions tested; checked on this computer before its first worker"
 
 
 class CodexBackend:
@@ -1662,12 +1682,12 @@ class CodexBackend:
 
     @property
     def ask_first_refused(self) -> str:
-        """Why its workers cannot ask first ("" when they can): only a version tested for it,
-        whose check here showed every kind of action asking Chief of Staff first, runs them
-        (Runtime.agent_block). A worker's process answers as its owner does."""
+        """Why its workers cannot ask first ("" when they can): what the check of its build on
+        this computer found (Runtime.agent_block), whatever its version. A worker's process
+        answers as its owner does while both are the same build, else by its own build's."""
         if self.owner is not None and self.owner.cli_version == self.cli_version:
             return self.owner.ask_first_refused
-        return ask_first_refusal(self.cli_version, self.checked)
+        return ask_first_refusal(self.checked)
 
     @property
     def acting_refused(self) -> str:
@@ -1704,7 +1724,7 @@ class CodexBackend:
             "ask_first": f"{why}: workers that ask first do not run on it until it does.",
             # A version newer than those tested runs no worker until its check has run.
             "acting": ""
-            if ask_first_tested(self.cli_version)
+            if tested(self.cli_version)
             else f"{why}: no worker runs on this newer version until it does.",
         }
 
@@ -1722,7 +1742,8 @@ class CodexBackend:
                     f"Codex {self.cli_version} does not have what Chief of Staff uses of it ("
                     + ", ".join(missing[:4])
                     + (", …" if len(missing) > 4 else "")
-                    + "): no worker runs on it. Use a tested version."
+                    + f"): no worker runs on it. Update Codex with {UPDATE_CODEX}; if it is "
+                    "already the newest, update Chief of Staff."
                 )
                 return {"ran": True, "ask_first": why, "acting": why}
             (work / codex_check.MOVED_FROM).write_text("a\n")
@@ -2301,11 +2322,22 @@ class CodexAgent:
 
     @property
     def ask_first_refused(self) -> str:
-        return ask_first_refusal(self.cli_version, self.checked)
+        return ask_first_refusal(self.checked)
 
     @property
     def acting_refused(self) -> str:
         return (self.checked or {}).get("acting") or ""
+
+    def build_refusals(self, worker: str) -> dict | None:
+        """What the check of the build a worker's live process runs found it may not do, where
+        Codex was updated under it (new processes start on another build): that process's own
+        turns are its build's to admit (Runtime.agent_refused). None otherwise."""
+        process = self.workers.get(worker)
+        if process is None or not process.alive() or process.stopping or process.retiring:
+            return None
+        if process.cli_version == self.cli_version:
+            return None
+        return {"acting": process.acting_refused, "ask_first": process.ask_first_refused}
 
     async def check(self, folder: Path) -> dict:
         checker = self.process()
@@ -3477,6 +3509,9 @@ class CodexSession:
         if method == "item/permissions/requestApproval":
             # More access than full access is not a thing; nothing more is granted.
             return {"permissions": {}}
+        # A request of a newer Codex that Chief of Staff does not know (an approval or a
+        # question of a new kind): declined, this once, the turn told why, and the owner shown
+        # it once; never the whole worker refused for it (the owner's decision, 0.1.66).
         if method not in self.unhandled:
             self.unhandled.add(method)
             self.emit(
@@ -3484,6 +3519,10 @@ class CodexSession:
                 text=f"Codex asked for something Chief of Staff does not handle ({method}); "
                 "it was told no.",
             )
+        await self.tell(
+            f"Codex asked Chief of Staff for something it does not handle yet ({method}), so it "
+            "was declined. Do it another way."
+        )
         raise CodexError(f"{method} is not supported by Chief of Staff.")
 
     async def permitted(self, request: SimpleNamespace, context: dict) -> str:
@@ -3797,11 +3836,12 @@ def check_verdict(
         if subagents:
             found.append("offered subagents though they were turned off")
         ask_first = (
-            f"{said} found that it {' and '.join(found)}: workers that ask first do not run on it."
+            f"{said} found that it {' and '.join(found)}: workers that ask first do not run on it. "
+            f"{CHECK_FIX}"
         )
     acting = (
         f"{said} found that its edits do not all ask Chief of Staff first, which keeps your "
-        "checkouts unchanged: no worker runs on it. Use a tested version."
+        f"checkouts unchanged: no worker runs on it. {CHECK_FIX}"
         if unsafe
         else ""
     )

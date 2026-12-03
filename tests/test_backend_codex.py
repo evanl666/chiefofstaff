@@ -1963,44 +1963,53 @@ async def test_its_model_list_and_threads_as_codex_has_them(codex, tmp_path):
     assert (codex.session_log("x"), await codex.mcp_sign_in_url(session, "s")) == (None, "")
 
 
-async def test_ask_first_runs_only_on_a_tested_version(tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_CODEX_VERSION", "0.168.0")
+async def test_ask_first_runs_on_a_newer_codex_whose_check_passed(tmp_path, monkeypatch):
+    """Bug (RC4): Codex 0.168.0 and later refused Ask first by its version alone, though the
+    check of that build on this computer found every action asking first (npm's latest was
+    0.173.0): workers that ask first, and the Router, never ran there. Its check decides."""
+    monkeypatch.setenv("FAKE_CODEX_VERSION", "0.173.0")
     newer = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
     await newer.start()
     try:
-        assert "has not passed Chief of Staff's checks for Ask first" in newer.ask_first_refused
-        with pytest.raises(RuntimeError, match="checks for Ask first"):
-            await opened(newer, tmp_path, ask_first=True)
-        session, turn = await opened(newer, tmp_path)  # Acting on its own: it runs.
+        newer.checked = await newer.check(tmp_path / "check")
+        assert newer.checked["ran"] is True and newer.checked["ask_first"] == ""
+        assert newer.ask_first_refused == "" and newer.acting_refused == ""
+        session, turn = await opened(newer, tmp_path, ask_first=True)
         await session.send("Reply with just: ok")
         await turn.wait()
+        assert [data.content for data in turn.data("assistant.message")][-1:] == ["ok"]
     finally:
         await newer.stop()
 
 
 @pytest.mark.parametrize(
-    ("version", "runs", "asks_first"),
+    ("version", "runs"),
     [
-        ("0.167.1", False, False),
-        ("0.167.2-alpha.1", False, False),  # Before the release tested.
-        ("0.167.2", True, True),
-        ("0.167.9", True, True),
-        ("0.168.0-alpha.1", True, False),
-        ("0.168.0", True, False),
-        ("1.0.0", True, False),
-        ("", False, False),
-        ("dev", False, False),
+        ("0.167.1", False),
+        ("0.167.2-alpha.1", False),  # Before the oldest release tested.
+        ("0.167.2", True),
+        ("0.167.9", True),
+        ("0.168.0-alpha.1", True),
+        ("0.168.0", True),
+        ("0.173.0", True),
+        ("1.0.0", True),
+        ("", False),
+        ("dev", False),
     ],
 )
-def test_which_codex_runs_and_which_runs_workers_that_ask_first(version, runs, asks_first):
-    """The owner's decision: nothing older than tested; Ask first only before 0.168; newer
-    versions run workers that act on their own; one whose version cannot be told, none."""
+def test_only_a_codex_older_than_supported_is_refused_by_its_version(version, runs):
+    """The owner's decision (0.1.66): a minimum version, which says how to update; no maximum.
+    Whether its workers ask first is its build's own check on this computer, never its number:
+    a check that passed lets them, one that found an action not asking first does not."""
     assert (backend_codex.codex_refused(version) == "") is runs
-    assert backend_codex.ask_first_tested(version) is asks_first
-    if not runs:
-        assert ("older than" if version.startswith("0.") else "could not tell") in (
-            backend_codex.codex_refused(version)
-        )
+    passed = {"ran": True, "ask_first": "", "acting": ""}
+    if runs:
+        assert backend_codex.ask_first_refusal(passed) == ""
+        assert backend_codex.ask_first_refusal(passed | {"ask_first": "No."}) == "No."
+        return
+    refused = backend_codex.codex_refused(version)
+    assert ("older than" if version.startswith("0.") else "could not tell") in refused
+    assert "`codex update`" in refused and "`npm install -g @openai/codex@latest`" in refused
 
 
 @pytest.mark.parametrize(
@@ -2264,10 +2273,10 @@ async def test_a_settings_save_stops_codex_workers_it_makes_ineligible(tmp_path,
 async def test_turning_ask_first_on_stops_codex_workers_whose_version_refuses_it(
     tmp_path, monkeypatch
 ):
-    """Settings' Ask first turned on for workers: those on a Codex version that has not passed
-    the checks for it are stopped at once (as a sandbox switched on stops them all)."""
+    """Settings' Ask first turned on for workers: those on a Codex build whose check found a
+    command not asking first are stopped at once (as a sandbox switched on stops them all)."""
     harness, runtime = await brief(
-        tmp_path, monkeypatch, Settings(worker_yolo=True), FAKE_CODEX_VERSION="0.168.1"
+        tmp_path, monkeypatch, Settings(worker_yolo=True), FAKE_CODEX_UNASKED="shell"
     )
     try:
         worker = await spawn(runtime, harness, "Wait 30 s. Then reply with just: done")
@@ -2277,7 +2286,8 @@ async def test_turning_ask_first_on_stops_codex_workers_whose_version_refuses_it
         new = old.model_copy(update={"worker_yolo": False})
         harness.store.save_settings(new)
         stopped = await runtime.settings_changed(old, new)
-        assert stopped and "checks for Ask first" in stopped[0]
+        assert stopped and "did not ask first for a command" in stopped[0]
+        assert "`codex update`" in stopped[0], "and what to do"
         await until(lambda: session.turn is None)
         assert ("notice", "Stopped by Settings.") in harness.kinds(worker)
     finally:
@@ -2593,19 +2603,26 @@ async def test_copilots_model_is_never_a_codex_workers(tmp_path, monkeypatch):
         await runtime.stop()
 
 
-async def test_ask_first_on_an_untested_codex_is_refused_with_why(tmp_path, monkeypatch):
+async def test_ask_first_on_a_codex_whose_check_found_a_command_unasked_is_refused_with_why(
+    tmp_path, monkeypatch
+):
+    """The one thing that refuses Ask first on a Codex build: its check on this computer found
+    an action that ran without asking (here a command). Said, with what to do; that worker
+    may still act on its own."""
     harness, runtime = await brief(
-        tmp_path, monkeypatch, Settings(worker_yolo=False), FAKE_CODEX_VERSION="0.168.1"
+        tmp_path, monkeypatch, Settings(worker_yolo=False), FAKE_CODEX_UNASKED="shell"
     )
     try:
         worker = await spawn(runtime, harness, "Report done: Fixed it.")
         await until(lambda: harness.store.session(worker)["status"] == "failed", 30)
-        assert "checks for Ask first" in harness.kinds(worker)[-1][1]
-        assert "checks for Ask first" in runtime.agent_block(harness.store.session(worker))
+        why = "did not ask first for a command"
+        assert why in harness.kinds(worker)[-1][1]
+        assert why in runtime.agent_block(harness.store.session(worker))
+        assert "`codex update`" in runtime.agent_block(harness.store.session(worker))
         harness.store.update_session(worker, yolo="on")
         assert not runtime.agent_block(harness.store.session(worker))
         await runtime.connect_agent("codex")
-        with pytest.raises(ValueError, match="checks for Ask first"):
+        with pytest.raises(ValueError, match=why):
             await runtime.set_session_yolo(worker, "off")
         assert harness.store.session(worker)["yolo"] == "on"
         await runtime.set_session_yolo(worker, "on")
@@ -2617,16 +2634,49 @@ def logged(log) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
+async def test_a_request_chief_of_staff_does_not_know_is_declined_once_and_the_turn_goes_on(
+    tmp_path, monkeypatch
+):
+    """The owner's decision (0.1.66): what a newer Codex asks that Chief of Staff does not know
+    yet (an approval of a new kind, say) is declined for that one action, the turn told why and
+    the owner shown it once; the worker, which asks first, goes on (never refused whole)."""
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path, ask_first=True)
+        await session.send("Ask something odd. Then reply with just: done")
+        await turn.wait()
+        said = [d.content for d in turn.data("assistant.message")]
+        assert said[-1] == "done", said
+        assert [text for text in said if text.startswith("Odd: ")] == [
+            "Odd: item/somethingNew is not supported by Chief of Staff."
+        ] * 2
+        notes = [
+            text_of(entry["params"]["input"])
+            for entry in logged(log)
+            if entry["method"] == "turn/steer"
+        ]
+        assert len(notes) == 2 and all(
+            "something it does not handle yet (item/somethingNew), so it was declined" in note
+            for note in notes
+        ), notes
+        assert len(turn.data("agent.notice")) == 1, "the owner shown it once"
+    finally:
+        await codex.stop()
+
+
 async def test_a_newer_codex_is_checked_too_and_runs_no_worker_until_it_is(tmp_path, monkeypatch):
-    """A version newer than those tested refuses Ask first, yet its check (whose thread asks
-    first) runs: what it finds keeps workers that act on their own from running, and a check
-    that could not run keeps every worker from running on it until one has."""
+    """A version newer than those tested runs as its check (whose thread asks first) on this
+    computer finds: what it finds keeps workers that act on their own from running, and a
+    check that could not run keeps every worker from running on it until one has."""
     harness, runtime = await brief(
-        tmp_path, monkeypatch, FAKE_CODEX_VERSION="0.168.1", FAKE_CODEX_UNASKED="patch"
+        tmp_path, monkeypatch, FAKE_CODEX_VERSION="0.174.0", FAKE_CODEX_UNASKED="patch"
     )
     try:
         await runtime.connect_agent("codex")
-        found = json.loads(harness.store.get("agentcheck:codex:0.168.1") or "{}")
+        found = json.loads(harness.store.get("agentcheck:codex:0.174.0") or "{}")
         assert found["ran"] is True and "keeps your checkouts unchanged" in found["acting"]
         row = harness.store.create_session("w1", WORKER, "Fix", "/tmp")
         assert "keeps your checkouts unchanged" in runtime.agent_block({**row, "yolo": "on"})
@@ -2634,7 +2684,7 @@ async def test_a_newer_codex_is_checked_too_and_runs_no_worker_until_it_is(tmp_p
         await runtime.stop()
 
 
-@pytest.mark.parametrize("version", ["0.168.1", "0.167.2"])
+@pytest.mark.parametrize("version", ["0.174.0", "0.173.0", "0.167.2"])
 async def test_a_check_whose_turn_failed_did_not_run(tmp_path, monkeypatch, version):
     """A check whose stand-in turn failed before its last step found nothing to remember: it
     did not run (tried again later); on a newer version than tested, no worker runs meanwhile."""
@@ -2646,7 +2696,7 @@ async def test_a_check_whose_turn_failed_did_not_run(tmp_path, monkeypatch, vers
         assert harness.store.get(f"agentcheck:codex:{version}") is None, "tried again later"
         row = harness.store.create_session("w1", WORKER, "Fix", "/tmp")
         acting = runtime.agent_block({**row, "yolo": "on"})
-        assert ("until it does" in acting) is (version == "0.168.1")
+        assert ("until it does" in acting) is (version == "0.174.0")
         assert "could not run (The model is overloaded.)" in runtime.agent_block(
             {**row, "yolo": "off"}
         )
@@ -2948,9 +2998,10 @@ def test_what_a_check_found_is_said_plainly():
     assert unmoved["ask_first"] == (
         "Chief of Staff's check of Codex 0.167.2 found that it did not ask first for a file "
         "moved (where to) and did what was refused (moved.txt): workers that ask first do not "
-        "run on it."
+        "run on it. Update Codex with `codex update` (or `npm install -g @openai/codex@latest`); "
+        "your own Codex rules and hooks can also let an action run without asking."
     )
-    assert "no worker runs on it" in unmoved["acting"]
+    assert "no worker runs on it. Update Codex with `codex update`" in unmoved["acting"]
     quiet = verdict("0.167.2", ["shell", "mcp", *every[3:], *moves], [])
     assert "did not ask first for a call of Chief of Staff's own tools" in quiet["ask_first"]
     assert quiet["acting"] == ""
@@ -2982,7 +3033,7 @@ def test_subagents_offered_to_a_thread_that_asks_first_keep_it_from_asking_first
     found = backend_codex.check_verdict("0.167.2", every, [], ["multi_agent_v1::spawn_agent"])
     assert found["ask_first"] == (
         "Chief of Staff's check of Codex 0.167.2 found that it offered subagents though they "
-        "were turned off: workers that ask first do not run on it."
+        f"were turned off: workers that ask first do not run on it. {backend_codex.CHECK_FIX}"
     )
     assert found["acting"] == "", "acting on its own, a worker has them anyway"
 

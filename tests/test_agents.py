@@ -583,7 +583,8 @@ async def test_when_the_default_agent_cannot_run_a_new_worker_starts_on_copilot_
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
         assert notices == [
             "Started on Copilot: Codex could not start: Codex 0.160.0 is older than the versions "
-            "tested (0.167.2)."
+            "tested (0.167.2): update it with `codex update` (or `npm install -g "
+            "@openai/codex@latest`)."
         ]
     finally:
         await runtime.stop()
@@ -987,8 +988,10 @@ async def test_ask_first_on_a_codex_worker_asks_its_agent_first(
     harness, runtime, worker, _ = await codex_worker(tmp_path)
     try:
         await runtime.disconnect_agent("codex")
-        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.168.1")
-        with pytest.raises(ValueError, match="has not passed Chief of Staff's checks for Ask"):
+        # A build whose check finds a command not asking first (checked as it starts again).
+        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.174.0")
+        monkeypatch.setenv("FAKE_CODEX_UNASKED", "shell")
+        with pytest.raises(ValueError, match="did not ask first for a command"):
             await runtime.set_session_yolo(worker, "off")
         assert runtime.view(harness.store.session(worker))["ask_first_refused"]
     finally:

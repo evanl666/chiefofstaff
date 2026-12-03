@@ -97,8 +97,13 @@ Codex and Claude Code are off until you allow one. For their workers:
 - **The same checks.** Every edit and command asks Chief of Staff first (Codex's approvals,
   Claude's `PreToolUse` hook), so the floor and your read-only checkouts hold as for Copilot.
   Your own Codex rules and `PermissionRequest` hooks can let a command through first. Chief of
-  Staff checks once per agent version, on this machine and without a model, that each kind of
-  action really asks it; a version that fails runs no worker that relies on it.
+  Staff checks each agent build once, on this machine and without a model, that each kind of
+  action really asks it; a build that fails runs no worker that relies on it. A version's number
+  alone never refuses it. What a newer build asks that Chief of Staff doesn't know yet is
+  declined for that one action: a Codex request is answered no; a Claude tool Chief of Staff
+  doesn't know is left to Claude's own permission check, where the check showed that asking
+  Chief of Staff first (one that needs permission is refused; one Claude runs without asking,
+  as only reading or as your own Claude permission rules allow, runs), else refused.
 - **Claude Code's sandbox** is set from the same policy (writes only in its folders, protected
   paths read-only, the network as Settings says), only on a version whose check showed it
   holding. A sandboxed Claude worker doesn't start where your, a project's or managed settings

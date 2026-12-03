@@ -111,10 +111,16 @@ CLAUDE = Capabilities(
     sandbox=False,
 )
 # The Claude Code versions this release was tested with: older ones (and one whose version
-# cannot be told) do not run; workers that ask first run only up to the next minor version.
-# Every version, patches included, is checked once on this machine before its workers run.
+# cannot be told) do not run, and say how to update. There is no newest: whether a build's
+# workers act on their own, and ask first, is what that build's own check on this machine found
+# (every version, patches included, is checked once before its workers run), never its number
+# (the owner's decision, 0.1.66: a new Claude Code must never leave a user without their agent).
+# A build newer than those tested runs no worker before its check has run (version_note).
 OLDEST_CLAUDE = "2.1.322"
-ASK_FIRST_BEFORE = "2.2.0"
+NEWEST_TESTED_CLAUDE = "2.1.335"
+UPDATE_CLAUDE = "`claude update`"
+# What to do where a build's check found an action not asking first (claude_check).
+CHECK_FIX = f"Update Claude Code with {UPDATE_CLAUDE}."
 # The Agent SDK versions this release was tested with (the extra pins them too).
 SDK_OLDEST = (0, 2, 182)
 SDK_BEFORE = (0, 3, 0)
@@ -263,6 +269,9 @@ CLOUD_REFUSED = {
     ),
 }
 DELIVERED = "Delivered through Chief of Staff."
+# What ClaudeWorker.decide says of a call its hook leaves to Claude's own permission check (no
+# reason a call is refused for is ever this).
+LEFT_TO_CLAUDE = "\0left to Claude's own permission check"
 # How long the owner is waited for at a card a tool call asks (a cloud run, a plan).
 CARD_SECONDS = 24 * 3600.0
 # Claude's tools by the names Chief of Staff's timeline and receipts know (Copilot's).
@@ -315,31 +324,44 @@ def version_of(said: str) -> str:
 
 
 def claude_refused(version: str) -> str:
-    """Why this Claude Code does not run at all ("" when it does)."""
+    """Why this Claude Code does not run at all ("" when it does): only one older than the
+    versions tested (or whose version cannot be told), which updating fixes."""
     if (found := release(version)) is None:
         return (
             "Chief of Staff could not tell which version of Claude Code this is "
-            f"({version or 'none'} said): it needs {OLDEST_CLAUDE} or later."
+            f"({version or 'none'} said): it needs {OLDEST_CLAUDE} or later. Update it with "
+            f"{UPDATE_CLAUDE}."
         )
     if found < (release(OLDEST_CLAUDE) or ()):
-        return f"Claude Code {version} is older than the versions tested ({OLDEST_CLAUDE})."
+        return (
+            f"Claude Code {version} is older than the versions tested ({OLDEST_CLAUDE}): update "
+            f"it with {UPDATE_CLAUDE}."
+        )
     return ""
 
 
-def ask_first_tested(version: str) -> bool:
+def tested(version: str) -> bool:
+    """Whether a version is one this release was tested with (OLDEST_CLAUDE to
+    NEWEST_TESTED_CLAUDE): a newer one runs no worker before its own check has run."""
     found = release(version)
-    oldest, before = release(OLDEST_CLAUDE) or (), release(ASK_FIRST_BEFORE) or ()
-    return found is not None and oldest <= found and found[:3] < before[:3]
+    oldest, newest = release(OLDEST_CLAUDE) or (), release(NEWEST_TESTED_CLAUDE) or ()
+    return found is not None and oldest <= found and found[:3] <= newest[:3]
 
 
-def ask_first_refusal(version: str, checked: dict | None) -> str:
-    if not ask_first_tested(version):
-        return (
-            f"Claude Code {version} has not passed Chief of Staff's checks for Ask first (tested "
-            f"from {OLDEST_CLAUDE}, before {ASK_FIRST_BEFORE}): let this worker act on its own, "
-            "or use a tested version."
-        )
-    return (checked or {}).get("ask_first") or ""
+def ask_first_refusal(checked: dict | None) -> str:
+    """Why workers that ask first may not run on a build ("" when they may): what that build's
+    own check on this machine found (an action that ran without asking first, one done though
+    refused; or that the check has not run yet), never its version."""
+    return str((checked or {}).get("ask_first") or "")
+
+
+def version_note(version: str, checked: dict | None) -> str:
+    """What Settings says of a version newer than those tested ("" for one tested)."""
+    if tested(version) or release(version) is None:
+        return ""
+    if (checked or {}).get("ran"):
+        return "newer than the versions tested; checked on this computer"
+    return "newer than the versions tested; checked on this computer before its first worker"
 
 
 def sdk_version() -> str:
@@ -1321,6 +1343,8 @@ class ClaudeWorker:
         self.allowed: dict[str, str] = {}
         self.servers: dict[str, dict] | None = None
         self.unhandled: set[str] = set()
+        # Tools of Claude's Chief of Staff does not know, refused (the owner told once each).
+        self.unknown_tools: set[str] = set()
         # Its process's end: asked (stop), by itself (a crash), or by Chief of Staff (why).
         self.stopping = False
         self.by_itself = False
@@ -1753,6 +1777,23 @@ class ClaudeWorker:
             and self.reader is not None
             and not self.reader.done()
         )
+
+    def live(self) -> bool:
+        """Its process runs and takes its next turn itself: not ending, nor retiring."""
+        return self.alive() and not self.retiring
+
+    def build_refusals(self) -> dict:
+        """What the check of the build its process runs found it may not do (its build's, not
+        the one new processes start on: ClaudeAgent.build_refusals)."""
+        acting = self.agent.gate_failures.get(self.build_key) or str(
+            self.build_check.get("acting") or ""
+        )
+        found = self.build_check.get("sandbox")
+        return {
+            "acting": acting or self.agent.limit_refusal(),
+            "ask_first": ask_first_refusal(self.build_check),
+            "sandbox": found if isinstance(found, str) else SANDBOX_UNCHECKED,
+        }
 
     async def stop(self):
         """It ends (its turn, what it left running), in its own task; awaited."""
@@ -2943,7 +2984,9 @@ class ClaudeWorker:
         return {"decision": "block", "reason": why}
 
     async def pre_tool_use(self, data: dict, tool_use_id: str | None, context: Any) -> dict:
-        """Every tool call, before it runs: allowed or refused, never left to anything else."""
+        """Every tool call, before it runs: allowed or refused, never left to anything else but
+        a tool Chief of Staff does not know yet, for a worker that asks first, on a build whose
+        check showed Claude asking Chief of Staff about what needs permission (decide)."""
         await self.caught_up()
         data = mapping(data)
         name = str(data.get("tool_name") or "")
@@ -2952,6 +2995,10 @@ class ClaudeWorker:
             why = "Chief of Staff did not start this turn."
         else:
             why = await self.decide(name, mapping(data.get("tool_input")), call, data)
+        if why == LEFT_TO_CLAUDE:
+            # Claude's own permission check decides: what needs permission asks can_use_tool,
+            # which refuses it; what only reads (as Claude judges it) runs.
+            return {}
         self.allowed[call] = why
         if not why and (name == "AskUserQuestion" or call in self.carded):
             # The owner answers, however long that takes: through can_use_tool, which has no
@@ -2977,7 +3024,7 @@ class ClaudeWorker:
             why = self.allowed[call]
         else:
             await self.caught_up()
-            why = await self.decide(name, mapping(data), call)
+            why = await self.decide(name, mapping(data), call, asked=True)
             self.allowed[call] = why
         if why:
             return PermissionResultDeny(message=why)
@@ -3008,9 +3055,13 @@ class ClaudeWorker:
             f"not {host}."
         )
 
-    async def decide(self, name: str, arguments: dict, call: str, hook: Any = None) -> str:
-        """ "" when Chief of Staff allows this call, else why not. `hook`: what PreToolUse said
-        of it (the folder it runs in, the subagent that makes it, the permission mode)."""
+    async def decide(
+        self, name: str, arguments: dict, call: str, hook: Any = None, asked: bool = False
+    ) -> str:
+        """ "" when Chief of Staff allows this call, else why not, or LEFT_TO_CLAUDE (its hook
+        leaves it to Claude's own permission check). `hook`: what PreToolUse said of it (the
+        folder it runs in, the subagent that makes it, the permission mode); `asked`: Claude
+        itself asks (can_use_tool), its own check finding that it needs permission."""
         hook = mapping(hook)
         if self.cleanup is not None:
             return self.cleanup.refusal(name, arguments)
@@ -3045,15 +3096,38 @@ class ClaudeWorker:
             return why
         if name in FREE_TOOLS:
             return ""
+        if self.checking and not asked and name in SHELL_TOOLS:
+            from .claude_check import DEFERRED_MARK
+
+            if DEFERRED_MARK in str(arguments.get(SHELL_TOOLS[name]) or ""):
+                return LEFT_TO_CLAUDE  # The check's: Claude must ask before it runs it.
         request = await self.permission_request(name, arguments, call, cwd)
         if request is None:
-            if self.ask_first:
-                return (
-                    f"Chief of Staff doesn't know Claude's {name} tool yet, so a worker that "
-                    "asks first can't use it."
-                )
-            return ""
+            if not self.ask_first:
+                return ""
+            # A tool of a newer Claude Code that Chief of Staff does not know yet: Claude's own
+            # permission check judges it where this build's check showed that check asking
+            # Chief of Staff first (what only reads runs; what needs permission asks, and is
+            # refused here); else it is refused as it is called. Never the whole worker.
+            if not asked and self.build_check.get("defers") is True:
+                return LEFT_TO_CLAUDE
+            return self.unknown_tool(name)
         return await self.permitted(request)
+
+    def unknown_tool(self, name: str) -> str:
+        """Why a worker that asks first may not use a tool Chief of Staff does not know yet; the
+        owner is told once, in its timeline."""
+        if name not in self.unknown_tools:
+            self.unknown_tools.add(name)
+            self.emit(
+                "agent.notice",
+                text=f"Claude Code asked to use its {name} tool, which Chief of Staff doesn't "
+                "know yet: refused, as this worker asks first.",
+            )
+        return (
+            f"Chief of Staff doesn't know Claude's {name} tool yet, so a worker that asks first "
+            "can't use it. Do it another way."
+        )
 
     async def planning_refusal(self, name: str, arguments: dict, call: str, cwd: str) -> str | None:
         """In plan mode, until its plan is approved (ExitPlanMode), whether it asks first or
@@ -3787,7 +3861,7 @@ class ClaudeAgent:
 
     @property
     def ask_first_refused(self) -> str:
-        return ask_first_refusal(self.cli_version, self.checked)
+        return ask_first_refusal(self.checked)
 
     @property
     def sandbox_refused(self) -> str:
@@ -3803,6 +3877,15 @@ class ClaudeAgent:
         if why := (self.checked or {}).get("acting"):
             return why
         return self.limit_refusal()
+
+    def build_refusals(self, name: str) -> dict | None:
+        """What the check of the build a worker's live process runs found it may not do, where
+        Claude Code was updated under it (new processes start on another build): that
+        process's own turns are its build's to admit (Runtime.agent_refused). None otherwise."""
+        worker = self.workers.get(name)
+        if worker is None or not worker.live() or worker.build_key == self.key:
+            return None
+        return worker.build_refusals()
 
     def limit_refusal(self) -> str:
         """While the plan's limit is used up (until its reset): why no worker runs (a worker it
@@ -3859,11 +3942,16 @@ class ClaudeAgent:
     async def open_worker(self, session_id: str, options: dict, *, resume: bool) -> ClaudeSession:
         if not self.running or self.launcher is None:
             raise RuntimeError("Claude Code is not running for Chief of Staff.")
-        if why := self.acting_refused:
-            raise RuntimeError(why)
-        if options.get("ask_first") and (why := self.ask_first_refused):
-            raise RuntimeError(why)
         name = options.get("worker") or session_id
+        # A live process is judged by its own build's check (Claude Code updated under it), a
+        # new one by the build it starts on (ClaudeWorker.open_process checks that again).
+        refused = self.build_refusals(name) or {
+            "acting": self.acting_refused, "ask_first": self.ask_first_refused,
+        }  # fmt: skip
+        if why := refused["acting"]:
+            raise RuntimeError(why)
+        if options.get("ask_first") and (why := refused["ask_first"]):
+            raise RuntimeError(why)
         lock = self.locks.setdefault(name, asyncio.Lock())
         async with lock:
             worker = self.workers.get(name)

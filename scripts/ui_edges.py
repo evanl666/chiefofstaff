@@ -11746,8 +11746,10 @@ async def agents_differences(runtime, browser, worker: str):
     """Where its agent works differently: the name's tooltip and description list it, a line
     each; Ask first, where its checks cannot run: disabled, with why."""
     why = (
-        "Codex 0.168.1 has not passed Chief of Staff's checks for Ask first (tested from "
-        "0.167.2, before 0.168.0): let this worker act on its own, or use a tested version."
+        "Chief of Staff's check of Codex 0.168.1 found that it did not ask first for a command: "
+        "workers that ask first do not run on it. Update Codex with `codex update` (or `npm "
+        "install -g @openai/codex@latest`); your own Codex rules and hooks can also let an "
+        "action run without asking."
     )
     notes = ["Commands it leaves running are not tracked", "Its subagents are off"]
     for scheme in ("light", "dark"):

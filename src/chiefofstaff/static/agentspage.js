@@ -682,7 +682,7 @@ function drawRow(name) {
   const signedIn = look?.state ? look.state.split(" · ").slice(1).join(" · ") : "";
   const pays = look?.pays || now.status?.pays || "";
   const parts = [
-    look?.version ? `Version ${look.version}` : "",
+    look?.version ? `Version ${look.version}${look.version_note ? ` (${look.version_note})` : ""}` : "",
     signedIn ? `${signedIn[0].toUpperCase()}${signedIn.slice(1)}` : "",
     pays,
   ].filter(Boolean);

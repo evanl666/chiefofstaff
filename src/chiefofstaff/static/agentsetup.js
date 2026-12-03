@@ -335,8 +335,11 @@ function consent(body, footer, status, kind) {
   if (kind === "update") {
     const command = status.update?.command;
     if (!command) return body.append(el("p", { text: `${title(status.name)} is up to date.` }));
+    // Too old, or this build didn't pass Chief of Staff's check on this computer (its row says
+    // what the check found): a newer build is checked before its workers run.
+    const why = status.update.check ? `${title(status.name)} didn't pass Chief of Staff's check on this computer.` : `${title(status.name)} is older than the versions Chief of Staff was tested with.`;
     body.append(
-      el("p", { text: `${title(status.name)} is older than the versions Chief of Staff was tested with. Chief of Staff runs its own updater for you, in your account:` }),
+      el("p", { text: `${why} Chief of Staff runs its own updater for you, in your account:` }),
       el("pre", { class: "setup-command" }, el("code", { text: command })),
       el("small", { class: "setup-note", text: `It updates ${title(status.name)} for everything on this computer that uses it.` }),
     );

@@ -2722,13 +2722,13 @@ class Runtime:
             return self.turned_off(agent)
         role = self.role_key(row)
         if role in PLACED_ROLES:
-            return self.role_block(role, agent, rechecked)
-        if role and (why := self.role_block(role, agent, rechecked)):
+            return self.role_block(role, agent, rechecked, row)
+        if role and (why := self.role_block(role, agent, rechecked, row)):
             return why
         if row["role"] != WORKER and not role:
             return f"Only your own workers run on {name}."
         unrun = rechecked and self.check_unrun(agent)
-        refused = {"sandbox": ""} if unrun else self.agent_refused(agent)
+        refused = {"sandbox": ""} if unrun else self.agent_refused(agent, row)
         sandbox = refused.get("sandbox", SANDBOX_UNPROVEN)
         # A worker that reads Slack runs on any agent (agents-anywhere.md 4): sandboxed where
         # its agent's sandbox passed Chief of Staff's checks (Copilot's, Claude's), asking first
@@ -2815,9 +2815,14 @@ class Runtime:
         if legacy and self.store.get(f"roleheld:{role}"):
             self.store.delete(f"roleheld:{role}")
 
-    def role_block(self, role: str, agent: str, rechecked: bool = False) -> str:
+    def role_block(
+        self, role: str, agent: str, rechecked: bool = False, row: dict | None = None
+    ) -> str:
         """Why a role can't run on that agent now ("" when it can, as far as is known before it
-        starts there); `rechecked`: but for its check that could not run (tried again first)."""
+        starts there); `rechecked`: but for its check that could not run (tried again first).
+        `row`: the role's session (else its open one): while its process still runs the build
+        it was checked on there (the agent updated under it), that build's check holds for it,
+        so it is not moved off a build that passed."""
         name = agents.display(agent)
         held = self.role_held(role, agent)
         if agent == COPILOT_AGENT:
@@ -2837,11 +2842,13 @@ class Runtime:
             return f"{name} stopped and could not start again."
         if (why := self.agent_failed.get(agent)) and not (entry.backend and entry.backend.alive()):
             return why
-        if unrun := self.check_unrun(agent):
+        row = row if row is not None else self.role_row(role)
+        own = self.live_build(agent, row) if row and self.agent(row["id"]) == agent else None
+        if own is None and (unrun := self.check_unrun(agent)):
             if not rechecked:
                 return f"{unrun}. It's tried again by itself."
         else:
-            refused = self.agent_refused(agent)
+            refused = self.agent_refused(agent, row if own is not None else None)
             if (
                 (why := refused.get("acting"))
                 and callable(limited := getattr(entry.backend, "limit_refusal", None))
@@ -3327,22 +3334,37 @@ class Runtime:
             return sandbox_widened("", trusted=False)
         return ""
 
-    def agent_refused(self, agent: str) -> dict:
+    def agent_refused(self, agent: str, row: dict | None = None) -> dict:
         """What the check of an agent's version found it may not do (acting on its own, Ask
         first): from its backend while it runs, else as it was last found (a worker may be
-        refused before any process of it starts; a new version is checked as it starts)."""
+        refused before any process of it starts; a new version is checked as it starts). `row`:
+        a session whose own process may still run the build it was checked on, the agent updated
+        under it: its turns are that build's to admit (live_build), never the new one's."""
         entry = self.agents.get(agent)
         if entry and entry.backend and getattr(entry.backend, "checked", None) is not None:
-            return {
+            found = {
                 "acting": getattr(entry.backend, "acting_refused", ""),
                 "ask_first": getattr(entry.backend, "ask_first_refused", ""),
                 "sandbox": getattr(entry.backend, "sandbox_refused", SANDBOX_UNPROVEN),
             }
+            return found | (self.live_build(agent, row) or {})
         try:
             found = json.loads(self.store.get(f"agentrefused:{agent}") or "{}")
         except ValueError:
             return {}
         return found if isinstance(found, dict) else {}
+
+    def live_build(self, agent: str, row: dict | None) -> dict | None:
+        """What the check of the build a session's live process runs found, where that is not
+        the build new processes of its agent start on (the agent updated under it): its own
+        turns go on as that build's check allows (bug: a refused new build stopped the Router
+        and workers still on the build that passed). None: no such process."""
+        entry = self.agents.get(agent)
+        refusals = getattr(entry.backend, "build_refusals", None) if entry else None
+        if not row or not row.get("id") or not callable(refusals):
+            return None
+        found = refusals(row["id"])
+        return found if isinstance(found, dict) else None
 
     async def new_worker_agent(self, named: str, slack: bool, picked: str = "") -> tuple[str, str]:
         """The agent a new worker of the owner's runs on, and what its timeline says of it: the
@@ -4607,7 +4629,8 @@ class Runtime:
         and another's whose version's check showed its sandbox holding (agent_refused)."""
         if self.on_copilot(row["id"]) if row.get("id") else True:
             return self.copilot_sandbox()
-        return self.agent_refused(self.agent(row["id"])).get("sandbox", SANDBOX_UNPROVEN) == ""
+        agent = self.agent(row["id"])
+        return self.agent_refused(agent, row).get("sandbox", SANDBOX_UNPROVEN) == ""
 
     def cache_plan(self, row: dict) -> caches.Plan:
         """A sandboxed worker's caches (caches.plan): what they add to its sandbox, and its
@@ -6933,6 +6956,10 @@ class Runtime:
             checked = {}
         signed = agents.SIGNED_IN.get(facts["account"], "signed in")
         entry |= {"version": facts["version"], "models": models}
+        if note := agents.version_note(
+            name, facts["version"], checked if isinstance(checked, dict) else None
+        ):
+            entry["version_note"] = note  # Newer than tested: runs all the same, checked here.
         if isinstance(checked, dict) and checked.get("acting"):
             entry["problem"] = checked["acting"]
         elif connection and connection.offline:
@@ -7118,6 +7145,8 @@ class Runtime:
             # Its plan's limit used up: until when (the page says it in its own time).
             pays = agents.pays(name, facts.get("account", ""), facts.get("key_env", ""))
             return entry | limited | ({"pays": pays} if pays else {})
+        if checked := self.check_status(name, backend):
+            return entry | checked
         return entry | {
             "status": agents.READY,
             "said": agents.STATUS_WORDS[agents.READY],
@@ -7127,6 +7156,39 @@ class Runtime:
             **({"key_env": facts["key_env"]} if facts.get("key_env") else {}),
             # Signing in again is the owner's to ask for (Settings: Sign in again).
             "ways": agentsetup.sign_in_methods(name),
+        }
+
+    def check_status(self, name: str, backend: Any) -> dict:
+        """An agent installed and signed in whose build's check on this computer keeps Chief of
+        Staff from using it, as its status says it, the same on Home's card, in Settings and
+        the @ list ({} when nothing does): its check not run yet (tried again by itself), or
+        what it found, with Update (its own updater). One that only keeps workers that ask
+        first off it counts where they are wanted: workers ask first, or one of Chief of
+        Staff's own sessions (which always do) is put on it."""
+        if backend is None or getattr(backend, "checked", None) is None:
+            return {}
+        refused = self.agent_refused(name)
+
+        def wanted() -> bool:
+            settings, roles = self.store.settings(), agents.roles(self.store)
+            return not settings.worker_yolo or name in roles.values()
+
+        if unrun := self.check_unrun(name):
+            if not (refused.get("acting") or wanted()):
+                return {}  # (Workers acting on their own run on a version tested meanwhile.)
+            return {"status": agents.UNCHECKED, "said": f"{unrun}. It's tried again by itself."}
+        why = refused.get("acting") or ""
+        limited = getattr(backend, "limit_refusal", None)
+        if why and callable(limited) and why == limited():
+            why = ""  # (Its plan's limit: said as such, limit_status.)
+        if not why and refused.get("ask_first") and wanted():
+            why = refused["ask_first"]
+        if not why:
+            return {}
+        return {
+            "status": agents.PROBLEM,
+            "said": why,
+            "update": agents.UPDATE_FIX[name] | {"check": True},
         }
 
     def copilot_status(self, on: bool) -> dict:

@@ -53,6 +53,9 @@ VERSION = (
 # MCP servers of the owner's that need their sign-in (each turn's init says "needs-auth").
 NEEDS_AUTH = list(filter(None, os.environ.get("FAKE_CLAUDE_NEEDS_AUTH", "").split(",")))
 UNASKED = set(filter(None, os.environ.get("FAKE_CLAUDE_UNASKED", "").split(",")))
+# Tools Claude's own permission check lets run without asking (it judges them to only read),
+# where a hook leaves the decision to it; any other it asks about (can_use_tool).
+READS_ONLY = frozenset({"ReportFindings", "Read", "Grep", "Glob"})
 MODELS = [
     {
         "value": "default",
@@ -996,7 +999,10 @@ class Fake:
                 )
             else:
                 specific = answer.get("hookSpecificOutput") or {}
-                decision = specific.get("permissionDecision") or "ask"
+                # No decision: Claude's own permission check, which lets what only reads run
+                # (ReportFindings, 2.1.322) and asks about the rest (can_use_tool).
+                plain = "ask" if name not in READS_ONLY else "allow"
+                decision = specific.get("permissionDecision") or plain
                 reason = specific.get("permissionDecisionReason") or ""
                 data = specific.get("updatedInput") or data
         if decision == "ask":

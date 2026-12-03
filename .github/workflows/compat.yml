@@ -1,5 +1,7 @@
 name: Coding agent compatibility
-# Codex and Claude Code: the same local checks the app makes before using a new CLI build.
+# Codex and Claude Code: daily, the app's whole decision on the newest CLI (its version, its
+# check on this computer, the Router asking first on it), as a first run where that CLI is the
+# only agent makes it, with a local model fixture: no account, no model call.
 # Daily, the newest Copilot CLI (npm) against Chief of Staff, before users get it: the CLI
 # updates itself every few days, and a new protocol (as 4 was, with 1.0.113) is what can stop
 # Chief of Staff. scripts/compat_probe.py starts it with the SDK Chief of Staff ships (and its
@@ -24,9 +26,13 @@ concurrency:
 
 jobs:
   native:
+    # The app's whole decision on the newest CLI, as a first run where it is the only agent takes
+    # it: its version runs, its check on this computer passes, the Router (which always asks
+    # first) starts on it and workers that ask first may run there. A release Chief of Staff
+    # would refuse turns this red the day it is out.
     name: Newest ${{ matrix.cli }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -35,10 +41,14 @@ jobs:
         include:
           - cli: codex
             package: "@openai/codex@latest"
-            test: test_codexs_check_of_a_tested_version_finds_nothing
+            tests: >-
+              test_codexs_check_of_a_tested_version_finds_nothing
+              test_the_codex_on_this_computer_runs_chief_of_staff_asking_first
           - cli: claude
             package: "@anthropic-ai/claude-code@latest"
-            test: test_claudes_check_of_a_tested_version_finds_nothing_under_a_data_folder_with_a_space
+            tests: >-
+              test_claudes_check_of_a_tested_version_finds_nothing_under_a_data_folder_with_a_space
+              test_the_claude_code_on_this_computer_runs_chief_of_staff_asking_first
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,24 +60,28 @@ jobs:
         with:
           python-version: "3.13"
       - run: uv sync --locked --extra dev
-      - name: Run the app's compatibility check on the real CLI with a local model fixture
+      - name: Run the app's whole decision on the real CLI with a local model fixture
         env:
           CLI: ${{ matrix.cli }}
           PACKAGE: ${{ matrix.package }}
-          TEST: ${{ matrix.test }}
+          TESTS: ${{ matrix.tests }}
           CHIEFOFSTAFF_TEST_CODEX: ${{ matrix.cli == 'codex' && '1' || '' }}
           CHIEFOFSTAFF_TEST_CLAUDE: ${{ matrix.cli == 'claude' && '1' || '' }}
         run: |
           npm install --global --prefix "$RUNNER_TEMP/native-agent" "$PACKAGE"
           export PATH="$RUNNER_TEMP/native-agent/bin:$PATH"
           "$RUNNER_TEMP/native-agent/bin/$CLI" --version
-          uv run --locked --extra dev pytest -q --timeout 360 --junitxml="$RUNNER_TEMP/contract.xml" "tests/test_backend_contract.py::$TEST"
-          python - "$RUNNER_TEMP/contract.xml" <<'PY'
+          read -r -a names <<< "$TESTS"
+          selected=()
+          for name in "${names[@]}"; do selected+=("tests/test_backend_contract.py::$name"); done
+          uv run --locked --extra dev pytest -q --timeout 360 --junitxml="$RUNNER_TEMP/contract.xml" "${selected[@]}"
+          python - "$RUNNER_TEMP/contract.xml" "${names[@]}" <<'PY'
           import sys
           from xml.etree import ElementTree
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          if len(cases) != 1 or cases[0].find("skipped") is not None:
-              sys.exit("The real CLI check did not run.")
+          ran = {case.get("name") for case in cases if case.find("skipped") is None}
+          if missing := sorted(set(sys.argv[2:]) - ran):
+              sys.exit(f"The real CLI checks did not all run: {missing}")
           PY
 
   compat:
