@@ -39,6 +39,7 @@ from .workspaces import (
     CommandRun,
     Scope,
     UnreadableError,
+    base_moved,
     base_of,
     changes,
     checkout_git,
@@ -1140,6 +1141,24 @@ class TaskActions:
             since = (runs[0]["started_at"] or "") if moved(then, later) else ""
             return json.loads(run["criteria"]), since
         return [], ""
+
+    async def base_moved_note(self, row: dict) -> str:
+        """For a message that asks a worker for more work: what its own checkouts lack of the
+        branches they started from, as those are now (workspaces.base_moved), and what it may
+        do about it; "" for nothing (or what can't be read). Live N1 (RC4: the Router's
+        follow-up went to a worker whose branch predates the owner's commit on main, which
+        couldn't reproduce what it broke) and R5-2 (RC5: the owner's own Follow up too)."""
+        said = []
+        for checkout in self.workspaces.checkouts(row):
+            with suppress(Exception):
+                if line := await base_moved(checkout):
+                    said.append(line)
+        if not said:
+            return ""
+        return (
+            f"{'; '.join(said)}. If what this asks is about those commits, your checkout doesn't "
+            "have them yet: bring them into your branch first, or say why not in your report."
+        )
 
     def criteria_before(self, task: dict) -> list[dict]:
         """Its earlier Done when criteria, oldest first, each as it was before it was said again
@@ -4809,6 +4828,11 @@ class TaskActions:
                 "owner wants it after all, and it is running again. Do it now with their "
                 "answer, and report.",
             )
+        if not (going_on or question or answers) and (
+            moved_base := await self.base_moved_note(self.store.session(row["id"]))
+        ):
+            # More asked of it, as the Router's message_session says it (live R5-2).
+            prompt += "\n\n" + wrap("system", "context", moved_base)
         try:
             asked = question or answers
             if decided and not asked:

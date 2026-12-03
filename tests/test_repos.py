@@ -7503,3 +7503,75 @@ async def test_a_follow_up_says_what_origin_has_that_its_branch_doesnt(tmp_path)
         f"origin/main has 1 commit your branch {info['branch']} doesn't have (origin/main is at "
         f"{tip[:7]}"
     ) in harness.session(worker).sent[-1], harness.session(worker).sent[-1]
+
+
+async def test_the_owners_own_follow_up_to_a_worker_whose_base_moved_on_tells_it(
+    tmp_path, git_repo
+):
+    """Live R5-2 (RC5, 2 of 2): the note came only with the Router's message_session; the
+    owner's own Follow up on the task card (POST /api/tasks/{id}/follow-up) went without it,
+    and its worker couldn't reproduce what the owner's newer commit on main broke (RC4 N1
+    again). Request changes says it too."""
+    commit(git_repo, "calc.py", "def add(a, b):\n    return a - b\n")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    info = await spawn(runtime, harness.router_id, title="Fix add", instructions="Fix add()",
+                       project=str(git_repo), isolate=True)  # fmt: skip
+    session, worker, task = harness.session(info["session_id"]), info["session_id"], info["task_id"]
+    started = run("git", "rev-parse", "HEAD", cwd=git_repo).strip()
+    await call_tool(runtime, "report", worker, status="done", summary="Fixed add().")
+    await settle(runtime)
+    commit(git_repo, "sub.py", "def sub(a, b):\n    return a + b\n")
+    tip = run("git", "rev-parse", "HEAD", cwd=git_repo).strip()
+    # Worded as the Router's message_session words it (one note for every path).
+    note = (
+        f"main has 1 commit your branch {info['branch']} doesn't have (main is at {tip[:7]}; "
+        f"your branch started from {started[:7]}). If what this asks is about those commits, "
+        "your checkout doesn't have them yet: bring them into your branch first, or say why not "
+        "in your report."
+    )
+
+    def sent(text):
+        [found] = [prompt for prompt in session.sent if text in prompt]
+        return found
+
+    await runtime.task_actions.follow_up(task, "The unit tests fail again (add and sub).")
+    await settle(runtime)
+    assert note in sent("fail again (add and sub)"), sent("fail again (add and sub)")
+    await call_tool(runtime, "report", worker, status="done", summary="Couldn't reproduce.")
+    await settle(runtime)
+    await runtime.task_actions.request_changes(task, "Please look at sub too.")
+    await settle(runtime)
+    assert note in sent("Please look at sub too."), sent("Please look at sub too.")
+
+
+async def test_the_owners_words_in_a_behind_workers_chat_tell_it(tmp_path, git_repo):
+    """As R5-2, written in the worker's own chat (or @ it on Home): the same note; not with an
+    answer to its question card, which asks nothing new."""
+    commit(git_repo, "calc.py", "def add(a, b):\n    return a - b\n")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    info = await spawn(runtime, harness.router_id, title="Fix add", instructions="Fix add()",
+                       project=str(git_repo), isolate=True)  # fmt: skip
+    session, worker = harness.session(info["session_id"]), info["session_id"]
+    await call_tool(runtime, "report", worker, status="done", summary="Fixed add().")
+    await settle(runtime)
+    commit(git_repo, "sub.py", "def sub(a, b):\n    return a + b\n")
+    tip = run("git", "rev-parse", "HEAD", cwd=git_repo).strip()
+    started = run("git", "rev-parse", "HEAD~1", cwd=git_repo).strip()
+    await runtime.owner_send(worker, "The unit tests fail again (add and sub).")
+    await settle(runtime)
+    [sent] = [prompt for prompt in session.sent if "fail again (add and sub)" in prompt]
+    assert (
+        f"main has 1 commit your branch {info['branch']} doesn't have (main is at {tip[:7]}; "
+        f"your branch started from {started[:7]}). If what this asks is about those commits, "
+        "your checkout doesn't have them yet: bring them into your branch first, or say why not "
+        "in your report."
+    ) in sent, sent
+    await call_tool(runtime, "report", worker, status="question", summary="Which sub: a - b?",
+                    options=["a - b", "b - a"])  # fmt: skip
+    await settle(runtime)
+    await runtime.owner_send(worker, "a - b")
+    await settle(runtime)
+    answered = [prompt for prompt in session.sent if "a - b\n" in prompt]
+    assert answered and all("doesn't have" not in prompt for prompt in answered), answered

@@ -428,13 +428,14 @@ decides explicitly; so does a new task for a worker given one in the last half h
 one more thing" is more of that task), unless the Router says why it's another. The timeline
 shows *New task … for …*, *Continued in …* or *Started … · new because …*.
 
-**A worker whose branch started before newer commits is told.** When the Router gives a new
-task or a follow-up to a worker with its own worktree, and the branch that worker started from
-(origin's default branch as last fetched, or your own checkout's branch for a repository with
-no origin) has commits since, the message says so: *main has 1 commit your branch … doesn't
-have (main is at ae58c6a; your branch started from 4f1c2d0)*. If the request is about those
-commits, the worker brings them into its branch first or explains in its report why it didn't.
-Chief of Staff doesn't fetch anything to check this.
+**A worker whose branch started before newer commits is told.** A worker with its own
+worktree may get more work: a new task or follow-up from the Router, or your own *Follow up*,
+*Request changes* or message in its chat (not an answer to its question card). If the branch it
+started from has commits since, the message says so: *main has 1 commit your branch … doesn't
+have (main is at ae58c6a; your branch started from 4f1c2d0)*. That branch is origin's default
+branch as last fetched, or your own checkout's branch for a repository with no origin. If the
+request is about those commits, the worker brings them into its branch first or explains in its
+report why it didn't. Chief of Staff doesn't fetch anything to check this.
 
 **A busy worker's new task starts at once.** When the worker that knows the subject is busy (two
 or more tasks open, or at work for twenty minutes straight) and a slot is free, its new task goes

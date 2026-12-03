@@ -66,7 +66,7 @@ from .tasks import ADOPTED, OPEN
 from .teams import ReadTeamThread
 from .watchdog import RESTART_PROMPT, last_instruction
 from .workers import router_message, router_note
-from .workspaces import base_moved, resolve_project
+from .workspaces import resolve_project
 
 if TYPE_CHECKING:
     from .runtime import Runtime
@@ -2845,16 +2845,6 @@ class Tools:
         ]
         return f" · new because {mid_sentence(why_new, names)}"
 
-    async def base_moved(self, row: dict) -> str:
-        """What a worker's own checkouts lack of the branches they started from, as those are
-        now (workspaces.base_moved), in a line; "" for nothing (or what can't be read)."""
-        said = []
-        for checkout in self.runtime.workspaces.checkouts(row):
-            with suppress(Exception):
-                if line := await base_moved(checkout):
-                    said.append(line)
-        return "; ".join(said)
-
     def report_language(self, caller: str, instructions: str) -> tuple[str, str]:
         """The language a new task reports in, and a note when its instructions are in another:
         that of the request it serves. The owner's (as they write to the Router) in a turn with
@@ -3270,15 +3260,12 @@ class Tools:
                 f"Your question to the owner ({asked}) stays open under Needs you: this message "
                 "does not answer it. Answer this by itself, and wait for the owner on that.",
             )
-        if params.task in {"new", "continue"} and (moved_base := await self.base_moved(target)):
+        if params.task in {"new", "continue"} and (
+            moved_base := await self.runtime.task_actions.base_moved_note(target)
+        ):
             # Its branch predates what the branch it started from has now (live N1: it ran the
             # tests on its branch and couldn't reproduce what the owner's new commit broke).
-            prompt += "\n\n" + wrap(
-                "system",
-                "context",
-                f"{moved_base}. If what this asks is about those commits, your checkout doesn't "
-                "have them yet: bring them into your branch first, or say why not in your report.",
-            )
+            prompt += "\n\n" + wrap("system", "context", moved_base)
         # Followed for the task this is about (a new one, or the one it continues).
         self.runtime.follow(
             target["id"], to_follow, task_id=task["id"] if task else "", asked=params.follow

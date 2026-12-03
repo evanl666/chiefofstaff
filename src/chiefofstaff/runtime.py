@@ -11889,6 +11889,15 @@ class Runtime:
         ]
         notes += [answers_question(question) for question in answered]
         notes += [question_stays(question) for question in kept]
+        if (
+            row["role"] == WORKER
+            and text.strip()
+            and not (answered or decided)
+            and (moved := await self.task_actions.base_moved_note(self.store.session(session_id)))
+        ):
+            # Its branch lacks newer commits of the branch it started from: said as the Router's
+            # message_session and the card's Follow up say it (live N1, R5-2).
+            notes.append(moved)
         if attachments:
             meta["attachments"] = self.save_attachments(attachments)
             paths = ", ".join(f"{a['path']} ({a['name']})" for a in meta["attachments"])

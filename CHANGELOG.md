@@ -112,6 +112,8 @@
   follow-up (*the tests fail again*) went to the worker that had fixed them before. Its branch
   predated your commit, so it couldn't reproduce the failure. The worker is now told which
   branch has commits its own branch doesn't have, and it can bring them in before it starts.
+  This works whether the follow-up comes from the Router, the task card's *Follow up* or
+  *Request changes*, or a message in the worker's chat.
 - **You can undo Accept.** The *Accepted.* message has *Undo*, and a result you accepted has
   *Reopen* in its **⋯** menu. The result waits for your *Accept* again, on Home and in its
   worker's chat, as with *Undo* under *Handled for you*. It can't be undone once a task that
