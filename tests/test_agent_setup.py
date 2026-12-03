@@ -423,6 +423,32 @@ def test_an_npm_installed_cli_under_a_version_manager_is_found_with_its_node(
     assert said.stdout.strip() == "2.1.335 (Claude Code)"
 
 
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "Library/Application Support/fnm/node-versions/v22.22.0/installation/bin",
+        ".local/share/fnm/aliases/default/bin",
+        ".volta/bin",
+        ".asdf/shims",
+        ".local/share/mise/shims",
+        ".bun/bin",
+        "Library/pnpm",
+    ],
+)
+def test_a_cli_a_node_version_manager_installed_is_found(
+    tmp_path, monkeypatch, agents_where_installers_put, folder
+):
+    """fnm, Volta, asdf, mise, bun and pnpm keep what `npm install -g` (or they) installed in
+    folders of their own, which only a terminal's PATH has: found there."""
+    home, _ = agents_where_installers_put
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    stand_in_node(home / folder)
+    node_script(home / folder, "codex", "codex-cli 0.173.0")
+    assert agentsetup.find_agents(["codex"]) == [str(home / folder)]
+    said = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=True)
+    assert said.stdout.strip() == "codex-cli 0.173.0"
+
+
 async def test_an_agent_installed_twice_runs_the_tested_install_whatever_comes_first(
     tmp_path, codex_installed, agents_where_installers_put, monkeypatch, quick
 ):
