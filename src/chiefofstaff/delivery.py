@@ -1030,16 +1030,24 @@ class Delivery:
                     self.store.set(f"goingon:{about}", "1")
         if tracked:
             self.check_echo_later(session_id, session, marker["digest"])
-        if row["role"] == WORKER and (state.echoes or self.runtime.backend_echoes(session_id)):
+        # Where what it had not been sent before begins (unsee sends it again from there): not
+        # at a failed turn's messages it gives again (give_again), older, with another turn's
+        # between them; those go again by themselves once nothing waits to show them (again).
+        first_new = next((m["id"] for m in pending if m["id"] > mark), None)
+        if (
+            row["role"] == WORKER
+            and first_new is not None
+            and (state.echoes or self.runtime.backend_echoes(session_id))
+        ):
             # Until its conversation shows it: a stop before then sends it again.
-            state.unseen[marker["digest"]] = pending[0]["id"]
-        if mid_turn:
+            state.unseen[marker["digest"]] = first_new
+        if mid_turn and first_new is not None:
             # It sees this once its conversation shows it (events.user_message): a report
             # before that is about the work without it.
             state.unread[marker["digest"]] = (
                 pending[-1]["text"][:300],
                 tuple(m["meta"].get("task_id") or "" for m in pending),
-                pending[0]["id"],
+                first_new,
             )
             if orders := [m for m in pending if instructs(m)]:
                 # What of it asks something of it: what a report before it is held back for.
@@ -1440,7 +1448,7 @@ class Delivery:
             if carried := state.echo_ids.pop(sent, ()):
                 # (A failed turn's messages it carried: said not to get through, as the rest.)
                 self.drop_again(session_id, carried)
-            self.undelivered_after_resends(session_id, first, last)
+            self.undelivered_after_resends(session_id, carried or tuple(range(first, last + 1)))
             return
         if row["role"] == WORKER and await self.runtime.settings_refusal(row):
             # Sent again, it would start a turn: it waits with what else it was sent.
@@ -1469,18 +1477,19 @@ class Delivery:
         self.publish_range(session_id, first, last)
         self.check_echo_later(session_id, session, sent, later)
 
-    def undelivered_after_resends(self, session_id: str, first: int, last: int):
-        found = self.store.all(
-            "SELECT id FROM messages WHERE session_id=? AND id BETWEEN ? AND ?",
-            (session_id, first, last),
-        )
-        for row in found:
-            message = self.store.message(row["id"])
-            if "prompt" in (message.get("meta") or {}):
+    def undelivered_after_resends(self, session_id: str, ids: tuple[int, ...]):
+        """What a send carried (`ids`: not a run, when it gives a failed turn's messages again
+        with new ones) never showed, though sent again: said so, and the owner is told."""
+        for message_id in ids:
+            try:
+                message = self.store.message(message_id)
+            except LookupError:
+                continue
+            if message["session_id"] == session_id and "prompt" in (message.get("meta") or {}):
                 self.store.update_message_meta(
                     message["id"], {**message["meta"], "undelivered": True}
                 )
-        self.publish_range(session_id, first, last)
+        self.publish_range(session_id, min(ids), max(ids))
         text = (
             "A message did not reach it, though it was sent again: Copilot never showed it in "
             "its conversation. Send it again, or Stop and Go on."

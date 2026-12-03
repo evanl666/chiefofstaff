@@ -273,6 +273,7 @@ class Agent:
         self.waiting: list[str] = []
         self.shown: list[str] = []
         self.unanswered: dict[str, int] = {}  # Words -> how many turns with them get no answer.
+        self.lost: set[str] = set()  # Words of sends that never reach it (nor its queue).
         self.loop = asyncio.get_running_loop()
         given = self.session.send
 
@@ -280,6 +281,8 @@ class Agent:
             result = await given(prompt, mode=mode, attachments=attachments)
             if self.by_hand:
                 self.by_hand = False
+            elif any(words in prompt for words in self.lost):
+                pass
             elif not self.turn:
                 self.loop.call_soon(self.run, prompt, "idle")
             elif kind == "codex-steer" and mode == "immediate":
@@ -297,6 +300,7 @@ class Agent:
         self.session.get_events = self.events
         if kind == "copilot":
             self.session.rpc.queue.pending_items = self.pending
+            self.session.rpc.queue.remove_at = self.remove_at
         else:
             self.session.queue_holds = self.holds
 
@@ -305,9 +309,18 @@ class Agent:
         return [SimpleNamespace(type=said, data=SimpleNamespace(content=t)) for t in self.shown]
 
     async def pending(self):
+        self.listed = list(self.waiting)
         items = [SimpleNamespace(id=str(at), display_text=t) for at, t in enumerate(self.waiting)]
         return SimpleNamespace(items=items, steering_messages=[], in_flight_steering_count=0,
                                withdrawable_turn_message_id=None)  # fmt: skip
+
+    async def remove_at(self, request):
+        """One of what it listed as waiting, taken back (Delivery.take_back)."""
+        prompt = self.listed[int(request.id)]
+        removed = prompt in self.waiting
+        if removed:
+            self.waiting.remove(prompt)
+        return SimpleNamespace(removed=removed)
 
     async def holds(self):
         return bool(self.waiting)
@@ -569,3 +582,106 @@ async def test_a_worker_stopped_before_its_failed_turn_goes_again_has_it_with_it
     assert sum(INSTRUCTION in prompt for prompt in worker.sent) == 2, worker.sent
     [next_message] = [prompt for prompt in worker.sent if ALSO in prompt]
     assert INSTRUCTION in next_message
+
+
+STEER, GO = "STEER-C: and the docs", "GO-D: go on"
+
+
+async def steered_with_a_retry(harness, monkeypatch, kind: str = "copilot", lost: bool = False):
+    """A worker whose turn on its task's instruction got no answer: what the owner sent during
+    it (ALSO) is the next turn (Copilot runs it; an adapter gives it back and the echo check
+    sends it again), and the owner's next message (STEER), steered into that turn, carries the
+    instruction again (one send, not shown yet)."""
+    from conftest import call_tool
+
+    monkeypatch.setattr(events, "RETRY_DELAY", 0.05 if kind == "copilot" else 0.5)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    runtime = await echoing(harness)
+    made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Lint",
+                           instructions=INSTRUCTION, why_new="test")  # fmt: skip
+    worker_id = json.loads(made.text_result_for_llm)["session_id"]
+    agent = Agent(harness, kind, worker_id)
+    if lost:
+        agent.lost.add(STEER)
+    agent.run(agent.session.raw_sent[-1], "idle", auto=False)
+    await settle(runtime)
+    await runtime.owner_send(worker_id, ALSO)
+    if kind == "copilot":
+        agent.end(answered=False, auto=False)  # Copilot runs ALSO next; its turn goes on.
+        await settle(runtime)  # (The retry finds it at work.)
+    else:
+        also = agent.session.raw_sent[-1]
+        agent.by_hand = True  # Its turn on ALSO, sent again, goes on until the test ends it.
+        agent.end(answered=False)
+        for _ in range(200):  # (Not settle: that waits for the retry too.)
+            await asyncio.sleep(0.005)
+            if agent.session.raw_sent.count(also) == 2:
+                break
+        agent.run(also, "", auto=False)
+        for _ in range(20):
+            await asyncio.sleep(0.005)
+    await runtime.owner_send(worker_id, STEER)
+    sent = agent.session.sent[-1]
+    assert INSTRUCTION in sent and STEER in sent and ALSO not in sent
+    return runtime, agent, worker_id
+
+
+@pytest.mark.parametrize(
+    ("how", "kind"),
+    [("stop", "copilot"), ("stop", "adapter"), ("paused", "copilot"), ("paused", "adapter"),
+     ("take-back", "copilot")],
+)  # fmt: skip
+async def test_a_retry_steered_with_a_new_message_then_stopped_sends_again_only_those(
+    harness, monkeypatch, how, kind
+):
+    """Review of the 0.1.66 retry: a send that gives a failed turn's message again (INSTR) with
+    a new one (STEER) is not a run of consecutive messages: ALSO, between them, was the turn's
+    that it was steered into. Stopped or paused before it showed, or taken back from Copilot's
+    queue (its turn ended with a command left running), the send's first message was where
+    what it had not seen began, so ALSO went again, answered twice. Only what that send carried
+    goes again now."""
+    runtime, agent, worker_id = await steered_with_a_retry(harness, monkeypatch, kind)
+    worker = agent.session
+    if how == "take-back":
+        # Its turn over with a command left running (Events.held_idle): what Copilot queued
+        # for it is taken back and sent again at once.
+        assert await runtime.delivery.take_back(worker_id, worker)
+        going = worker.sent[-1]
+    else:
+        if how == "stop":
+            await runtime.workers.interrupt(worker_id)
+        else:
+            runtime.workers.paused(worker_id, "its plan's limit", "Paused: its plan's limit.")
+        agent.waiting.clear()  # Its agent dropped what its stopped turn had not taken up.
+        agent.turn = False
+        worker.emit("assistant.turn_end")
+        worker.emit("session.idle")
+        await settle(runtime)
+        await runtime.owner_send(worker_id, GO)
+        await quiet(runtime, worker)
+        [going] = [prompt for prompt in worker.sent if GO in prompt]
+    # (An adapter's ALSO went twice: given back, then taken.)
+    assert sum(ALSO in prompt for prompt in worker.sent) == (1 if kind == "copilot" else 2)
+    assert INSTRUCTION in going and STEER in going, going
+
+
+async def test_a_retry_that_never_shows_says_only_what_it_carried_did_not_get_through(
+    harness, monkeypatch
+):
+    """The same send, never shown nor queued, sent again twice: what it carried is said not to
+    have got through, not ALSO between them (the turn on it had it): it was marked so and an
+    alert asked the owner to send it again."""
+    runtime, _agent, worker_id = await steered_with_a_retry(harness, monkeypatch, lost=True)
+    for _ in range(200):
+        await wait(runtime, 0.02)
+        if "error" in [kind for kind, _ in harness.kinds(worker_id)]:
+            break
+    marks = runtime.delivery.delivery_marks(worker_id)
+    shown = {
+        text: runtime.delivery.delivery_of(m, marks)
+        for m in harness.store.messages(worker_id)
+        for text in (INSTRUCTION, ALSO, STEER)
+        if text in m["text"] and m["kind"] in {"owner", "router"}
+    }
+    assert shown[INSTRUCTION] == shown[STEER] == "undelivered", shown
+    assert shown[ALSO] != "undelivered", shown
