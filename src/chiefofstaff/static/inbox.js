@@ -258,7 +258,7 @@ function shownIf(node, shown) {
 // it, its rows keep their places (updated in place: a step, a reason), and what is new comes in
 // at its end, so nothing that needs the owner waits for the mouse to leave; it is sorted again
 // when the mouse leaves, or at once after a click in it.
-function steady(section, items) {
+export function steady(section, items) {
   const list = section.querySelector(":scope > .items");
   if (!list.matches(":hover") || Date.now() - Number(list.dataset.clicked || 0) < 3000) return items;
   if (!list.dataset.held) {

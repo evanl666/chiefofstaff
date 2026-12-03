@@ -6763,7 +6763,7 @@ async def main():
                           round_slack_threads, round_watch_templates,
                           round_usage_plans, round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
-                          round_kept_team_rows, round_chat_end_and_back,
+                          round_kept_team_rows, round_steady_team_rows, round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -18068,6 +18068,110 @@ async def round_kept_team_rows(runtime, browser, failures: list[str]):
         runtime.tasks.move(task, "cancelled")
     runtime.publish_state()
     log("a team's row kept while it changes: a press across a change opens it, or dismisses it")
+
+
+async def round_steady_team_rows(runtime, browser, failures: list[str]):
+    """round_teams_v2's Dismiss under load (v0.1.59 to 0.1.66 RC4): each team's row was kept
+    as it changed, but whenever a team came or went every row of Teams was taken out of the page
+    and put back, and the rows moved as teams did; a press on a Dismiss across that was lost
+    (Chromium sends no click once the pressed button has left the page, even for a moment): the
+    owner dismissing done teams one after another lost a click now and then. A row that stays is
+    never taken out now, and while the pointer is over Teams its rows keep their places (a team
+    that comes is put last until it leaves), as Home's other lists do."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+
+    async def team(goal: str, done: bool = True) -> list[str]:
+        teams_scene.owner_request(runtime, goal)
+        first, first_task = await teams_scene.spawned(runtime, f"{goal}: first part")
+        second, second_task = await teams_scene.spawned(
+            runtime, f"{goal}: second part", works_with=[first_task]
+        )
+        for worker, task in ((first, first_task), (second, second_task)) if done else ():
+            await call_tool(runtime, "report", worker, status="done", summary="Done.")
+            await settle(runtime)
+            runtime.task_actions.accept(task)
+        runtime.states[router].turn_request = ""
+        runtime.publish_state()
+        return [first_task, second_task]
+
+    def team_of(task_id: str) -> str:
+        teams = runtime.snapshot()["teams"]
+        return next(t["id"] for t in teams if any(task_id in m["tasks"] for m in t["members"]))
+
+    made = [await team(f"Steady {name}") for name in ("bottom", "lower", "middle", "upper")]
+    bottom, lower, middle, upper = (team_of(tasks[0]) for tasks in made)
+    context, page, errors = await fresh_home(browser)
+    rows = page.locator("#tasks-teams .team2-row")
+
+    def wrap(team_id: str):
+        return page.locator(f'#tasks-teams .team2-wrap:has(.team2-row[data-team="{team_id}"])')
+
+    async def order() -> list[str]:
+        return await rows.evaluate_all("rows => rows.map((row) => row.dataset.team)")
+
+    async def press(team_id: str):
+        """The pointer on the team's Dismiss, pressed (not let go yet)."""
+        dismiss = wrap(team_id).locator(".dismiss")
+        await expect(dismiss).to_be_visible(timeout=15000)
+        await dismiss.scroll_into_view_if_needed()
+        box = await dismiss.bounding_box()
+        await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        await page.mouse.down()
+
+    async def dismissed_here(team_id: str):
+        """Its Dismiss answered (the owner's, a moment before)."""
+        await page.evaluate(
+            """async (team) => {
+                const teams = await import("/static/team.js");
+                const shown = teams.placedTeams().shown.find((item) => item.team.id === team);
+                await teams.postSeen({ team, key: shown.st.key }, true);
+            }""",
+            team_id,
+        )
+
+    for team_id in (upper, middle, lower, bottom):
+        await expect(wrap(team_id)).to_be_visible(timeout=15000)
+    seen = await order()
+    assert [seen.index(t) for t in (upper, middle, lower, bottom)] == sorted(
+        seen.index(t) for t in (upper, middle, lower, bottom)
+    ), seen
+    # Dismissed one after the other: the bottom team leaves (its Dismiss answered) while
+    # the middle one's Dismiss is pressed. That press is a click all the same.
+    await press(middle)
+    await dismissed_here(bottom)
+    await expect(wrap(bottom)).to_have_count(0, timeout=10000)
+    await page.mouse.up()
+    await expect(wrap(middle)).to_have_count(0, timeout=10000)
+    # A team that comes (at work: above the done ones) while the upper one's Dismiss is pressed:
+    # put last while the pointer is there, so nothing moves under it; the press dismisses.
+    await press(upper)
+    goal = "Steady: a team that comes meanwhile"
+    working = await team(goal, done=False)
+    came = team_of(working[0])
+    await expect(wrap(came)).to_be_visible(timeout=10000)
+    seen = await order()
+    assert seen.index(upper) < seen.index(lower) < seen.index(came), seen
+    await page.mouse.up()
+    await expect(wrap(upper)).to_have_count(0, timeout=10000)
+    # Once the pointer leaves, the team at work goes above the done one again.
+    await page.mouse.move(1, 1)
+    for _ in range(100):
+        seen = await order()
+        if seen.index(came) < seen.index(lower):
+            break
+        await page.wait_for_timeout(100)
+    assert seen.index(came) < seen.index(lower), seen
+    await dismissed_here(lower)
+    assert not errors, errors
+    await context.close()
+    for task in working:
+        runtime.tasks.move(task, "cancelled")
+    runtime.publish_state()
+    log("Teams: a press on Dismiss lands while other teams come and go; nothing moves under it")
 
 
 TO_END = (

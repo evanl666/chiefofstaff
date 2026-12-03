@@ -10,7 +10,7 @@ import { firstLine } from "./text.js";
 import { byId, closedWorkers, loadState, state } from "./state.js";
 import { select } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
-import { needsYou, scheduleHome } from "./inbox.js";
+import { needsYou, scheduleHome, steady } from "./inbox.js";
 import { deliverablesOf } from "./artifacts.js";
 import { duration, latestOf, pendingFor, rowWords, teamState } from "./teamstate.js";
 import { refreshTeam, showTeam } from "./teampage.js";
@@ -361,7 +361,9 @@ export function teamsSection(items, editing) {
       else scheduleHome();
     });
   }
-  reconcile(node.querySelector(":scope > .items"), shown.map(teamRow), editing);
+  // Its rows stay where they are while the pointer is over them (a team that comes is put last
+  // until it leaves): a × or a row pressed as teams come, go or move is the one let go of.
+  reconcile(node.querySelector(":scope > .items"), steady(node, shown.map(teamRow)), editing);
   const fold = node.querySelector(".past-teams");
   fold.hidden = !count;
   const summary = fold.querySelector("summary");

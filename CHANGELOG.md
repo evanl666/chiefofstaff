@@ -93,6 +93,11 @@
   ended in the meantime, and a worker you stop gets it with your next message. A turn that ran
   a step before your message joined it is never resent from the start: it is asked to finish
   what is left, so no step runs twice.
+- **Dismissing done teams one after another no longer loses a click.** When a team came or
+  left, Home took every *Teams* row out of the page and put it back, and a × pressed at that
+  moment did nothing. Rows that stay are left in place now, and *Teams* holds still under the
+  mouse, as Home's other lists do: a team that comes meanwhile is added at the end until the
+  pointer leaves.
 
 ## 0.1.65 (2026-12-02)
 

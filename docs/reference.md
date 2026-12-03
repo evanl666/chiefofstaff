@@ -346,7 +346,9 @@ inside a word.
 needs you (*Waiting on you · answer UI*), else the newest change (*Email answered Order page · 3
 min ago*, stronger until you look) and, once all parts are done, the outcome (*Done · 3 PRs
 merged · 1 h 13 min*). A done team's row stays until you've seen it, then leaves ten minutes later
-(at once with its ×); *Past teams · N* lists earlier ones. A team's page is where you run it:
+(at once with its ×); *Past teams · N* lists earlier ones. Under the mouse, Teams holds still (a
+team that comes meanwhile is added at the end until the pointer leaves). A team's page is where you
+run it:
 
 - **The brief**: where the request stands in a sentence and the one thing that moves it, done
   right there: a part's question with its options, *Review* with *Accept* and *Request changes*,

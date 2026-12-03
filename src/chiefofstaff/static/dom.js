@@ -366,9 +366,18 @@ export function reconcile(container, items, editing = new Map()) {
     if (version !== undefined) node.dataset.version = version;
     return node;
   });
-  if (nodes.length !== container.children.length || nodes.some((node, index) => container.children[index] !== node)) {
-    container.replaceChildren(...nodes);
-  }
+  placeChildren(container, nodes);
+}
+// `nodes`, in order, as all of the container's children, moving only those not in their place:
+// a node taken out of the page, even to be put back at once, loses the press on it (no click
+// follows), its hover and its focus (round_teams_v2: a × pressed as another team left).
+function placeChildren(container, nodes) {
+  const kept = new Set(nodes);
+  for (const child of [...container.childNodes]) if (!kept.has(child)) child.remove();
+  nodes.forEach((node, index) => {
+    const at = container.children[index];
+    if (at !== node) container.insertBefore(node, at || null);
+  });
 }
 function broken(error) {
   console.error(error);
