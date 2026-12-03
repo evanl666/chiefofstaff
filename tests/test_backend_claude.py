@@ -476,18 +476,26 @@ async def test_a_command_claude_moved_to_the_background_for_a_note_runs_on(
     …) so that a message that arrived while it was running can reach you", its Bash result's
     backgroundedToDeliverMessage), as Copilot does. Its receipt is a command moved there that runs
     on, as Copilot's is, never one the worker chose to start in the background; its end settles
-    it."""
+    it. (On a busy machine, CI's, the message came while the command was asked about, or after a
+    `sleep 1` ended: a message still waiting as it starts moves it too, and it runs until the test
+    lets it end.)"""
     monkeypatch.setenv("FAKE_CLAUDE_MOVES_FOR_MESSAGES", "1")
+    released = tmp_path / "released"
+    command = f"until [ -e {shlex.quote(str(released))} ]; do sleep 0.05; done; echo 9"
     session = await agent.create_session(session_id="3b" * 16, name="t", **options(tmp_path))
     turn = Turn(session)
-    await session.send("Run the shell command `sleep 1; echo 9`, then reply with just: first")
-    await until(lambda: "tool.execution_start" in turn.kinds())
-    await session.send("Also count the letters. Reply with just: steered", mode="immediate")
-    await turn.ended()
-    (done,) = turn.of("tool.execution_complete")
-    shell = receipts.running_shell(done.result.content)
-    assert shell and "moved to background" in done.result.content, done.result.content
-    assert turn.said() == ["steered"]
+    try:
+        await session.send(f"Run the shell command `{command}`, then reply with just: first")
+        await until(lambda: "tool.execution_start" in turn.kinds())
+        await session.send("Also count the letters. Reply with just: steered", mode="immediate")
+        await turn.ended()
+        (done,) = turn.of("tool.execution_complete")
+        shell = receipts.running_shell(done.result.content)
+        assert shell and "moved to background" in done.result.content, done.result.content
+        assert turn.said() == ["steered"]
+        assert not turn.of("system.notification"), "it runs on"
+    finally:
+        released.touch()
     await until(lambda: bool(turn.of("system.notification")))
     (ended,) = turn.of("system.notification")
     assert (ended.kind.type, ended.kind.shell_id, ended.kind.exit_code) == (

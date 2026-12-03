@@ -1517,7 +1517,10 @@ class Fake:
             is_backgrounded=False,
             task_type="local_bash",
         )
-        self.message_came.clear()
+        if not self.steering:
+            # A message still waiting from before it started (it came while the command was
+            # asked about) moves it too: 2.1.335 looks at what waits for as long as one runs.
+            self.message_came.clear()
         ran = asyncio.ensure_future(process.communicate())
         came = asyncio.ensure_future(self.message_came.wait())
         moves = os.environ.get("FAKE_CLAUDE_MOVES_FOR_MESSAGES")
