@@ -297,6 +297,8 @@ def with_node(cli: Path) -> Path | None:
 # A version as an agent's `--version` says it ("codex-cli 0.173.0", "2.1.335 (Claude Code)",
 # "GitHub Copilot CLI 1.0.119."), on its last line that has one (Codex may warn first).
 SAID_VERSION = re.compile(r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)")
+# How long an install's `--version` may take, choosing among an agent's installs (a start waits).
+VERSION_SECONDS = 20
 
 
 def installs(command: str) -> list[Path]:
@@ -317,7 +319,7 @@ def installs(command: str) -> list[Path]:
 
 async def said_version(path: Path) -> str:
     """The version a CLI says it is (`--version`, its process group ended if it does not answer
-    in 30 seconds); "" when it does not say."""
+    in VERSION_SECONDS); "" when it does not say."""
     try:
         stand_in_only(str(path))
         process = await asyncio.create_subprocess_exec(
@@ -328,7 +330,7 @@ async def said_version(path: Path) -> str:
     except (OSError, RuntimeError):
         return ""
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 30)
+        output, _ = await asyncio.wait_for(process.communicate(), VERSION_SECONDS)
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
