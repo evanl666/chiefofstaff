@@ -82,7 +82,12 @@ jobs:
           import sys
           from xml.etree import ElementTree
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          ran = {case.get("name") for case in cases if case.find("skipped") is None}
+          # A parametrized test is reported with its case's id ("…_space[claude]").
+          ran = {
+              case.get("name").split("[", 1)[0]
+              for case in cases
+              if case.find("skipped") is None
+          }
           if missing := sorted(set(sys.argv[2:]) - ran):
               sys.exit(f"The real CLI checks did not all run: {missing}")
           PY
