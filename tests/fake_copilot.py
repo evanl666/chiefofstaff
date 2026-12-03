@@ -7,7 +7,8 @@ FAKE_COPILOT_* variables shape it: VERSION, PROTOCOL (the one `connect` reports)
 each start with --stdio appends a line to), REQUESTS (a file each request is appended to, as a
 JSON line: method and params), REFUSE (JSON: method -> the error message it answers with), DEAF
 (a method: once asked it, it answers nothing more and runs on, as Copilot 1.0.116 did after a write
-of an answer too large for its pipe failed), STUBBORN (1: it ignores SIGTERM).
+of an answer too large for its pipe failed), STUBBORN (1: it ignores SIGTERM), SIGNED_OUT (1: its
+status says it is not signed in).
 
 Its own commands Chief of Staff runs for the owner (agentsetup.py), its state in FAKE_COPILOT_HOME:
 `copilot login --device-code` (its page and one-time code; signed in once the owner approves:
@@ -52,7 +53,11 @@ ANSWERS = {
     "connect": {"ok": True, "protocolVersion": PROTOCOL, "version": VERSION},
     "ping": {"message": "pong", "timestamp": 0, "protocolVersion": PROTOCOL},
     "status.get": {"version": VERSION, "protocolVersion": PROTOCOL},
-    "auth.getStatus": {"isAuthenticated": True, "authType": "user", "login": "acme-dev"},
+    "auth.getStatus": (
+        {"isAuthenticated": False}
+        if os.environ.get("FAKE_COPILOT_SIGNED_OUT") == "1"
+        else {"isAuthenticated": True, "authType": "user", "login": "acme-dev"}
+    ),
     "runtime.shutdown": {},
 }
 

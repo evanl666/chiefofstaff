@@ -1097,6 +1097,21 @@ class Setups:
         run.starting = False
         run.seq += 1
 
+    async def copilot_again(self):
+        """Copilot updated from here after its last start failed (too old to start): the new
+        one started now, as Home's Retry starts it, waited for START_SECONDS at most (it goes on
+        after). Recovery would not start it: the backend whose start failed counts as running,
+        so it waits for a sign-in it never sees. Once: a new one that won't start either says
+        its own error, and is not started again by itself."""
+        runtime = self.runtime
+        async with runtime.connect_lock:
+            pass  # (A start under way ends first: it may have run the one before.)
+        if not (runtime.copilot_starting and runtime.copilot_problem):
+            return  # (It started meanwhile.)
+        started = runtime.background(runtime.reconnect())
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(started), START_SECONDS)
+
     async def copilot_up(self) -> bool:
         """Copilot signed in or installed from here: started now (start_now), as Chief of
         Staff would by itself later; whether it is ready (or, off, found)."""
@@ -1222,8 +1237,10 @@ class Setups:
                 run.finish("failed", f"Copilot CLI is still {version} after its update.")
                 return
             self.runtime.copilot_updated(version)
-            if self.runtime.copilot_problem:
-                await self.copilot_up()  # (It could not start before: it starts now.)
+            if self.runtime.copilot_problem and self.runtime.copilot_starting:
+                await self.copilot_again()  # (Its last start failed: the new one starts now.)
+            elif self.runtime.copilot_problem:
+                await self.copilot_up()  # (It could not run before: it starts now.)
             run.finish("done")
             return
         if code != 0:

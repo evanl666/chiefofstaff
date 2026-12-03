@@ -50,8 +50,9 @@
 - **Copilot uses the same version as your terminal.** When its updater couldn't replace a
   read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
   start now says so and offers **Update**, naming the command it runs, rather than showing a bare
-  start error. It no longer adds that a newer Chief of Staff may fix it: that is said only for a
-  Copilot newer than the versions this release was tested with.
+  start error. Once updated, it starts by itself; it no longer waits for **Retry**. It no longer
+  adds that a newer Chief of Staff may fix it: that is said only for a Copilot newer than the
+  versions this release was tested with.
 - **Agents installed or updated from Chief of Staff have normal file permissions.** Install and
   Update left an npm or Homebrew install readable only by you (folders 700, files 600), because
   they ran with Chief of Staff's private umask. They now run as in a terminal (umask 022).

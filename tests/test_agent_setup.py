@@ -2090,6 +2090,80 @@ async def test_copilot_older_than_tested_is_updated_from_the_page_once_asked(
         await runtime.stop()
 
 
+def copilot_too_old_to_start(directory: Path, monkeypatch) -> Path:
+    """The stand-in Copilot (copilot_stand_in) as 0.0.400 is, behind a script: it says its
+    version and updates itself, but won't start as the SDK starts it (no --headless) until it
+    is updated; nor after, while `directory/broken` says why. Each start is listed (`starts`)."""
+    bin_dir = copilot_stand_in(directory, monkeypatch)
+    real = bin_dir / "copilot-real"
+    (bin_dir / "copilot").rename(real)
+    home, starts, broken = directory / "home", directory / "starts", directory / "broken"
+    (bin_dir / "copilot").write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *" --headless "*) echo start >> "{starts}";; esac\n'
+        f'if [ -f "{home}/updated" ]; then\n'
+        f'  [ -f "{broken}" ] && case " $* " in *" --headless "*) cat "{broken}" >&2; exit 1;; '
+        "esac\n"
+        f'  exec "{real}" "$@"\n'
+        "fi\n"
+        'case " $* " in *" --version "*) echo "GitHub Copilot CLI 0.0.400."; exit 0;; esac\n'
+        f'[ "$1" = update ] && exec "{real}" "$@"\n'
+        "echo \"error: unknown option '--headless'\" >&2; exit 1\n"
+    )
+    (bin_dir / "copilot").chmod(0o755)
+    return bin_dir
+
+
+@pytest.mark.parametrize("still_broken", [False, True])
+async def test_copilot_too_old_to_start_starts_by_itself_once_updated(
+    tmp_path, monkeypatch, quick, still_broken
+):
+    """Copilot alone and too old to start (0.0.400: no --headless): once Update has run, Chief
+    of Staff starts the new one by itself, as Home's Retry would (no Retry, no restart), and
+    asks for its sign-in. Its recovery would not: the backend whose start failed counts as
+    running. An update that still won't start says its new error, once: it is not started
+    again and again."""
+    from chiefofstaff import backend as backend_module
+
+    bin_dir = copilot_too_old_to_start(tmp_path / "bin", monkeypatch)
+    monkeypatch.setenv("FAKE_COPILOT_SIGNED_OUT", "1")  # (The new one: signed out.)
+    if still_broken:
+        (tmp_path / "bin" / "broken").write_text("error: the updated one is broken too\n")
+    monkeypatch.setattr(runtime_module, "RECONNECT_DELAY", 0.05)
+    monkeypatch.setattr(runtime_module, "COPILOT_RETRY", 0.05)
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    runtime.backend_factory = lambda settings: backend_module.copilot_backend("copilot")
+
+    def starts() -> int:
+        path = tmp_path / "bin" / "starts"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    try:
+        await runtime.reconnect()
+        assert runtime.status["error"].startswith(
+            "Copilot CLI 0.0.400 is older than the versions tested (1.0.100) and could not start"
+        )
+        assert starts() == 1
+        await asyncio.sleep(0.5)
+        assert starts() == 1, "never started again by itself, unchanged"
+        await runtime.setups.update("copilot")
+        await until(lambda: runtime.setups.view()["copilot"]["state"] != "running", 30)
+        assert runtime.setups.view()["copilot"]["state"] == "done"
+        assert copilot_ran(bin_dir).count("update") == 1
+        if still_broken:
+            await until(lambda: "the updated one is broken too" in runtime.status["error"], 30)
+            assert "0.0.400" not in runtime.status["error"], "its new error, not the old one"
+        else:
+            await until(lambda: runtime.status["error"] == "Copilot is not signed in.", 30)
+            assert runtime.agent_status("copilot")["status"] == agents.SIGN_IN
+        assert starts() == 2, "the new one started once, by itself"
+        await asyncio.sleep(0.5)
+        assert starts() == 2, "and not again and again"
+    finally:
+        await runtime.stop()
+
+
 async def test_codex_older_than_tested_is_updated_and_a_failed_update_says_why_once(
     tmp_path, codex_installed, monkeypatch, quick
 ):
