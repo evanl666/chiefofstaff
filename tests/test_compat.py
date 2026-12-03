@@ -31,8 +31,8 @@ from copilot.session import CopilotSession
 from test_progress import spawn
 from test_runtime import FALLBACK_PATH, fake_copilot
 
+from chiefofstaff import agents, compat, stderr_relay
 from chiefofstaff import backend as backend_module
-from chiefofstaff import compat, stderr_relay
 from chiefofstaff.backend_claude import ClaudeWorker
 from chiefofstaff.delivery import FreshStartError
 from chiefofstaff.models import Settings
@@ -306,6 +306,81 @@ def test_why_a_fallback_could_not_be_set_up_is_said_with_its_fix():
         "then restart Chief of Staff."
     )  # fmt: skip
     assert said("disk full") == "disk full."
+
+
+def sea_stand_in(path: Path, binary: str, cached: str = "") -> str:
+    """A Copilot CLI as its native bootstrap runs: its binary's own version (`--binary-version`),
+    the newest its updater left in its package cache run instead (`--version` and any start
+    without --no-auto-update), a version named by --prefer-version, else its own."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).parent / "fake_copilot.py"
+    path.write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *" --binary-version "*) echo "Copilot binary version: {binary}"; exit 0;; '
+        "esac\n"
+        f'version={binary}; prefer=""; previous=""\n'
+        'for arg in "$@"; do [ "$previous" = --prefer-version ] && prefer="$arg"; '
+        'previous="$arg"; done\n'
+        f'case " $* " in *" --no-auto-update "*) ;; *) version={cached or binary};; esac\n'
+        '[ -n "$prefer" ] && version="$prefer"\n'
+        "export FAKE_COPILOT_VERSION=$version FAKE_COPILOT_PROTOCOL=3\n"
+        f'exec "{sys.executable}" "{script}" "$@"\n'
+    )
+    path.chmod(0o755)
+    return str(path)
+
+
+@needs_sh
+async def test_copilot_runs_the_version_its_terminal_runs_where_its_binary_could_not_update(
+    tmp_path,
+):
+    """An npm install whose binary Copilot's updater could not replace (a root-owned npm
+    prefix: `copilot update` downloaded 1.0.119 into its cache, the binary stays 1.0.91): a
+    terminal's `copilot` runs 1.0.119, and so does Chief of Staff, which says 1.0.119, rather than
+    1.0.91 under the SDK's --no-auto-update (then older than tested, its Update failing for good).
+    A CLI whose binary is its own newest starts as it is."""
+    owner = sea_stand_in(tmp_path / "npm" / "copilot", "1.0.91", cached="1.0.119")
+    assert await backend_module.cli_version(owner) == "1.0.119"
+    backend = backend_module.copilot_backend(owner)
+    await backend.start()
+    try:
+        assert await backend.version() == "1.0.119"
+    finally:
+        await backend.stop()
+    current = sea_stand_in(tmp_path / "current" / "copilot", "1.0.119")
+    backend = backend_module.copilot_backend(current)
+    await backend.start()
+    try:
+        assert await backend.version() == "1.0.119"
+        assert "--prefer-version" not in backend.client._connection.args
+    finally:
+        await backend.stop()
+
+
+@needs_sh
+async def test_a_copilot_too_old_to_start_says_it_is_older_than_tested_with_update(tmp_path):
+    """Copilot 0.0.400 knows no --headless, which the SDK starts it with: what is said is that
+    it is older than the versions tested, so its row offers Update, not a bare error."""
+    owner = tmp_path / "bin" / "copilot"
+    owner.parent.mkdir(parents=True)
+    owner.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --version "*) echo "GitHub Copilot CLI 0.0.400."; exit 0;; esac\n'
+        "echo \"error: unknown option '$1'\" >&2; echo >&2\n"
+        "echo \"Try 'copilot --help' for more information.\" >&2; exit 1\n"
+    )
+    owner.chmod(0o755)
+    backend = backend_module.copilot_backend(str(owner))
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            await backend.start()
+    finally:
+        await backend.stop()
+    assert str(raised.value).startswith(
+        "Copilot CLI 0.0.400 is older than the versions tested (1.0.100) and could not start "
+        "(error: unknown option '--headless')"
+    )
+    assert agents.status_of("copilot", str(raised.value))["update"]["command"] == "copilot update"
 
 
 async def test_a_cli_updating_itself_while_chief_of_staff_runs_is_chosen_again(

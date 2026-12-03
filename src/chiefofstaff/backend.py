@@ -671,6 +671,35 @@ async def cli_version(command: str) -> str:
     return found.group(1) if found else ""
 
 
+# How a Copilot CLI's binary says its own version, apart from the newer one its updater may run
+# (`copilot --binary-version`: "Copilot binary version: 1.0.91"); older ones don't say.
+BINARY_VERSION = re.compile(r"Copilot binary version: (\d+\.\d+\.\d+(?:-\d+)?)")
+
+
+async def binary_version(command: str) -> str:
+    """The version of a Copilot CLI's binary itself (`--binary-version`), which the SDK runs
+    (it starts it with --no-auto-update); "" when it doesn't say."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            command, "--binary-version", stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+    except OSError:
+        return ""
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 15)
+    except TimeoutError:
+        with suppress(ProcessLookupError):
+            process.kill()
+        return ""
+    except asyncio.CancelledError:
+        with suppress(ProcessLookupError):
+            process.kill()
+        raise
+    found = BINARY_VERSION.search(output.decode(errors="replace"))
+    return found.group(1) if found else ""
+
+
 # What Chief of Staff calls itself to Copilot, which the CLI keeps with each session as the
 # client that made it and the one that last resumed it. Copilot also sends it as the User-Agent
 # of the remote MCP servers a session calls, and a server that keeps each user's connections per
@@ -805,6 +834,7 @@ class CopilotBackend:
         or, when it speaks a newer one (its package says so, its handshake did now, or at an
         earlier start of the same CLI and SDK, kept in `refusals`), Copilot FALLBACK_CLI."""
         theirs = await cli_version(self.command)
+        await self.as_a_terminal_runs(theirs)
         protocol = await asyncio.to_thread(compat.cli_protocol, self.command, theirs)
         known = await asyncio.to_thread(read_refusal, self.refusals) if self.refusals else {}
         if known and theirs and known["key"] == refused_key(self.command, theirs):
@@ -829,6 +859,16 @@ class CopilotBackend:
             await self.client.start()
         except RuntimeError as exc:
             if not newer_protocol(exc):
+                if theirs and older(theirs, OLDEST_CLI):
+                    # Too old to start as this SDK starts it (0.0.400: no --headless): said as
+                    # older than tested, so its row offers Update.
+                    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+                    said = next((line for line in lines if "error" in line.lower()), "")
+                    said = said.removeprefix("stderr:").strip() or (lines[-1] if lines else "")
+                    raise RuntimeError(
+                        f"Copilot CLI {theirs} is older than the versions tested ({OLDEST_CLI}) "
+                        f"and could not start{f' ({said[:200]})' if said else ''}."
+                    ) from exc
                 raise
             self.refused = self.client
             logger.info("Copilot CLI %s speaks a newer protocol than this SDK (%s): Copilot %s "
@@ -845,6 +885,22 @@ class CopilotBackend:
         if self.refusals and theirs:
             key = refused_key(self.command, theirs)
             await asyncio.to_thread(keep_refusal, self.refusals, key, refusal)
+
+    async def as_a_terminal_runs(self, theirs: str) -> None:
+        """The Copilot `copilot` runs in a terminal (`theirs`: the newest version its own
+        updater left in its package cache), where its binary is older: its updater could not
+        replace the binary (a root-owned npm prefix's), and the SDK starts it with
+        --no-auto-update, which runs the binary's own version. Started with --prefer-version
+        then, Chief of Staff runs the version it reads and the owner's terminal runs; a CLI
+        whose binary doesn't say its version (older ones) is started as it is."""
+        binary = await binary_version(self.command)
+        if not theirs or not binary or compat.version_parts(theirs) <= compat.version_parts(binary):
+            return
+        logger.info("Copilot's binary is %s and its updater's %s: Chief of Staff runs %s, as a "
+                    "terminal does.", binary, theirs, theirs)  # fmt: skip
+        preferring = ("--prefer-version", theirs)
+        connection = RuntimeConnection.for_stdio(path=self.command, args=preferring)
+        self.client = CopilotClient(connection=connection, env=self.env)
 
     async def ready_client(self) -> CopilotClient:
         """The client, once start() is over: a session opened, or a message sent, while Copilot
