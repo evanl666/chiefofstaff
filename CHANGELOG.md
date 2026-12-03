@@ -155,7 +155,8 @@
   `brew upgrade --cask claude-code`, because `claude update` only printed instructions. For an
   agent installed by npm in a different prefix from the npm on the PATH, Update now runs npm for
   that prefix. Before, Update could succeed but install somewhere else. An old npm-installed
-  Copilot now updates with npm.
+  Copilot now updates with npm. Codex or Claude Code installed with `sudo npm` can't be updated
+  without root, so Update runs its official installer for your account and then uses that copy.
 - **Copilot uses the same version as your terminal.** When its updater couldn't replace a
   read-only binary, Chief of Staff now runs the newer version it downloaded. A Copilot too old to
   start now says so and offers **Update**, rather than showing a bare start error.

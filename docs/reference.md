@@ -2086,7 +2086,9 @@ word: the agent's own (`copilot update`, `codex update`, `claude update`); Homeb
 (`brew upgrade --cask claude-code`: Claude Code's own only says to run it); npm's where the agent's
 own would update another install (`npm install -g --prefix <its folder> @openai/codex@latest`: a
 second Node, a one-off `--prefix`), and for an npm-installed Copilot it can write (an old one's
-own updater only downloads the new version). It says it updates the agent for everything on your
+own updater only downloads the new version); for Codex or Claude Code installed with `sudo npm`,
+which nothing can update without root, its official installer, which puts a copy for you alone in
+`~/.local/bin` that Chief of Staff then runs. It says it updates the agent for everything on your
 computer, and runs it only on your *Update*, with its output: the agent turns *Ready* by itself
 (Copilot's new version from its next start, at once where it could not start), or it says why
 not, with *Try again*. A Copilot whose binary its updater could not replace (installed with

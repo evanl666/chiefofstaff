@@ -452,8 +452,15 @@ async def update_recipe(name: str, command: str) -> tuple[str, list[str]]:
     if marker not in real or "/.volta/" in real:
         return own  # (Volta's `npm install -g` is Volta's own: its updater's reaches it.)
     prefix = real.split(marker)[0]
-    if name == agents.COPILOT and not os.access(f"{prefix}{marker}", os.W_OK):
+    writable = os.access(f"{prefix}{marker}", os.W_OK)
+    if name == agents.COPILOT and not writable:
         return own  # (Not npm's to update without root: Copilot's updater keeps it its own.)
+    if not writable:
+        # Installed with root's npm (`sudo npm install -g`): neither npm nor its own updater can
+        # change it without root. Its official installer puts a copy for the owner alone
+        # (~/.local/bin), which Chief of Staff then runs (choose_installs: the tested one).
+        script = INSTALLERS[name][0][1]
+        return script, ["/bin/sh", "-c", script]
     npm = shutil.which("npm") or str(Path(prefix) / "bin" / "npm")
     if not executable(Path(npm)):
         return own
@@ -1178,6 +1185,11 @@ class Setups:
         if code != 0:
             run.finish("failed", run.last_words() or "The update did not finish: try again.")
             return
+        # A copy its installer put elsewhere (~/.local/bin, for one npm installed as root):
+        # found, and run where it is the tested one (Runtime.choose_agents).
+        self.runtime.find_agents()
+        await self.runtime.choose_agents()
+        self.runtime.found_cache = (0.0, [])
         ready = await self.ready_now(name)
         status = self.runtime.agent_status(name)
         if fix := status.get("update"):

@@ -582,6 +582,50 @@ async def test_update_of_claude_from_homebrews_cask_runs_brew_and_turns_ready(
         await runtime.stop()
 
 
+async def test_update_of_a_codex_npm_installed_as_root_installs_the_owners_own_and_runs_it(
+    tmp_path, codex_installed, agents_where_installers_put, monkeypatch, quick
+):
+    """Codex installed with root's npm (`sudo npm install -g`): neither `codex update` nor npm
+    can change it without root (EACCES, for ever). Update runs Codex's official installer, which
+    puts a copy for the owner alone in ~/.local/bin, and Chief of Staff runs that tested copy,
+    Ready without a restart, though the old one comes first on the PATH."""
+    home, _ = agents_where_installers_put
+    script = Path(__file__).parent / "fake_codex.py"
+
+    def wrapper(version: str) -> str:
+        return f'#!/bin/sh\nFAKE_CODEX_VERSION={version} exec "{sys.executable}" "{script}" "$@"\n'
+
+    prefix = tmp_path / "root-npm"
+    package = prefix / "lib" / "node_modules" / "@openai" / "codex"
+    (package / "bin").mkdir(parents=True)
+    (package / "bin" / "codex.js").write_text(wrapper("0.150.1"))
+    (package / "bin" / "codex.js").chmod(0o755)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / "codex").symlink_to(package / "bin" / "codex.js")
+    local = home / ".local" / "bin"
+    installer = (f"mkdir -p '{local}' && printf '%s' '{wrapper('0.173.0')}' > '{local}/codex' && "
+                 f"chmod +x '{local}/codex'")  # fmt: skip
+    monkeypatch.setattr(agentsetup, "INSTALLERS", {"codex": (("script", installer, ""),)})
+    stand_in = str(tmp_path / "fake")  # (codex_installed's own: not this test's.)
+    others = [part for part in os.environ["PATH"].split(os.pathsep) if part != stand_in]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(prefix / "bin"), *others]))
+    package.chmod(0o555)
+    _, runtime = await started(tmp_path)
+    try:
+        await runtime.refresh_agent_status()
+        status = runtime.agent_status("codex")
+        assert status["said"].startswith("Codex 0.150.1 is older than the versions tested")
+        assert status["update"] == {"command": installer, "then": ""}, "word for word"
+        await runtime.setups.update("codex")
+        await until(lambda: runtime.setups.view()["codex"]["state"] != "running", 30)
+        assert runtime.setups.view()["codex"]["state"] == "done", runtime.setups.view()
+        assert runtime.agent_status("codex")["status"] == agents.READY
+        assert (await runtime.looked_at_agent("codex"))["version"] == "0.173.0"
+    finally:
+        package.chmod(0o755)
+        await runtime.stop()
+
+
 async def test_an_old_copilot_npm_install_updates_by_npm_one_it_cant_write_by_its_own_updater(
     tmp_path, monkeypatch
 ):
