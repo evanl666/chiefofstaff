@@ -1,7 +1,7 @@
 """A stand-in for the Copilot CLI as the SDK starts it (`copilot --headless ... --stdio`), for
 tests of how Chief of Staff starts it with the real SDK: its handshake and status, over the SDK's
 JSON-RPC on stdio. Like the npm loader, it runs a program of its own (a child that lives as long
-as it does). `copilot --version` says its version.
+as it does). `copilot --version` says its version, `--binary-version` its binary's (the same).
 
 FAKE_COPILOT_* variables shape it: VERSION, PROTOCOL (the one `connect` reports), STARTS (a file
 each start with --stdio appends a line to), REQUESTS (a file each request is appended to, as a
@@ -117,6 +117,9 @@ def sandbox_ca(command: str):
 def main():
     if "--version" in sys.argv:
         sys.stdout.write(f"GitHub Copilot CLI {VERSION}.\n")
+        return
+    if "--binary-version" in sys.argv:
+        sys.stdout.write(f"Copilot binary version: {VERSION}\n")
         return
     runs(sys.argv[1:])
     if sys.argv[1:2] == ["login"]:
