@@ -1,4 +1,4 @@
-"""Check report exports, both viewers, Home consent, and legacy gist reads/revocation.
+"""Check report tables, exports, both viewers, Home consent, and legacy gist reads/revocation.
 
     uv run --extra dev --with playwright python scripts/live_share.py
 
@@ -19,9 +19,15 @@ def main() -> int:
         with sync_playwright() as pw:
             os.environ["CHIEFOFSTAFF_TEST_BROWSER"] = pw.chromium.executable_path
     os.environ["CHIEFOFSTAFF_TEST_SHARE_BROWSER"] = "1"
+    os.environ["CHIEFOFSTAFF_TEST_TABLE_BROWSER"] = "1"
     tests = Path(__file__).resolve().parents[1] / "tests"
     return pytest.main(
-        ["-q", str(tests / "test_offline_share_browser.py"), str(tests / "test_share_expiry.py")]
+        [
+            "-q",
+            str(tests / "test_offline_share_browser.py"),
+            str(tests / "test_report_table_browser.py"),
+            str(tests / "test_share_expiry.py"),
+        ]
     )
 
 
