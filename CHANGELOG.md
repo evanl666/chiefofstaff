@@ -135,7 +135,13 @@
   If the Router repeated a worker's question in a note of its own (*Packing list worker needs
   an answer on its card: Paris or Rome?*), answering on the worker's card left the note under
   *Needs you*. A Router note that names that worker and every option of its question now
-  leaves with your answer. A note about another choice with the same options stays.
+  leaves with your answer, whether the worker asked on its task's card or on a decision card.
+  A note about another choice with the same options stays.
+- **An answer on a decision card reaches everyone who asked the same choice.** If Home was
+  updating at the moment you answered a decision card (or chose *Not now*, or answered in its
+  worker's chat), your answer could miss the other workers that asked the same choice on their
+  own cards: their questions stayed under *Needs you* and they never heard it. It now reaches
+  them all.
 - **What you just answered or dismissed on Home stays that way.** If Home was still loading an
   update when you wrote to the Router after one of its notes, chose *Got it*, dismissed a done
   team, or a worker answered another's question, the older update could put the card or row

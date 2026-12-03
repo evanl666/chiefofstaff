@@ -18169,7 +18169,43 @@ async def round_note_goes_with_its_card(runtime, browser, failures: list[str]):
     assert not [u for u in runtime.owner_updates() if u["text"] == note]
     assert not errors, errors
     await context.close()
-    for session in (packing, hashing):
+    # The same asked on a decision card (RC5's live R5-1, 2 of 2): Home read the state as the
+    # card closed, found its ask no longer waiting there and closed it, so the answer settled
+    # nothing and the note stayed. Read at that moment here, as the live page did (in 3 ms).
+    beach = await fresh_started(runtime, "Write weekend beach list for Nice or Biarritz")
+    changelog = await fresh_started(runtime, "Hash the changelog")
+    await call_tool(runtime, "report", changelog, status="done", summary="9d1e2a07.")
+    await call_tool(runtime, "ask_decision", beach,
+                    question="Which beach is the weekend trip to: Nice or Biarritz?",
+                    options=[{"choice": "Nice"}, {"choice": "Biarritz"}])  # fmt: skip
+    await settle(runtime)
+    noted = "Beach list worker needs an answer on its card: Nice or Biarritz?"
+    said = await call_tool(runtime, "notify_owner", router, needs_action=True, text=noted)
+    assert said.text_result_for_llm == "Shown to the owner.", said.text_result_for_llm
+    drafts = runtime.store.drafts()
+    [card] = [d for d in drafts if d["kind"] == "decision" and d["session_id"] == beach]
+    context, page, errors = await fresh_home(browser)
+    update = page.locator("#needs .card.update-card", has_text=noted)
+    await expect(update).to_be_visible()
+    decisions = runtime.decisions
+    tell = decisions.tell_askers
+
+    async def read_meanwhile(*args, **kwargs):
+        runtime.snapshot()
+        return await tell(*args, **kwargs)
+
+    decisions.tell_askers = read_meanwhile
+    try:
+        options = page.locator(f'#needs .card.draft[data-id="{card["id"]}"] .option')
+        await options.filter(has_text="Biarritz").click()
+        await expect(page.locator(".toast", has_text="Decided.")).to_be_visible()
+        await expect(update).to_have_count(0, timeout=10000)
+    finally:
+        decisions.tell_askers = tell
+    assert not [u for u in runtime.owner_updates() if u["text"] == noted]
+    assert not errors, errors
+    await context.close()
+    for session in (packing, hashing, beach, changelog):
         for task in runtime.tasks.for_session(session):
             if task["status"] in {"queued", "running", "waiting", "review"}:
                 runtime.tasks.move(task["id"], "cancelled")

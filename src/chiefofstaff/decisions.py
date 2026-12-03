@@ -687,6 +687,7 @@ class Decisions:
             return await self.keep(card, kept, clean(decision.reason, 300), later=True)
         if decision.action == "reject":
             reason = clean(decision.reason, 300)
+            claimed = self.claim(card, reason)
             card = self.close(card["id"], "rejected", reason or "Not decided")
             if reason:
                 self.runtime.learning.record(
@@ -702,7 +703,7 @@ class Decisions:
                 "otherwise report(status=\"blocked\")."
             )  # fmt: skip
             await self.tell_askers(card, text, "Not decided", "", "Not decided by you")
-            await self.settled(card, reason, declined=True)
+            await self.settled(card, claimed, reason, declined=True)
             return card
         if decision.action != "answer":
             raise ValueError("Decide, or say Not now.")
@@ -731,6 +732,7 @@ class Decisions:
             scope=self.scope_of(target),
             agreed=(choice.lower() == best.lower()) if best else None,
         )
+        claimed = self.claim(card, choice)
         card = self.close(card["id"], "answered", choice)
         if changes := target.get("changes"):
             # Their Change of a decision Autopilot made: theirs now (autopilot/answers.py).
@@ -740,22 +742,36 @@ class Decisions:
         await self.tell_askers(
             card, text, f"Decision: {choice}", recorded["decision"]["id"], f"Decided: {short}"
         )
-        await self.settled(card, choice, recorded["decision"])
+        await self.settled(card, claimed, choice, recorded["decision"])
         return card
+
+    def claim(self, card: dict, answer: str, session_id: str = "") -> tuple[list, list]:
+        """The answer's first step, before the card leaves its place (or its asker leaves it):
+        its asks, and the others on their subjects, settled at once (Ledger.claim). Claimed
+        after, a read of the state meanwhile (Home's) found the card's ask no longer waiting
+        there and closed it, and the answer reached none of the others (RC5 R5-1: the Router's
+        note saying the card again stayed under Needs you, as did another worker's question)."""
+        try:
+            return self.runtime.ledger.claim("decision", card["id"], answer, session_id)
+        except Exception:
+            logger.warning("Could not settle the asks of %s.", card["id"], exc_info=True)
+            return [], []
 
     async def settled(
         self,
         card: dict,
+        claimed: tuple[list, list],
         answer: str,
         decision: dict | None = None,
         note: bool = False,
         declined: bool = False,
+        by: str = "owner",
     ):
         """The owner answered a card: the other asks on its subject (other workers' questions,
-        the Router's note) are answered with it (E151)."""
+        the Router's note), claimed as it closed (claim), are answered with it (E151)."""
         try:
-            await self.runtime.ledger.settle(
-                "decision", card["id"], answer, decision=decision, note=note, declined=declined
+            await self.runtime.ledger.pass_on(
+                claimed, answer, decision=decision, by=by, note=note, declined=declined
             )
         except Exception:
             logger.warning("Could not pass the answer to %s on.", card["id"], exc_info=True)
@@ -766,6 +782,7 @@ class Decisions:
         answer = kept["text"].partition(" \u2192 ")[2] or kept["text"]
         short = answer if len(answer) <= 80 else answer[:79].rstrip() + "\u2026"
         outcome = f"{'Kept for now' if later else 'Kept'}: {short}"
+        claimed = self.claim(card, answer)
         card = self.close(card["id"], "rejected" if later else "answered", outcome)
         if reason:
             target = card["target"]
@@ -781,13 +798,14 @@ class Decisions:
             "with it, and do not change it" + (f". They said: {reason}" if reason else ".")
         )
         await self.tell_askers(card, text, f"Kept: {short}", kept["id"], f"Kept: {short}")
-        await self.settled(card, answer, kept)
+        await self.settled(card, claimed, answer, kept)
         return card
 
     async def note(self, card: dict, kept: dict, said: str) -> dict:
         """The owner answered a reconsideration in words that pick none of its options: their
         note to the workers that asked (an instruction), not a decision; the decision in force
         stays."""
+        claimed = self.claim(card, said)
         card = self.close(card["id"], "answered", "Kept your decision; sent your note")
         text = (
             f"The owner picked none of the options: {said}\nTheir decision stays in force: "
@@ -796,7 +814,7 @@ class Decisions:
         )
         short = said if len(said) <= 80 else said[:79].rstrip() + "\u2026"
         await self.tell_askers(card, text, f"Note: {said}", kept["id"], f"Your note: {short}")
-        await self.settled(card, said, kept, note=True)
+        await self.settled(card, claimed, said, kept, note=True)
         return card
 
     @staticmethod
@@ -948,6 +966,7 @@ class Decisions:
                 )
                 recorded = result["decision"]
             short = brief(picked or text, 80)
+            claimed = self.claim(card, picked or text)
             closed = self.close(card["id"], "answered", f"Answered through the Router: {short}")
             others = [a for a in target["askers"] if not self.asker_of(a, session_id, task)]
             if others:
@@ -963,10 +982,7 @@ class Decisions:
                     recorded["id"] if recorded else "",
                     f"Decided: {short}",
                 )
-            with suppress(Exception):
-                await self.runtime.ledger.settle(
-                    "decision", card["id"], picked or text, decision=recorded, by="router"
-                )
+            await self.settled(closed, claimed, picked or text, recorded, by="router")
         return cards
 
     def withdraw(self, session_id: str, task: dict, why: str) -> list[dict]:
@@ -998,6 +1014,7 @@ class Decisions:
             ):
                 continue
             short = brief(value(decision["text"]), 80)
+            claimed = self.claim(card, value(decision["text"]))
             closed = self.close(card["id"], "answered", f"Decided through the Router: {short}")
             others = [a for a in target["askers"] if a.get("task_id") not in tasks]
             if others:
@@ -1012,11 +1029,7 @@ class Decisions:
                 task = self.tasks.find(asker.get("task_id") or "")
                 if task and task["status"] == "waiting" and asker.get("task_id") in tasks:
                     self.tasks.move(task["id"], "running", reason="decision", progress="")
-            with suppress(Exception):
-                await ledger.settle(
-                    "decision", card["id"], value(decision["text"]), decision=decision,
-                    by="router",
-                )  # fmt: skip
+            await self.settled(closed, claimed, value(decision["text"]), decision, by="router")
             answered.append(closed)
         return answered
 
@@ -1050,30 +1063,36 @@ class Decisions:
         ("before I pick: what does B change?"): the card stays (`asked_back`)."""
         if asks_back(text):
             return []
+        # Claimed before the asker leaves its cards (claim).
+        claims = {
+            card["id"]: self.claim(card, text, session_id)
+            for card in self.open_cards("decision")
+            if any(self.asker_of(asker, session_id, task) for asker in card["target"]["askers"])
+        }
         left = self.drop_askers(
             lambda asker: self.asker_of(asker, session_id, task),
             "answered",
             f"Answered in chat: {clean(text, 300)}",
         )
         for card in left:
+            claimed = claims.get(card["id"], ([], []))
             target = card["target"]
             if target.get("replaces") and target.get("options") and not self.named(target, text):
                 # A reconsideration, and none of its options: their chat with it, the decision
                 # as it was (E154).
                 if self.store.draft(card["id"])["status"] != "pending":
                     self.close(card["id"], "answered", "Kept your decision; sent your note")
+                kept = None
                 with suppress(Exception):
                     kept = self.current(target["replaces"])
-                    await self.runtime.ledger.settle(
-                        "decision", card["id"], text, session_id=session_id, decision=kept,
-                        note=True,
-                    )  # fmt: skip
+                await self.settled(card, claimed, text, kept, note=True)
                 continue
             tasks = [
                 asker["task_id"]
                 for asker in target["askers"]
                 if self.asker_of(asker, session_id, task) and asker.get("task_id")
             ]
+            recorded = None
             try:
                 recorded = await self.record(
                     f"{target['question']} → {text}",
@@ -1081,14 +1100,11 @@ class Decisions:
                     self.replaced_by(card),
                     f"chat:{card['id']}",
                 )
-                # Any answer settles its subject (E151): the others that wait on it hear it.
-                await self.runtime.ledger.settle(
-                    "decision", card["id"], text, session_id=session_id,
-                    decision=recorded["decision"],
-                )  # fmt: skip
             except Exception:
                 # Their message reaches the worker whatever becomes of keeping it.
                 logger.warning("Could not keep the decision answered in chat.", exc_info=True)
+            # Any answer settles its subject (E151): the others that wait on it hear it.
+            await self.settled(card, claimed, text, recorded["decision"] if recorded else None)
         return left
 
     def asked_back(self, session_id: str, task: dict | None, text: str) -> list[dict]:

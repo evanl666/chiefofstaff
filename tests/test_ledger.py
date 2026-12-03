@@ -864,3 +864,64 @@ async def test_l5_a_routers_note_of_another_choice_with_the_same_options_stays(h
     await runtime.task_actions.answer_question(port["id"], "9090")
     await settle(runtime)
     assert [update["text"] for update in runtime.owner_updates()] == [note]
+
+
+def read_meanwhile(runtime, step: str):
+    """Home reads the whole state (runtime.snapshot: the ledger's view) at a step of a decision
+    answered: its card closed, or its asker gone from it, the answer not passed on yet."""
+    real = getattr(runtime.decisions, step)
+
+    async def reading(*args, **kwargs):
+        runtime.snapshot()
+        return await real(*args, **kwargs)
+
+    setattr(runtime.decisions, step, reading)
+
+
+@pytest.mark.parametrize(
+    ("how", "step"), [("card", "tell_askers"), ("not now", "tell_askers"), ("chat", "record")]
+)
+async def test_r5_1_a_decision_answered_as_home_reads_reaches_every_ask_of_it(harness, how, step):
+    """RC5's live R5-1 (2 of 2): a worker asked on a decision card, and the Router said it again
+    in a note of its own. Answered on the card, the note stayed under Needs you: Home read the
+    state as the card closed, found the card's ask no longer waiting there and closed it, so the
+    answer, claimed after, settled nothing, nor did it reach another worker of the same request
+    asking the same choice on its task card (E151). So for Not now, and for an answer in the
+    worker's chat. Claimed before the card (or its asker) leaves, it reaches them all."""
+    runtime = await harness.connect()
+    packing = await spawn(
+        runtime, harness.router_id, "Write weekend packing list for Paris or Rome"
+    )
+    hotel = await spawn(
+        runtime, harness.router_id, "Book the hotel for the weekend", why_new="parallel"
+    )
+    one_request(harness, packing, hotel)
+    sums = await spawn(runtime, harness.router_id, "Hash the release notes", why_new="parallel")
+    await call_tool(runtime, "report", sums["session_id"], status="done", summary="c442f237.")
+    question = "Which city is the weekend trip to: Paris or Rome?"
+    await call_tool(runtime, "ask_decision", packing["session_id"], question=question,
+                    options=[{"choice": "Paris"}, {"choice": "Rome"}])  # fmt: skip
+    await call_tool(runtime, "report", hotel["session_id"], status="question", summary=question,
+                    options=["Paris", "Rome"])  # fmt: skip
+    note = "Packing list worker needs an answer on its card: Paris or Rome?"
+    await call_tool(runtime, "notify_owner", harness.router_id, needs_action=True, text=note)
+    await settle(runtime)
+    assert [update["text"] for update in runtime.owner_updates()] == [note]
+    [card] = [d for d in harness.store.drafts() if d["kind"] == "decision"]
+    read_meanwhile(runtime, step)
+    if how == "card":
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="Rome"))
+    elif how == "not now":
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="reject", reason="Later"))
+    else:
+        await runtime.owner_send(packing["session_id"], "Rome")
+    await settle(runtime)
+    assert harness.store.draft(card["id"])["status"] != "pending"
+    left = {
+        "the Router's note": bool(runtime.owner_updates()),
+        "the hotel's question (E151)": bool(runtime.asks.session_questions(hotel["session_id"])),
+    }
+    assert not [name for name, stays in left.items() if stays], f"still asked: {left}"
+    told = harness.session(hotel["session_id"]).sent[-1]
+    assert ("did not decide this now" if how == "not now" else "Rome") in told
+    assert [item["kind"] for item in needs(runtime).items] == ["task"], "the report's only"
