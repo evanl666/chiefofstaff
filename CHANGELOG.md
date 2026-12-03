@@ -18,6 +18,10 @@
   card checks those. The earlier criteria are shown but not checked, and nothing reported for
   them counts toward the new ones. Autopilot leaves a result whose criteria its worker rewrote
   for you.
+- **A follow-up for a worker whose branch is behind says so.** After you committed on main, a
+  follow-up (*the tests fail again*) went to the worker that had fixed them before. Its branch
+  predated your commit, so it couldn't reproduce the failure. The worker is now told which
+  branch has commits its own branch doesn't have, and it can bring them in before it starts.
 - **Home refreshes faster when a worker has many tasks.** Reading Home used to search the
   same worker's history separately for each task row to find its name and current task.
   Each refresh now reads them once for those rows; the next refresh still picks up new work.

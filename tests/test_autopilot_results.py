@@ -706,7 +706,7 @@ def owner_commits(git_repo):
     [
         # A test added (which integrity allows a fix): not "unchanged".
         ("added-test", [PASSES, UNCHANGED], [TESTS_MET, met(UNCHANGED, "")],
-         "“Test files are unchanged” doesn't hold: it changes tests/test_more.py"),
+         "“Test files are unchanged” doesn't hold: its branch changes tests/test_more.py"),
         ("detached", [PASSES, COMMITTED], [TESTS_MET, met(COMMITTED, "")],
          "“The fix is committed on the branch” doesn't hold: its checkout isn't on its own "
          "branch"),

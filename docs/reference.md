@@ -423,6 +423,14 @@ decides explicitly; so does a new task for a worker given one in the last half h
 one more thing" is more of that task), unless the Router says why it's another. The timeline
 shows *New task … for …*, *Continued in …* or *Started … · new because …*.
 
+**A worker whose branch started before newer commits is told.** When the Router gives a new
+task or a follow-up to a worker with its own worktree, and the branch that worker started from
+(origin's default branch as last fetched, or your own checkout's branch for a repository with
+no origin) has commits since, the message says so: *main has 1 commit your branch … doesn't
+have (main is at ae58c6a; your branch started from 4f1c2d0)*. If the request is about those
+commits, the worker brings them into its branch first or explains in its report why it didn't.
+Chief of Staff doesn't fetch anything to check this.
+
 **A busy worker's new task starts at once.** When the worker that knows the subject is busy (two
 or more tasks open, or at work for twenty minutes straight) and a slot is free, its new task goes
 to a **second worker** that starts with its conversation so far (Copilot's session fork, up to
@@ -1151,9 +1159,10 @@ and the sidebar *Autopilot until 6:00 PM*.
   file in the branch's changes, a commit of the task's own on the worker's own branch, the
   branch has main's latest commit, nothing uncommitted), never by running the worker's `git`
   commands again; if one doesn't hold, the result waits for you and says why (*“Test files are
-  unchanged” doesn't hold: it changes tests/test_more.py*). Every other criterion needs a
-  test, check or build it runs again, or the result waits for you (*“git log -1” isn't a test,
-  check or build, so Chief can't check “…” itself*). An accepted result says *Accepted by Autopilot*
+  unchanged” doesn't hold: its branch changes tests/test_more.py (since 4f1c2d0)*). Every other
+  criterion needs a test, check or build it runs again, or the result waits for you (*“git log
+  -1” isn't a test, check or build, so Chief can't check “…” itself*). An accepted result says
+  *Accepted by Autopilot*
   (*Why* opens its entry), never yours. What waited on it starts; a stalled worker is asked once
   more where it stands.
 - **Nothing goes out in your name**: no Slack reply, PR, comment or merge. What a turn it

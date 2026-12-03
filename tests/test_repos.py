@@ -7301,3 +7301,77 @@ def test_a_file_url_with_a_space_in_its_path_is_a_git_url():
     assert workspaces.repository_key(url) == workspaces.repository_key("/Users/a/My Repos/app")
     with pytest.raises(ValueError, match="a git URL"):
         workspaces.clone_source("https://example.com/a b.git")
+
+
+async def test_a_follow_up_to_a_worker_whose_base_moved_on_tells_it(tmp_path, git_repo):
+    """Live N1 (RC4): the owner committed sub() and its tests on main; their follow-up ("the
+    tests fail again, add and sub") went to the worker that fixed add() before, whose branch
+    started before that commit. It ran the tests on its branch and couldn't reproduce. A new
+    task or more on one, for a worker whose own checkout lacks commits of the branch it started
+    from, says so (no more than which and how many: it decides what to do)."""
+    commit(git_repo, "calc.py", "def add(a, b):\n    return a - b\n")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    info = await spawn(runtime, harness.router_id, title="Fix add", instructions="Fix add()",
+                       project=str(git_repo), isolate=True)  # fmt: skip
+    session, worker = harness.session(info["session_id"]), info["session_id"]
+    started = run("git", "rev-parse", "HEAD", cwd=git_repo).strip()
+
+    async def asked(text, task="new"):
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        await settle(runtime)
+        extra = (
+            {"title": text[:30]}
+            if task == "new"
+            else {"task_id": runtime.tasks.current(worker)["id"]}
+        )
+        await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
+                        task=task, text=text, **extra)  # fmt: skip
+        await settle(runtime)
+        [sent] = [prompt for prompt in session.sent if text in prompt]
+        return sent
+
+    assert "your branch" not in await asked("The tests fail again."), "main did not move"
+    commit(git_repo, "sub.py", "def sub(a, b):\n    return a + b\n")
+    tip = run("git", "rev-parse", "HEAD", cwd=git_repo).strip()
+    note = await asked("The tests fail again (add and sub).")
+    assert (
+        f"main has 1 commit your branch {info['branch']} doesn't have (main is at {tip[:7]}; "
+        f"your branch started from {started[:7]})"
+    ) in note, note
+    # Brought in, it is said no more.
+    run("git", "-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "main",
+        cwd=info["cwd"])  # fmt: skip
+    assert "your branch" not in await asked("And mul too.", task="continue")
+
+
+async def test_a_follow_up_says_what_origin_has_that_its_branch_doesnt(tmp_path):
+    """With an origin, a worker starts from origin's default branch as last fetched: what that
+    has since (fetched for a later worker, say) is said; nothing is fetched to say it."""
+    _, local = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(local)]))
+    runtime = await harness.connect()
+    info = await spawn(runtime, harness.router_id, title="Fix", instructions="Fix it",
+                       project=str(local), isolate=True)  # fmt: skip
+    worker = info["session_id"]
+    other = tmp_path / "api-other"
+    commit(other, "NEWER.md", "newer\n")
+    run("git", "push", "-q", "origin", "main", cwd=other)
+    await call_tool(runtime, "report", worker, status="done", summary="Done.")
+    await settle(runtime)
+    task = runtime.tasks.current(worker)["id"]
+    await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
+                    task="continue", task_id=task, text="One more thing.")  # fmt: skip
+    await settle(runtime)
+    assert "your branch" not in harness.session(worker).sent[-1], "not fetched: not known"
+    run("git", "fetch", "-q", "origin", cwd=local)
+    tip = run("git", "rev-parse", "origin/main", cwd=local).strip()
+    await call_tool(runtime, "report", worker, status="done", summary="Done.")
+    await settle(runtime)
+    await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
+                    task="continue", task_id=task, text="And another.")  # fmt: skip
+    await settle(runtime)
+    assert (
+        f"origin/main has 1 commit your branch {info['branch']} doesn't have (origin/main is at "
+        f"{tip[:7]}"
+    ) in harness.session(worker).sent[-1], harness.session(worker).sent[-1]

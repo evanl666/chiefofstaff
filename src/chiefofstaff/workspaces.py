@@ -2096,6 +2096,50 @@ async def local_default(checkout: dict, path: str) -> str:
     return ""
 
 
+async def default_ref(checkout: dict, path: str) -> str:
+    """The default branch, as git here has it (read as Chief of Staff, checkout_git): origin's
+    (as last fetched), else the branch of the owner's own checkout (local_default); "" for
+    none."""
+    with suppress(ValueError):
+        ref = await checkout_git(checkout, path, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+        if ref.strip():
+            return ref.strip()
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        with suppress(ValueError):
+            await checkout_git(checkout, path, "rev-parse", "--verify", "--quiet", ref)
+            return ref
+    return await local_default(checkout, path)
+
+
+async def base_moved(checkout: dict) -> str:
+    """What a worker's own worktree of a repository on this machine lacks of the branch it
+    started from, as that branch is now (default_ref: nothing fetched), said in a line (live
+    N1: the owner committed on main, and a follow-up went to a worker whose branch predates
+    that); "" when it lacks nothing, or that branch moved elsewhere than on from its start."""
+    base = checkout.get("base_ref") or ""
+    if not base or checkout.get("shared") or checkout.get("remote") or not checkout.get("worktree"):
+        return ""
+    path = checkout["path"]
+    with suppress(ValueError):
+        if not (ref := await default_ref(checkout, path)):
+            return ""
+        tip = (await checkout_git(checkout, path, "rev-parse", "--verify", "--quiet",
+                                  f"{ref}^{{commit}}")).strip()  # fmt: skip
+        await checkout_git(checkout, path, "merge-base", "--is-ancestor", base, tip)
+        count = int(
+            (await checkout_git(checkout, path, "rev-list", "--count", f"HEAD..{tip}")).strip()
+        )
+        if count <= 0:
+            return ""
+        name = ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+        commits = "1 commit" if count == 1 else f"{count} commits"
+        return (
+            f"{name} has {commits} your branch {checkout['branch']} doesn't have ({name} is at "
+            f"{tip[:7]}; your branch started from {base[:7]})"
+        )
+    return ""
+
+
 async def newer_base(checkout: dict, path: str, head: str, base: str) -> str:
     """Where a branch starts now: rebased onto a newer default branch, where they meet now
     (that branch's newer commits are others' work); else `base`. Not when the default branch

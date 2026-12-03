@@ -49,7 +49,7 @@ from uuid import uuid4
 
 from .. import caches, integrity, receipts
 from ..backend import StepSandboxPolicy
-from ..workspaces import base_of, checkout_git, local_default, worth_committing
+from ..workspaces import base_of, checkout_git, default_ref, worth_committing
 
 if TYPE_CHECKING:
     from ..runtime import Runtime
@@ -282,20 +282,6 @@ async def ancestor(checkout: dict, path: str, older: str, newer: str) -> bool:
     return True
 
 
-async def default_ref(checkout: dict, path: str) -> str:
-    """The default branch, as git here has it: origin's, else the branch of the owner's own
-    checkout (local_default); "" for none."""
-    with contextlib.suppress(ValueError):
-        ref = await checkout_git(checkout, path, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
-        if ref.strip():
-            return ref.strip()
-    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
-        with contextlib.suppress(ValueError):
-            await checkout_git(checkout, path, "rev-parse", "--verify", "--quiet", ref)
-            return ref
-    return await local_default(checkout, path)
-
-
 async def tips_of(checkout: dict, path: str, name: str) -> dict[str, str]:
     """The current tip of each ref here of the branch a criterion names, by ref: its local
     branch and origin's (as last fetched: nothing is fetched); for the default (or base)
@@ -355,7 +341,11 @@ async def kept_checks(
         for name, branch in kept(item["criterion"])[0]:
             if name == "tests":
                 touched = [f.path for f in facts["files"] if test_file(f)]
-                why = f"it changes {receipts.listed(touched)}" if touched else ""
+                why = (
+                    f"its branch changes {receipts.listed(touched)} (since {short(start)})"
+                    if touched
+                    else ""
+                )
                 said.append(f"no test file changed from {short(start)} to {short(commit)}")
             elif name == "committed":
                 on, why = await committed_why(runtime, task, checkout, commit, start)
