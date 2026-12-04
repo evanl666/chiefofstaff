@@ -6270,6 +6270,10 @@ class TaskActions:
 
     def publish(self, task: dict):
         self.bus.publish("task", self.view(task))
+        if self.runtime.autopilot.reason_moved(task["id"]):
+            # Why Autopilot left its result shows only while that result waits: the page reads
+            # it with the whole state (R10-1).
+            self.runtime.publish_state()
         if task["status"] in {"failed", "cancelled"} and not self.store.get(
             f"peerstop:{task['id']}"
         ):

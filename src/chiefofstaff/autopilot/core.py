@@ -243,6 +243,8 @@ class Autopilot(Answers, Results):
         # holds that were settled meanwhile (the owner answered): never judged on.
         self.judging_item = ""
         self.settled: set[str] = set()
+        # Whether why it left each result showed when last asked (reason_moved).
+        self.reasons_shown: dict[str, bool] = {}
         # The judge's last item, its spend not yet charged (once its turn ends: Answers.charge).
         self.uncharged: tuple[str, float] | None = None
         # The result being verified now ("" for none), and its job; how verification runs its
@@ -581,6 +583,22 @@ class Autopilot(Answers, Results):
         ):
             return ""
         return tried
+
+    def reason_moved(self, item: str) -> bool:
+        """Whether why it left a result (kept) says why otherwise than when last asked: a newer
+        result came (a follow-up's), or that result waits again (an Accept undone). The page
+        has the reasons only with the whole state (RC10 live R10-1: an older result's reason
+        stayed under a newer one until a reload). Only a result it kept a reason for is looked
+        up, and each change is said once."""
+        value = self.store.get(f"autopilot:setaside:{item}")
+        kept = json.loads(value) if value else {}
+        if "of" not in kept:
+            self.reasons_shown.pop(item, None)
+            return False
+        shows = self.says_why(item, kept)
+        moved = shows != self.reasons_shown.get(item, True)
+        self.reasons_shown[item] = shows
+        return moved
 
     # Chat commands.
 

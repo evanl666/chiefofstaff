@@ -1154,3 +1154,60 @@ async def test_a_cards_and_a_questions_reasons_go_as_before(tmp_path, git_repo):
     assert card["id"] in kept and question in kept
     assert gone["id"] not in kept and harness.store.get(f"autopilot:setaside:{gone['id']}") is None
     assert kept[task] == LEFT
+
+
+async def test_r10_1_the_open_page_hears_when_a_results_reason_goes_or_comes_back(
+    tmp_path, git_repo
+):
+    """RC10's live R10-1 (real Copilot, 2 of 2): Autopilot left a result with its reason and was
+    stopped; followed up, the newer result came under the older one's reason on the open page
+    until a reload. The reasons reach the page only with the whole state, and a task's change
+    sent the task alone. The state is sent now when a result's reason stops or starts saying
+    why (followed up; an Accept undone), once each; no other change of it or another does."""
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    await run_ends(harness, runtime, "stop")
+    actions = runtime.task_actions
+    # Another result left for the owner, its reason as Results.not_accepted keeps it.
+    other = await spawn(runtime, harness.router_id, title="Other", instructions="x")
+    await call_tool(runtime, "report", other["session_id"], status="done", summary="Other.")
+    await settle(runtime)
+    kept = runtime.autopilot.result_version(runtime.tasks.get(other["task_id"]))
+    harness.store.set(
+        f"autopilot:setaside:{other['task_id']}",
+        json.dumps({"why": "Not accepted for you: another", "entry": "", "of": kept}),
+    )
+    others = {task: LEFT, other["task_id"]: "Not accepted for you: another"}
+    assert reasons(runtime) == others
+    heard: list[str] = []
+    publish = runtime.bus.publish
+
+    def listened(kind, data=None):
+        heard.append(kind)
+        publish(kind, data)
+
+    runtime.bus.publish = listened
+
+    def states() -> int:
+        count = heard.count("state")
+        heard.clear()
+        return count
+
+    for item in others:
+        actions.publish(runtime.tasks.get(item))
+    assert states() == 0, "nothing changed"
+    await actions.follow_up(task, "Also subtract negative numbers.")
+    await settle(runtime)
+    assert reasons(runtime) == {other["task_id"]: "Not accepted for you: another"}
+    assert states() == 1, "its reason went: said once"
+    await call_tool(runtime, "report", info["session_id"], status="done",
+                    summary="Done. Negative numbers too.")  # fmt: skip
+    await settle(runtime)
+    assert runtime.tasks.get(task)["status"] == "review"
+    assert task not in reasons(runtime), "an older result's reason on a newer result"
+    assert states() == 0, "a newer result: nothing more to say"
+    actions.accept(other["task_id"])
+    assert states() == 1
+    actions.reopen(other["task_id"], by="owner")
+    assert states() == 1, "its result waits again, and so does its reason"
+    assert reasons(runtime) == {other["task_id"]: "Not accepted for you: another"}

@@ -6768,6 +6768,7 @@ async def main():
                           round_fresh_agent_switches, round_fresh_notes,
                           round_note_goes_with_its_card, round_accept_undo,
                           round_autopilot_checks_a_result, round_aside_reason_on_its_row,
+                          round_left_reason_goes_with_its_result,
                           round_reads_in_order,
                           round_own_changes_kept,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
@@ -18470,6 +18471,80 @@ async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
         store.save_settings(before)
         await runtime.settings_changed(now, before)
     log("a result Autopilot left for the owner says why on its row: one line, whole in its tip")
+
+
+async def round_left_reason_goes_with_its_result(runtime, browser, failures: list[str]):
+    """RC10's live R10-1 (real Copilot, 2 of 2): Autopilot left a result for the owner with its
+    reason and was stopped; the owner's Follow up brought a newer result, and Home, open all
+    along, said the older result's reason under it (“Not accepted for you: …”) until a reload:
+    the reason is shown only while that result waits (Autopilot.says_why), which the page reads
+    only with the whole state, and a task's change sent the task alone. It goes with its result
+    now; another result's reason stays, and Accept → Undo brings it back at once."""
+    from autopilot_world import ticked
+
+    store = runtime.store
+    autopilot = runtime.autopilot
+    left = {"Left: add the docstring": "its result isn't committed",
+            "Left: change the expected values": "it changes tests, CI or checks"}  # fmt: skip
+    workers, tasks = {}, {}
+    for title in left:
+        workers[title] = await fresh_started(runtime, title)
+        await call_tool(runtime, "report", workers[title], status="done", summary="Done.")
+    await settle(runtime)
+    before = store.settings()
+    await ticked(runtime)
+    await autopilot.start(None, by="home")
+    for title, why in left.items():
+        task = runtime.tasks.current(workers[title])
+        tasks[title] = task["id"]
+        # As Results.not_accepted keeps it: of the result it judged.
+        kept = {"why": f"Not accepted for you: {why}", "entry": "",
+                "of": autopilot.result_version(task)}  # fmt: skip
+        store.set(f"autopilot:setaside:{task['id']}", json.dumps(kept))
+    await autopilot.stop(by="you", why="you pressed Stop")
+    followed, other = list(left)
+    context, page, errors = await fresh_home(browser)
+    try:
+        row = page.locator("#needs .card.task.row", has_text=followed)
+        kept = page.locator("#needs .card.task.row", has_text=other)
+        for card, title in ((row, followed), (kept, other)):
+            await expect(card.locator(".autopilot-why")).to_have_text(
+                f"Not accepted for you: {left[title]}", timeout=15000
+            )
+        # Follow up on its row; its worker answers: a newer result, the page never reloaded.
+        await row.get_by_role("button", name="Follow up", exact=True).click()
+        await row.locator("textarea").fill("Also add a one-line docstring to add().")
+        await row.get_by_role("button", name="Send", exact=True).click()
+        await expect(page.locator(".toast", has_text="Sent to the worker.")).to_be_visible()
+        await call_tool(runtime, "report", workers[followed], status="done",
+                        summary="Docstring added to add().")  # fmt: skip
+        await settle(runtime)
+        await expect(row).to_contain_text("Docstring added", timeout=15000)
+        await expect(row.locator(".autopilot-why")).to_have_count(0, timeout=10000)
+        # Another result's reason stays (it still waits, as judged).
+        await expect(kept.locator(".autopilot-why")).to_have_text(
+            f"Not accepted for you: {left[other]}"
+        )
+        # Accept, then Undo: back at once, its reason with it.
+        await kept.get_by_role("button", name="Accept", exact=True).click()
+        toast = page.locator(".toast", has_text="Accepted.")
+        await toast.get_by_role("button", name="Undo").click()
+        await expect(kept.locator(".autopilot-why")).to_have_text(
+            f"Not accepted for you: {left[other]}", timeout=10000
+        )
+        assert not errors, errors
+    finally:
+        await context.close()
+        for task in tasks.values():
+            store.delete(f"autopilot:setaside:{task}")
+        for worker in workers.values():
+            for row in runtime.tasks.for_session(worker):
+                if row["status"] in {"queued", "running", "waiting", "review"}:
+                    runtime.tasks.move(row["id"], "cancelled")
+        now = store.settings()
+        store.save_settings(before)
+        await runtime.settings_changed(now, before)
+    log("a result's reason goes with it once a newer result comes; another's stays; Undo")
 
 
 async def round_reads_in_order(runtime, browser, failures: list[str]):
