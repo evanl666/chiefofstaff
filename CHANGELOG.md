@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.67 (2026-12-04)
+
+- **Chief of Staff opens again after a new install or an update.** opentelemetry-api 1.46.0,
+  released on 2026-12-04, no longer works with the FastAPI version Chief of Staff runs on: every
+  page and request failed with *Internal Server Error*, so Home never opened. Any install made
+  or updated after that release had it, including one updated from Home. Chief of Staff now
+  requires opentelemetry-api below 1.46. If yours shows *Internal Server Error*, update it from a
+  terminal (`uv tool upgrade chiefofstaff`, or `pipx upgrade chiefofstaff`) and start it again.
+
 ## 0.1.66 (2026-12-04)
 
 - **New Codex and Claude Code releases no longer lock you out.** Codex 0.168.0 and later (npm's

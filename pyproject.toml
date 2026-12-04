@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "chiefofstaff"
-version = "0.1.66"
+version = "0.1.67"
 description = "Your engineering chief of staff: runs Copilot, Codex and Claude Code as one team, follows every piece of work through to done, learns to work like you, and brings you only the decisions."
 license = "MIT"
 dynamic = ["readme"]
@@ -26,6 +26,9 @@ classifiers = [
 ]
 dependencies = [
   "fastapi>=0.115,<1",
+  # FastAPI 0.165's telemetry calls opentelemetry._logs.get_logger as 1.45 has it; 1.46.0
+  # (2026-12-04) changed it, and every request failed with Internal Server Error.
+  "opentelemetry-api<1.46",
   "uvicorn>=0.34,<1",
   "pydantic>=2.10,<3",
   "platformdirs>=4.14.3,<5",
