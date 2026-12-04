@@ -138,6 +138,10 @@
   with only *Couldn't verify offline*. The card now says *Autopilot checks results offline in
   GitHub Copilot's sandbox, which isn't set up here: it waits for you*, and Settings →
   Autopilot says that accepting results needs Copilot and that Autopilot still answers cards.
+- **A result Autopilot left for you says why on Home.** When Autopilot left a result for your
+  *Accept* with a reason (*Not accepted for you: …*), its row on Home showed *Accept* but not
+  the reason, which appeared only once you opened the card or in Autopilot's record. The row
+  now shows it on one line, cut to fit; point at it, or open the card, to read all of it.
 - **A new team shows up on Home right away.** A team formed after Home was opened appeared in
   *Teams* only after you reloaded the page. Home now updates when a request's tasks become a
   team, when a part joins, and when its parts message each other.

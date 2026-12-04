@@ -133,7 +133,9 @@ export function setAsideLine(...ids) {
   const reasons = autopilot()?.set_aside || {};
   const why = ids.map((id) => reasons[id]).find(Boolean);
   if (!why) return null;
-  return el("div", { class: "why-line autopilot-why", text: why.startsWith("Not accepted") ? why : `Set aside: ${why}.` });
+  const text = why.startsWith("Not accepted") ? why : `Set aside: ${why}.`;
+  // Whole in its tip: a result's row, folded, cuts it to one line (style.css).
+  return el("div", { class: "why-line autopilot-why", text, "data-tip": text });
 }
 export const emptyWords = () => (autopilotRun() ? "Autopilot is on. Nothing needs you." : "Nothing needs you.");
 

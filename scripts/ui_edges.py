@@ -6767,7 +6767,8 @@ async def main():
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
                           round_note_goes_with_its_card, round_accept_undo,
-                          round_autopilot_checks_a_result, round_reads_in_order,
+                          round_autopilot_checks_a_result, round_aside_reason_on_its_row,
+                          round_reads_in_order,
                           round_own_changes_kept,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
@@ -18336,6 +18337,103 @@ async def round_autopilot_checks_a_result(runtime, browser, failures: list[str])
     store.save_settings(before)
     await runtime.settings_changed(now, before)
     log("Autopilot checking a result: under Running, looking at it, counted for no one")
+
+
+async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
+    """RC8's live HOME-ASIDE-REASON (real Claude and Codex workers): Autopilot left a result for
+    the owner with its reason (“Not accepted for you: …”), and Home's result row, folded as it
+    comes, showed Accept but not why: only the card shown whole, or Autopilot's record, said
+    it. Its row says it too: on one line, cut to fit (whole in its tip, and once shown whole),
+    in light and dark, on a phone too, nothing wider than the page."""
+    from autopilot_world import ticked
+
+    store = runtime.store
+    title = "Aside: check the Amber label"
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="Plum 17: test_plum passed.")
+    await settle(runtime)
+    task = runtime.tasks.current(worker)["id"]
+    why = (
+        "Not accepted for you: its worker rewrote its Done when criteria after you asked for "
+        "changes: only you can accept what they check now"
+    )
+    before = store.settings()
+    await ticked(runtime)
+    store.set(f"autopilot:setaside:{task}", json.dumps({"why": why, "entry": ""}))
+    runtime.publish_state()
+    shape = """node => {
+        const style = getComputedStyle(node);
+        const text = document.createRange();
+        text.selectNodeContents(node);
+        const card = node.closest(".card");
+        return {
+            lines: new Set([...text.getClientRects()].map((rect) => Math.round(rect.top))).size,
+            cut: node.scrollWidth > node.clientWidth,
+            ellipsis: style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap",
+            card: card.scrollWidth <= card.clientWidth,
+            page: document.documentElement.scrollWidth <= window.innerWidth,
+        };
+    }"""
+    try:
+        for scheme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
+            context = await browser.new_context(
+                viewport={"width": width, "height": 900}, color_scheme=scheme
+            )
+            page = await context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible()
+            if width < 1100:
+                await page.locator("#home-tabs [data-tab=needs]").click()
+            card = page.locator("#needs .card.task.row", has_text=title)
+            await expect(card).to_be_visible(timeout=15000)
+            await expect(card).not_to_have_class(re.compile(r"\bunfolded\b"))
+            await expect(card.get_by_role("button", name="Accept", exact=True)).to_be_visible()
+            line = card.locator(".autopilot-why")
+            await expect(line).to_be_visible()
+            await expect(line).to_have_text(why)
+            await expect(line).to_have_attribute("data-tip", why)
+            folded = await line.evaluate(shape)
+            assert folded["lines"] == 1 and folded["ellipsis"], (scheme, width, folded)
+            assert folded["card"] and folded["page"], f"wider than its card or page: {folded}"
+            if width == 1280:
+                # Whole in its tip, once the pointer rests on it (again if a scroll or a redraw
+                # took it away meanwhile: Home hides it then, until the pointer moves).
+                await line.scroll_into_view_if_needed()
+                tip = page.locator("#tip")
+                for _ in range(5):
+                    await page.mouse.move(0, 0)
+                    await page.wait_for_timeout(200)
+                    await line.hover()
+                    with contextlib.suppress(AssertionError):
+                        await expect(tip).to_have_text(why, timeout=2000)
+                        break
+                await expect(tip).to_have_text(why)
+                await page.mouse.move(0, 0)
+            # Shown whole: all of it, wrapped (pressed again if a redraw took the press).
+            unfolded = re.compile(r"\bunfolded\b")
+            for _ in range(3):
+                if unfolded.search(await card.get_attribute("class") or ""):
+                    break
+                await card.locator(".head .title").click()
+                with contextlib.suppress(AssertionError):
+                    await expect(card).to_have_class(unfolded, timeout=3000)
+            await expect(card).to_have_class(unfolded)
+            whole = await line.evaluate(shape)
+            assert not whole["cut"] and not whole["ellipsis"], (scheme, width, whole)
+            assert whole["card"] and whole["page"], f"wider than its card or page: {whole}"
+            assert not errors, errors
+            await context.close()
+    finally:
+        store.delete(f"autopilot:setaside:{task}")
+        for row in runtime.tasks.for_session(worker):
+            if row["status"] in {"queued", "running", "waiting", "review"}:
+                runtime.tasks.move(row["id"], "cancelled")
+        now = store.settings()
+        store.save_settings(before)
+        await runtime.settings_changed(now, before)
+    log("a result Autopilot left for the owner says why on its row: one line, whole in its tip")
 
 
 async def round_reads_in_order(runtime, browser, failures: list[str]):
