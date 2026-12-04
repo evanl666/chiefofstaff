@@ -1,16 +1,30 @@
 # Changelog
 
-## 0.1.68 (unreleased)
+## 0.1.68 (2026-12-04)
 
 - **The Router's answer shows when it also starts a worker.** Asked in one message for an answer
   and some work ("tell me 6+9 in Chinese, then start a worker to fix calc.py"), the Router wrote
   the answer as it started the worker, but only its line about the worker was shown. What it
   says along the way now comes with its reply, once, also after a restart.
+- **Words you write on Home for a worker go to that worker.** After you picked a worker with @ on
+  Home and wrote to it without sending, or your send was refused (for example while you had the
+  worker open in a terminal), looking at another view and coming back (the sidebar, or Back)
+  brought your words back without the worker. Enter then sent them to your chief of staff, and
+  the worker never got them. Your words now keep their worker after another view, Back, a refused
+  send or a reload. The chip's × still lets the worker go, and your words then go to your chief
+  of staff. If that worker was closed meanwhile, Home says so.
 - **A Copilot worker continues in a terminal from its ⋯ menu.** Running `copilot --resume <id>`
   while Chief of Staff still held that worker, for ten minutes after it last worked, left the
   terminal hanging on *Resuming session…*, and `/exit` did nothing. Only Codex and Claude workers
   had **⋯** → *Continue in a terminal*, which lets go of the worker first. Copilot workers have it
   now: it lets go of the worker, then copies `copilot --resume <id>` for your terminal.
+- **Update and restart is offered only where it can update.** A `uv tool` install pinned to an
+  exact release with settings Update can't carry over (its own index, a link mode, as
+  `UV_DEFAULT_INDEX` or `UV_LINK_MODE` leave them) was offered *Update and restart*, which
+  restarted on the same version. The sidebar now says how to update it instead: stop Chief of
+  Staff, then run your `uv tool install` again with only its version changed, written out in
+  full with those settings where uv recorded them all. Update never restarts for nothing.
+  Unpinned `uv tool`, pipx and virtual environment installs update as before.
 - **Home's *Autopilot* menu says the time its run will have.** After you changed the *Daily
   summary* time in Settings → General, the menu still offered *Until* the old time until you
   reloaded the page, while the run you picked there went until the new one. A time that had
@@ -19,20 +33,6 @@
 - **Cards in a chat have a little more room.** A card such as the *Daily summary* sat closer to
   the line above it than lines sit to the messages around them. Cards now have even spacing
   above and below, in the Router's chat and in workers' chats.
-- **Update and restart is offered only where it can update.** A `uv tool` install pinned to an
-  exact release with settings Update can't carry over (its own index, a link mode, as
-  `UV_DEFAULT_INDEX` or `UV_LINK_MODE` leave them) was offered *Update and restart*, which
-  restarted on the same version. The sidebar now says how to update it instead: stop Chief of
-  Staff, then run your `uv tool install` again with only its version changed, written out in
-  full with those settings where uv recorded them all. Update never restarts for nothing.
-  Unpinned `uv tool`, pipx and virtual environment installs update as before.
-- **Words you write on Home for a worker go to that worker.** After you picked a worker with @ on
-  Home and wrote to it without sending, or your send was refused (for example while you had the
-  worker open in a terminal), looking at another view and coming back (the sidebar, or Back)
-  brought your words back without the worker. Enter then sent them to your chief of staff, and
-  the worker never got them. Your words now keep their worker after another view, Back, a refused
-  send or a reload. The chip's × still lets the worker go, and your words then go to your chief
-  of staff. If that worker was closed meanwhile, Home says so.
 
 ## 0.1.67 (2026-12-04)
 
