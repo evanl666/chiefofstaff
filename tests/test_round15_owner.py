@@ -695,6 +695,116 @@ find-links = ["file:///my/wheels"]
         uv_tool.upgrade("uv", prefix, "0.1.63", "0.1.65")
 
 
+# QA 0.1.67's upgrade-uv receipt: `chiefofstaff[claude]==0.1.66` installed by `uv tool install`
+# with UV_DEFAULT_INDEX and UV_LINK_MODE=clone, in folders of its own (BIN: its commands').
+PINNED_WITH_SETTINGS = """[tool]
+requirements = [{ name = "chiefofstaff", extras = ["claude"], specifier = "==0.1.66" }]
+python = "/uv/python/cpython-3.12.12/bin/python3.12"
+entrypoints = [
+    { name = "chiefofstaff", install-path = "BIN/chiefofstaff", from = "chiefofstaff" },
+]
+
+[tool.options]
+index = [{ url = "https://pypi.org/simple", explicit = false, default = true, format = "simple", authenticate = "auto" }]
+link-mode = "clone"
+"""  # noqa: E501
+
+
+async def test_a_uv_tool_update_cant_replay_says_its_command_and_restarts_nothing(
+    harness, monkeypatch, tmp_path
+):
+    """QA 0.1.67 (upgrade-uv): a uv tool installed with an exact pin and settings Update can't
+    replay (its index, its link mode) was offered Update and restart, whose plan refused it:
+    Chief of Staff restarted on the same version. The page asks that very plan: no automatic
+    update then, but the command to run, with those settings, Chief of Staff stopped; Update
+    asked anyway says it and restarts nothing. What the plan can replay, or leaves to uv, stays
+    automatic."""
+    from chiefofstaff import updates
+
+    tools, bin_dir = tmp_path / "tools", tmp_path / "tools-bin"
+    prefix = tools / "chiefofstaff"
+    prefix.mkdir(parents=True)
+    receipt = prefix / "uv-receipt.toml"
+    receipt.write_text(PINNED_WITH_SETTINGS.replace("BIN", str(bin_dir)))
+    monkeypatch.setattr("sys.prefix", str(prefix))
+    monkeypatch.setattr(updates, "installed", lambda: "0.1.66")
+    entry = str(prefix / "bin" / "chiefofstaff")
+    tool = Launch("tool", "uv tool upgrade chiefofstaff", (entry, "--no-browser"))
+    monkeypatch.setattr(updates, "launch_now", lambda: tool)
+    runtime = await harness.connect()
+    harness.store.set(updates.LAST, json.dumps({"at": time.time(), "latest": "0.1.67"}))
+    command = shlex.join([
+        "uv", "tool", "install", "chiefofstaff[claude]==0.1.67", "--python",
+        "/uv/python/cpython-3.12.12/bin/python3.12", "--default-index", "https://pypi.org/simple",
+        "--link-mode", "clone",
+    ])  # fmt: skip
+    folders = f"UV_TOOL_DIR={shlex.quote(str(tools))} UV_TOOL_BIN_DIR={shlex.quote(str(bin_dir))}"
+    by_hand = f"stop Chief of Staff, then run {folders} {command}"
+    assert runtime.snapshot()["update"] == {
+        "version": "0.1.67",
+        "command": by_hand,
+        "automatic": False,
+    }
+    assert updates.start_hint(harness.store) == (
+        f"Chief of Staff 0.1.67 is out and may fix this: {by_hand}"
+    )
+    restarted = []
+    runtime.restarter = restarted.append
+    with pytest.raises(ValueError, match=r"^Update it with: stop Chief of Staff, then run "):
+        await runtime.update_now()
+    await asyncio.sleep(0.1)
+    assert restarted == [] and not runtime.updating, "never a restart for nothing"
+    # A setting not said as an argument: the owner's own command, which only they know.
+    receipt.write_text(receipt.read_text() + 'exclude-newer = "2026-12-01T00:00:00Z"\n')
+    assert runtime.snapshot()["update"]["command"] == (
+        "stop Chief of Staff, then run your uv tool install command again with only its version "
+        "changed to 0.1.67"
+    )
+    # Replayed (an exact pin, nothing more), or left to uv (not pinned): automatic, as before.
+    plain = PINNED_WITH_SETTINGS.split("[tool.options]")[0].replace("BIN", str(bin_dir))
+    for kept in (plain, plain.replace('"==0.1.66"', '">=0.1.60"')):
+        receipt.write_text(kept)
+        assert runtime.snapshot()["update"] == {
+            "version": "0.1.67",
+            "command": "uv tool upgrade chiefofstaff",
+            "automatic": True,
+        }
+
+
+def test_a_uv_tool_by_hand_is_said_in_full_only_where_its_receipt_says_all_of_it(
+    tmp_path, monkeypatch
+):
+    """The command for a uv tool install Update can't replay: the owner's install again with
+    only its version changed, its settings as arguments, its folders as uv's variables only
+    where they are not uv's own; "" where its receipt holds what can't be said that way (an
+    index's credentials, a constraints file, a setting unknown here)."""
+    from chiefofstaff import uv_tool
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("XDG_BIN_HOME", raising=False)
+    prefix = home / ".local" / "share" / "uv" / "tools" / "chiefofstaff"
+    prefix.mkdir(parents=True)
+    receipt = prefix / "uv-receipt.toml"
+    original = PINNED_WITH_SETTINGS.replace("BIN", str(home / ".local" / "bin"))
+    receipt.write_text(original)
+    assert uv_tool.manual(prefix, "0.1.67") == (
+        "uv tool install 'chiefofstaff[claude]==0.1.67' --python "
+        "/uv/python/cpython-3.12.12/bin/python3.12 --default-index https://pypi.org/simple "
+        "--link-mode clone"
+    ), "uv's own folders: no variables"
+    for unsaid in (
+        original.replace("https://pypi.org/simple", "https://me:token@pypi.example/simple"),
+        original.replace("explicit = false", "explicit = true"),
+        original.replace("[tool.options]", 'constraints = [{ name = "dep", specifier = "==1" }]'
+                         "\n[tool.options]"),
+        original + 'exclude-newer = "2026-12-01T00:00:00Z"\n',
+    ):  # fmt: skip
+        receipt.write_text(unsaid)
+        assert uv_tool.manual(prefix, "0.1.67") == "", unsaid
+
+
 @pytest.mark.parametrize(
     "bad", [1.65, "", "latest", "0.1.65rc1", "0.1.65 --with other", "0.1.\uff16"]
 )

@@ -1296,8 +1296,9 @@ class Runtime:
         launch = updates.launch_now()
         if not found:
             raise ValueError("This is the newest Chief of Staff.")
-        if not launch.restart or not self.restarter:
-            raise ValueError(f"Update it with: {launch.command}")
+        if not found["automatic"] or not self.restarter:
+            # (Nor where the plan it would run refuses: notice asks that plan first.)
+            raise ValueError(f"Update it with: {found['command']}")
         if not (self.updater and not self.updater.done()):
             launch = launch.to(found["version"])
             after = self.turns_running()

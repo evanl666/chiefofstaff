@@ -1,8 +1,11 @@
 """Update a uv tool to the advertised release without discarding its install recipe."""
 
+import os
 import re
+import shlex
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .updates import Install, newer, release
 
@@ -85,3 +88,91 @@ def upgrade(uv: str, prefix: Path, current: str, target: str) -> Install:
             f"your original uv tool install command, changing only its version to {target}."
         ) from None
     return Install(args, "\n".join(constraints), str(binary.parent))
+
+
+LINK_MODES = {"clone", "copy", "hardlink", "symlink"}
+
+
+def plain_url(url: object) -> bool:
+    """A URL said as it is: an index's or a folder's, with no credentials in it."""
+    if not isinstance(url, str) or any(c.isspace() for c in url):
+        return False
+    parts = urlsplit(url)
+    return parts.scheme in {"https", "http", "file"} and not (parts.username or parts.password)
+
+
+def uv_folders() -> tuple[Path, Path]:
+    """uv's own folders for tools and for their commands, where no variable names others."""
+    home = Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    return data / "uv" / "tools", Path(os.environ.get("XDG_BIN_HOME") or home / ".local" / "bin")
+
+
+def manual(prefix: Path, target: str) -> str:
+    """The owner's `uv tool install` of Chief of Staff again, with only its version changed to
+    `target`, for them to run where Update can't replay it (upgrade refuses its recipe): its
+    requirements and Python, the index, link mode and find-links uv recorded as arguments, and
+    the folders it lives in as uv's variables where they are not uv's own. "" where its receipt
+    holds what can't be said that way (an index's credentials, an explicit index, a constraints
+    file, a setting unknown here): the owner's own command, which only they know."""
+    try:
+        if prefix.name != "chiefofstaff" or not release(target):
+            raise ValueError
+        with (prefix / "uv-receipt.toml").open("rb") as f:
+            tool = tomllib.load(f)["tool"]
+        if set(tool) - {"requirements", "constraints", "entrypoints", "python", "options"}:
+            raise ValueError
+        if tool.get("constraints"):
+            raise ValueError  # (A file of the owner's: not said in one command.)
+        rows = tool["requirements"]
+        (primary,) = [r for r in rows if r["name"] == "chiefofstaff"]
+        (entry,) = tool["entrypoints"]
+        binary = Path(entry["install-path"])
+        if (
+            set(entry) - {"name", "from", "install-path"}
+            or entry["name"] != "chiefofstaff"
+            or entry.get("from", "chiefofstaff") != "chiefofstaff"
+            or not binary.is_absolute()
+        ):
+            raise ValueError
+        words = ["uv", "tool", "install", requirement(primary, f"=={target}")]
+        words += [
+            "--with=" + requirement(r, r.get("specifier", "")) for r in rows if r is not primary
+        ]
+        if "python" in tool:
+            if not isinstance(tool["python"], str):
+                raise ValueError
+            words += ["--python", tool["python"]]
+        options = tool.get("options", {})
+        if set(options) - {"index", "link-mode", "find-links"}:
+            raise ValueError
+        for index in options.get("index", []):
+            if (
+                set(index) - {"url", "explicit", "default", "format", "authenticate"}
+                or index.get("explicit")
+                or index.get("format", "simple") != "simple"
+                or index.get("authenticate", "auto") != "auto"
+                or not plain_url(index["url"])
+            ):
+                raise ValueError
+            words += ["--default-index" if index.get("default") else "--index", index["url"]]
+        if "link-mode" in options:
+            if options["link-mode"] not in LINK_MODES:
+                raise ValueError
+            words += ["--link-mode", options["link-mode"]]
+        for link in options.get("find-links", []):
+            if not plain_url(link):
+                raise ValueError
+            words += ["--find-links", link]
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return ""
+    tools, bins = uv_folders()
+    named = [
+        f"{name}={shlex.quote(str(folder))}"
+        for name, folder, own in (
+            ("UV_TOOL_DIR", prefix.parent, tools),
+            ("UV_TOOL_BIN_DIR", binary.parent, bins),
+        )
+        if folder.resolve() != own.resolve()
+    ]
+    return " ".join([*named, shlex.join(words)])

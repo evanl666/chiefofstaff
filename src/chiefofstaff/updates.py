@@ -236,7 +236,32 @@ def notice(store: Store) -> dict | None:
     launch = launch_now()
     if not isinstance(latest, str) or not newer(latest, installed()) or launch.how == "source":
         return None
-    return {"version": latest, "command": launch.command, "automatic": bool(launch.restart)}
+    automatic, command = bool(launch.restart), launch.command
+    if automatic and (manual := by_hand(launch, latest)):
+        automatic, command = False, manual  # (Never a restart for nothing.)
+    return {"version": latest, "command": command, "automatic": automatic}
+
+
+def by_hand(launch: Launch, target: str) -> str:
+    """How the owner updates to `target` where Update can't: a `uv tool` install whose recipe
+    the very plan Update and restart runs (uv_tool.upgrade) refuses, an exact pin with settings
+    it can't replay. With Chief of Staff stopped, their install command again with only its
+    version changed, said in full where its receipt says all of it. "" where Update can."""
+    if launch.how != "tool":
+        return ""
+    from . import uv_tool
+
+    prefix = Path(sys.prefix)
+    try:
+        uv_tool.upgrade("uv", prefix, installed(), target)
+    except ValueError:
+        if command := uv_tool.manual(prefix, target):
+            return f"stop Chief of Staff, then run {command}"
+        return (
+            "stop Chief of Staff, then run your uv tool install command again with only its "
+            f"version changed to {target}"
+        )
+    return ""
 
 
 @functools.cache
@@ -249,7 +274,6 @@ def start_hint(store: Store) -> str:
     newer than this release speaks or was tested with, as 0.1.46 ran one that had updated
     itself past 0.1.45: Runtime.copilot_start_fix), with the command that updates it as it was
     installed."""
-    command = upgrade_command()
     if found := notice(store):
-        return f"Chief of Staff {found['version']} is out and may fix this: {command}"
-    return f"A newer Chief of Staff may fix this: {command}"
+        return f"Chief of Staff {found['version']} is out and may fix this: {found['command']}"
+    return f"A newer Chief of Staff may fix this: {upgrade_command()}"

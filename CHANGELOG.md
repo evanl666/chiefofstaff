@@ -19,6 +19,13 @@
 - **Cards in a chat have a little more room.** A card such as the *Daily summary* sat closer to
   the line above it than lines sit to the messages around them. Cards now have even spacing
   above and below, in the Router's chat and in workers' chats.
+- **Update and restart is offered only where it can update.** A `uv tool` install pinned to an
+  exact release with settings Update can't carry over (its own index, a link mode, as
+  `UV_DEFAULT_INDEX` or `UV_LINK_MODE` leave them) was offered *Update and restart*, which
+  restarted on the same version. The sidebar now says how to update it instead: stop Chief of
+  Staff, then run your `uv tool install` again with only its version changed, written out in
+  full with those settings where uv recorded them all. Update never restarts for nothing.
+  Unpinned `uv tool`, pipx and virtual environment installs update as before.
 
 ## 0.1.67 (2026-12-04)
 
