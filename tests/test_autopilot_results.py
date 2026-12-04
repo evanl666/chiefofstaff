@@ -1046,3 +1046,111 @@ async def test_your_accept_ends_why_it_waited(tmp_path, git_repo, ended):
         await run_ends(harness, runtime, "stop")
     runtime.autopilot.tidy()
     assert harness.store.get(f"autopilot:setaside:{task}") is None
+
+
+# Live RC10 (real Claude and real Codex, RC9 stores): a result left by RC9 or 0.1.65 keeps
+# {why, entry} with no "of". RC10's run end forgot it (Stop, or at its time), and on again that
+# result is not verified again: the same loss, for anyone upgrading with a result waiting. And
+# accepted first, the API still listed its reason. One kept that way is read as of the result it
+# tried, where its not-done entry and that still name the result waiting now.
+
+
+def as_before(harness, task):
+    """Its reason as 0.1.65 and RC9 kept it: {why, entry}, no "of"."""
+    kept = json.loads(harness.store.get(f"autopilot:setaside:{task}"))
+    harness.store.set(
+        f"autopilot:setaside:{task}", json.dumps({k: kept[k] for k in ("why", "entry")})
+    )
+
+
+@pytest.mark.parametrize("how", ["stop", "time"])
+async def test_a_reason_kept_before_066_outlasts_the_run_too(tmp_path, git_repo, how):
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    as_before(harness, task)
+    assert reasons(runtime).get(task) == LEFT
+    await run_ends(harness, runtime, how)
+    assert reasons(runtime).get(task) == LEFT
+    # Kept as 0.1.66 keeps it from then on: of the result it tried (0.1.65's form too).
+    kept = json.loads(harness.store.get(f"autopilot:setaside:{task}"))
+    assert (
+        kept["of"]
+        == harness.store.get(f"autopilot:tried:{task}")
+        == (runtime.autopilot.result_version(runtime.tasks.get(task)))
+    )
+    await runtime.autopilot.start(None, by="home")
+    await verified(runtime)
+    assert reasons(runtime).get(task) == LEFT
+    assert len(entries(runtime, "not-done")) == 1, "verified once"
+    await run_ends(harness, runtime, how)
+    assert reasons(runtime).get(task) == LEFT
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["while-on", "after-its-run"])
+async def test_a_reason_kept_before_066_ends_with_your_accept(tmp_path, git_repo, ended):
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    as_before(harness, task)
+    if ended:
+        await run_ends(harness, runtime, "stop")
+    runtime.task_actions.accept(task)
+    assert task not in reasons(runtime), "the API lists it for a done task"
+    if not ended:
+        await run_ends(harness, runtime, "stop")
+    runtime.autopilot.tidy()
+    assert harness.store.get(f"autopilot:setaside:{task}") is None
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["while-on", "after-its-run"])
+async def test_a_reason_kept_before_066_never_says_why_a_newer_result_waits(
+    tmp_path, git_repo, ended
+):
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    as_before(harness, task)
+    if ended:
+        await run_ends(harness, runtime, "stop")
+    await runtime.task_actions.follow_up(task, "Also subtract negative numbers.")
+    await settle(runtime)
+    assert task not in reasons(runtime)
+    await call_tool(runtime, "report", info["session_id"], status="done",
+                    summary="Done. Negative numbers too.")  # fmt: skip
+    await settle(runtime)
+    assert runtime.tasks.get(task)["status"] == "review"
+    assert task not in reasons(runtime), "an older result's reason on a newer result"
+    if not ended:
+        await run_ends(harness, runtime, "stop")
+    runtime.autopilot.tidy()
+    assert harness.store.get(f"autopilot:setaside:{task}") is None
+
+
+async def test_a_cards_and_a_questions_reasons_go_as_before(tmp_path, git_repo):
+    """Kept with no "of", with entries of their task's (as answers.py and logbook.py keep
+    them): shown while kept; a run's end keeps a pending card's and an open question's only."""
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task, session = info["task_id"], info["session_id"]
+    run = runtime.autopilot.run()["id"]
+    card = harness.store.create_draft(session, "decision", {"question": "Redis?", "task_id": task},
+                                      "Redis or Postgres?")  # fmt: skip
+    gone = harness.store.create_draft(session, "decision", {"question": "SQL?", "task_id": task},
+                                      "SQL or not?")  # fmt: skip
+    harness.store.update_draft(gone["id"], status="answered")
+    question = f"{session}:{task}"
+    harness.store.set(f"ownerq:{question}", json.dumps({
+        "text": "Which port?", "task_id": task, "at": "2026-12-04T00:00:00+00:00",
+        "kind": "question", "why": "", "options": [], "next": "",
+    }))  # fmt: skip
+    for item, subject in ((card["id"], "card"), (gone["id"], "card"), (question, "question")):
+        entry = runtime.autopilot.book.append(
+            run, "parked", "Set aside", state="parked", subject=f"{subject}:{item}",
+            task_id=task, why={"rule": "parked", "reason": "nothing you said settles it"},
+        )  # fmt: skip
+        kept = {"why": "nothing you said settles it", "entry": entry["id"]}
+        harness.store.set(f"autopilot:setaside:{item}", json.dumps(kept))
+    kept = reasons(runtime)
+    assert {card["id"], gone["id"], question} <= set(kept)
+    await run_ends(harness, runtime, "stop")
+    kept = reasons(runtime)
+    assert card["id"] in kept and question in kept
+    assert gone["id"] not in kept and harness.store.get(f"autopilot:setaside:{gone['id']}") is None
+    assert kept[task] == LEFT

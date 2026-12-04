@@ -513,37 +513,74 @@ class Autopilot(Answers, Results):
     def tidy(self):
         """What it kept about items that are gone (answered, closed): forgotten at a run's end.
         Why it left a result for the owner stays while that result waits for them (live RC9:
-        after a run ended overnight, its results offered Accept and no longer said why)."""
+        after a run ended overnight, its results offered Accept and no longer said why); one
+        kept before 0.1.66 (no `of`, live RC10) is kept as 0.1.66 keeps it, or goes."""
         pending = {draft["id"] for draft in self.store.drafts()}
         for item, value in self.store.items("autopilot:setaside:").items():
-            kept = json.loads(value)
+            key, kept = f"autopilot:setaside:{item}", json.loads(value)
             if "of" in kept:
-                if not self.says_why(item, kept):
-                    self.store.delete(f"autopilot:setaside:{item}")
-            elif item not in pending and not self.store.get(f"ownerq:{item}"):
-                self.store.delete(f"autopilot:setaside:{item}")
+                keep = self.says_why(item, kept)
+            elif (earlier := self.judged_of(item, kept)) is not None:
+                keep = bool(earlier)
+                if keep:  # Kept as 0.1.66 keeps it: of the result it judged.
+                    self.store.set(key, json.dumps({**kept, "of": earlier}))
+            else:  # A card's, a question's: while it waits for the owner.
+                keep = item in pending or bool(self.store.get(f"ownerq:{item}"))
+            if not keep:
+                self.store.delete(key)
         for key in self.store.keys("autopilot:judged:"):
             if not self.store.get(f"ownerq:{key.removeprefix('autopilot:judged:')}"):
                 self.store.delete(key)
 
     def says_why(self, item: str, kept: dict) -> bool:
         """Whether what it kept of why it set something aside still says why: why it left a
-        result (`of`: the result it judged, Results.not_accepted) while that result is its
-        task's result to accept (in review, the same one: never an older result's on a newer);
-        any other as before. One lookup."""
+        result (`of`: the result it judged, Results.not_accepted; judged_of for one kept before
+        0.1.66) while that result is its task's result to accept (in review, the same one:
+        never an older result's on a newer); any other (a card's, a question's) as before."""
         if "of" not in kept:
-            return True
+            earlier = self.judged_of(item, kept)
+            return earlier is None or bool(earlier)
+        waiting = self.waiting(item)
+        return bool(waiting) and kept["of"] == waiting["version"]
+
+    def waiting(self, task_id: str) -> dict | None:
+        """The result a task waits with for the owner's Accept (in review): which one, as
+        Results.result_version says it (its latest run, else its update), and when that run
+        began; None when it waits with none. One lookup."""
         found = self.store.one(
-            """SELECT t.status, t.updated_at, (SELECT r.id FROM runs r WHERE r.task_id=t.id
-            ORDER BY r.started_at DESC LIMIT 1) AS run FROM tasks t WHERE t.id=?""",
-            (item,),
+            """SELECT t.status, t.updated_at, r.id AS run, r.started_at FROM tasks t
+            LEFT JOIN runs r ON r.id=(SELECT id FROM runs WHERE task_id=t.id
+            ORDER BY started_at DESC LIMIT 1) WHERE t.id=?""",
+            (task_id,),
         )
-        # (Its result as Results.result_version says it: its latest run, else its update.)
-        return (
-            bool(found)
-            and found["status"] == "review"
-            and (kept["of"] == (found["run"] or found["updated_at"]))
+        if not found or found["status"] != "review":
+            return None
+        return {"version": found["run"] or found["updated_at"], "since": found["started_at"] or ""}
+
+    def judged_of(self, item: str, kept: dict) -> str | None:
+        """For a result's reason kept before 0.1.66 ({why, entry}: live RC10, an upgrade's
+        result waiting lost it at its run's end, and an accepted one's stayed in the API), the
+        result it judged: the one it last tried (autopilot:tried, kept in the same form by
+        0.1.65), where its not-done entry and that still name the result waiting now (in
+        review, that result, judged after it began, not being verified again now); "" where
+        they don't. None for a reason that is no result's (a card's, a question's)."""
+        if "of" in kept or not kept.get("entry") or not self.book.exists():
+            return None
+        entry = self.store.one(
+            "SELECT kind, task_id, at FROM autopilot_log WHERE id=?", (kept["entry"],)
         )
+        if not entry or entry["kind"] != "not-done" or entry["task_id"] != item:
+            return None
+        waiting = self.waiting(item)
+        tried = self.store.get(f"autopilot:tried:{item}") or ""
+        if (
+            not waiting
+            or tried != waiting["version"]
+            or entry["at"] < waiting["since"]
+            or self.verifying == item
+        ):
+            return ""
+        return tried
 
     # Chat commands.
 
