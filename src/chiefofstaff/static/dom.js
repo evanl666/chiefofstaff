@@ -238,8 +238,9 @@ export function hideTip() {
   if (box) box.hidden = true;
 }
 function showTip(node, { focused = false } = {}) {
-  // Gone or moved from under the mouse while it waited: nothing to say about it.
-  if (!node.isConnected || !(focused || node.matches(":hover"))) {
+  // Gone or moved from under the mouse while it waited: nothing to say about it. One that says
+  // its own text again (`data-tip-cut`) says it only while that is cut.
+  if (!node.isConnected || !(focused || node.matches(":hover")) || (node.hasAttribute("data-tip-cut") && node.scrollWidth <= node.clientWidth)) {
     hideTip();
     return;
   }

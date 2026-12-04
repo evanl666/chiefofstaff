@@ -18344,22 +18344,34 @@ async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
     the owner with its reason (“Not accepted for you: …”), and Home's result row, folded as it
     comes, showed Accept but not why: only the card shown whole, or Autopilot's record, said
     it. Its row says it too: on one line, cut to fit (whole in its tip, and once shown whole),
-    in light and dark, on a phone too, nothing wider than the page."""
+    in light and dark, on a phone too, nothing wider than the page. RC9's QA: the tip said it
+    again wherever it was whole already (the card shown whole, a card Autopilot set aside): a
+    tip only while it is cut."""
     from autopilot_world import ticked
 
     store = runtime.store
     title = "Aside: check the Amber label"
     worker = await fresh_started(runtime, title)
     await call_tool(runtime, "report", worker, status="done", summary="Plum 17: test_plum passed.")
+    asker = await fresh_started(runtime, "Aside: push the label migration")
+    await call_tool(runtime, "ask_decision", asker, question="Aside: push the migration to main?",
+                    options=[{"choice": "Yes"}, {"choice": "Not yet"}], distinct=True)  # fmt: skip
     await settle(runtime)
     task = runtime.tasks.current(worker)["id"]
+    [draft] = [d for d in store.drafts() if d["kind"] == "decision" and d["session_id"] == asker]
+    asked = draft["id"]
     why = (
         "Not accepted for you: its worker rewrote its Done when criteria after you asked for "
         "changes: only you can accept what they check now"
     )
+    parked = "Set aside: it asks for a permission only you can give."
     before = store.settings()
     await ticked(runtime)
     store.set(f"autopilot:setaside:{task}", json.dumps({"why": why, "entry": ""}))
+    store.set(
+        f"autopilot:setaside:{draft['id']}",
+        json.dumps({"why": "it asks for a permission only you can give", "entry": ""}),
+    )
     runtime.publish_state()
     shape = """node => {
         const style = getComputedStyle(node);
@@ -18374,6 +18386,24 @@ async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
             page: document.documentElement.scrollWidth <= window.innerWidth,
         };
     }"""
+
+    async def tip_on(page, node) -> str:
+        """What Home's tip says once the pointer rests on `node` ("" for none): moved on it once
+        more after a while, as a scroll or a redraw meanwhile hides the tip until it moves."""
+        await node.scroll_into_view_if_needed()
+        await page.mouse.move(0, 0)
+        await page.wait_for_timeout(200)
+        await node.hover()
+        await page.wait_for_timeout(500)
+        box = await node.bounding_box()
+        assert box, "nothing to point at"
+        await page.mouse.move(box["x"] + 8, box["y"] + box["height"] / 2)
+        await page.wait_for_timeout(700)
+        tip = page.locator("#tip")
+        said = await tip.inner_text() if await tip.count() and await tip.is_visible() else ""
+        await page.mouse.move(0, 0)
+        return said
+
     try:
         for scheme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
             context = await browser.new_context(
@@ -18396,22 +18426,17 @@ async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
             await expect(line).to_have_attribute("data-tip", why)
             folded = await line.evaluate(shape)
             assert folded["lines"] == 1 and folded["ellipsis"], (scheme, width, folded)
+            assert folded["cut"], f"long enough to be cut: {folded}"
             assert folded["card"] and folded["page"], f"wider than its card or page: {folded}"
-            if width == 1280:
-                # Whole in its tip, once the pointer rests on it (again if a scroll or a redraw
-                # took it away meanwhile: Home hides it then, until the pointer moves).
-                await line.scroll_into_view_if_needed()
-                tip = page.locator("#tip")
-                for _ in range(5):
-                    await page.mouse.move(0, 0)
-                    await page.wait_for_timeout(200)
-                    await line.hover()
-                    with contextlib.suppress(AssertionError):
-                        await expect(tip).to_have_text(why, timeout=2000)
-                        break
-                await expect(tip).to_have_text(why)
-                await page.mouse.move(0, 0)
-            # Shown whole: all of it, wrapped (pressed again if a redraw took the press).
+            # Cut: whole in its tip (tried again if a redraw took it away meanwhile).
+            for _ in range(3):
+                if (said := await tip_on(page, line)) == why:
+                    break
+            assert said == why, (scheme, width, said)
+            # Every other tip as ever, cut or not (its status's here).
+            assert await tip_on(page, card.locator(".head .meta")), (scheme, width)
+            # Shown whole: all of it, wrapped (pressed again if a redraw took the press), and no
+            # tip saying it again.
             unfolded = re.compile(r"\bunfolded\b")
             for _ in range(3):
                 if unfolded.search(await card.get_attribute("class") or ""):
@@ -18423,13 +18448,24 @@ async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
             whole = await line.evaluate(shape)
             assert not whole["cut"] and not whole["ellipsis"], (scheme, width, whole)
             assert whole["card"] and whole["page"], f"wider than its card or page: {whole}"
+            again = ["its card shown whole"] if await tip_on(page, line) else []
+            # A card Autopilot set aside says why whole under it: no tip either.
+            aside = page.locator(f'#needs .card.draft[data-id="{asked}"] .autopilot-why')
+            await expect(aside).to_have_text(parked)
+            assert not (await aside.evaluate(shape))["cut"], (scheme, width)
+            again += ["a card set aside"] if await tip_on(page, aside) else []
+            assert not again, f"a tip saying it again ({scheme}, {width}): {again}"
             assert not errors, errors
             await context.close()
     finally:
         store.delete(f"autopilot:setaside:{task}")
+        store.delete(f"autopilot:setaside:{draft['id']}")
         for row in runtime.tasks.for_session(worker):
             if row["status"] in {"queued", "running", "waiting", "review"}:
                 runtime.tasks.move(row["id"], "cancelled")
+        for row in runtime.tasks.for_session(asker):
+            if row["status"] in {"queued", "running", "waiting", "review"}:
+                await runtime.task_actions.cancel(row["id"])
         now = store.settings()
         store.save_settings(before)
         await runtime.settings_changed(now, before)

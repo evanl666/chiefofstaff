@@ -134,8 +134,9 @@ export function setAsideLine(...ids) {
   const why = ids.map((id) => reasons[id]).find(Boolean);
   if (!why) return null;
   const text = why.startsWith("Not accepted") ? why : `Set aside: ${why}.`;
-  // Whole in its tip: a result's row, folded, cuts it to one line (style.css).
-  return el("div", { class: "why-line autopilot-why", text, "data-tip": text });
+  // Whole in its tip where a result's row, folded, cuts it to one line (style.css): only then
+  // (data-tip-cut, dom.js), not again where it shows whole.
+  return el("div", { class: "why-line autopilot-why", text, "data-tip": text, "data-tip-cut": true });
 }
 export const emptyWords = () => (autopilotRun() ? "Autopilot is on. Nothing needs you." : "Nothing needs you.");
 
