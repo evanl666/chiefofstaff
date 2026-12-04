@@ -28,7 +28,7 @@ from .asks import AnswerSession, AskSession, RecordSetup, clock
 from .autopilot.core import AutopilotLog
 from .autopilot.judge import ProposeAnswer
 from .autopilot.origin import CARRIED
-from .backend import shells_running
+from .backend import shell_tasks
 from .checks import ProposeChecks
 from .decisions import AckDecision, AskDecision, RecordDecision
 from .digest import NEEDS_WORDS, Needs, needs, task_words, waiting_parts
@@ -4854,8 +4854,9 @@ class Tools:
     async def left_running(self, session_id: str, task: dict) -> list[dict]:
         """The commands a worker ran for this task to wait for their result that were moved to
         the background (for a message steered into its turn) and run on there, oldest first: no
-        result of the task is taken while one does. Those Copilot says run no more (its notice
-        lost: a stop, say) hold nothing."""
+        result of the task is taken while one does. One its agent says runs no more (its notice
+        lost: a stop, its process gone) is settled now, its end not known: none holds a report
+        for good."""
         went = sorted(self.states[session_id].moved)
         if not went:
             return []
@@ -4867,11 +4868,25 @@ class Tools:
             (session_id, *went, task["id"]),
         )
         handle = self.states.handle(session_id)
-        live = await shells_running(handle) if found and handle is not None else None
-        if live is None:
+        shells = await shell_tasks(handle) if found and handle is not None else None
+        if shells is None:
             return found
-        # Its shells by their ids; none of them named so, the record stands (ids said otherwise).
-        return [ran for ran in found if ran["shell"] in live] or (found if live else [])
+        running = []
+        for ran in found:
+            # Its shell by its id; listed under no such id, a running one with its command (in
+            # case ids were said otherwise).
+            named = [shell for shell in shells if shell.id == ran["shell"]]
+            if any(shell.running for shell in named) or (
+                not named
+                and any(
+                    shell.running and shell.command.strip()[:2000] == ran["command"]
+                    for shell in shells
+                )
+            ):
+                running.append(ran)
+            else:
+                self.runtime.events.settle_command(session_id, ran, None, ran["output"])
+        return running
 
     def still_running(self, session_id: str, running: list[dict]) -> str:
         """Why a result is not taken while commands it ran for the task run on, and its ways

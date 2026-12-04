@@ -1385,10 +1385,25 @@ async def running_background(session: Any) -> int:
     )
 
 
-async def shells_running(session: Any) -> set[str] | None:
-    """The shells (by id: Copilot's task for each is its shell's) a session's commands still run
-    in, as Copilot says now; None when it cannot say (another agent's: its adapter settles its
-    commands' receipts itself)."""
+@dataclass(frozen=True)
+class ShellTask:
+    """A shell a session's command runs (or ran) in, as its agent lists it: its id (Copilot's
+    task for a shell is that shell's id; Claude's, its task's), its command where said."""
+
+    id: str
+    command: str
+    running: bool
+
+
+async def shell_tasks(session: Any) -> list[ShellTask] | None:
+    """The shells a session's commands run or ran in, as its agent says now: Copilot's task
+    list, or another agent's own (Claude's adapter: the commands its turns left running, all
+    running); None when it cannot say."""
+    if own := getattr(session, "shell_tasks", None):
+        try:
+            return list(own())
+        except Exception:
+            return None
     tasks = getattr(getattr(session, "rpc", None), "tasks", None)
     if tasks is None:
         return None
@@ -1396,11 +1411,15 @@ async def shells_running(session: Any) -> set[str] | None:
         listed = await tasks.list()
     except Exception:
         return None
-    return {
-        str(getattr(task, "id", "") or "")
+    return [
+        ShellTask(
+            str(getattr(task, "id", "") or ""),
+            str(getattr(task, "command", "") or ""),
+            _word(getattr(task, "status", None)) == "running",
+        )
         for task in getattr(listed, "tasks", None) or []
-        if _word(getattr(task, "status", None)) == "running"
-    }
+        if _word(getattr(task, "type", None)) in {"", "shell"}
+    ]
 
 
 async def running_detached(session: Any) -> int:

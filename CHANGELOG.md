@@ -74,7 +74,8 @@
   it runs a long command moves that command to the background. The worker could then report
   without the command's result, or work the result out another way. It is now told the command
   is still running and to wait for its result. A done report is not taken until the command
-  has ended. Its record no longer says the command ended, exit 0, when it was moved.
+  has ended, or until its agent says it no longer runs (its notice of the end lost, its process
+  gone). Its record no longer says the command ended, exit 0, when it was moved.
 - **A turn that gets no answer is retried without losing or repeating a message.** If you wrote
   again, or a worker reported, while a Router or worker turn ran (*No response was returned*),
   the retry used to resend only the newest message: the task or message the failed turn was

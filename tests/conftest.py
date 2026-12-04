@@ -206,13 +206,15 @@ class FakeSession:
         # started detached (bash with detach: a dev server), which hold no turn's end.
         self.background: dict[str, str] = {}
         self.detached: set[str] = set()
+        # The command a task runs, where a test says it (as Copilot lists a shell's).
+        self.task_commands: dict[str, str] = {}
 
         async def listed():
             return SimpleNamespace(
                 tasks=[
-                    SimpleNamespace(id=k, status=v, attachment_mode="detached")
-                    if k in self.detached
-                    else SimpleNamespace(id=k, status=v)
+                    SimpleNamespace(id=k, status=v, command=self.task_commands.get(k, ""))
+                    if k not in self.detached
+                    else SimpleNamespace(id=k, status=v, attachment_mode="detached")
                     for k, v in self.background.items()
                 ]
             )

@@ -65,6 +65,7 @@ from .backend import (
     ATTACHED,
     AgentUpdatedError,
     Capabilities,
+    ShellTask,
     StepSandboxPolicy,
     attached_text,
     attachment_paths,
@@ -1204,6 +1205,9 @@ class ClaudeSession:
     async def running_background(self) -> int:
         return self.worker.running_background()
 
+    def shell_tasks(self) -> list[ShellTask]:
+        return self.worker.shell_tasks()
+
     async def stop_background(self) -> int:
         return await self.worker.stop_background()
 
@@ -2223,6 +2227,15 @@ class ClaudeWorker:
 
     def running_background(self) -> int:
         return len(self.background) + len(self.agent_tasks)
+
+    def shell_tasks(self) -> list[ShellTask]:
+        """The commands its turns left running (moved to the background, past their wait, or
+        started there), by their task id, while its process may still tell of their end: one
+        Chief of Staff still holds as running and this does not name has ended (its notice
+        lost), or went with a process of Claude's that is gone."""
+        if not self.ending_or_alive():
+            return []
+        return [ShellTask(task, "", True) for task in self.background]
 
     def keeps_process(self) -> bool:
         """Whether its process must stay to do what it was asked: a schedule fires only in

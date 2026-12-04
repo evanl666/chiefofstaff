@@ -544,6 +544,43 @@ async def test_a_moved_command_that_ends_before_its_result_comes_is_settled_by_i
     )
 
 
+async def test_a_claude_session_names_the_commands_it_holds_running_while_its_process_lives(
+    agent, tmp_path, monkeypatch
+):
+    """B3's safety net on Claude: the commands its turns left running (moved to the background
+    here) are its session's shell tasks while they run, by their id, so Chief of Staff tells
+    one it holds no more from one that runs on: none once it ended, none once its process is
+    gone (nothing would tell of their end)."""
+    monkeypatch.setenv("FAKE_CLAUDE_MOVES_FOR_MESSAGES", "1")
+    session = await agent.create_session(session_id="3f" * 16, name="t", **options(tmp_path))
+
+    async def moved(name: str) -> str:
+        released = tmp_path / name
+        command = f"until [ -e {shlex.quote(str(released))} ]; do sleep 0.05; done; echo 9"
+        turn = Turn(session)
+        await session.send(f"Run the shell command `{command}`, then reply with just: {name}")
+        await until(lambda: "tool.execution_start" in turn.kinds())
+        await session.send("Also count the letters. Reply with just: steered", mode="immediate")
+        await turn.ended()
+        (done,) = turn.of("tool.execution_complete")
+        shell = receipts.running_shell(done.result.content)
+        assert shell and [(task.id, task.running) for task in session.shell_tasks()] == [
+            (shell, True)
+        ]
+        return shell
+
+    await moved("first")
+    ended = Turn(session)
+    (tmp_path / "first").touch()
+    await until(lambda: bool(ended.of("system.notification")))
+    assert session.shell_tasks() == [], "ended: held no more"
+    await until(session.idle)
+    await moved("second")
+    await session.worker.stop()
+    assert session.shell_tasks() == [], "its process gone: none it could tell of"
+    (tmp_path / "second").touch()
+
+
 async def test_what_waits_for_the_turn_is_taken_back_or_starts_once_admitted(agent, tmp_path):
     asked = []
 

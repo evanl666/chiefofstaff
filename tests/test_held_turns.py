@@ -577,3 +577,65 @@ async def test_the_end_of_a_moved_command_told_before_the_result_that_moved_it_s
     said = f"Wrote fib.txt: {FIB}. The 13th Fibonacci number is 233."
     done = await call_tool(runtime, "report", worker, status="done", summary=said)
     assert done.result_type == "success", done.error
+
+
+@pytest.mark.parametrize(
+    ("listed", "commands", "holds"),
+    [
+        ({"0": "completed", "1": "running"}, {}, False),  # Ended: its notice lost.
+        ({"1": "running"}, {}, False),  # No such shell: gone with its process.
+        ({"0": "running", "1": "running"}, {}, True),
+        ({"7": "running"}, {"7": "sleep 100"}, True),  # Its command, under another id.
+    ],
+)
+async def test_a_moved_command_copilot_lists_as_ended_or_gone_never_holds_a_report(
+    harness, listed, commands, holds
+):
+    """B3: a command moved to the background whose end Copilot's notice never told (lost),
+    while another shell of its runs on (a server it started): one running shell kept the record
+    standing, so the worker's report waited for it for good. Copilot lists it as ended, or lists
+    no such shell (gone with its process): it is settled, its end not known, and holds no
+    report. Listed as running (also under another id, by its command), it holds it."""
+    runtime = await harness.connect()
+    worker, session = await in_sleep(runtime, harness)
+    await runtime.owner_send_to(harness.router_id, worker, ALSO)
+    session.emit("tool.execution_complete", tool_call_id=SLEEP, success=True,
+                 result=SimpleNamespace(content=MOVED))  # fmt: skip
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    session.background, session.task_commands = listed, commands
+    said = f"Wrote fib.txt: {FIB}. The 13th Fibonacci number is 233."
+    report = await call_tool(runtime, "report", worker, status="done", summary=said)
+    ran = harness.store.one("SELECT * FROM commands WHERE call_id=?", (SLEEP,))
+    if holds:
+        assert report.result_type == "failure" and "still running" in report.error
+        assert ran["ended_at"] is None
+    else:
+        assert report.result_type == "success", report.error
+        assert ran["ended_at"] and ran["exit_code"] is None, "settled, its end not known"
+
+
+async def test_a_claude_workers_moved_command_its_adapter_holds_no_more_holds_no_report(harness):
+    """B3 on Claude: its adapter tells of the end of each command its turns left running. One it
+    holds no more (its notice lost, or its Claude process gone) held the worker's report back
+    for good, as nothing else said whether it ran on. It is settled now, its end not known; one
+    the adapter holds as running holds the report."""
+    runtime = await harness.connect()
+    worker, session = await in_sleep(runtime, harness)
+    harness.store.set(f"agent:{worker}", "claude")
+    session.rpc.tasks = None  # Not Copilot: its adapter's own list.
+    holding = [SimpleNamespace(id="b1d2e3f40", command="", running=True)]
+    session.shell_tasks = lambda: list(holding)
+    await runtime.owner_send_to(harness.router_id, worker, ALSO)
+    moved = SimpleNamespace(content="<command with shellId: b1d2e3f40 moved to background>")
+    session.emit("tool.execution_complete", tool_call_id=SLEEP, success=True, result=moved)
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    said = f"Wrote fib.txt: {FIB}. The 13th Fibonacci number is 233."
+    held = await call_tool(runtime, "report", worker, status="done", summary=said)
+    assert held.result_type == "failure" and "still running" in held.error
+    holding.clear()
+    done = await call_tool(runtime, "report", worker, status="done", summary=said)
+    assert done.result_type == "success", done.error
+    ran = harness.store.one("SELECT * FROM commands WHERE call_id=?", (SLEEP,))
+    assert ran["ended_at"] and ran["exit_code"] is None, "settled, its end not known"
