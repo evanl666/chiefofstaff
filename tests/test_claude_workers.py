@@ -767,6 +767,15 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
         )
         await until(lambda: any("`gh repo delete`" in text for text in notices()), 30)
         assert not ran.exists(), "it never ran"
+
+        def ended() -> bool:
+            session = runtime.states.handle(worker)
+            return not (session and (session.worker.turn or session.worker.starting))
+
+        # Its turn on that over, the read is a turn of its own. (CI, RC7: sent while its refused
+        # command was still being answered, it was steered into that turn, rightly; Claude acts
+        # on such a note, the stand-in only reads it, so gh never ran.)
+        await until(ended, 30)
         await runtime.owner_send(worker, "Run the shell command `gh pr view 4`. Report done: read")
         await until(lambda: ran.exists(), 30)
         assert ran.read_text() == "pr view 4\n"
