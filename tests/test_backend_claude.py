@@ -505,6 +505,45 @@ async def test_a_command_claude_moved_to_the_background_for_a_note_runs_on(
     )
 
 
+async def test_a_moved_command_that_ends_before_its_result_comes_is_settled_by_its_end(
+    agent, tmp_path, monkeypatch
+):
+    """B3 on Claude, in the other order: a command moved to the background for a message can end
+    before Claude gives the result that says it was moved (a hook of the owner's after each
+    command that takes a while, a busy machine). Its end came first, of no command left running
+    yet, and was dropped: its receipt said it ran on for good, the worker's report of its task
+    held for it, and its session was never idle. Its end, kept, settles it once that result
+    comes."""
+    monkeypatch.setenv("FAKE_CLAUDE_MOVES_FOR_MESSAGES", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_AFTER_COMMAND", "1")
+    monkeypatch.setattr(backend_claude, "NOTICE_SECONDS", 0.1)
+    noted = asyncio.Event()
+
+    async def once_noted(request, context):
+        await noted.wait()  # The note waits as its command starts: moved at once.
+        return PermissionDecisionApproveOnce()
+
+    session = await agent.create_session(
+        session_id="3d" * 16, name="t", **options(tmp_path, on_permission_request=once_noted)
+    )
+    turn = Turn(session)
+    await session.send("Run the shell command `sleep 0.1; echo 9`, then reply with just: first")
+    await until(lambda: "tool.execution_start" in turn.kinds())
+    await session.send("Also count the letters. Reply with just: steered", mode="immediate")
+    noted.set()
+    await turn.ended()
+    (done,) = turn.of("tool.execution_complete")
+    shell = receipts.running_shell(done.result.content)
+    assert shell and "moved to background" in done.result.content, done.result.content
+    await until(lambda: bool(turn.of("system.notification")), 5)
+    (ended,) = turn.of("system.notification")
+    assert (ended.kind.type, ended.kind.shell_id, ended.kind.exit_code) == (
+        "shell_completed",
+        shell,
+        0,
+    )
+
+
 async def test_what_waits_for_the_turn_is_taken_back_or_starts_once_admitted(agent, tmp_path):
     asked = []
 

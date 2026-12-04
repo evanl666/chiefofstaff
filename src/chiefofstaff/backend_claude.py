@@ -1348,6 +1348,10 @@ class ClaudeWorker:
         self.running_tasks: dict[str, dict] = {}
         self.background: dict[str, str] = {}
         self.settled_tasks: set[str] = set()
+        # Commands that ended before the result of the call that ran them came (one moved to the
+        # background can end while that result is on its way): task id -> (that call, its end's
+        # status, its notice's words), its end once that result says it runs on.
+        self.ended_first: dict[str, tuple[str, str, str]] = {}
         # Commands that ended and whose notice is to wake it (the turn it starts by itself):
         # task id -> the timer that gives up on it.
         self.waking: dict[str, asyncio.TimerHandle] = {}
@@ -2073,6 +2077,7 @@ class ClaudeWorker:
         self.running_calls.clear()
         self.running_tasks.clear()
         self.background.clear()
+        self.ended_first.clear()
         self.drop_wakes()
         self.pending_text = None
         self.allowed.clear()
@@ -2576,6 +2581,9 @@ class ClaudeWorker:
             found = self.calls.pop(call_id, None)
             self.running_calls.discard(call_id)
             self.allowed.pop(call_id, None)
+            ended = {task: end for task, end in self.ended_first.items() if end[0] == call_id}
+            for task in ended:
+                del self.ended_first[task]
             if found is None:
                 continue
             name, parent = found
@@ -2614,6 +2622,8 @@ class ClaudeWorker:
                         result=SimpleNamespace(content=shown),
                         **extra,
                     )
+                    if end := ended.get(str(found_id)):
+                        self.task_ended(str(found_id), end[1], end[2])  # It ended meanwhile.
                     continue
             error = SimpleNamespace(message=text or "Refused.") if never_ran else None
             shown = "" if never_ran or stopped else text
@@ -2636,13 +2646,25 @@ class ClaudeWorker:
     def task_ended(self, task_id: str, status: str, summary: str):
         """One of the CLI's tasks ended: a command its turn left running settles its receipt
         (with its exit code where its notice says it), once; a subagent no longer holds it."""
-        self.running_tasks.pop(task_id, None)
+        started = self.running_tasks.pop(task_id, None)
         if task_id in self.agent_tasks and (status in TERMINAL or status == "killed"):
             del self.agent_tasks[task_id]
             self.spent()
             self.after_background()
             return
-        if task_id not in self.background or task_id in self.settled_tasks:
+        if task_id in self.settled_tasks:
+            return
+        if task_id not in self.background:
+            # Its call's result has not come yet: kept for it, should it say the command runs on
+            # (moved to the background meanwhile), the notice's words over a bare status.
+            call = str(mapping(started).get("tool_use_id") or "")
+            call = call or self.ended_first.get(task_id, ("", "", ""))[0]
+            if (
+                status in TERMINAL
+                and call in self.running_calls
+                and (summary or task_id not in self.ended_first)
+            ):
+                self.ended_first[task_id] = (call, status, summary)
             return
         if status not in TERMINAL:
             return
@@ -2762,6 +2784,7 @@ class ClaudeWorker:
 
     def settle_calls(self):
         """Its turn ended with these calls not ended: they ended without a result."""
+        self.ended_first.clear()
         for call_id in list(self.running_calls):
             name, parent = self.calls.pop(call_id, ("", ""))
             self.running_calls.discard(call_id)

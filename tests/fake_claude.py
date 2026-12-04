@@ -12,7 +12,9 @@ applied, say); SYSTEM (JSON merged into each turn's system/init: another permiss
 appended to); LOG (a file each message from the SDK is appended to); ON_ITS_OWN (a turn it starts
 after each one, past the gate: one no gate admitted); LIMIT (JSON: a rate_limit_event's info, sent
 as each turn's first request is answered); GATE_DELAY (seconds a prompt waits before its gate);
-NO_STEER (notes sent during a turn are taken up after it); EXIT_DELAY (seconds it takes to end once
+NO_STEER (notes sent during a turn are taken up after it); MOVES_FOR_MESSAGES (a command a note came
+behind moves to the background, as 2.1.335's); AFTER_COMMAND (seconds before the result of a command
+it moved is given, as behind a slow hook of the owner's); EXIT_DELAY (seconds it takes to end once
 its input closes, its sessions/<pid>.json kept meanwhile); SAVES_LATE (a new session is written
 with its first message, as Claude Code's: one ended before that has no conversation to resume).
 With ANTHROPIC_BASE_URL set (Chief of Staff's check), its turns come from that stand-in Messages
@@ -1534,6 +1536,10 @@ class Fake:
                 "process": process, "call": call, "description": data.get("description") or "",
             }  # fmt: skip
             self.tasks.add(asyncio.ensure_future(self.background_ended(task_id)))
+            if delay := os.environ.get("FAKE_CLAUDE_AFTER_COMMAND"):
+                # A hook of the owner's after each command (PostToolUse) that takes this long: its
+                # result comes that much later, after its end where it ends meanwhile.
+                await asyncio.sleep(float(delay))
             return self.tool_result(
                 call,
                 f"Command was moved to the background (ID: {task_id}) so that a message that "
