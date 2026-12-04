@@ -1211,3 +1211,29 @@ async def test_r10_1_the_open_page_hears_when_a_results_reason_goes_or_comes_bac
     actions.reopen(other["task_id"], by="owner")
     assert states() == 1, "its result waits again, and so does its reason"
     assert reasons(runtime) == {other["task_id"]: "Not accepted for you: another"}
+
+
+async def test_the_open_page_hears_when_a_reason_kept_before_066_goes(tmp_path, git_repo):
+    """RC11, both fixes together: a result's reason kept before 0.1.66 ({why, entry}, read as of
+    the result it tried) goes from the open page too once a follow-up gives its task a newer
+    result: the state is sent once, as for one kept with its "of" (R10-1)."""
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    await run_ends(harness, runtime, "stop")
+    as_before(harness, task)
+    actions = runtime.task_actions
+    assert reasons(runtime) == {task: LEFT}
+    heard: list[str] = []
+    publish = runtime.bus.publish
+
+    def listened(kind, data=None):
+        heard.append(kind)
+        publish(kind, data)
+
+    runtime.bus.publish = listened
+    actions.publish(runtime.tasks.get(task))
+    assert heard.count("state") == 0, "nothing changed"
+    await actions.follow_up(task, "Also subtract negative numbers.")
+    await settle(runtime)
+    assert task not in reasons(runtime)
+    assert heard.count("state") == 1, "its reason went: said once"

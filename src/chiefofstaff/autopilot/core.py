@@ -589,10 +589,10 @@ class Autopilot(Answers, Results):
         result came (a follow-up's), or that result waits again (an Accept undone). The page
         has the reasons only with the whole state (RC10 live R10-1: an older result's reason
         stayed under a newer one until a reload). Only a result it kept a reason for is looked
-        up, and each change is said once."""
+        up (one kept before 0.1.66 too: judged_of), and each change is said once."""
         value = self.store.get(f"autopilot:setaside:{item}")
         kept = json.loads(value) if value else {}
-        if "of" not in kept:
+        if "of" not in kept and self.judged_of(item, kept) is None:
             self.reasons_shown.pop(item, None)
             return False
         shows = self.says_why(item, kept)
