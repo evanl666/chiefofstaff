@@ -617,9 +617,12 @@ what you saw, and the version (`chiefofstaff --version`).
 
 ## FAQ
 
-**Is a worker a real Copilot (or Codex, or Claude Code) session?** Yes. Copilot's show up in
-`copilot --resume` as "Chief of Staff · …"; for a Codex or Claude worker, **⋯** → *Continue in a
-terminal* copies its agent's own command.
+**Is a worker a real Copilot (or Codex, or Claude Code) session?** Yes. To go on with any worker in
+a terminal, use its **⋯** → *Continue in a terminal*: Chief of Staff lets go of it first and copies
+its agent's own command (`copilot --resume <id>` for a Copilot worker). Copilot's also show up in
+`copilot --resume` as "Chief of Staff · …". Don't resume one there while Chief of Staff still holds
+it (for ten minutes after it last worked): the terminal can hang on *Resuming session…* and not
+take `/exit`. Use the menu, or wait until then.
 
 **Does it work without Slack or GitHub?** Yes. Both are optional; hand it work on Home, by hotkey
 or from the command line.

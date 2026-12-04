@@ -6,6 +6,11 @@
   and some work ("tell me 6+9 in Chinese, then start a worker to fix calc.py"), the Router wrote
   the answer as it started the worker, but only its line about the worker was shown. What it
   says along the way now comes with its reply, once, also after a restart.
+- **A Copilot worker continues in a terminal from its ⋯ menu.** Running `copilot --resume <id>`
+  while Chief of Staff still held that worker, for ten minutes after it last worked, left the
+  terminal hanging on *Resuming session…*, and `/exit` did nothing. Only Codex and Claude workers
+  had **⋯** → *Continue in a terminal*, which lets go of the worker first. Copilot workers have it
+  now: it lets go of the worker, then copies `copilot --resume <id>` for your terminal.
 
 ## 0.1.67 (2026-12-04)
 

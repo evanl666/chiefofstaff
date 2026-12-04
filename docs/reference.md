@@ -524,7 +524,10 @@ you first (*Continue a session here?*).
 writers would mix up its history). Such a session, or a worker you opened in a terminal, is shown
 read-only, *Working in a terminal* with its current step; continue there, or `/exit` there to
 message it here. The Watchdog and idle closing leave it alone meanwhile. What a worker did in a
-terminal shows in its timeline, also when Chief of Staff wasn't running.
+terminal shows in its timeline, also when Chief of Staff wasn't running. To open a worker there,
+**⋯** → *Continue in a terminal* (any open worker that isn't working) lets go of it first and copies
+its agent's command, `copilot --resume <id>` for Copilot. A Copilot worker resumed by hand while
+Chief of Staff still holds it (until it lets go of a quiet one) can hang on *Resuming session…*.
 
 In a timeline, what a session says on the way to its next steps ("Now the tests:") folds into the
 line of steps; its answers, reports and questions stand out.
@@ -2358,11 +2361,11 @@ adds them on a day with some.
   session's message shows with the name it gives itself, unverified, never as yours, and approves
   nothing; a message to a session that isn't your worker asks you each time. Receipts show no exit
   code where Claude gives none (a `grep` that found nothing).
-- **Continue in a terminal** (**⋯**) copies the agent's command (`codex resume <thread>`, or `cd
-  <folder> && claude --resume <id>`); while open there, Chief of Staff writes nothing to it and
-  shows what you did before its next message. Not offered for a Claude worker with turns still
-  scheduled (they would go on in your terminal), nor, with the sandbox on, one whose folder's agent
-  settings changed.
+- **Continue in a terminal** (**⋯**), as for a Copilot worker, copies the agent's command (`codex
+  resume <thread>`, or `cd <folder> && claude --resume <id>`); while open there, Chief of Staff
+  writes nothing to it and shows what you did before its next message. Not offered for a Claude
+  worker with turns still scheduled (they would go on in your terminal), nor, with the sandbox on,
+  one whose folder's agent settings changed.
 - **Your own sessions:** *Other sessions* lists your Codex and Claude sessions too. Adopting a
   Claude session goes on in that session (not while open elsewhere); a Codex thread goes on in a
   new thread with its conversation, leaving yours as it was. A worker on another agent can't search
@@ -2982,8 +2985,9 @@ Everything stays on your machine, in the data directory (`--data-dir`, default p
 `platformdirs`, e.g. `~/Library/Application Support/chiefofstaff`): a SQLite database with
 sessions, tasks and timelines, workspaces under `work/` and, while Send to Chief is on, its socket
 in `send/`. Conversations are stored by their agent: Copilot's in `~/.copilot/session-state`
-(each a real Copilot session: `copilot --resume <id>` works); Codex's and Claude Code's where those
-agents keep them (**⋯** → *Continue in a terminal* gives the command).
+(each a real Copilot session: `copilot --resume <id>` works once Chief of Staff has let go of it);
+Codex's and Claude Code's where those agents keep them. Any worker's **⋯** → *Continue in a
+terminal* lets go of it and gives the command.
 
 - A database it can't use (damaged, held by another program, not writable, or emptied to 0 bytes
   in a folder of earlier runs) ends its start with one line naming the file and what to do; it is

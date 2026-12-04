@@ -6774,7 +6774,7 @@ async def main():
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
-                          round_artifact_table):  # fmt: skip
+                          round_artifact_table, round_copilot_terminal):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -19472,6 +19472,48 @@ async def round_artifact_table(runtime, browser, failures: list[str]):
         assert not await section.evaluate(OVERFLOWS)
         await context.close()
     github.accounts_cache = old_accounts
+
+
+async def round_copilot_terminal(runtime, browser, failures: list[str]):
+    """0.1.68 (live O1, Copilot CLIs 1.0.118 and 1.0.121): `copilot --resume <id>` in a terminal
+    while Chief of Staff still held that worker (until it lets go of a quiet one, 10 minutes)
+    hung on "Resuming session…", /exit not taken; only Codex and Claude workers had ⋯ → Continue
+    in a terminal, which lets go first. A Copilot worker has it too: Chief of Staff lets go of
+    it, and `copilot --resume <id>` is copied. Not offered while it works, nor for the Router."""
+    finished = await fresh_started(runtime, "Terminal: fix the README")
+    await call_tool(runtime, "report", finished, status="done", summary="Fixed the README.")
+    runtime.states.handle(finished).emit("session.idle")
+    await settle(runtime)
+    working = await fresh_started(runtime, "Terminal: still at work")
+    assert runtime.states.is_live(finished), "held, as after any task (released when quiet)"
+    context, page, errors = await fresh_home(browser)
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    more = page.locator("#session-more")
+    item = page.locator("#session-menu-items").get_by_role("button", name="Continue in a terminal")
+    await page.locator("#session-more-button").click()
+    await expect(more).to_be_visible()
+    await expect(item).to_have_count(0)  # The Router's.
+    await page.keyboard.press("Escape")
+    await page.locator(f'#session-list .item[data-id="{working}"]').click()
+    await expect(page.locator("#session-title")).to_have_text("Terminal: still at work")
+    await page.locator("#session-more-button").click()
+    await expect(more).to_be_visible()
+    await expect(item).to_have_count(0)
+    await page.keyboard.press("Escape")
+    await page.locator(f'#session-list .item[data-id="{finished}"]').click()
+    await expect(page.locator("#session-title")).to_have_text("Terminal: fix the README")
+    await page.locator("#session-more-button").click()
+    await expect(item).to_be_visible()
+    shot = SHOTS / "ui-edges-copilot-terminal-menu.png"
+    await page.screenshot(path=shot, animations="disabled")
+    await item.click()
+    await expect(page.locator(".toast", has_text="Command copied")).to_be_visible()
+    copied = await page.evaluate("() => navigator.clipboard.readText()")
+    assert copied == f"copilot --resume {runtime.copilot_id(finished)}", copied
+    assert not runtime.states.is_live(finished), "let go of before its command was copied"
+    assert not errors, errors
+    await context.close()
+    log("a Copilot worker's ⋯ menu continues it in a terminal: let go of, its command copied")
 
 
 if __name__ == "__main__":

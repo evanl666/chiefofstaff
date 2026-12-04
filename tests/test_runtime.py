@@ -2760,6 +2760,33 @@ async def test_quiet_workers_let_go_of_their_copilot_session(harness):
     assert "One more thing.\n</message>" in harness.session(quiet).sent[-1]
 
 
+async def test_a_copilot_worker_continued_in_a_terminal_is_let_go_of_first(harness):
+    """Live O1 (Copilot CLIs 1.0.118 and 1.0.121): `copilot --resume <id>` in a terminal while
+    Chief of Staff still held that worker's session (until it lets go of a quiet one, 10
+    minutes) hung on "Resuming session…". Continue in a terminal lets go of it first, as of a
+    quiet one (Copilot's detach: its in-use lock and the session in Chief of Staff's CLI go, as
+    1.0.118, 1.0.119 and 1.0.121 showed), then gives `copilot --resume <id>`: nothing of Chief
+    of Staff holds it, nor takes it back meanwhile. Not while it works."""
+    runtime = await harness.connect()
+    result = await call_tool(runtime, "spawn_worker", harness.router_id, title="Fix the README",
+                             instructions="Fix the README", why_new="t")  # fmt: skip
+    worker = json.loads(result.text_result_for_llm)["session_id"]
+    session = harness.session(worker)
+    with pytest.raises(ValueError, match="It is at work"):
+        await runtime.terminal_command(worker)
+    await call_tool(runtime, "report", worker, status="done", summary="Fixed the README.")
+    session.emit("session.idle")
+    await settle(runtime)
+    assert runtime.states.is_live(worker), "held after its task, as any worker is for a while"
+    given = await runtime.terminal_command(worker)
+    assert given == {"command": f"copilot --resume {runtime.copilot_id(worker)}",
+                     "agent": "copilot"}  # fmt: skip
+    assert session.disconnected and not runtime.states.is_live(worker)
+    await settle(runtime)
+    assert not runtime.states.is_live(worker)
+    assert runtime.copilot_id(worker) not in harness.client.resumed, "not taken back meanwhile"
+
+
 async def test_every_tool_a_prompt_tells_a_session_to_use_is_one_it_has(harness):
     """A tool named in a session's instructions is one it was given (the Router was told to
     rename_task and split_task, and had neither)."""

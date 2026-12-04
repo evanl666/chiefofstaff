@@ -171,9 +171,10 @@ export function renderHeader() {
       menuButton("Copy folder path", () => navigator.clipboard.writeText(session.cwd).then(() => toast("Path copied."), (error) => toast(error.message, "error"))),
     );
   }
-  if (session.role === "worker" && session.agent && !session.closed_at && session.status !== "working") {
-    // Another agent's worker: its agent's own command (a Copilot worker's is `copilot --resume`,
-    // as the guide says); Chief of Staff lets go of it first, and leaves it alone there.
+  if (session.role === "worker" && !session.closed_at && session.status !== "working") {
+    // Its agent's own command (a Copilot worker's `copilot --resume <id>`); Chief of Staff lets
+    // go of it first (a Copilot session resumed while it still holds it hangs in the terminal),
+    // and leaves it alone there.
     const terminal = async () => {
       try {
         const { command } = await api(`/api/sessions/${session.id}/terminal`, { method: "POST" });
