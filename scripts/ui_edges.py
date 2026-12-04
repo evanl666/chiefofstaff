@@ -6775,7 +6775,7 @@ async def main():
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_home_pick_kept,
-                          round_home_pick_tabs,
+                          round_home_pick_tabs, round_home_pick_team_page,
                           round_first_run, round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -19922,6 +19922,113 @@ async def round_home_pick_tabs(runtime, browser, failures: list[str]):
     log("@ pick, two tabs: one lets go of its chip; words written since keep theirs (QA R68-3)")
     log("@ pick, two tabs: the older looks away, reloads or sends: the latest words keep theirs")
     log("@ pick, two tabs: the newer lets go of its chip; typed on, the older's words are latest")
+
+
+async def round_home_pick_team_page(runtime, browser, failures: list[str]):
+    """Live 0.1.68 RC 8173b9e3 with Copilot (5 of 5, two instances): on Home, a worker picked
+    with @ and words written for it; a team's page, then Home again (Back, the sidebar's Home or
+    Forward): the words came back without the chip, yet Enter sent them to the worker ("Sent to
+    …", and it answered). Home picked it again (restorePick), then left the team's page
+    (setLayout), and leaving took the team's To line out of the composer, Home's chip with it.
+    The chip is Home's again as the team's page is left, and the team's To line is drawn only on
+    its page (its Change ▾ left open, the click on the sidebar's Home drew it on Home): whichever
+    way Home comes back, the chip names the worker Enter sends to; none shown (its clear button
+    pressed), Enter goes to the Router."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    title = "Fresh pick beside a team's page"
+    worker = await fresh_started(runtime, title)
+    teams_scene.owner_request(runtime, "Fresh: the pricing table and its footnotes, together")
+    _, first_task = await teams_scene.spawned(runtime, "Fresh pricing table")
+    _, second_task = await teams_scene.spawned(
+        runtime, "Fresh pricing footnotes", works_with=[first_task]
+    )
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    teams = runtime.snapshot()["teams"]
+    team = next(t for t in teams if any(first_task in m["tasks"] for m in t["members"]))
+    context, page, errors = await fresh_home(browser)
+    box, chip = page.locator("#composer-input"), page.locator("#composer-to")
+
+    async def pick(words: str):
+        await box.press_sequentially("@Fresh pick bes")
+        await page.locator("#mention-list li", has_text=title).click()
+        await expect(chip.locator("strong")).to_have_text(title)
+        await box.fill(words)
+
+    async def team_page():
+        await page.locator(f'#tasks-teams .team2-row[data-team="{team["id"]}"]').click()
+        await expect(page.locator("#session-title")).to_have_text(team["goal"])
+        # Its own To line, in the composer where Home's chip was.
+        await expect(chip.locator(".change")).to_be_visible(timeout=10000)
+        await expect(box).to_have_value("")
+
+    async def home_again(words: str) -> tuple[str | None, str | None]:
+        """Home back with the words: the worker its chip names, and Enter's `to`."""
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        await expect(box).to_have_value(words)
+        shown = await home_chip(page)
+        posted = await enter_posts(page, router)
+        if posted.get("to"):
+            await until(lambda: any(m["text"] == words for m in store.messages(worker)), 10)
+        else:
+            await box.fill("")  # (Held, back in the box.)
+        return shown, posted.get("to")
+
+    got = {}
+    await pick("Fresh 1: which plan has the footnote?")
+    await team_page()
+    await page.go_back()
+    got["Back"] = await home_again("Fresh 1: which plan has the footnote?")
+
+    await pick("Fresh 2: and the price under it?")
+    await team_page()
+    await page.locator("button.home-item").click()
+    got["the sidebar's Home"] = await home_again("Fresh 2: and the price under it?")
+
+    # Home (the sidebar), Back to the team's page, then Forward to Home.
+    await pick("Fresh 3: is the table sorted?")
+    await team_page()
+    await page.locator("button.home-item").click()
+    await expect(box).to_have_value("Fresh 3: is the table sorted?")
+    await page.go_back()
+    await expect(page.locator("#session-title")).to_have_text(team["goal"])
+    await expect(chip.locator(".change")).to_be_visible()
+    await page.go_forward()
+    got["Forward"] = await home_again("Fresh 3: is the table sorted?")
+
+    # Its To line's Change ▾ left open: the click on the sidebar's Home closes it.
+    await pick("Fresh 4: one footnote or two?")
+    await team_page()
+    await chip.locator(".change").click()
+    await expect(page.locator(".tp-to-menu")).to_be_visible()
+    await page.locator("button.home-item").click()
+    got["the sidebar's Home, Change ▾ open"] = await home_again("Fresh 4: one footnote or two?")
+
+    # No chip, its clear button pressed: for the Router, also after the team's page.
+    await pick("Fresh 5: for the Router after all")
+    await chip.locator("button.clear").click()
+    await expect(chip).to_be_hidden()
+    await team_page()
+    await page.go_back()
+    got["chip cleared, then Back"] = await home_again("Fresh 5: for the Router after all")
+    want = {
+        "Back": (title, worker),
+        "the sidebar's Home": (title, worker),
+        "Forward": (title, worker),
+        "the sidebar's Home, Change ▾ open": (title, worker),
+        "chip cleared, then Back": (None, None),
+    }
+    assert got == want, unlike(got, want)
+    assert [e for e in errors if "status of 409" not in e] == [], errors  # (Held, for the Router.)
+    await context.close()
+    for task in (first_task, second_task):
+        runtime.tasks.move(task, "cancelled")
+    runtime.publish_state()
+    log("@ pick and a team's page: Home again by Back, the sidebar or Forward, chip and words")
+    log("@ pick and a team's page: its Change ▾ left open draws nothing on Home; none, the Router")
 
 
 async def round_artifact_table(runtime, browser, failures: list[str]):

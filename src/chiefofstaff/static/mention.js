@@ -302,7 +302,7 @@ export function setAgent(option) {
   if (option && routerSide()) keepHome();
 }
 
-function showChip() {
+export function showChip() {
   const chip = $("#composer-to");
   chip.hidden = !mention.to && !mention.agent && !mention.agents.length;
   const clear = (label, onclick) => el("button", { type: "button", class: "clear", "aria-label": label, title: label, text: "×", onclick });
