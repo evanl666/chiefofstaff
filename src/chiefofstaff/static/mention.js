@@ -188,22 +188,48 @@ export function setRecipient(worker) {
     mention.agents = [];
   }
   showChip();
-  keepPick();
+  if (routerSide()) keepHome();
 }
 
-// Home's words written for one worker keep its pick with them, as session.js keeps the words:
-// back on Home after another view, Back, a refused send or a reload. Live 0.1.67: a look at
-// that worker's view dropped the pick but not the words, and Enter sent them to the Router.
-const PICK = "cos.draftto";
-export function keepPick() {
-  if (!routerSide()) return;  // Home's pick, while Home shows it.
-  if (mention.to && $("#composer-input").value.trim()) localStorage.setItem(PICK, JSON.stringify(mention.to));
-  else localStorage.removeItem(PICK);
+// Home's words written for one worker keep its pick with them, as session.js keeps the words of
+// other chats: back on Home after another view, Back, a refused send or a reload. Live 0.1.67:
+// a look at that worker's view dropped the pick but not the words, and Enter sent them to the
+// Router. The words and their pick are one record, shared by every tab (QA R68-3: kept apart, a
+// tab that let go of its own chip took the pick from words another tab wrote since). A tab
+// replaces it only while it is as the tab last read or kept it, or as the owner types there:
+// looking away, reloading or sending, an older tab does not undo newer words, nor their worker.
+const HOME_DRAFT = "cos.homedraft";
+const WORDS_ALONE = "cos.draft.home";  // Home's words as 0.1.67 and before kept them.
+let kept = null;  // The record as this page last read or kept it.
+let aside = null;  // Home's pick while another view is shown: for its words when Home is back.
+export function keepHome(typed = false) {
+  if (!typed && localStorage.getItem(HOME_DRAFT) !== kept) return;
+  const text = $("#composer-input").value;
+  const to = mention.to || aside;
+  kept = text.trim() ? JSON.stringify({ text, to: to && { id: to.id, title: to.title } }) : null;
+  if (kept) localStorage.setItem(HOME_DRAFT, kept);
+  else localStorage.removeItem(HOME_DRAFT);
+  localStorage.removeItem(WORDS_ALONE);
+}
+// Home's words as kept, for the composer (session.js showDraft); their worker set aside, to be
+// picked again with them (restorePick).
+export function homeWords() {
+  kept = localStorage.getItem(HOME_DRAFT);
+  let record = null;
+  try {
+    record = JSON.parse(kept);
+  } catch {
+    record = null;
+  }
+  aside = record?.to?.id ? record.to : null;
+  return typeof record?.text === "string" ? record.text : localStorage.getItem(WORDS_ALONE) || "";
 }
 // Off to another view: the pick is not shown there, nor for its messages; Home keeps it with its
-// words for when it is back. (None shown: what was kept stays, also when one view opens another.)
+// words for when it is back. (None shown: what was set aside stays, also when one view opens
+// another.)
 export function setRecipientAside() {
-  if (mention.to) keepPick();
+  if (routerSide()) keepHome();
+  if (mention.to) aside = mention.to;
   mention.to = null;
   showChip();
 }
@@ -211,21 +237,15 @@ export function setRecipientAside() {
 // the page says so (the words stay, for the Router).
 export function restorePick() {
   if (!routerSide() || mention.to) return;
-  let kept = null;
-  try {
-    kept = JSON.parse(localStorage.getItem(PICK) || "null");
-  } catch {
-    kept = null;
-  }
-  if (!kept?.id) return;
-  const worker = byId(kept.id);
-  if (!$("#composer-input").value.trim()) {
-    localStorage.removeItem(PICK);
-  } else if (worker?.role === "worker" && !worker.closed_at) {
+  const to = aside;
+  aside = null;
+  if (!to || !$("#composer-input").value.trim()) return;
+  const worker = byId(to.id);
+  if (worker?.role === "worker" && !worker.closed_at) {
     setRecipient(worker);
   } else {
-    localStorage.removeItem(PICK);
-    toast(`“${kept.title}” was closed: what you wrote for it now goes to your chief of staff.`);
+    keepHome();
+    toast(`“${to.title}” was closed: what you wrote for it now goes to your chief of staff.`);
   }
 }
 
@@ -279,7 +299,7 @@ export function setAgent(option) {
   }
   if (option) mention.to = null;
   showChip();
-  if (option) keepPick();
+  if (option && routerSide()) keepHome();
 }
 
 function showChip() {

@@ -8,7 +8,7 @@ import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
 import { focusDraft, focusTask, renderHome, renderHomeHeader, showHomeTab, welcomeCard, workerStates } from "./inbox.js";
-import { closeMentions, keepPick, restorePick, setRecipient, setRecipientAside } from "./mention.js";
+import { closeMentions, homeWords, keepHome, restorePick, setRecipient, setRecipientAside } from "./mention.js";
 import { agentMark, agentName, agentPopover, agentsOn, closeAgentPopover, waitsForCopilot, fixLine, markOf, modelLabel, modelOptions, ready, severalAgents, statuses, statusOf } from "./agentpick.js";
 import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
@@ -749,19 +749,23 @@ function prependMessages(messages) {
 // What you typed and did not send, per chat: back after a reload, or after signing in again.
 const DRAFT = "cos.draft.";
 let drafted = null;  // The chat whose text the composer holds.
-function keepDraft() {
+// `typed`: as the owner types (other tabs' words are older then).
+function keepDraft(typed = false) {
   if (drafted === null) return;
+  if (drafted === HOME) {
+    keepHome(typed);  // With the worker they are for (mention.js).
+    return;
+  }
   const text = $("#composer-input").value;
   if (text.trim()) localStorage.setItem(DRAFT + drafted, text);
   else localStorage.removeItem(DRAFT + drafted);
-  if (drafted === HOME) keepPick();  // And the worker they are for (mention.js).
 }
 export function showDraft(chat) {
   const input = $("#composer-input");
   if (drafted === null) {
     // (Typed or sent, words that came back unsent are no longer said to be.)
     input.addEventListener("input", () => {
-      keepDraft();
+      keepDraft(true);
       showUnsent(null);
     });
     // Sent: the composer is emptied first (and the text put back if sending fails).
@@ -769,7 +773,7 @@ export function showDraft(chat) {
       showUnsent(null);
       setTimeout(keepDraft);
     });
-    window.addEventListener("pagehide", keepDraft);
+    window.addEventListener("pagehide", () => keepDraft());
   } else if (drafted === chat) {
     return;
   } else {
@@ -777,7 +781,7 @@ export function showDraft(chat) {
   }
   drafted = chat;
   showUnsent(null);
-  setDraft(localStorage.getItem(DRAFT + chat) || "");
+  setDraft(chat === HOME ? homeWords() : localStorage.getItem(DRAFT + chat) || "");
   recoverUnsent(chat);
 }
 function setDraft(text) {

@@ -298,7 +298,7 @@ def test_unsent_composer_text_is_kept_per_chat_until_sent():
     nodes["#composer"].listeners.submit();
     input.value = "";
     await new Promise((done) => setTimeout(done, 10));
-    return [elsewhere, restored, localStorage.getItem("cos.draft.home"),
+    return [elsewhere, restored, localStorage.getItem("cos.homedraft"),
             localStorage.getItem("cos.draft.w1")];
     """
     script = (

@@ -216,7 +216,7 @@ async def k3_a_reload_mid_send_leaves_no_draft(run: Run, router: str):
     stored = await run.stored(router, RELOADED)
     said = await run.answer_after(router, stored[0]["id"], "44") if stored else ""
     value = await box.input_value()
-    draft = await page.evaluate("localStorage.getItem('cos.draft.home')")
+    draft = await page.evaluate("localStorage.getItem('cos.homedraft')")
     run.check(
         "K3 reloaded mid-send: no draft of it, no Not sent line, the message once, one answer",
         not value

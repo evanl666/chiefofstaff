@@ -6775,6 +6775,7 @@ async def main():
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_home_pick_kept,
+                          round_home_pick_tabs,
                           round_first_run, round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -7129,7 +7130,7 @@ async def composer_reloads(runtime, page, router: str, bubble):
     await expect(bubble(stored)).to_have_count(1, timeout=15000)
     await page.wait_for_function(UNSENT_GONE, timeout=15000)
     await expect(box).to_have_value("")
-    assert await page.evaluate("localStorage.getItem('cos.draft.home')") is None
+    assert await page.evaluate("localStorage.getItem('cos.homedraft')") is None
     await expect(unsent).to_be_hidden()
     await page.unroute(url, stored_on_the_way)
     log("reloaded on its way, stored: no draft of it after, the message once")
@@ -19761,6 +19762,166 @@ async def round_home_pick_kept(runtime, browser, failures: list[str]):
     assert [e for e in errors if "status of 409" not in e] == [], errors  # (The refusal.)
     await context.close()
     log("@ pick: its worker closed meanwhile, the words stay without it, and the page says so")
+
+
+def unlike(got: dict, want: dict) -> str:
+    """Each case seen otherwise than wanted: [as seen, as wanted]."""
+    wrong = {case: [got.get(case), seen] for case, seen in want.items() if got.get(case) != seen}
+    return json.dumps(wrong, indent=1, ensure_ascii=False)
+
+
+async def home_chip(page) -> str | None:
+    """The worker Home's chip names, as shown (None: no chip; another To line: its words)."""
+    return await page.locator("#composer-to").evaluate(
+        "n => n.hidden ? null : n.querySelector('strong')?.textContent ?? n.textContent"
+    )
+
+
+async def enter_posts(page, router: str) -> dict | None:
+    """Enter on Home: what the page posts (None: nothing to send). To a worker it goes on; to
+    the Router it is answered here, nothing delivered (no Router turn)."""
+    if not (await page.locator("#composer-input").input_value()).strip():
+        return None
+    posted: list[dict] = []
+
+    async def look(route):
+        if route.request.method != "POST":
+            await route.continue_()
+            return
+        posted.append(route.request.post_data_json)
+        if posted[-1].get("to"):
+            await route.continue_()
+        else:
+            await route.fulfill(status=409, json={"detail": "Held here: not for the Router."})
+
+    url = f"**/api/sessions/{router}/messages"
+    await page.route(url, look)
+    await page.locator("#composer-input").press("Enter")
+    await until(lambda: posted, 10)
+    await page.wait_for_function(UNSENT_GONE, timeout=10000)  # Its answer taken in.
+    await page.unroute(url, look)
+    return posted[0]
+
+
+async def round_home_pick_tabs(runtime, browser, failures: list[str]):
+    """QA R68-3 (0.1.68 RC 8173b9e3): Home's words and the worker picked for them were kept
+    apart, each for every tab of the browser (its localStorage). Tab A picked Mercury and wrote
+    for it; tab B, opened then, had A's words and pick, and wrote its own for Mercury; A let go
+    of its own chip, its words as they were: that took the pick from B's words, and a tab
+    opened next had B's words without it: Enter sent them to the Router. Words and their pick
+    are one record now, and a tab does not keep its own over one another tab kept since, unless
+    typed in: a fresh tab has the latest words with the worker they were written for (none, B's
+    chip let go of), whatever the older tab does after (lets go of its chip, looks away and
+    back, reloads, sends its own words); typed on, the older tab's words are the latest."""
+    store = runtime.store
+    router = store.get("router_id")
+    title = "Fresh Mercury, written to from two tabs"
+    mercury = await fresh_started(runtime, title)
+    errors: list[str] = []
+
+    def words(n: int) -> tuple[str, str]:
+        return f"Tab A, {n}: which line did the export drop?", f"Tab B, {n}: since when?"
+
+    async def tab(context):
+        """A tab of the same browser (its localStorage), on Home."""
+        page = await context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda note: errors.append(note.text) if note.type == "error" else None)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+        return page
+
+    async def home(page) -> tuple[str, str | None]:
+        """Home's words in a tab, and the worker its chip names."""
+        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+        return await page.locator("#composer-input").input_value(), await home_chip(page)
+
+    async def let_go(page):
+        await page.locator("#composer-to button.clear").click()
+        await expect(page.locator("#composer-to")).to_be_hidden()
+
+    async def away_and_back(page) -> tuple[str, str | None]:
+        """Mercury's view, Home again, then a reload: what the tab has on Home after."""
+        await page.locator(f'#session-list .item[data-id="{mercury}"]').click()
+        await expect(page.locator("#session-title")).to_have_text(title)
+        await page.locator("button.home-item").click()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        await page.reload()
+        return await home(page)
+
+    async def delivered(text: str):
+        await until(lambda: any(m["text"] == text for m in store.messages(mercury)), 10)
+
+    async def two_tabs(n: int, after) -> dict:
+        """A picks Mercury and writes; B, opened, has A's words and pick, and writes its own
+        for it; then `after`; a fresh tab C: what it has, and where its Enter sends it."""
+        older, newer = words(n)
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        a = await tab(context)
+        await a.locator("#composer-input").press_sequentially("@Fresh Merc")
+        await a.locator("#mention-list li", has_text=title).click()
+        await expect(a.locator("#composer-to strong")).to_have_text(title)
+        await a.locator("#composer-input").fill(older)
+        b = await tab(context)
+        assert await home(b) == (older, title), await home(b)
+        await b.locator("#composer-input").fill(newer)
+        seen = await after(a, b, older) or {}
+        c = await tab(context)
+        seen["C has"] = await home(c)
+        posted = await enter_posts(c, router)
+        seen["C's Enter to"] = posted and posted.get("to")
+        if seen["C's Enter to"] == mercury:
+            await delivered(posted["text"])
+        await context.close()
+        return seen
+
+    async def a_lets_go(a, b, older):
+        await let_go(a)
+
+    async def a_away(a, b, older):
+        return {"A has": await away_and_back(a)}
+
+    async def b_lets_go_a_away(a, b, older):
+        await let_go(b)
+        return {"A has": await away_and_back(a)}
+
+    async def a_sends(a, b, older):
+        posted = await enter_posts(a, router)
+        if posted and posted.get("to") == mercury:
+            await delivered(posted["text"])
+        return {"A's Enter to": posted and posted.get("to")}
+
+    async def a_types_on(a, b, older):
+        await let_go(a)
+        await a.locator("#composer-input").fill(f"{older} And after it?")
+
+    got = {
+        "A lets go of its chip (R68-3)": await two_tabs(1, a_lets_go),
+        "A looks away, back, reloads": await two_tabs(2, a_away),
+        "B lets go; A looks away, back, reloads": await two_tabs(3, b_lets_go_a_away),
+        "A sends its own words": await two_tabs(4, a_sends),
+        "A lets go, types on": await two_tabs(5, a_types_on),
+    }
+    want = {
+        "A lets go of its chip (R68-3)": {"C has": (words(1)[1], title), "C's Enter to": mercury},
+        "A looks away, back, reloads": {
+            "A has": (words(2)[1], title), "C has": (words(2)[1], title), "C's Enter to": mercury,
+        },
+        "B lets go; A looks away, back, reloads": {
+            "A has": (words(3)[1], None), "C has": (words(3)[1], None), "C's Enter to": None,
+        },
+        "A sends its own words": {
+            "A's Enter to": mercury, "C has": (words(4)[1], title), "C's Enter to": mercury,
+        },
+        "A lets go, types on": {
+            "C has": (f"{words(5)[0]} And after it?", None), "C's Enter to": None,
+        },
+    }  # fmt: skip
+    assert got == want, unlike(got, want)
+    assert [e for e in errors if "status of 409" not in e] == [], errors  # (Held, for the Router.)
+    log("@ pick, two tabs: one lets go of its chip; words written since keep theirs (QA R68-3)")
+    log("@ pick, two tabs: the older looks away, reloads or sends: the latest words keep theirs")
+    log("@ pick, two tabs: the newer lets go of its chip; typed on, the older's words are latest")
 
 
 async def round_artifact_table(runtime, browser, failures: list[str]):
