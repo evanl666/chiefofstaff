@@ -682,6 +682,24 @@ KEPT_WHOLE = {
                             "changed."),
     "chinese-said-again": (["答案是42。"], "答案是42。已派出 worker。",
                            "答案是42。已派出 worker。"),
+    # 0.1.68 RC2: what the owner asked for after "Quiet" or "Nothing to do" (an emoji, a symbol,
+    # a number) made it no sentinel: it is their reply. Only spaces, brackets, quotes, markdown's
+    # emphasis and code marks, and a stop or a clause's punctuation wrap a sentinel.
+    "quiet-and-an-emoji": (["Muting it."], "Quiet: 🔇", "Muting it.\n\nQuiet: 🔇"),
+    "quiet-and-a-check": (["Checking."], "Quiet ✅", "Checking.\n\nQuiet ✅"),
+    "nothing-to-do-and-a-check": (["Checking."], "Nothing to do ✓",
+                                  "Checking.\n\nNothing to do ✓"),
+    "nothing-to-do-and-a-symbol": (["Checking."], "Nothing to do: ∅",
+                                   "Checking.\n\nNothing to do: ∅"),
+    "quiet-and-a-star": (["Checking."], "Quiet: ★", "Checking.\n\nQuiet: ★"),
+    "quiet-and-a-number": (["Checking."], "Quiet: 42", "Checking.\n\nQuiet: 42"),
+    "quiet-in-brackets": (["Answered first."], "(quiet)", "Answered first."),
+    "quiet-in-brackets-and-a-stop": (["Answered first."], "(quiet).", "Answered first."),
+    "quiet-in-emphasis": (["Answered first."], "*Quiet*", "Answered first."),
+    "quiet-in-emphasis-and-brackets": (["Answered first."], "_(quiet)_", "Answered first."),
+    "quiet-as-code": (["Answered first."], "`quiet`", "Answered first."),
+    "quiet-trailing-off": (["Answered first."], "Quiet…", "Answered first."),
+    "quiet-and-a-dash": (["Answered first."], "Quiet —", "Answered first."),
 }  # fmt: skip
 
 

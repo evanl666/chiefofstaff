@@ -221,10 +221,18 @@ NOTHING_TO_SAY_WORDS = (
 # The Router's closing words in a turn without the owner that only say it has nothing to say
 # ("(quiet)", as its prompt asks, or "Nothing more to route: …"): not shown to the owner.
 NOTHING_TO_SAY = re.compile(rf"^\W*{NOTHING_TO_SAY_WORDS}\b", re.IGNORECASE)
+# What may wrap those words in a reply that says only that: spaces, brackets, quotes, markdown's
+# emphasis and code marks, a stop or a clause's punctuation. Never an emoji, a symbol, a letter or
+# a digit: what the owner asked for (0.1.68 RC2: "Quiet: 🔇" gave way, and the icon was lost).
+SENTINEL_WRAP = (
+    r"[\s()\[\]{}'\"\u2018\u2019\u201c\u201d\u00ab\u00bb*_`.!\u2026\u3002\uff01:;,\-\u2013\u2014]"
+)
 # A reply in the owner's turn that says only that ("(quiet)", "Nothing more to route."), and
 # nothing more: one with more words is a reply, whatever its first ones (0.1.68 QA R68-1:
 # "Quiet mode preserves audio…" gave way to what the Router said on the way, and was lost).
-ONLY_NOTHING_TO_SAY = re.compile(rf"^\W*{NOTHING_TO_SAY_WORDS}\W*$", re.IGNORECASE)
+ONLY_NOTHING_TO_SAY = re.compile(
+    rf"^{SENTINEL_WRAP}*{NOTHING_TO_SAY_WORDS}{SENTINEL_WRAP}*$", re.IGNORECASE
+)
 # Letters of scripts written without spaces between words (Chinese, Japanese): no word's edge.
 UNSPACED = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]")
 
