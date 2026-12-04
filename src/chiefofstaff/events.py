@@ -389,6 +389,11 @@ class Events:
             if receipts.moved(output):
                 self.states[session_id].moved.add(ran["id"])
             self.command_changed(ran)
+            ended = self.states[session_id].ended_first.pop(shell, None)
+            if ended and ran["id"] in ended[1]:
+                # Its end came first (as this result was on its way): it settles it now.
+                ran = {**ran, "shell": shell, "output": output[-600:]}
+                self.settle_command(session_id, ran, ended[0], output)
             return
         execution = getattr(data, "shell_execution", None)
         code = getattr(execution, "exit_code", None)
@@ -493,6 +498,23 @@ class Events:
         )
         if ran:
             self.settle_command(row["id"], ran, getattr(kind, "exit_code", None), ran["output"])
+        else:
+            code = getattr(kind, "exit_code", None)
+            self.ended_first(row["id"], getattr(kind, "shell_id", "") or "", code)
+
+    def ended_first(self, session_id: str, shell: str, code: int | None):
+        """A shell's end before the result that says its command runs on there (that command
+        still running then): kept for that result, which it settles (Copilot's order, should it
+        ever come so: 1.0.118-1.0.120 tell of an end only after it)."""
+        running = {
+            ran["id"]
+            for ran in self.store.all(
+                "SELECT id FROM commands WHERE session_id=? AND ended_at IS NULL AND shell=''",
+                (session_id,),
+            )
+        }
+        if shell and running:
+            self.states[session_id].ended_first[shell] = (code, running)
 
     def on_event(self, session_id: str, event: Any, source: Any = None):
         if source is not None and self.states.handle(session_id) is not source:
@@ -964,6 +986,7 @@ class Events:
         session_id = row["id"]
         state = self.states[session_id]
         state.turn_mark += 1
+        state.ended_first.clear()  # No result that moved a command is on its way any more.
         if state.held and not state.busy:
             # What it left running in the background ended, and it did not go on (Copilot
             # wakes it when a command ends; this one did not, or it was stopped): its turn's end

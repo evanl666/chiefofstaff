@@ -555,3 +555,25 @@ async def test_a_moved_command_copilot_says_runs_no_more_holds_no_report(harness
     said = f"Wrote fib.txt: {FIB}. The 13th Fibonacci number is 233."
     done = await call_tool(runtime, "report", worker, status="done", summary=said)
     assert done.result_type == "success", done.error
+
+
+async def test_the_end_of_a_moved_command_told_before_the_result_that_moved_it_settles_it(harness):
+    """B3, in the other order: the end of a command moved to the background, told before the
+    result that said it was moved (as Claude may tell it; Copilot 1.0.118-1.0.120 tell it after,
+    in every race tried), was of no command running there yet and was dropped. Its receipt said
+    it ran on for good, and the report of its task waited for it while a server the worker
+    started ran on. Kept, that end settles it once the result comes."""
+    runtime = await harness.connect()
+    worker, session = await in_sleep(runtime, harness)
+    await runtime.owner_send_to(harness.router_id, worker, ALSO)
+    session.background = {"0": "completed", "1": "running"}
+    notify_ended(session, "0")
+    session.emit("tool.execution_complete", tool_call_id=SLEEP, success=True,
+                 result=SimpleNamespace(content=MOVED))  # fmt: skip
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    ran = harness.store.one("SELECT * FROM commands WHERE call_id=?", (SLEEP,))
+    assert ran["ended_at"] and ran["exit_code"] == 0, "its end, kept, settles it"
+    said = f"Wrote fib.txt: {FIB}. The 13th Fibonacci number is 233."
+    done = await call_tool(runtime, "report", worker, status="done", summary=said)
+    assert done.result_type == "success", done.error

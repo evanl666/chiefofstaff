@@ -172,6 +172,10 @@ class SessionState:
     # background (for a message steered into its turn): no result of a task is taken while one
     # of that task's runs on (Tools.left_running).
     moved: set[int] = field(default_factory=set)
+    # Ends of shells told before the result that says their command runs on there (its
+    # agent's notice of the end came first): shell id -> (its exit code, the commands running
+    # then), each kept for that result.
+    ended_first: dict[str, tuple[int | None, set[int]]] = field(default_factory=dict)
     # Calls of a tool that opens a PR (a GitHub MCP server's create_pull_request): its result
     # names the PR, which is then the task's own.
     pr_calls: set[str] = field(default_factory=set)
