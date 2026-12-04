@@ -6774,8 +6774,8 @@ async def main():
                           round_own_changes_kept,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
-                          round_paused_rows, round_back_past_gone, round_first_run,
-                          round_artifact_table, round_copilot_terminal,
+                          round_paused_rows, round_back_past_gone, round_home_pick_kept,
+                          round_first_run, round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
@@ -19606,6 +19606,161 @@ async def round_back_past_gone(runtime, browser, failures: list[str]):
         await others_setting(runtime, was)
         client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
         await runtime.workers.refresh_elsewhere()
+
+
+async def round_home_pick_kept(runtime, browser, failures: list[str]):
+    """Live 0.1.67 with Copilot (also 0.1.65): on Home, a worker picked with @ and words written
+    for it, unsent (or refused, its terminal open: both kept). A look at that worker's view and
+    back to Home (the sidebar, or Back) brought the words back but not the pick, and Enter sent
+    them to the Router, which answered itself: the worker never got them. Home's words keep
+    their pick now: back with them after another view (a worker's, or another Copilot
+    session's), Back and Forward, a refused send or a reload; gone with them once sent, with the
+    chip's clear button (the words stay, for the Router), or once that worker is closed (said)."""
+    store = runtime.store
+    router = store.get("router_id")
+    title = "Fresh pick kept across views"
+    worker = await fresh_started(runtime, title)
+    closing = "Fresh pick of one closed meanwhile"
+    closed = await fresh_started(runtime, closing)
+    # One of the owner's other Copilot sessions, in the sidebar's list (its view is not a worker's).
+    client = runtime.backend
+    client.home = store.directory / "copilot-home"
+    outside = finished(client, "Fresh: notes beside a pick", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+    context, page, errors = await fresh_home(browser)
+    box = page.locator("#composer-input")
+    chip = page.locator("#composer-to")
+    item = page.locator(f'#session-list .item[data-id="{worker}"]')
+
+    async def pick(name: str, words: str):
+        await box.fill("")
+        await box.press_sequentially(f"@{name[6:16]}")
+        await page.locator("#mention-list li", has_text=name).click()
+        await expect(chip.locator("strong")).to_have_text(name)
+        await box.fill(words)
+
+    async def kept(name: str, words: str):
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        await expect(box).to_have_value(words)
+        await expect(chip).to_be_visible()
+        await expect(chip.locator("strong")).to_have_text(name)
+
+    async def look_at_it():
+        await item.click()
+        await expect(page.locator("#session-title")).to_have_text(title)
+        await expect(chip).to_be_hidden()  # Not for this view's messages.
+        await expect(box).to_have_value("")
+
+    async def sent_to_it(words: str):
+        await box.press("Enter")
+        await until(lambda: any(m["text"] == words for m in store.messages(worker)), 10)
+        copy = page.locator("#timeline .msg", has_text=words)
+        await expect(copy.locator(".to")).to_have_text(f"→ {title}")
+        await expect(box).to_have_value("")
+        await expect(chip).to_be_hidden()
+        assert not [m for m in store.messages(router) if m["text"] == words and m["kind"] == "user"
+                    and not m["meta"].get("to")], "never to the Router"  # fmt: skip
+
+    words = "Which line did the terminal add to hello.txt?"
+    await pick(title, words)
+    await look_at_it()
+    await page.locator("button.home-item").click()
+    await kept(title, words)
+    await sent_to_it(words)
+    log("@ pick kept: a look at the worker's view, Home again (sidebar): words and pick, to it")
+
+    words = "And the line before it?"
+    await pick(title, words)
+    await look_at_it()
+    await page.go_back()
+    await kept(title, words)
+    await sent_to_it(words)
+    log("@ pick kept: the worker's view, then Back: words and pick, to it")
+
+    words = "Is the export fixed now?"
+    await pick(title, words)
+    await page.locator("#external").evaluate("list => { list.open = true; }")
+    await page.locator("#external-list button.item", has_text="Fresh: notes beside a pick").click()
+    await expect(page.locator("#session-title")).to_have_text("Fresh: notes beside a pick")
+    await expect(chip).to_be_hidden()
+    await page.locator("button.home-item").click()
+    await kept(title, words)
+    # Back to it (the tab's history opens it as any view), and Forward to Home again.
+    await page.go_back()
+    await expect(page.locator("#session-title")).to_have_text("Fresh: notes beside a pick")
+    await expect(chip).to_be_hidden()
+    await page.go_forward()
+    await kept(title, words)
+    await sent_to_it(words)
+    client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+    log("@ pick kept: another Copilot session's view, Home again: words and pick, to it")
+
+    # Refused (its terminal had it): the words and the pick stay, and stay after a look away.
+    words = "What does hello.txt say now?"
+    await pick(title, words)
+    refusal = (
+        f"“{title}” is open in another Copilot window (process 4242). Exit it there (/exit), "
+        "then try again."
+    )
+
+    async def refuse(route):
+        await route.fulfill(status=409, json={"detail": refusal})
+
+    await page.route(f"**/api/sessions/{router}/messages", refuse)
+    await box.press("Enter")
+    await expect(
+        page.locator(".toast", has_text="is open in another Copilot window")
+    ).to_be_visible()
+    await page.unroute(f"**/api/sessions/{router}/messages", refuse)
+    await kept(title, words)
+    await look_at_it()
+    await page.locator("button.home-item").click()
+    await kept(title, words)
+    await sent_to_it(words)
+    log("@ pick kept: refused (its terminal open), a look away and back: words and pick, to it")
+
+    words = "Keep this through a reload"
+    await pick(title, words)
+    await page.reload()
+    await kept(title, words)
+    log("@ pick kept: a reload brings the words back with their pick")
+
+    # The chip's clear button: for the Router after all, the words stay without it.
+    await chip.locator("button.clear").click()
+    await expect(chip).to_be_hidden()
+    await look_at_it()
+    await page.locator("button.home-item").click()
+    await expect(box).to_have_value(words)
+    await expect(chip).to_be_hidden()
+    await page.reload()
+    await expect(box).to_have_value(words)
+    await expect(chip).to_be_hidden()
+    await box.fill("")
+    log("@ pick: clearing it lets it go; the words stay (for the Router), past a look or reload")
+
+    # Its worker closed meanwhile: the words stay, the pick goes, and the page says so.
+    words = "Did the rerun pass?"
+    await pick(closing, words)
+    await look_at_it()
+    await runtime.workers.close(closed, by="you")
+    runtime.publish_state()
+    await expect(page.locator(f'#session-list .item[data-id="{closed}"]')).to_have_count(0)
+    await page.locator("button.home-item").click()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    await expect(box).to_have_value(words)
+    await expect(chip).to_be_hidden()
+    await expect(page.locator(".toast", has_text=f"“{closing}” was closed")).to_be_visible()
+    await look_at_it()
+    await page.locator("button.home-item").click()
+    await expect(box).to_have_value(words)
+    await expect(chip).to_be_hidden()
+    await box.fill("")
+    assert [e for e in errors if "status of 409" not in e] == [], errors  # (The refusal.)
+    await context.close()
+    log("@ pick: its worker closed meanwhile, the words stay without it, and the page says so")
 
 
 async def round_artifact_table(runtime, browser, failures: list[str]):

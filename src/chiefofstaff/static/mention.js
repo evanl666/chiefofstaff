@@ -188,6 +188,45 @@ export function setRecipient(worker) {
     mention.agents = [];
   }
   showChip();
+  keepPick();
+}
+
+// Home's words written for one worker keep its pick with them, as session.js keeps the words:
+// back on Home after another view, Back, a refused send or a reload. Live 0.1.67: a look at
+// that worker's view dropped the pick but not the words, and Enter sent them to the Router.
+const PICK = "cos.draftto";
+export function keepPick() {
+  if (!routerSide()) return;  // Home's pick, while Home shows it.
+  if (mention.to && $("#composer-input").value.trim()) localStorage.setItem(PICK, JSON.stringify(mention.to));
+  else localStorage.removeItem(PICK);
+}
+// Off to another view: the pick is not shown there, nor for its messages; Home keeps it with its
+// words for when it is back. (None shown: what was kept stays, also when one view opens another.)
+export function setRecipientAside() {
+  if (mention.to) keepPick();
+  mention.to = null;
+  showChip();
+}
+// Home again: the worker its words were written for, picked again. One closed since is not, and
+// the page says so (the words stay, for the Router).
+export function restorePick() {
+  if (!routerSide() || mention.to) return;
+  let kept = null;
+  try {
+    kept = JSON.parse(localStorage.getItem(PICK) || "null");
+  } catch {
+    kept = null;
+  }
+  if (!kept?.id) return;
+  const worker = byId(kept.id);
+  if (!$("#composer-input").value.trim()) {
+    localStorage.removeItem(PICK);
+  } else if (worker?.role === "worker" && !worker.closed_at) {
+    setRecipient(worker);
+  } else {
+    localStorage.removeItem(PICK);
+    toast(`“${kept.title}” was closed: what you wrote for it now goes to your chief of staff.`);
+  }
 }
 
 // Agents named in what the owner typed on Home in one go ("@claude compare…", never picked from
@@ -240,6 +279,7 @@ export function setAgent(option) {
   }
   if (option) mention.to = null;
   showChip();
+  if (option) keepPick();
 }
 
 function showChip() {

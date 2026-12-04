@@ -6,7 +6,7 @@ import { ago, clock, plural, shortPath, since, span } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, forkOrigin, HOME, loadState, noteView, otherItem, othersOn, otherStatus, ownChange, routerId, sessions, state, workerTitle } from "./state.js";
 import { IN_TERMINAL, readOnlyTimeline, scrollToBottom, select, setComposer, setLayout, showDraft } from "./session.js";
 import { homeItem, needsCount, WORKER_STATES, workerStates } from "./inbox.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions, setRecipientAside } from "./mention.js";
 import { openSettings, watchGaps } from "./settings.js";
 import { ownTasks } from "./tasks.js";
 import { duck, setMood } from "./mascot.js";
@@ -478,7 +478,7 @@ export const externalItem = () => (othersOn() ? otherItem(state.selected) : stat
 export function showExternal(item) {
   // A worker chosen with @ is for messages sent from Home, not for this session.
   closeMentions();
-  setRecipient(null);
+  setRecipientAside();
   state.selected = item.id;
   // With the setting on, a reload shows it again (found by its id when it is in neither list).
   if (othersOn()) localStorage.setItem("cos.selected", item.id);

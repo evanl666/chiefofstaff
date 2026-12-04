@@ -8,7 +8,7 @@ import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
 import { focusDraft, focusTask, renderHome, renderHomeHeader, showHomeTab, welcomeCard, workerStates } from "./inbox.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions, keepPick, restorePick, setRecipient, setRecipientAside } from "./mention.js";
 import { agentMark, agentName, agentPopover, agentsOn, closeAgentPopover, waitsForCopilot, fixLine, markOf, modelLabel, modelOptions, ready, severalAgents, statuses, statusOf } from "./agentpick.js";
 import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
@@ -551,8 +551,8 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   // The Router's chat and the inbox of earlier versions are Home.
   if (sessionId === "inbox" || sessionId === routerId()) sessionId = HOME;
   closeMentions();
-  // A worker chosen with @ is for messages sent from Home.
-  if (sessionId !== HOME) setRecipient(null);
+  // A worker chosen with @ is for messages sent from Home (kept with its words for when it's back).
+  if (sessionId !== HOME) setRecipientAside();
   if (sessionId !== HOME && !byId(sessionId)) {
     // One of the owner's other Copilot sessions: its view (with the setting off, as the
     // sidebar's list has it).
@@ -573,6 +573,7 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   localStorage.setItem("cos.selected", sessionId);
   noteView(instead);
   showDraft(sessionId);
+  if (sessionId === HOME) restorePick();
   setLayout(sessionId === HOME);
   renderSidebar();
   renderHeader();
@@ -753,6 +754,7 @@ function keepDraft() {
   const text = $("#composer-input").value;
   if (text.trim()) localStorage.setItem(DRAFT + drafted, text);
   else localStorage.removeItem(DRAFT + drafted);
+  if (drafted === HOME) keepPick();  // And the worker they are for (mention.js).
 }
 export function showDraft(chat) {
   const input = $("#composer-input");

@@ -26,6 +26,13 @@
   Staff, then run your `uv tool install` again with only its version changed, written out in
   full with those settings where uv recorded them all. Update never restarts for nothing.
   Unpinned `uv tool`, pipx and virtual environment installs update as before.
+- **Words you write on Home for a worker go to that worker.** After you picked a worker with @ on
+  Home and wrote to it without sending, or your send was refused (for example while you had the
+  worker open in a terminal), looking at another view and coming back (the sidebar, or Back)
+  brought your words back without the worker. Enter then sent them to your chief of staff, and
+  the worker never got them. Your words now keep their worker after another view, Back, a refused
+  send or a reload. The chip's × still lets the worker go, and your words then go to your chief
+  of staff. If that worker was closed meanwhile, Home says so.
 
 ## 0.1.67 (2026-12-04)
 

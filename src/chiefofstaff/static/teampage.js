@@ -14,7 +14,7 @@ import { clock, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
 import { select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions, setRecipientAside } from "./mention.js";
 import { markOf } from "./agentpick.js";
 import { needsYou } from "./inbox.js";
 import { reopenTask } from "./tasks.js";
@@ -38,7 +38,7 @@ let page = null;
 
 export async function showTeam(teamId) {
   closeMentions();
-  setRecipient(null);
+  setRecipientAside();
   state.selected = TEAM + teamId;
   noteView();
   setLayout(false);
