@@ -1173,8 +1173,9 @@ and the sidebar *Autopilot until 6:00 PM*.
   commands again; if one doesn't hold, the result waits for you and says why (*“Test files are
   unchanged” doesn't hold: its branch changes tests/test_more.py (since 4f1c2d0)*). Every other
   criterion needs a test, check or build it runs again, or the result waits for you (*“git log
-  -1” isn't a test, check or build, so Chief can't check “…” itself*). An accepted result says
-  *Accepted by Autopilot*
+  -1” isn't a test, check or build, so Chief can't check “…” itself*). A result it leaves for
+  you says why on its row until you accept it or the result changes, also after the run ends
+  (Stop, or at its time). An accepted result says *Accepted by Autopilot*
   (*Why* opens its entry), never yours. While its checks run, the task shows under *Running* as
   *Autopilot is looking at this*, not under *Needs you* (its ⋯ still has *Accept*). What waited
   on it starts; a stalled worker is asked once more where it stands.

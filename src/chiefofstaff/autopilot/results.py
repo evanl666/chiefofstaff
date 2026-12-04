@@ -217,9 +217,12 @@ class Results:
                 state="parked", subject=f"task:{task['id']}", task_id=task["id"],
                 why={"rule": "verified", "reason": why}, evidence=record,
             )  # fmt: skip
+            # Of the result it judged (check_results marked it tried before verifying): said
+            # while that result waits for the owner, past this run's end (Autopilot.says_why).
+            judged = self.store.get(f"autopilot:tried:{task['id']}") or self.result_version(task)
             self.store.set(f"autopilot:setaside:{task['id']}",
                            json.dumps({"why": f"Not accepted for you: {why}",
-                                       "entry": entry["id"]}))  # fmt: skip
+                                       "entry": entry["id"], "of": judged}))  # fmt: skip
         return True
 
     async def deliver_accepted(self: Autopilot, item: dict) -> str:  # type: ignore[misc]

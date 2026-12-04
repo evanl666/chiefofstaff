@@ -953,3 +953,96 @@ async def test_l3_a_result_autopilot_checks_is_its_while_it_checks(tmp_path, git
     await verified(runtime)
     assert runtime.tasks.get(task)["status"] == "done"
     assert "autopilot_looking" not in runtime.task_actions.view(runtime.tasks.get(task))
+
+
+# Live RC9 (real Claude and real Codex): Autopilot left a result for the owner; once its run ended
+# (Stop, or at its time: overnight, the usual case) the result's Home row still offered Accept
+# but no longer said why. The run's end forgot every reason but a card's or a question's, and a
+# later run never verified that result again. A result's reason now stays while it describes the
+# task's result to accept: in review, the result it judged. Never an older result's on a newer.
+LEFT = "Not accepted for you: Couldn't verify offline: it waits for you"
+
+
+async def left_for_you(tmp_path, git_repo):
+    """A committed result Autopilot can't verify here, left for the owner with its reason."""
+    harness, runtime = await project(tmp_path, git_repo)
+    runtime.sandbox_host = False
+    info, _ = await finished(harness, runtime, git_repo)
+    await verified(runtime)
+    assert runtime.snapshot()["autopilot"]["set_aside"][info["task_id"]] == LEFT
+    return harness, runtime, info
+
+
+async def run_ends(harness, runtime, how):
+    if how == "stop":
+        await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    else:  # At its time.
+        from datetime import UTC, datetime, timedelta
+
+        run = runtime.autopilot.run()
+        harness.store.execute(
+            "UPDATE autopilot_runs SET until=? WHERE id=?",
+            ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), run["id"]),
+        )
+        await runtime.autopilot.tick()
+    await settle(runtime)
+    assert runtime.autopilot.run() is None
+
+
+def reasons(runtime) -> dict:
+    return runtime.snapshot()["autopilot"]["set_aside"]
+
+
+@pytest.mark.parametrize("how", ["stop", "time"])
+async def test_why_a_result_waits_for_you_outlasts_the_run_that_left_it(tmp_path, git_repo, how):
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    # A reason kept as 0.1.65 kept it (not of a result it judged) goes at a run's end, as before.
+    earlier = json.dumps({"why": "Not accepted for you: earlier", "entry": "e0"})
+    harness.store.set("autopilot:setaside:t0000000", earlier)
+    await run_ends(harness, runtime, how)
+    assert reasons(runtime).get(task) == LEFT
+    assert harness.store.get("autopilot:setaside:t0000000") is None
+    # On again: still said, and that result is not verified again.
+    await runtime.autopilot.start(None, by="home")
+    await verified(runtime)
+    assert reasons(runtime).get(task) == LEFT
+    assert len(entries(runtime, "not-done")) == 1, "verified once"
+    await run_ends(harness, runtime, how)
+    assert reasons(runtime).get(task) == LEFT
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["while-on", "after-its-run"])
+async def test_a_newer_result_never_says_why_an_older_one_waited(tmp_path, git_repo, ended):
+    """Followed up while Autopilot is off (or before it verifies again): the older result's
+    reason is not the newer one's, at work or back for review; the next run's end drops it."""
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    if ended:
+        await run_ends(harness, runtime, "stop")
+    await runtime.task_actions.follow_up(task, "Also subtract negative numbers.")
+    await settle(runtime)
+    assert task not in reasons(runtime)
+    await call_tool(runtime, "report", info["session_id"], status="done",
+                    summary="Done. Negative numbers too.")  # fmt: skip
+    await settle(runtime)
+    assert runtime.tasks.get(task)["status"] == "review"
+    assert task not in reasons(runtime), "an older result's reason on a newer result"
+    if not ended:
+        await run_ends(harness, runtime, "stop")
+    runtime.autopilot.tidy()
+    assert harness.store.get(f"autopilot:setaside:{task}") is None
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["while-on", "after-its-run"])
+async def test_your_accept_ends_why_it_waited(tmp_path, git_repo, ended):
+    harness, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    if ended:
+        await run_ends(harness, runtime, "stop")
+    runtime.task_actions.accept(task)
+    assert task not in reasons(runtime)
+    if not ended:
+        await run_ends(harness, runtime, "stop")
+    runtime.autopilot.tidy()
+    assert harness.store.get(f"autopilot:setaside:{task}") is None

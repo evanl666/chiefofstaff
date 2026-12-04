@@ -511,15 +511,39 @@ class Autopilot(Answers, Results):
         return f"{text}\n{part}" if text else f"Daily summary\n{part}"
 
     def tidy(self):
-        """What it kept about items that are gone (answered, closed): forgotten at a run's end."""
+        """What it kept about items that are gone (answered, closed): forgotten at a run's end.
+        Why it left a result for the owner stays while that result waits for them (live RC9:
+        after a run ended overnight, its results offered Accept and no longer said why)."""
         pending = {draft["id"] for draft in self.store.drafts()}
-        for key in self.store.keys("autopilot:setaside:"):
-            item = key.removeprefix("autopilot:setaside:")
-            if item not in pending and not self.store.get(f"ownerq:{item}"):
-                self.store.delete(key)
+        for item, value in self.store.items("autopilot:setaside:").items():
+            kept = json.loads(value)
+            if "of" in kept:
+                if not self.says_why(item, kept):
+                    self.store.delete(f"autopilot:setaside:{item}")
+            elif item not in pending and not self.store.get(f"ownerq:{item}"):
+                self.store.delete(f"autopilot:setaside:{item}")
         for key in self.store.keys("autopilot:judged:"):
             if not self.store.get(f"ownerq:{key.removeprefix('autopilot:judged:')}"):
                 self.store.delete(key)
+
+    def says_why(self, item: str, kept: dict) -> bool:
+        """Whether what it kept of why it set something aside still says why: why it left a
+        result (`of`: the result it judged, Results.not_accepted) while that result is its
+        task's result to accept (in review, the same one: never an older result's on a newer);
+        any other as before. One lookup."""
+        if "of" not in kept:
+            return True
+        found = self.store.one(
+            """SELECT t.status, t.updated_at, (SELECT r.id FROM runs r WHERE r.task_id=t.id
+            ORDER BY r.started_at DESC LIMIT 1) AS run FROM tasks t WHERE t.id=?""",
+            (item,),
+        )
+        # (Its result as Results.result_version says it: its latest run, else its update.)
+        return (
+            bool(found)
+            and found["status"] == "review"
+            and (kept["of"] == (found["run"] or found["updated_at"]))
+        )
 
     # Chat commands.
 
@@ -863,9 +887,11 @@ class Autopilot(Answers, Results):
             "morning": self.morning_time(),
             # Cards not drawn while it judges them (two minutes at most).
             "deciding": sorted(self.deciding),
-            # What it set aside, and why (a line under its card in Needs you).
+            # What it set aside, and why (a line under its card in Needs you): a result's while
+            # it waits for the owner's Accept (says_why).
             "set_aside": {
-                key: json.loads(value).get("why", "")
+                key: kept.get("why", "")
                 for key, value in self.store.items("autopilot:setaside:").items()
+                if self.says_why(key, kept := json.loads(value))
             },
         }
