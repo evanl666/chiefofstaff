@@ -623,15 +623,15 @@ class ElsewhereUnknownError(OpenElsewhereError):
     shows it closed (refuse_if_open_elsewhere's `strict`)."""
 
 
-def opened_elsewhere_error(error: BaseException | None) -> bool:
-    """Whether an error is (or came from: a delivery that failed on it) OpenElsewhereError."""
+def opened_elsewhere_error(error: BaseException | None) -> OpenElsewhereError | None:
+    """The OpenElsewhereError an error is (or came from: a delivery that failed on it)."""
     for _ in range(10):  # A chain of causes, not a loop.
         if error is None:
-            return False
+            return None
         if isinstance(error, OpenElsewhereError):
-            return True
+            return error
         error = error.__cause__ or error.__context__
-    return False
+    return None
 
 
 def span(iso: str) -> str:
@@ -8299,10 +8299,15 @@ class Runtime:
         """The Chief of Staff session a Copilot session id belongs to."""
         return self.store.get(f"alias:{copilot_id}") or copilot_id
 
-    async def open_live(self, row: dict, *, create: bool = False, copilot: str = ""):
+    async def open_live(
+        self, row: dict, *, create: bool = False, copilot: str = "", news: bool = False
+    ):
         """Connect a session to Copilot: create it, or resume it from Copilot's own storage.
 
         Callers hold the session's lifecycle lock, or the session is new and nobody else knows it.
+        `news`: opened for a worker's news (Delivery.deliver), only on a read that shows it closed
+        in a terminal (independent QA of RC12: read closed just before, opened there again, and
+        this look could not read; the last read stood, and the news went to it there).
         """
         agent = self.agent(row["id"])
         if row["role"] == SLACK or row["slack"]:
@@ -8386,7 +8391,7 @@ class Runtime:
             if agent == COPILOT_AGENT and self.store.get(f"toolarge:{copilot_id}"):
                 # Its resume killed Copilot's connection: never tried again (too_large).
                 raise TooLargeError(TOO_LARGE)
-            await self.refuse_if_open_elsewhere(row)
+            await self.refuse_if_open_elsewhere(row, strict=news)
             try:
                 session = await self.without_unsupported_effort(
                     row,
@@ -10743,8 +10748,9 @@ class Runtime:
             self.elsewhere = await self.open_elsewhere()
         elif await self.agent_elsewhere(self.agent(row["id"])) is None and strict:
             raise ElsewhereUnknownError(
-                f"Whether “{row['title']}” is open in another "
-                f"{agents.display(self.agent(row['id']))} window could not be read now.",
+                f"“{row['title']}” may be open in another "
+                f"{agents.display(self.agent(row['id']))} window (this computer's programs could "
+                "not be read now): what came for it waits until it is seen closed there.",
                 0,
             )
         if pid := self.is_elsewhere(row):
@@ -10761,7 +10767,9 @@ class Runtime:
                 pid,
             )
 
-    async def session_for(self, session_id: str):
+    async def session_for(self, session_id: str, news: bool = False):
+        """A session's live handle, opened when it has none (`news`: for a worker's news, as
+        open_live says)."""
         if session := self.states.handle(session_id):
             return session
         gate = self.resumes.get(session_id)
@@ -10777,7 +10785,7 @@ class Runtime:
             row = self.store.find_session(session_id) if self.agents else None
             if row and (role := self.role_key(row)) in PLACED_ROLES:
                 return await self.role_session(row, role)
-            return await self.open_session(session_id)
+            return await self.open_session(session_id, news=news)
         finally:
             origin.CARRIED.reset(token)
 
@@ -10810,7 +10818,7 @@ class Runtime:
             await self.place_role(role)
             return await self.open_session(session_id)
 
-    async def open_session(self, session_id: str):
+    async def open_session(self, session_id: str, news: bool = False):
         if session := self.states.handle(session_id):
             return session
         if (agent := self.agent(session_id)) != COPILOT_AGENT:
@@ -10826,7 +10834,7 @@ class Runtime:
                 # Cancelled, stopped or failed before it ever started: it starts now.
                 return await self.open_live(row, create=True)
             try:
-                return await self.open_live(row)
+                return await self.open_live(row, news=news)
             except Exception:
                 # A Router/Slack/Watchdog session whose creation failed earlier: create it now.
                 if created:
@@ -12930,7 +12938,7 @@ class Runtime:
                     raise IneligibleError(why)
                 await self.delivery.deliver(
                     session_id, held["prompt"], batch=True, kind="inbound",
-                    display=held["display"], meta=held["meta"],
+                    display=held["display"], meta=held["meta"], news=row["role"] == WORKER,
                 )  # fmt: skip
                 delivered.append(title)
             except OpenElsewhereError as exc:
@@ -12945,12 +12953,13 @@ class Runtime:
                 self.store.set(f"heldnews:{session_id}", json.dumps([*news, held][-20:]))
                 delivered.append(f"{title} (held: its agent cannot run it now)")
             except Exception as exc:
-                if opened_elsewhere_error(exc):
-                    # Opened in a terminal as it was opening here (after the look above): held
-                    # as above, not dropped with the PR it follows.
+                if found := opened_elsewhere_error(exc):
+                    # Opened in a terminal as it was opening here (after the look above), or not
+                    # read then: held as above, not dropped with the PR it follows.
                     news = json.loads(self.store.get(f"heldnews:{session_id}") or "[]")
                     self.store.set(f"heldnews:{session_id}", json.dumps([*news, held][-20:]))
-                    delivered.append(f"{title} (held: open in a terminal)")
+                    there = "may be" if isinstance(found, ElsewhereUnknownError) else "is"
+                    delivered.append(f"{title} (held: {there} open in a terminal)")
                     continue
                 # A follower that cannot take messages stops following; others still get them.
                 logger.warning("Could not deliver a thread follow-up.", exc_info=True)

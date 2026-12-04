@@ -2196,8 +2196,8 @@ class Workers:
         owner to send something once it was closed). Looked at again first: open there by a
         newer look, or not read by it (strict: independent QA of RC10, opened there again, and
         the news went to it there), it all waits (RC9: refused as it opened here, the news was
-        lost); one refused all the same as it opens (opened there again by then) waits again,
-        with what is left."""
+        lost); one refused all the same as it opens (opened there again by then, or not read
+        then: Delivery.deliver's `news`) waits again, with what is left."""
         from .runtime import OpenElsewhereError, opened_elsewhere_error
 
         try:
@@ -2210,7 +2210,7 @@ class Workers:
             try:
                 await self.runtime.delivery.deliver(
                     row["id"], item["prompt"], batch=True, kind="inbound",
-                    display=item["display"], meta=item["meta"],
+                    display=item["display"], meta=item["meta"], news=True,
                 )  # fmt: skip
             except Exception as exc:
                 if opened_elsewhere_error(exc):

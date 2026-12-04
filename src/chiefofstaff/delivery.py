@@ -228,6 +228,7 @@ class Delivery:
         batch: bool = False,
         check: Callable[[], None] | None = None,
         keep: bool = False,
+        news: bool = False,
     ) -> dict:
         """Give a session a message: stored first, then sent with what else it has not received.
 
@@ -237,6 +238,9 @@ class Delivery:
         runs just before it is stored (nothing awaited between): it raises to store nothing.
         `keep`: one nobody sends again if its send fails (the owner's answer to a card) waits
         to be sent and is tried again (send_kept), rather than shown failed and dropped.
+        `news` (a worker's news on what it follows, sent by no one): its session opens for it
+        only on a read that shows it closed in a terminal (Runtime.open_live); refused, it fails
+        as any send does, and its caller holds it again (Workers.closed_elsewhere, on_thread).
         """
         row = self.store.session(session_id)
         if row["closed_at"]:
@@ -300,7 +304,7 @@ class Delivery:
         try:
             sent = await self.flush(
                 session_id,
-                await self.runtime.session_for(session_id),
+                await self.runtime.session_for(session_id, news=news),
                 mode,
                 busy=working,
                 # In a turn still (it reported, its turn goes on: a final push): this waits for
