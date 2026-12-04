@@ -59,6 +59,7 @@ from . import (
     updates,
 )
 from . import backend as backend_module
+from . import processes as processes_module
 from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
@@ -74,6 +75,7 @@ from .backend import (
     AgentUpdatedError,
     CopilotBackend,
     NotReadyError,
+    ProcessesUnreadError,
     SandboxPolicy,
     UnavailableError,
     big_log,
@@ -615,6 +617,17 @@ class OpenElsewhereError(RuntimeError):
         self.pid = pid
 
 
+def opened_elsewhere_error(error: BaseException | None) -> bool:
+    """Whether an error is (or came from: a delivery that failed on it) OpenElsewhereError."""
+    for _ in range(10):  # A chain of causes, not a loop.
+        if error is None:
+            return False
+        if isinstance(error, OpenElsewhereError):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
 def span(iso: str) -> str:
     """How long since an ISO time, in words: "under a minute", "1 min", "12 min"."""
     minutes = ago_minutes(iso)
@@ -1036,6 +1049,8 @@ class Runtime:
         self.elsewhere: dict[str, int] = {}
         # Other agents' conversations open in a terminal, by agent (agent_elsewhere).
         self.elsewhere_on: dict[str, dict[str, int]] = {}
+        # The agents whose look for them read the processes once (agent_elsewhere).
+        self.elsewhere_read: set[str] = set()
         # Those of them the Router was last given (terminals_note); None before its first look.
         self.terminals_given: set[str] | None = None
         # The owner's latest sends from the page, by session and the page's id for each:
@@ -4277,18 +4292,29 @@ class Runtime:
     async def agent_elsewhere(self, agent: str) -> dict[str, int] | None:
         """Another agent's conversations the owner resumed in a terminal: id -> its pid. Read
         also while it has no backend (then no process is its workers'); None, and nothing
-        recorded, while its backend starts or ends (its processes not told from the owner's)."""
+        recorded, while its backend starts or ends (its processes not told from the owner's),
+        or when this look failed (RC9 under load: ps failed or was too slow, read as nothing
+        open, and news held for a terminal still open was lost) once one of it succeeded, or
+        once the processes were read in this run: not known, so the last seen stands. Where
+        neither ever was (no ps), nothing open, as before: all it can know."""
         entry = self.agents.get(agent)
         backend = entry.backend if entry else None
         if backend is not None and not backend.alive():
             return None
         found: dict[str, int] = {}
-        with suppress(Exception):
+        try:
             found = await (
                 backend.open_elsewhere()  # type: ignore[attr-defined]
                 if backend is not None
                 else agents.opened_elsewhere(agent)
             )
+        except Exception as error:
+            if agent in self.elsewhere_read or (
+                isinstance(error, ProcessesUnreadError) and processes_module.READ.is_set()
+            ):
+                return None
+        else:
+            self.elsewhere_read.add(agent)
         self.elsewhere_on[agent] = found
         return found
 
@@ -12899,7 +12925,14 @@ class Runtime:
                 news = json.loads(self.store.get(f"heldnews:{session_id}") or "[]")
                 self.store.set(f"heldnews:{session_id}", json.dumps([*news, held][-20:]))
                 delivered.append(f"{title} (held: its agent cannot run it now)")
-            except Exception:
+            except Exception as exc:
+                if opened_elsewhere_error(exc):
+                    # Opened in a terminal as it was opening here (after the look above): held
+                    # as above, not dropped with the PR it follows.
+                    news = json.loads(self.store.get(f"heldnews:{session_id}") or "[]")
+                    self.store.set(f"heldnews:{session_id}", json.dumps([*news, held][-20:]))
+                    delivered.append(f"{title} (held: open in a terminal)")
+                    continue
                 # A follower that cannot take messages stops following; others still get them.
                 logger.warning("Could not deliver a thread follow-up.", exc_info=True)
                 self.store.unfollow(thread, session_id)

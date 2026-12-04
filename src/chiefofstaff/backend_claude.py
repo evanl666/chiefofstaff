@@ -65,6 +65,7 @@ from .backend import (
     ATTACHED,
     AgentUpdatedError,
     Capabilities,
+    ProcessesUnreadError,
     ShellTask,
     StepSandboxPolicy,
     attached_text,
@@ -3909,7 +3910,7 @@ class ClaudeAgent:
         """The owner's own Claude sessions (owner_sessions), for Chief of Staff to adopt; each
         `open` when a process of Claude's has it open now."""
         listed = await asyncio.to_thread(owner_sessions)
-        live = await self.open_elsewhere()
+        live = await self.shown_open()
         for meta in listed:
             meta.open = meta.session_id in live
         return listed
@@ -4114,7 +4115,14 @@ class ClaudeAgent:
 
     async def open_now(self, session_id: str) -> bool:
         """Whether another process of Claude's has this session open now."""
-        return session_id in await self.open_elsewhere()
+        return session_id in await self.shown_open()
+
+    async def shown_open(self) -> dict[str, int]:
+        """open_elsewhere, as shown to the owner: none when the processes cannot be read."""
+        try:
+            return await self.open_elsewhere()
+        except ProcessesUnreadError:
+            return {}
 
     async def read_history(self, session_id: str, offset: int) -> tuple[list[dict], int, float]:
         return await read_history(session_id, offset)

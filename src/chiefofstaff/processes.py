@@ -7,20 +7,35 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 
 from . import machine
 
 
+class ProcessesUnreadError(RuntimeError):
+    """The processes could not be read (ps missing, failing, or too slow under load): a look
+    for what runs cannot tell what does not."""
+
+
+# Set once process_table read the processes in this run (ps works on this computer): one that
+# fails later failed that time (ps too slow under load, say), not for want of a way to read.
+READ = threading.Event()
+
+
 def process_table() -> dict[int, tuple[int, str]]:
-    """Every process: pid -> (parent pid, command line)."""
+    """Every process: pid -> (parent pid, command line); none when they cannot be read (a
+    real table lists this process at least)."""
     if sys.platform == "win32":
-        return {
+        listed = {
             p["pid"]: (p["ppid"], subprocess.list2cmdline(p["cmdline"]))
             for p in machine.processes("ppid", "cmdline")
             if p["cmdline"]
         }
+        if listed:
+            READ.set()
+        return listed
     try:
         table = subprocess.run(
             # -ww: whole command lines (procps cuts them to 80 columns in some runs).
@@ -39,6 +54,8 @@ def process_table() -> dict[int, tuple[int, str]]:
         parts = line.split(None, 2)
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             found[int(parts[0])] = (int(parts[1]), parts[2] if len(parts) > 2 else "")
+    if found:
+        READ.set()
     return found
 
 

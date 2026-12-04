@@ -91,6 +91,17 @@
   once and then yes reported that it never received your yes. The answer now waits and is sent
   again shortly; if the worker can't take it yet, it goes with its next message. The chat line
   then says it was sent on a retry.
+- **News for a worker you have open in a terminal is no longer lost on a busy computer.** Replies
+  on a PR a worker follows wait while you have that worker open in a terminal, and go to it once
+  you close it there. Under heavy load, the check for a Codex or Claude Code terminal could fail
+  (listing the running programs failed or took over 5 seconds), and a failed check read as
+  *closed*. Chief of Staff then sent the news, was refused because the terminal was still open,
+  and dropped it: the worker never got it, and its chat said only *Delivery failed*. A failed
+  check now changes nothing, and the terminal is checked again just before sending: the news
+  waits until a check sees the terminal closed, then goes once. A reply that arrives just as you
+  open a worker in a terminal waits too; before, the worker stopped following the PR. On a
+  computer that can never list its programs, news held while an agent couldn't run still goes
+  once it can.
 - **Changing *New workers* leaves open workers on their model.** A model or effort chosen under
   Settings → Agents & models → *New workers* is for workers started afterwards, on any agent.
   Each Save used to switch every open worker without a model of its own, even one waiting for

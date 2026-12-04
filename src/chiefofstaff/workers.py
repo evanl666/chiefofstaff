@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from . import agents, caches, catalog, machine
-from .backend import COPILOT_AGENT, running_detached, stop_background
+from .backend import COPILOT_AGENT, ProcessesUnreadError, running_detached, stop_background
 from .envelope import clean_title, owner_text, sendable, sender, short, wrap
 from .events import PLUMBING_TOOLS, describe_tool
 from .provenance import LEFT_OUT, NEVER_OWNERS, managed, whose
@@ -1702,7 +1702,11 @@ class Workers:
         }
         if not (meta := listed.get(session_id)):
             raise LookupError("Session not found.")
-        if agent == "claude" and (pid := (await backend.open_elsewhere()).get(session_id)):
+        pid = 0
+        if agent == "claude":
+            with suppress(ProcessesUnreadError):  # (Not read: none seen open, as before.)
+                pid = (await backend.open_elsewhere()).get(session_id, 0)
+        if pid:
             raise ValueError(
                 f"That session is open in another {name} window (process {pid}). Exit it there "
                 "(/exit), then let the Router manage it."
@@ -2189,16 +2193,29 @@ class Workers:
     async def closed_elsewhere(self, row: dict):
         """A worker's terminal was closed: what came for it meanwhile (news on what it follows)
         goes to it now, and the Router hears it can reach it again (it may have promised the
-        owner to send something once it was closed)."""
+        owner to send something once it was closed). Looked at again first: open there by a
+        newer look, it all waits (RC9: refused as it opened here, the news was lost); one
+        refused all the same as it opens (opened there again by then) waits again, with what
+        is left."""
+        from .runtime import OpenElsewhereError, opened_elsewhere_error
+
+        try:
+            await self.runtime.refuse_if_open_elsewhere(row, False)
+        except OpenElsewhereError:
+            return
         news = json.loads(self.store.get(f"heldnews:{row['id']}") or "[]")
         self.store.delete(f"heldnews:{row['id']}")
-        for item in news:
+        for at, item in enumerate(news):
             try:
                 await self.runtime.delivery.deliver(
                     row["id"], item["prompt"], batch=True, kind="inbound",
                     display=item["display"], meta=item["meta"],
                 )  # fmt: skip
-            except Exception:
+            except Exception as exc:
+                if opened_elsewhere_error(exc):
+                    held = json.loads(self.store.get(f"heldnews:{row['id']}") or "[]")
+                    self.store.set(f"heldnews:{row['id']}", json.dumps([*news[at:], *held][-20:]))
+                    return
                 logger.warning("Could not deliver news held for %s.", row["id"], exc_info=True)
         if self.store.get(f"refusedopen:{row['id']}"):
             self.store.delete(f"refusedopen:{row['id']}")

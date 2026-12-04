@@ -58,6 +58,7 @@ from . import compat, machine
 from .compat import open_enum as open_enum
 
 # The machine's processes (moved to their own module, which agentrun imports without the SDK).
+from .processes import ProcessesUnreadError as ProcessesUnreadError
 from .processes import descendants as descendants
 from .processes import end_processes as end_processes
 from .processes import process_table as process_table
@@ -1687,9 +1688,13 @@ def resumed_elsewhere(
     program: str, ours: set[int], table: dict[int, tuple[int, str]] | None = None
 ) -> dict[str, int]:
     """Sessions of an agent's CLI the owner resumed in a terminal (`claude --resume <id>`,
-    `codex resume <id>`): session id -> pid. Never one of Chief of Staff's own processes."""
+    `codex resume <id>`): session id -> pid. Never one of Chief of Staff's own processes.
+    Processes not read (ps failed, or was too slow) are not none open: ProcessesUnreadError."""
+    table = process_table() if table is None else table
+    if not table:
+        raise ProcessesUnreadError("The processes on this computer could not be read.")
     found: dict[str, int] = {}
-    for pid, (_, command) in (process_table() if table is None else table).items():
+    for pid, (_, command) in table.items():
         words = command.split()
         if pid in ours or not words:
             continue
