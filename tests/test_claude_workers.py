@@ -783,6 +783,42 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
         await runtime.stop()
 
 
+async def test_what_a_failed_claude_turn_gave_back_reaches_the_worker_at_once(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Sent as a Claude worker's turn was starting, the owner's message waited in the adapter;
+    that turn failed (overloaded, to be tried again) and the adapter gave it back. It reached
+    the worker only half a minute later, when the echo check found it never shown; at once
+    now, as Copilot runs what it queued right after a failed turn."""
+    from chiefofstaff import events
+
+    monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "1")  # Its turn waits at Claude's gate.
+    monkeypatch.setattr(events, "RETRY_DELAY", 60.0)  # (Its retry is not what this is about.)
+    harness, runtime = await started(tmp_path)
+    taken: list[str] = []
+    took = runtime.events.user_message
+
+    def spy(row, event):
+        if row["role"] == "worker":
+            taken.append(getattr(event.data, "content", "") or "")
+        took(row, event)
+
+    monkeypatch.setitem(runtime.events.handlers, "user.message", spy)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(
+            harness, runtime, title="Fix it", agent="claude", instructions="Fail this turn"
+        )
+        worker = made["session_id"]
+        await until(lambda: (handle := runtime.states.handle(worker)) and handle.worker.starting)
+        await runtime.owner_send(worker, "Report done: after all.")
+        assert runtime.states.handle(worker).worker.queue, "kept for after its turn"
+        await until(lambda: any("Report done: after all." in text for text in taken), 10)
+        assert sum("Report done: after all." in text for text in taken) == 1
+    finally:
+        await runtime.stop()
+
+
 async def test_a_claude_worker_runs_nothing_the_floor_cant_read(tmp_path, claude_on_path):
     """0.1.61: a script fed to a shell through base64, and git named through a variable, are
     refused for a Claude worker too: gh never runs, the teammate's branch stays."""

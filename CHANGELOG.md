@@ -81,7 +81,8 @@
   the retry used to resend only the newest message: the task or message the failed turn was
   answering never arrived again, and on Copilot your newer message was answered twice. The
   retry now resends what the failed turn received, once for each failure. Anything that arrived
-  during the turn is delivered once. A worker's retry is skipped if its task was reported or
+  during the turn is delivered once: on Claude Code and Codex right after the failed turn, as on
+  Copilot, not about 30 seconds later. A worker's retry is skipped if its task was reported or
   ended in the meantime, and a worker you stop gets it with your next message. A turn that ran
   a step before your message joined it is never resent from the start: it is asked to finish
   what is left, so no step runs twice.

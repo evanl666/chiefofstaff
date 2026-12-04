@@ -1477,6 +1477,21 @@ class Delivery:
         self.publish_range(session_id, first, last)
         self.check_echo_later(session_id, session, sent, later)
 
+    async def given_back(self, session_id: str):
+        """Its turn failed, to be tried again, and its agent (another agent's adapter, which
+        queues by itself) gave back what it had queued for after it: each goes again now, as
+        the echo check would only once it found it never shown (ECHO_CHECK, then as long again:
+        the owner's message sat half a minute). Not what its agent still holds (a note steered
+        into the turn and not taken up yet: a turn of its own). Copilot keeps what it queued
+        and runs it right after the failed turn: looked at now, one it had just taken up and
+        not shown yet would go twice (check_echo, D6)."""
+        state = self.states[session_id]
+        session = self.states.handle(session_id)
+        if session is None or not getattr(session, "queue_holds", None):
+            return
+        for sent in list(state.echo_wait):
+            await self.check_echo(session_id, session, sent, missed=time.time())
+
     def undelivered_after_resends(self, session_id: str, ids: tuple[int, ...]):
         """What a send carried (`ids`: not a run, when it gives a failed turn's messages again
         with new ones) never showed, though sent again: said so, and the owner is told."""

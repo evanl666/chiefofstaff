@@ -1196,6 +1196,8 @@ class Events:
             return
         if TRANSIENT.search(message):
             if self.retry_turn(row, message):
+                # What its agent had queued for after this turn and gave back goes now.
+                self.runtime.background(self.delivery.given_back(session_id))
                 return
             agent = agents.display(self.runtime.agent(session_id))
             message = f"{agent} failed on this turn {RETRIES + 1} times: {message}"

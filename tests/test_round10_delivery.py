@@ -685,3 +685,48 @@ async def test_a_retry_that_never_shows_says_only_what_it_carried_did_not_get_th
     }
     assert shown[INSTRUCTION] == shown[STEER] == "undelivered", shown
     assert shown[ALSO] != "undelivered", shown
+
+
+@pytest.mark.parametrize("role", ["router", "worker"])
+async def test_what_an_adapter_gave_back_from_a_failed_turn_goes_at_once(
+    harness, monkeypatch, role
+):
+    """Another agent's adapter (Claude's, Codex's) keeps what is sent during a turn for after it;
+    the turn failed (no answer, tried again) and it gave that back. Only the echo check sent it
+    again: half a minute later (ECHO_CHECK, then as long again), the failed turn tried again
+    long before. Copilot runs it right after the failed turn, and so does Chief of Staff now."""
+    from conftest import call_tool
+
+    monkeypatch.setattr(delivery, "ECHO_CHECK", 20.0)  # As it is (this file's is short).
+    monkeypatch.setattr(events, "RETRY_DELAY", 1.0)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    runtime = await echoing(harness)
+    if role == "router":
+        session_id, first, second = harness.router_id, FIRST, SECOND
+        agent = Agent(harness, "adapter")
+        agent.by_hand = True
+        await runtime.owner_send(session_id, FIRST)
+    else:
+        made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Lint",
+                               instructions=INSTRUCTION, why_new="test")  # fmt: skip
+        session_id, first, second = (
+            json.loads(made.text_result_for_llm)["session_id"],
+            INSTRUCTION,
+            ALSO,
+        )
+        agent = Agent(harness, "adapter", session_id)
+    session = agent.session
+    agent.run(session.raw_sent[-1], "idle", auto=False)
+    await settle(runtime)
+    await runtime.owner_send(session_id, second)
+    assert agent.waiting, "kept for after its turn"
+    agent.end(answered=False)  # Given back.
+    for _ in range(100):  # (Not settle: that waits for the retry too.)
+        await asyncio.sleep(0.005)
+        if sum(second in prompt for prompt in session.sent) == 2:
+            break
+    assert sum(second in prompt for prompt in session.sent) == 2, "at once"
+    assert sum(first in prompt for prompt in session.sent) == 1, "the retry comes after it"
+    await quiet(runtime, session)
+    assert sum(first in prompt for prompt in session.sent) == 2, session.sent
+    assert sum(second in prompt for prompt in session.sent) == 2, session.sent
