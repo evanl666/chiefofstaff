@@ -3,7 +3,7 @@
 // lists every agent with its status (Ready, Sign-in needed, Not installed; one not ready dimmed,
 // with the command that makes it ready): one picked is what new work runs on (its chip opens
 // its models and effort); two picked, the task runs on each, side by side (Compare).
-import { $, api, el, toast } from "./dom.js";
+import { $, api, el, saveLocal, toast } from "./dom.js";
 import { byId, HOME, sessions, state, workerTitle } from "./state.js";
 import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
 import { openSetup, setupKind, setupWords } from "./agentsetup.js";
@@ -201,28 +201,46 @@ export function setRecipient(worker) {
 const HOME_DRAFT = "cos.homedraft";
 const WORDS_ALONE = "cos.draft.home";  // Home's words as 0.1.67 and before kept them.
 let kept = null;  // The record as this page last read or kept it.
+// This tab's newer record it could not keep (QA RC2: the origin's storage full; undefined:
+// none). The page goes on from the record as it read it then (`kept`): its next keep (leaving
+// Home, a reload) keeps these words once there is room, unless another tab keeps others first;
+// until then, Home has them (homeWords).
+let unkept;
 let aside = null;  // Home's pick while another view is shown: for its words when Home is back.
 export function keepHome(typed = false) {
-  if (!typed && localStorage.getItem(HOME_DRAFT) !== kept) return;
+  const now = localStorage.getItem(HOME_DRAFT);
+  if (!typed && now !== kept) return;
   const text = $("#composer-input").value;
   const to = mention.to || aside;
-  kept = text.trim() ? JSON.stringify({ text, to: to && { id: to.id, title: to.title } }) : null;
-  if (kept) localStorage.setItem(HOME_DRAFT, kept);
-  else localStorage.removeItem(HOME_DRAFT);
-  localStorage.removeItem(WORDS_ALONE);
+  const record = text.trim() ? JSON.stringify({ text, to: to && { id: to.id, title: to.title } }) : null;
+  if (saveLocal(HOME_DRAFT, record)) {
+    kept = record;
+    unkept = undefined;
+    saveLocal(WORDS_ALONE, null);
+  } else {
+    kept = now;
+    unkept = record;
+  }
 }
-// Home's words as kept, for the composer (session.js showDraft); their worker set aside, to be
-// picked again with them (restorePick).
+// Home's words as kept (or as this tab could not keep them, while no other tab kept others), for
+// the composer (session.js showDraft); their worker set aside, to be picked again with them
+// (restorePick).
 export function homeWords() {
-  kept = localStorage.getItem(HOME_DRAFT);
+  const now = localStorage.getItem(HOME_DRAFT);
+  if (unkept === undefined || now !== kept) {
+    kept = now;
+    unkept = undefined;
+  }
+  const raw = unkept === undefined ? now : unkept;
   let record = null;
   try {
-    record = JSON.parse(kept);
+    record = JSON.parse(raw);
   } catch {
     record = null;
   }
   aside = record?.to?.id ? record.to : null;
-  return typeof record?.text === "string" ? record.text : localStorage.getItem(WORDS_ALONE) || "";
+  if (typeof record?.text === "string") return record.text;
+  return unkept === undefined ? localStorage.getItem(WORDS_ALONE) || "" : "";
 }
 // Off to another view: the pick is not shown there, nor for its messages; Home keeps it with its
 // words for when it is back. (None shown: what was set aside stays, also when one view opens

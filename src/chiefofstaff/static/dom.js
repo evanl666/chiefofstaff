@@ -59,6 +59,18 @@ function tooLongText({ input, ctx }) {
 const KEY = "cos.key";
 export const launchKey = () => localStorage.getItem(KEY) || "";
 export const rememberKey = (key) => localStorage.setItem(KEY, key);
+// This origin's storage, written where it has room (`value` null takes `key` out). False where
+// the browser refuses (its quota full): nothing thrown, so that typing, a view changing or the
+// page going away goes on.
+export function saveLocal(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 // A URL of ours the browser loads itself where it cannot send a header (the event stream): with
 // the token. Never for a link or an image: an address with the key would land in the history, a
 // copied link or anything the page hands on (see blobUrl).

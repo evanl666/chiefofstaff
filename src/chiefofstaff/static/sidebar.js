@@ -1,7 +1,7 @@
 // The sidebar: Home, sessions, closed workers and other Copilot sessions.
 
 import { autopilotStatus } from "./autopilot.js";
-import { $, api, el, toast, withoutBidi } from "./dom.js";
+import { $, api, el, saveLocal, toast, withoutBidi } from "./dom.js";
 import { ago, clock, plural, shortPath, since, span } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, forkOrigin, HOME, loadState, noteView, otherItem, othersOn, otherStatus, ownChange, routerId, sessions, state, workerTitle } from "./state.js";
 import { IN_TERMINAL, readOnlyTimeline, scrollToBottom, select, setComposer, setLayout, showDraft } from "./session.js";
@@ -481,7 +481,7 @@ export function showExternal(item) {
   setRecipientAside();
   state.selected = item.id;
   // With the setting on, a reload shows it again (found by its id when it is in neither list).
-  if (othersOn()) localStorage.setItem("cos.selected", item.id);
+  if (othersOn()) saveLocal("cos.selected", item.id);
   noteView();
   showDraft(item.id);
   setLayout(false);

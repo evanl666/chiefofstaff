@@ -1,7 +1,7 @@
 // The main pane: Home or one session, with its header, model settings and timeline.
 
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
-import { $, api, blobLive, blobUrl, el, foldable, freshButton, toast, whenNearScreen } from "./dom.js";
+import { $, api, blobLive, blobUrl, el, foldable, freshButton, saveLocal, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
 import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
@@ -570,7 +570,7 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
     }
   }
   state.selected = sessionId;
-  localStorage.setItem("cos.selected", sessionId);
+  saveLocal("cos.selected", sessionId);
   noteView(instead);
   showDraft(sessionId);
   if (sessionId === HOME) restorePick();
@@ -757,8 +757,7 @@ function keepDraft(typed = false) {
     return;
   }
   const text = $("#composer-input").value;
-  if (text.trim()) localStorage.setItem(DRAFT + drafted, text);
-  else localStorage.removeItem(DRAFT + drafted);
+  saveLocal(DRAFT + drafted, text.trim() ? text : null);
 }
 export function showDraft(chat) {
   const input = $("#composer-input");
@@ -807,8 +806,7 @@ function unsentList() {
   }
 }
 function keepUnsent(list) {
-  if (list.length) localStorage.setItem(UNSENT, JSON.stringify(list));
-  else localStorage.removeItem(UNSENT);
+  saveLocal(UNSENT, list.length ? JSON.stringify(list) : null);
 }
 export function noteUnsent(record) {
   keepUnsent([...unsentList().filter((item) => item.id !== record.id), { ...record, at: Date.now() }]);

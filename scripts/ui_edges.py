@@ -6776,6 +6776,7 @@ async def main():
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_home_pick_kept,
                           round_home_pick_tabs, round_home_pick_team_page,
+                          round_home_draft_quota,
                           round_first_run, round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -20029,6 +20030,152 @@ async def round_home_pick_team_page(runtime, browser, failures: list[str]):
     runtime.publish_state()
     log("@ pick and a team's page: Home again by Back, the sidebar or Forward, chip and words")
     log("@ pick and a team's page: its Change ▾ left open draws nothing on Home; none, the Router")
+
+
+async def open_tab(context, errors: list[str]):
+    """A tab of a browser context (its storage the context's other tabs'), on Home."""
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda note: errors.append(note.text) if note.type == "error" else None)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    return page
+
+
+async def home_has(page) -> tuple[str, str | None]:
+    """Home's words in a tab, and the worker (or agent) its chip names."""
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    return await page.locator("#composer-input").input_value(), await home_chip(page)
+
+
+async def picked(page, title: str, words: str):
+    """On Home: `title` picked with @ (its name's start typed), and `words` written for it."""
+    box = page.locator("#composer-input")
+    await box.fill("")
+    await box.press_sequentially(f"@{title[:19]}")
+    await page.locator("#mention-list li", has_text=title).click()
+    await expect(page.locator("#composer-to strong")).to_have_text(title)
+    await box.fill(words)
+
+
+async def outcome(case) -> object:
+    """What a case saw; one that broke on the way (on a version with the bug), what broke it."""
+    try:
+        return await case()
+    except Exception as error:
+        return f"broke: {type(error).__name__}: {str(error).strip().splitlines()[0][:160]}"
+
+
+# This origin's storage filled to what it holds, with one key of the test's own.
+FILL_STORAGE = """() => {
+    let low = 0;
+    let high = 8 * 1024 * 1024;
+    while (low < high) {
+        const size = Math.ceil((low + high) / 2);
+        try {
+            localStorage.setItem("ui-edges.filler", "x".repeat(size));
+            low = size;
+        } catch (error) {
+            if (error.name !== "QuotaExceededError") throw error;
+            high = size - 1;
+        }
+    }
+    return low;
+}"""
+KEPT_WORDS = "JSON.parse(localStorage.getItem('cos.homedraft') || 'null')?.text ?? null"
+
+
+async def round_home_draft_quota(runtime, browser, failures: list[str]):
+    """QA RC2-DRAFT-QUOTA (0.1.68 RC2 5f060557, release-blocking): Home's words typed while this
+    origin's storage was full could not be kept (the write threw), yet the page took them as
+    kept. Room made, a look away from Home took the record on disk for another tab's newer one
+    and kept nothing, and Home came back with the words from before (0.1.67 and 8173b9e3 kept
+    the newer ones). A keep that fails leaves the page as it read the record now: Home has the
+    newer words still, looked away from and back to (full, a look away went nowhere: a storage
+    error escaped it), and keeps them once there is room; words typed since in another tab are
+    the latest all the same."""
+    title = "Fresh Mercury, with the storage full"
+    mercury = await fresh_started(runtime, title)
+    before = "Fresh: words kept before the storage filled up."
+    later = "Fresh: words typed while the storage was full. " * 12
+    newest = "Fresh: tab B's words, typed once there was room again."
+    errors: list[str] = []
+
+    async def away_and_back(page) -> tuple[str, str | None]:
+        await page.locator(f'#session-list .item[data-id="{mercury}"]').click()
+        await expect(page.locator("#session-title")).to_have_text(title)
+        await page.locator("button.home-item").click()
+        return await home_has(page)
+
+    async def in_context(case):
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        try:
+            return await outcome(lambda: case(context))
+        finally:
+            await context.close()
+
+    async def qa_sequence(context):
+        """QA's: typed while full, room made, a look away and back; a fresh tab."""
+        page = await open_tab(context, errors)
+        await picked(page, title, before)
+        assert await page.evaluate(FILL_STORAGE) > 1024 * 1024
+        await page.locator("#composer-input").fill(later)
+        seen = {"kept while full": await page.evaluate(KEPT_WORDS)}
+        await page.evaluate("localStorage.removeItem('ui-edges.filler')")
+        seen["back"] = await away_and_back(page)
+        seen["a fresh tab"] = await home_has(await open_tab(context, errors))
+        return seen
+
+    async def full_throughout(context):
+        """A look away and back while still full; room made, a reload; a fresh tab."""
+        page = await open_tab(context, errors)
+        await picked(page, title, before)
+        assert await page.evaluate(FILL_STORAGE) > 1024 * 1024
+        await page.locator("#composer-input").fill(later)
+        seen = {"back while full": await away_and_back(page)}
+        await page.evaluate("localStorage.removeItem('ui-edges.filler')")
+        await page.reload()
+        seen["reloaded"] = await home_has(page)
+        seen["a fresh tab"] = await home_has(await open_tab(context, errors))
+        return seen
+
+    async def newer_tab(context):
+        """A types while full; room made, B types: B's words are the latest, in A too."""
+        a = await open_tab(context, errors)
+        await picked(a, title, before)
+        b = await open_tab(context, errors)
+        assert await home_has(b) == (before, title)
+        assert await a.evaluate(FILL_STORAGE) > 1024 * 1024
+        await a.locator("#composer-input").fill(later)
+        await a.evaluate("localStorage.removeItem('ui-edges.filler')")
+        await b.locator("#composer-input").fill(newest)
+        seen = {"A back": await away_and_back(a)}
+        seen["a fresh tab"] = await home_has(await open_tab(context, errors))
+        return seen
+
+    got = {
+        "QA's: typed while full, room, away and back": await in_context(qa_sequence),
+        "away and back while full, room, a reload": await in_context(full_throughout),
+        "typed while full in A, room, typed in B": await in_context(newer_tab),
+        "storage errors escaped": [e for e in errors if "quota" in e.lower()],
+    }
+    want = {
+        "QA's: typed while full, room, away and back": {
+            "kept while full": before, "back": (later, title), "a fresh tab": (later, title),
+        },
+        "away and back while full, room, a reload": {
+            "back while full": (later, title), "reloaded": (later, title),
+            "a fresh tab": (later, title),
+        },
+        "typed while full in A, room, typed in B": {
+            "A back": (newest, title), "a fresh tab": (newest, title),
+        },
+        "storage errors escaped": [],
+    }  # fmt: skip
+    assert got == want, unlike(got, want)
+    assert not errors, errors
+    log("Home's words typed while the storage is full: kept once there is room (QA RC2 quota)")
+    log("full storage: a look away and back keeps the newer words; nothing escapes; B's latest")
 
 
 async def round_artifact_table(runtime, browser, failures: list[str]):
