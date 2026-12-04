@@ -6769,6 +6769,7 @@ async def main():
                           round_note_goes_with_its_card, round_accept_undo,
                           round_autopilot_checks_a_result, round_aside_reason_on_its_row,
                           round_left_reason_goes_with_its_result,
+                          round_autopilot_menu_says_its_time,
                           round_reads_in_order,
                           round_own_changes_kept,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
@@ -18564,6 +18565,92 @@ async def round_left_reason_goes_with_its_result(runtime, browser, failures: lis
         store.save_settings(before)
         await runtime.settings_changed(now, before)
     log("a result's reason goes with it once a newer result comes; another's stays; Undo")
+
+
+async def round_autopilot_menu_says_its_time(runtime, browser, failures: list[str]):
+    """0.1.67's live P3 (real Copilot; 0.1.65 alike): Home open, Settings → General's Daily
+    summary time changed and saved, no reload: Home's Autopilot menu still offered “Until” the
+    time before (Home's header keeps its menus as drawn while what they are for is the same),
+    and the run picked there went until the new one: one “Ended at its time” at 10:18 while the
+    menu had said tomorrow 9:00 AM. Its time is said as the menu opens: after a save, and once
+    that time has passed (the next one is tomorrow's); picked, the run goes until it, and all
+    that shows the run says so."""
+    from autopilot_world import ticked
+
+    from chiefofstaff.autopilot import grammar
+    from chiefofstaff.autopilot.core import local_now
+
+    store = runtime.store
+    autopilot = runtime.autopilot
+    before = store.settings()
+    # Hours away, so neither comes while it runs.
+    first, later = ((local_now() + timedelta(hours=hours)).strftime("%H:%M") for hours in (3, 5))
+    await ticked(runtime, digest_time=first)
+    context, page, errors = await fresh_home(browser)
+    menu = page.locator("#session-actions .menu-wrap.autopilot")
+    opener = menu.locator("button.menu-button")
+    morning = menu.get_by_role("menuitem").nth(1)
+
+    async def says(until_at: datetime) -> str:
+        """Home's own words for a run until then: "until tomorrow 9:00 AM"."""
+        return await page.evaluate(
+            """async (until) => {
+                const { untilWords } = await import("/static/autopilot.js");
+                return untilWords({ until });
+            }""",
+            until_at.isoformat(),
+        )
+
+    def offered(words: str) -> str:
+        return words[:1].upper() + words[1:]
+
+    try:
+        await expect(opener).to_have_text("Autopilot")
+        await opener.click()
+        await expect(morning).to_have_text(offered(await says(grammar.morning(local_now(), first))))
+        # Settings → General: the summary at another time, saved; no reload.
+        dialog = page.locator("#settings-dialog")
+        await page.locator("#settings-button").click()
+        await dialog.locator("#settings-tabs [data-tab=general]").click()
+        await dialog.locator('input[name="digest_time"]').fill(later)
+        await dialog.get_by_role("button", name="Save", exact=True).click()
+        await expect(dialog).to_be_hidden(timeout=10000)
+        assert store.settings().digest_time == later, store.settings().digest_time
+        until_at = grammar.morning(local_now(), later)
+        words = await says(until_at)
+        await opener.click()
+        await expect(morning).to_have_text(offered(words))
+        # Picked: the run goes until it, and all that shows the run says so.
+        await morning.click()
+        await until(lambda: autopilot.run() is not None, 10)
+        run = autopilot.run()
+        assert run and datetime.fromisoformat(run["until"]) == until_at, (run, until_at)
+        await expect(page.locator(".toast", has_text=f"Autopilot on {words}.")).to_be_visible()
+        meta = page.locator("#session-meta .autopilot-meta")
+        await expect(meta).to_contain_text(f"Autopilot · {words}")
+        stop = page.locator("#session-actions .autopilot-stop")
+        await expect(stop).to_have_attribute("aria-label", f"Stop Autopilot (on {words})")
+        await expect(page.locator("#sidebar")).to_contain_text(f"Autopilot {words}")
+        await stop.click()
+        # Drawn again as it stops (its toast after), and only then the page's clock moves on.
+        await expect(page.locator(".toast", has_text="Autopilot stopped.")).to_be_visible()
+        await expect(meta).to_have_count(0)
+        assert autopilot.run() is None
+        await quiet_for(page, 500)
+        # As the time passes, no reload: once it has passed, the next one (tomorrow's). Only the
+        # page's clock moves on, so nothing is picked.
+        await context.clock.set_fixed_time(until_at + timedelta(minutes=1))
+        await opener.click()
+        await expect(morning).to_have_text(offered(await says(until_at + timedelta(days=1))))
+        assert not errors, errors
+    finally:
+        await context.close()
+        if autopilot.run() is not None:
+            await autopilot.stop(by="you", why="you pressed Stop")
+        now = store.settings()
+        store.save_settings(before)
+        await runtime.settings_changed(now, before)
+    log("Home's Autopilot menu says the time its run will have: after a save, as time passes")
 
 
 async def round_reads_in_order(runtime, browser, failures: list[str]):

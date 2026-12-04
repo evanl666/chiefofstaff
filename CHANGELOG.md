@@ -11,6 +11,11 @@
   terminal hanging on *Resuming session…*, and `/exit` did nothing. Only Codex and Claude workers
   had **⋯** → *Continue in a terminal*, which lets go of the worker first. Copilot workers have it
   now: it lets go of the worker, then copies `copilot --resume <id>` for your terminal.
+- **Home's *Autopilot* menu says the time its run will have.** After you changed the *Daily
+  summary* time in Settings → General, the menu still offered *Until* the old time until you
+  reloaded the page, while the run you picked there went until the new one. A time that had
+  passed since Home opened stayed too: *Until 9:00 AM* for a run until tomorrow 9:00 AM. The
+  menu now works out its time when you open it.
 
 ## 0.1.67 (2026-12-04)
 

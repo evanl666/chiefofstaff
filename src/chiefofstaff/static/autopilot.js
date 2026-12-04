@@ -92,13 +92,17 @@ export function autopilotControl(rerender) {
   const menu = moreMenu(
     [
       { text: "For 2 hours", onclick: () => start("2h") },
-      { text: morningLabel(), onclick: () => start("morning") },
+      { text: morningLabel(), key: "morning", onclick: () => start("morning") },
       { text: "Until I turn it off", onclick: () => start("off") },
     ],
     "Chief of Staff acts for you while it's on, instead of waiting",
     "Autopilot",
   );
   menu.classList.add("autopilot");
+  // Its time worked out as the menu opens: Home keeps the menu as drawn while Autopilot is off,
+  // and meanwhile the daily summary's time may be saved anew, or pass (the next is tomorrow's).
+  const morning = menu.querySelector('[data-item="morning"]');
+  menu.querySelector("button[aria-haspopup]").addEventListener("click", () => (morning.textContent = morningLabel()));
   return menu;
 }
 async function stopAutopilot(button, rerender) {

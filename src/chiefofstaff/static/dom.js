@@ -164,7 +164,8 @@ export function moreMenu(items, label = "More actions", text = "⋯", name = lab
         type: "button",
         role: "menuitem",
         class: item.danger ? "danger" : "",
-        // (Share…'s: what the off-state check names; no other item has one.)
+        // (Share…'s: what the off-state check names; Autopilot's morning: its time, said again
+        // as the menu opens.)
         "data-item": item.key || undefined,
         text: item.text,
         onclick: (event) => {
