@@ -266,6 +266,23 @@ export function restorePick() {
     toast(`“${to.title}” was closed: what you wrote for it now goes to your chief of staff.`);
   }
 }
+// Words given back to Home's box (session.js): the worker they were for, picked again (one
+// closed since is not, and the page says so), else the agent or agents they were to run on.
+export function addressAgain({ to = null, agent = null, agents = [] }) {
+  const worker = to && byId(to.id);
+  if (worker?.role === "worker" && !worker.closed_at) {
+    setRecipient(worker);
+    return;
+  }
+  if (to) toast(`“${to.title}” was closed: what you wrote for it now goes to your chief of staff.`);
+  mention.to = null;
+  mention.agent = to ? null : agent;
+  mention.agents = to ? [] : agents;
+  showChip();
+  if (routerSide()) keepHome();
+}
+// Home's box addressed to no one in particular: no worker picked, nor an agent.
+export const unpicked = () => !mention.to && !mention.agent && !mention.agents.length;
 
 // Agents named in what the owner typed on Home in one go ("@claude compare…", never picked from
 // the list), in the order typed: "@" starting a word, an agent's name in any case, then a space,

@@ -3,7 +3,7 @@
 import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, rememberKey, startFresh, submits, toast } from "./dom.js";
 import { byId, connectEvents, current, HOME, loadModels, loadState, markRead, othersOn, routerId, state, viewedId } from "./state.js";
 import { externalItem, bindSidebarToggle, loadExternal } from "./sidebar.js";
-import { agentModels, answerSending, appendMessages, chatAnchor, dropSending, followAnchor, forgetUnsent, noteUnsent, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending, unsentFor } from "./session.js";
+import { agentModels, answerSending, appendMessages, bringBack, chatAnchor, dropSending, followAnchor, forgetUnsent, holdBack, noteUnsent, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending, unsentFor } from "./session.js";
 import { closeMentions, mention, onComposerInput, onMentionKey, pickTyped, routerSide, setAgent, setRecipient } from "./mention.js";
 import { openFile } from "./files.js";
 import { waitsForCopilot } from "./agentpick.js";
@@ -40,6 +40,13 @@ function bindUi() {
       $("#composer").requestSubmit();
     }
   });
+  // The composer as a send left it (its chat, words, pick or agent, images, card): an answer
+  // that comes late changes it only while it is still so (QA RC2: refused late, words for
+  // Mercury came back under the Venus picked since; let through late, that pick went). Else
+  // the newer words and pick stay, and words given back wait for their own box (holdBack).
+  const composing = () => [state.selected, input.value, mention.to, mention.agent, mention.agents, hasAttachments(), withCardBody().shared_card];
+  const still = (left) => composing().every((part, index) => part === left[index]);
+  const keptSaid = (to) => `What you wrote${to ? ` for “${to.title}”` : ""} is kept: it comes back when your box is empty.`;
   $("#composer").addEventListener("submit", async (event) => {
     event.preventDefault();
     const text = input.value.trim();
@@ -54,9 +61,14 @@ function bindUi() {
       if (over) return toast(over, "error");
       input.value = "";
       autosize();
-      if (!(await tellTeam(text))) {
+      const left = composing();
+      if (await tellTeam(text)) {
+        if (still(left)) bringBack();
+      } else if (still(left)) {
         input.value = text;
         autosize();
+      } else if (!holdBack({ chat: sessionId, text })) {
+        toast(keptSaid(null), "error");
       }
       return;
     }
@@ -67,9 +79,15 @@ function bindUi() {
       input.value = "";
       autosize();
       noteLink(true);
+      const left = composing();
       try {
         await openSharedLink(text, (message) => appendMessages([message]));
+        if (still(left)) bringBack();
       } catch (error) {
+        if (!still(left)) {
+          toast(holdBack({ chat: sessionId, text }) ? error.message : `${error.message} ${keptSaid(null)}`, "error");
+          return;
+        }
         input.value = text;
         autosize();
         noteLink(true);
@@ -115,12 +133,18 @@ function bindUi() {
     }
     // Images go along only when there are any: a server without them takes the message as before.
     const body = (extra = {}) => ({ text, ...extra, ...(files.length ? { attachments: attachmentBody(files) } : {}), ...(clientId ? { client_id: clientId } : {}) });
+    // Whom it was for, should its words be given back.
+    const picks = { to, agent: routerSide() && !to ? mention.agent : null, agents: compare };
+    const left = composing();
     try {
       if (to) {
         // Straight to one worker; the Router hears of it with its next message.
         const sent = await api(`/api/sessions/${routerId()}/messages`, { method: "POST", body: body({ to: to.id }) });
         forgetUnsent(clientId);
-        setRecipient(null);
+        if (still(left)) {
+          setRecipient(null);
+          bringBack();
+        }
         // Home shows its copy ("→ worker").
         answerSending(clientId, sent.copy || null);
         // A worker deep in a step reads it only when the step ends: said here, where the owner is.
@@ -149,23 +173,34 @@ function bindUi() {
       const sent = await api(`/api/sessions/${chat}/messages`, { method: "POST", body: body(extra) });
       forgetUnsent(clientId);
       answerSending(clientId, sent);
-      if (agent || compare.length) setAgent(null);
-      if (card.shared_card) leaveOut();
+      if (still(left)) {
+        if (agent || compare.length) setAgent(null);
+        if (card.shared_card) leaveOut();
+        bringBack();
+      }
     } catch (error) {
-      if (other) input.disabled = false;
+      const unchanged = still(left);
+      if (other && unchanged) input.disabled = false;
       // Cut off by the page going away (a reload): whether it was stored is looked up once the
       // page is back (session.js recoverUnsent); its words are not kept as a draft meanwhile.
       if (unloading && !error.answered) return;
       dropSending(clientId);
-      // Answered with an error, it was not taken: as before, its words back to change or send
-      // again (a new send). Never answered (the connection broke), it may have been: sent
-      // again, it goes under the same id.
-      if (error.answered) forgetUnsent(clientId);
       if (error.fresh) {
+        if (error.answered) forgetUnsent(clientId);
         // Kept for its worker (its Copilot session can't be reopened): not to be sent twice.
         toast(error.message, "error", null, { text: FRESH_START, onclick: () => startFresh(error.fresh) });
         return;
       }
+      if (!unchanged) {
+        // Not over what the box holds now: kept as not sent (its record stays), for its own box.
+        const back = holdBack({ chat: sessionId, text, files, ...picks, id: clientId });
+        toast(back ? error.message : `${error.message} ${keptSaid(to)}`, "error");
+        return;
+      }
+      // Answered with an error, it was not taken: as before, its words back to change or send
+      // again (a new send). Never answered (the connection broke), it may have been: sent
+      // again, it goes under the same id.
+      if (error.answered) forgetUnsent(clientId);
       input.value = text;
       restoreAttachments(files);
       autosize();

@@ -8,11 +8,11 @@ import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
 import { focusDraft, focusTask, renderHome, renderHomeHeader, showHomeTab, welcomeCard, workerStates } from "./inbox.js";
-import { closeMentions, homeWords, keepHome, restorePick, setRecipient, setRecipientAside } from "./mention.js";
+import { addressAgain, closeMentions, homeWords, keepHome, restorePick, setRecipientAside, unpicked } from "./mention.js";
 import { agentMark, agentName, agentPopover, agentsOn, closeAgentPopover, waitsForCopilot, fixLine, markOf, modelLabel, modelOptions, ready, severalAgents, statuses, statusOf } from "./agentpick.js";
 import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
-import { showLength } from "./composer.js";
+import { hasAttachments, restoreAttachments, showLength } from "./composer.js";
 import { duck } from "./mascot.js";
 import { offlineCandidate, openShare, sharedEntry } from "./share.js";
 import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
@@ -781,6 +781,7 @@ export function showDraft(chat) {
   drafted = chat;
   showUnsent(null);
   setDraft(chat === HOME ? homeWords() : localStorage.getItem(DRAFT + chat) || "");
+  bringBack();
   recoverUnsent(chat);
 }
 function setDraft(text) {
@@ -840,10 +841,36 @@ async function recoverUnsent(chat) {
     } else if (!typed || typed === record.text) {
       setDraft(record.text);
       keepDraft();
-      if (record.to && chat === HOME && byId(record.to.id)) setRecipient(byId(record.to.id));
+      if (record.to && chat === HOME) addressAgain({ to: record.to });
       showUnsent(record);
     }
   }
+}
+// Words a send gave back once the box held others, another pick or agent, or another chat (QA
+// RC2: a late refusal put them in whatever box was there, under whatever chip): they stay out
+// of it, the newer ones untouched, and come back to their own chat's box once it is empty and
+// nothing is picked (as it is shown, or a send from it leaves it so), with the worker or agents
+// they were for, "Not sent". A send to a chat stays kept as not sent too (above): through a
+// reload, and sent again under its id. Whether they are back now.
+const heldBack = [];
+export function holdBack(words) {
+  // (Not kept as not sent, the storage full: here only, never taken for sent since.)
+  const listed = unsentList().some((record) => record.id === words.id);
+  heldBack.push(listed ? words : { ...words, id: "" });
+  return bringBack();
+}
+export function bringBack() {
+  const at = heldBack.findIndex((words) => words.chat === drafted);
+  if (at < 0 || state.selected !== drafted || $("#composer-input").value.trim() || hasAttachments() || (drafted === HOME && !unpicked())) return false;
+  const [words] = heldBack.splice(at, 1);
+  // Sent since under its id, or found stored: not given back.
+  if (words.id && !unsentList().some((record) => record.id === words.id)) return bringBack();
+  setDraft(words.text);
+  restoreAttachments(words.files || []);
+  if (drafted === HOME) addressAgain(words);
+  keepDraft();
+  showUnsent({});
+  return true;
 }
 // Under the box, quietly, while those words came back unsent.
 function showUnsent(record) {

@@ -13,6 +13,13 @@
   the worker never got them. Your words now keep their worker after another view, Back, a refused
   send or a reload. The chip's × still lets the worker go, and your words then go to your chief
   of staff. If that worker was closed meanwhile, Home says so.
+- **What you write while a message is on its way stays as you wrote it.** While a message you
+  sent was still on its way, you could pick another worker and write to it. If the first message
+  was then refused, its words came back under the new worker, and Enter sent them there. If it
+  went through, the new pick (or an agent you had chosen) was dropped, and Enter sent your new
+  words to your chief of staff. A late answer now leaves your newer words and their worker as
+  they are. Words that were not sent are kept, and come back with their own worker, marked *Not
+  sent*, once your box is empty.
 - **A Copilot worker continues in a terminal from its ⋯ menu.** Running `copilot --resume <id>`
   while Chief of Staff still held that worker, for ten minutes after it last worked, left the
   terminal hanging on *Resuming session…*, and `/exit` did nothing. Only Codex and Claude workers
