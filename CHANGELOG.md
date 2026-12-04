@@ -133,6 +133,11 @@
   you* and counted it there. It now says *Autopilot is looking at this* under *Running*, as for
   a card Autopilot is deciding. It isn't counted as needing you, and *Accept* is still in its
   **⋯** menu.
+- **With Claude Code or Codex alone, Autopilot says why it accepts no results.** It checks each
+  result offline in GitHub Copilot's sandbox, so without Copilot every result waited for you
+  with only *Couldn't verify offline*. The card now says *Autopilot checks results offline in
+  GitHub Copilot's sandbox, which isn't set up here: it waits for you*, and Settings →
+  Autopilot says that accepting results needs Copilot and that Autopilot still answers cards.
 - **A new team shows up on Home right away.** A team formed after Home was opened appeared in
   *Teams* only after you reloaded the page. Home now updates when a request's tasks become a
   team, when a part joins, and when its parts message each other.

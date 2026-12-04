@@ -63,7 +63,7 @@ from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
 from .asks import Asks, answers_question, question_stays
-from .autopilot import Autopilot, origin
+from .autopilot import Autopilot, origin, verify
 from .backend import (
     CLIENT_NAME,
     COPILOT_AGENT,
@@ -13699,6 +13699,8 @@ class Runtime:
             "sandbox": {
                 "supported": self.sandbox_host,
                 "gh_trusted": self.sandbox_gh,
+                # Copilot, whose sandbox Autopilot checks results in (Settings → Autopilot).
+                "copilot": not verify.no_copilot(self),
             },
         }
 

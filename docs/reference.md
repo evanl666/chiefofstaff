@@ -1160,7 +1160,11 @@ and the sidebar *Autopilot until 6:00 PM*.
   Uncommitted work, a weakened test or checks that reach outside the copy are left for you; checks
   that can't run offline wait for you (*Couldn't verify offline: it waits for you*); uv before
   0.9.29 crashes in the macOS sandbox, and its card says so (*Couldn't verify: uv 0.9.21 crashes
-  in the sandbox; uv 0.9.29 or newer fixes it*). On a new Copilot version it
+  in the sandbox; uv 0.9.29 or newer fixes it*). That run happens in GitHub Copilot's sandbox:
+  where Copilot isn't set up (Claude Code or Codex alone), Autopilot accepts no result. Each one
+  waits for you (*Autopilot checks results offline in GitHub Copilot's sandbox, which isn't set
+  up here: it waits for you*), and Settings → Autopilot says so; it still answers cards for you.
+  On a new Copilot version it
   waits for that version's safety check first. *Done when* criteria about how the work is kept,
   such as *Test files are unchanged*, *The fix is committed on its branch*, *started from
   current main* or *the working tree is clean*, it checks itself in the repository (no test
@@ -2046,8 +2050,10 @@ Chief of Staff needs one coding agent, not Copilot in particular.
   send a Copilot worker meanwhile waits for it.
 - **What needs Copilot for now**: preparing fixes in *Prepared for you* (it still finds what needs
   doing), *Where your other sessions stand* and learning from your own sessions (they read
-  Copilot's sessions), credits and premium requests (Usage counts other agents' tokens). With
-  Codex alone, turning on the worker sandbox keeps Codex workers from starting.
+  Copilot's sessions), credits and premium requests (Usage counts other agents' tokens), and
+  Autopilot accepting results: it checks them offline in Copilot's sandbox, so without Copilot
+  each result waits for you (it still answers cards). With Codex alone, turning on the worker
+  sandbox keeps Codex workers from starting.
 
 ### Signing in, installing and updating
 

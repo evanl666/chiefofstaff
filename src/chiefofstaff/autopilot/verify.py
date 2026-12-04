@@ -47,7 +47,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from .. import caches, integrity, receipts
+from .. import agents, caches, integrity, receipts
 from ..backend import StepSandboxPolicy
 from ..workspaces import base_of, checkout_git, default_ref, worth_committing
 
@@ -55,6 +55,12 @@ if TYPE_CHECKING:
     from ..runtime import Runtime
 
 OFFLINE = "Couldn't verify offline: it waits for you"
+# Its offline run is a session of Copilot's, in Copilot's sandbox (run_offline): on an install
+# without Copilot (Claude or Codex alone, live RC8), never; said so, not as OFFLINE.
+NO_COPILOT = (
+    "Autopilot checks results offline in GitHub Copilot's sandbox, which isn't set up here: it "
+    "waits for you"
+)
 # Each step's time, and the whole run's.
 STEP_SECONDS = 600
 RUN_SECONDS = 1800
@@ -544,10 +550,25 @@ async def run_offline(
     return results
 
 
+def no_copilot(runtime: Runtime) -> bool:
+    """No Copilot on this install for its offline run: turned off (an install with Claude or
+    Codex alone has it off from its first start), or on but not installed or not signed in. One
+    only starting, or briefly unable to run, is not this (OFFLINE)."""
+    if runtime.backend is not None:
+        return False
+    if not agents.copilot_on(runtime.store):
+        return True
+    return runtime.copilot_status(True)["status"] in agents.HELD
+
+
 async def refusal(runtime: Runtime) -> str:
     """Why nothing can be verified offline here ("" when it can): an OS sandbox with no
-    network, whose check passed for this Copilot version."""
-    if not (runtime.sandbox_host and runtime.backend and runtime.backend.capabilities.sandbox):
+    network, Copilot's (NO_COPILOT without it), whose check passed for this Copilot version."""
+    if not runtime.sandbox_host:
+        return OFFLINE
+    if no_copilot(runtime):
+        return NO_COPILOT
+    if not (runtime.backend and runtime.backend.capabilities.sandbox):
         return OFFLINE
     from ..shepherd import PROBING
 

@@ -1931,6 +1931,8 @@ function renderAutopilotOptions() {
     el("small", { id: "autopilot-credits-help", text: "A daily limit on what Autopilot spends; it stops for the day when it's reached." }),
     only,
     sandbox.supported === false ? el("small", { class: "note", text: "Here it can't verify results offline: this computer has no sandbox for it. It answers and sets questions aside; results wait for you." }) : null,
+    // Its own check of a result runs in Copilot's sandbox (autopilot/verify.py): without Copilot here, none.
+    sandbox.supported !== false && sandbox.copilot === false ? el("small", { class: "note", text: "Accepting results needs GitHub Copilot, which isn't set up here. Autopilot still answers cards for you." }) : null,
   ];
   $("#autopilot-more").replaceChildren(...parts.filter(Boolean));
 }

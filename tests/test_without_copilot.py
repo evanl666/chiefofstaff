@@ -704,3 +704,40 @@ async def test_a_start_with_no_agent_ready_says_why_in_a_line_and_a_fault_its_tr
         assert [record.getMessage() for record in faults] == ["Copilot runtime failed to start"]
     finally:
         await runtime.stop()
+
+
+async def test_a_native_only_install_says_why_autopilot_leaves_its_results_for_you(
+    tmp_path, codex_installed, git_repo
+):
+    """Live RC8 (real Claude and real Codex, each alone): Autopilot left every committed fix for
+    the owner, saying only “Couldn't verify offline: it waits for you”. Its own check of a result
+    runs offline in Copilot's sandbox (autopilot/verify.py, run_offline), and this install has no
+    Copilot: it says so, and Settings → Autopilot can too (the page's sandbox.copilot)."""
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    harness.runtime.backend_factory = not_installed([])
+    runtime = await harness.connect()
+    try:
+        assert runtime.ready() and not agents.copilot_on(harness.store)
+        runtime.sandbox_host = True  # This computer has its OS sandbox: what's missing is Copilot.
+        old = runtime.store.settings()
+        new = old.model_copy(update={"autopilot": True})
+        runtime.store.save_settings(new)
+        await runtime.settings_changed(old, new)
+        await runtime.autopilot.start(None, by="home")
+        made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Fix add",
+                               instructions="Report done: Fixed add().", project=str(git_repo),
+                               isolate=True, why_new="test")  # fmt: skip
+        task = json.loads(made.text_result_for_llm)["task_id"]
+        actions = runtime.task_actions
+        await until(lambda: runtime.tasks.get(task)["status"] == "review", 30)
+        await until(lambda: task not in actions.receipts_due, 30)
+        await runtime.autopilot.check_results()
+        await until(lambda: task in (runtime.autopilot.snapshot() or {}).get("set_aside", {}), 30)
+        assert runtime.tasks.get(task)["status"] == "review"
+        assert runtime.snapshot()["autopilot"]["set_aside"][task] == (
+            "Not accepted for you: Autopilot checks results offline in GitHub Copilot's sandbox, "
+            "which isn't set up here: it waits for you"
+        )
+        assert runtime.snapshot()["sandbox"]["copilot"] is False
+    finally:
+        await runtime.stop()

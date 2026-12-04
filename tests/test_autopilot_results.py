@@ -434,6 +434,28 @@ async def test_without_an_offline_sandbox_nothing_is_verified(tmp_path, git_repo
     assert left["why"]["reason"] == "Couldn't verify offline: it waits for you"
 
 
+async def test_only_a_missing_copilot_is_said_as_such_the_rest_is_offline(harness):
+    """Live RC8: a native-only install says why (NO_COPILOT): Copilot off, not installed or not
+    signed in. A Copilot only starting or briefly unable to run, and a computer with no sandbox
+    at all, are still OFFLINE."""
+    runtime = await harness.connect()
+    runtime.sandbox_host = True
+    copilot = runtime.backend
+    assert not verify.no_copilot(runtime)
+    try:
+        runtime.backend = None
+        runtime.copilot_problem = "Copilot stopped answering."
+        assert not verify.no_copilot(runtime)
+        assert await verify.refusal(runtime) == verify.OFFLINE
+        runtime.copilot_problem = "Copilot CLI 'copilot' not found. Install it and sign in."
+        assert await verify.refusal(runtime) == verify.NO_COPILOT
+        assert runtime.snapshot()["sandbox"]["copilot"] is False
+        runtime.sandbox_host = False
+        assert await verify.refusal(runtime) == verify.OFFLINE
+    finally:
+        runtime.backend, runtime.copilot_problem = copilot, ""
+
+
 async def test_the_first_check_of_a_copilot_version_is_waited_for_not_a_reason(
     harness, monkeypatch
 ):
