@@ -24,6 +24,13 @@
   send once you have signed in, and the worker stays as it was. A message sent while Copilot
   starts again waits for it, then goes, or comes back to you the same way if Copilot is signed
   out.
+- **A worker does the work even when your message also told the Router what to do.** Asked in one
+  message for an answer and a worker ("tell me 6+9 in Chinese, then start one worker to tally the
+  boxes; don't calculate it yourself"), the Router could hand the worker your whole message. A
+  Codex worker then took "start a worker" and "don't calculate it yourself" as said to it, and
+  reported that it could not start one instead of doing the tally. Workers now read such a
+  message as yours to the Router, its delegating done, and do the work themselves; the Router
+  also writes out the worker's part of a message like that.
 
 ## 0.1.68 (2026-12-04)
 

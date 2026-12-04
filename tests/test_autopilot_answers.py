@@ -8,7 +8,7 @@ import sys
 import time
 
 import pytest
-from conftest import Harness, call_tool, settle
+from conftest import Harness, call_tool, owner_framed, settle
 from test_agents_anywhere import codex_log  # noqa: F401  (a fixture)
 
 from chiefofstaff import ingress
@@ -899,6 +899,36 @@ async def test_what_they_told_the_router_counts_only_for_the_task_given_their_wo
     assert entries(runtime, "parked")[0]["why"]["reason"] == "nothing you said settles it"
     assert not harness.store.keys("judge:"), "not in its scope: no model asked"
     answer = await asked(runtime, given["session_id"], "Which style?", ["Plain", "Fancy"])
+    await judge_proposes(harness, answer="Plain", basis=basis)
+    assert (await asyncio.wait_for(answer, 5))["answer"].startswith("Plain")
+
+
+async def test_a_worker_given_the_owners_message_reads_it_as_said_to_the_router(harness):
+    """Live 0.1.68, Codex 0.174.0 (2 of 2): the owner's one message asked the Router for an
+    answer and a worker ("…then start one worker to tally…; delegate it"), and the Router gave
+    the worker the whole message ({owner:<ref>}): it took "start a worker" for its own orders and
+    reported blocked, with no tool to start one. Its worker reads the owner's words whole, as
+    written, framed as said to the Router (what they ask of a worker, its own to do); its chat
+    and its task keep them as they were; and Autopilot answers from them by the exact quote."""
+    runtime = await harness.connect()
+    await on(runtime)
+    router = harness.router_id
+    said = (
+        "Tell me 6+9 in Chinese, then start one worker to style the login page. Use the plain "
+        "style for the login page. Just tell me once you have handed it off."
+    )
+    told = await said_in_page(runtime, router, said)
+    given = json.loads((await call_tool(
+        runtime, "spawn_worker", router, title="Style the login page",
+        instructions=f"{{owner:{told['meta']['ref']}}}", why_new="test",
+    )).text_result_for_llm)  # fmt: skip
+    await settle(runtime)
+    worker = given["session_id"]
+    [first] = [m for m in harness.store.messages(worker) if m["kind"] == "router"]
+    assert owner_framed(first["meta"]["prompt"]) == [said], "whole, as written, framed once"
+    assert first["text"] == said and runtime.tasks.current(worker)["goal"] == said
+    basis = [{"id": f"message:{told['id']}", "quote": "Use the plain style for the login page"}]
+    answer = await asked(runtime, worker, "Which style?", ["Plain", "Fancy"])
     await judge_proposes(harness, answer="Plain", basis=basis)
     assert (await asyncio.wait_for(answer, 5))["answer"].startswith("Plain")
 

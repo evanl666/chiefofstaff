@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeClient, Harness, call_tool, settle
+from conftest import FakeClient, Harness, call_tool, owner_framed, settle
 from copilot.tools import ToolInvocation
 from test_agents import saved, spawn_on
 from test_backends import live, on, received, until
@@ -109,6 +109,25 @@ async def test_a_busy_workers_new_task_goes_to_a_second_worker_with_its_context(
     # Why, for the sidebar's ⑂: "…, because <it> was busy".
     assert runtime.view(row)["fork_of"] == {"id": worker, "title": name, "busy": True}
     assert "fork_of" not in runtime.view(harness.store.session(worker))
+
+
+async def test_the_owners_words_for_a_busy_workers_new_task_reach_its_second_worker_framed(
+    harness,
+):
+    """The Router passes the owner's message ({owner:<ref>}) as a new task for a busy worker: the
+    second worker that takes it reads it as any worker does (said to the Router), once, and its
+    task keeps the owner's words as written."""
+    runtime = await harness.connect()
+    worker = await busy(runtime, harness)
+    said = "Add a CSV export, then tell me once a worker has it."
+    told = await runtime.owner_send(harness.router_id, said)
+    result = await new_task(
+        runtime, harness, worker, "Export CSV", f"{{owner:{told['meta']['ref']}}}"
+    )
+    second = result["session_id"]
+    await settle(runtime)
+    assert second != worker and owner_framed(harness.session(second).sent[-1]) == [said]
+    assert runtime.tasks.current(second)["goal"] == said
 
 
 async def test_a_task_queued_to_finish_after_long_work_goes_to_a_second_worker(harness):

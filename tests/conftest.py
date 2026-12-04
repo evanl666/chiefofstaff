@@ -533,6 +533,25 @@ def asked_in_place(runtime: Runtime, words: str = "Do it directly in my folder, 
     runtime.add_message(runtime.router_id(), "owner", words)
 
 
+# The owner's messages given to a worker by their refs ({owner:<ref>}), as its prompt frames
+# them (tools.OWNER_FRAME): said to the Router, each whole inside.
+OWNER_FRAMED = re.compile(
+    r"\[(The owner's message to the Router, word for word\. [^\]]*|Another message of the "
+    r"owner's to the Router, word for word: [^\]]*)\]\n(.*?)\n\[End of the owner's message\]",
+    re.DOTALL,
+)
+
+
+def owner_frames(prompt: str) -> list[tuple[str, str]]:
+    """The owner's messages a worker's prompt has in that frame, in order: its head, its words."""
+    return OWNER_FRAMED.findall(prompt)
+
+
+def owner_framed(prompt: str) -> list[str]:
+    """The owner's messages a worker's prompt has in that frame, in order (none without it)."""
+    return [words for _, words in owner_frames(prompt)]
+
+
 async def call_tool(runtime: Runtime, name: str, caller: str, **arguments):
     return await runtime.tools[name].handler(
         ToolInvocation(session_id=caller, tool_call_id="t1", tool_name=name, arguments=arguments)

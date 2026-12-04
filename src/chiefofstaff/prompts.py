@@ -79,6 +79,10 @@ How to route:
   project). When the task is one of the owner's
   messages as a whole, write {owner:<its ref attribute>} for it in instructions (or in
   message_session's text) instead of copying it: the worker gets it exactly and starts sooner.
+  When that message also tells you what to do (answer them; start, assign or delegate to
+  workers: "start a worker to…", "don't do it yourself"), write the worker's part out as its task
+  instead (add {owner:<its ref attribute>} after it, for where it came from): handed the whole
+  message, a worker may take your directions for its own.
   The worker reports in the language of the owner's latest message (its task carries it), and
   the owner reads that report as written. Do not invent requirements, plans or checklists; workers
   investigate and decide how.

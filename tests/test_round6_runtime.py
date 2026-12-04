@@ -10,7 +10,7 @@ import subprocess
 import time
 
 import pytest
-from conftest import FakeClient, FakeSlackMcp, FakeTokens, Harness, call_tool, settle
+from conftest import FakeClient, FakeSlackMcp, FakeTokens, Harness, call_tool, owner_framed, settle
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -303,6 +303,10 @@ async def test_the_routers_answer_settles_the_slack_sessions_question_about_it(t
     await tell_slack(runtime, harness, slack, f"{{owner:{said[-1]['meta']['ref']}}} Reply to "
                      "Bob in slack:C0DEPLOYS:1794138887.017740.")  # fmt: skip
     assert waiting(runtime) == []
+    # Not a worker: the owner's words as they wrote them, not in a worker's frame.
+    [line] = [m for m in harness.store.messages(slack) if m["kind"] == "router"][-1:]
+    assert "Thursday works for the merge. Reply to Bob" in line["meta"]["prompt"]
+    assert owner_framed(line["meta"]["prompt"]) == []
 
 
 async def test_a_slack_event_forwarded_to_the_slack_session_answers_no_question(tmp_path):

@@ -77,6 +77,21 @@ if TYPE_CHECKING:
 # is lost in a retelling.
 OWNER_WORDS = "{owner:<ref>}"
 OWNER_REF = re.compile(r"\{owner:\s*([A-Za-z0-9]+)\}")  # Not {owner} (GitHub's path template).
+# The owner's message a worker is given by its ref, as the worker reads it: said to the Router.
+# Bare, its words about starting or delegating to a worker read as the worker's own orders (live
+# 0.1.68, Codex 0.174.0, 2 of 2: "delegate the tally to one new worker… no need to calculate",
+# and the worker reported blocked, with no tool to start one). Its words stay whole inside;
+# Autopilot quotes them from the owner's message itself (autopilot/basis.py).
+OWNER_FRAME = (
+    "[The owner's message to the Router, word for word. The Router gave you the work it asks for, "
+    "or only the part the Router wrote out for you beside it: do that yourself. Where it tells "
+    "the Router to start, assign or delegate to a worker, that is done: you are that worker. "
+    "Never report blocked for want of a tool to start or delegate to workers.]"
+)
+OWNER_FRAME_AGAIN = (
+    "[Another message of the owner's to the Router, word for word: the same holds for it]"
+)
+OWNER_FRAME_END = "[End of the owner's message]"
 
 
 # Thinking efforts, least first.
@@ -126,7 +141,9 @@ class SpawnWorker(BaseModel):
     instructions: str = Field(
         description="The task in the owner's words, plus the context the worker needs. "
         f"{OWNER_WORDS} stands for the owner's message with that ref attribute, exactly as "
-        "written: use it instead of copying the message (add context before or after it)"
+        "written: use it instead of copying the message (add context before or after it). When "
+        "that message also tells you what to do (answer them, start or delegate to workers), "
+        "write the worker's part out instead, with the ref after it"
     )
     project: str = Field(
         default="",
@@ -435,7 +452,9 @@ class MessageSession(BaseModel):
     )
     text: str = Field(
         description=f"The message for that session. {OWNER_WORDS} stands for the owner's message "
-        "with that ref attribute, exactly as written"
+        "with that ref attribute, exactly as written. When that message also tells you what to "
+        "do (answer them, start or delegate to workers), write a worker's part out instead, with "
+        "the ref after it"
     )
     task: Literal["continue", "new", "note"] = Field(
         default="continue",
@@ -2220,8 +2239,10 @@ class Tools:
                 found.append(row["id"])
         return found
 
-    def owner_words(self, text: str) -> str:
-        """The owner's messages in place of {owner:<ref>}."""
+    def owner_words(self, text: str, framed: bool = False) -> str:
+        """The owner's messages in place of {owner:<ref>}. `framed`: as a worker reads them, each
+        whole in OWNER_FRAME (the first; any after it in OWNER_FRAME_AGAIN)."""
+        heads = iter([OWNER_FRAME])
 
         def quoted(match: re.Match) -> str:
             found = self.store.one(
@@ -2234,7 +2255,9 @@ class Tools:
                     f"{match.group(0)} names no message of the owner: write {OWNER_WORDS} with "
                     "the ref attribute of the owner's message, or write the text out."
                 )
-            return found["text"]
+            if not framed:
+                return found["text"]
+            return f"{next(heads, OWNER_FRAME_AGAIN)}\n{found['text']}\n{OWNER_FRAME_END}"
 
         return OWNER_REF.sub(quoted, text)
 
@@ -2294,8 +2317,10 @@ class Tools:
             return await self.spawn_fork_of(params, caller, fork_of, request)
         if not special and not agent and not fork and (compared := self.compared(params, caller)):
             return await self.spawn_compare(params, caller, compared, request)
-        refs = self.owner_refs(params.instructions)
-        params = params.model_copy(update={"instructions": self.owner_words(params.instructions)})
+        # As the Router wrote them ({owner:<ref>} kept): for its worker's prompt and a replay.
+        given = params.instructions
+        refs = self.owner_refs(given)
+        params = params.model_copy(update={"instructions": self.owner_words(given)})
         if not special and (asked := risky(params.instructions)):
             raise ValueError(
                 f"Not started: workers never do this for the owner ({asked.group(0)!r}). A merge "
@@ -2365,7 +2390,10 @@ class Tools:
                     # Never started on another: the owner chooses (their card's actions). The
                     # card says why: the Router does not say it again.
                     # (Its in_place, if any, was the owner's ask: a replay need not ask.)
-                    kept = params.model_dump() | {"in_place_checked": params.in_place}
+                    kept = params.model_dump() | {
+                        "instructions": given,
+                        "in_place_checked": params.in_place,
+                    }
                     self.runtime.agent_refused_card(named, str(exc), kept, request=request)
                     instead = agents.display(self.runtime.instead_of(named))
                     status = agents.status_of(named, str(exc))["status"]
@@ -2608,7 +2636,7 @@ class Tools:
         prompt = wrap(
             "router",
             "task",
-            task_text(params.instructions, criteria, decisions),
+            task_text(self.owner_words(given, framed=True), criteria, decisions),
             title=title,
             task=task["id"],
             # The owner reads its report as written: in the language of the request it serves.
@@ -2895,16 +2923,18 @@ class Tools:
         """`request`: as spawn_worker's (a replay's own; left out, this tool call's)."""
         self.caller(caller, ROUTER)
         request = self.request_of(request)
-        quoted = bool(OWNER_REF.search(params.text))  # The owner's own words, passed on.
-        refs = self.owner_refs(params.text)
-        params = params.model_copy(update={"text": self.owner_words(params.text)})
+        # As the Router wrote it ({owner:<ref>} kept): for a worker's prompt and a replay.
+        given = params.text
+        quoted = bool(OWNER_REF.search(given))  # The owner's own words, passed on.
+        refs = self.owner_refs(given)
+        params = params.model_copy(update={"text": self.owner_words(given)})
         try:
             target = self.store.session(params.session_id)
         except LookupError:
             # One of the owner's own Copilot sessions: the owner decides whether it continues
             # here (unless it is open in a terminal: two programs writing one session would
             # garble it).
-            return await self.ask_to_continue(params, request)
+            return await self.ask_to_continue(params, request, given)
         if target["role"] == ROUTER:
             raise ValueError("That is your own session.")
         if self.runtime.special(target):
@@ -3033,7 +3063,7 @@ class Tools:
             self.check_title_style(title, "Not sent")
             busy = bool(self.runtime.forks.busy(target))
             forked = await self.fork_task(
-                caller, target, params, title, why_new, request, busy, why
+                caller, target, params, title, why_new, request, busy, why, given
             )
             if forked is not None:
                 if told := await self.tell_rejected(target):
@@ -3084,7 +3114,7 @@ class Tools:
                 {"title": name},
                 worker=target["id"],
                 text=params.text,
-                replay=params.model_dump(),
+                replay=params.model_dump() | {"text": given},
                 request=request,
             )
             instead = agents.display(self.runtime.instead_of(agent))
@@ -3179,6 +3209,8 @@ class Tools:
                 )
             await self.delivery.deliver(target["id"], prompt, kind="router", display=params.text)
             return "Delivered."
+        # As the worker reads it: the owner's words in it said to the Router (OWNER_FRAME).
+        told = self.owner_words(given, framed=True)
         # The worker as the owner knows it now, before a new task renames it.
         worker_name = self.runtime.display_title(target)
         moved = ""
@@ -3202,7 +3234,7 @@ class Tools:
             prompt = wrap(
                 "router",
                 "task",
-                task_text(params.text, criteria, decisions),
+                task_text(told, criteria, decisions),
                 title=title,
                 task=task["id"],
                 reply_in=spoken,
@@ -3220,7 +3252,7 @@ class Tools:
             prompt = wrap(
                 "router",
                 "note",
-                params.text,
+                told,
                 task=task["id"] if task else None,
                 reply_in=self.store.get("owner_language"),
             )
@@ -3243,7 +3275,7 @@ class Tools:
             prompt = wrap(
                 "router",
                 "message",
-                params.text,
+                told,
                 task=task["id"] if task else None,
                 reply_in=self.store.get("owner_language"),
             )
@@ -3506,15 +3538,17 @@ class Tools:
         request: str = "",
         busy: bool = False,
         why: str = "",
+        given: str = "",
     ) -> dict | None:
         """A new task for a busy worker, given to a second worker of it (forks.py: on its
         session's fork, or with a brief of its work), in a workspace made as for its own
         projects; None when that could not be done (nothing of it is left: the task then goes
         to the busy worker, as before). `busy`: that is why (not work wanted in parallel);
-        `why`: Forks.reason's words for it."""
+        `why`: Forks.reason's words for it; `given`: the Router's text as it wrote it, its
+        {owner:<ref>} for spawn_worker to give (as a worker reads it, OWNER_FRAME)."""
         spawn = SpawnWorker.model_construct(
             title=title,
-            instructions=params.text,
+            instructions=given or params.text,
             **self.second_workspace(target),
             done_when=params.done_when,
             review=params.review,
@@ -3767,7 +3801,11 @@ class Tools:
             moved.append(dependent)
         return moved
 
-    async def ask_to_continue(self, params: MessageSession, request: str = "") -> str:
+    async def ask_to_continue(
+        self, params: MessageSession, request: str = "", given: str = ""
+    ) -> str:
+        """`given`: the Router's text as it wrote it ({owner:<ref>} kept), for the message the
+        session gets once the owner agrees (a worker's, OWNER_FRAME); the card shows its words."""
         reference = params.session_id
         found = [
             item
@@ -3789,6 +3827,7 @@ class Tools:
             "title": item["summary"],
             "cwd": item["cwd"],
             "text": params.text[:4000],
+            **({"given": given} if given and given != params.text else {}),
             "task_title": title,
             "agent": item.get("agent") or "copilot",  # (The card names it.)
         }
@@ -3847,7 +3886,11 @@ class Tools:
         )
         reply = await self.t_message_session(
             MessageSession(
-                session_id=row["id"], text=target["text"], task="new", title=target["task_title"]
+                session_id=row["id"],
+                # As the Router wrote it (its {owner:<ref>}: a worker's frame), else its words.
+                text=target.get("given") or target["text"],
+                task="new",
+                title=target["task_title"],
             ),
             self.runtime.router_id(),
             request=self.store.get(f"req:{card['id']}") or "",

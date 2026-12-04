@@ -48,9 +48,11 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # owner's conversation, one a task already works on staying that task's, and words for the
 # owner short and plain; 0.1.65: anything to others, the ack too, waits for the owner's OK;
 # workers check back at a set time; the busy-worker rule is always present; 0.1.66: in_place
-# only at the owner's word, confirm_in_place otherwise): while Send to Chief is off it must not
-# change by a byte. (Change it here only with a deliberate change to the Router's prompt.)
-ROUTER_PROMPT = (30697, "118aa0f8b37c87117d125c8ac959bc4477b1e3b5ca8f812f0c80c5b10fa59e4e")
+# only at the owner's word, confirm_in_place otherwise; 0.1.69: an owner's message that also
+# tells the Router what to do is no worker's task whole, its part written out): while Send to
+# Chief is off it must not change by a byte. (Change it here only with a deliberate change to
+# the Router's prompt.)
+ROUTER_PROMPT = (31037, "5b2f8642d4295fc595530d32f31a3a420e3415a88927af2d4a6124284c50b74c")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]

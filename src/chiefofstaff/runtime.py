@@ -6049,7 +6049,7 @@ class Runtime:
             made = await self.continue_on(
                 found["worker"],
                 instead,
-                also=found.get("text", ""),
+                also=self.refused_text(found),
                 also_request=found.get("request", ""),
             )
             self.store.delete(f"agentrefusal:{key}")
@@ -6085,6 +6085,16 @@ class Runtime:
             in_place_asked=bool(found["params"].get("in_place_checked")),
         )
         return {}
+
+    def refused_text(self, found: dict) -> str:
+        """What the Router gave a worker its card held, as the worker reads it: the owner's words
+        it passed by their refs ({owner:<ref>}) said to the Router (tools.OWNER_FRAME); else its
+        words as the card shows them."""
+        given = str((found.get("replay") or {}).get("text") or "")
+        if given and given != found.get("text", ""):
+            with suppress(ValueError):
+                return self.toolset.owner_words(given, framed=True)
+        return found.get("text", "")
 
     async def refusal_to_continuation(self, key: str, found: dict, done: dict) -> dict:
         """Continue with Copilot on a card for a worker whose work went on already with a new

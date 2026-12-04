@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import Harness, settle
+from conftest import Harness, owner_framed, settle
 from test_agents import ran, router_options, saved, schema, spawn_on
 
 from chiefofstaff import agents, backend_claude, backend_codex, prompts, task_actions
@@ -846,6 +846,72 @@ async def test_the_router_compares_when_asked_in_words(tmp_path, codex_installed
                                agent="codex", compare_with=["copilot"])  # fmt: skip
         assert not hasattr(found, "result_type"), found.text_result_for_llm
         assert [w["agent"] for w in found["workers"]] == ["codex", "copilot"]
+    finally:
+        await runtime.stop()
+
+
+def first_prompts(harness, worker: str) -> list[str]:
+    """What a worker was given by the Router, as its agent read it."""
+    return [m["meta"]["prompt"] for m in harness.store.messages(worker) if m["kind"] == "router"]
+
+
+async def test_each_compared_worker_reads_the_owners_words_framed_once(tmp_path, codex_installed):
+    """The owner's message given to a compare ({owner:<ref>}): each worker reads it as said to
+    the Router, once (a worker each, through one spawn each)."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        said = "Fix the login test on Codex and on Copilot, then tell me which fix you keep."
+        told = await runtime.owner_send(harness.router_id, said)
+        found = await spawn_on(harness, runtime, title="Fix it", agent="codex",
+                               instructions=f"{{owner:{told['meta']['ref']}}}",
+                               compare_with=["copilot"])  # fmt: skip
+        made = [w["session_id"] for w in found["workers"]]
+        assert len(made) == 2
+        for worker in made:
+            assert [owner_framed(prompt) for prompt in first_prompts(harness, worker)] == [[said]]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_work_held_on_a_refusal_card_keeps_the_owners_words_framed(
+    tmp_path, codex_installed, monkeypatch, held
+):
+    """Given on the card's answer (Run on Copilot instead; Continue with Copilot), the owner's
+    message the Router passed by its ref is read as said to the Router there too, once: the card
+    kept the ref, not only its words."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Fix it", instructions="Report done: Fixed.",
+                              agent="codex")  # fmt: skip
+        worker = made["session_id"]
+        await until(lambda: harness.store.session(worker)["status"] == "done", 30)
+        monkeypatch.setenv("FAKE_CODEX_SIGNED_OUT", "1")
+        await runtime.disconnect_agent("codex")
+        said = "Count the rows in data.csv with Codex, then tell me once a worker has it."
+        ref = f"{{owner:{(await runtime.owner_send(harness.router_id, said))['meta']['ref']}}}"
+        if held:
+            await spawn_on(harness, runtime, title="Count the rows · data", instructions=ref,
+                           agent="codex")  # fmt: skip
+        else:
+            from conftest import call_tool
+
+            await call_tool(
+                runtime, "message_session", harness.router_id, session_id=worker, text=ref,
+                task="new", title="Count the rows · data", why_new="Another deliverable.",
+            )  # fmt: skip
+        (card,) = [
+            m for m in harness.store.messages(harness.router_id) if m["meta"].get("agent_refused")
+        ]
+        before = {r["id"] for r in harness.store.open_sessions(WORKER)}
+        await runtime.answer_refusal(card["meta"]["agent_refused"], "copilot")
+        await until(lambda: len(harness.store.open_sessions(WORKER)) > len(before), 10)
+        await settle(runtime)
+        (new,) = {r["id"] for r in harness.store.open_sessions(WORKER)} - before
+        given = [prompt for prompt in first_prompts(harness, new) if said in prompt]
+        assert [owner_framed(prompt) for prompt in given] == [[said]]
     finally:
         await runtime.stop()
 

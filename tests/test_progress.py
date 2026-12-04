@@ -4,6 +4,7 @@ plus the failures a real setup throws at sessions (plugin hooks, efforts, late r
 import asyncio
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -14,7 +15,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeSession, Harness, begins, call_tool, env, settle, task_of
+from conftest import (
+    FakeSession,
+    Harness,
+    begins,
+    call_tool,
+    env,
+    owner_framed,
+    owner_frames,
+    settle,
+    task_of,
+)
 
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.models import DraftDecision, Settings
@@ -1898,6 +1909,30 @@ async def test_the_router_hands_on_the_owners_words_without_copying_them(harness
     assert unknown.result_type == "failure" and "ref attribute" in unknown.text_result_for_llm
 
 
+# Words in the frame that would give the work of the owner's message back to the Router (0.1.69
+# review: "what it asks of the Router itself is the Router's" can read, to a literal model, as
+# "nothing here is a worker's to do" for a plain message, which names no worker).
+BACK_TO_THE_ROUTER = re.compile(
+    r"Router['\u2019]s\b|\bof the Router\b|\bfor the Router\b|Router itself", re.IGNORECASE
+)
+
+
+async def test_a_plain_owner_message_passed_by_its_ref_is_the_workers_to_do(harness):
+    """The most common one: the owner's plain message to the Router, about no worker, passed by
+    its ref. Its worker reads it framed as said to the Router, and that the work it asks for is
+    its own to do; nothing in the frame gives that work back to the Router."""
+    runtime = await harness.connect()
+    said = "Fix calc.py's add bug and run the tests."
+    told = await runtime.owner_send(harness.router_id, said)
+    worker = await spawn(runtime, harness.router_id, "Fix calc.py's add bug",
+                         instructions=f"{{owner:{told['meta']['ref']}}}")  # fmt: skip
+    [line] = [m for m in harness.store.messages(worker) if m["kind"] == "router"]
+    [(head, words)] = owner_frames(line["meta"]["prompt"])
+    assert words == said and line["text"] == said
+    assert "do that yourself" in head and "you are that worker" in head
+    assert not BACK_TO_THE_ROUTER.search(head), head
+
+
 async def test_no_report_request_to_a_worker_being_closed_or_reattached(harness):
     runtime = await harness.connect()
     for flag in ("close_after_turn", "after_refresh"):
@@ -2093,20 +2128,58 @@ async def test_what_a_worker_said_last_decides_how_its_turn_end_is_read(harness)
     assert len(session.sent) == sent, "asked once, then the Watchdog follows up"
 
 
-async def test_the_owners_words_reach_an_existing_worker_and_combine(harness):
+@pytest.mark.parametrize("task", ["continue", "note", "new"])
+async def test_the_owners_words_reach_an_existing_worker_and_combine(harness, task):
+    """Each whole, in the frame that says they were the owner's to the Router (0.1.68: a worker
+    took the owner's "start a worker" to the Router for its own orders); its chat shows them as
+    the owner wrote them."""
     runtime = await harness.connect()
     worker = await spawn(runtime, harness.router_id, "Exports")
     first = await runtime.owner_send(harness.router_id, "Keep the CSV header as it is.")
     second = await runtime.owner_send(harness.router_id, "And add a row count at the end.")
     refs = first["meta"]["ref"], second["meta"]["ref"]
+    new = {"title": "Count the rows", "why_new": "test", "earlier": "keep"} if task == "new" else {}
     await call_tool(
-        runtime, "message_session", harness.router_id, session_id=worker,
-        text=f"Two notes from the owner:\n{{owner:{refs[0]}}}\n{{owner: {refs[1]}}}",
+        runtime, "message_session", harness.router_id, session_id=worker, task=task,
+        text=f"Two notes from the owner:\n{{owner:{refs[0]}}}\n{{owner: {refs[1]}}}", **new,
     )  # fmt: skip
     await settle(runtime)
-    delivered = harness.session(worker).sent[-1]
-    assert "Keep the CSV header as it is.\nAnd add a row count at the end." in delivered
-    assert "{owner" not in delivered
+    [line] = [m for m in harness.store.messages(worker) if m["kind"] == "router"][-1:]
+    delivered = line["meta"]["prompt"]
+    assert owner_framed(delivered) == [
+        "Keep the CSV header as it is.", "And add a row count at the end."
+    ]  # fmt: skip
+    assert not [head for head, _ in owner_frames(delivered) if BACK_TO_THE_ROUTER.search(head)]
+    assert "{owner" not in delivered and "[The owner's message" not in line["text"]
+    assert line["text"] == (
+        "Two notes from the owner:\nKeep the CSV header as it is.\nAnd add a row count at the end."
+    )
+
+
+async def test_one_of_the_owners_sessions_continued_here_reads_their_words_framed(
+    harness, tmp_path
+):
+    """A message for one of the owner's own Copilot sessions (continued here once they agree):
+    its card shows the owner's words as written, and the session, a worker then, reads them in
+    the frame a worker does."""
+    runtime = await harness.connect()
+    context = SimpleNamespace(working_directory=str(tmp_path), repository="", branch="")
+    harness.client.metas = [
+        SimpleNamespace(session_id="old-1", summary="Old work", is_remote=False,
+                        modified_time=datetime(2026, 11, 1, tzinfo=UTC), context=context)
+    ]  # fmt: skip
+    harness.client.sessions["old-1"] = FakeSession("old-1", {})
+    said = "Rerun the old eval, then tell me once a worker has it."
+    told = await runtime.owner_send(harness.router_id, said)
+    await call_tool(
+        runtime, "message_session", harness.router_id, session_id="old-1",
+        text=f"{{owner:{told['meta']['ref']}}}", title="Rerun the old eval",
+    )  # fmt: skip
+    [card] = [draft for draft in harness.store.drafts() if draft["kind"] == "adopt"]
+    assert card["target"]["text"] == said, "the owner reads their words as they wrote them"
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer"))
+    await settle(runtime)
+    assert owner_framed(harness.session("old-1").sent[-1]) == [said]
 
 
 async def test_a_decision_recorded_again_in_the_same_words_changes_nothing(harness):
