@@ -7,12 +7,13 @@ fake_claude.py) on the PATH, under the real supervisor."""
 
 import json
 import sys
+import threading
 
 import pytest
 from conftest import Harness, call_tool, settle
 from test_roles import PASSED, saved, started, until
 
-from chiefofstaff import agents
+from chiefofstaff import agents, processes
 from chiefofstaff.models import Settings, Watch
 from chiefofstaff.roles import ROUTER, SLACK
 
@@ -102,6 +103,39 @@ async def test_the_slack_session_runs_on_claude_with_its_tools_and_never_slacks_
         private = harness.store.directory / "agents" / "claude" / "private"
         files = [path.read_text() for path in private.glob("*") if path.is_file()]
         assert not [text for text in files if TOKEN in text], "no file of Claude's has it"
+    finally:
+        await runtime.stop()
+
+
+async def test_the_slack_session_on_codex_hears_its_threads_while_a_look_cannot_read(
+    tmp_path, codex_log, monkeypatch
+):
+    """A worker's news waits for a read that shows its terminal closed (Workers.refresh_elsewhere
+    sends it then: workers' news only). The Slack session's does not wait: while a look cannot
+    read the processes, the last read stands for it, as before, and its thread reaches it."""
+    from test_agents import ElsewhereScans
+
+    read = threading.Event()
+    read.set()  # (ps read them before: a failed look is not known, not nothing open.)
+    monkeypatch.setattr(processes, "READ", read)
+    scans = ElsewhereScans(monkeypatch)
+    harness = Harness(tmp_path / "data", Settings(slack_enabled=True))
+    runtime = await harness.connect()
+    try:
+        await runtime.slack.discover()
+        (slack,) = harness.store.open_sessions(SLACK)
+        await saved(runtime, {"codex": {"enabled": True}, "roles": {"slack": "codex"}})
+        await until(lambda: runtime.agent(slack["id"]) == "codex")
+        await runtime.session_for(slack["id"])
+        thread = "slack:C0DEPLOYS:1794139000.000100"
+        runtime.follow(slack["id"], [thread])
+        scans.script = ["unread"] * 3
+        said = "Bob: any date yet?"
+        assert await runtime.on_thread("slack", thread, ["slack:1794139000.000200"], said, said)
+        assert len(scans.script) < 3, "its look could not read them"
+        assert not harness.store.get(f"heldnews:{slack['id']}"), "held, nothing would send it"
+        heard = [m for m in harness.store.messages(slack["id"]) if said in m["text"]]
+        assert heard and "prompt" in heard[0]["meta"]
     finally:
         await runtime.stop()
 

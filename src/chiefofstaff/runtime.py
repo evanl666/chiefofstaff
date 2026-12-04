@@ -617,6 +617,12 @@ class OpenElsewhereError(RuntimeError):
         self.pid = pid
 
 
+class ElsewhereUnknownError(OpenElsewhereError):
+    """Whether another agent's session is open in a terminal could not be read now (its
+    processes unread, its backend starting or ending): as open, for what waits for a read that
+    shows it closed (refuse_if_open_elsewhere's `strict`)."""
+
+
 def opened_elsewhere_error(error: BaseException | None) -> bool:
     """Whether an error is (or came from: a delivery that failed on it) OpenElsewhereError."""
     for _ in range(10):  # A chain of causes, not a loop.
@@ -10724,15 +10730,23 @@ class Runtime:
             await switch_model(session, model, **tuning)
         return session
 
-    async def refuse_if_open_elsewhere(self, row: dict, tell: bool = True):
+    async def refuse_if_open_elsewhere(self, row: dict, tell: bool = True, strict: bool = False):
         """Two programs writing to one Copilot session would interleave its history: a session
         open in a terminal is left alone until it is closed there. `tell`: once it is closed,
         the Router hears it can be reached again (what was refused came from it). Only Copilot's
-        sessions: another agent's is never open in a Copilot terminal."""
+        sessions: another agent's is never open in a Copilot terminal. Another agent's look that
+        cannot read (agent_elsewhere: None) leaves the last read; `strict` (news, which no one
+        sends by hand) takes it for open then (ElsewhereUnknownError): independent QA of RC10,
+        read closed, opened in a terminal again, then not read, and the news went to it there.
+        Copilot's look reads its lock files, always."""
         if self.on_copilot(row["id"]):
             self.elsewhere = await self.open_elsewhere()
-        else:
-            await self.agent_elsewhere(self.agent(row["id"]))
+        elif await self.agent_elsewhere(self.agent(row["id"])) is None and strict:
+            raise ElsewhereUnknownError(
+                f"Whether “{row['title']}” is open in another "
+                f"{agents.display(self.agent(row['id']))} window could not be read now.",
+                0,
+            )
         if pid := self.is_elsewhere(row):
             if tell:
                 self.store.set(f"refusedopen:{row['id']}", now())
@@ -12904,8 +12918,11 @@ class Runtime:
             }
             title = task["title"] if task else self.display_title(self.store.session(session_id))
             try:
-                # Also when live here: the owner may have opened it in a terminal since.
-                await self.refuse_if_open_elsewhere(self.store.session(session_id), False)
+                # Also when live here: the owner may have opened it in a terminal since. A worker
+                # only once a read shows it closed there (strict): what waits for one goes once a
+                # read does (Workers.refresh_elsewhere: workers' news only).
+                row = self.store.session(session_id)
+                await self.refuse_if_open_elsewhere(row, False, strict=row["role"] == WORKER)
                 if self.agents and (why := self.agent_block(self.store.session(session_id))):
                     # Its agent may not run it now (turned off, say): it gets this once it may.
                     if await self.ensure_spend_card(self.store.session(session_id)):
@@ -12916,11 +12933,13 @@ class Runtime:
                     display=held["display"], meta=held["meta"],
                 )  # fmt: skip
                 delivered.append(title)
-            except OpenElsewhereError:
-                # Open in a terminal: it keeps following, and gets this once it is closed there.
+            except OpenElsewhereError as exc:
+                # Open in a terminal (or not read): it keeps following, and gets this once a read
+                # shows it closed there.
                 news = json.loads(self.store.get(f"heldnews:{session_id}") or "[]")
                 self.store.set(f"heldnews:{session_id}", json.dumps([*news, held][-20:]))
-                delivered.append(f"{title} (held: open in a terminal)")
+                there = "may be" if isinstance(exc, ElsewhereUnknownError) else "is"
+                delivered.append(f"{title} (held: {there} open in a terminal)")
             except IneligibleError:
                 news = json.loads(self.store.get(f"heldnews:{session_id}") or "[]")
                 self.store.set(f"heldnews:{session_id}", json.dumps([*news, held][-20:]))

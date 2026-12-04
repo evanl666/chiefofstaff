@@ -1,7 +1,9 @@
 """Bug bash round 7, and what the owner found on a running instance (E11, E12)."""
 
 import json
+import os
 
+import pytest
 from conftest import Harness, call_tool, settle
 
 KEY = "github:acme/app#72"
@@ -125,11 +127,28 @@ async def test_stopping_a_follow_for_one_task_names_that_task(tmp_path):
     assert "\u201cFix the parser\u201d" in notice and first not in notice, notice
 
 
-async def test_news_for_a_worker_open_in_a_terminal_waits_and_it_keeps_following(tmp_path):
+@pytest.mark.parametrize("ps", ["works", "fails"])
+async def test_news_for_a_worker_open_in_a_terminal_waits_and_it_keeps_following(
+    tmp_path, monkeypatch, ps
+):
     """R3: a PR comment for a worker open in a terminal made it stop following the PR, said
-    nowhere; the Router promised to resend once it was closed, and was never told it was."""
+    nowhere; the Router promised to resend once it was closed, and was never told it was. Its
+    news goes once it is closed, and news after that at once, also while ps that worked before
+    fails: Copilot's look reads its lock files, never the processes."""
+    import threading
     import time
 
+    from chiefofstaff import processes
+
+    if ps == "fails":
+        failing = tmp_path / "failing-ps"
+        failing.mkdir()
+        (failing / "ps").write_text("#!/bin/sh\nexit 1\n")
+        (failing / "ps").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{failing}:{os.environ['PATH']}")
+        read = threading.Event()
+        read.set()
+        monkeypatch.setattr(processes, "READ", read, raising=False)
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
     made = await spawn(runtime, harness.router_id, "Add cube")
@@ -156,6 +175,10 @@ async def test_news_for_a_worker_open_in_a_terminal_waits_and_it_keeps_following
     assert not harness.store.get(f"heldnews:{worker}")
     told = [m["text"] for m in harness.store.messages(harness.router_id or "")]
     assert any("no longer open in a terminal" in text for text in told), told[-2:]
+    assert await runtime.on_thread("github", KEY, ["github:issuecomment:10"], "bob: and docs?")
+    await settle(runtime)
+    assert any("and docs?" in sent for sent in harness.session(worker).sent)
+    assert not harness.store.get(f"heldnews:{worker}")
 
 
 def test_a_command_quoted_as_evidence_is_found_in_a_line_with_others():

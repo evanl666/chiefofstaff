@@ -1034,43 +1034,42 @@ async def test_news_for_a_codex_worker_that_cannot_run_waits_for_it(tmp_path, co
 
 class ElsewhereScans:
     """The processes as Chief of Staff's look for conversations open in a terminal reads them
-    (backend.resumed_elsewhere), not as anything else does: none for the next `fail` looks (ps
-    failed, or passed its time under load), the owner's terminal (`hidden`) missing from the
-    next `hide` ones."""
+    (backend.resumed_elsewhere), not as anything else does: the next looks as `script` says, one
+    each, "unread" (none: ps failed, or passed its time under load) or "closed" (the owner's
+    terminal, `hidden`, missing: closed then, opened again since); then as they are."""
 
     def __init__(self, monkeypatch):
         self.real = backend.process_table
-        self.fail = self.hide = 0
+        self.script: list[str] = []
         self.hidden: set[int] = set()
         monkeypatch.setattr(backend, "process_table", self.table)
 
     def table(self) -> dict[int, tuple[int, str]]:
         if sys._getframe(1).f_code.co_name != "resumed_elsewhere":
             return self.real()
-        if self.fail:
-            self.fail -= 1
+        step = self.script.pop(0) if self.script else ""
+        if step == "unread":
             return {}
         found = self.real()
         for _ in range(5):  # (Read for real: as a test decides, not as a loaded runner may.)
             if found:
                 break
             found = self.real()
-        if self.hide:
-            self.hide -= 1
+        if step == "closed":
             found = {pid: entry for pid, entry in found.items() if pid not in self.hidden}
         return found
 
 
 NEWS = "bob: a test?"
+KEY_7 = "github:acme/api#7"
 
 
 async def news_held_while_codex_was_off(runtime, harness, worker, task_id):
     """News on the PR it follows came while Codex was off (held), and Codex is on again with no
     process of its own yet."""
-    key = "github:acme/api#7"
-    runtime.follow(worker, [key], task_id=task_id)
+    runtime.follow(worker, [KEY_7], task_id=task_id)
     await saved(runtime, {"codex": {"enabled": False}})
-    assert await runtime.on_thread("github", key, ["github:issuecomment:1"], NEWS)
+    assert await runtime.on_thread("github", KEY_7, ["github:issuecomment:1"], NEWS)
     assert harness.store.get(f"heldnews:{worker}")
     await saved(runtime, {"codex": {"enabled": True}})
     assert runtime.connection("codex")[0] is None
@@ -1098,7 +1097,17 @@ async def delivered_once_when_closed(runtime, harness, worker, terminal):
     await until(lambda: runtime.delivery.delivery_for(worker, sent)[0] in {"received", "processed"})
 
 
-@pytest.mark.parametrize("how", ["unread", "seen-on-the-fresh-check", "seen-on-opening"])
+LOOKS = {
+    "unread": ["unread"],
+    # Missed by the look before, seen by the next one (or only on opening it).
+    "seen-on-the-fresh-check": ["closed"],
+    "seen-on-opening": ["closed", "closed"],
+    # Read closed (closed there, then opened again), then not read.
+    "closed-then-unread": ["closed", "unread", "unread"],
+}
+
+
+@pytest.mark.parametrize("how", LOOKS)
 async def test_news_held_for_a_terminal_stays_held_until_it_is_seen_closed(
     tmp_path, codex_on_path, monkeypatch, how
 ):
@@ -1107,7 +1116,10 @@ async def test_news_held_for_a_terminal_stays_held_until_it_is_seen_closed(
     the worker was taken to deliver, refused (the terminal was open: process seen by a later
     look), and lost. Not known is not closed: it stays held. Seen closed by one look but open
     by the next: it stays held, never tried and dropped (opening it may find it open even then:
-    kept all the same). It goes, once, once the terminal is closed."""
+    kept all the same). Independent QA of RC10: read closed, the terminal opened again, then
+    the looks before it went could not read the processes: the last read stood, and the news
+    went to the worker open in a terminal. It goes only once a read shows the terminal closed:
+    once, once it is."""
     from by_hand import opened_by_hand
 
     scans = ElsewhereScans(monkeypatch)
@@ -1119,18 +1131,12 @@ async def test_news_held_for_a_terminal_stays_held_until_it_is_seen_closed(
             await until(lambda: terminal.pid in process_table())
             await runtime.workers.refresh_elsewhere()
             assert harness.store.get(f"heldnews:{worker}"), "seen open: kept"
-            scans.hidden = {terminal.pid}
-            if how == "unread":
-                scans.fail = 1
-            else:  # Missed by the look before, seen by the next one (or only on opening it).
-                scans.hide = 1 if how == "seen-on-the-fresh-check" else 2
+            scans.hidden, scans.script = {terminal.pid}, list(LOOKS[how])
             await runtime.workers.refresh_elsewhere()
             await settle(runtime)
             assert harness.store.get(f"heldnews:{worker}"), "kept while open in a terminal"
-            assert not [m for m in news_lines(harness, worker) if "prompt" not in m["meta"]] or (
-                how == "seen-on-opening"
-            ), "never tried"
-            if how != "seen-on-opening":
+            if how != "seen-on-opening":  # (Refused as it opened: its try says so.)
+                assert not news_lines(harness, worker), "never sent"
                 assert not failed_lines(harness, worker)
             await runtime.workers.refresh_elsewhere()
             assert harness.store.get(f"heldnews:{worker}"), "kept while open in a terminal"
@@ -1146,7 +1152,8 @@ async def test_news_held_while_its_agent_could_not_run_goes_without_ps(
     tmp_path, codex_on_path, monkeypatch
 ):
     """On a computer where the processes are never read (its ps fails), news held while its
-    agent could not run still goes once it can: nothing open in a terminal is all it can know."""
+    agent could not run still goes once it can, and news that comes then goes at once: nothing
+    open in a terminal is all it can know."""
     failing = tmp_path / "no-ps"
     failing.mkdir()
     (failing / "ps").write_text("#!/bin/sh\nexit 1\n")
@@ -1162,6 +1169,10 @@ async def test_news_held_while_its_agent_could_not_run_goes_without_ps(
         assert not harness.store.get(f"heldnews:{worker}")
         sent = [m for m in news_lines(harness, worker) if "prompt" in m["meta"]]
         assert len(sent) == 1 and not failed_lines(harness, worker)
+        later = "carol: and the docs?"
+        assert await runtime.on_thread("github", KEY_7, ["github:issuecomment:2"], later)
+        assert not harness.store.get(f"heldnews:{worker}")
+        assert [m for m in harness.store.messages(worker) if later in m["text"]]
     finally:
         await runtime.stop()
 
@@ -1183,7 +1194,7 @@ async def test_news_for_a_worker_opened_in_a_terminal_as_it_comes_is_held_not_dr
         terminal = await opened_by_hand(tmp_path, "codex", "resume", runtime.copilot_id(worker))
         try:
             await until(lambda: terminal.pid in process_table())
-            scans.hidden, scans.hide = {terminal.pid}, 1
+            scans.hidden, scans.script = {terminal.pid}, ["closed"]
             await runtime.on_thread("github", key, ["github:issuecomment:1"], NEWS)
             assert harness.store.follows(worker) == [key], "it still follows the PR"
             assert harness.store.get(f"heldnews:{worker}"), "held, not dropped"
@@ -1191,6 +1202,60 @@ async def test_news_for_a_worker_opened_in_a_terminal_as_it_comes_is_held_not_dr
             terminal.kill()
             raise
         await delivered_once_when_closed(runtime, harness, worker, terminal)
+    finally:
+        await runtime.stop()
+
+
+async def test_news_for_a_live_worker_waits_while_its_terminal_cannot_be_read(
+    tmp_path, codex_on_path, monkeypatch
+):
+    """Independent QA of RC10: a worker live here, read not open in a terminal; the owner
+    opened it in one, and the look before news on its PR went could not read the processes.
+    The last read stood (closed), and the news went to it, open in a terminal (two programs on
+    one conversation). News goes only once a read shows the terminal closed: it waits (the
+    Router told so), following the PR still, and goes once, once it is."""
+    from by_hand import opened_by_hand
+
+    scans = ElsewhereScans(monkeypatch)
+    harness, runtime, worker, task_id = await codex_worker(tmp_path)
+    try:
+        runtime.follow(worker, [KEY_7], task_id=task_id)
+        await runtime.workers.refresh_elsewhere()  # Read: not open in a terminal.
+        terminal = await opened_by_hand(tmp_path, "codex", "resume", runtime.copilot_id(worker))
+        try:
+            await until(lambda: terminal.pid in process_table())
+            assert runtime.states.is_live(worker), "live here: nothing opens it before it goes"
+            scans.script = ["unread"]
+            assert await runtime.on_thread("github", KEY_7, ["github:issuecomment:1"], NEWS)
+            await settle(runtime)
+            assert harness.store.follows(worker) == [KEY_7], "it still follows the PR"
+            assert harness.store.get(f"heldnews:{worker}"), "held until a read shows it closed"
+            assert not news_lines(harness, worker), "never sent"
+            told = [m["text"] for m in harness.store.messages(runtime.router_id())]
+            assert "(held:" in told[-1], told[-1]
+        except BaseException:
+            terminal.kill()
+            raise
+        await delivered_once_when_closed(runtime, harness, worker, terminal)
+    finally:
+        await runtime.stop()
+
+
+async def test_an_owners_message_goes_while_a_look_cannot_read_the_processes(
+    tmp_path, codex_on_path, monkeypatch
+):
+    """Only news waits for a read that shows a worker's terminal closed: the owner's own message
+    to a worker not live here goes while the look as it opens cannot read the processes (the
+    last read, closed, stands), as before."""
+    scans = ElsewhereScans(monkeypatch)
+    harness, runtime, worker, _ = await codex_worker(tmp_path)
+    try:
+        await runtime.detach(worker)
+        await runtime.workers.refresh_elsewhere()  # Read: not open in a terminal.
+        scans.script = ["unread"]
+        await runtime.owner_send(worker, "Reply with just: back")
+        assert not scans.script, "opening it looked, and could not read them"
+        await until(lambda: ("assistant", "back") in harness.kinds(worker), 30)
     finally:
         await runtime.stop()
 

@@ -2194,13 +2194,14 @@ class Workers:
         """A worker's terminal was closed: what came for it meanwhile (news on what it follows)
         goes to it now, and the Router hears it can reach it again (it may have promised the
         owner to send something once it was closed). Looked at again first: open there by a
-        newer look, it all waits (RC9: refused as it opened here, the news was lost); one
-        refused all the same as it opens (opened there again by then) waits again, with what
-        is left."""
+        newer look, or not read by it (strict: independent QA of RC10, opened there again, and
+        the news went to it there), it all waits (RC9: refused as it opened here, the news was
+        lost); one refused all the same as it opens (opened there again by then) waits again,
+        with what is left."""
         from .runtime import OpenElsewhereError, opened_elsewhere_error
 
         try:
-            await self.runtime.refuse_if_open_elsewhere(row, False)
+            await self.runtime.refuse_if_open_elsewhere(row, False, strict=True)
         except OpenElsewhereError:
             return
         news = json.loads(self.store.get(f"heldnews:{row['id']}") or "[]")
