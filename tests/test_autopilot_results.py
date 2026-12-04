@@ -1237,3 +1237,81 @@ async def test_the_open_page_hears_when_a_reason_kept_before_066_goes(tmp_path, 
     await settle(runtime)
     assert task not in reasons(runtime)
     assert heard.count("state") == 1, "its reason went: said once"
+
+
+def page_told(runtime):
+    """The state events sent since last asked, the open page reading the state once for them
+    (snapshot), as it does."""
+    heard: list[str] = []
+    publish = runtime.bus.publish
+
+    def listened(kind, data=None):
+        heard.append(kind)
+        publish(kind, data)
+
+    runtime.bus.publish = listened
+
+    def told() -> int:
+        count = heard.count("state")
+        heard.clear()
+        if count:
+            runtime.snapshot()
+        return count
+
+    return told
+
+
+@pytest.mark.parametrize("then", ["follow up", "accept, undo"])
+async def test_the_open_page_hears_of_a_result_judged_again(tmp_path, git_repo, then):
+    """RC11's independent QA (blocker, 2 stores): after a task's second result was judged too
+    (its reason sent to the open page with the whole state), the next Follow up sent nothing,
+    and the page showed that reason under the third result, never judged, until a reload: what
+    the page was last sent of it was noted only where a change was said (reason_moved), never
+    where the page read the state. It is noted as the page reads it now."""
+    _, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    actions = runtime.task_actions
+    assert reasons(runtime) == {task: LEFT}  # The open page has it.
+    told = page_told(runtime)
+    await actions.follow_up(task, "Also subtract negative numbers.")
+    await settle(runtime)
+    assert told() == 1, "the first result's reason went"
+    await call_tool(runtime, "report", info["session_id"], status="done",
+                    summary="Done. Negative numbers too.")  # fmt: skip
+    await settle(runtime)
+    assert told() == 0
+    await verified(runtime)  # Judged again: left again, said with the whole state.
+    assert told() >= 1
+    assert reasons(runtime) == {task: LEFT}
+    if then == "follow up":
+        await actions.follow_up(task, "And multiply.")
+        await settle(runtime)
+        assert told() == 1, "the second result's reason went"
+        assert task not in reasons(runtime)
+        return
+    actions.accept(task)
+    assert told() == 1, "accepted: its reason went"
+    actions.reopen(task, by="owner")
+    assert told() == 1, "it waits again, and so does its reason"
+    assert reasons(runtime) == {task: LEFT}
+
+
+async def test_a_reason_no_page_has_read_tells_no_page(tmp_path, git_repo):
+    """No page has read the state since the reasons were kept (as after a restart): a change
+    of what they say sends nothing (a page that opens reads it whole)."""
+    _, runtime, info = await left_for_you(tmp_path, git_repo)
+    task = info["task_id"]
+    runtime.autopilot.reasons_shown.clear()  # As after a restart, no page open since.
+    heard: list[str] = []
+    publish = runtime.bus.publish
+
+    def listened(kind, data=None):
+        heard.append(kind)
+        publish(kind, data)
+
+    runtime.bus.publish = listened
+    runtime.task_actions.publish(runtime.tasks.get(task))
+    await runtime.task_actions.follow_up(task, "Also subtract negative numbers.")
+    await settle(runtime)
+    assert heard.count("state") == 0, "no page had its reason"
+    assert task not in reasons(runtime)

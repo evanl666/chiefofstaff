@@ -18479,7 +18479,9 @@ async def round_left_reason_goes_with_its_result(runtime, browser, failures: lis
     along, said the older result's reason under it (“Not accepted for you: …”) until a reload:
     the reason is shown only while that result waits (Autopilot.says_why), which the page reads
     only with the whole state, and a task's change sent the task alone. It goes with its result
-    now; another result's reason stays, and Accept → Undo brings it back at once."""
+    now; another result's reason stays, and Accept → Undo brings it back at once. RC11's QA: a
+    result judged again, its reason sent with the whole state, stayed under the next one: no
+    more."""
     from autopilot_world import ticked
 
     store = runtime.store
@@ -18532,6 +18534,23 @@ async def round_left_reason_goes_with_its_result(runtime, browser, failures: lis
         await expect(kept.locator(".autopilot-why")).to_have_text(
             f"Not accepted for you: {left[other]}", timeout=10000
         )
+        # Judged again (RC11's QA): its newer result left with a reason too, sent with the
+        # whole state as a judgment's end sends it; followed up once more, it goes with it.
+        again = "Not accepted for you: its docstring isn't tested"
+        newer = autopilot.result_version(runtime.tasks.get(tasks[followed]))
+        store.set(f"autopilot:setaside:{tasks[followed]}",
+                  json.dumps({"why": again, "entry": "", "of": newer}))  # fmt: skip
+        runtime.publish_state()
+        await expect(row.locator(".autopilot-why")).to_have_text(again, timeout=10000)
+        await row.get_by_role("button", name="Follow up", exact=True).click()
+        await row.locator("textarea").fill("And a doctest for it.")
+        await row.get_by_role("button", name="Send", exact=True).click()
+        await until(lambda: runtime.tasks.get(tasks[followed])["status"] == "running", 10)
+        await call_tool(runtime, "report", workers[followed], status="done",
+                        summary="Doctest added for add().")  # fmt: skip
+        await settle(runtime)
+        await expect(row).to_contain_text("Doctest added", timeout=15000)
+        await expect(row.locator(".autopilot-why")).to_have_count(0, timeout=10000)
         assert not errors, errors
     finally:
         await context.close()

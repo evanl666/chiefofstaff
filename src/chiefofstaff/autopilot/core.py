@@ -243,7 +243,8 @@ class Autopilot(Answers, Results):
         # holds that were settled meanwhile (the owner answered): never judged on.
         self.judging_item = ""
         self.settled: set[str] = set()
-        # Whether why it left each result showed when last asked (reason_moved).
+        # What the page last read of why it left each result: shown or not (set_aside notes it,
+        # reason_moved compares and says a change).
         self.reasons_shown: dict[str, bool] = {}
         # The judge's last item, its spend not yet charged (once its turn ends: Answers.charge).
         self.uncharged: tuple[str, float] | None = None
@@ -539,11 +540,17 @@ class Autopilot(Answers, Results):
         result (`of`: the result it judged, Results.not_accepted; judged_of for one kept before
         0.1.66) while that result is its task's result to accept (in review, the same one:
         never an older result's on a newer); any other (a card's, a question's) as before."""
-        if "of" not in kept:
-            earlier = self.judged_of(item, kept)
-            return earlier is None or bool(earlier)
-        waiting = self.waiting(item)
-        return bool(waiting) and kept["of"] == waiting["version"]
+        shows = self.result_shows(item, kept)
+        return True if shows is None else shows
+
+    def result_shows(self, item: str, kept: dict) -> bool | None:
+        """says_why for why it left a result (None for a card's, a question's): one look at its
+        task, and for one kept before 0.1.66 at its entry and what it last tried (judged_of)."""
+        if "of" in kept:
+            waiting = self.waiting(item)
+            return bool(waiting) and kept["of"] == waiting["version"]
+        earlier = self.judged_of(item, kept)
+        return None if earlier is None else bool(earlier)
 
     def waiting(self, task_id: str) -> dict | None:
         """The result a task waits with for the owner's Accept (in review): which one, as
@@ -585,20 +592,37 @@ class Autopilot(Answers, Results):
         return tried
 
     def reason_moved(self, item: str) -> bool:
-        """Whether why it left a result (kept) says why otherwise than when last asked: a newer
-        result came (a follow-up's), or that result waits again (an Accept undone). The page
-        has the reasons only with the whole state (RC10 live R10-1: an older result's reason
-        stayed under a newer one until a reload). Only a result it kept a reason for is looked
-        up (one kept before 0.1.66 too: judged_of), and each change is said once."""
+        """Whether why it left a result says why otherwise than the page has it: a newer result
+        came (a follow-up's), or that result waits again (an Accept undone). The page has the
+        reasons only with the whole state (RC10 live R10-1: an older result's reason stayed
+        under a newer one until a reload), as it last read them (set_aside notes it: RC11's QA,
+        a result judged again kept its reason under the next). None read it: nothing to say. Only
+        a result it kept a reason for is looked up (one kept before 0.1.66 too: judged_of)."""
         value = self.store.get(f"autopilot:setaside:{item}")
-        kept = json.loads(value) if value else {}
-        if "of" not in kept and self.judged_of(item, kept) is None:
+        shows = self.result_shows(item, json.loads(value)) if value else None
+        if shows is None:
             self.reasons_shown.pop(item, None)
             return False
-        shows = self.says_why(item, kept)
-        moved = shows != self.reasons_shown.get(item, True)
-        self.reasons_shown[item] = shows
-        return moved
+        if self.reasons_shown.get(item, shows) == shows:
+            return False
+        self.reasons_shown[item] = shows  # Said: the page reads it so next.
+        return True
+
+    def set_aside(self) -> dict[str, str]:
+        """What it set aside, and why, as the page reads it (snapshot): a result's while it
+        waits for the owner's Accept (says_why), what the page has of each noted (reason_moved);
+        a card's, a question's as before."""
+        found: dict[str, str] = {}
+        shown: dict[str, bool] = {}
+        for item, value in self.store.items("autopilot:setaside:").items():
+            kept = json.loads(value)
+            shows = self.result_shows(item, kept)
+            if shows is not None:
+                shown[item] = shows
+            if shows is not False:
+                found[item] = kept.get("why", "")
+        self.reasons_shown = shown
+        return found
 
     # Chat commands.
 
@@ -944,9 +968,5 @@ class Autopilot(Answers, Results):
             "deciding": sorted(self.deciding),
             # What it set aside, and why (a line under its card in Needs you): a result's while
             # it waits for the owner's Accept (says_why).
-            "set_aside": {
-                key: kept.get("why", "")
-                for key, value in self.store.items("autopilot:setaside:").items()
-                if self.says_why(key, kept := json.loads(value))
-            },
+            "set_aside": self.set_aside(),
         }
