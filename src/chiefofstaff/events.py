@@ -223,6 +223,11 @@ NOTHING_TO_SAY = re.compile(
 )
 
 
+def flat(text: str) -> str:
+    """Its words, however spaced or broken into lines."""
+    return " ".join(text.split())
+
+
 # Copilot's tools that write files, by the argument naming the file.
 EDIT_TOOLS = {"edit", "str_replace", "str_replace_editor", "create", "write", "write_file"}
 # What str_replace_editor does that writes nothing.
@@ -630,6 +635,11 @@ class Events:
         if not stopped:
             state.after_abort = False  # A turn on what it was sent now: its steps are work again.
         content = getattr(event.data, "content", "") or ""
+        if row["role"] == ROUTER and not joined and not state.owner_turn:
+            # A turn of its own: what the one before said on the way and did not show (its end
+            # never seen: Copilot went on to a message it had queued) is that one's reply. A turn
+            # given again after a restart (owner_turn) goes on with it, to its reply.
+            self.unreplied(row)
         owner = from_owner(content) or state.owner_turn
         state.owner_turn = False
         state.event_turn = not owner
@@ -677,6 +687,11 @@ class Events:
             return
         # Said on the way to its next steps: narration, shown with the steps, not as an answer.
         narration = bool(getattr(data, "tool_requests", None))
+        if row["role"] == ROUTER and narration and self.states[row["id"]].owner_reply:
+            # In the owner's turn it may be their answer, written with the call that starts the
+            # worker they asked for too (ROUTER-PRETOOL-ANSWER): shown with its reply.
+            self.keep_on_the_way(row["id"], content)
+            return
         if row["role"] != WORKER and narration:
             return
         if row["role"] == WORKER:
@@ -688,10 +703,41 @@ class Events:
             # Results reach the owner through notify_owner; the closing remark is a footnote.
             self.runtime.add_message(row["id"], "assistant", content, {"internal": True})
         else:
+            if row["role"] == ROUTER:
+                content = self.reply_after(row["id"], content)
             meta = {"narration": True} if narration else None
             self.runtime.add_message(
                 row["id"], "assistant", content, meta, unread=row["role"] == ROUTER
             )
+
+    def keep_on_the_way(self, session_id: str, text: str):
+        """What the Router says on the way to its steps in the owner's turn: kept (once) until
+        its reply. In the store: a turn cut short by a restart and given again keeps it."""
+        kept = json.loads(self.store.get(f"narrated:{session_id}") or "[]")
+        if flat(text) not in {flat(said) for said in kept}:
+            self.store.set(f"narrated:{session_id}", json.dumps([*kept, text], ensure_ascii=False))
+
+    def reply_after(self, session_id: str, reply: str = "") -> str:
+        """The Router's reply in the owner's turn, after what it said on the way there that the
+        reply does not say again: one message. A reply that only says it has nothing to say,
+        or none: what it said on the way."""
+        kept = self.store.get(f"narrated:{session_id}")
+        if kept is None:
+            return reply
+        self.store.delete(f"narrated:{session_id}")
+        said, whole = json.loads(kept), flat(reply)
+        if not reply or NOTHING_TO_SAY.match(reply):
+            return "\n\n".join(said)
+        first = [text for text in said if flat(text) not in whole]
+        if first and whole in flat(" ".join(first)):
+            return "\n\n".join(first)  # Its reply says nothing it did not say on the way.
+        return "\n\n".join([*first, reply])
+
+    def unreplied(self, row: dict):
+        """The Router's turn is over with what it said on the way in the owner's turn not shown
+        (no reply after its steps; it failed): that is its reply."""
+        if text := self.reply_after(row["id"]):
+            self.runtime.add_message(row["id"], "assistant", text, unread=True)
 
     def turn_start(self, row: dict, event: Any):
         state = self.states[row["id"]]
@@ -1005,6 +1051,8 @@ class Events:
             return
         state.held = held
         state.busy = False
+        if row["role"] == ROUTER:
+            self.unreplied(row)
         self.delivery.handled(session_id)
         if row["role"] == ROUTER:
             self.delivery.offline_over(session_id)  # (Its model reached again, if it was not.)
@@ -1128,6 +1176,9 @@ class Events:
     def error(self, row: dict, event: Any):
         session_id = row["id"]
         message = (getattr(event.data, "message", "") or "The session failed.")[:2000]
+        if row["role"] == ROUTER and getattr(event.data, "error_type", "") != "hook":
+            # Its turn ends here (a hook's error ends none): what it said on the way first.
+            self.unreplied(row)
         if row["role"] == ROUTER and OFFLINE.search(message):
             sent = int(self.store.get(f"sent:{session_id}") or 0)
             if any(m["meta"].get("stopped") for m in self.store.prompts(session_id, after=sent)):

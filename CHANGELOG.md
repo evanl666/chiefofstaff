@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.68 (unreleased)
+
+- **The Router's answer shows when it also starts a worker.** Asked in one message for an answer
+  and some work ("tell me 6+9 in Chinese, then start a worker to fix calc.py"), the Router wrote
+  the answer as it started the worker, but only its line about the worker was shown. What it
+  says along the way now comes with its reply, once, also after a restart.
+
 ## 0.1.67 (2026-12-04)
 
 - **Chief of Staff opens again after a new install or an update.** opentelemetry-api 1.46.0,

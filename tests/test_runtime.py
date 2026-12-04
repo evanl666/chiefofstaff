@@ -543,6 +543,145 @@ async def test_a_router_turn_with_nothing_to_say_shows_nothing(harness):
                 if m["kind"] == "assistant"]  # fmt: skip
 
 
+# Live on 0.1.66, Claude and Codex at every version (ROUTER-PRETOOL-ANSWER): asked in one message
+# for a sum in Chinese and then a worker, the Router wrote the answer with its spawn_worker call
+# and a line naming the worker at the end. Only that line was kept: the owner never saw the
+# answer.
+ASKED_BOTH = "用中文告诉我 6+9 等于几，然后派一个 worker 修好 calc.py。"  # noqa: RUF001
+ANSWER = "6加9等于15。"
+STARTED = "已派一名新 worker 修复 calc.py；提交前会等你批准。"  # noqa: RUF001
+SPAWNING = [SimpleNamespace(name="spawn_worker")]
+
+
+def router_said(harness, before: int) -> list[tuple[str, dict]]:
+    """The Router's words in its chat after its first `before` messages, with their meta."""
+    return [(m["text"], m["meta"]) for m in harness.store.messages(harness.router_id)[before:]
+            if m["kind"] == "assistant"]  # fmt: skip
+
+
+async def test_the_router_answer_said_with_its_steps_reaches_the_owner_with_its_reply(harness):
+    """What it says on the way in the owner's turn comes with its reply: one message, what it
+    said first, read once."""
+    runtime = await harness.connect()
+    router = harness.session(harness.router_id)
+    before = len(harness.store.messages(harness.router_id))
+    unread = harness.store.session(harness.router_id)["unread"]
+    router.emit("user.message", content=said(ASKED_BOTH))
+    router.emit("assistant.message", content=ANSWER, tool_requests=SPAWNING)
+    await call_tool(runtime, "spawn_worker", harness.router_id, title="Fix calc.py",
+                    instructions="Make the failing addition test pass.")  # fmt: skip
+    router.emit("assistant.message", content=STARTED, tool_requests=None)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert router_said(harness, before) == [(f"{ANSWER}\n\n{STARTED}", {})]
+    assert harness.store.session(harness.router_id)["unread"] == unread + 1
+
+    # A message of theirs steered into the turn: what it says on the way after it too.
+    before = len(harness.store.messages(harness.router_id))
+    router.emit("user.message", content=said("6+9 用中文怎么说？"))  # noqa: RUF001
+    router.emit("assistant.message", content=ANSWER, tool_requests=SPAWNING)
+    router.emit("user.message", content=said("再派一个 worker 修 README。"),
+                delivery=SimpleNamespace(value="steering"))  # fmt: skip
+    router.emit("assistant.message", content="README 也交给一名 worker。", tool_requests=SPAWNING)
+    router.emit("assistant.message", content=STARTED, tool_requests=None)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert router_said(harness, before) == [
+        (f"{ANSWER}\n\nREADME 也交给一名 worker。\n\n{STARTED}", {})
+    ]
+
+
+async def test_the_router_answer_said_again_in_its_reply_is_shown_once(harness):
+    runtime = await harness.connect()
+    router = harness.session(harness.router_id)
+    for on_the_way, reply, shown in (
+        # Its reply says the answer again: the reply alone.
+        ([ANSWER], f"{ANSWER}\n{STARTED}", f"{ANSWER}\n{STARTED}"),
+        # Said twice on the way (two calls), and again in its reply spaced otherwise: the reply.
+        (["6加9\n等于15。"] * 2, f"6加9 等于15。{STARTED}", f"6加9 等于15。{STARTED}"),
+        # Said twice on the way, spaced otherwise: once, before its reply.
+        ([f"{ANSWER}\n\n…", f"{ANSWER} …"], STARTED, f"{ANSWER}\n\n…\n\n{STARTED}"),
+        # Its reply only says again the end of what it said on the way: that alone.
+        ([f"{ANSWER}{STARTED}"], STARTED, f"{ANSWER}{STARTED}"),
+    ):
+        before = len(harness.store.messages(harness.router_id))
+        router.emit("user.message", content=said(ASKED_BOTH))
+        for text in on_the_way:
+            router.emit("assistant.message", content=text, tool_requests=SPAWNING)
+        router.emit("assistant.message", content=reply, tool_requests=None)
+        router.emit("session.idle")
+        await settle(runtime)
+        assert router_said(harness, before) == [(shown, {})], (on_the_way, reply)
+
+
+async def test_a_router_turn_with_no_reply_after_its_steps_shows_what_it_said_on_the_way(
+    harness,
+):
+    runtime = await harness.connect()
+    router = harness.session(harness.router_id)
+    before = len(harness.store.messages(harness.router_id))
+    unread = harness.store.session(harness.router_id)["unread"]
+    router.emit("user.message", content=said(ASKED_BOTH))
+    router.emit("assistant.message", content=ANSWER, tool_requests=SPAWNING)
+    router.emit("assistant.message", content="worker 正在起来。", tool_requests=SPAWNING)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert router_said(harness, before) == [(f"{ANSWER}\n\nworker 正在起来。", {})]
+    assert harness.store.session(harness.router_id)["unread"] == unread + 1
+
+    # Its closing words only say it has nothing to say: what it said on the way is its reply.
+    before = len(harness.store.messages(harness.router_id))
+    router.emit("user.message", content=said("7+8 呢？"))  # noqa: RUF001
+    router.emit("assistant.message", content="7加8等于15。", tool_requests=SPAWNING)
+    router.emit("assistant.message", content="(quiet)", tool_requests=None)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert router_said(harness, before) == [("7加8等于15。", {})]
+
+    # Its turn failed after it: said before the error, once.
+    before = len(harness.store.messages(harness.router_id))
+    router.emit("user.message", content=said("8+8 呢？"))  # noqa: RUF001
+    router.emit("assistant.message", content="8加8等于16。", tool_requests=SPAWNING)
+    router.emit("session.error", message="Execution failed: invalid tool schema")
+    router.emit("session.idle")
+    await settle(runtime)
+    assert harness.kinds(harness.router_id)[before:] == [
+        ("assistant", "8加8等于16。"),
+        ("error", "Execution failed: invalid tool schema"),
+    ]
+
+
+async def test_what_the_router_says_on_the_way_in_a_turn_on_an_event_stays_unshown(harness):
+    """Its results reach the owner through notify_owner there: as before. The Slack session's
+    words on the way, in a turn on the owner's message too."""
+    runtime = await harness.connect()
+    router = harness.session(harness.router_id)
+    before = len(harness.store.messages(harness.router_id))
+    router.emit("user.message", content=env("worker:x", "report", "shipped", status="done"))
+    router.emit("assistant.message", content="Checking the report.", tool_requests=SPAWNING)
+    router.emit("assistant.message", content="Told the owner.", tool_requests=None)
+    router.emit("session.idle")
+    router.emit("user.message", content=env("worker:y", "report", "shipped", status="done"))
+    router.emit("assistant.message", content="Passing it on.", tool_requests=SPAWNING)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert router_said(harness, before) == [("Told the owner.", {"internal": True})]
+    harness.store.create_session("slack-1", "slack", "Slack", "idle", cwd="/tmp")
+    for kind, data in (
+        ("user.message", {"content": said("Reply to Bob: on it.")}),
+        ("assistant.message", {"content": "Drafting it.", "tool_requests": SPAWNING}),
+        ("assistant.message", {"content": "Drafted it.", "tool_requests": None}),
+        ("session.idle", {}),
+    ):
+        event = SimpleNamespace(type=SimpleNamespace(value=kind), data=SimpleNamespace(**data))
+        runtime.events.handle_event("slack-1", event)
+    await settle(runtime)
+    assert [m["text"] for m in harness.store.messages("slack-1") if m["kind"] == "assistant"] == [
+        "Drafted it."
+    ]
+    assert not harness.store.keys("narrated:")
+
+
 async def test_a_batch_of_slack_messages_says_how_many_and_is_cut_at_a_word(harness):
     """Bug bash 6 (T10): a 5-message batch was cut mid-word at 2,000 characters, and its chat
     line showed only the first message."""

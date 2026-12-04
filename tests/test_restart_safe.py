@@ -228,6 +228,37 @@ async def test_what_the_agent_finished_before_the_stop_was_seen_is_not_given_aga
         await runtime.stop()
 
 
+async def test_what_the_router_said_on_the_way_before_a_restart_comes_with_its_reply(harness):
+    """ROUTER-PRETOOL-ANSWER: the answer it wrote with a tool call in the owner's turn, then a
+    restart mid-turn: the turn given again goes on from there, and its reply has the answer."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    asked = "用中文告诉我 6+9 等于几，然后派一个 worker 修好 calc.py。"  # noqa: RUF001
+    await runtime.owner_send(router, asked)
+    session = harness.session(router)
+    session.emit("user.message", content=session.raw_sent[-1])
+    session.emit("assistant.message", content="6加9等于15。",
+                 tool_requests=[SimpleNamespace(name="spawn_worker")])  # fmt: skip
+    await runtime.stop()
+    again = Harness(harness.store.directory, client=harness.client)
+    runtime = again.runtime
+    runtime.mark_resuming()
+    try:
+        await again.connect()
+        await settle(runtime)
+        resumed = again.session(router)
+        assert given(asked, resumed.sent) == 2, "given again"
+        resumed.emit("user.message", content=resumed.raw_sent[-1])
+        resumed.emit("assistant.message", content="已派一名新 worker 修复 calc.py。",
+                     tool_requests=None)  # fmt: skip
+        resumed.emit("session.idle")
+        await settle(runtime)
+        replies = [m["text"] for m in again.store.messages(router) if m["kind"] == "assistant"]
+        assert replies[-1:] == ["6加9等于15。\n\n已派一名新 worker 修复 calc.py。"]
+    finally:
+        await runtime.stop()
+
+
 def test_what_an_agents_record_counts_as_finished():
     """A final answer after the message, in a turn that ended: Codex's says so (`final`);
     Copilot's and Claude's ask for no tool. Not a subagent's within the turn, nor one after
