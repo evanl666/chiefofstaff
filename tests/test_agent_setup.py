@@ -2164,6 +2164,55 @@ async def test_copilot_too_old_to_start_starts_by_itself_once_updated(
         await runtime.stop()
 
 
+async def test_the_updated_copilot_starts_once_though_recovery_looks_as_it_starts(
+    tmp_path, monkeypatch, quick
+):
+    """Recovery's step, taken just as the update's start of the new Copilot has let go of the
+    old one (none running, its lock not taken yet), waits for that start: the new Copilot
+    starts once. It started twice, the second ending the first as an orphan (3 starts in the
+    test above on a slow CI runner)."""
+    from chiefofstaff import backend as backend_module
+
+    copilot_too_old_to_start(tmp_path / "bin", monkeypatch)
+    monkeypatch.setenv("FAKE_COPILOT_SIGNED_OUT", "1")
+    # Recovery never steps by itself here: its one step is taken below, at that moment.
+    monkeypatch.setattr(runtime_module, "RECONNECT_DELAY", 3600.0)
+    monkeypatch.setattr(runtime_module, "COPILOT_RETRY", 3600.0)
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    runtime.backend_factory = lambda settings: backend_module.copilot_backend("copilot")
+    letting_go, go = asyncio.Event(), asyncio.Event()
+
+    def starts() -> int:
+        path = tmp_path / "bin" / "starts"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    try:
+        await runtime.reconnect()
+        assert starts() == 1 and runtime.copilot_starting, "too old: it did not start"
+        old = runtime.backend
+        stop = old.stop
+
+        async def held_stop():
+            letting_go.set()
+            await go.wait()
+            return await stop()
+
+        monkeypatch.setattr(old, "stop", held_stop)
+        await runtime.setups.update("copilot")
+        await asyncio.wait_for(letting_go.wait(), 30)
+        assert runtime.backend is None and not runtime.connect_lock.locked()
+        await runtime.recover_step()  # (As its timer would, now.)
+        go.set()
+        await until(lambda: runtime.setups.view()["copilot"]["state"] != "running", 30)
+        assert runtime.setups.view()["copilot"]["state"] == "done"
+        assert runtime.status["error"] == "Copilot is not signed in."
+        assert starts() == 2, "the new one started once"
+    finally:
+        go.set()
+        await runtime.stop()
+
+
 async def test_codex_older_than_tested_is_updated_and_a_failed_update_says_why_once(
     tmp_path, codex_installed, monkeypatch, quick
 ):

@@ -30,6 +30,10 @@
   reloaded the page, while the run you picked there went until the new one. A time that had
   passed since Home opened stayed too: *Until 9:00 AM* for a run until tomorrow 9:00 AM. The
   menu now works out its time when you open it.
+- **Copilot starts once after Update or Retry.** While Copilot can't run, Chief of Staff tries
+  it again by itself, every few seconds at first. When that came at the very moment Update (of a
+  Copilot too old to start), *Retry* or *Reconnect* started Copilot, a second Copilot started
+  and ended the first. Chief of Staff now waits for the start under way: Copilot starts once.
 - **Cards in a chat have a little more room.** A card such as the *Daily summary* sat closer to
   the line above it than lines sit to the messages around them. Cards now have even spacing
   above and below, in the Router's chat and in workers' chats.

@@ -1679,6 +1679,31 @@ async def test_a_message_sent_while_copilot_reconnects_to_its_fallback_goes_out(
         await runtime.stop()
 
 
+async def test_a_reconnect_cancelled_as_it_lets_go_holds_no_recovery_back(harness, monkeypatch):
+    """A reconnect cancelled while it lets go of the connection before (its connect never ran)
+    leaves no connect under way: recovery's next step, which waits for one, connects."""
+    runtime = await harness.connect()
+    letting_go = asyncio.Event()
+    stop = harness.client.stop
+
+    async def held_stop():
+        letting_go.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(harness.client, "stop", held_stop)
+    try:
+        reconnecting = asyncio.ensure_future(runtime.reconnect())
+        await asyncio.wait_for(letting_go.wait(), 10)
+        reconnecting.cancel()
+        await asyncio.gather(reconnecting, return_exceptions=True)
+        assert not runtime.ready()
+        monkeypatch.setattr(harness.client, "stop", stop)
+        await runtime.recover_step()
+        assert runtime.ready(), "connected again"
+    finally:
+        await runtime.stop()
+
+
 def fake_copilot(path: Path, version: str, protocol: int) -> str:
     """A stand-in Copilot CLI (tests/fake_copilot.py) at `path`: this version, this protocol."""
     path.parent.mkdir(parents=True, exist_ok=True)

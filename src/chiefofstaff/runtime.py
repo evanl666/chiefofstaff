@@ -1982,10 +1982,16 @@ class Runtime:
 
     async def reconnect(self):
         if not (self.connecting and not self.connecting.done()):
-            # From now: what is sent to a session meanwhile waits for it (until_connected).
+            # From now: what is sent to a session meanwhile waits for it (until_connected), and
+            # recovery takes no step of its own (recover_step).
             self.connecting = asyncio.get_running_loop().create_future()
-        await self.disconnect()
-        await self.connect()
+        connecting = self.connecting
+        try:
+            await self.disconnect()
+            await self.connect()
+        finally:
+            if not connecting.done():  # (Its disconnect failed or was cut short: none waits.)
+                connecting.set_result(None)
 
     # Backends: Copilot's, and other coding agents' beside it (none ships yet). Each has its own
     # connections, and its sessions' handles, turns, commands and recovery are its own.
@@ -4449,9 +4455,11 @@ class Runtime:
         Copilot stopped or a start failed, and while it waits for an agent once one may run it
         (agent_found) or Claude's setup ended (to say how). Running without Copilot that is on:
         Copilot started again (restart_copilot). One step at a time; none while a connect goes
-        on (its outcome decides)."""
+        on, connecting again's from when it lets go of the connection before (its outcome
+        decides: Copilot not running meanwhile is no reason to start another)."""
         async with self.recover_lock:
-            if self.stopping or self.connect_lock.locked():
+            pending = self.connecting
+            if self.stopping or self.connect_lock.locked() or (pending and not pending.done()):
                 return
             if not self.ready():
                 if self.status.get("waits"):
