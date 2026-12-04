@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.66 (2026-12-03)
+## 0.1.66 (2026-12-04)
 
 - **New Codex and Claude Code releases no longer lock you out.** Codex 0.168.0 and later (npm's
   newest was 0.173.0) were refused for *Ask first* by their version number alone, even when
