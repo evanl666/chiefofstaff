@@ -1161,9 +1161,11 @@ and the sidebar *Autopilot until 6:00 PM*.
   that can't run offline wait for you (*Couldn't verify offline: it waits for you*); uv before
   0.9.29 crashes in the macOS sandbox, and its card says so (*Couldn't verify: uv 0.9.21 crashes
   in the sandbox; uv 0.9.29 or newer fixes it*). That run happens in GitHub Copilot's sandbox:
-  where Copilot isn't set up (Claude Code or Codex alone), Autopilot accepts no result. Each one
-  waits for you (*Autopilot checks results offline in GitHub Copilot's sandbox, which isn't set
-  up here: it waits for you*), and Settings → Autopilot says so; it still answers cards for you.
+  where Copilot isn't set up (turned off, as with Claude Code or Codex alone, not installed or
+  signed out), Autopilot accepts no result. Each one waits for you (*Autopilot checks results
+  offline in GitHub Copilot's sandbox, which isn't set up here: it waits for you*), and Settings
+  → Autopilot says so; it still answers cards for you. While Copilot is starting or can't
+  start, results wait with *Couldn't verify offline*.
   On a new Copilot version it
   waits for that version's safety check first. *Done when* criteria about how the work is kept,
   such as *Test files are unchanged*, *The fix is committed on its branch*, *started from

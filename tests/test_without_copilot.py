@@ -741,3 +741,68 @@ async def test_a_native_only_install_says_why_autopilot_leaves_its_results_for_y
         assert runtime.snapshot()["sandbox"]["copilot"] is False
     finally:
         await runtime.stop()
+
+
+# Independent QA (RC9, signed-out-agent-lifecycle): Copilot the only agent, installed but signed
+# out. Its backend started and stays (connect raises no_agent before drop_copilot), and
+# Autopilot's offline check took that for a Copilot it could run in: sandbox.copilot true, no
+# note in Settings, and refusal went on to a probe that had passed before (eligible). Signed out
+# is "isn't set up here" (NO_COPILOT); a kept backend with any other problem is OFFLINE, never
+# eligible; signed in again, eligible again.
+
+
+async def signed_out_alone(tmp_path):
+    harness = Harness(tmp_path / "data")
+    await (await harness.connect()).stop()
+    client = SignedOut()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    assert runtime.status["error"] == "Copilot is not signed in."
+    assert runtime.backend is not None, "its CLI runs, signed out"
+    runtime.sandbox_host = True
+
+    async def passed_before():
+        return ""  # Its sandbox's check passed for this Copilot version (cached).
+
+    runtime.shepherd.probe_refusal = passed_before
+    return client, runtime
+
+
+async def test_a_signed_out_sole_copilot_isnt_set_up_for_autopilots_checks(tmp_path):
+    from chiefofstaff.autopilot import verify
+
+    _, runtime = await signed_out_alone(tmp_path)
+    try:
+        assert runtime.snapshot()["sandbox"]["copilot"] is False
+        assert await verify.refusal(runtime) == verify.NO_COPILOT
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "problem", ["Copilot CLI exited with code 1.", runtime_module.COPILOT_STARTING]
+)
+async def test_a_kept_copilot_that_cant_start_is_never_eligible(tmp_path, problem):
+    from chiefofstaff.autopilot import verify
+
+    _, runtime = await signed_out_alone(tmp_path)
+    try:
+        runtime.copilot_problem = problem
+        assert await verify.refusal(runtime) == verify.OFFLINE
+    finally:
+        await runtime.stop()
+
+
+async def test_a_copilot_signed_in_again_is_eligible_again(tmp_path):
+    from chiefofstaff.autopilot import verify
+
+    client, runtime = await signed_out_alone(tmp_path)
+    try:
+        client.signed_in = True
+        await runtime.recover_now()
+        await settle(runtime)
+        assert runtime.copilot_ready() and runtime.copilot_problem == ""
+        assert runtime.snapshot()["sandbox"]["copilot"] is True
+        assert await verify.refusal(runtime) == ""
+    finally:
+        await runtime.stop()

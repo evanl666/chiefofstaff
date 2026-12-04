@@ -551,11 +551,10 @@ async def run_offline(
 
 
 def no_copilot(runtime: Runtime) -> bool:
-    """No Copilot on this install for its offline run: turned off (an install with Claude or
-    Codex alone has it off from its first start), or on but not installed or not signed in. One
-    only starting, or briefly unable to run, is not this (OFFLINE)."""
-    if runtime.backend is not None:
-        return False
+    """No Copilot on this install for its offline run, as Copilot's own status says it: turned
+    off (an install with Claude or Codex alone has it off from its first start), or on but not
+    installed or not signed in, its backend kept or not (QA RC9: Copilot alone and signed out
+    keeps the one it started). One only starting, or unable to start, is not this (OFFLINE)."""
     if not agents.copilot_on(runtime.store):
         return True
     return runtime.copilot_status(True)["status"] in agents.HELD
@@ -563,12 +562,13 @@ def no_copilot(runtime: Runtime) -> bool:
 
 async def refusal(runtime: Runtime) -> str:
     """Why nothing can be verified offline here ("" when it can): an OS sandbox with no
-    network, Copilot's (NO_COPILOT without it), whose check passed for this Copilot version."""
+    network, Copilot's (NO_COPILOT without it), whose check passed for this Copilot version. A
+    backend kept while Copilot has a problem (starting, or one it couldn't start) is none."""
     if not runtime.sandbox_host:
         return OFFLINE
     if no_copilot(runtime):
         return NO_COPILOT
-    if not (runtime.backend and runtime.backend.capabilities.sandbox):
+    if runtime.copilot_problem or not (runtime.backend and runtime.backend.capabilities.sandbox):
         return OFFLINE
     from ..shepherd import PROBING
 
