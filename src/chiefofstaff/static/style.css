@@ -1387,6 +1387,11 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .event.opens .line { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; padding: 0; background: none; color: inherit; font-weight: inherit; text-align: left; border-radius: 6px; }
 .event.opens .line:not(:disabled):hover { opacity: 1; }
 .event + .event { margin-top: -8px; }
+/* A boxed card gets more room than a line or words do: its border is its edge, while their text
+   has room inside its box. A Daily summary sat cramped under the line before it (owner, 0.1.67).
+   Two cards in a row share one margin; a worker's tab (its reports alone) keeps a list's gap. */
+#timeline:not([data-tab]) > .card { margin-block: 6px; }
+#timeline:not([data-tab]) > .card + .card { margin-top: 0; }
 /* What happened, as the dots elsewhere say it: a ring started, green done, amber needs you. */
 .event .mark { width: 16px; flex: none; text-align: center; color: var(--muted); font-weight: 600; line-height: 1; }
 .event.started .mark::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--muted); }

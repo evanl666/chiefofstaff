@@ -6775,7 +6775,8 @@ async def main():
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
-                          round_artifact_table, round_copilot_terminal):  # fmt: skip
+                          round_artifact_table, round_copilot_terminal,
+                          round_timeline_rhythm):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -6784,6 +6785,171 @@ async def main():
         if failures:
             raise AssertionError(f"browser errors: {failures}")
     print("UI EDGE CASES PASSED")
+
+
+RHYTHM_GLYPHS = """(node, which) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    const rect = which === "first" ? rects[0] : rects[rects.length - 1];
+    return { top: rect.top, bottom: rect.bottom };
+}"""
+RHYTHM_BOX = (
+    "n => { const r = n.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }"
+)
+# The owner's Router chat (0.1.67), in Chinese: its words in three paragraphs, a worker's
+# result, the Daily summary; and a worker's own chat.
+RHYTHM_SAID = (
+    "好的，我已经把周末采购清单交给负责规划周末的工作者。它会先核对冰箱里还剩什么，再按超市的"  # noqa: RUF001
+    "分区整理，这样你周六早上就能照着顺序买。\n\n"  # noqa: RUF001
+    "清单会分成必买和可选两部分：必买的是这周菜谱里要用的食材，可选的是零食和饮料。它会参考上周"  # noqa: RUF001
+    "的小票估算价格，超出预算的部分单独标出来，方便你决定。\n\n"  # noqa: RUF001
+    "如果周日聚餐还要加东西，直接告诉我人数和菜式，我会让它一起放进清单，整理好后在这里告诉你。"  # noqa: RUF001
+)
+RHYTHM_RESULT = "周末采购清单整理好了：必买 18 项，可选 6 项，预计 420 元。"  # noqa: RUF001
+RHYTHM_SUMMARY = (
+    "Daily summary\n昨天完成 3 项任务，今天有 2 项等你确认：周末采购清单已经整理好，"  # noqa: RUF001
+    "机票比价等你选航班。"
+)
+RHYTHM_WORKER = (
+    "我先核对了冰箱里的食材，再按超市分区排好了顺序。",  # noqa: RUF001
+    "清单已经发给你了，有需要再告诉我。",  # noqa: RUF001
+)
+
+
+async def round_timeline_rhythm(runtime, browser, failures: list[str]):
+    """The owner's screenshot (0.1.67): in the Router's chat, a Daily summary card sat cramped
+    under the line before it (“✓ … finished · View · Share…”), closer than that line sat under
+    the Router's words: the space around a boxed card read tighter than the rest. Measured as
+    the eye sees it (text to text, text to a card's border), a card has at least the room a
+    line has under words, and not much more; in a worker's chat too, with its Reports tab (its
+    cards alone) as close as before; light and dark, 1280 and 390, nothing wider than the
+    page."""
+    router = runtime.store.get("router_id")
+    title = "整理周末采购清单"
+    worker = await fresh_started(runtime, title)
+    task = runtime.tasks.current(worker)["id"]
+    # The owner's ask: the Router's routing line after it stands alone (not folded with the
+    # worker's start).
+    runtime.add_message(router, "owner", "帮我整理一下周末的采购清单")
+    runtime.add_message(router, "notice", f"New task “{title}” for the worker of “规划周末”",
+                        {"session_id": worker, "task_id": task})  # fmt: skip
+    runtime.add_message(router, "assistant", RHYTHM_SAID)
+    await call_tool(runtime, "report", worker, status="done", summary=RHYTHM_RESULT)
+    await settle(runtime)
+    runtime.add_message(router, "update", RHYTHM_SUMMARY, {"digest": True})
+    after = "机票比价"
+    runtime.add_message(router, "notice", f"New task “{after}” for the worker of “规划周末”",
+                        {"session_id": worker, "task_id": task})  # fmt: skip
+    # A worker's chat: its words, a notice (a line across), its report as a card, its words.
+    runtime.add_message(worker, "assistant", RHYTHM_WORKER[0])
+    runtime.add_message(worker, "notice", f"Continued “{title}”",
+                        {"session_id": worker, "task_id": task})  # fmt: skip
+    runtime.add_message(
+        worker, "report", "必买 18 项 可选 6 项", {"status": "done", "task_id": task}
+    )
+    runtime.add_message(worker, "assistant", RHYTHM_WORKER[1])
+    # Two cards in a row: one margin between them, not two.
+    runtime.add_message(worker, "report", "第二份报告", {"status": "progress", "task_id": task})
+    runtime.add_message(worker, "update", "一条更新")
+
+    async def glyphs(node, which):
+        return await node.evaluate(RHYTHM_GLYPHS, which)
+
+    async def edge(node):
+        return await node.evaluate(RHYTHM_BOX)
+
+    async def shoot(page, name: str, first, last):
+        box = await page.locator("#timeline").bounding_box()
+        assert box
+        top, bottom = (await edge(first))["top"], (await edge(last))["bottom"]
+        await page.screenshot(
+            path=SHOTS / f"timeline-rhythm-{name}.png",
+            clip={"x": box["x"] - 8, "y": top - 12, "width": box["width"] + 16,
+                  "height": bottom - top + 24},
+        )  # fmt: skip
+
+    found = {}
+    for scheme, width in (("light", 1280), ("dark", 1280), ("light", 390), ("dark", 390)):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 1000}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=chat]").click()
+        timeline = page.locator("#timeline")
+        started = timeline.locator(":scope > .event", has_text=f"New task “{title}”").last
+        said = timeline.locator(":scope > .msg.agent", has_text="周末采购清单交给").last
+        finished = timeline.locator(":scope > .event", has_text="周末采购清单整理好了").last
+        summary = timeline.locator(":scope > .card.update", has_text="Daily summary").last
+        later = timeline.locator(":scope > .event", has_text=f"New task “{after}”").last
+        await expect(later).to_be_visible(timeout=15000)
+        await later.scroll_into_view_if_needed()
+        await page.wait_for_timeout(300)
+        await shoot(page, f"router-{scheme}-{width}", started, later)
+        lines = {key: node.locator(".what").first for key, node in
+                 (("started", started), ("finished", finished), ("later", later))}  # fmt: skip
+        gaps = {
+            "line → words": (await glyphs(said.locator("p").first, "first"))["top"]
+            - (await glyphs(lines["started"], "last"))["bottom"],
+            "words → line": (await glyphs(lines["finished"], "first"))["top"]
+            - (await glyphs(said.locator("p").last, "last"))["bottom"],
+            "line → card": (await edge(summary))["top"]
+            - (await glyphs(lines["finished"], "last"))["bottom"],
+            "card → line": (await glyphs(lines["later"], "first"))["top"]
+            - (await edge(summary))["bottom"],
+        }
+        found[f"router {scheme} {width}"] = {name: round(gap, 1) for name, gap in gaps.items()}
+        wide = await page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+        assert not wide, f"wider than the page ({scheme}, {width})"
+        # A worker's chat.
+        await page.evaluate(
+            f"import('/static/session.js').then((m) => m.select({json.dumps(worker)}))"
+        )
+        own = timeline.locator(":scope > .msg.agent", has_text="我先核对了冰箱里的食材").last
+        line = timeline.locator(":scope > .line.notice", has_text=f"Continued “{title}”").last
+        report = timeline.locator(":scope > .card.report", has_text="必买 18 项").last
+        last = timeline.locator(":scope > .msg.agent", has_text="清单已经发给你了").last
+        second = timeline.locator(":scope > .card.report", has_text="第二份报告").last
+        then = timeline.locator(":scope > .card.update", has_text="一条更新").last
+        await expect(then).to_be_visible(timeout=15000)
+        await then.scroll_into_view_if_needed()
+        await page.wait_for_timeout(300)
+        await shoot(page, f"worker-{scheme}-{width}", own, then)
+        what = line.locator("span").first
+        gaps = {
+            "words → line": (await glyphs(what, "first"))["top"]
+            - (await glyphs(own, "last"))["bottom"],
+            "line → card": (await edge(report))["top"] - (await glyphs(what, "last"))["bottom"],
+            "card → words": (await glyphs(last, "first"))["top"] - (await edge(report))["bottom"],
+            "card → card": (await edge(then))["top"] - (await edge(second))["bottom"],
+        }
+        found[f"worker {scheme} {width}"] = {name: round(gap, 1) for name, gap in gaps.items()}
+        wide = await page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+        assert not wide, f"wider than the page ({scheme}, {width})"
+        # Its Reports tab lists its reports alone, the rest of its chat hidden between them: as
+        # close as cards in a list are, as before.
+        await page.locator("#worker-tabs [role=tab][data-tab=reports]").click()
+        await expect(last).to_be_hidden()
+        await shoot(page, f"reports-{scheme}-{width}", report, second)
+        gap = (await edge(second))["top"] - (await edge(report))["bottom"]
+        found[f"reports {scheme} {width}"] = {"card → card": round(gap, 1)}
+        assert not errors, errors
+        await context.close()
+    log(f"timeline rhythm: {json.dumps(found, ensure_ascii=False)}")
+    for where, gaps in found.items():
+        if where.startswith("reports"):
+            assert abs(gaps["card → card"] - 12) <= 0.5, (where, gaps)
+            continue
+        under = gaps["words → line"]
+        for name in ("line → card", "card → line", "card → words"):
+            if name in gaps:
+                assert under - 0.5 <= gaps[name] <= under + 8, (where, name, gaps)
+        assert 12 <= gaps.get("card → card", 12) <= 18.5, (where, gaps)
 
 
 async def round_first_run(runtime, browser, failures: list[str]):

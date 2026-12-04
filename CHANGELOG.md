@@ -16,6 +16,9 @@
   reloaded the page, while the run you picked there went until the new one. A time that had
   passed since Home opened stayed too: *Until 9:00 AM* for a run until tomorrow 9:00 AM. The
   menu now works out its time when you open it.
+- **Cards in a chat have a little more room.** A card such as the *Daily summary* sat closer to
+  the line above it than lines sit to the messages around them. Cards now have even spacing
+  above and below, in the Router's chat and in workers' chats.
 
 ## 0.1.67 (2026-12-04)
 
