@@ -651,6 +651,59 @@ async def test_a_router_turn_with_no_reply_after_its_steps_shows_what_it_said_on
     ]
 
 
+# 0.1.68 QA. R68-1: a reply that started as one saying nothing to say ("Quiet mode…", "Nothing
+# to do: …") gave way to what the Router said on the way, and was lost. R68-2: what it said on
+# the way, or its reply, was taken for said again when it was only inside a word of the other
+# ("red" in "configured").
+KEPT_WHOLE = {
+    "quiet-mode-reply": (["Looking up the roster."],
+                         "Quiet mode preserves audio. Existing worker: Sky fixture.",
+                         "Looking up the roster.\n\nQuiet mode preserves audio. Existing worker: "
+                         "Sky fixture."),
+    "nothing-to-do-reply": (["Checking the PR."], "Nothing to do: PR #12 already merged.",
+                            "Checking the PR.\n\nNothing to do: PR #12 already merged."),
+    # Nothing but that it has nothing to say: what it said on the way.
+    "quiet-only": (["Answered first."], "Quiet.", "Answered first."),
+    "nothing-more-to-route-only": (["Answered first."], "Nothing more to route.",
+                                   "Answered first."),
+    "no-further-action-only": (["Answered first."], "No further action needed.",
+                               "Answered first."),
+    # Inside a word of the other is not said again, either way.
+    "on-the-way-inside-a-word": (["red"], "I configured the worker.",
+                                 "red\n\nI configured the worker."),
+    "reply-inside-a-word": (["I configured the worker."], "red",
+                            "I configured the worker.\n\nred"),
+    # Said again as whole words: once. Live (Codex 0.174.0): a checksum before a status read,
+    # then the note that has it.
+    "checksum-said-again": (["Checksum: 130."],
+                            "Checksum: 130.\n\nTRAY-23C6 is ready for review. Only calc.py "
+                            "changed.",
+                            "Checksum: 130.\n\nTRAY-23C6 is ready for review. Only calc.py "
+                            "changed."),
+    "chinese-said-again": (["答案是42。"], "答案是42。已派出 worker。",
+                           "答案是42。已派出 worker。"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("shape", KEPT_WHOLE)
+async def test_the_router_reply_and_what_it_said_on_the_way_are_kept_whole(harness, shape):
+    """A reply gives way to what the Router said on the way only when it says nothing but that
+    it has nothing to say; a piece of either is said again by the other only as whole words
+    where its edge is a letter or digit (Chinese, or a stop, wherever it is)."""
+    on_the_way, reply, shown = KEPT_WHOLE[shape]
+    runtime = await harness.connect()
+    router = harness.session(harness.router_id)
+    before = len(harness.store.messages(harness.router_id))
+    router.emit("user.message", content=said("Tell me, then start one worker."))
+    for text in on_the_way:
+        router.emit("assistant.message", content=text, tool_requests=SPAWNING)
+    router.emit("assistant.message", content=reply, tool_requests=None)
+    router.emit("session.idle")
+    await settle(runtime)
+    assert router_said(harness, before) == [(shown, {})]
+    assert not harness.store.keys("narrated:")
+
+
 async def test_what_the_router_says_on_the_way_in_a_turn_on_an_event_stays_unshown(harness):
     """Its results reach the owner through notify_owner there: as before. The Slack session's
     words on the way, in a turn on the owner's message too."""

@@ -214,18 +214,45 @@ EFFORT_REFUSED = re.compile(r"effort\b[^.\n]{0,40}\bnot supported", re.IGNORECAS
 # A turn's failure about an MCP server's sign-in (that server's, not its agent's).
 MCP_SAID = re.compile(r"\bMCP\b", re.IGNORECASE)
 ROUTER_CONTEXT = int(os.environ.get("CHIEFOFSTAFF_ROUTER_CONTEXT", "150000"))
+NOTHING_TO_SAY_WORDS = (
+    r"(?:quiet|nothing (?:more |else |further |new )?(?:to (?:route|do|add|report|say|tell|"
+    r"act on)|needed)|no (?:further |other )?(?:action|reply) (?:is )?(?:needed|required))"
+)
 # The Router's closing words in a turn without the owner that only say it has nothing to say
 # ("(quiet)", as its prompt asks, or "Nothing more to route: …"): not shown to the owner.
-NOTHING_TO_SAY = re.compile(
-    r"^\W*(?:quiet|nothing (?:more |else |further |new )?(?:to (?:route|do|add|report|say|tell|"
-    r"act on)|needed)|no (?:further |other )?(?:action|reply) (?:is )?(?:needed|required))\b",
-    re.IGNORECASE,
-)
+NOTHING_TO_SAY = re.compile(rf"^\W*{NOTHING_TO_SAY_WORDS}\b", re.IGNORECASE)
+# A reply in the owner's turn that says only that ("(quiet)", "Nothing more to route."), and
+# nothing more: one with more words is a reply, whatever its first ones (0.1.68 QA R68-1:
+# "Quiet mode preserves audio…" gave way to what the Router said on the way, and was lost).
+ONLY_NOTHING_TO_SAY = re.compile(rf"^\W*{NOTHING_TO_SAY_WORDS}\W*$", re.IGNORECASE)
+# Letters of scripts written without spaces between words (Chinese, Japanese): no word's edge.
+UNSPACED = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]")
 
 
 def flat(text: str) -> str:
     """Its words, however spaced or broken into lines."""
     return " ".join(text.split())
+
+
+def wordy(char: str) -> bool:
+    """A letter or digit of a script with spaces between its words: part of a word."""
+    return char.isalnum() and not UNSPACED.match(char)
+
+
+def says_again(piece: str, text: str) -> bool:
+    """Whether `text` says `piece` again, however spaced: as whole words where the piece starts
+    or ends with a letter or digit (0.1.68 QA R68-2: "red" is not said in "configured", nor 15
+    in 2015); a Chinese piece, or one that ends with a stop, wherever it is."""
+    piece, text = flat(piece), flat(text)
+    at = text.find(piece)
+    while piece and at >= 0:
+        end = at + len(piece)
+        if not (wordy(piece[0]) and at and wordy(text[at - 1])) and not (
+            wordy(piece[-1]) and end < len(text) and wordy(text[end])
+        ):
+            return True
+        at = text.find(piece, at + 1)
+    return not piece
 
 
 # Copilot's tools that write files, by the argument naming the file.
@@ -725,11 +752,11 @@ class Events:
         if kept is None:
             return reply
         self.store.delete(f"narrated:{session_id}")
-        said, whole = json.loads(kept), flat(reply)
-        if not reply or NOTHING_TO_SAY.match(reply):
+        said = json.loads(kept)
+        if not reply or ONLY_NOTHING_TO_SAY.match(flat(reply)):
             return "\n\n".join(said)
-        first = [text for text in said if flat(text) not in whole]
-        if first and whole in flat(" ".join(first)):
+        first = [text for text in said if not says_again(text, reply)]
+        if first and says_again(reply, " ".join(first)):
             return "\n\n".join(first)  # Its reply says nothing it did not say on the way.
         return "\n\n".join([*first, reply])
 
