@@ -4,7 +4,7 @@ import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, rememberKey, star
 import { byId, connectEvents, current, HOME, loadModels, loadState, markRead, othersOn, routerId, state, viewedId } from "./state.js";
 import { externalItem, bindSidebarToggle, loadExternal } from "./sidebar.js";
 import { agentModels, answerSending, appendMessages, chatAnchor, dropSending, followAnchor, forgetUnsent, noteUnsent, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending, unsentFor } from "./session.js";
-import { closeMentions, mention, onComposerInput, onMentionKey, pickTyped, routerSide, setAgent, setRecipient } from "./mention.js";
+import { closeMentions, mention, onComposerInput, onMentionKey, pickTyped, refusedOnHome, routerSide, setAgent, setRecipient } from "./mention.js";
 import { openFile } from "./files.js";
 import { waitsForCopilot } from "./agentpick.js";
 import { scheduleHome, showHomeTab } from "./inbox.js";
@@ -17,6 +17,7 @@ import { watchFocus } from "./agentsetup.js";
 import { confirmSave, leaveOut, linkAlone, noteLink, offlineCandidate, openSharedLink, withCardBody } from "./share.js";
 import { isTeamView } from "./team.js";
 import { tellTeam } from "./teampage.js";
+import { isRecordView } from "./autopilot.js";
 // Whether Other Copilot sessions are unfolded (kept with the setting on).
 const FOLD = "cos.section.external";
 function bindUi() {
@@ -169,6 +170,9 @@ function bindUi() {
       input.value = text;
       restoreAttachments(files);
       autosize();
+      // Back in Home's composer: kept with Home's pick only if it is theirs, not one picked (or
+      // let go of) meanwhile (mention.js; QA RC4: after a reload, they went to it).
+      if (sessionId === HOME && (routerSide() || isRecordView())) refusedOnHome(to);
       toast(error.message, "error");
     }
   });

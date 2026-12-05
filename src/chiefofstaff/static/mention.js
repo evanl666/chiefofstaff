@@ -182,6 +182,7 @@ function choose(option) {
 }
 
 export function setRecipient(worker) {
+  unconfirmed = false;
   mention.to = worker ? { id: worker.id, title: workerTitle(worker) } : null;
   if (worker) {
     mention.agent = null;  // A worker runs on its own agent.
@@ -207,11 +208,24 @@ let kept = null;  // The record as this page last read or kept it.
 // until then, Home has them (homeWords).
 let unkept;
 let aside = null;  // Home's pick while another view is shown: for its words when Home is back.
+// A send's words refused, back in Home's composer (app.js: on Home, or under the Autopilot
+// record, which keeps Home's words), under another pick than theirs, made meanwhile (QA RC4): in
+// sight as 0.1.67 had them, the chip as it is (Enter goes to it), but kept with no pick, as
+// 0.1.67 kept none, nor picked again back from the record (0.1.67 let go of it there): after a
+// look away or a reload, for the Router. Until the owner types there, picks or lets go of a
+// worker or agent, or Home's words are read again. Under their own (none and none alike): as
+// any words, kept with it.
+let unconfirmed = false;
+export function refusedOnHome(to) {
+  unconfirmed = ((mention.to || aside)?.id || "") !== (to?.id || "");
+  if (unconfirmed) aside = null;
+}
 export function keepHome(typed = false) {
+  if (typed) unconfirmed = false;
   const now = localStorage.getItem(HOME_DRAFT);
   if (!typed && now !== kept) return;
   const text = $("#composer-input").value;
-  const to = mention.to || aside;
+  const to = unconfirmed ? null : mention.to || aside;
   const record = text.trim() ? JSON.stringify({ text, to: to && { id: to.id, title: to.title } }) : null;
   if (saveLocal(HOME_DRAFT, record)) {
     kept = record;
@@ -226,6 +240,7 @@ export function keepHome(typed = false) {
 // the composer (session.js showDraft); their worker set aside, to be picked again with them
 // (restorePick).
 export function homeWords() {
+  unconfirmed = false;
   const now = localStorage.getItem(HOME_DRAFT);
   if (unkept === undefined || now !== kept) {
     kept = now;
@@ -247,7 +262,7 @@ export function homeWords() {
 // another.)
 export function setRecipientAside() {
   if (routerSide()) keepHome();
-  if (mention.to) aside = mention.to;
+  if (mention.to) aside = unconfirmed ? null : mention.to;
   mention.to = null;
   showChip();
 }
@@ -303,6 +318,7 @@ export function pickTyped(text) {
 // The agent the owner chose for what this message asks (removable): the Router starts the work
 // on it. A second one picked: the task runs on each (Compare).
 export function setAgent(option) {
+  unconfirmed = false;
   closeAgentPopover();
   if (!option) {
     mention.agent = null;

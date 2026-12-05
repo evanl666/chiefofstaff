@@ -6776,7 +6776,7 @@ async def main():
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_home_pick_kept,
                           round_home_pick_tabs, round_home_pick_team_page,
-                          round_home_draft_quota,
+                          round_home_draft_quota, round_home_refused_late,
                           round_first_run, round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -20176,6 +20176,325 @@ async def round_home_draft_quota(runtime, browser, failures: list[str]):
     assert not errors, errors
     log("Home's words typed while the storage is full: kept once there is room (QA RC2 quota)")
     log("full storage: a look away and back keeps the newer words; nothing escapes; B's latest")
+
+
+async def round_home_refused_late(runtime, browser, failures: list[str]):
+    """QA RC4-HOMEDRAFT-PERSISTS-MISROUTE (0.1.68 RC4 dd0ed79b, worse than 0.1.67): a note sent
+    to the Router from Home, refused late (409) once the owner had picked Venus and written to
+    it, came back under Venus's chip, as on 0.1.67; but Home keeps its words and pick as one
+    record in 0.1.68, so after a look away or a reload Enter sent the note to Venus, where 0.1.67
+    (no pick kept) sent it to the Router. Refused under the Autopilot record, it was picked again
+    with them back on Home (0.1.67 let go of it for the record). Not by putting the send's own
+    recipient back (QA RC5: a new image for Venus then went to the old recipient, another tab's
+    draft this one had only read was overwritten, a worker closed meanwhile was opened again):
+    the words stay under the chip in sight, as on 0.1.67, and are kept with no pick until the
+    owner types, picks or lets go of one; after a look away or a reload, they go to the Router.
+    Untouched meanwhile, as before: refused, the words and their chip come back and are kept so;
+    so are they sent again to the chip in sight and refused."""
+    store = runtime.store
+    router = store.get("router_id")
+    mercury_title = "Fresh Mercury, refused late"
+    venus_title = "Fresh Venus, picked before the refusal"
+    saturn_title = "Fresh Saturn, closed before the refusal"
+    mercury = await fresh_started(runtime, mercury_title)
+    venus = await fresh_started(runtime, venus_title)
+    saturn = await fresh_started(runtime, saturn_title)
+    refusal = "Fresh: refused late, as a worker open in a terminal is."
+    note = "Fresh: a note for the Router alone."
+    for_mercury = "Fresh: Mercury, is the export fixed?"
+    for_venus = "Fresh: Venus, these are only for you."
+    for_saturn = "Fresh: Saturn, one more check?"
+    theirs = "Fresh: tab B's own draft, for the Router."
+    errors: list[str] = []
+
+    async def sent(page) -> tuple | None:
+        """Enter: the words, worker and images the page posts (to a worker: delivered)."""
+        posted = await enter_posts(page, router)
+        if not posted:
+            return None
+        if target := posted.get("to"):
+            await until(lambda: any(m["text"] == posted["text"] for m in store.messages(target)))
+        return posted["text"], posted.get("to"), [a["name"] for a in posted.get("attachments", [])]
+
+    async def away_and_back(page) -> tuple[str, str | None]:
+        await page.locator(f'#session-list .item[data-id="{venus}"]').click()
+        await expect(page.locator("#session-title")).to_have_text(venus_title)
+        await page.locator("button.home-item").click()
+        return await home_has(page)
+
+    class Held:
+        """Home's next send, held on its way until answered: refused (409) or let through."""
+
+        def __init__(self, page):
+            self.page, self.posted, self.go, self.refuse = page, [], asyncio.Event(), True
+            self.url, self.words = f"**/api/sessions/{router}/messages", ""
+
+        async def hold(self, route):
+            if route.request.method != "POST":
+                await route.continue_()
+                return
+            self.posted.append(route.request.post_data_json)
+            await self.go.wait()
+            with contextlib.suppress(Exception):
+                if self.refuse:
+                    await route.fulfill(status=409, json={"detail": refusal})
+                else:
+                    await route.continue_()
+
+        async def send(self):
+            self.words = (await self.page.locator("#composer-input").input_value()).strip()
+            await self.page.route(self.url, self.hold)
+            await self.page.locator("#composer-input").press("Enter")
+            await until(lambda: self.posted, 10)
+
+        async def answer(self, refuse: bool):
+            self.refuse = refuse
+            self.go.set()
+            if refuse:
+                await expect(self.page.locator(".toast", has_text=refusal)).to_be_visible()
+                # (The toast may be an earlier refusal's: the words back are this one's.)
+                await expect(self.page.locator("#composer-input")).to_have_value(self.words)
+            else:
+                await self.page.wait_for_function(UNSENT_GONE)
+            await self.page.unroute(self.url, self.hold)
+
+    async def late(pick: str | None, words: str, meanwhile, after, refuse: bool = True):
+        """`words` sent from Home (to `pick`, else the Router), its answer held; `meanwhile`;
+        then refused or let through; `after`: what the case sees then."""
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        holding: list[Held] = []
+
+        async def case():
+            page = await open_tab(context, errors)
+            if pick:
+                await picked(page, pick, words)
+            else:
+                await page.locator("#composer-input").fill(words)
+            holding.append(held := Held(page))
+            await held.send()
+            await meanwhile(page)
+            await held.answer(refuse)
+            return {"sent to": held.posted[0].get("to"), **await after(page)}
+
+        try:
+            return await outcome(case)
+        finally:
+            for held in holding:
+                held.go.set()
+            await context.close()
+
+    async def venus_written(page):
+        await picked(page, venus_title, for_venus)
+
+    async def to_record(page):
+        """The Autopilot record, opened by Forward (each view a step in the tab's history), as
+        its links open it: Home's words under it, their pick set aside."""
+        await page.evaluate("history.pushState({ view: 'autopilot-record' }, '')")
+        await page.go_back()
+        await page.go_forward()
+        await expect(page.locator("#session-title")).to_have_text("Autopilot record")
+
+    async def venus_then_record(page):
+        await venus_written(page)
+        await to_record(page)
+
+    async def venus_image(page):
+        await picked(page, venus_title, for_venus)
+        await page.locator("#attach-input").set_input_files(
+            files=[{"name": "for-venus.png", "mimeType": "image/png", "buffer": PNG}]
+        )
+        await expect(page.locator("#attachments .thumb")).to_have_count(1)
+
+    async def saturn_closed(page):
+        await page.locator("#composer-to button.clear").click()
+        await page.locator("#composer-input").fill("Fresh: for the Router now.")
+        await runtime.workers.close(saturn, by="you")
+        runtime.publish_state()
+        item = page.locator(f'#session-list .item[data-id="{saturn}"]')
+        await expect(item).to_have_count(0, timeout=10000)
+
+    async def nothing(page):
+        pass
+
+    async def back_and_reloaded(page) -> dict:
+        seen = {"after": await home_has(page), "back": await away_and_back(page)}
+        await page.reload()
+        seen["reloaded"] = await home_has(page)
+        seen["Enter"] = await sent(page)
+        return seen
+
+    async def at_once(page) -> dict:
+        return {"after": await home_has(page), "Enter": await sent(page)}
+
+    async def home_again(page) -> dict:
+        """← Home from the record, then a reload."""
+        await page.locator("#back-home").click()
+        seen = {"home": await home_has(page)}
+        await page.reload()
+        seen["reloaded"] = await home_has(page)
+        seen["Enter"] = await sent(page)
+        return seen
+
+    async def refused_again(page) -> dict:
+        """Enter once more, to the chip in sight, refused again: sent to it by the owner."""
+        again = Held(page)
+        await again.send()
+        await again.answer(True)
+        seen = {"again to": again.posted[0].get("to"), "back": await away_and_back(page)}
+        await page.reload()
+        seen["reloaded"] = await home_has(page)
+        seen["Enter"] = await sent(page)
+        return seen
+
+    async def alone(page) -> dict:
+        return {"after": await home_has(page)}
+
+    async def typed_on(page) -> dict:
+        seen = {"after": await home_has(page)}
+        box = page.locator("#composer-input")
+        await box.press("End")
+        await box.press_sequentially("!")
+        await page.reload()
+        seen["reloaded"] = await home_has(page)
+        seen["Enter"] = await sent(page)
+        return seen
+
+    async def still_closed(page) -> dict:
+        seen = await at_once(page)
+        seen["closed still"] = bool(store.session(saturn)["closed_at"])
+        return seen
+
+    async def other_tab_draft():
+        """A sends a note and looks away; B writes its own draft; A, back on Home, only reads
+        it; A's send is refused: C, then D once B is closed, have B's words."""
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        holding: list[Held] = []
+
+        async def tab():
+            page = await context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible(timeout=15000)
+            await page.locator("button.home-item").click()
+            await expect(page.locator(".home-item.selected")).to_be_visible()
+            return page
+
+        async def case():
+            a = await tab()
+            await a.locator("#composer-input").fill(note)
+            holding.append(held := Held(a))
+            await held.send()
+            await a.locator(f'#session-list .item[data-id="{venus}"]').click()
+            await expect(a.locator("#session-title")).to_have_text(venus_title)
+            b = await tab()
+            await b.locator("#composer-input").fill(theirs)
+            await a.locator("button.home-item").click()
+            seen = {"A read": await home_has(a)}
+            await held.answer(True)
+            seen["A after"] = await home_has(a)
+            seen["C"] = await home_has(await tab())
+            await b.close()
+            d = await tab()
+            seen["D"] = await home_has(d)
+            seen["D's Enter"] = await sent(d)
+            return seen
+
+        try:
+            return await outcome(case)
+        finally:
+            for held in holding:
+                held.go.set()
+            await context.close()
+
+    got = {
+        "Router note refused late, Venus picked meanwhile (QA)": await late(
+            None, note, venus_written, back_and_reloaded
+        ),
+        "Mercury's words refused late, Venus picked meanwhile": await late(
+            mercury_title, for_mercury, venus_written, back_and_reloaded
+        ),
+        "Mercury's words refused late, untouched": await late(
+            mercury_title, for_mercury, nothing, back_and_reloaded
+        ),
+        "Mercury's words let through late, untouched": await late(
+            mercury_title, for_mercury, nothing, alone, refuse=False
+        ),
+        "the note refused late under the Autopilot record, Venus picked before": await late(
+            None, note, venus_then_record, home_again
+        ),
+        "Mercury's words refused late under the Autopilot record, untouched": await late(
+            mercury_title, for_mercury, to_record, home_again
+        ),
+        "a new image for Venus, the note refused late (RC5)": await late(
+            None, note, venus_image, at_once
+        ),
+        "another tab's draft, only read here (RC5)": await other_tab_draft(),
+        "typed on once refused: Venus confirmed": await late(None, note, venus_written, typed_on),
+        "the note sent again to Venus in sight, refused again": await late(
+            None, note, venus_written, refused_again
+        ),
+        "Saturn closed meanwhile, its words refused late (RC5)": await late(
+            saturn_title, for_saturn, saturn_closed, still_closed
+        ),
+    }
+    want = {
+        "Router note refused late, Venus picked meanwhile (QA)": {
+            "sent to": None, "after": (note, venus_title), "back": (note, None),
+            "reloaded": (note, None), "Enter": (note, None, []),
+        },
+        "Mercury's words refused late, Venus picked meanwhile": {
+            "sent to": mercury, "after": (for_mercury, venus_title),
+            "back": (for_mercury, None), "reloaded": (for_mercury, None),
+            "Enter": (for_mercury, None, []),
+        },
+        "Mercury's words refused late, untouched": {
+            "sent to": mercury, "after": (for_mercury, mercury_title),
+            "back": (for_mercury, mercury_title), "reloaded": (for_mercury, mercury_title),
+            "Enter": (for_mercury, mercury, []),
+        },
+        "Mercury's words let through late, untouched": {
+            "sent to": mercury, "after": ("", None),
+        },
+        "the note refused late under the Autopilot record, Venus picked before": {
+            "sent to": None, "home": (note, None), "reloaded": (note, None),
+            "Enter": (note, None, []),
+        },
+        "Mercury's words refused late under the Autopilot record, untouched": {
+            "sent to": mercury, "home": (for_mercury, mercury_title),
+            "reloaded": (for_mercury, mercury_title), "Enter": (for_mercury, mercury, []),
+        },
+        "a new image for Venus, the note refused late (RC5)": {
+            "sent to": None, "after": (note, venus_title),
+            "Enter": (note, venus, ["for-venus.png"]),
+        },
+        "another tab's draft, only read here (RC5)": {
+            "A read": (theirs, None), "A after": (note, None), "C": (theirs, None),
+            "D": (theirs, None), "D's Enter": (theirs, None, []),
+        },
+        "typed on once refused: Venus confirmed": {
+            "sent to": None, "after": (note, venus_title),
+            "reloaded": (f"{note}!", venus_title), "Enter": (f"{note}!", venus, []),
+        },
+        "the note sent again to Venus in sight, refused again": {
+            "sent to": None, "again to": venus, "back": (note, venus_title),
+            "reloaded": (note, venus_title), "Enter": (note, venus, []),
+        },
+        "Saturn closed meanwhile, its words refused late (RC5)": {
+            "sent to": saturn, "after": (for_saturn, None), "Enter": (for_saturn, None, []),
+            "closed still": True,
+        },
+    }  # fmt: skip
+    assert got == want, unlike(got, want)
+    # (Refused, held: 409. The Autopilot record, none yet when the round runs alone: 404.)
+    expected = ("status of 409", "status of 404")
+    assert [e for e in errors if not any(status in e for status in expected)] == [], errors
+    log("refused late on Home, Venus picked meanwhile: under its chip now, as on 0.1.67")
+    log("refused late, another pick: no pick kept; after a look away or a reload, the Router")
+    log("refused late, untouched: words and chip back, kept so; let through, the chip cleared")
+    log("refused under the Autopilot record: back on Home, no pick made meanwhile; its own, kept")
+    log("RC5's: Venus's new image stays Venus's; another tab's draft stays; Saturn stays closed")
+    log("refused late, then typed on: the pick in sight is the owner's, kept through a reload")
+    log("refused late, sent again to the chip in sight and refused: kept with it")
 
 
 async def round_artifact_table(runtime, browser, failures: list[str]):
