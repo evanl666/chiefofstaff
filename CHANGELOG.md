@@ -26,6 +26,12 @@
   Nothing was lost: the Router now goes on in the same session without a notice, and your first
   message brings it what it was to know. The Watchdog and the Slack session on Claude do the
   same. A Router whose Claude conversation is gone after it had turns still says so.
+- **The Router on Claude stays there when Chief of Staff restarts as it answers.** A restart or
+  an update that came just as the Router on Claude finished a reply could be taken for Claude
+  failing: after the restart the Router ran on Copilot, saying *The Router runs on Copilot for
+  now: Claude could not start: Chief of Staff is stopping.*, and went back to Claude minutes
+  later, each time in a fresh session with a summary. Chief of Staff stopping no longer moves the
+  Router, the Watchdog or the Slack session: each goes on where it ran.
 - **Chats are wider on a large window.** On a window about 1680 px wide, Home's chat stayed a
   760 px column between wide empty margins, and lines such as *Disk space is low…* and *Learned
   how you write…* were cut short. The column now grows with the window, up to 960 px from 1680

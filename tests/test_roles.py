@@ -454,6 +454,56 @@ async def test_the_router_runs_on_claude_with_nothing_but_its_tools(
         await runtime.stop()
 
 
+@pytest.mark.parametrize("begun", [False, True], ids=["as-it-stops", "begun-before"])
+async def test_the_router_on_claude_stays_there_when_placed_as_chief_of_staff_stops(
+    tmp_path, claude_on_path, monkeypatch, begun
+):
+    """0.1.69 RC1's CI: the Router's turn ended as Chief of Staff stopped, and the placement its
+    end starts (Events.idle) ran once Claude was stopped. It took "Claude could not start: Chief
+    of Staff is stopping." for Claude failing the Router: Claude was held for it (kept across the
+    restart) and it was moved to Copilot, where it ran "for now" after the restart, a fresh
+    session each way. Chief of Staff stopping is no agent failing a role: it stays where it
+    runs, and goes on there after the restart. Also a placement begun before the stop, under way
+    as Claude stops."""
+    harness, runtime = await started(tmp_path)
+    router = harness.router_id
+    try:
+        await saved(runtime, {"claude": {"enabled": True}, "roles": {"router": "claude"}})
+        conversation = runtime.copilot_id(router)
+        connect, disconnect = runtime.connect_agent, runtime.disconnect_agent
+        waiting, stopped = asyncio.Event(), asyncio.Event()
+
+        async def connect_once_stopped(agent: str):
+            if asyncio.current_task() is placing:
+                waiting.set()  # Under way: in role_start.
+            await stopped.wait()
+            return await connect(agent)
+
+        monkeypatch.setattr(runtime, "connect_agent", connect_once_stopped)
+        placing = asyncio.ensure_future(runtime.place_role(ROUTER)) if begun else None
+        if placing:
+            await waiting.wait()
+
+        async def then_placed(agent: str):
+            await disconnect(agent)
+            stopped.set()
+            await (placing or runtime.place_role(ROUTER))  # As its turn's end has it.
+
+        monkeypatch.setattr(runtime, "disconnect_agent", then_placed)
+    finally:
+        await runtime.stop()
+    assert runtime.agent(router) == "claude" and runtime.copilot_id(router) == conversation
+    assert not runtime.role_held(ROUTER, "claude")
+    again = Harness(tmp_path / "data")
+    runtime = await again.connect()
+    try:
+        await runtime.session_for(router)
+        assert runtime.agent(router) == "claude" and runtime.copilot_id(router) == conversation
+        assert not [text for text in notices(again, router) if "for now" in text]
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("agent", ["codex", "claude"])
 async def test_the_router_on_another_agent_is_given_its_whole_role(
     tmp_path, monkeypatch, request, agent

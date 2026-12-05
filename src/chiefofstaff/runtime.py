@@ -2997,14 +2997,17 @@ class Runtime:
         """Put a role's session where it runs now (role_target), its agent started first: one
         that can't start leaves it on the next agent that can, saying why; none can, it waits
         (one card). Switched at once when it is at rest (its agent stopped under it, too), else
-        at its turn's end (Events.idle)."""
-        if not self.agents or role not in PLACED_ROLES:
+        at its turn's end (Events.idle). Not while Chief of Staff stops: an agent it stops is
+        none failing the role, which stays where it runs (hold_role, switch_role too)."""
+        if not self.agents or role not in PLACED_ROLES or self.stopping:
             return
         async with self.role_locks.setdefault(role, asyncio.Lock()):
             if (row := self.role_row(role)) is None:
                 return
             fell = self.store.get(f"rolefallback:{role}")
             target, why = await self.role_start(role)
+            if self.stopping:
+                return
             row = self.store.session(row["id"])
             waited = bool(self.role_wait(role))
             try:
@@ -3043,6 +3046,8 @@ class Runtime:
                 await self.switch_role(row, role, target, "fallback" if why else "", why)
                 return True
             except Exception as exc:
+                if self.stopping:
+                    return False  # (Placed at the next start.)
                 tried.add(target)
                 failed = self.agent_start_failed(target, exc)
                 logger.warning("The %s could not open on %s.", role, target, exc_info=True)
@@ -3195,6 +3200,8 @@ class Runtime:
         async with AsyncExitStack() as stack:
             for lock in [*locks, state.lifecycle, state.sending]:
                 await stack.enter_async_context(lock)
+            if self.stopping:
+                raise RuntimeError("Chief of Staff is stopping.")  # (It stays where it runs.)
             row = self.store.session(session_id)
             cut = row["status"] == "working"
             before, old = self.agent(session_id), self.copilot_id(session_id)
@@ -3317,7 +3324,10 @@ class Runtime:
         that doubles with each failure in a row (up to ROLE_RETRY_MOST; afresh after that long).
         One record per role and agent (kv `roleheld:<role>:<agent>`), kept across a restart.
         `kind`: "start" (it could not start: signed out, not installed; glanced at meanwhile),
-        "limit" (its plan's), "lost" (its process, its session)."""
+        "limit" (its plan's), "lost" (its process, its session). None while Chief of Staff
+        stops: what fails then is its stop, not the agent."""
+        if self.stopping:
+            return
         held = self.role_held(role, agent)
         tries = 1
         if held and time.time() - float(held.get("until") or 0) < ROLE_RETRY_MOST:
@@ -10856,7 +10866,7 @@ class Runtime:
             raise
         except Exception as exc:
             agent = self.agent(session_id)
-            if agent == COPILOT_AGENT or self.states.handle(session_id):
+            if agent == COPILOT_AGENT or self.states.handle(session_id) or self.stopping:
                 raise
             why = f"{agents.display(agent)} could not open it: {describe(exc)}"
             backend, _ = self.connection(agent)
