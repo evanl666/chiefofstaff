@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sys
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -805,4 +806,138 @@ async def test_a_copilot_signed_in_again_is_eligible_again(tmp_path):
         assert runtime.snapshot()["sandbox"]["copilot"] is True
         assert await verify.refusal(runtime) == ""
     finally:
+        await runtime.stop()
+
+
+# 0.1.68 live F1 (real Copilot CLI 1.0.121): Copilot the only agent and signed out, its CLI kept
+# running (above). A message to a worker from Home was answered as sent, and Copilot failed it in
+# the worker's session: the worker turned failed, and nothing went once Copilot was signed in.
+
+NOT_SIGNED_IN = "This session is not signed in."
+ASKED = "In one line: which file did you create, and what is in it?"
+
+
+class SendsSignedOut(SignedOut):
+    """As Copilot CLI 1.0.121 is while signed out: it resumes a session and takes a message all
+    the same, which that session then fails (NOT_SIGNED_IN) before its model reads it. Its CLI
+    let go of (`stop`) or started (`start`) waits where a test says (`hold`) until `go`."""
+
+    def __init__(self):
+        super().__init__(signed_in=True)
+        self.hold = ""
+        self.held = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def at(self, step: str):
+        if self.hold == step:
+            self.held.set()
+            await self.go.wait()
+
+    async def start(self):
+        await self.at("start")
+
+    async def stop(self):
+        await self.at("stop")
+        await super().stop()
+
+    async def resume_session(self, session_id, **options):
+        session = await super().resume_session(session_id, **options)
+        send = session.send
+
+        async def taken(prompt, mode=None, attachments=None):
+            said = await send(prompt, mode=mode, attachments=attachments)
+            if not self.signed_in:
+                asyncio.get_running_loop().call_soon(
+                    partial(session.emit, "session.error", message=NOT_SIGNED_IN)
+                )
+            return said
+
+        session.send = taken
+        return session
+
+
+async def done_worker(runtime, harness) -> str:
+    """A worker that reported its task done, between turns."""
+    worker = await spawned(runtime, harness, "Write 3 Mars facts in mars.md")
+    await call_tool(runtime, "report", worker, status="done", summary="Wrote mars.md.")
+    harness.session(worker).emit("session.idle")
+    await settle(runtime)
+    assert harness.store.session(worker)["status"] == "done"
+    return worker
+
+
+def asked(harness, worker) -> int:
+    return sum(ASKED in prompt for prompt in harness.session(worker).sent)
+
+
+async def test_a_message_to_a_worker_while_copilot_alone_is_signed_out_is_refused_not_lost(
+    tmp_path,
+):
+    """Signed out (Home's Retry: its CLI runs), a message to a worker from Home is refused with
+    why (the page answered 409 keeps the words), never given to Copilot: the worker stays as it
+    was; so is one to the Router. Signed in, nothing goes by itself, and the same words sent
+    again go once."""
+    client = SendsSignedOut()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        worker = await done_worker(runtime, harness)
+        client.signed_in = False
+        await runtime.reconnect()
+        assert runtime.status["error"] == "Copilot is not signed in." and runtime.status["waits"]
+        assert runtime.backend is not None, "its CLI runs, signed out"
+        with pytest.raises(RuntimeError, match="Copilot is not signed in"):
+            await runtime.owner_send_to(harness.router_id, worker, ASKED, client_id="f1" * 16)
+        with pytest.raises(RuntimeError, match="Copilot is not signed in"):
+            await runtime.owner_send(harness.router_id, "What is 6 times 7?")
+        await settle(runtime)
+        assert asked(harness, worker) == 0, "never given to Copilot signed out"
+        assert not any("6 times 7" in p for s in client.sessions.values() for p in s.sent)
+        assert harness.store.session(worker)["status"] == "done", "not failed for it"
+        assert NOT_SIGNED_IN not in str(harness.kinds(worker) + harness.kinds(harness.router_id))
+        client.signed_in = True
+        await runtime.recover_now()
+        await settle(runtime)
+        assert runtime.copilot_ready() and asked(harness, worker) == 0
+        await runtime.owner_send_to(harness.router_id, worker, ASKED, client_id="f2" * 16)
+        await settle(runtime)
+        assert asked(harness, worker) == 1
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("signed_in", [False, True], ids=["signed-out", "signed-in"])
+@pytest.mark.parametrize("hold", ["stop", "start"], ids=["letting-go", "starting"])
+async def test_a_message_to_a_worker_as_copilot_connects_again_waits_for_it(
+    tmp_path, hold, signed_in
+):
+    """F1's first reproduction: Copilot's CLI killed, the owner's message to a worker came as
+    Copilot connected again, signed out. Sent as its old CLI is let go of (no backend) or as the
+    new one starts (there, not signed in yet), it waits for that connection; then it goes once,
+    or, signed out, is refused with why and never given to Copilot."""
+    client = SendsSignedOut()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        worker = await done_worker(runtime, harness)
+        client.signed_in, client.hold = signed_in, hold
+        connecting = asyncio.ensure_future(runtime.reconnect())
+        await asyncio.wait_for(client.held.wait(), 10)
+        sending = asyncio.ensure_future(runtime.owner_send_to(harness.router_id, worker, ASKED))
+        await asyncio.sleep(0.2)
+        assert not sending.done(), "it waits for Copilot's connection"
+        client.hold = ""
+        client.go.set()
+        await connecting
+        if signed_in:
+            await sending
+        else:
+            with pytest.raises(RuntimeError, match="Copilot is not signed in"):
+                await sending
+        await settle(runtime)
+        assert asked(harness, worker) == (1 if signed_in else 0)
+        assert harness.store.session(worker)["status"] != "failed"
+        assert NOT_SIGNED_IN not in str(harness.kinds(worker))
+    finally:
+        client.go.set()
         await runtime.stop()

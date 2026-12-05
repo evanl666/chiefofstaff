@@ -15,6 +15,15 @@
   Nothing was lost: the Router now goes on in the same session without a notice, and your first
   message brings it what it was to know. The Watchdog and the Slack session on Claude do the
   same. A Router whose Claude conversation is gone after it had turns still says so.
+- **A message sent while Copilot is signed out comes back to you instead of getting lost.** With
+  Copilot as your only coding agent and signed out, a message you wrote on Home, to a worker
+  picked with @ or to the Router, said *Sent*, but Copilot never read it: the worker showed
+  *This session is not signed in.* and was marked failed, and nothing was sent once you signed
+  in. This could also happen while Copilot started again after it stopped. Such a message is now
+  not sent: Chief of Staff says Copilot is not signed in and puts your words back in the box, to
+  send once you have signed in, and the worker stays as it was. A message sent while Copilot
+  starts again waits for it, then goes, or comes back to you the same way if Copilot is signed
+  out.
 
 ## 0.1.68 (2026-12-04)
 

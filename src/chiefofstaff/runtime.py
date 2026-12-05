@@ -907,6 +907,8 @@ class Runtime:
         self.killed_by: dict[str, int] = {}
         self.stopping = False
         self.backend: AgentBackend | None = None
+        # The backend start_copilot started and found signed in (copilot_signed_in).
+        self.signed_in_backend: AgentBackend | None = None
         self.connections = 0  # Counts disconnects: a session opened before one is not usable.
         # Other coding agents' backends, by agent (see backends): those the owner turned on at
         # some point (agents.py); none until then.
@@ -1443,12 +1445,18 @@ class Runtime:
         self.settings_pool = self.guard_pool = None
 
     async def until_connected(self):
-        """A session used while Copilot connects (a start, or again: its backend is not there
-        yet) waits for the connection, then is refused as require_ready says."""
+        """A session used while Copilot connects (a start, or again: its backend is not there,
+        or not started and signed in, yet) waits for the connection, then is refused as
+        require_ready says unless Copilot's backend is signed in: never opened on one kept
+        signed out (Copilot alone: agent_found asks it), whose session would take a message and
+        fail it unread (0.1.68 live F1: the worker failed, nothing sent once signed in)."""
         if (pending := self.connecting) and not pending.done() and not self.stopping:
             await asyncio.shield(pending)
-        if not self.backend:
+        if not self.copilot_signed_in():
             self.require_ready()
+            # (Up on another agent while Copilot starts again: restart_copilot.)
+            why = self.copilot_down() or COPILOT_STARTING
+            raise RuntimeError(f"Copilot is not connected: {why}")
 
     @connection
     async def connect(self):
@@ -1588,6 +1596,7 @@ class Runtime:
         directory = self.store.directory
         if started := await asyncio.to_thread(copilot_orphans, records, directory):
             await asyncio.to_thread(lambda: end_processes(copilot_tree(started)))
+        self.signed_in_backend = None  # (Until this start finds it signed in.)
         self.backend = self.backend_factory(self.store.settings())
         if isinstance(self.backend, CopilotBackend):
             self.backend.note = self.backend_note
@@ -1611,6 +1620,7 @@ class Runtime:
             version = await self.backend.version()
             workspaces_module.ABSENT_HELD = not older(version, ABSENT_HELD_CLI)
         self.sandbox_gh = await self.backend.gh_works_in_sandbox()
+        self.signed_in_backend = self.backend
         return warning
 
     async def tidy_runtimes(self):
@@ -4498,6 +4508,11 @@ class Runtime:
         """Chief of Staff is up and Copilot runs: for what only Copilot has (its models, its
         sessions' list and logs, its sandbox)."""
         return self.ready() and self.backend is not None and not self.copilot_problem
+
+    def copilot_signed_in(self) -> bool:
+        """Copilot's backend is the one start_copilot started and found signed in, where its
+        sessions open (open_session): not one still starting, nor one kept signed out."""
+        return self.backend is not None and self.backend is self.signed_in_backend
 
     def require_up(self):
         """Raises while Chief of Staff is not up (ready): "Copilot is not connected" where
@@ -10842,7 +10857,7 @@ class Runtime:
             return session
         if (agent := self.agent(session_id)) != COPILOT_AGENT:
             await self.agent_ready(agent, self.store.find_session(session_id))  # On first use.
-        elif not self.backend:
+        elif not self.copilot_signed_in():
             await self.until_connected()
         async with self.states[session_id].lifecycle:
             if session := self.states.handle(session_id):
