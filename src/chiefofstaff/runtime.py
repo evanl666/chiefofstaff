@@ -1002,6 +1002,9 @@ class Runtime:
         self.connect_lock = asyncio.Lock()
         # Done once the connection under way (a start, or connecting again) is over.
         self.connecting: asyncio.Future | None = None
+        # Done once recovery's start of Copilot (restart_copilot) is over: for senders only
+        # (until_connected), so no reconnect takes it over as it does connecting.
+        self.restarting: asyncio.Future | None = None
         self.jobs: set[asyncio.Task] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.status = {"state": "starting", "error": ""}
@@ -1445,18 +1448,20 @@ class Runtime:
         self.settings_pool = self.guard_pool = None
 
     async def until_connected(self):
-        """A session used while Copilot connects (a start, or again: its backend is not there,
-        or not started and signed in, yet) waits for the connection, then is refused as
-        require_ready says unless Copilot's backend is signed in: never opened on one kept
-        signed out (Copilot alone: agent_found asks it), whose session would take a message and
-        fail it unread (0.1.68 live F1: the worker failed, nothing sent once signed in)."""
-        if (pending := self.connecting) and not pending.done() and not self.stopping:
-            await asyncio.shield(pending)
+        """A session used while Copilot starts (connecting: a start, or again; or recovery's
+        restart_copilot: its backend is not there, or not started and signed in, yet) waits
+        until no start is under way (one may follow another: Retry during recovery's), then is
+        refused as require_ready says unless Copilot's backend is signed in: never opened on one
+        kept signed out (Copilot alone: agent_found asks it), whose session would take a message
+        and fail it unread (0.1.68 live F1: the worker failed, nothing sent once signed in)."""
+        while not self.stopping and (
+            starts := [f for f in (self.connecting, self.restarting) if f and not f.done()]
+        ):
+            await asyncio.wait(starts)
         if not self.copilot_signed_in():
-            self.require_ready()
-            # (Up on another agent while Copilot starts again: restart_copilot.)
-            why = self.copilot_down() or COPILOT_STARTING
-            raise RuntimeError(f"Copilot is not connected: {why}")
+            # As require_ready says; refused, never kept as for one that stopped (copilot_gone).
+            why = self.status["error"] or self.copilot_down()
+            raise NotReadyError("Copilot is not connected" + (f": {why}" if why else "."))
 
     @connection
     async def connect(self):
@@ -1822,8 +1827,12 @@ class Runtime:
         async with self.connect_lock:
             if not self.copilot_wanted():
                 return
+            # What is sent to Copilot meanwhile waits for this start, then goes or is refused on
+            # its outcome (until_connected), never on the problem before it.
+            started = self.restarting = asyncio.get_running_loop().create_future()
             try:
                 await self.start_copilot()
+                self.copilot_problem = ""
             except Exception as exc:
                 logger.info("Copilot still can't run: %s", describe(exc))
                 self.copilot_problem = self.copilot_why(exc)
@@ -1832,7 +1841,9 @@ class Runtime:
                         await self.disconnect()
                 self.publish_state()
                 return
-            self.copilot_problem = ""
+            finally:
+                if not started.done():
+                    started.set_result(None)
             try:
                 await self.copilot_resumes()
             except Exception:

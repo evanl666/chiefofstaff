@@ -820,13 +820,15 @@ ASKED = "In one line: which file did you create, and what is in it?"
 class SendsSignedOut(SignedOut):
     """As Copilot CLI 1.0.121 is while signed out: it resumes a session and takes a message all
     the same, which that session then fails (NOT_SIGNED_IN) before its model reads it. Its CLI
-    let go of (`stop`) or started (`start`) waits where a test says (`hold`) until `go`."""
+    let go of (`stop`), started (`start`, counted) or asked whether it is signed in (`auth`)
+    waits where a test says (`hold`) until `go`."""
 
     def __init__(self):
         super().__init__(signed_in=True)
         self.hold = ""
         self.held = asyncio.Event()
         self.go = asyncio.Event()
+        self.starts = 0
 
     async def at(self, step: str):
         if self.hold == step:
@@ -834,11 +836,16 @@ class SendsSignedOut(SignedOut):
             await self.go.wait()
 
     async def start(self):
+        self.starts += 1
         await self.at("start")
 
     async def stop(self):
         await self.at("stop")
         await super().stop()
+
+    async def get_auth_status(self):
+        await self.at("auth")
+        return await super().get_auth_status()
 
     async def resume_session(self, session_id, **options):
         session = await super().resume_session(session_id, **options)
@@ -938,6 +945,100 @@ async def test_a_message_to_a_worker_as_copilot_connects_again_waits_for_it(
         assert asked(harness, worker) == (1 if signed_in else 0)
         assert harness.store.session(worker)["status"] != "failed"
         assert NOT_SIGNED_IN not in str(harness.kinds(worker))
+    finally:
+        client.go.set()
+        await runtime.stop()
+
+
+async def on_codex_signed_out(runtime, harness, monkeypatch) -> tuple[str, asyncio.Event]:
+    """Chief of Staff on Codex as Copilot signed out, with a Copilot worker done before: that
+    worker, and an event set as a session opening waits for Copilot (until_connected). Recovery
+    never starts Copilot by itself here: each test takes its step."""
+    monkeypatch.setattr(runtime_module, "COPILOT_RETRY", 3600.0)
+    worker = await done_worker(runtime, harness)
+    await saved(runtime, {"codex": {"enabled": True}})
+    harness.client.signed_in = False
+    await runtime.reconnect()
+    assert runtime.ready() and runtime.backend is None, "on Codex, Copilot signed out"
+    assert runtime.copilot_problem == "Copilot is not signed in."
+    opening = asyncio.Event()
+    until_connected = runtime.until_connected
+
+    async def opened_when_connected():
+        opening.set()
+        await until_connected()
+
+    monkeypatch.setattr(runtime, "until_connected", opened_when_connected)
+    return worker, opening
+
+
+@pytest.mark.parametrize("signed_in", [True, False], ids=["signed-in", "signed-out"])
+@pytest.mark.parametrize("start", ["recover_step", "reconnect"], ids=["recovery", "Reconnect"])
+async def test_a_message_as_copilot_starts_again_beside_codex_waits_for_that_start(
+    tmp_path, codex_installed, monkeypatch, start, signed_in
+):
+    """RC1 QA (R69-AUTOMATIC-COPILOT-START-DOES-NOT-WAIT): Chief of Staff on Codex as Copilot
+    is signed out, and Copilot started again by recovery (restart_copilot) or Reconnect. A
+    message to a Copilot worker as that start asked for its sign-in was refused with the sign-out
+    before it, though the new CLI was signed in (recovery); or, signed out still, kept as if
+    Copilot had stopped (Reconnect: "Copilot stopped; reconnecting."). It waits for that start
+    now: signed in, it goes once; else it is refused with why. Copilot starts once."""
+    client = SendsSignedOut()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        worker, opening = await on_codex_signed_out(runtime, harness, monkeypatch)
+        client.hold, client.starts = "auth", 0
+        starting = asyncio.ensure_future(getattr(runtime, start)())
+        await asyncio.wait_for(client.held.wait(), 10)
+        sending = asyncio.ensure_future(runtime.owner_send_to(harness.router_id, worker, ASKED))
+        await asyncio.wait_for(opening.wait(), 10)
+        assert not sending.done(), f"it waits for that start, not {sending.exception()!r}"
+        client.signed_in, client.hold = signed_in, ""
+        client.go.set()
+        await starting
+        if signed_in:
+            await sending
+            assert runtime.copilot_ready()
+        else:
+            with pytest.raises(RuntimeError, match="not connected: Copilot is not signed in"):
+                await sending
+        await settle(runtime)
+        assert asked(harness, worker) == (1 if signed_in else 0)
+        assert harness.store.session(worker)["status"] != "failed"
+        assert client.starts == 1, "Copilot started once"
+    finally:
+        client.go.set()
+        await runtime.stop()
+
+
+async def test_a_message_waits_for_a_retry_pressed_as_recovery_starts_copilot(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Retry pressed as recovery's start of Copilot asks for its sign-in: a message sent before
+    waits for both starts, then goes once. Recovery's start is not one a reconnect takes over
+    (`restarting`, not `connecting`): over, it would wake the message before Retry's start has
+    run, which refused it."""
+    client = SendsSignedOut()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        worker, opening = await on_codex_signed_out(runtime, harness, monkeypatch)
+        client.hold = "auth"
+        recovering = asyncio.ensure_future(runtime.recover_step())
+        await asyncio.wait_for(client.held.wait(), 10)
+        sending = asyncio.ensure_future(runtime.owner_send_to(harness.router_id, worker, ASKED))
+        await asyncio.wait_for(opening.wait(), 10)
+        assert not sending.done(), f"it waits for that start, not {sending.exception()!r}"
+        reconnecting = asyncio.ensure_future(runtime.reconnect())
+        await asyncio.sleep(0)  # (Retry's first step: it lets go of recovery's Copilot.)
+        assert runtime.backend is None
+        client.signed_in, client.hold = True, ""
+        client.go.set()
+        await asyncio.gather(recovering, reconnecting)
+        await sending
+        await settle(runtime)
+        assert runtime.copilot_ready() and asked(harness, worker) == 1
     finally:
         client.go.set()
         await runtime.stop()

@@ -29,6 +29,7 @@ from . import agents, compat
 from .autopilot.origin import TAG
 from .backend import (
     COPILOT_AGENT,
+    NotReadyError,
     NotStartedError,
     big_log,
     logged_event,
@@ -458,8 +459,8 @@ class Delivery:
         """Whether a send failed because the session's backend (Copilot's CLI, or its agent's)
         stopped (crashed, killed) or was reconnected meanwhile: what was not sent goes out once
         it runs again."""
-        if backend is None:
-            return False  # Not connected when it began: said as it is.
+        if backend is None or isinstance(error, NotReadyError):
+            return False  # Not connected when it began, or once a start was over: said as it is.
         running, connections = self.runtime.connection(agent)
         if running is not backend or connections != connection:
             return True
