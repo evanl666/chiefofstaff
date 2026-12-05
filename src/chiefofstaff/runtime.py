@@ -411,8 +411,11 @@ TOO_LARGE = "is too large for Copilot to reopen here"
 # out, not installed, can't start), doubling up to RECONNECT_MOST.
 COPILOT_RETRY = float(os.environ.get("CHIEFOFSTAFF_COPILOT_RETRY", "30"))
 # How often a plan's figures are read again where an agent says them without a model call
-# (Copilot's quota, Codex's rate limits): read_plans (seconds).
+# (Copilot's quota, Codex's rate limits, Claude's /usage): read_plans (seconds).
 PLANS_EVERY = float(os.environ.get("CHIEFOFSTAFF_PLANS_EVERY", "300"))
+# How long Claude's plan may take to read where none of its processes runs (one is started for
+# it: Runtime.plan_read_alone), Usage waiting for it.
+PLAN_ALONE_SECONDS = 45.0
 # Items sent with Send to Chief: at most this many in a while (seconds) are taken; the same
 # note and capture again within SENT_AGAIN_SECONDS is the command run twice.
 SENT_RATES = ((60, 10, "a minute"), (86400, 300, "a day"))
@@ -6174,8 +6177,8 @@ class Runtime:
     def plan_gauges(self, name: str) -> list[dict] | None:
         """Its plan's use as the agent says it now, each limit {label, used: percent,
         resets_at} (one whose reset passed not known any more); None when it gives no figures
-        here (a Copilot that can't say its quota, Claude before its stream said how much, a
-        key instead of a plan); none for Copilot's premium requests without a limit."""
+        here (a Copilot that can't say its quota, a plan not read yet, a key instead of a
+        plan); none for Copilot's premium requests without a limit."""
         if name == COPILOT_AGENT:
             found = self.copilot_quota[1]
             if found is None:
@@ -6183,7 +6186,7 @@ class Runtime:
         else:
             backend, _ = self.connection(name)
             live = getattr(backend, "limits_now", None)
-            facts = {"limits": live()} if live is not None and name == "codex" else {}
+            facts = {"limits": live()} if live is not None else {}
             found = agents.plan_usage(self.store, name, facts) or self.plan_seen.get(name)
             if not found:
                 return None
@@ -6219,10 +6222,11 @@ class Runtime:
 
     async def read_plans(self, name: str = "", fresh: bool = False, start: bool = False):
         """Its plan's figures read again where an agent says them without a model call
-        (Copilot's quota; Codex's rate limits, by a process that runs, or for new work and
-        Usage, `start`, one started for it), at most each PLANS_EVERY seconds (`fresh`: now);
-        then a plan past the point said (near_limits_said). A read that failed keeps the one
-        before (until its reset: plan_gauges); only one that happened counts as read."""
+        (Copilot's quota; Codex's rate limits, Claude's /usage, by a process that runs, or for
+        new work and Usage, `start`, one started for it), at most each PLANS_EVERY seconds
+        (`fresh`: now); then a plan past the point said (near_limits_said). A read that failed
+        keeps the one before (until its reset: plan_gauges); only one that happened counts as
+        read."""
         for agent in [name] if name else agents.usable(self.store):
             now = time.monotonic()
             if not fresh and now - self.plans_read.get(agent, float("-inf")) < PLANS_EVERY:
@@ -6242,7 +6246,7 @@ class Runtime:
             else:
                 backend, _ = self.connection(agent)
                 reader = getattr(backend, "read_limits", None)
-                if reader is None and agent != "codex":
+                if reader is None and agent not in {"codex", "claude"}:
                     continue
                 # A process started to read them at most each PLANS_EVERY, read or not, and
                 # none for one that can't run now (signed out, say).
@@ -6254,6 +6258,10 @@ class Runtime:
                 with suppress(Exception):
                     if reader is not None:
                         read = await reader(start=starting)
+                    elif starting and agent == "claude":
+                        # Nothing of it run since Chief of Staff started: its /usage, read by a
+                        # process started for it (as Codex's look says Codex's).
+                        read = await self.plan_read_alone(agent)
                     elif starting:
                         # Not started since Chief of Staff did: its look says them (as Agents &
                         # models' does).
@@ -6261,6 +6269,22 @@ class Runtime:
                 if read:
                     self.plans_read[agent] = time.monotonic()
         self.near_limits_said()
+
+    async def plan_read_alone(self, agent: str) -> bool:
+        """Claude's plan read with none of its processes there (backend_claude.read_plan_usage),
+        in a folder of Chief of Staff's own apart from its workers': whether it said it."""
+        from .backend_claude import read_plan_usage
+
+        folder = self.agent_folder(agent) / "plan-read"
+        facts = await asyncio.wait_for(
+            read_plan_usage(folder, agents.command(agent)), PLAN_ALONE_SECONDS
+        )
+        self.seen_ready(agent, facts)
+        if not facts.get("limits"):
+            return False
+        usage = agents.plan_usage(self.store, agent, facts)
+        self.plan_seen[agent] = usage  # (Until one of its processes says it: plan_gauges.)
+        return True
 
     def plan_unread(self, agent: str, failed: BaseException):
         """A plan's read that failed, said once for its reason in a line (until a read works):
@@ -6277,25 +6301,39 @@ class Runtime:
 
     def plans_view(self) -> dict:
         """Each agent on with its plan's use as it says it (Usage): its limits (None: it gives
-        no figures, so new work moves only at its limit), past the point new work moves on or
-        not, and where new work goes then."""
+        no figures, so new work moves only at its limit; why, in a `note`, where that is known),
+        a model's own only once close (agents.shown_usage), past the point new work moves on or
+        not (every limit weighed), and where new work goes then."""
         rows = []
         for name in agents.usable(self.store):
             near = self.near_limit(name)
             other = self.next_not_near(name) if near else ""
             usage = self.plan_gauges(name)
+            note = self.plan_note(name) if usage is None else ""
             rows.append(
                 {
                     "name": name,
                     "label": agents.display(name),
-                    "usage": usage,
+                    "usage": agents.shown_usage(usage),
                     # (Copilot's premium requests with no limit on the plan.)
                     "unlimited": usage == [],
                     "near": bool(near),
                     **({"moves_to": agents.display(other)} if other else {}),
+                    **({"note": note} if note else {}),
                 }
             )
         return {"failover_at": agents.failover_at(self.store), "agents": rows}
+
+    def plan_note(self, name: str) -> str:
+        """Why an agent says no plan's use, where its sign-in says: billed otherwise than by a
+        plan (an API key, Bedrock, Vertex), as it is signed in now, else as last seen."""
+        if name == COPILOT_AGENT:
+            return ""
+        backend, _ = self.connection(name)
+        account = getattr(backend, "account", "") if backend is not None else ""
+        if not account and isinstance(seen := self.glanced.get(name, (0, ""))[1], dict):
+            account = seen.get("account", "")
+        return agents.NO_PLAN.get(account, "")
 
     def near_limits_said(self):
         """A plan past the point new work moves on, said once on Home for each of its windows
@@ -7138,7 +7176,7 @@ class Runtime:
             entry["note"] = note
         usage = agents.plan_usage(self.store, name, facts)
         if usage:
-            entry["usage"] = usage
+            entry["usage"] = agents.shown_usage(usage)
             self.plan_seen[name] = usage  # (Until one of its processes says it: plan_gauges.)
         settings = self.store.settings()
         if settings.worker_sandbox and self.sandbox_host:

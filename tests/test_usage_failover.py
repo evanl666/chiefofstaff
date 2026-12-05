@@ -2,13 +2,16 @@
 models, 90% by default, or only at the limit), new work starts on the next agent ready, said
 once on Home; running work stays where it is; an agent that gives no figures moves only at its
 limit, as before. Stand-ins say their plans: Copilot's quota (Quota, below), Codex's rate limits
-(tests/fake_codex.py, FAKE_CODEX_LIMITS), Claude's stream (tests/fake_claude.py,
-FAKE_CLAUDE_LIMIT); the harness's own Copilot says none."""
+(tests/fake_codex.py, FAKE_CODEX_LIMITS), Claude's /usage and stream (tests/fake_claude.py,
+FAKE_CLAUDE_USAGE, FAKE_CLAUDE_LIMIT); the harness's own Copilot says none."""
 
+import asyncio
 import json
 import logging
+import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,7 +19,7 @@ from conftest import FakeClient, Harness, settle
 from copilot._jsonrpc import JsonRpcError
 from test_agents import spawn_on
 from test_claude_workers import claude_worker
-from test_roles import saved
+from test_roles import saved, until
 from test_without_copilot import SignedOut
 
 from chiefofstaff import agents
@@ -187,6 +190,226 @@ async def test_claudes_stream_says_how_much_is_used_and_new_work_moves_on(
         assert runtime.agent(later) == "copilot"
         assert runtime.agent(worker) == "claude", "running work stays where it is"
         await settle(runtime)
+    finally:
+        await runtime.stop()
+
+
+def iso(at: float) -> str:
+    """A time as Claude Code's /usage says it (ISO 8601, UTC)."""
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(at, tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def claude_usage(monkeypatch, **windows: tuple[float, int]):
+    """What the stand-in Claude's /usage says: each window's use (percent) and reset."""
+    limits = {key: {"utilization": used, "resets_at": iso(at) if at else None}
+              for key, (used, at) in windows.items()}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps({"rate_limits": limits}))
+
+
+def usage_reads(log) -> list[dict]:
+    """Each /usage read (get_usage) the stand-in Claude was asked for."""
+    found = []
+    for line in log.read_text().splitlines() if log.exists() else []:
+        message = json.loads(line)
+        request = message.get("request") or {}
+        if message.get("type") == "control_request" and request.get("subtype") == "get_usage":
+            found.append(request)
+    return found
+
+
+def sessions(runs) -> int:
+    """How many processes of the stand-in Claude ran a session (not --version, nor auth)."""
+    return sum("stream-json" in line for line in runs.read_text().splitlines())
+
+
+def row_of(runtime, name: str) -> dict:
+    return next(row for row in runtime.plans_view()["agents"] if row["name"] == name)
+
+
+async def test_claudes_usage_moves_new_work_on_before_its_limit(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """The owner's (0.1.69): Usage said of Claude "Doesn't say how much of its plan is used":
+    Chief of Staff heard its figures only in a stream's rate_limit_event, near a limit. Claude
+    Code's /usage says them (no model call): Plans now shows them, and new work moves on at 90%
+    as for Codex, said once on Home."""
+    resets = int(time.time()) + 7200
+    claude_usage(monkeypatch, five_hour=(93, resets), seven_day=(41.2, resets + 86400))
+    harness, runtime, worker, _ = await claude_worker(tmp_path)
+    try:
+        await saved(runtime, {"new_workers": "claude"})
+        later = await spawned(runtime, harness, "Later")
+        assert runtime.agent(later) == "copilot"
+        said = f"Claude is at 93% of its 5-hour limit until {agents.until_words(resets)}"
+        assert notices(harness, later)[0] == f"Started on Copilot: {said}"
+        assert notices(harness, harness.router_id).count(f"{said}; new work goes to Copilot.") == 1
+        claude = row_of(runtime, "claude")
+        assert claude["usage"] == [
+            {"label": "5-hour limit", "used": 93, "resets_at": resets},
+            {"label": "weekly limit", "used": 41, "resets_at": resets + 86400},
+        ]
+        assert claude["near"] and claude["moves_to"] == "Copilot" and "note" not in claude
+        assert runtime.agent(worker) == "claude", "running work stays where it is"
+    finally:
+        await runtime.stop()
+
+
+async def test_usage_shows_a_models_own_weekly_limit_only_once_it_is_close(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Usage shows Claude's 5-hour and weekly limits, and a model's own weekly one (Opus, Sonnet)
+    only from 80%; where new work goes still weighs every one of them."""
+    resets = int(time.time()) + 7200
+    claude_usage(monkeypatch, five_hour=(20, resets), seven_day=(30, 0),
+                 seven_day_opus=(85, 0), seven_day_sonnet=(12, 0))  # fmt: skip
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        await runtime.read_plans("claude", fresh=True)
+        assert [gauge["label"] for gauge in runtime.plan_gauges("claude") or []] == [
+            "5-hour limit", "weekly limit", "weekly Opus limit", "weekly Sonnet limit",
+        ]  # fmt: skip
+        claude = row_of(runtime, "claude")
+        assert [(gauge["label"], gauge["used"]) for gauge in claude["usage"]] == [
+            ("5-hour limit", 20), ("weekly limit", 30), ("weekly Opus limit", 85),
+        ]  # fmt: skip
+        assert not claude["near"]
+        await saved(runtime, {"failover_at": 80})
+        assert row_of(runtime, "claude")["near"], "its Opus limit, past 80%"
+    finally:
+        await runtime.stop()
+
+
+# How Claude is signed in (its `auth status`), and what its row says of its plan then.
+BILLED_OTHERWISE = {
+    "api-key": ({"authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"},
+                "Billed by API key: no plan limits."),
+    "bedrock": ({"authMethod": "", "apiProvider": "bedrock"},
+                "Billed by Amazon Bedrock: no plan limits."),
+    "vertex": ({"authMethod": "", "apiProvider": "vertex"},
+               "Billed by Google Cloud: no plan limits."),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(("auth", "note"), BILLED_OTHERWISE.values(), ids=BILLED_OTHERWISE.keys())
+async def test_claude_billed_otherwise_says_it_has_no_plan_limits(
+    tmp_path, claude_on_path, monkeypatch, auth, note
+):
+    """Claude on an API key, Bedrock or Vertex has no plan limits (its /usage says none are
+    available): its row says why it shows none, in one line."""
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
+    unavailable = {"subscription_type": None, "rate_limits_available": False, "rate_limits": None}
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps(unavailable))
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        await runtime.read_plans("claude", fresh=True, start=True)
+        claude = row_of(runtime, "claude")
+        assert claude["usage"] is None and claude["note"] == note
+        assert "note" not in row_of(runtime, "copilot")
+    finally:
+        await runtime.stop()
+
+
+async def test_a_claude_without_usage_reads_keeps_its_streams_figures(
+    tmp_path, claude_on_path, monkeypatch, caplog
+):
+    """A Claude whose /usage can't be read (an error naming get_usage, as a Claude without it
+    answers) is asked once on that build, and says its plan as before: in a worker's stream,
+    near a limit. Nothing more than a log line; no notice."""
+    caplog.set_level(logging.DEBUG)
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", "unsupported")
+    resets = int(time.time()) + 7200
+    info = {"status": "allowed_warning", "utilization": 0.93, "rateLimitType": "five_hour",
+            "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    harness, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        caplog.clear()
+        for _ in range(3):
+            await runtime.read_plans("claude", fresh=True, start=True)
+        assert len(usage_reads(log)) == 1
+        assert runtime.plan_gauges("claude") == [
+            {"label": "5-hour limit", "used": 93, "resets_at": resets}
+        ]
+        assert not terminal(caplog), [record.getMessage() for record in terminal(caplog)]
+        assert not [line for line in notices(harness, harness.router_id) if "usage" in line]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("version", ["2.1.335", "2.1.322"])
+async def test_a_plan_read_never_holds_up_a_claude_turn(
+    tmp_path, claude_on_path, monkeypatch, version
+):
+    """A read takes its time (Claude asks for its account's usage): never a turn's. Where Claude
+    says it can be (get_usage_detached_v1), the busy worker is read detached, its turn going on
+    meanwhile; an earlier Claude's process in a turn isn't read at all (what follows a read
+    waits for its answer there)."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    if version == "2.1.335":
+        said = {"capabilities": ["get_usage_detached_v1"]}
+        monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps(said))
+    monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "4")
+    claude_usage(monkeypatch, five_hour=(30, 0))
+    harness, runtime, worker, _ = await claude_worker(tmp_path, instructions="Report done: one.")
+    try:
+        process = runtime.states.handle(worker).worker
+        await runtime.owner_send(worker, "Reply with just: again")
+        await until(lambda: not process.idle())
+        reading = asyncio.ensure_future(runtime.read_plans("claude", fresh=True))
+        await until(lambda: ("assistant", "again") in harness.kinds(worker), 30)
+        if version == "2.1.335":
+            assert not reading.done(), "its turn went on while it was read"
+            assert usage_reads(log) == [
+                {"subtype": "get_usage", "skip_behaviors": True, "detached": True}
+            ]
+            await reading
+            assert runtime.plan_gauges("claude") == [
+                {"label": "5-hour limit", "used": 30, "resets_at": 0}
+            ]
+        else:
+            await reading
+            assert usage_reads(log) == [], "not read in its turn"
+    finally:
+        await runtime.stop()
+
+
+async def test_claudes_plan_is_read_by_a_process_started_for_it_at_most_each_few_minutes(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """With no process of Claude's running (its workers let go), Usage and new work read its
+    plan with one started for it (no prompt: no model call), ended once read: at most each few
+    minutes, read or not."""
+    clock = Clock(monkeypatch)
+    _, runs = claude_on_path
+    claude_usage(monkeypatch, seven_day=(44, 0))
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        await runtime.workers.release_idle(time.time() + 86400)
+        await settle(runtime)
+        claude, _ = runtime.connection("claude")
+        assert claude and not [w for w in getattr(claude, "workers", {}).values() if w.alive()]
+        started = sessions(runs)
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans(start=True)  # Usage open.
+        assert sessions(runs) == started + 1
+        assert runtime.plan_gauges("claude") == [
+            {"label": "weekly limit", "used": 44, "resets_at": 0}
+        ]
+        await runtime.read_plans(start=True)
+        await runtime.read_plans("claude", start=True)  # A new worker.
+        assert sessions(runs) == started + 1, "read just now"
+        clock.ahead += PLANS_EVERY + 1
+        (Path(os.environ["FAKE_CLAUDE_HOME"]) / "usage.json").write_text("error: timed out")
+        await runtime.read_plans(start=True)
+        await runtime.read_plans("claude", start=True)
+        assert sessions(runs) == started + 2, "tried once, read or not"
+        assert runtime.plan_gauges("claude"), "the last reading stands"
     finally:
         await runtime.stop()
 
@@ -588,8 +811,9 @@ async def test_a_quota_read_that_fails_is_said_once_in_a_line_for_its_reason(
 async def test_codex_and_claude_plan_reads_say_nothing_in_the_terminal(
     tmp_path, codex_installed, claude_on_path, monkeypatch, caplog
 ):
-    """RS-2, the other agents: Codex signed out, Claude Code (whose plan only its runs say):
-    reading their plans for Usage and new work, ticks after, puts nothing in the terminal."""
+    """RS-2, the other agents: Codex signed out, Claude Code (its /usage not knowing its plan
+    yet, read by a process started for it): reading their plans for Usage and new work, ticks
+    after, puts nothing in the terminal."""
     caplog.set_level(logging.DEBUG)
     clock = Clock(monkeypatch)
     monkeypatch.setenv("FAKE_CODEX_SIGNED_OUT", "1")

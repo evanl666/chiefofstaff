@@ -637,6 +637,26 @@ WINDOWS = {
     "seven_day_opus": "weekly Opus limit",
     "seven_day_sonnet": "weekly Sonnet limit",
 }
+# A model's own limit (Claude's weekly ones for Opus and Sonnet), shown in Usage once it is this
+# much used (from close: where new work moves on is never below it, FAILOVER_CHOICES); every one
+# weighs where new work goes all the same.
+MODEL_WINDOWS = frozenset({WINDOWS["seven_day_opus"], WINDOWS["seven_day_sonnet"]})
+SHOWN_FROM = 80
+# Why an agent says no plan's use, by how it is signed in: billed otherwise than by a plan.
+NO_PLAN = {
+    "apiKey": "Billed by API key: no plan limits.",
+    "amazonBedrock": "Billed by Amazon Bedrock: no plan limits.",
+    "gcp": "Billed by Google Cloud: no plan limits.",
+    "foundry": "Billed by Foundry: no plan limits.",
+}
+
+
+def shown_usage(usage: list[dict] | None) -> list[dict] | None:
+    """An agent's limits as Usage and Settings show them: a model's own only once close."""
+    if not usage:
+        return usage
+    shown = [g for g in usage if g["label"] not in MODEL_WINDOWS or g["used"] >= SHOWN_FROM]
+    return shown or usage
 
 
 def clock(at: float) -> str:
@@ -762,15 +782,18 @@ def pause_line(facts: dict, now: float | None = None) -> str:
 
 def plan_usage(store: Store, name: str, facts: dict) -> list[dict]:
     """How much of each of its plan's limits is used, where the agent says it ({label, used:
-    percent, resets_at}): Codex's from its look, Claude's as its workers' streams last said it
-    (none before a worker ran, nor with an API key). Never anything about the account."""
-    if name == "codex":
-        return [
-            {"label": str(entry["window"]), "used": int(entry["used"]),
-             "resets_at": int(entry.get("resets_at") or 0)}
-            for entry in facts.get("limits") or []
-            if isinstance(entry, dict) and isinstance(entry.get("used"), int)
-        ]  # fmt: skip
+    percent, resets_at}): Codex's and Claude's as their own reads say them (`limits`: Claude's
+    /usage, each window as its latest reading, its workers' streams' too); else Claude's as its
+    workers' streams last said it (none before a worker ran, nor with an API key). Never
+    anything about the account."""
+    found = [
+        {"label": str(entry["window"]), "used": int(entry["used"]),
+         "resets_at": int(entry.get("resets_at") or 0)}
+        for entry in facts.get("limits") or []
+        if isinstance(entry, dict) and isinstance(entry.get("used"), int)
+    ]  # fmt: skip
+    if found or name == "codex":
+        return found
     live = facts.get("limit")
     if not live:
         try:

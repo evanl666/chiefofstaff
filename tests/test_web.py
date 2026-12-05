@@ -1087,3 +1087,26 @@ def test_usage_reads_codexs_plan_when_no_codex_runs(app_client, codex_installed,
     app_client.portal.call(lambda: saved(runtime, {"codex": {"enabled": True}}))
     rows = {row["name"]: row for row in app_client.get("/api/usage/plans").json()["agents"]}
     assert [gauge["used"] for gauge in rows["codex"]["usage"] or []] == [37], rows["codex"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
+def test_usage_says_claudes_plan_also_when_nothing_of_claude_runs(
+    app_client, claude_on_path, monkeypatch
+):
+    """The owner's (0.1.69): Usage said Claude "Doesn't say how much of its plan is used". Its
+    /usage says it: read for Usage by a process that runs, or, with none (nothing of Claude run
+    since Chief of Staff started), by one started for it (no prompt: no model call)."""
+    resets = "2099-01-01T00:00:00Z"
+    limits = {"five_hour": {"utilization": 16, "resets_at": resets},
+              "seven_day": {"utilization": 6.4, "resets_at": resets}}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps({"rate_limits": limits}))
+    sign_in(app_client)
+    runtime = app_client.app.state.runtime
+    app_client.portal.call(lambda: saved(runtime, {"claude": {"enabled": True}}))
+    assert runtime.connection("claude")[0] is None, "nothing of Claude runs"
+    rows = {row["name"]: row for row in app_client.get("/api/usage/plans").json()["agents"]}
+    stamp = int(datetime(2099, 1, 1, tzinfo=UTC).timestamp())
+    assert rows["claude"]["usage"] == [
+        {"label": "5-hour limit", "used": 16, "resets_at": stamp},
+        {"label": "weekly limit", "used": 6, "resets_at": stamp},
+    ], rows["claude"]

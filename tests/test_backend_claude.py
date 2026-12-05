@@ -5,11 +5,14 @@ relies on of the CLI and the Agent SDK, and what it shows the runtime. The contr
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import shlex
 import subprocess
 import sys
+import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1485,6 +1488,141 @@ async def test_a_plan_limit_reached_keeps_workers_from_running_until_it_resets(
     assert agent.acting_refused.startswith("Claude's 5-hour limit is used up · resets ")
     agent.limit["resets_at"] = 1
     assert agent.acting_refused == "", "past its reset: it runs again"
+
+
+def iso(at: float) -> str:
+    """A time as Claude Code's /usage says it (ISO 8601, UTC)."""
+    return datetime.fromtimestamp(at, tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def usage_reads(log: Path) -> list[dict]:
+    """Each /usage read (get_usage) the stand-in was asked for, as asked."""
+    found = []
+    for line in log.read_text().splitlines() if log.exists() else []:
+        message = json.loads(line)
+        request = message.get("request") or {}
+        if message.get("type") == "control_request" and request.get("subtype") == "get_usage":
+            found.append(request)
+    return found
+
+
+async def test_claudes_plan_is_read_from_its_usage_by_a_process_that_runs(
+    agent, tmp_path, monkeypatch
+):
+    """0.1.70, the owner's "why we don't say usage for claude?": its figures came only in a
+    worker's stream, near a limit. Claude Code's /usage (get_usage) says them, no turn run: read
+    from a process that runs, its transcripts unscanned (skip_behaviors). Each window a whole
+    percent, 100 only once it is (99.6 is not "Used up"), its reset in seconds; its OAuth apps'
+    and its models' own entries are not its plan's limits."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    resets = int(time.time()) + 3600
+    limits = {
+        "five_hour": {"utilization": 100, "utilization_precise": 99.6, "resets_at": iso(resets)},
+        "seven_day": {"utilization": 41.2, "resets_at": iso(resets + 86400)},
+        "seven_day_opus": {"utilization": 100.0, "resets_at": iso(resets + 2 * 86400)},
+        "seven_day_sonnet": {"utilization": None, "resets_at": None},
+        "seven_day_oauth_apps": {"utilization": 77, "resets_at": iso(resets)},
+        "model_scoped": [{"display_name": "Opus", "utilization": 90, "resets_at": iso(resets)}],
+        "extra_usage": {"is_enabled": False, "monthly_limit": None, "used_credits": None,
+                        "utilization": None},
+    }  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps({"rate_limits": limits}))
+    assert not await agent.read_limits(), "none runs, and none was to be started"
+    session = await agent.create_session(session_id="c5" * 16, name="t", **options(tmp_path))
+    assert await agent.read_limits()
+    assert agent.limits_now() == [
+        {"window": "5-hour limit", "used": 99, "resets_at": resets},
+        {"window": "weekly limit", "used": 41, "resets_at": resets + 86400},
+        {"window": "weekly Opus limit", "used": 100, "resets_at": resets + 2 * 86400},
+    ]
+    assert usage_reads(log) == [{"subtype": "get_usage", "skip_behaviors": True}]
+    sent = [json.loads(line).get("type") for line in log.read_text().splitlines()]
+    assert "user" not in sent, "no prompt: no model call"
+    assert (await agent.about())["limits"] == agent.limits_now()
+    await session.disconnect()
+
+
+@pytest.mark.parametrize("version", ["2.1.335", "2.1.322"])
+async def test_a_usage_read_is_detached_where_claude_says_it_can_be(
+    agent, tmp_path, monkeypatch, version
+):
+    """2.1.332 and later list get_usage_detached_v1 (initialize's capabilities): asked detached,
+    what is sent after a read does not wait for its answer, so a process in a turn is read too.
+    An earlier Claude is never asked so, and a process of it in a turn never read: what follows
+    its read would wait for the answer."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    if version == "2.1.335":
+        said = {"capabilities": ["get_usage_detached_v1"]}
+        monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps(said))
+    monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "2")
+    used = {"five_hour": {"utilization": 12, "resets_at": None}}
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps({"rate_limits": used}))
+    session = await agent.create_session(session_id="c6" * 16, name="t", **options(tmp_path))
+    turn = Turn(session)
+    await session.send("Reply with just: ok")
+    assert not session.worker.idle()
+    read = await agent.read_limits()
+    assert usage_reads(log) == (
+        [{"subtype": "get_usage", "skip_behaviors": True, "detached": True}]
+        if version == "2.1.335"
+        else []
+    )
+    assert read is (version == "2.1.335")
+    await turn.ended()
+    assert await agent.read_limits(), "at rest: read"
+    assert agent.limits_now() == [{"window": "5-hour limit", "used": 12, "resets_at": 0}]
+    await session.disconnect()
+
+
+async def test_the_newest_reading_of_each_window_wins_usage_or_stream(agent):
+    """A worker's stream says one window as it goes (limit_seen), /usage every window when read:
+    each window is as its latest reading said it. A read begun before the stream said it does not
+    undo it."""
+    resets = int(time.time()) + 3600
+    window = {"utilization": 20, "resets_at": iso(resets)}
+    answer = {"rate_limits_available": True, "rate_limits": {"five_hour": window,
+              "seven_day": {"utilization": 5, "resets_at": iso(resets + 86400)}}}  # fmt: skip
+    began = time.time()
+    assert agent.usage_heard(answer, began)
+    agent.limit_seen({"status": "allowed_warning", "rateLimitType": "five_hour",
+                      "utilization": 0.85, "resetsAt": resets})  # fmt: skip
+    assert agent.limits_now()[0] == {"window": "5-hour limit", "used": 85, "resets_at": resets}
+    agent.usage_heard(answer, began)  # Begun before the stream said 85%.
+    assert agent.limits_now()[0]["used"] == 85
+    agent.usage_heard(answer, time.time() + 1)
+    assert [entry["used"] for entry in agent.limits_now()] == [20, 5]
+    # Billed otherwise now (an API key): nothing of its plan stands.
+    assert not agent.usage_heard({"rate_limits_available": False, "rate_limits": None})
+    assert agent.limits_now() == []
+
+
+async def test_with_none_running_a_process_is_started_to_read_its_plan_and_ended(
+    agent, tmp_path, monkeypatch, caplog
+):
+    """With no process of it running, a read may start one (`start`): no prompt, so no model
+    call, ended once read. A Claude without /usage reads (an error naming get_usage) is not asked
+    again on that build; a read that fails keeps the last reading. Never more than a log line."""
+    log = tmp_path / "claude-log.jsonl"
+    runs = tmp_path / "claude-runs"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_RUNS", str(runs))
+    used = {"seven_day": {"utilization": 63.4, "resets_at": None}}
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps({"rate_limits": used}))
+    assert await agent.read_limits(start=True)
+    assert agent.limits_now() == [{"window": "weekly limit", "used": 63, "resets_at": 0}]
+    assert len(runs.read_text().splitlines()) == 1 and not agent.workers
+    assert not [line for line in log.read_text().splitlines() if '"type": "user"' in line]
+    (Path(os.environ["FAKE_CLAUDE_HOME"]) / "usage.json").write_text("error: Request timed out")
+    assert not await agent.read_limits(start=True)
+    assert agent.limits_now()[0]["used"] == 63, "the last reading stands"
+    (Path(os.environ["FAKE_CLAUDE_HOME"]) / "usage.json").write_text("unsupported")
+    caplog.clear()
+    assert not await agent.read_limits(start=True)
+    assert not await agent.read_limits(start=True)
+    assert len(usage_reads(log)) == 3, "not asked again on that build"
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
 async def test_a_new_effort_is_taken_in_its_process_for_its_next_turn(agent, tmp_path, monkeypatch):

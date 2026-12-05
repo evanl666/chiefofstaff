@@ -16,7 +16,13 @@ NO_STEER (notes sent during a turn are taken up after it); MOVES_FOR_MESSAGES (a
 behind moves to the background, as 2.1.335's); AFTER_COMMAND (seconds before the result of a command
 it moved is given, as behind a slow hook of the owner's); EXIT_DELAY (seconds it takes to end once
 its input closes, its sessions/<pid>.json kept meanwhile); SAVES_LATE (a new session is written
-with its first message, as Claude Code's: one ended before that has no conversation to resume).
+with its first message, as Claude Code's: one ended before that has no conversation to resume);
+USAGE (its /usage answer to get_usage: JSON merged into one that knows no window yet, as just after
+a start; "unsupported", as a Claude Code without it; "error: <words>", a read that failed; a file
+usage.json in FAKE_CLAUDE_HOME, when there is one, is read instead at each request), USAGE_DELAY
+(seconds before it answers). A get_usage holds what comes after it (a prompt, a control request)
+until it is answered, unless it was asked detached and its initialize said get_usage_detached_v1
+(INIT's capabilities), as Claude Code's does.
 With ANTHROPIC_BASE_URL set (Chief of Staff's check), its turns come from that stand-in Messages
 API, as Claude Code's would. A prompt
 saying "Hit the usage limit" (or "rate limit") is refused as for a rate limit (a 429), as 2.1.322
@@ -136,6 +142,41 @@ def usage(number: int) -> dict:
     }
 
 
+# Its plan's windows in a /usage answer (get_usage), each null while not known (as just after
+# a start), and what lets a read be detached (initialize's capabilities, 2.1.332 and later).
+USAGE_WINDOWS = ("five_hour", "seven_day", "seven_day_oauth_apps", "seven_day_opus",
+                 "seven_day_sonnet")  # fmt: skip
+DETACHED = "get_usage_detached_v1"
+
+
+def usage_answer() -> dict | str:
+    """Its answer to get_usage (USAGE, or usage.json in its home), or why it fails (words)."""
+    kept = HOME / "usage.json"
+    said = kept.read_text() if kept.is_file() else os.environ.get("FAKE_CLAUDE_USAGE", "")
+    if said.strip() == "unsupported":
+        return "Unsupported control request subtype: get_usage"
+    if said.startswith("error:"):
+        return said.removeprefix("error:").strip()
+    known = {
+        "subscription_type": "max",
+        "rate_limits_available": True,
+        "rate_limits": dict.fromkeys(USAGE_WINDOWS),
+        "session": {"total_cost_usd": 0, "total_api_duration_ms": 0, "models": {}},
+        "behaviors": None,
+    }
+    return known | (json.loads(said) if said.strip() else {})
+
+
+def holds(message: dict) -> bool:
+    """Whether what comes after a request waits for its answer: a /usage read's does, unless it
+    was asked detached and this Claude says it may be (as Claude Code's)."""
+    request = message.get("request") or {}
+    if request.get("subtype") != "get_usage":
+        return False
+    said = json.loads(os.environ.get("FAKE_CLAUDE_INIT") or "{}").get("capabilities") or []
+    return not (request.get("detached") and request.get("skip_behaviors") and DETACHED in said)
+
+
 class Fake:
     def __init__(self, flags: dict):
         self.flags = flags
@@ -215,6 +256,9 @@ class Fake:
         self.plan: list[dict] | None = None
         self.final: dict | None = None
         self.tasks: set[asyncio.Task] = set()
+        # A /usage read being answered that what comes after it waits for, and what does.
+        self.answering: asyncio.Task | None = None
+        self.held: list[dict] = []
 
     # Its sessions, kept for another process
 
@@ -347,19 +391,39 @@ class Fake:
                 future = self.pending.pop(response.get("request_id"), None)
                 if future and not future.done():
                     future.set_result(response)
-            elif kind == "control_request":
-                task = asyncio.ensure_future(self.control(message))
-                self.tasks.add(task)
-                task.add_done_callback(self.tasks.discard)
-            elif kind == "user":
-                content = (message.get("message") or {}).get("content")
-                entry = {"content": content, "uuid": message.get("uuid")}
-                if self.turning:
-                    self.steering.append(entry)
-                    self.message_came.set()
-                else:
-                    self.prompts.put_nowait(entry)
+            elif self.answering is not None and kind in {"control_request", "user"}:
+                self.held.append(message)  # After a /usage read it is still answering.
+            else:
+                self.dispatch(message)
         await self.end()
+
+    def dispatch(self, message: dict):
+        kind = message.get("type")
+        if kind == "control_request":
+            task = asyncio.ensure_future(self.control(message))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            if holds(message):
+                self.answering = task
+                task.add_done_callback(lambda _: self.release_held())
+        elif kind == "user":
+            content = (message.get("message") or {}).get("content")
+            entry = {"content": content, "uuid": message.get("uuid")}
+            if self.turning:
+                self.steering.append(entry)
+                self.message_came.set()
+            else:
+                self.prompts.put_nowait(entry)
+
+    def release_held(self):
+        """A /usage read answered: what came after it goes on, in order (up to another such)."""
+        self.answering = None
+        held, self.held = self.held, []
+        for index, message in enumerate(held):
+            if self.answering is not None:
+                self.held = held[index:] + self.held
+                return
+            self.dispatch(message)
 
     async def control(self, message: dict):
         request = message.get("request") or {}
@@ -423,6 +487,15 @@ class Fake:
             self.tasks.add(kill_group(task["process"].pid))
         elif subtype == "mcp_status":
             answer = {"mcpServers": self.mcp_status()}
+        elif subtype == "get_usage":
+            await asyncio.sleep(float(os.environ.get("FAKE_CLAUDE_USAGE_DELAY") or 0))
+            said = usage_answer()
+            if isinstance(said, str):
+                self.send({"type": "control_response", "response": {
+                    "subtype": "error", "request_id": message.get("request_id"),
+                    "error": said}})  # fmt: skip
+                return
+            answer = said
         self.send(
             {
                 "type": "control_response",

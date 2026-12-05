@@ -41,6 +41,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -209,6 +210,18 @@ OWN_NAME = re.compile(r"CHIEFOFSTAFF_[A-Za-z0-9_]+")
 TERMINAL = frozenset({"completed", "failed", "killed", "stopped"})
 # A rate_limit_event's overageStatus while extra usage carries requests past the plan's limit.
 OVERAGE_ON = frozenset({"allowed", "allowed_warning"})
+# Claude Code's /usage, asked as the control request get_usage (2.1.317 and later; no model
+# call), its plan's limits as Settings says them (agents.WINDOWS: not its OAuth apps' nor its
+# models' own lists). Asked detached where its initialize lists this capability (2.1.332 and
+# later): what is sent after it does not wait for its answer. A read may take USAGE_SECONDS, a
+# process started only for it USAGE_START_SECONDS to start; a Claude without /usage reads says
+# so in an error like NO_USAGE.
+USAGE_DETACHED = "get_usage_detached_v1"
+USAGE_SECONDS = 10.0
+USAGE_START_SECONDS = 30.0
+NO_USAGE = re.compile(r"(?:unsupported|unknown) control request subtype", re.IGNORECASE)
+# The name of a process started only to read the plan (never a worker's).
+PLAN_READER = "plan-read"
 
 # An address a command names (as Copilot's permission request lists its possible URLs).
 COMMAND_URL = re.compile(r"\b(?:https?|ftps?|wss?)://[^\s'\"<>`|;()]+", re.IGNORECASE)
@@ -330,6 +343,15 @@ def event(kind: str, /, **data: Any) -> SimpleNamespace:
 
 def mapping(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def plan_percent(*said: Any) -> int | None:
+    """A window's use as Claude says it (a percent, perhaps with decimals: the first of these it
+    says), whole, and 100 only once it is: 99.6 is 99, not "Used up". None when none is said."""
+    for value in said:
+        if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+            return 100 if value >= 100 else max(0, min(99, round(value)))
+    return None
 
 
 def release(version: str) -> tuple[int, ...] | None:
@@ -2202,6 +2224,24 @@ class ClaudeWorker:
         self.process_effort = self.effort
         return True
 
+    def detaches(self) -> bool:
+        """Whether its process answers a /usage read apart from what is sent after it (its
+        initialize lists get_usage_detached_v1: 2.1.332 and later), so that a read never holds
+        up a turn of it."""
+        said = self.initialized.get("capabilities")
+        return isinstance(said, list) and USAGE_DETACHED in said
+
+    async def read_usage(self, seconds: float = USAGE_SECONDS) -> dict:
+        """Its account's plan use as Claude's /usage says it (get_usage: no model call), its
+        transcripts not scanned (skip_behaviors), detached where its process may be (detaches);
+        raises when it can't say (a Claude without /usage reads names get_usage: NO_USAGE)."""
+        if self.query is None or not self.alive():
+            raise ConnectionResetError("Claude Code is not running.")
+        request: dict[str, Any] = {"subtype": "get_usage", "skip_behaviors": True}
+        if self.detaches():
+            request["detached"] = True
+        return await asyncio.wait_for(self.query._send_control_request(request, seconds), seconds)
+
     async def get_events(self) -> list[Any]:
         """Its conversation, from Claude's transcript: what it received and what it said, each
         answer `final` when it ended its turn (as Claude says, or, where it does not, the last
@@ -3777,6 +3817,13 @@ class ClaudeAgent:
         # The plan's limit as the stream last said it (status, window, reset), and a failure
         # of the last turn that says how it is signed in (until the next look).
         self.limit: dict = {}
+        # Its plan's use by window (agents.WINDOWS' keys), each as its latest reading said it,
+        # its /usage's (read_limits) or a worker's stream's (limit_seen): {used, resets_at, at}.
+        self.usage: dict[str, dict] = {}
+        # A build whose Claude has no /usage reads (its check key): not asked again; and one
+        # read at a time.
+        self.usage_unread = ""
+        self.usage_lock = asyncio.Lock()
         self.trouble = ""
         self.gate_failures: dict[str, str] = {}
         self.key = ""
@@ -3885,7 +3932,8 @@ class ClaudeAgent:
         )
 
     async def about(self) -> dict:
-        """Its version, how it is signed in (never who), its models, and its plan's limit."""
+        """Its version, how it is signed in (never who), its models, and its plan's limit and
+        use."""
         if self.trouble:
             raise RuntimeError(self.trouble)
         return {
@@ -3895,7 +3943,13 @@ class ClaudeAgent:
             "models_known": self.models_known,
             "check_key": self.key,
             "limit": dict(self.limit),
+            "limits": self.limits_now(),
         }
+
+    @property
+    def account(self) -> str:
+        """How it is signed in, as its start found it (agents.SIGNED_IN's kinds)."""
+        return sign_in_facts(self.auth)["account"] if self.auth else ""
 
     async def list_models(self) -> list[Any]:
         return list(LISTED.get(self.cli_version) or alias_models())
@@ -3981,11 +4035,111 @@ class ClaudeAgent:
             **({"used": round(used * 100)} if isinstance(used, int | float) else {}),
             **({"extra": True} if extra else {}),
         }
+        if found["window"] in agents.WINDOWS and isinstance(used, int | float):
+            # Its window's latest reading (limits_now), as /usage's are.
+            self.window_heard(found["window"], plan_percent(used * 100), found["resets_at"])
         if found != self.limit:
             self.limit = found
             if self.on_limit:
                 with suppress(Exception):
                     self.on_limit(dict(found))
+
+    def limits_now(self) -> list[dict]:
+        """Its plan's limits ({window, used: percent, resets_at}), each window as its latest
+        reading said it: its /usage's (read_limits) or a worker's stream's (limit_seen); none
+        before either said one."""
+        return [
+            {"window": label, "used": found["used"], "resets_at": found["resets_at"]}
+            for key, label in agents.WINDOWS.items()
+            if (found := self.usage.get(key))
+        ]
+
+    async def read_limits(self, start: bool = False) -> bool:
+        """Its plan's limits read again from its /usage (no model call), kept (limits_now): by
+        a process that runs, one not in a turn first (usage_process), else (`start`) by one
+        started for it and ended once read. False when none may be read and none started, or it
+        can't say (an API key, Bedrock or Vertex: no plan limits; a read that failed: the last
+        reading stands; a Claude without /usage reads, not asked again on that build)."""
+        if not self.running or self.launcher is None or self.usage_unread == self.key:
+            return False
+        async with self.usage_lock:
+            if process := self.usage_process():
+                return await self.read_from(process)
+            if not start:
+                return False
+            folder = self.launcher.parent / "plan"
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            options = {
+                "tools": [], "working_directory": str(folder), "folders": [str(folder)],
+                "role_only": True, "ask_first": True, "worker": PLAN_READER,
+                "on_permission_request": lambda *_: PermissionDecisionReject(
+                    feedback="Chief of Staff only reads the plan's limits here."),
+            }  # fmt: skip
+            process = ClaudeWorker(
+                self, PLAN_READER, str(uuid.uuid4()), options, resume=False,
+                launcher=self.launcher, checking=True,
+            )  # fmt: skip
+            try:
+                await asyncio.wait_for(process.open(), USAGE_START_SECONDS)
+                return await self.read_from(process)
+            except Exception as exc:
+                logger.info("Claude's plan could not be read: %s", str(exc)[:200] or repr(exc))
+                return False
+            finally:
+                await process.stop()
+
+    def usage_process(self) -> ClaudeWorker | None:
+        """A worker's process to read the plan with: one at rest first; one in a turn only where
+        its read is detached (else what is sent after the read would wait for its answer)."""
+        live = [
+            worker
+            for worker in self.workers.values()
+            if worker.live() and worker.query is not None and not worker.opening
+        ]
+        return next((w for w in live if w.idle()), None) or next(
+            (w for w in live if w.detaches()), None
+        )
+
+    async def read_from(self, process: ClaudeWorker) -> bool:
+        """One /usage read, by `process`: whether it said its plan's use (usage_heard). One that
+        failed is a line in the log (the last reading stands); a Claude without /usage reads is
+        not asked again on that build."""
+        began = time.time()
+        try:
+            said = await process.read_usage()
+        except Exception as exc:
+            why = str(exc)[:200] or repr(exc)
+            if NO_USAGE.search(why):
+                self.usage_unread = process.build_key
+            logger.info("Claude's plan could not be read (%s); its last reading stands.", why)
+            return False
+        return self.usage_heard(said, began)
+
+    def usage_heard(self, said: Any, at: float | None = None) -> bool:
+        """What /usage said of its plan (asked at `at`): each of its windows, unless a later
+        reading of it came first (window_heard). Whether it said any; one saying none is
+        available (billed by an API key, Bedrock or Vertex) leaves none standing. A window it
+        doesn't know yet (null: as just after a start) leaves its reading as it was."""
+        said = mapping(said)
+        if said.get("rate_limits_available") is False:
+            self.usage.clear()
+            return False
+        at = time.time() if at is None else at
+        limits, found = mapping(said.get("rate_limits")), False
+        for key in agents.WINDOWS:
+            window = mapping(limits.get(key))
+            used = plan_percent(window.get("utilization_precise"), window.get("utilization"))
+            if used is not None:
+                self.window_heard(key, used, int(epoch(window.get("resets_at"))), at)
+                found = True
+        return found
+
+    def window_heard(self, key: str, used: int | None, resets: int, at: float | None = None):
+        """A window's reading, kept unless one taken later stands."""
+        at = time.time() if at is None else at
+        kept = self.usage.get(key)
+        if used is not None and (kept is None or kept["at"] <= at):
+            self.usage[key] = {"used": used, "resets_at": resets, "at": at}
 
     def turn_failed(self, message: dict):
         """A turn that failed for how Claude is signed in: Settings says so until its next look."""
@@ -4350,3 +4504,22 @@ async def read_history(session_id: str, offset: int) -> tuple[list[dict], int, f
 
 def claude_backend(command: str = "claude", folder: Path | None = None) -> ClaudeAgent:
     return ClaudeAgent(shutil.which(command) or command, folder)
+
+
+async def read_plan_usage(folder: Path, command: str = "claude") -> dict:
+    """Claude's plan use with nothing of it running (Usage, new work, since Chief of Staff
+    started): its /usage read by a process started for this in `folder` (Chief of Staff's own,
+    its launcher apart from the workers') and ended, no prompt sent (no model call). Its version
+    and sign-in, and its limits as read (none: it can't say now); raises with why it can't run
+    here (not found, too old, signed out)."""
+    reader = claude_backend(command, folder)
+    await reader.start()
+    try:
+        await reader.read_limits(start=True)
+        return {
+            "version": reader.cli_version,
+            **sign_in_facts(reader.auth),
+            "limits": reader.limits_now(),
+        }
+    finally:
+        await reader.stop()
