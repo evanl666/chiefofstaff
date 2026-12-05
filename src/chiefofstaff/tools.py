@@ -80,13 +80,16 @@ OWNER_REF = re.compile(r"\{owner:\s*([A-Za-z0-9]+)\}")  # Not {owner} (GitHub's 
 # The owner's message a worker is given by its ref, as the worker reads it: said to the Router.
 # Bare, its words about starting or delegating to a worker read as the worker's own orders (live
 # 0.1.68, Codex 0.174.0, 2 of 2: "delegate the tally to one new worker… no need to calculate",
-# and the worker reported blocked, with no tool to start one). Its words stay whole inside;
-# Autopilot quotes them from the owner's message itself (autopilot/basis.py).
+# and the worker reported blocked, with no tool to start one). A part written out for it is all
+# it does (0.1.69's live test, Copilot: framed, its workers answered the owner's "7+8 in Chinese"
+# too). Its words stay whole inside; Autopilot quotes them from the owner's message itself
+# (autopilot/basis.py).
 OWNER_FRAME = (
-    "[The owner's message to the Router, word for word. The Router gave you the work it asks for, "
-    "or only the part the Router wrote out for you beside it: do that yourself. Where it tells "
-    "the Router to start, assign or delegate to a worker, that is done: you are that worker. "
-    "Never report blocked for want of a tool to start or delegate to workers.]"
+    "[The owner's message to the Router, word for word. The Router gave you the work it asks for "
+    "or, if the Router wrote out a part for you beside it, only that part: do that yourself, and "
+    "answer nothing else in it. Where it tells the Router to start, assign or delegate to a "
+    "worker, that is done: you are that worker. Never report blocked for want of a tool to start "
+    "or delegate to workers.]"
 )
 OWNER_FRAME_AGAIN = (
     "[Another message of the owner's to the Router, word for word: the same holds for it]"
