@@ -3,7 +3,7 @@
 // lists every agent with its status (Ready, Sign-in needed, Not installed; one not ready dimmed,
 // with the command that makes it ready): one picked is what new work runs on (its chip opens
 // its models and effort); two picked, the task runs on each, side by side (Compare).
-import { $, api, el, saveLocal, toast } from "./dom.js";
+import { $, api, el, toast } from "./dom.js";
 import { byId, HOME, sessions, state, workerTitle } from "./state.js";
 import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
 import { openSetup, setupKind, setupWords } from "./agentsetup.js";
@@ -182,104 +182,12 @@ function choose(option) {
 }
 
 export function setRecipient(worker) {
-  unconfirmed = false;
   mention.to = worker ? { id: worker.id, title: workerTitle(worker) } : null;
   if (worker) {
     mention.agent = null;  // A worker runs on its own agent.
     mention.agents = [];
   }
   showChip();
-  if (routerSide()) keepHome();
-}
-
-// Home's words written for one worker keep its pick with them, as session.js keeps the words of
-// other chats: back on Home after another view, Back, a refused send or a reload. Live 0.1.67:
-// a look at that worker's view dropped the pick but not the words, and Enter sent them to the
-// Router. The words and their pick are one record, shared by every tab (QA R68-3: kept apart, a
-// tab that let go of its own chip took the pick from words another tab wrote since). A tab
-// replaces it only while it is as the tab last read or kept it, or as the owner types there:
-// looking away, reloading or sending, an older tab does not undo newer words, nor their worker.
-const HOME_DRAFT = "cos.homedraft";
-const WORDS_ALONE = "cos.draft.home";  // Home's words as 0.1.67 and before kept them.
-let kept = null;  // The record as this page last read or kept it.
-// This tab's newer record it could not keep (QA RC2: the origin's storage full; undefined:
-// none). The page goes on from the record as it read it then (`kept`): its next keep (leaving
-// Home, a reload) keeps these words once there is room, unless another tab keeps others first;
-// until then, Home has them (homeWords).
-let unkept;
-let aside = null;  // Home's pick while another view is shown: for its words when Home is back.
-// A send's words refused, back in Home's composer (app.js: on Home, or under the Autopilot
-// record, which keeps Home's words), under another pick than theirs, made meanwhile (QA RC4): in
-// sight as 0.1.67 had them, the chip as it is (Enter goes to it), but kept with no pick, as
-// 0.1.67 kept none, nor picked again back from the record (0.1.67 let go of it there): after a
-// look away or a reload, for the Router. Until the owner types there, picks or lets go of a
-// worker or agent, or Home's words are read again. Under their own (none and none alike): as
-// any words, kept with it.
-let unconfirmed = false;
-export function refusedOnHome(to) {
-  unconfirmed = ((mention.to || aside)?.id || "") !== (to?.id || "");
-  if (unconfirmed) aside = null;
-}
-export function keepHome(typed = false) {
-  if (typed) unconfirmed = false;
-  const now = localStorage.getItem(HOME_DRAFT);
-  if (!typed && now !== kept) return;
-  const text = $("#composer-input").value;
-  const to = unconfirmed ? null : mention.to || aside;
-  const record = text.trim() ? JSON.stringify({ text, to: to && { id: to.id, title: to.title } }) : null;
-  if (saveLocal(HOME_DRAFT, record)) {
-    kept = record;
-    unkept = undefined;
-    saveLocal(WORDS_ALONE, null);
-  } else {
-    kept = now;
-    unkept = record;
-  }
-}
-// Home's words as kept (or as this tab could not keep them, while no other tab kept others), for
-// the composer (session.js showDraft); their worker set aside, to be picked again with them
-// (restorePick).
-export function homeWords() {
-  unconfirmed = false;
-  const now = localStorage.getItem(HOME_DRAFT);
-  if (unkept === undefined || now !== kept) {
-    kept = now;
-    unkept = undefined;
-  }
-  const raw = unkept === undefined ? now : unkept;
-  let record = null;
-  try {
-    record = JSON.parse(raw);
-  } catch {
-    record = null;
-  }
-  aside = record?.to?.id ? record.to : null;
-  if (typeof record?.text === "string") return record.text;
-  return unkept === undefined ? localStorage.getItem(WORDS_ALONE) || "" : "";
-}
-// Off to another view: the pick is not shown there, nor for its messages; Home keeps it with its
-// words for when it is back. (None shown: what was set aside stays, also when one view opens
-// another.)
-export function setRecipientAside() {
-  if (routerSide()) keepHome();
-  if (mention.to) aside = unconfirmed ? null : mention.to;
-  mention.to = null;
-  showChip();
-}
-// Home again: the worker its words were written for, picked again. One closed since is not, and
-// the page says so (the words stay, for the Router).
-export function restorePick() {
-  if (!routerSide() || mention.to) return;
-  const to = aside;
-  aside = null;
-  if (!to || !$("#composer-input").value.trim()) return;
-  const worker = byId(to.id);
-  if (worker?.role === "worker" && !worker.closed_at) {
-    setRecipient(worker);
-  } else {
-    keepHome();
-    toast(`“${to.title}” was closed: what you wrote for it now goes to your chief of staff.`);
-  }
 }
 
 // Agents named in what the owner typed on Home in one go ("@claude compare…", never picked from
@@ -318,7 +226,6 @@ export function pickTyped(text) {
 // The agent the owner chose for what this message asks (removable): the Router starts the work
 // on it. A second one picked: the task runs on each (Compare).
 export function setAgent(option) {
-  unconfirmed = false;
   closeAgentPopover();
   if (!option) {
     mention.agent = null;
@@ -333,10 +240,9 @@ export function setAgent(option) {
   }
   if (option) mention.to = null;
   showChip();
-  if (option && routerSide()) keepHome();
 }
 
-export function showChip() {
+function showChip() {
   const chip = $("#composer-to");
   chip.hidden = !mention.to && !mention.agent && !mention.agents.length;
   const clear = (label, onclick) => el("button", { type: "button", class: "clear", "aria-label": label, title: label, text: "×", onclick });

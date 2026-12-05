@@ -1,14 +1,14 @@
 // The main pane: Home or one session, with its header, model settings and timeline.
 
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
-import { $, api, blobLive, blobUrl, el, foldable, freshButton, saveLocal, toast, whenNearScreen } from "./dom.js";
+import { $, api, blobLive, blobUrl, el, foldable, freshButton, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
 import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
 import { focusDraft, focusTask, renderHome, renderHomeHeader, showHomeTab, welcomeCard, workerStates } from "./inbox.js";
-import { closeMentions, homeWords, keepHome, restorePick, setRecipient, setRecipientAside } from "./mention.js";
+import { closeMentions, setRecipient } from "./mention.js";
 import { agentMark, agentName, agentPopover, agentsOn, closeAgentPopover, waitsForCopilot, fixLine, markOf, modelLabel, modelOptions, ready, severalAgents, statuses, statusOf } from "./agentpick.js";
 import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
@@ -554,8 +554,8 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   // The Router's chat and the inbox of earlier versions are Home.
   if (sessionId === "inbox" || sessionId === routerId()) sessionId = HOME;
   closeMentions();
-  // A worker chosen with @ is for messages sent from Home (kept with its words for when it's back).
-  if (sessionId !== HOME) setRecipientAside();
+  // A worker chosen with @ is for messages sent from Home.
+  if (sessionId !== HOME) setRecipient(null);
   if (sessionId !== HOME && !byId(sessionId)) {
     // One of the owner's other Copilot sessions: its view (with the setting off, as the
     // sidebar's list has it).
@@ -573,10 +573,9 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
     }
   }
   state.selected = sessionId;
-  saveLocal("cos.selected", sessionId);
+  localStorage.setItem("cos.selected", sessionId);
   noteView(instead);
   showDraft(sessionId);
-  if (sessionId === HOME) restorePick();
   setLayout(sessionId === HOME);
   renderSidebar();
   renderHeader();
@@ -752,22 +751,18 @@ function prependMessages(messages) {
 // What you typed and did not send, per chat: back after a reload, or after signing in again.
 const DRAFT = "cos.draft.";
 let drafted = null;  // The chat whose text the composer holds.
-// `typed`: as the owner types (other tabs' words are older then).
-function keepDraft(typed = false) {
+function keepDraft() {
   if (drafted === null) return;
-  if (drafted === HOME) {
-    keepHome(typed);  // With the worker they are for (mention.js).
-    return;
-  }
   const text = $("#composer-input").value;
-  saveLocal(DRAFT + drafted, text.trim() ? text : null);
+  if (text.trim()) localStorage.setItem(DRAFT + drafted, text);
+  else localStorage.removeItem(DRAFT + drafted);
 }
 export function showDraft(chat) {
   const input = $("#composer-input");
   if (drafted === null) {
     // (Typed or sent, words that came back unsent are no longer said to be.)
     input.addEventListener("input", () => {
-      keepDraft(true);
+      keepDraft();
       showUnsent(null);
     });
     // Sent: the composer is emptied first (and the text put back if sending fails).
@@ -775,7 +770,7 @@ export function showDraft(chat) {
       showUnsent(null);
       setTimeout(keepDraft);
     });
-    window.addEventListener("pagehide", () => keepDraft());
+    window.addEventListener("pagehide", keepDraft);
   } else if (drafted === chat) {
     return;
   } else {
@@ -783,7 +778,7 @@ export function showDraft(chat) {
   }
   drafted = chat;
   showUnsent(null);
-  setDraft(chat === HOME ? homeWords() : localStorage.getItem(DRAFT + chat) || "");
+  setDraft(localStorage.getItem(DRAFT + chat) || "");
   recoverUnsent(chat);
 }
 function setDraft(text) {
@@ -809,7 +804,8 @@ function unsentList() {
   }
 }
 function keepUnsent(list) {
-  saveLocal(UNSENT, list.length ? JSON.stringify(list) : null);
+  if (list.length) localStorage.setItem(UNSENT, JSON.stringify(list));
+  else localStorage.removeItem(UNSENT);
 }
 export function noteUnsent(record) {
   keepUnsent([...unsentList().filter((item) => item.id !== record.id), { ...record, at: Date.now() }]);

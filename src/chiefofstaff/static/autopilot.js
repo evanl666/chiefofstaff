@@ -7,7 +7,7 @@ import { clock } from "./text.js";
 import { HOME, noteView, ownChange, state } from "./state.js";
 import { select, setLayout } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
-import { closeMentions, setRecipientAside } from "./mention.js";
+import { closeMentions, setRecipient } from "./mention.js";
 
 export const RECORD = "autopilot-record";
 export const isRecordView = () => state.selected === RECORD;
@@ -227,7 +227,7 @@ async function entryAction(entry, action) {
 let viewing = null;
 export async function showRecord({ run = "", entry = "" } = {}) {
   closeMentions();
-  setRecipientAside();
+  setRecipient(null);
   state.selected = RECORD;
   noteView();
   setLayout(false);

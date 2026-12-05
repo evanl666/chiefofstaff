@@ -14,7 +14,7 @@ import { clock, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
 import { select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
-import { closeMentions, setRecipientAside, showChip } from "./mention.js";
+import { closeMentions, setRecipient } from "./mention.js";
 import { markOf } from "./agentpick.js";
 import { needsYou } from "./inbox.js";
 import { reopenTask } from "./tasks.js";
@@ -38,7 +38,7 @@ let page = null;
 
 export async function showTeam(teamId) {
   closeMentions();
-  setRecipientAside();
+  setRecipient(null);
   state.selected = TEAM + teamId;
   noteView();
   setLayout(false);
@@ -78,9 +78,9 @@ export function leaveTeamPage() {
   if (composer.classList.contains("tp-composer")) {
     composer.classList.remove("tp-composer");
     composer.querySelector(".tp-to-menu")?.remove();
-    // Its To line out, the chip shows Home's pick (or none), also one picked again before this
-    // (live 0.1.68 RC: emptied here, the chip went and the pick stayed, unseen, for Enter).
-    showChip();
+    const to = $("#composer-to");
+    to.replaceChildren();
+    to.hidden = true;
   }
 }
 
@@ -888,9 +888,6 @@ function recipients(model, view) {
   return model.st.parts.filter((part) => chosen.includes(part.id));
 }
 function composer(model, view) {
-  // Only while its page is shown: Change ▾ left open, the click that leaves the page closes it
-  // after the view changed (it drew the team's To line on Home).
-  if (!isTeamView()) return;
   const form = $("#composer");
   const to = $("#composer-to");
   const shown = !model.st.done || Boolean(view.to?.size);
