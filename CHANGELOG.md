@@ -1,20 +1,7 @@
 # Changelog
 
-## 0.1.69 (unreleased)
+## 0.1.69 (2026-12-05)
 
-- **Chats are wider on a large window.** On a window about 1680 px wide, Home's chat stayed a
-  760 px column between wide empty margins, and lines such as *Disk space is low…* and *Learned
-  how you write…* were cut short. The column now grows with the window, up to 960 px from 1680
-  px wide, and more of each line shows. Workers' chats, the message box and a team's page grow
-  with it. At 1440 px wide and below, and on a phone, nothing changes.
-- **A Router on Claude you haven't written to yet goes on quietly after a restart.** Claude
-  Code saves a conversation only once it gets its first message. When Chief of Staff restarted
-  before that (after you moved the Router to Claude, say), Home said *The Router's Claude session
-  could not be resumed (… it has no conversation …): a fresh one took over, with a summary of
-  what it knew*, and each restart put another unused session in its place and said it again.
-  Nothing was lost: the Router now goes on in the same session without a notice, and your first
-  message brings it what it was to know. The Watchdog and the Slack session on Claude do the
-  same. A Router whose Claude conversation is gone after it had turns still says so.
 - **A message sent while Copilot is signed out comes back to you instead of getting lost.** With
   Copilot as your only coding agent and signed out, a message you wrote on Home, to a worker
   picked with @ or to the Router, said *Sent*, but Copilot never read it: the worker showed
@@ -31,6 +18,19 @@
   reported that it could not start one instead of doing the tally. Workers now read such a
   message as yours to the Router, its delegating done, and do the work themselves; the Router
   also writes out the worker's part of a message like that.
+- **A Router on Claude you haven't written to yet goes on quietly after a restart.** Claude
+  Code saves a conversation only once it gets its first message. When Chief of Staff restarted
+  before that (after you moved the Router to Claude, say), Home said *The Router's Claude session
+  could not be resumed (… it has no conversation …): a fresh one took over, with a summary of
+  what it knew*, and each restart put another unused session in its place and said it again.
+  Nothing was lost: the Router now goes on in the same session without a notice, and your first
+  message brings it what it was to know. The Watchdog and the Slack session on Claude do the
+  same. A Router whose Claude conversation is gone after it had turns still says so.
+- **Chats are wider on a large window.** On a window about 1680 px wide, Home's chat stayed a
+  760 px column between wide empty margins, and lines such as *Disk space is low…* and *Learned
+  how you write…* were cut short. The column now grows with the window, up to 960 px from 1680
+  px wide, and more of each line shows. Workers' chats, the message box and a team's page grow
+  with it. At 1440 px wide and below, and on a phone, nothing changes.
 
 ## 0.1.68 (2026-12-04)
 
