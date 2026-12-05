@@ -20302,12 +20302,33 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
     while Chief of Staff still held that worker (until it lets go of a quiet one, 10 minutes)
     hung on "Resuming session…", /exit not taken; only Codex and Claude workers had ⋯ → Continue
     in a terminal, which lets go first. A Copilot worker has it too: Chief of Staff lets go of
-    it, and `copilot --resume <id>` is copied. Not offered while it works, nor for the Router."""
+    it, and `copilot --resume <id>` is copied. Not offered while it works, nor for the Router;
+    nor (QA RC4-TERMINAL-INELIGIBLE-ACTION) while it is queued or starting, or a command it left
+    running goes on: offered there, the server refused it ("It is at work…")."""
+    import teams_scene
+
     finished = await fresh_started(runtime, "Terminal: fix the README")
     await call_tool(runtime, "report", finished, status="done", summary="Fixed the README.")
     runtime.states.handle(finished).emit("session.idle")
     await settle(runtime)
     working = await fresh_started(runtime, "Terminal: still at work")
+    # Queued as real work is: its task waits for another one, still at work.
+    runtime.states[runtime.store.get("router_id")].turn_request = ""
+    _, first = await teams_scene.spawned(runtime, "Terminal: what the queued one waits for")
+    queued, waiting = await teams_scene.spawned(runtime, "Terminal: queued", after=[first])
+    at_work = {"queued": queued}
+    for state in ("starting", "running a command it left"):
+        worker = await fresh_started(runtime, f"Terminal: {state}")
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        runtime.states.handle(worker).emit("session.idle")
+        await settle(runtime)
+        if state.startswith("running"):
+            runtime.states[worker].held = True  # Its turn over, a command it left goes on.
+            runtime.update_session(worker, status="idle", activity="")
+        else:
+            runtime.update_session(worker, status=state)
+        at_work[state] = worker
+    assert runtime.store.session(queued)["status"] == "queued"
     assert runtime.states.is_live(finished), "held, as after any task (released when quiet)"
     context, page, errors = await fresh_home(browser)
     await context.grant_permissions(["clipboard-read", "clipboard-write"])
@@ -20323,6 +20344,15 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
     await expect(more).to_be_visible()
     await expect(item).to_have_count(0)
     await page.keyboard.press("Escape")
+    offered = {}
+    for state, worker in at_work.items():
+        await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+        await expect(page.locator("#session-title")).to_have_text(f"Terminal: {state}")
+        await page.locator("#session-more-button").click()
+        await expect(more).to_be_visible()
+        offered[state] = await item.count()
+        await page.keyboard.press("Escape")
+    assert offered == dict.fromkeys(at_work, 0), offered
     await page.locator(f'#session-list .item[data-id="{finished}"]').click()
     await expect(page.locator("#session-title")).to_have_text("Terminal: fix the README")
     await page.locator("#session-more-button").click()
@@ -20336,7 +20366,14 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
     assert not runtime.states.is_live(finished), "let go of before its command was copied"
     assert not errors, errors
     await context.close()
+    for worker in (at_work["starting"], at_work["running a command it left"]):
+        runtime.states[worker].held = False
+        runtime.update_session(worker, status="idle", activity="")
+    for task in (waiting, first):
+        runtime.tasks.move(task, "cancelled")
+    runtime.publish_state()
     log("a Copilot worker's ⋯ menu continues it in a terminal: let go of, its command copied")
+    log("not offered while it is queued, starting, or a command it left running goes on")
 
 
 if __name__ == "__main__":

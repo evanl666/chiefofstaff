@@ -171,7 +171,10 @@ export function renderHeader() {
       menuButton("Copy folder path", () => navigator.clipboard.writeText(session.cwd).then(() => toast("Path copied."), (error) => toast(error.message, "error"))),
     );
   }
-  if (session.role === "worker" && !session.closed_at && session.status !== "working") {
+  // Not while it works or is about to (queued, starting), nor while a command it left running
+  // goes on (its background): the server refuses those (runtime.terminal_command).
+  const busy = ["working", "starting", "queued"].includes(session.status) || session.background;
+  if (session.role === "worker" && !session.closed_at && !busy) {
     // Its agent's own command (a Copilot worker's `copilot --resume <id>`); Chief of Staff lets
     // go of it first (a Copilot session resumed while it still holds it hangs in the terminal),
     // and leaves it alone there.
