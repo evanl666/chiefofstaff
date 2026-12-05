@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from playwright.async_api import async_playwright, expect
@@ -6781,7 +6782,8 @@ async def main():
                           round_usage_necessary, round_credit_help,
                           round_unknown_use, round_usage_late_answer,
                           round_usage_custom_no_dates, round_usage_prs_today,
-                          round_usage_amounts_one_line):  # fmt: skip
+                          round_usage_amounts_one_line,
+                          round_usage_calendar_days):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -9602,6 +9604,98 @@ async def round_usage_amounts_one_line(runtime, browser, failures: list[str]):
         assert not errors, errors
         await context.close()
     log("usage: on a phone each amount on one line, a long title wrapping")
+
+
+def ledger_usage(spent: list[tuple[datetime, float]]):
+    """A page's /api/usage answered as the server's with Copilot's calls at these times: each
+    range gets those that fall in it, a call (and a premium request) each."""
+
+    async def answer(route):
+        url = route.request.url
+        since = float(re.search(r"[?&]since=([\d.]+)", url).group(1))
+        found = re.search(r"[?&]until=([\d.]+)", url)
+        until = float(found.group(1)) if found else float("inf")
+        inside = [cost for at, cost in spent if since <= at.timestamp() < until]
+        response = await route.fetch()
+        data = await response.json()
+        data["total"] = {**dict.fromkeys(data["total"], 0), "calls": len(inside),
+                         "credits": sum(inside), "premium": len(inside)}  # fmt: skip
+        for table in ("by_session", "by_task", "by_model", "by_role"):
+            data[table] = []
+        data["agents"] = []
+        await route.fulfill(response=response, json=data)
+
+    return answer
+
+
+async def round_usage_calendar_days(runtime, browser, failures: list[str]):
+    """QA of 0.1.70 RC2 (RC2-6): a custom range ended 24 hours after its last day began. In Los
+    Angeles on March 9 2026, the day after the clocks went forward (a 23-hour day), "March 8 to
+    March 8" ran on to 1:00 AM on March 9: it counted the 5 credits spent there at 12:30 AM, and
+    showed today's Pull requests line under yesterday's range; on November 2, "November 1"
+    (25 hours) lost its last hour; 7 and 30 days went back 24 hours a day. Days are the
+    calendar's now: a range ends at the midnight after its last day, and 7 or 30 days go back
+    to the same time that many dates before; the line's "today" is the same calendar's. In an
+    emulated time zone and clock."""
+    zone = ZoneInfo("America/Los_Angeles")
+    cases = {
+        # now, its range of days back, the day before, calls (when, credits), that day's total.
+        "spring": (datetime(2026, 3, 9, 10, tzinfo=zone), 7, datetime(2026, 3, 8, tzinfo=zone),
+                   [(datetime(2026, 3, 8, 12, tzinfo=zone), 3.25),
+                    (datetime(2026, 3, 9, 0, 30, tzinfo=zone), 5.0)],
+                   "3.3 credits · 1 premium request"),
+        "fall": (datetime(2026, 11, 2, 10, tzinfo=zone), 30, datetime(2026, 11, 1, tzinfo=zone),
+                 [(datetime(2026, 11, 1, 12, tzinfo=zone), 1.25),
+                  (datetime(2026, 11, 1, 23, 30, tzinfo=zone), 2.0)],
+                 "3.3 credits · 2 premium requests"),
+    }  # fmt: skip
+    asked = re.compile(r"/api/usage\?since=[\d.]+&until=")
+
+    def window(request) -> tuple[float, float]:
+        since, until = re.search(r"since=([\d.]+)&until=([\d.]+)", request.url).groups()
+        return float(since), float(until)
+
+    found = {}
+    for name, (clock, back, day, spent, said) in cases.items():
+        context = await browser.new_context(
+            viewport={"width": 1280, "height": 900}, timezone_id="America/Los_Angeles"
+        )
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        await page.clock.set_fixed_time(clock)
+        await page.route("**/api/usage?*", ledger_usage(spent))
+        await page.route("**/api/state", shepherd_as(cap=18, settled=3, reserved=0, started=0))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        dialog = page.locator("#usage-dialog")
+        line = dialog.locator("#usage-total .prs-spent")
+        async with page.expect_request(asked) as today:
+            await usage_opened(page, 1280)
+        since = window(await today.value)[0]
+        assert since == clock.replace(hour=0, minute=0).timestamp(), (name, since)
+        await expect(line).to_have_text("Pull requests, on their own: 3.0 of 18 credits today")
+        await dialog.get_by_role("button", name="Custom…").click()
+        await dialog.locator('input[name="from"]').fill(day.date().isoformat())
+        async with page.expect_request(asked) as custom:
+            await dialog.locator('input[name="to"]').fill(day.date().isoformat())
+        since, until = window(await custom.value)
+        after = day + timedelta(days=1)
+        found[name] = {"since": since, "until": until, "hours": (until - since) / 3600}
+        await page.wait_for_timeout(500)  # (Its answer drawn, as it is, for the screenshot.)
+        await dialog.screenshot(path=SHOTS / f"usage-calendar-{name}-1280-light.png")
+        await expect(dialog.locator("#usage-total .sum")).to_have_text(said)
+        await expect(line).to_have_count(0)
+        assert (since, until) == (day.timestamp(), after.timestamp()), (name, found[name])
+        async with page.expect_request(asked) as recent:
+            await dialog.locator(f'[data-range="{back}"]').click()
+        since = window(await recent.value)[0]
+        # (Aware times in one zone: a day back is a date back, at the same time of day.)
+        assert since == (clock - timedelta(days=back)).timestamp(), (name, back, since)
+        await expect(line).to_have_count(1)
+        assert not errors, errors
+        await context.close()
+    log(f"usage: a range's days as the calendar has them, 23 and 25 hours too: {found}")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):

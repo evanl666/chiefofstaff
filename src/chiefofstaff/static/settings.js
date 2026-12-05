@@ -392,10 +392,16 @@ function drawSandboxTrust() {
   hint.textContent = said;
   hint.hidden = !said;
 }
-function startOfDay(date) {
+// Days as the calendar has them, never as 24 hours each (a day the clocks change on has 23 or
+// 25): the local midnight `days` dates after `date`'s, and the same time of day `count` dates ago.
+function startOfDay(date, days = 0) {
   const day = new Date(date);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime() / 1000;
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days).getTime() / 1000;
+}
+function daysAgo(count) {
+  const then = new Date();
+  then.setDate(then.getDate() - count);
+  return then.getTime() / 1000;
 }
 // What other agents used (their tokens: each counts its own), by agent, with any.
 const agentTokens = (usage) => (usage.agents || []).map((part) => ({ name: part.name, tokens: part.models.reduce((sum, row) => sum + row.tokens, 0) })).filter((part) => part.tokens);
@@ -576,8 +582,8 @@ export async function showUsage(range) {
       return;
     }
     since = startOfDay(new Date(`${form.from.value}T00:00`));
-    if (form.to.value) until = startOfDay(new Date(`${form.to.value}T00:00`)) + 86400;
-  } else since = Date.now() / 1000 - Number(range) * 86400;
+    if (form.to.value) until = startOfDay(new Date(`${form.to.value}T00:00`), 1);
+  } else since = daysAgo(Number(range));
   for (const button of form.querySelectorAll("[data-range]")) button.classList.toggle("active", button.dataset.range === range);
   try {
     const usage = await api(`/api/usage?since=${since}&until=${until}`);
