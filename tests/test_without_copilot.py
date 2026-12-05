@@ -913,6 +913,31 @@ async def test_a_message_to_a_worker_while_copilot_alone_is_signed_out_is_refuse
         await runtime.stop()
 
 
+async def test_a_refused_message_to_the_router_is_never_said_to_be_kept(tmp_path, codex_installed):
+    """0.1.70 RC1 live N-1: Codex installed but off, Copilot signed out, so Chief of Staff waits
+    for an agent. A message to the Router was refused (its words back in the box), and with it
+    came the card of a role that waits: "The Router waits for Copilot. … What it is sent is
+    kept until then." Nothing was kept. Refused, it is said as it is, with no such card."""
+    client = SendsSignedOut()
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    router = harness.router_id
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        await saved(runtime, {"codex": {"enabled": False}})
+        client.signed_in = False
+        await runtime.reconnect()
+        assert runtime.status["waits"] and runtime.status["setup"], runtime.status
+        with pytest.raises(RuntimeError, match="not connected: Copilot is not signed in"):
+            await runtime.owner_send(router, "What is 2+2? Answer with just the number.")
+        await settle(runtime)
+        said = [text for kind, text in harness.kinds(router) if kind == "notice"]
+        assert not any("kept until then" in text for text in said), said
+        assert not runtime.role_wait(ROUTER)
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("signed_in", [False, True], ids=["signed-out", "signed-in"])
 @pytest.mark.parametrize("hold", ["stop", "start"], ids=["letting-go", "starting"])
 async def test_a_message_to_a_worker_as_copilot_connects_again_waits_for_it(

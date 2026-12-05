@@ -10974,7 +10974,14 @@ class Runtime:
         # What it opens carries no origin of what opened it (autopilot/origin.py).
         token = origin.CARRIED.set(None)
         try:
-            row = self.store.find_session(session_id) if self.agents else None
+            # Not while no agent can run Chief of Staff (it waits for one: Home's card says why):
+            # placed, a role would wait with a card saying what it is sent is kept, though a
+            # message to it is refused (open_session), its words back in the box (live N-1).
+            row = (
+                self.store.find_session(session_id)
+                if self.agents and not self.status.get("waits")
+                else None
+            )
             if row and (role := self.role_key(row)) in PLACED_ROLES:
                 return await self.role_session(row, role)
             return await self.open_session(session_id, news=news)
