@@ -1513,9 +1513,10 @@ async def test_claudes_plan_is_read_from_its_usage_by_a_process_that_runs(
 ):
     """0.1.70, the owner's "why we don't say usage for claude?": its figures came only in a
     worker's stream, near a limit. Claude Code's /usage (get_usage) says them, no turn run: read
-    from a process that runs, its transcripts unscanned (skip_behaviors). Each window a whole
-    percent, 100 only once it is (99.6 is not "Used up"), its reset in seconds; its OAuth apps'
-    and its models' own entries are not its plan's limits."""
+    from a process that runs, its transcripts unscanned (skip_behaviors). Each window its whole
+    percent as Claude's /usage shows it (utilization: 100 is used up, as Claude says, though its
+    precise figure reads 99.6), its reset in seconds; its OAuth apps' and its models' own entries
+    are not its plan's limits."""
     log = tmp_path / "claude-log.jsonl"
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
     monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps({"capabilities": ["get_usage_detached_v1"]}))
@@ -1535,7 +1536,7 @@ async def test_claudes_plan_is_read_from_its_usage_by_a_process_that_runs(
     session = await agent.create_session(session_id="c5" * 16, name="t", **options(tmp_path))
     assert await agent.read_limits()
     assert agent.limits_now() == [
-        {"window": "5-hour limit", "used": 99, "resets_at": resets},
+        {"window": "5-hour limit", "used": 100, "resets_at": resets},
         {"window": "weekly limit", "used": 41, "resets_at": resets + 86400},
         {"window": "weekly Opus limit", "used": 100, "resets_at": resets + 2 * 86400},
     ]
@@ -1543,6 +1544,27 @@ async def test_claudes_plan_is_read_from_its_usage_by_a_process_that_runs(
     sent = [json.loads(line).get("type") for line in log.read_text().splitlines()]
     assert "user" not in sent, "no prompt: no model call"
     assert (await agent.about())["limits"] == agent.limits_now()
+    await session.disconnect()
+
+
+async def test_claudes_plan_says_the_percent_its_own_usage_screen_does(
+    agent, tmp_path, monkeypatch
+):
+    """Live 0.1.70 RC4 (U1): one /usage answer said 2.3 precise and 3 whole; Claude's /usage
+    screen said 3%, Chief of Staff 2%. Its whole figure is the one Claude shows."""
+    monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps({"capabilities": ["get_usage_detached_v1"]}))
+    resets = (int(time.time()) // 60 + 60) * 60
+    limits = {
+        "five_hour": {"utilization": 3, "utilization_precise": 2.3, "resets_at": iso(resets)},
+        "seven_day": {"utilization": 8, "utilization_precise": 7.1, "resets_at": iso(resets)},
+    }
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", json.dumps({"rate_limits": limits}))
+    session = await agent.create_session(session_id="c6" * 16, name="t", **options(tmp_path))
+    assert await agent.read_limits()
+    assert [(row["window"], row["used"]) for row in agent.limits_now()] == [
+        ("5-hour limit", 3),
+        ("weekly limit", 8),
+    ]
     await session.disconnect()
 
 

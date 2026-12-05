@@ -4193,7 +4193,10 @@ class ClaudeAgent:
         limits, found = mapping(said.get("rate_limits")), False
         for key in agents.WINDOWS:
             window = mapping(limits.get(key))
-            used = plan_percent(window.get("utilization_precise"), window.get("utilization"))
+            # Its whole percent as Claude's own /usage shows it (utilization: rounded up, and the
+            # one that says a limit is reached); its precise figure only where it says no other
+            # (live RC4: 2.3 precise, 3 whole, /usage said 3%).
+            used = plan_percent(window.get("utilization"), window.get("utilization_precise"))
             if used is not None:
                 resets = to_the_minute(epoch(window.get("resets_at")))
                 self.window_heard(key, used, resets, at)
