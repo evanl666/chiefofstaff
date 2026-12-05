@@ -9,7 +9,8 @@
   and weekly limits and when each resets, and a model's own weekly limit once it is 80% used. New
   work moves to the next agent once Claude's plan is 90% used (or the point you set), as it does
   for Codex, and Home says so once. Claude on an API key, Amazon Bedrock or Google Cloud has no
-  plan limits, and its row says so.
+  plan limits, and its row says so; once Chief of Staff sees Claude billed that way, work held
+  at the plan's limit goes on at once, billed that way, instead of waiting for the old reset.
 - **Usage shows only the numbers you need.** For a range, Usage listed the credits, the premium
   requests recorded and those from older calls, model calls and compactions, four kinds of
   tokens, the average context and a note on credits, then five tables and each other agent's
