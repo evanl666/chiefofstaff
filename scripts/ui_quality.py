@@ -1320,9 +1320,9 @@ async def worker_map_views(runtime, browser, quality: Quality):
 
 
 async def usage_views(runtime, browser, quality: Quality):
-    """E131-E136, Usage: the totals as Copilot counts them, By session with a worker's tasks
-    unfolded, By task and what the spend went to; 800 and 1280 px, light and dark
-    (browser-shots/usage/)."""
+    """E131-E136, Usage as it says them since 0.1.70: the credits and premium requests as
+    Copilot counts them, then Most used, each task and what no task used; 800 and 1280 px, light
+    and dark (browser-shots/usage/)."""
     from ui_edges import usage_seeded
 
     folder = SHOTS / "usage"
@@ -1339,9 +1339,7 @@ async def usage_views(runtime, browser, quality: Quality):
         await page.locator("#usage-button").click()
         dialog = page.locator("#usage-dialog")
         await dialog.locator('[data-range="30"]').click()
-        toggle = dialog.locator("button", has_text="worker · 3 tasks")
-        await toggle.click()
-        await expect(toggle).to_have_attribute("aria-expanded", "true")
+        await expect(dialog.locator("#usage-tables h3")).to_have_text(["Most used"])
         # The dialog scrolls (its form, in some layouts): its top, then its end.
         scroll = (
             "(dialog, top) => { for (const box of [dialog, dialog.querySelector('form')]) "

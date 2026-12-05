@@ -414,140 +414,38 @@ export async function refreshUsageLink() {
     $("#usage-button").title = "Usage";
   }
 }
-function usageTable(title, rows, label, onclick) {
-  if (!rows.length) return null;
-  return el(
-    "div",
-    {},
-    el("h3", { text: title }),
-    el(
-      "table",
-      {},
-      ...rows.map((row) =>
-        el(
-          "tr",
-          { class: onclick ? "link" : "", onclick: onclick ? () => onclick(row) : undefined },
-          el("td", { text: label(row) }),
-          el("td", { class: "num", text: plural(row.calls, "call") }),
-          el("td", { class: "num", text: `${row.credits.toFixed(1)} credits` }),
-        ),
-      ),
-    ),
-  );
-}
-// One other agent's usage in the range: its total on its heading, its models' tokens (a range
-// as a range), and apart, muted, each time it stopped mid-turn, what it spent then unknown.
-function agentUsage(part) {
-  const count = (tokens) => tokens.toLocaleString();
-  const amount = (least, most) => (least < most ? `${count(least)}–${count(most)} tokens` : `${count(most)} tokens`);
-  const clock = (at) => {
-    const when = new Date(at * 1000);
-    const today = when.toDateString() === new Date().toDateString();
-    return when.toLocaleString([], today ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  };
-  const least = part.models.reduce((sum, row) => sum + row.least, 0);
-  const most = part.models.reduce((sum, row) => sum + row.tokens, 0);
-  return el(
-    "div",
-    { class: "agent-usage" },
-    el("h3", {}, el("span", { text: part.name }), part.models.length ? el("span", { class: "num", text: amount(least, most) }) : ""),
-    part.models.length ? el("table", {}, ...part.models.map((row) => el("tr", {}, el("td", { text: row.model || "unknown model" }), el("td", { class: "num", text: amount(row.least, row.tokens) })))) : "",
-    ...part.unknown.map((row) => el("small", { class: "unknown", text: `Unknown: ${row.title || "a deleted worker"} — ${part.name} crashed at ${clock(row.at)}` })),
-  );
-}
 // Tokens in a few digits: 812, 45k, 3.2M.
 function tokens(count) {
   if (count >= 1e6) return `${(count / 1e6).toFixed(1)}M`;
   return count >= 1e3 ? `${Math.round(count / 1e3)}k` : `${count}`;
 }
 const credits = (value) => `${value.toFixed(1)} credits`;
-// The sessions that spent the most. A worker by its name, with the tasks its spend went to
-// under it, folded (its name is its current work's: the whole spend is not that task's).
-function sessionTable(rows) {
-  if (!rows.length) return null;
-  const open = (row) => {
-    $("#usage-dialog").close();
-    select(row.session_id);
-  };
-  const table = el("table", {});
-  for (const row of rows) {
-    const tasks = row.tasks || [];
-    const label = el("td", {}, el("span", { text: `${row.title || "Deleted session"}${row.closed_at ? " (closed)" : ""}` }));
-    const subrows = tasks.map((task) =>
-      el("tr", { class: "sub", hidden: true }, el("td", { text: task.title }), el("td", { class: "num", text: plural(task.calls, "call") }), el("td", { class: "num", text: credits(task.credits) })),
-    );
-    if (row.worker) {
-      const what = tasks.length ? `worker · ${plural(tasks.length, "task")}` : "worker";
-      const toggle = el("button", {
-        type: "button",
-        class: "link quiet",
-        "aria-expanded": "false",
-        text: what,
-        onclick: (event) => {
-          event.stopPropagation();
-          const shown = toggle.getAttribute("aria-expanded") !== "true";
-          toggle.setAttribute("aria-expanded", String(shown));
-          for (const sub of subrows) sub.hidden = !shown;
-        },
-      });
-      label.append(tasks.length ? toggle : el("small", { class: "muted", text: what }));
-    }
-    table.append(el("tr", { class: "link", onclick: () => open(row) }, label, el("td", { class: "num", text: plural(row.calls, "call") }), el("td", { class: "num", text: credits(row.credits) })), ...subrows);
-  }
-  return el("div", {}, el("h3", { text: "By session" }), table);
-}
-// The tasks that spent the most; last, what no task spent.
-function taskTable(rows, untasked) {
-  const tasks = rows.filter((row) => row.task_id).slice(0, 50);
-  const none = rows.find((row) => !row.task_id);
-  if (!tasks.length) return null;
-  const who = untasked.by.map((part) => part.who);
-  return el(
-    "div",
-    {},
-    el("h3", { text: "By task" }),
-    el(
-      "table",
-      {},
-      ...tasks.map((row) =>
-        el(
-          "tr",
-          {
-            class: "link",
-            onclick: () => {
-              $("#usage-dialog").close();
-              select(row.session_id);
-            },
-          },
-          el("td", { text: row.title }),
-          el("td", { class: "num", text: plural(row.calls, "call") }),
-          el("td", { class: "num", text: credits(row.credits) }),
-        ),
-      ),
-      none ? el("tr", {}, el("td", {}, el("span", { text: "No task" }), el("small", { class: "muted", text: names(who) })), el("td", { class: "num", text: plural(none.calls, "call") }), el("td", { class: "num", text: credits(none.credits) })) : "",
-    ),
-  );
-}
 // "Router, Watch for you, and 2 more".
 function names(list) {
   return list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", ");
 }
-// What the range's credits went to: each task with spend in it counted once, with what it
-// spent in the range; and what no task spent, by whom.
-function spendTable(spend) {
-  const rows = [];
-  const line = (label, count, amount) => rows.push(el("tr", {}, el("td", { text: label }), el("td", { class: "num", text: count }), el("td", { class: "num", text: amount })));
-  const { accepted, in_progress: going, stopped, untasked } = spend;
-  if (accepted.tasks) line("Finished and accepted", plural(accepted.tasks, "task"), `${credits(accepted.each)} each`);
-  if (going.tasks) line("In progress", plural(going.tasks, "task"), `${credits(going.credits)} so far`);
-  if (stopped.tasks) line("Failed or cancelled", plural(stopped.tasks, "task"), credits(stopped.credits));
-  if (untasked.credits >= 0.05) line("Not tied to a task", names(untasked.by.map((part) => part.who)), credits(untasked.credits));
-  if (!rows.length) return null;
-  return el("div", {}, el("h3", { text: "Tasks with spend in this range" }), el("table", { class: "spend" }, ...rows));
+// Most used: the ten tasks that used the most credits in the range, a row opening its worker;
+// last, what no task used (the Router, Watch for you…), from 0.05 credits.
+function mostUsed(rows, untasked) {
+  const open = (row) => {
+    $("#usage-dialog").close();
+    select(row.session_id);
+  };
+  const lines = rows
+    .filter((row) => row.task_id)
+    .slice(0, 10)
+    .map((row) => el("tr", { class: "link", onclick: () => open(row) }, el("td", { text: row.title }), el("td", { class: "num", text: credits(row.credits) })));
+  const none = rows.find((row) => !row.task_id);
+  if (none && none.credits >= 0.05) {
+    const who = names(untasked.by.map((part) => part.who));
+    lines.push(el("tr", {}, el("td", {}, el("span", { text: "No task" }), el("small", { class: "muted", text: who })), el("td", { class: "num", text: credits(none.credits) })));
+  }
+  if (!lines.length) return null;
+  return el("div", {}, el("h3", { text: "Most used" }), el("table", {}, ...lines));
 }
 // Each agent's plan as it says it now, above the range: how much of each limit is used and when
 // it resets; close to it (80%), calmly; past the point new work moves on, where it goes; an
-// agent that doesn't say, that its work moves on only at its limit.
+// agent that gives no figures, what it says of that (its note), else that there are none yet.
 export async function showPlans() {
   const box = $("#usage-plans");
   let plans;
@@ -568,10 +466,7 @@ export async function showPlans() {
 }
 function planRow(agent, at, several) {
   const who = el("span", { class: "who" }, el("span", { class: "agent-mark", "data-agent": agent.name, "aria-hidden": "true" }), el("strong", { text: agent.label }));
-  if (agent.usage === null) {
-    const how = several ? "new work moves on only at its limit" : "nothing changes until its limit";
-    return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: `Doesn't say how much of its plan is used: ${how}.` }));
-  }
+  if (agent.usage === null) return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: agent.note || "No usage figures yet." }));
   if (agent.unlimited) return el("div", { class: "plan-row", "data-agent": agent.name }, who, el("span", { class: "plan-none", text: "Copilot reports no limit on this allowance." }));
   const most = Math.max(...agent.usage.map((gauge) => gauge.used));
   const note = agent.near
@@ -604,10 +499,11 @@ function planGauge(agent, gauge) {
     words,
   );
 }
-// PR work is counted in Copilot credits, not in a token-only summary.
+// Pull requests' own spend today, under Copilot's credits (a range shown in them: the total's
+// data-copilot), while their daily cap is on.
 export function refreshPrSpend() {
   const total = $("#usage-total");
-  if (!$("#usage-dialog").open || !total.querySelector(".credits-note")) return;
+  if (!$("#usage-dialog").open || !total.hasAttribute("data-copilot")) return;
   const line = total.querySelector(".prs-spent");
   const shepherd = state.snapshot?.shepherd;
   const spent = shepherd?.on ? shepherd.spent : null;
@@ -618,8 +514,10 @@ export function refreshPrSpend() {
   const used = (spent.settled || 0) + (spent.reserved || 0) + (spent.started || 0);
   const text = `Pull requests, on their own: ${used.toFixed(1)} of ${spent.cap} credits today`;
   if (line) line.textContent = text;
-  else total.append(el("span", { class: "prs-spent", text }));
+  else total.querySelector(".sum").after(el("span", { class: "prs-spent", text }));
 }
+// What a credit is, in the tip of the range's credits.
+const CREDITS_TIP = "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. On request-based plans, each message sent to a session counts at its model's multiplier.";
 export async function showUsage(range) {
   const form = $("#usage-dialog form");
   let since;
@@ -640,46 +538,24 @@ export async function showUsage(range) {
   try {
     const usage = await api(`/api/usage?since=${since}&until=${until}`);
     const total = usage.total;
-    // Copilot off with no call of its own in the range: what other agents used, in their tokens.
+    // Only what is needed: Copilot's credits (its premium requests, as Copilot counts them: a
+    // call a user message started) while it is on or used any; each other agent's tokens.
+    const copilot = agentsOn().includes("copilot") || total.calls > 0;
+    const requests = total.premium;
+    const premium = requests > 0 ? el("span", { text: ` · ${requests.toLocaleString(undefined, { maximumSignificantDigits: 12 })} premium request${requests === 1 ? "" : "s"}` }) : "";
+    const sum = total.calls
+      ? el("div", { class: "sum" }, el("strong", { text: credits(total.credits), title: CREDITS_TIP }), premium)
+      : copilot
+      ? el("div", { class: "sum none", text: "No Copilot use in this range." })
+      : null;
     const others = agentTokens(usage);
-    if (!agentsOn().includes("copilot") && !total.calls) {
-      const sum = others.reduce((all, part) => all + part.tokens, 0);
-      $("#usage-total").replaceChildren(
-        el("strong", { text: `${tokens(sum)} tokens` }),
-        el("span", { text: others.length ? `on ${others.map((part) => part.name).join(" and ")}, as each counts them` : "used in this range" }),
-      );
-      $("#usage-tables").replaceChildren(...(usage.agents || []).map(agentUsage));
-      if (!usage.agents?.length) $("#usage-tables").replaceChildren(el("div", { class: "line", text: "No model calls in this range." }));
-      return;
-    }
-    // Premium requests as Copilot counts them: a call a user message started, at its model's
-    // multiplier (not the agent's next calls); calls kept before that was known, apart.
-    const unread = total.premium_unread;
-    const requests = (n) => n.toLocaleString(undefined, { maximumSignificantDigits: 12 });
-    const compacting = total.compactions ? `, ${total.compactions} of them to compact` : "";
-    $("#usage-total").replaceChildren(
-      el("strong", { text: credits(total.credits) }),
-      total.premium || unread ? el("span", { text: `${requests(total.premium)} premium requests recorded${unread ? `, up to ${requests(unread)} more from older calls` : ""}` }) : "",
-      el("span", { text: `${total.calls.toLocaleString()} model calls${compacting}` }),
-      el("span", { class: "tokens", text: `Tokens: ${tokens(total.output_tokens)} output, ${tokens(total.fresh_input_tokens)} fresh input, ${tokens(total.cache_read_tokens)} cache reads, ${tokens(total.cache_write_tokens)} cache writes; ${tokens(total.context_per_call)} context a call on average` }),
-      // Two numbers that differ: what each is, in a line (Home shows the credits).
-      el("span", { class: "credits-note", text: "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. On request-based plans, each message sent to a session counts at its model's multiplier." }),
-    );
+    const line = others.length ? el("span", { class: "others", text: others.map((part) => `${part.name} ${tokens(part.tokens)} tokens`).join(" · ") }) : null;
+    const box = $("#usage-total");
+    box.toggleAttribute("data-copilot", Boolean(sum));
+    box.replaceChildren(...[sum, line].filter(Boolean));
+    if (!box.children.length) box.append(el("div", { class: "none", text: "Nothing used in this range." }));
     refreshPrSpend();
-    const roles = { router: "Router", slack: "Slack", worker: "Workers", watchdog: "Watchdog" };
-    $("#usage-tables").replaceChildren(
-      ...[
-        sessionTable(usage.by_session),
-        taskTable(usage.by_task, usage.spend.untasked),
-        spendTable(usage.spend),
-        usageTable("By model", usage.by_model, (row) => row.model || "unknown"),
-        usageTable("By role", usage.by_role, (row) => roles[row.role] || row.role),
-      ].filter(Boolean),
-    );
-    // Other coding agents', each a part of its own (tokens, never credits): only with rows.
-    const agents = (usage.agents || []).map(agentUsage);
-    if (!total.calls) $("#usage-tables").replaceChildren(el("div", { class: "line", text: agents.length ? "No Copilot model calls in this range." : "No model calls in this range." }));
-    $("#usage-tables").append(...agents);
+    $("#usage-tables").replaceChildren(...[mostUsed(usage.by_task, usage.spend.untasked)].filter(Boolean));
   } catch (error) {
     toast(error.message, "error");
   }

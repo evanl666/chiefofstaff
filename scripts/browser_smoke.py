@@ -215,8 +215,8 @@ async def run(page, app: App, project: Path, workspace: Workspace, errors: list[
     await effort.select_option("high")
     await expect(page.locator(".toast").last).to_contain_text("Thinking effort: high")
     await page.locator("#usage-button").click()
-    await expect(page.locator("#usage-total strong")).to_contain_text("credits")
-    await expect(page.locator("#usage-tables")).to_contain_text("By session")
+    await expect(page.locator("#usage-total .sum strong")).to_contain_text("credits")
+    await expect(page.locator("#usage-tables h3")).to_have_text(["Most used"])
     overflow = await page.evaluate(
         "() => [...document.querySelectorAll('#usage-dialog, #usage-dialog form')]"
         ".some((node) => node.scrollWidth > node.clientWidth)"

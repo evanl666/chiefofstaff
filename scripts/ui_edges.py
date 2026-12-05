@@ -290,9 +290,10 @@ async def memory(runtime, browser, failures: list[str]):
     await page.locator("#usage-button").click()
     await page.locator('#usage-dialog [data-range="30"]').click()
     usage = page.locator("#usage-tables")
-    await expect(usage).to_contain_text("Finished and accepted")
-    await expect(usage).to_contain_text("2.5 credits each")
-    log("usage: what an accepted result cost")
+    await expect(usage.locator("h3")).to_have_text(["Most used"])
+    accepted = usage.locator("tr", has=page.locator("td", has_text=re.compile("^Accepted$")))
+    await expect(accepted.locator("td.num")).to_have_text("2.5 credits")
+    log("usage: what an accepted task cost, under Most used")
     await context.close()
 
 
@@ -6776,7 +6777,8 @@ async def main():
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table, round_copilot_terminal,
-                          round_timeline_rhythm, round_wide_column):  # fmt: skip
+                          round_timeline_rhythm, round_wide_column,
+                          round_usage_necessary):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -7065,8 +7067,8 @@ async def round_first_run(runtime, browser, failures: list[str]):
     that asks for it ("Open the private launch URL…") did nothing until a reload. D8: Home's
     "Where is your code?" answered with one repository went for good, the code folder unset:
     the folder it is in is offered now. NU2: with no git, Add said "Request failed (500)": what
-    is needed now. NU4: Usage says what a credit is beside the premium requests. NU13: Storage
-    counts the Copilot runtimes Chief of Staff set up."""
+    is needed now. NU4: Usage says what a credit is (in its credits' tip since 0.1.70). NU13:
+    Storage counts the Copilot runtimes Chief of Staff set up."""
     import subprocess
 
     from chiefofstaff import backend as backend_module
@@ -7123,15 +7125,19 @@ async def round_first_run(runtime, browser, failures: list[str]):
         os.environ["PATH"] = path
         log("NU2: Add with no git says git is needed and how to get it")
 
+        # What a credit is: in the tip of the range's credits (0.1.70: no note under them).
+        store.record_usage(store.get("router_id"), "router", "smart-model", 0.4, 1, 900, 90)
         await page.locator("#usage-button").click()
-        await expect(page.locator("#usage-total .credits-note")).to_have_text(
+        await expect(page.locator("#usage-total .sum strong")).to_have_attribute(
+            "title",
             "Credits are the cost Copilot reports across model calls. Token-based plans use AI "
             "credits. On request-based plans, each message sent to a session counts at its "
-            "model's multiplier."
+            "model's multiplier.",
         )
+        await expect(page.locator("#usage-total")).not_to_contain_text("Credits are the cost")
         await page.locator("#usage-dialog").screenshot(path=shots / "usage-credits-1280-light.png")
         await page.keyboard.press("Escape")
-        log("NU4: Usage says what a credit is, beside the premium requests")
+        log("NU4: Usage says what a credit is, in the tip of its credits")
 
         await page.locator("#storage-button").click()
         dialog = page.locator("#storage-dialog")
@@ -8975,8 +8981,10 @@ async def round_sidebar_flat(runtime, browser, failures: list[str]):
 
 
 async def round_usage(runtime, browser, failures: list[str]):
-    """E131-E136: premium requests as Copilot counts them, compactions and the cache's tokens
-    in the totals, what the spend went to, By task, and a worker's tasks under it."""
+    """E131-E136, as Usage says it since 0.1.70: premium requests as Copilot counts them (a
+    user message's call, not the agent's next ones, nor an older call's), each of a worker's
+    tasks with what it used, and what no task used, by whom; none of the counts it no longer
+    shows (calls, compactions, tokens by kind)."""
     seeded = usage_seeded(runtime)
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await context.new_page()
@@ -8985,50 +8993,261 @@ async def round_usage(runtime, browser, failures: list[str]):
     await page.locator("#usage-button").click()
     dialog = page.locator("#usage-dialog")
     await dialog.locator('[data-range="30"]').click()
-    total = dialog.locator("#usage-total")
-    await expect(total).to_contain_text("premium requests recorded")
-    await expect(total).to_contain_text("Token-based plans use AI credits.")
-    await expect(total).to_contain_text("up to 0.33 more from older calls")
-    await expect(total).to_contain_text("of them to compact")
-    await expect(total).to_contain_text("cache reads")
-    await expect(total).to_contain_text("context a call on average")
+    found = runtime.store.usage(time.time() - 30 * 86400, time.time() + 1)
+    total = found["total"]
+    await expect(dialog.locator("#usage-total .sum")).to_have_text(
+        f"{total['credits']:.1f} credits · {total['premium']:,.12g} premium requests"
+    )
     tables = dialog.locator("#usage-tables")
-    by_task = tables.locator("div", has=page.locator("h3", has_text="By task"))
+    spent = {row["title"]: row["credits"] for row in found["by_task"] if row["task_id"]}
     for title in seeded["tasks"]:
-        await expect(by_task).to_contain_text(title)
-    await expect(by_task.locator("tr").last).to_contain_text("No task")
-    spend = tables.locator("table.spend")
-    accepted = runtime.store.usage(time.time() - 30 * 86400, time.time() + 1)["spend"]["accepted"]
-    await expect(spend.locator("tr", has_text="Finished and accepted")).to_contain_text(
-        f"{accepted['tasks']} tasks{accepted['each']:.1f} credits each"
-    )
-    await expect(spend.locator("tr", has_text="In progress")).to_contain_text("so far")
-    await expect(spend.locator("tr", has_text="Not tied to a task")).to_contain_text(
-        "Watch for you"
-    )
-    worker = tables.locator("tr.link", has=page.locator("button", has_text="worker · 3 tasks"))
-    toggle = worker.locator("button", has_text="worker · 3 tasks")
-    sub = tables.locator("tr.sub", has_text="Add a retry to the token refresh")
-    await expect(sub).to_be_hidden()
-    await toggle.click()
-    await expect(dialog).to_be_visible()  # Its tasks unfold: the dialog stays.
-    await expect(sub).to_be_visible()
-    await expect(toggle).to_have_attribute("aria-expanded", "true")
+        named = page.locator("td", has_text=re.compile(f"^{re.escape(title)}$"))
+        await expect(tables.locator("tr", has=named).locator("td.num")).to_have_text(
+            f"{spent[title]:.1f} credits"
+        )
+    untasked = tables.locator("tr").last
+    await expect(untasked.locator("td").first).to_have_text(re.compile(r"^No task.*Watch for you"))
+    for words in DROPPED:
+        await expect(dialog).not_to_contain_text(words)
+    # A call kept before Copilot said what started it is no premium request.
     period = runtime.store.usage(0, 1)
-    for known, earlier, line in (
-        (0.33, 0, "0.33 premium requests recorded"),
-        (0, 0.33, "0 premium requests recorded, up to 0.33 more from older calls"),
-    ):
-        period["total"].update(premium=known, premium_unread=earlier)
+    for known, earlier, line in ((0.33, 0, " · 0.33 premium requests"), (0, 0.33, "")):
+        period["total"].update(calls=1, credits=0.3, premium=known, premium_unread=earlier)
         await page.route("**/api/usage?*", lambda route: route.fulfill(json=period))
         await dialog.locator('[data-range="7"]').click()
-        await expect(
-            total.locator("span").filter(has_text="premium requests recorded")
-        ).to_have_text(line)
+        await expect(dialog.locator("#usage-total .sum")).to_have_text(f"0.3 credits{line}")
         await page.unroute("**/api/usage?*")
-    log("usage: premium as Copilot counts it, compactions, cache tokens, spend, by task")
+    log("usage: premium as Copilot counts it, each task with what it used, what no task used")
     await page.keyboard.press("Escape")
     await context.close()
+
+
+# Usage (0.1.70): a range's figures as the server gives them, its tasks' titles without a
+# digit, so that every number the dialog shows is one of these. Twelve tasks (Most used shows
+# ten), what no task used, Codex's and Claude's tokens; and what it no longer shows: Copilot's
+# calls by kind, its tokens by kind, an agent's models and a turn it lost.
+NECESSARY_TASKS = (
+    ("Migrate the billing exports", 6.4), ("Fix the flaky checkout test", 4.8),
+    ("Review the refunds API", 3.9), ("Draft the launch notes", 3.1),
+    ("Upgrade the date parser", 2.7), ("Speed up the nightly export", 2.2),
+    ("Answer Maya about the rollout", 1.6), ("Tidy the calc module", 1.1),
+    ("Rename the feature flags", 0.9), ("Check the storage options", 0.6),
+    ("Add a retry to the token refresh", 0.4), ("Write the release checklist", 0.2),
+)  # fmt: skip
+NECESSARY_AGENTS = [
+    {"agent": "codex", "name": "Codex",
+     "models": [{"model": "gpt-mini", "updates": 2, "tokens": 120_000, "least": 80_000}],
+     "unknown": [{"session_id": "", "title": "Fix the date parser", "at": 1}]},
+    {"agent": "claude", "name": "Claude",
+     "models": [{"model": "claude-sonnet", "updates": 1, "tokens": 812_000, "least": 812_000}],
+     "unknown": []},
+]  # fmt: skip
+# A number as the eye counts one: 12.3, 7, 120k, 59%, 9:35.
+FIGURE = re.compile(r"\d[\d,.:]*(?:%|[kM]\b)?")
+# Each node's box.
+BOXES = "nodes => nodes.map((n) => { const b = n.getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom}; })"  # noqa: E501
+# Words of what Usage no longer shows (0.1.70).
+DROPPED = (
+    "recorded", "older calls", "model calls", "compact", "Tokens:", "cache", "context a call",
+    "Credits are the cost", "By session", "By task", "By model", "By role", "Tasks with spend",
+    "calls", "crashed", "gpt-mini", "claude-sonnet", "Doesn't say",
+)  # fmt: skip
+
+
+def usage_figures(session_id: str, untasked: float = 0.9, calls: bool = True):
+    """A page's /api/usage answered as the server's, with NECESSARY_TASKS (each `session_id`'s)
+    and the rest of a range as the server says it: `untasked` credits no task used (the
+    Router's and Watch for you's); `calls` False: no Copilot call in the range."""
+
+    async def answer(route):
+        response = await route.fetch()
+        data = await response.json()
+        zero = dict.fromkeys(data["total"], 0)
+        tasked = sum(cost for _, cost in NECESSARY_TASKS)
+        tasks = [
+            {**zero, "task_id": f"tnec{i}", "title": title, "status": "done", "calls": 5,
+             "session_id": session_id, "worker": title, "credits": cost, "premium": 1}
+            for i, (title, cost) in enumerate(NECESSARY_TASKS)
+        ]  # fmt: skip
+        none = {**zero, "task_id": "", "title": "", "status": "", "session_id": "",
+                "credits": untasked, "calls": 4}  # fmt: skip
+        by = [{"who": "Router", "credits": untasked * 2 / 3},
+              {"who": "Watch for you", "credits": untasked / 3}]  # fmt: skip
+        data["agents"] = NECESSARY_AGENTS
+        data["spend"] = {
+            "accepted": {"tasks": len(tasks), "credits": tasked, "each": tasked / len(tasks)},
+            "in_progress": {"tasks": 0, "credits": 0},
+            "stopped": {"tasks": 0, "credits": 0},
+            "untasked": {"credits": untasked, "by": by},
+        }
+        if not calls:
+            data["total"] = zero
+            data["spend"]["accepted"] = {"tasks": 0, "credits": 0, "each": None}
+            data["spend"]["untasked"] = {"credits": 0, "by": []}
+            for table in ("by_session", "by_task", "by_model", "by_role"):
+                data[table] = []
+            await route.fulfill(response=response, json=data)
+            return
+        data["total"] = {
+            **zero, "credits": tasked + untasked, "calls": 64, "model_calls": 61,
+            "compactions": 3, "premium": 7, "premium_unread": 2.5, "input_tokens": 3_100_000,
+            "output_tokens": 48_000, "fresh_input_tokens": 310_000,
+            "cache_read_tokens": 2_400_000, "cache_write_tokens": 90_000,
+            "context_per_call": 61_000,
+        }  # fmt: skip
+        data["by_task"] = [*tasks, none]
+        data["by_session"] = [
+            {**task, "role": "worker", "closed_at": None, "worker": True,
+             "tasks": [{key: task[key] for key in ("task_id", "title", "calls", "credits")}]}
+            for task in tasks
+        ]  # fmt: skip
+        data["by_model"] = [{**zero, "model": "smart-model", "credits": tasked, "calls": 64}]
+        data["by_role"] = [{**zero, "role": "worker", "credits": tasked, "calls": 60},
+                           {**zero, "role": "router", "credits": untasked, "calls": 4}]  # fmt: skip
+        await route.fulfill(response=response, json=data)
+
+    return answer
+
+
+async def round_usage_necessary(runtime, browser, failures: list[str]):
+    """The owner (0.1.70): "can you simplify the usage UI? right now too many numbers, we only
+    need necessary ones." Plans now as before, but an agent that gives no figures says its own
+    note, else "No usage figures yet.", and two or three limits sit one under another. For the
+    range: the credits, the premium requests, Pull requests' line, and each other agent's
+    tokens, one number each; then Most used: the ten tasks that used the most (a row opens its
+    worker) and what no task used, from 0.05 credits. Nothing of calls, compactions, tokens by
+    kind or context, By session, By model, By role or an agent's models; with no Copilot call,
+    one line that says so. 1280 and 1680 px, light and dark (browser-shots/usage-necessary/)."""
+    shots = SHOTS / "usage-necessary"
+    shots.mkdir(parents=True, exist_ok=True)
+    worker = await fresh_started(runtime, "Migrate the billing exports")
+    later = int(time.time()) + 2 * 3600
+    week = later + 4 * 86400
+    plans = [
+        {"name": "copilot", "label": "Copilot", "near": False, "unlimited": False,
+         "usage": [{"label": "premium requests", "used": 59, "resets_at": week}]},
+        {"name": "codex", "label": "Codex", "near": True, "unlimited": False,
+         "moves_to": "Copilot",
+         "usage": [{"label": "5-hour limit", "used": 92, "resets_at": later},
+                   {"label": "weekly limit", "used": 41, "resets_at": week}]},
+        {"name": "claude", "label": "Claude", "near": False, "unlimited": False,
+         "usage": [{"label": "5-hour limit", "used": 23, "resets_at": later},
+                   {"label": "weekly limit", "used": 64, "resets_at": week},
+                   {"label": "weekly Opus limit", "used": 81, "resets_at": week}]},
+    ]  # fmt: skip
+    # Without their resets their words are short: two would fit side by side.
+    short = [{**plans[0]}, {**plans[1]}, {**plans[2], "usage": [
+        {**gauge, "resets_at": 0} for gauge in plans[2]["usage"]]}]  # fmt: skip
+    spent = sum(cost for _, cost in NECESSARY_TASKS) + 0.9
+    top = NECESSARY_TASKS[:10]
+
+    async def opened(width, scheme, plans_now, figures):
+        routes = {"**/api/usage/plans": plans_as(plans_now), "**/api/usage?*": figures}
+        context, page, errors, _, _ = await settings_page(browser, scheme, width, routes=routes)
+        await page.locator("#usage-button").click()
+        dialog = page.locator("#usage-dialog")
+        await expect(dialog.locator("#usage-plans .plan-row")).to_have_count(len(plans_now))
+        return context, page, errors, dialog
+
+    async def stacked(box, agent):
+        """Its limits one under another, from the same left edge, none past the dialog."""
+        meters = await plan_row(box, agent).locator(".plan-meter").evaluate_all(BOXES)
+        edge = await box.evaluate("n => n.getBoundingClientRect().right")
+        for upper, lower in itertools.pairwise(meters):
+            assert abs(upper["left"] - lower["left"]) < 0.5, (agent, meters)
+            assert lower["top"] >= upper["bottom"] - 0.5, (agent, meters)
+        assert all(meter["right"] <= edge + 0.5 for meter in meters), (agent, meters, edge)
+        return len(meters)
+
+    async def figures_in(dialog):
+        text = await dialog.evaluate(
+            "d => [...d.querySelectorAll('#usage-total > :not(.prs-spent), #usage-tables')]"
+            ".map((n) => n.innerText).join(' ')"
+        )
+        return sorted(FIGURE.findall(text))
+
+    for width, scheme in itertools.product((1280, 1680), ("light", "dark")):
+        context, page, errors, dialog = await opened(width, scheme, plans, usage_figures(worker))
+        box = dialog.locator("#usage-plans")
+        assert await stacked(box, "codex") == 2
+        assert await stacked(box, "claude") == 3
+        await expect(plan_row(box, "claude").locator(".plan-meter").last).to_have_text(
+            re.compile(r"^81% of its weekly Opus limit · resets \w")
+        )
+        await expect(plan_row(box, "claude").locator(".plan-note.warn")).to_have_text(
+            "Close to its limit: new work moves on at 90%."
+        )
+        total = dialog.locator("#usage-total")
+        await expect(total.locator(".sum")).to_have_text(
+            f"{spent:.1f} credits · 7 premium requests"
+        )
+        await expect(total.locator(".others")).to_have_text(
+            "Codex 120k tokens · Claude 812k tokens"
+        )
+        await expect(total.locator(":scope > :not(.sum, .others, .prs-spent)")).to_have_count(0)
+        tables = dialog.locator("#usage-tables")
+        await expect(tables.locator("h3")).to_have_text(["Most used"])
+        await expect(tables.locator("table")).to_have_count(1)
+        await expect(tables.locator("td:first-child")).to_have_text(
+            [*(title for title, _ in top), re.compile(r"^No task\s*Router, Watch for you$")]
+        )
+        await expect(tables.locator("td.num")).to_have_text(
+            [*(f"{cost:.1f} credits" for _, cost in top), "0.9 credits"]
+        )
+        wanted = [f"{spent:.1f}", "7", "120k", "812k", *(f"{c:.1f}" for _, c in top), "0.9"]
+        assert await figures_in(dialog) == sorted(wanted), (await figures_in(dialog), wanted)
+        for words in DROPPED:
+            await expect(dialog).not_to_contain_text(words)
+        found = await dialog.evaluate(OVERFLOWS)
+        assert not found, (width, scheme, found)
+        await dialog.screenshot(path=shots / f"range-{width}-{scheme}.png")
+        if (width, scheme) == (1280, "light"):
+            # A row opens its worker, as By task's did.
+            await tables.locator("tr", has_text=top[0][0]).click()
+            await expect(dialog).to_be_hidden()
+            await expect(page.locator("#back-home")).to_be_visible()
+            await expect(page.locator("#session-title")).to_have_text(top[0][0])
+        assert not errors, errors
+        await context.close()
+        # Their words short: still one under another.
+        context, page, errors, dialog = await opened(width, scheme, short, usage_figures(worker))
+        assert await stacked(dialog.locator("#usage-plans"), "claude") == 3
+        await dialog.screenshot(path=shots / f"short-{width}-{scheme}.png")
+        assert not errors, errors
+        await context.close()
+    # An agent with no figures: its note, else a short line.
+    note = "Codex says its limits once it has run here."
+    blank = [plans[0], {**plans[1], "usage": None, "near": False, "note": note},
+             {**plans[2], "usage": None}]  # fmt: skip
+    # Under 0.05 credits, what no task used is no row.
+    context, page, errors, dialog = await opened(1280, "light", blank, usage_figures(worker, 0.04))
+    box = dialog.locator("#usage-plans")
+    await expect(plan_row(box, "codex").locator(".plan-none")).to_have_text(note)
+    await expect(plan_row(box, "claude").locator(".plan-none")).to_have_text(
+        "No usage figures yet."
+    )
+    await expect(dialog.locator("#usage-tables tr")).to_have_count(10)
+    await expect(dialog.locator("#usage-tables")).not_to_contain_text("No task")
+    await dialog.screenshot(path=shots / "no-figures-1280-light.png")
+    assert not errors, errors
+    await context.close()
+    # No Copilot call in the range: a line that says so, the other agents' tokens, no table.
+    for scheme in ("light", "dark"):
+        figures = usage_figures(worker, calls=False)
+        context, page, errors, dialog = await opened(1280, scheme, plans, figures)
+        total = dialog.locator("#usage-total")
+        await expect(total.locator(".sum")).to_have_text("No Copilot use in this range.")
+        await expect(total.locator(".others")).to_have_text(
+            "Codex 120k tokens · Claude 812k tokens"
+        )
+        await expect(dialog.locator("#usage-tables")).to_be_empty()
+        assert await figures_in(dialog) == sorted(["120k", "812k"]), await figures_in(dialog)
+        for words in DROPPED:
+            await expect(dialog).not_to_contain_text(words)
+        await dialog.screenshot(path=shots / f"no-copilot-1280-{scheme}.png")
+        assert not errors, errors
+        await context.close()
+    log("usage: only the numbers needed; Most used, ten and what no task used; limits stacked")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):
@@ -12085,8 +12304,8 @@ async def agents_differences(runtime, browser, worker: str):
 
 
 async def agents_usage(runtime, browser, worker: str):
-    """Usage: a part for Codex with its models' tokens, a range as a range, and when what it
-    spent is unknown."""
+    """Usage: Codex's tokens in one line under Copilot's credits, one number (a range as its
+    most); since 0.1.70 nothing of its models, nor of a turn it stopped in (its spend unknown)."""
     store = runtime.store
     now = time.time()
     rows = [
@@ -12101,30 +12320,27 @@ async def agents_usage(runtime, browser, worker: str):
             await page.locator("#usage-button").click()
             dialog = page.locator("#usage-dialog")
             await expect(dialog).to_be_visible()
-            part = dialog.locator("#usage-tables > div", has=page.locator("h3", has_text="Codex"))
             today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
             spent = store.agent_usage_in(today.timestamp(), time.time() + 1)
             exact = sum(row["tokens"] for row in spent if row.get("model") == "gpt-test")
-            await expect(part.locator("h3")).to_have_text(
-                f"Codex{80_000 + exact:,}\u2013{120_000 + exact:,} tokens"
+            most = 120_000 + exact
+            words = f"{most / 1e6:.1f}M" if most >= 1e6 else f"{int(most / 1e3 + 0.5)}k"
+            await expect(dialog.locator("#usage-total .others")).to_contain_text(
+                f"Codex {words} tokens"
             )
-            await expect(part.locator("tr td:first-child")).to_have_text(["gpt-mini", "gpt-test"])
-            ranged = part.locator("tr", has_text="gpt-mini")
-            await expect(ranged).to_contain_text("80,000\u2013120,000 tokens")
-            unknown = part.locator("small.unknown")
-            await expect(unknown).to_have_text(
-                re.compile(r"^Unknown: Fix the date parser — Codex crashed at \d{1,2}:\d\d [AP]M$")
-            )
+            for dropped in ("gpt-mini", "gpt-test", "crashed", "Unknown"):
+                await expect(dialog).not_to_contain_text(dropped)
             # Copilot's totals are Copilot's alone (today's, as the dialog opens on).
             local = datetime.now().astimezone()  # The page's midnight is the computer's.
             midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
             copilot = store.usage(midnight.timestamp(), time.time() + 1)["total"]
-            await expect(dialog.locator("#usage-total strong")).to_have_text(
-                f"{copilot['credits']:.1f} credits"
-            )
-            if not copilot["calls"]:
-                await expect(dialog.locator("#usage-tables .line")).to_have_text(
-                    "No Copilot model calls in this range."
+            if copilot["calls"]:
+                await expect(dialog.locator("#usage-total .sum strong")).to_have_text(
+                    f"{copilot['credits']:.1f} credits"
+                )
+            else:
+                await expect(dialog.locator("#usage-total .sum")).to_have_text(
+                    "No Copilot use in this range."
                 )
             for width in AGENT_WIDTHS:
                 await shoot(page, "usage-codex", scheme, width, "#usage-dialog")
@@ -12133,7 +12349,7 @@ async def agents_usage(runtime, browser, worker: str):
             await context.close()
     finally:
         store.execute("DELETE FROM agent_usage WHERE session_id=? AND kind!='exact'", (worker,))
-    log("agents: Usage has a Codex part, a range as a range, unknown as unknown")
+    log("agents: Usage says Codex's tokens in a line, one number, under Copilot's credits")
 
 
 async def agents_unknown_spend(runtime, browser, spawned):
@@ -14430,10 +14646,9 @@ async def round_qa61_words(runtime, browser, failures: list[str]):
     await expect(page.locator("#usage-today")).to_have_text("45k tokens today")
     await page.locator("#usage-button").click()
     total = page.locator("#usage-total")
-    await expect(total).to_contain_text("45k tokens")
-    await expect(total).not_to_contain_text("premium requests")
-    await expect(page.locator("#usage-tables")).not_to_contain_text("No Copilot model calls")
-    await expect(page.locator("#usage-tables .agent-usage")).to_contain_text("Codex")
+    # Copilot off and unused: its tokens alone, nothing of Copilot.
+    await expect(total).to_have_text("Codex 45k tokens")
+    await expect(page.locator("#usage-tables")).to_be_empty()
     await shoot(page, "usage-codex-alone", "light", 1280, target="#usage-dialog")
     await page.keyboard.press("Escape")
     await page.locator("#settings-button").click()
@@ -14536,7 +14751,7 @@ def statuses_with(usage: dict[str, list[dict] | None]):
 async def round_usage_plans(runtime, browser, failures: list[str]):
     """0.1.64: Usage says each agent's plan now, above the range: how much of each limit is
     used and when it resets, close to it calmly (80%), past the point new work moves on where
-    it goes, an agent that doesn't say that its work moves on only at its limit. Agents &
+    it goes, an agent that gives no figures that it has none (0.1.70). Agents &
     models: each row's meter (Copilot's too), where new work moves on (90% of a plan's limit by
     default, or only at the limit), and New workers' line while their agent is almost used."""
     from chiefofstaff import agents as agent_config
@@ -14588,8 +14803,9 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
                     "59% of its premium requests"
                 )
                 await expect(plan_row(box, "copilot").locator(".plan-note")).to_have_count(0)
-                await expect(plan_row(box, "claude")).to_contain_text(
-                    "Doesn't say how much of its plan is used: new work moves on only at its limit."
+                # (0.1.70: what its note says, else a short line; round_usage_necessary.)
+                await expect(plan_row(box, "claude").locator(".plan-none")).to_have_text(
+                    "No usage figures yet."
                 )
                 await expect(box.locator(".plan-foot")).to_have_text(
                     "New work moves to the next agent at 90% of a plan's limit. Change it in "
@@ -15750,7 +15966,8 @@ async def round_shepherd(runtime, browser, failures: list[str]):
 
         # A PR update while Usage is open, followed by a state read from before that update.
         await page.locator("#usage-button").click()
-        await expect(page.locator("#usage-total .credits-note")).to_be_visible()
+        # (A range in Copilot's credits: the line goes under them.)
+        await expect(page.locator("#usage-total[data-copilot] .sum")).to_be_visible()
         spend = page.locator("#usage-total .prs-spent")
         await expect(spend).to_have_count(0)
         expected = re.compile(r"^Pull requests, on their own: \d+\.\d of 100 credits today$")

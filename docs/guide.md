@@ -482,9 +482,10 @@ Settings (the gear at the bottom of the sidebar) has four pages.
 | **Connections** | *Slack*, *GitHub reviews*, *Watches*, *When you're away*, *Skills, plugins and MCP servers* (plugins are Copilot's), *Send to Chief from the command line*, and *Pause watching* to stop all of them at once |
 | **You** | *Learn from what I write*, *Learn now*, checks from mistakes; what was learned (writing styles, habits, checks, your profile); *Shared links* |
 
-**Usage** (the chart icon) shows each agent's plan now, then credits and tokens by day, task and
-agent. **Storage** (the disk icon) shows free space and each worker's folder: build output is
-deleted when a worker closes or idles for three days, and you are alerted when the disk runs low.
+**Usage** (the chart icon) shows each agent's plan now, then for a range Copilot's credits, other
+agents' tokens and the tasks that used the most. **Storage** (the disk icon) shows free space and
+each worker's folder: build output is deleted when a worker closes or idles for three days, and
+you are alerted when the disk runs low.
 
 Workers load what your own sessions of their agent load: your plugins, skills, MCP servers and
 custom agents, your company's, and a repository's own. An MCP server that needs a sign-in gets a
@@ -633,7 +634,7 @@ shows the Copilot credits each task used, and Usage every agent's.
 **What is a credit?** What Copilot says a model call cost. Every call counts, the ones a model
 makes on its own within a turn too, and a long context or a costly model costs more. Token-based
 Copilot plans count AI credits. On a request-based plan each message sent to a session counts
-at its model's multiplier; *Usage* also shows the premium requests recorded for those calls.
+at its model's multiplier; *Usage* also shows the premium requests for those calls.
 There is no fixed credit-to-request conversion. Codex and Claude Code work shows in tokens.
 
 **Can I keep using my agents directly?** Yes. Sessions you start in a terminal are yours; Chief of

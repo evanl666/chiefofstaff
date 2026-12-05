@@ -1089,7 +1089,7 @@ choices and words count; what a session proposed is kept as context.
 - Settings → *You* → *Habits* lists those in use (remove any, or add your own: they apply from the
   next message). The page's last line shows how close the sessions get to you: the share of
   recommendations taken, drafts sent as written and results accepted as they were, over the last
-  30 days and the 30 before. Usage shows what an accepted result cost, by model.
+  30 days and the 30 before. *Usage* shows what the tasks that used the most cost.
 
 ## Checks learned from mistakes
 
@@ -1533,8 +1533,8 @@ PRs it takes on) spends at most 100 credits a day; each attempt stops at 25, and
 day's cap while its worker is at it (more once it spent more), so one starts only while that much
 is left, and those workers stop once the day's cap is spent (*Stopped: today's credits for Pull
 requests are used*; send it on if you want). What you click (*Fix it*, *Draft follow-up*) is
-charged, never held back. *Usage* says *Pull requests, on their own: … of 100 credits today*, and
-lists each attempt and review under its task.
+charged, never held back. *Usage* says *Pull requests, on their own: … of 100 credits today*
+under the range's credits.
 
 **While it fixes, the worker runs restricted**, for that turn only: no GitHub (no `git push`, `gh`
 or GitHub host), no credentials (git, GitHub, SSH, keychain, package registry or cloud), no MCP
@@ -1985,20 +1985,18 @@ agents](#workers-on-other-coding-agents)), and its *Model* and *Effort* there.
   one task.
 
 **Usage** (the chart icon, bottom left, with today's Copilot credits and other agents' tokens)
-starts with each agent's plan now ([Usage and requirements](#usage-and-requirements)), then
-totals credits by session, task, model and role for any date range; every task shows its own
-(hover its time).
+starts with each agent's plan now ([Usage and requirements](#usage-and-requirements)), then, for
+any date range, Copilot's credits and premium requests, a line for each other agent's tokens,
+and *Most used*: the ten tasks that used the most credits (a row opens its worker) and what no
+task used (the Router, Watch for you…). Every task shows its own on Home (hover its time).
 
 - A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
-  counts, and a long context or a costly model costs more. A token-based Copilot plan counts AI
-  credits. **Premium requests** apply to request-based plans: one per message a session is sent,
-  at its model's multiplier, not for calls the model makes on its own after it. For example, a
-  small fix can be 30 credits and 5 premium requests on a request-based plan. Totals also show
-  compactions and how many tokens were fresh, read from the prompt cache or written to it.
-- *Tasks with spend in this range* says what credits went to: tasks finished and accepted (each
-  one's cost), tasks in progress, and what no task spent (the Router, Watch for you…). A worker's
-  row unfolds to its tasks. It includes what a worker used while open in a terminal, read from
-  Copilot's log.
+  counts, and a long context or a costly model costs more (hover the range's credits). A
+  token-based Copilot plan counts AI credits. **Premium requests** apply to request-based plans:
+  one per message a session is sent, at its model's multiplier, not for calls the model makes on
+  its own after it. For example, a small fix can be 30 credits and 5 premium requests on a
+  request-based plan.
+- The credits include what a worker used while open in a terminal, read from Copilot's log.
 
 ## Workers on other coding agents
 
@@ -2279,7 +2277,7 @@ adds them on a day with some.
   in flight and by what subagents spend before they stop (on Claude, also their output since its
   last answer). Tokens are counted as each agent counts them, cached input included. If the agent
   stops mid-turn, that spend isn't known: a worker with a limit waits for *Go on* (or *Retry*);
-  without one, it is recorded as unknown in *Usage*.
+  without one, it is recorded as unknown, and isn't in the tokens *Usage* shows.
 - **Ask first:** every command, edit and MCP call asks Chief of Staff, which answers as for a
   Copilot worker, on every version whose check (on this machine, without a model, before the
   first worker) showed doing so; a version's number never refuses it. Each new build is checked
