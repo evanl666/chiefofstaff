@@ -3853,7 +3853,8 @@ class ClaudeAgent:
         # read at a time.
         self.usage_unread = ""
         self.usage_lock = asyncio.Lock()
-        self.trouble = ""
+        # What a turn said of how Claude is signed in, and when (turn_failed).
+        self.trouble, self.trouble_at = "", float("-inf")
         self.gate_failures: dict[str, str] = {}
         # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
@@ -3970,7 +3971,8 @@ class ClaudeAgent:
         """Its version, how it is signed in (never who), its models, and its plan's limit and
         use."""
         if self.trouble:
-            raise RuntimeError(self.trouble)
+            # (As old as the turn that said it: Runtime.looked_at_agent.)
+            raise agents.seen_from(RuntimeError(self.trouble), self.trouble_at)
         return {
             "version": self.cli_version,
             **sign_in_facts(self.auth),
@@ -4234,12 +4236,19 @@ class ClaudeAgent:
         return True
 
     def turn_failed(self, message: dict):
-        """A turn that failed for how Claude is signed in: Settings says so until its next look."""
+        """A turn that failed for how Claude is signed in: Settings says so until its next look
+        (one begun since that found it signed in: seen_signed_in)."""
         said = str(message.get("result") or "")
         if any(
             word in said.lower() for word in ("invalid api key", "please run /login", "billing")
         ):
-            self.trouble = said[:300]
+            self.trouble, self.trouble_at = said[:300], time.time()
+
+    def seen_signed_in(self, at: float):
+        """Claude seen signed in by a look begun at `at` (Runtime.seen_ready): what a turn said of
+        its sign-in before then is past."""
+        if self.trouble_at <= at:
+            self.trouble = ""
 
     def gate_failed(self, why: str, version: str, key: str):
         said = f"Chief of Staff's check of Claude Code {version} found that {why}."

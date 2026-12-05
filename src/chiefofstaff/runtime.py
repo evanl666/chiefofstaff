@@ -2214,6 +2214,7 @@ class Runtime:
             if left := await asyncio.to_thread(copilot_orphans, records, directory):
                 await asyncio.to_thread(lambda: end_processes(copilot_tree(left)))
             backend = entry.start()
+            began = wall_time()  # (What its start reads of it dates from then: seen_from.)
             try:
                 await backend.start()
                 await self.check_agent(agent, backend)
@@ -2221,7 +2222,8 @@ class Runtime:
                 records = await asyncio.to_thread(copilot_records, pids, directory, hashed=True)
                 if why := overtaken():
                     raise RuntimeError(why)
-            except BaseException:
+            except BaseException as exc:
+                agents.seen_from(exc, began)
                 with suppress(Exception):
                     await backend.stop()
                 raise
@@ -2431,8 +2433,13 @@ class Runtime:
                 probe: Any = entry.start()
                 probe.command = backend.command
                 probe.folder = self.agent_folder(agent) / "build-check"
+                began = wall_time()
                 try:
-                    await probe.start()
+                    try:
+                        await probe.start()
+                    except BaseException as exc:
+                        agents.seen_from(exc, began)  # (What it read dates from its start.)
+                        raise
                     if (version := await probe.version()) != after:
                         raise AgentUpdatedError(agents.display(agent), after, version)
                     await self.check_agent(agent, probe)
@@ -3025,12 +3032,47 @@ class Runtime:
         return f"On {agents.display(target)} for now: {plain_why(why)}"
 
     def agent_start_failed(self, agent: str, error: BaseException) -> str:
+        """Why the agent could not start (`error`): its last start's, said where work would go
+        to it (agent_unavailable) and as its status. One a look settles (its sign-in, its
+        install, its version) counts as of when the look it came from began (failed_at), as a
+        look that found it ready does, and not where seen otherwise since (seen_since): QA's
+        RC5-1, a start that read Claude signed out, dated by when it said so, was newer than a
+        look begun after that read, which saw it signed in on a key and counted for nothing."""
         why = f"{agents.display(agent)} could not start: {describe(error)}"
-        if agent != COPILOT_AGENT:
-            self.seen_since(agent, wall_time())
-            self.agent_failed[agent] = why
-            self.agent_down(agent)
+        if agent == COPILOT_AGENT or (
+            agents.settled_by_a_look(agent, why)
+            and not self.seen_since(agent, agents.failed_at(error))
+        ):
+            return why
+        self.agent_failed[agent] = why
+        self.agent_down(agent)
         return why
+
+    def seen_able_since(self, agent: str, error: BaseException) -> bool:
+        """Whether a look begun after the one an error came from (failed_at) found the agent
+        able to run, the error one such a look settles: what failed then is past."""
+        return (
+            agents.settled_by_a_look(agent, describe(error))
+            and agents.failed_at(error) < self.signin_at.get(agent, float("-inf"))
+            and agent in self.ready_seen
+        )
+
+    async def start_for_work(self, agent: str) -> BaseException | None:
+        """The agent started for work given it now (connect_agent): what failed it (kept as its
+        last start's: agent_start_failed), else None. One that failed for what a look begun
+        since found otherwise (signed in meanwhile, that look returning first) is tried once
+        more: the work goes where the newest look says it runs, not to a card held for a sign-in
+        already done (QA's RC5-1, the other way round)."""
+        for again in (False, True):
+            try:
+                await self.connect_agent(agent)
+            except Exception as exc:
+                self.agent_start_failed(agent, exc)
+                if again or not self.seen_able_since(agent, exc):
+                    return exc
+            else:
+                return None
+        return None
 
     async def place_role(self, role: str):
         """Put a role's session where it runs now (role_target), its agent started first: one
@@ -3572,15 +3614,10 @@ class Runtime:
             return f"{agents.display(agent)} could not {how}: {said}"
         if why := self.limit_held(agent) or self.blocked_on(agent, row, rechecked=True):
             return why
-        try:
-            await self.connect_agent(agent)
-            await self.recheck_agent(agent)
-        except Exception as exc:
-            why = f"{agents.display(agent)} could not start: {describe(exc)}"
-            self.seen_since(agent, wall_time())
-            self.agent_failed[agent] = why  # Said to the Router (agent_unavailable).
-            self.agent_down(agent)
-            return why
+        if error := await self.start_for_work(agent):
+            # Said to the Router (agent_unavailable: its last start's, unless seen otherwise).
+            return f"{agents.display(agent)} could not start: {describe(error)}"
+        await self.recheck_agent(agent)
         self.agent_failed.pop(agent, None)
         self.agent_up(agent)
         return self.blocked_on(agent, row)  # What its version showed, now known.
@@ -6062,11 +6099,8 @@ class Runtime:
         it runs."""
         if said := await self.looked_again(agent) or self.limit_held(agent):
             return said  # Signed out while its process runs; its plan's limit used up.
-        try:
-            await self.connect_agent(agent)
-        except Exception as exc:
-            self.agent_start_failed(agent, exc)
-            return describe(exc)
+        if error := await self.start_for_work(agent):
+            return describe(error)
         self.agent_failed.pop(agent, None)
         return ""
 
@@ -7398,7 +7432,8 @@ class Runtime:
                 facts = await agents.look(name, self.agent_folder(name))
         except Exception as exc:
             entry["problem"] = describe(exc)
-            if self.seen_since(name, began):
+            # (As old as this look, or as the turn whose lost sign-in its backend says.)
+            if self.seen_since(name, agents.failed_at(agents.seen_from(exc, began))):
                 self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
         self.seen_ready(name, facts)
@@ -7763,6 +7798,7 @@ class Runtime:
         try:
             facts = await agents.glance(name, self.agent_folder(name), sdk=not cli_only)
         except Exception as exc:
+            agents.seen_from(exc, began)  # (As old as this glance, wherever it is said.)
             if not self.seen_since(name, began):
                 raise  # (Seen otherwise since it began: that stands.)
             said = describe(exc)
@@ -7818,6 +7854,8 @@ class Runtime:
         try:
             await self.glance_agent(name)
         except Exception as exc:
+            if self.seen_able_since(name, exc):
+                return ""  # A look begun since found it signed in: it runs (QA's RC5-1).
             if lost := self.lost_sign_in.get(name):
                 return lost
             if agents.status_of(name, said := describe(exc))["status"] == agents.SIGN_IN:
@@ -7828,7 +7866,8 @@ class Runtime:
     def seen_ready(self, name: str, facts: dict):
         """An agent's glance or look found it signed in (or its start, or a process started to
         read its plan): its status, and a start that failed for its sign-in (or as not
-        installed) is past, as is a sign-in a turn lost. Seen before what was seen of it since
+        installed, or too old: agents.settled_by_a_look) is past, as is a sign-in a turn lost
+        (also as its running backend says it). Seen before what was seen of it since
         (`seen_at`: when it looked), it stands for nothing (seen_since)."""
         at = facts.get("seen_at")
         if isinstance(at, int | float) and math.isfinite(at) and not self.seen_since(name, at):
@@ -7839,13 +7878,13 @@ class Runtime:
             {"version": facts.get("version", ""), "account": facts.get("account", ""), **kept},
         )
         failed = self.agent_failed.get(name)
-        if failed and (
-            agents.status_of(name, failed)["status"] in {agents.SIGN_IN, agents.MISSING}
-            or agents.TOO_OLD.search(failed)  # (Updated since: this look found it runs.)
-        ):
+        if failed and agents.settled_by_a_look(name, failed):
             self.agent_failed.pop(name, None)
         self.lost_sign_in.pop(name, None)
         if isinstance(at, int | float) and math.isfinite(at):
+            backend, _ = self.connection(name)
+            if callable(past := getattr(backend, "seen_signed_in", None)):
+                past(float(at))  # (What a turn said of its sign-in before this look, too.)
             self.signed_in_seen(name, float(at), str(facts.get("account") or ""))
         self.agent_up(name)
 
@@ -7905,6 +7944,7 @@ class Runtime:
         Sign-in needed now, wherever its status shows, until a look finds it signed in."""
         if agent not in agents.NAMES or not agents.NEEDS_SIGN_IN.search(message):
             return
+        # (Seen as it is said: its turn's request was refused just now, nothing read before.)
         self.seen_since(agent, wall_time())
         self.lost_sign_in[agent] = message[:300]
         self.glanced[agent] = (time.monotonic(), message[:300])

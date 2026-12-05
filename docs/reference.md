@@ -2209,9 +2209,10 @@ opens the worker it went to.
   after a plan (as `/usage` or its sign-in says, however it is seen), no figure of that plan
   stays, and a limit of it used up no longer holds work: what it held goes on at once, and
   *Handled for you* says why ("… went on: Claude is billed by your API key now"). What says
-  how Claude is billed, and whether it's signed in, counts as of when it was said: an answer
-  asked for before a newer change counts for nothing, nor does a sign-in read before one seen
-  since (who pays shown at *Send* stays the newest).
+  how Claude is billed, and whether it's signed in, counts as of when it was asked: an answer
+  asked for before a newer change counts for nothing, nor does a sign-in read, or a start or a
+  look that found Claude signed out, begun before one seen since (who pays shown at *Send*, and
+  *Ready*, stay the newest, however long an older check takes to answer).
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
   tomorrow 11:11 AM", your local time). Its row and card say it in a line, its time first:

@@ -1010,6 +1010,104 @@ async def test_a_reads_own_sign_in_never_replaces_one_seen_since(
         await runtime.stop()
 
 
+def auth_reads(runs) -> int:
+    """How many times the stand-in Claude was asked how it is signed in (`auth status`)."""
+    lines = runs.read_text().splitlines() if runs.exists() else []
+    return sum(json.loads(line)[:2] == ["auth", "status"] for line in lines)
+
+
+@pytest.mark.parametrize("returns", ["older-first", "newer-first"])
+@pytest.mark.parametrize("failed", ["its-start", "a-glance-as-it-runs"])
+async def test_what_failed_before_claude_was_seen_signed_in_never_hides_it(
+    tmp_path, claude_on_path, monkeypatch, failed, returns
+):
+    """QA (0.1.70 RC5, RC5-1): work named for Claude, signed out: its start read it signed out,
+    and said so 0.75 s later. The owner had signed in on an API key meanwhile, and Settings
+    (another tab) read that after the start's read, returning after the start's failure, which
+    was dated by when it returned: newer than Settings' look, which counted for nothing. Settings
+    said "signed in with an API key" and Sign-in needed, and @Claude opened its sign-in. What
+    failed is as old as the look it is from (when that began), as a look that found Claude
+    signed in is: Claude ends Ready, on the key, whichever returns first; the work goes where
+    the newest look says (refused while that one said signed out, else on Claude). The same for
+    the glance before work goes to a Claude seen signed out as it runs (looked_again)."""
+
+    async def check(self, folder):  # Its version's check, passed (at once).
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    _, runs = claude_on_path
+    _, runtime = await claude_alone(tmp_path)
+    try:
+        if failed == "a-glance-as-it-runs":
+            await runtime.connect_agent("claude")
+            monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+            with pytest.raises(RuntimeError, match="Not signed in"):
+                await runtime.glance_agent("claude")  # Seen signed out as it runs.
+        older, newer = (1.0, 2.0) if returns == "older-first" else (3.0, 0.1)
+        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", str(older))
+        asked = auth_reads(runs)
+        work = asyncio.ensure_future(runtime.new_worker_agent("claude", False))  # @Claude.
+        await until(lambda: auth_reads(runs) > asked, 30)  # Read signed out: said later.
+        monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")  # Signed in on an API key, then seen:
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(BILLED_OTHERWISE["api-key"][0]))
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", str(newer))
+        look = asyncio.ensure_future(
+            runtime.look_for_agent("claude")  # Settings → Agents & models, another tab;
+            if failed == "its-start"
+            else runtime.glance_agent("claude")  # a glance (a sign-in from the page, done).
+        )
+        ended: list[str] = []
+        work.add_done_callback(lambda _: ended.append("work"))
+        look.add_done_callback(lambda _: ended.append("look"))
+        await asyncio.wait({work, look})
+        assert ended == (["work", "look"] if returns == "older-first" else ["look", "work"])
+        status = runtime.agent_status("claude")
+        assert (status["status"], status.get("pays")) == (
+            agents.READY,
+            "Uses your Anthropic API key",
+        ), status
+        if failed == "its-start":
+            assert look.result()["status"] == agents.READY, look.result()  # What Settings said.
+        if returns == "older-first":
+            with pytest.raises(ValueError, match=r"Not signed in|Not logged in"):
+                work.result()  # It really was signed out as that work came.
+        else:
+            assert work.result() == ("claude", "")  # Signed in since: it runs on Claude.
+    finally:
+        await runtime.stop()
+
+
+async def test_a_sign_in_a_turn_lost_is_past_once_claude_is_seen_signed_in_since(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Found sweeping QA's RC5-1: a Claude worker's turn failed for its sign-in, and Claude
+    said Sign-in needed. The owner signed in again (Settings' Sign in: its glance found Claude
+    signed in, Ready), Claude's backend running on. Settings → Agents & models then read what
+    that turn said from the backend as new, and Claude said Sign-in needed again (@Claude opened
+    its sign-in), until Chief of Staff restarted. What the turn found counts as of when it
+    failed: a look since that found Claude signed in stands."""
+
+    async def check(self, folder):  # Its version's check, passed (at once).
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    _, runtime = await claude_alone(tmp_path)
+    try:
+        backend = await runtime.connect_agent("claude")
+        said = "Invalid API key · Please run /login"
+        backend.turn_failed({"result": said})  # A worker's turn, as its stream ended it,
+        runtime.sign_in_lost("claude", said)  # and as its session said it.
+        assert runtime.agent_status("claude")["status"] == agents.SIGN_IN
+        await runtime.glance_agent("claude")  # Signed in again.
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        row = await runtime.look_for_agent("claude")  # Settings → Agents & models.
+        assert (row["status"], row["problem"]) == (agents.READY, ""), row
+        assert runtime.agent_status("claude")["status"] == agents.READY
+    finally:
+        await runtime.stop()
+
+
 async def test_work_a_billing_change_lets_go_on_says_why_not_a_reset(
     tmp_path, claude_on_path, monkeypatch
 ):

@@ -6,7 +6,8 @@ Run as `fake_claude.py --version`, `fake_claude.py auth status --json`, `fake_cl
 or as the SDK runs the CLI (`--output-format stream-json --input-format stream-json ...`). Its
 sessions are kept in FAKE_CLAUDE_HOME (one JSON file each, and a transcript where the SDK reads
 Claude's), so another process resumes them. FAKE_CLAUDE_* variables shape it: VERSION; SIGNED_OUT;
-AUTH (JSON: what `auth status` says); INIT (JSON merged into the answer to initialize: hooks not
+AUTH (JSON: what `auth status` says); AUTH_DELAY (seconds before `auth status` says it, as it stood
+when asked); INIT (JSON merged into the answer to initialize: hooks not
 applied, say); SYSTEM (JSON merged into each turn's system/init: another permission mode); UNASKED
 (tools it runs without asking PreToolUse, comma-separated); RUNS (a file each run's arguments are
 appended to); LOG (a file each message from the SDK is appended to); ON_ITS_OWN (a turn it starts
@@ -1744,11 +1745,14 @@ def auth(argv: list[str]):
     config, _ = configuration()
     kept, out_mark = config / "fake-auth.json", config / "fake-signed-out"
     if argv[:1] == ["status"]:
+        # AUTH_DELAY: seconds it takes to say how it is signed in, as that stood when asked.
+        late = float(os.environ.get("FAKE_CLAUDE_AUTH_DELAY") or 0)
         signed = kept.exists() or not (
             out_mark.exists() or os.environ.get("FAKE_CLAUDE_SIGNED_OUT")
         )
         if not signed:
             out = {"loggedIn": False, "authMethod": "none", "apiProvider": "firstParty"}
+            time.sleep(late)
             sys.stdout.write(json.dumps(out) + "\n")
             sys.exit(1)
         said = {
@@ -1762,6 +1766,7 @@ def auth(argv: list[str]):
         said |= json.loads(os.environ.get("FAKE_CLAUDE_AUTH") or "{}")
         if kept.exists():
             said |= json.loads(kept.read_text())
+        time.sleep(late)
         sys.stdout.write(json.dumps(said) + "\n")
         return
     if argv[:1] == ["logout"]:
