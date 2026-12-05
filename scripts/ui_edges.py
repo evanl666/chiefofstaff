@@ -6779,7 +6779,9 @@ async def main():
                           round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm, round_wide_column,
                           round_usage_necessary, round_credit_help,
-                          round_unknown_use):  # fmt: skip
+                          round_unknown_use, round_usage_late_answer,
+                          round_usage_custom_no_dates, round_usage_prs_today,
+                          round_usage_amounts_one_line):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -9321,6 +9323,7 @@ async def round_credit_help(runtime, browser, failures: list[str]):
         await expect(note).to_be_visible()
         found = await dialog.evaluate(OVERFLOWS)
         assert not found, (state, width, scheme, found)
+        await page.wait_for_timeout(600)  # (A tap's highlight gone.)
         await dialog.screenshot(path=shots / f"{state}-{width}-{scheme}.png")
         # Kept while another range is shown; folded by the same control.
         await dialog.locator('[data-range="7"]').click()
@@ -9401,6 +9404,204 @@ async def round_unknown_use(runtime, browser, failures: list[str]):
     assert not errors, errors
     await context.close()
     log("usage: use not wholly known said so, a range said up to its most; nothing only if none")
+
+
+def ranged_usage(older: dict, today: dict, held: asyncio.Event | None = None, done=None):
+    """A page's /api/usage answered as the server's with Copilot's figures by range: `older`'s
+    for a range that starts before today (7 or 30 days, a custom one), `today`'s for one from
+    today's midnight; each {"total": …, "by_task": […]}. `held`: the older answers wait for it;
+    `done` (an Event): set once a held answer is given."""
+
+    async def answer(route):
+        since = float(re.search(r"[?&]since=([\d.]+)", route.request.url).group(1))
+        local = datetime.now().astimezone()
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        early = since < midnight - 60
+        if early and held is not None:
+            await held.wait()
+        response = await route.fetch()
+        data = await response.json()
+        figures = older if early else today
+        data["total"] = {**dict.fromkeys(data["total"], 0), **figures["total"]}
+        data["by_task"] = [
+            {**dict.fromkeys(data["total"], 0), "task_id": f"tr{i}", "status": "done",
+             "session_id": "", **row}
+            for i, row in enumerate(figures.get("by_task", []))
+        ]  # fmt: skip
+        data["agents"] = []
+        await route.fulfill(response=response, json=data)
+        if early and done is not None:
+            done.set()
+
+    return answer
+
+
+def shepherd_as(**spent):
+    """A page's /api/state answered as the server's with Pull requests on, `spent` today."""
+
+    async def answer(route):
+        response = await route.fetch()
+        data = await response.json()
+        data["shepherd"] = {**data.get("shepherd", {}), "on": True, "spent": spent}
+        await route.fulfill(response=response, json=data)
+
+    return answer
+
+
+# Copilot's figures in two ranges: a week's, and today's.
+WEEK = {"total": {"calls": 9, "credits": 42.2},
+        "by_task": [{"title": "Draft the launch notes", "credits": 30.1, "calls": 6}]}  # fmt: skip
+TODAY = {"total": {"calls": 3, "credits": 3.1},
+         "by_task": [{"title": "Tidy the calc module", "credits": 2.4, "calls": 2}]}  # fmt: skip
+
+
+async def round_usage_late_answer(runtime, browser, failures: list[str]):
+    """Copilot lane of 0.1.70 RC1 (R-1, as in 0.1.69): an answer for a range that came after
+    another range was picked was drawn over it ("No Copilot use in this range." under an active
+    Today). Only the answer for the range picked last is drawn; Plans now's likewise, for Usage
+    opened again before an earlier opening's answer came."""
+    held, done = asyncio.Event(), asyncio.Event()
+    plans_held, plans_done = asyncio.Event(), asyncio.Event()
+    asked: list[int] = []
+
+    async def plans(route):
+        asked.append(1)
+        used = 59 if len(asked) == 1 else 12
+        if len(asked) == 1:
+            await plans_held.wait()
+        await route.fulfill(json={"failover_at": 90, "agents": [
+            {"name": "copilot", "label": "Copilot", "near": False, "unlimited": False,
+             "usage": [{"label": "premium requests", "used": used, "resets_at": 0}]}]})  # fmt: skip
+        if used == 59:
+            plans_done.set()
+
+    routes = {"**/api/usage?*": ranged_usage(WEEK, TODAY, held, done),
+              "**/api/usage/plans": plans}  # fmt: skip
+    context, page, errors, _, _ = await settings_page(browser, routes=routes)
+    dialog = await usage_opened(page, 1280)
+    total = dialog.locator("#usage-total .sum")
+    await expect(total).to_have_text("3.1 credits")
+    # 7 days asked, its answer slow; Today picked meanwhile: Today's figures stay.
+    await dialog.locator('[data-range="7"]').click()
+    await page.wait_for_timeout(200)
+    await dialog.locator('[data-range="today"]').click()
+    await expect(total).to_have_text("3.1 credits")
+    held.set()
+    await done.wait()
+    await page.wait_for_timeout(300)
+    await expect(dialog.locator('[data-range="today"]')).to_have_class(re.compile(r"\bactive\b"))
+    await expect(total).to_have_text("3.1 credits")
+    await expect(dialog.locator("#usage-tables td").first).to_have_text("Tidy the calc module")
+    # Usage closed before its plans came, and opened again: the later opening's are drawn.
+    await page.keyboard.press("Escape")
+    dialog = await usage_opened(page, 1280)
+    meter = dialog.locator("#usage-plans .plan-meter")
+    await expect(meter).to_have_text("12% of its premium requests")
+    plans_held.set()
+    await plans_done.wait()
+    await page.wait_for_timeout(300)
+    await expect(meter).to_have_text("12% of its premium requests")
+    assert not errors, errors
+    await context.close()
+    log("usage: only the range picked last is drawn, and only the last opening's plans")
+
+
+async def round_usage_custom_no_dates(runtime, browser, failures: list[str]):
+    """Copilot lane of 0.1.70 RC1 (O-1): Custom… with no date yet kept the range before's figures
+    under it. Until a From date is set, one quiet line asks for the dates; nothing else shows."""
+    routes = {"**/api/usage?*": ranged_usage(WEEK, TODAY)}
+    context, page, errors, _, _ = await settings_page(browser, routes=routes)
+    dialog = await usage_opened(page, 1280)
+    await expect(dialog.locator("#usage-total .sum")).to_have_text("3.1 credits")
+    await expect(dialog.locator("#usage-tables h3")).to_have_text(["Most used"])
+    await dialog.get_by_role("button", name="Custom…").click()
+    await expect(dialog.locator('input[name="from"]')).to_be_focused()
+    await expect(dialog.locator("#usage-total")).to_have_text("Pick the dates.")
+    await expect(dialog.locator("#usage-tables")).to_be_empty()
+    await dialog.screenshot(path=SHOTS / "usage-custom-no-dates-1280-light.png")
+    # Its From date set: that range's figures.
+    yesterday = (datetime.now().astimezone() - timedelta(days=1)).date().isoformat()
+    await dialog.locator('input[name="from"]').fill(yesterday)
+    await expect(dialog.locator("#usage-total .sum")).to_have_text("42.2 credits")
+    assert not errors, errors
+    await context.close()
+    log("usage: Custom… with no date asks for the dates, nothing of the range before")
+
+
+async def round_usage_prs_today(runtime, browser, failures: list[str]):
+    """Copilot lane of 0.1.70 RC1 (O-2, as in 0.1.69): "Pull requests, on their own: … credits
+    today" showed under any range, a past custom one too. Now only under a range that has today
+    in it: Today, 7 and 30 days, a custom one up to today."""
+    # (Its figure as the page last heard it: a Pull requests event of the server's may follow.)
+    line = re.compile(r"^Pull requests, on their own: \d+\.\d of 100 credits today$")
+    routes = {"**/api/state": shepherd_as(cap=100, settled=2.5, reserved=0, started=0),
+              "**/api/usage?*": ranged_usage(WEEK, TODAY)}  # fmt: skip
+    context, page, errors, _, _ = await settings_page(browser, routes=routes)
+    dialog = await usage_opened(page, 1280)
+    spent = dialog.locator("#usage-total .prs-spent")
+    await expect(spent).to_have_text(line)
+    await dialog.locator('[data-range="7"]').click()
+    await expect(dialog.locator("#usage-total .sum")).to_have_text("42.2 credits")
+    await expect(spent).to_have_text(line)
+    local = datetime.now().astimezone()
+    yesterday = (local - timedelta(days=1)).date().isoformat()
+    await dialog.get_by_role("button", name="Custom…").click()
+    await dialog.locator('input[name="from"]').fill(yesterday)
+    await expect(dialog.locator("#usage-total .sum")).to_have_text("42.2 credits")
+    await expect(spent).to_have_text(line)  # (Up to now: today in it.)
+    await dialog.locator('input[name="to"]').fill(yesterday)
+    await expect(dialog.locator("#usage-total .sum")).to_have_text("42.2 credits")
+    await expect(spent).to_have_count(0)
+    await dialog.screenshot(path=SHOTS / "usage-past-range-1280-light.png")
+    await dialog.locator('input[name="to"]').fill(local.date().isoformat())
+    await expect(spent).to_have_text(line)
+    assert not errors, errors
+    await context.close()
+    log("usage: Pull requests' line, today's, only under a range with today in it")
+
+
+async def round_usage_amounts_one_line(runtime, browser, failures: list[str]):
+    """Copilot lane of 0.1.70 RC1 (O-3): on a 390 px phone, Most used's amounts wrapped ("10.8"
+    / "credits"). Each amount stays on one line; a long title wraps instead, nothing wider than
+    the dialog; light and dark."""
+    long = {"total": {"calls": 9, "credits": 30.0}, "by_task": [
+        {"title": "Compute two to the tenth power with a shell command and report the number",
+         "credits": 10.8, "calls": 3},
+        {"title": "Fix the add bug in calc.py, then run the whole test suite of the shop",
+         "credits": 5.8, "calls": 2},
+        {"title": "Sum the numbers in boxes.txt", "credits": 1.3, "calls": 1}]}  # fmt: skip
+    for scheme in ("light", "dark"):
+        routes = {"**/api/usage?*": ranged_usage(long, long)}
+        context = await browser.new_context(
+            viewport={"width": 390, "height": 844}, color_scheme=scheme, has_touch=True,
+            is_mobile=True,
+        )  # fmt: skip
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        for pattern, handler in routes.items():
+            await page.route(pattern, handler)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        dialog = await usage_opened(page, 390)
+        amounts = dialog.locator("#usage-tables td.num")
+        await expect(amounts).to_have_text(["10.8 credits", "5.8 credits", "1.3 credits"])
+        lines = await amounts.evaluate_all(
+            "cells => cells.map((cell) => { const range = document.createRange();"
+            " range.selectNodeContents(cell); return new Set([...range.getClientRects()]"
+            ".map((rect) => Math.round(rect.top))).size; })"
+        )
+        assert lines == [1, 1, 1], ("an amount wraps", scheme, lines)
+        titles = await dialog.locator("#usage-tables td:first-child").evaluate_all(
+            "cells => cells.map((cell) => cell.getBoundingClientRect().height)"
+        )
+        assert titles[0] > titles[2] + 8, ("a long title wraps", titles)
+        found = await dialog.evaluate(OVERFLOWS)
+        assert not found, (scheme, found)
+        await dialog.screenshot(path=SHOTS / f"usage-amounts-390-{scheme}.png")
+        assert not errors, errors
+        await context.close()
+    log("usage: on a phone each amount on one line, a long title wrapping")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):

@@ -1364,7 +1364,8 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .usage-tables h3 { margin: 0 0 4px; font-size: var(--small); color: var(--muted); font-weight: 600; }
 .usage-tables table { width: 100%; border-collapse: collapse; font-size: var(--body); }
 .usage-tables td { padding: 6px 0; border-bottom: 1px solid var(--line); }
-.usage-tables td.num { text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; }
+/* An amount on one line, however narrow: its task's title wraps instead. */
+.usage-tables td.num { padding-left: 12px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usage-tables tr.link { cursor: pointer; }
 .usage-tables td small.muted { margin-left: 8px; color: var(--muted); font-size: var(--small); }
 /* Each agent's plan now, above the range: a line each, its limits' meters, a calm note under. */

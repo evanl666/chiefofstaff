@@ -1534,7 +1534,7 @@ day's cap while its worker is at it (more once it spent more), so one starts onl
 is left, and those workers stop once the day's cap is spent (*Stopped: today's credits for Pull
 requests are used*; send it on if you want). What you click (*Fix it*, *Draft follow-up*) is
 charged, never held back. *Usage* says *Pull requests, on their own: … of 100 credits today*
-under the range's credits.
+under the credits of a range with today in it.
 
 **While it fixes, the worker runs restricted**, for that turn only: no GitHub (no `git push`, `gh`
 or GitHub host), no credentials (git, GitHub, SSH, keychain, package registry or cloud), no MCP

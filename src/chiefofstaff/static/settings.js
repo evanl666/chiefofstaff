@@ -443,19 +443,25 @@ function mostUsed(rows, untasked) {
   if (!lines.length) return null;
   return el("div", {}, el("h3", { text: "Most used" }), el("table", {}, ...lines));
 }
+// Only the answer to the last question asked is drawn: a slower earlier one (a range picked
+// before, Usage opened before) never draws over it.
+let plansAsked = 0;
+let usageAsked = 0;
 // Each agent's plan as it says it now, above the range: how much of each limit is used and when
 // it resets; close to it (80%), calmly; past the point new work moves on, where it goes; an
 // agent that gives no figures, what it says of that (its note), else that there are none yet.
 export async function showPlans() {
   creditShown = false; // (Usage opening: what a credit is, folded again.)
+  const asked = ++plansAsked;
   const box = $("#usage-plans");
   let plans;
   try {
     plans = await api("/api/usage/plans");
   } catch {
-    box.hidden = true;
+    if (asked === plansAsked) box.hidden = true;
     return;
   }
+  if (asked !== plansAsked) return;
   const several = plans.agents.length > 1;
   const at = plans.failover_at;
   box.replaceChildren(
@@ -501,10 +507,10 @@ function planGauge(agent, gauge) {
   );
 }
 // Pull requests' own spend today, under Copilot's credits (a range shown in them: the total's
-// data-copilot), while their daily cap is on.
+// data-copilot) with today in it (data-today), while their daily cap is on.
 export function refreshPrSpend() {
   const total = $("#usage-total");
-  if (!$("#usage-dialog").open || !total.hasAttribute("data-copilot")) return;
+  if (!$("#usage-dialog").open || !total.hasAttribute("data-copilot") || !total.hasAttribute("data-today")) return;
   const line = total.querySelector(".prs-spent");
   const shepherd = state.snapshot?.shepherd;
   const spent = shepherd?.on ? shepherd.spent : null;
@@ -551,6 +557,7 @@ function agentWords(part) {
   return amount ? `${part.name} ${amount}${unknown ? `, ${unknown}` : ""}` : `${part.name}: ${unknown}`;
 }
 export async function showUsage(range) {
+  const asked = ++usageAsked;
   const form = $("#usage-dialog form");
   let since;
   let until = Date.now() / 1000 + 1;
@@ -560,6 +567,11 @@ export async function showUsage(range) {
   else if (range === "custom") {
     for (const button of form.querySelectorAll("[data-range]")) button.classList.toggle("active", button.dataset.range === range);
     if (!form.from.value) {
+      // No range yet: nothing of the one before, a quiet line for the dates.
+      const box = $("#usage-total");
+      box.removeAttribute("data-copilot");
+      box.replaceChildren(el("div", { class: "none", text: "Pick the dates." }));
+      $("#usage-tables").replaceChildren();
       form.from.focus();
       return;
     }
@@ -569,6 +581,7 @@ export async function showUsage(range) {
   for (const button of form.querySelectorAll("[data-range]")) button.classList.toggle("active", button.dataset.range === range);
   try {
     const usage = await api(`/api/usage?since=${since}&until=${until}`);
+    if (asked !== usageAsked) return;
     const total = usage.total;
     // Only what is needed: Copilot's credits (its premium requests, as Copilot counts them: a
     // call a user message started) while it is on or used any; each other agent's tokens.
@@ -586,12 +599,13 @@ export async function showUsage(range) {
     const line = others.length ? el("span", { class: "others", text: others.map(agentWords).join(" · ") }) : null;
     const box = $("#usage-total");
     box.toggleAttribute("data-copilot", Boolean(sum));
+    box.toggleAttribute("data-today", since <= Date.now() / 1000 && until > startOfDay(new Date()));
     box.replaceChildren(...[sum && el("div", { class: "head" }, sum, help.button), help?.note, line].filter(Boolean));
     if (!box.children.length) box.append(el("div", { class: "none", text: "Nothing used in this range." }));
     refreshPrSpend();
     $("#usage-tables").replaceChildren(...[mostUsed(usage.by_task, usage.spend.untasked)].filter(Boolean));
   } catch (error) {
-    toast(error.message, "error");
+    if (asked === usageAsked) toast(error.message, "error");
   }
 }
 const SLACK_TOKEN_ENV = "CHIEFOFSTAFF_SLACK_USER_TOKEN";
