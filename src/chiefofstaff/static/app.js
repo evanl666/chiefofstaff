@@ -4,7 +4,7 @@ import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, rememberKey, star
 import { byId, connectEvents, current, HOME, loadModels, loadState, markRead, othersOn, routerId, state, viewedId } from "./state.js";
 import { externalItem, bindSidebarToggle, loadExternal } from "./sidebar.js";
 import { agentModels, answerSending, appendMessages, chatAnchor, dropSending, followAnchor, forgetUnsent, noteUnsent, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending, unsentFor } from "./session.js";
-import { closeMentions, mention, onComposerInput, onMentionKey, pickTyped, routerSide, setAgent, setRecipient } from "./mention.js";
+import { closeMentions, keepHome, mention, onComposerInput, onMentionKey, pickTyped, routerSide, setAgent, setRecipient, showChip } from "./mention.js";
 import { openFile } from "./files.js";
 import { waitsForCopilot } from "./agentpick.js";
 import { scheduleHome, showHomeTab } from "./inbox.js";
@@ -97,6 +97,8 @@ function bindUi() {
     // with its model and effort; or several, to compare.
     const agent = routerSide() && !to && mention.agent ? mention.agent.name : "";
     const compare = routerSide() && !to ? mention.agents : [];
+    // (Its chip, as picked: should its words come back.)
+    const agentPicked = routerSide() && !to ? mention.agent : null;
     const chosen = agent
       ? { agent, ...(mention.agent.model ? { agent_model: mention.agent.model } : {}), ...(mention.agent.effort ? { agent_effort: mention.agent.effort } : {}) }
       : compare.length
@@ -169,6 +171,16 @@ function bindUi() {
       input.value = text;
       restoreAttachments(files);
       autosize();
+      if (sessionId === HOME && routerSide()) {
+        // With whom they were sent to, not what was picked since, and kept so (QA RC4: a note
+        // for the Router, refused late, came back under the Venus picked meanwhile, was kept as
+        // Home's words for Venus, and went to Venus after a reload; 0.1.67 kept no pick).
+        mention.to = to;
+        mention.agent = agentPicked;
+        mention.agents = compare;
+        showChip();
+        keepHome();
+      }
       toast(error.message, "error");
     }
   });
