@@ -630,14 +630,16 @@ async def test_a_router_turn_with_no_reply_after_its_steps_shows_what_it_said_on
     assert router_said(harness, before) == [(f"{ANSWER}\n\nworker 正在起来。", {})]
     assert harness.store.session(harness.router_id)["unread"] == unread + 1
 
-    # Its closing words only say it has nothing to say: what it said on the way is its reply.
+    # Its closing words only say it has nothing to say: in the owner's turn they are its reply
+    # too, after what it said on the way, never instead of it (0.1.68 RC8: a status the owner
+    # asked for, in those words, was lost).
     before = len(harness.store.messages(harness.router_id))
     router.emit("user.message", content=said("7+8 呢？"))  # noqa: RUF001
     router.emit("assistant.message", content="7加8等于15。", tool_requests=SPAWNING)
     router.emit("assistant.message", content="(quiet)", tool_requests=None)
     router.emit("session.idle")
     await settle(runtime)
-    assert router_said(harness, before) == [("7加8等于15。", {})]
+    assert router_said(harness, before) == [("7加8等于15。\n\n(quiet)", {})]
 
     # Its turn failed after it: said before the error, once.
     before = len(harness.store.messages(harness.router_id))
@@ -663,12 +665,13 @@ KEPT_WHOLE = {
                          "Sky fixture."),
     "nothing-to-do-reply": (["Checking the PR."], "Nothing to do: PR #12 already merged.",
                             "Checking the PR.\n\nNothing to do: PR #12 already merged."),
-    # Nothing but that it has nothing to say: what it said on the way.
-    "quiet-only": (["Answered first."], "Quiet.", "Answered first."),
+    # Words that say it has nothing to say are the owner's reply in their turn too (0.1.68 RC8:
+    # a status they asked for was lost): after what it said on the way, never instead of it.
+    "quiet-only": (["Answered first."], "Quiet.", "Answered first.\n\nQuiet."),
     "nothing-more-to-route-only": (["Answered first."], "Nothing more to route.",
-                                   "Answered first."),
+                                   "Answered first.\n\nNothing more to route."),
     "no-further-action-only": (["Answered first."], "No further action needed.",
-                               "Answered first."),
+                               "Answered first.\n\nNo further action needed."),
     # Inside a word of the other is not said again, either way.
     "on-the-way-inside-a-word": (["red"], "I configured the worker.",
                                  "red\n\nI configured the worker."),
@@ -684,8 +687,7 @@ KEPT_WHOLE = {
     "chinese-said-again": (["答案是42。"], "答案是42。已派出 worker。",
                            "答案是42。已派出 worker。"),
     # 0.1.68 RC2: what the owner asked for after "Quiet" or "Nothing to do" (an emoji, a symbol,
-    # a number) made it no sentinel: it is their reply. Only spaces, brackets, quotes, markdown's
-    # emphasis and code marks, and a stop or a clause's punctuation wrap a sentinel.
+    # a number) is their reply, as any reply in their turn, however it is wrapped.
     "quiet-and-an-emoji": (["Muting it."], "Quiet: 🔇", "Muting it.\n\nQuiet: 🔇"),
     "quiet-and-a-check": (["Checking."], "Quiet ✅", "Checking.\n\nQuiet ✅"),
     "nothing-to-do-and-a-check": (["Checking."], "Nothing to do ✓",
@@ -694,13 +696,15 @@ KEPT_WHOLE = {
                                    "Checking.\n\nNothing to do: ∅"),
     "quiet-and-a-star": (["Checking."], "Quiet: ★", "Checking.\n\nQuiet: ★"),
     "quiet-and-a-number": (["Checking."], "Quiet: 42", "Checking.\n\nQuiet: 42"),
-    "quiet-in-brackets": (["Answered first."], "(quiet)", "Answered first."),
-    "quiet-in-brackets-and-a-stop": (["Answered first."], "(quiet).", "Answered first."),
-    "quiet-in-emphasis": (["Answered first."], "*Quiet*", "Answered first."),
-    "quiet-in-emphasis-and-brackets": (["Answered first."], "_(quiet)_", "Answered first."),
-    "quiet-as-code": (["Answered first."], "`quiet`", "Answered first."),
-    "quiet-trailing-off": (["Answered first."], "Quiet…", "Answered first."),
-    "quiet-and-a-dash": (["Answered first."], "Quiet —", "Answered first."),
+    "quiet-in-brackets": (["Answered first."], "(quiet)", "Answered first.\n\n(quiet)"),
+    "quiet-in-brackets-and-a-stop": (["Answered first."], "(quiet).",
+                                     "Answered first.\n\n(quiet)."),
+    "quiet-in-emphasis": (["Answered first."], "*Quiet*", "Answered first.\n\n*Quiet*"),
+    "quiet-in-emphasis-and-brackets": (["Answered first."], "_(quiet)_",
+                                       "Answered first.\n\n_(quiet)_"),
+    "quiet-as-code": (["Answered first."], "`quiet`", "Answered first.\n\n`quiet`"),
+    "quiet-trailing-off": (["Answered first."], "Quiet…", "Answered first.\n\nQuiet…"),
+    "quiet-and-a-dash": (["Answered first."], "Quiet —", "Answered first.\n\nQuiet —"),
     # 0.1.68 RC7 (real Copilot): a reply found as whole words in what the Router said on the way
     # (an option it named, a number it said it was not) was taken for said again, and the answer
     # the owner asked for was lost. It gives way only to the same words, whatever stop ends them.
@@ -713,15 +717,20 @@ KEPT_WHOLE = {
     "same-chinese-again": (["答案是十五。"], "答案是十五", "答案是十五。"),
     "all-of-it-again": (["Checksum: 130.", "Worker started."], "Checksum: 130. Worker started",
                         "Checksum: 130.\n\nWorker started."),
+    # 0.1.68 RC8 (real Copilot): the status the owner asked for, in the words a turn on an event
+    # uses to say it has nothing to say, gave way to what the Router said on the way; 0.1.67
+    # showed it. In the owner's turn, any reply is theirs.
+    "status-asked-for": (["Checking the roster for the requested worker."], "No action required",
+                         "Checking the roster for the requested worker.\n\nNo action required"),
 }  # fmt: skip
 
 
 @pytest.mark.parametrize("shape", KEPT_WHOLE)
 async def test_the_router_reply_and_what_it_said_on_the_way_are_kept_whole(harness, shape):
-    """A reply gives way to what the Router said on the way only when it says nothing but that
-    it has nothing to say, or is the same words as what it said; a piece of what it said is said
-    again in the reply only as whole words where its edge is a letter or digit (Chinese, or a
-    stop, wherever it is)."""
+    """A reply gives way to what the Router said on the way only when it is the same words as
+    what it said, whatever its words (also those a turn on an event says it has nothing to say
+    with); a piece of what it said is said again in the reply only as whole words where its edge
+    is a letter or digit (Chinese, or a stop, wherever it is)."""
     on_the_way, reply, shown = KEPT_WHOLE[shape]
     runtime = await harness.connect()
     router = harness.session(harness.router_id)
