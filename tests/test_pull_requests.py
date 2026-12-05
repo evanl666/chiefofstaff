@@ -971,6 +971,37 @@ async def test_work_started_on_its_own_reserves_from_the_cap_and_stops_at_it(har
     assert len(stopped) == 1  # Once.
 
 
+async def test_a_reports_closing_words_count_against_the_cap_and_stop_nothing(harness, monkeypatch):
+    """0.1.70 live U-1: the call that ends a worker's turn after its report counted for no
+    task, so not against the day's cap either. It counts for its task and against the cap, but
+    stops nothing: the cap stops work in progress, and that work is reported."""
+    runtime = await harness.connect()
+    shepherd = runtime.shepherd
+    shepherd.day_credits = 10
+    made = await call_tool(runtime, "spawn_worker", harness.router_id, title="Review acme/web#1",
+                           instructions="Review it.")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    task = runtime.tasks.current(worker)
+    mark = {"target": "acme/web#1", "itself": True, "at": time.time()}
+    harness.store.set(f"prtask:{task['id']}", json.dumps(mark))
+    stopped = []
+
+    async def interrupt(session_id, **_):
+        stopped.append(session_id)
+
+    monkeypatch.setattr(runtime.workers, "interrupt", interrupt)
+    session = harness.session(worker)
+    usage = SimpleNamespace(total_nano_aiu=6 * 1e9)
+    session.emit("assistant.usage", model="m", input_tokens=10, copilot_usage=usage)
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="Reviewed: two comments.")
+    session.emit("assistant.usage", model="m", input_tokens=10, copilot_usage=usage)
+    await settle(runtime)
+    assert prw().spent_today(shepherd) == 12.0 and shepherd.budget_left() < 0
+    assert stopped == [], "its work is reported: nothing to stop"
+
+
 async def test_the_owners_own_prs_taken_on_reserve_from_the_cap(harness, monkeypatch):
     from chiefofstaff import discovery
 

@@ -711,6 +711,7 @@ class Events:
         state.turn_restated = {}
         if not joined:
             state.turn_tools = 0
+            state.turn_run = ""
 
     def assistant_message(self, row: dict, event: Any):
         data = event.data
@@ -950,7 +951,7 @@ class Events:
             # Copilot resolves its default model on the first turn; remember which it is.
             # Sub-agents and sessions we pinned to a model do not show the default.
             self.store.set("copilot_default_model", model)
-        run = self.tasks.run(session_id) if row["role"] == WORKER else None
+        run = self.call_run(row)
         spent = (getattr(getattr(data, "copilot_usage", None), "total_nano_aiu", 0) or 0) / 1e9
         if row["role"] == WORKER and self.runtime.shepherd.marked(session_id):
             self.runtime.shepherd.usage(session_id, spent)  # Interrupted at its permitted spend.
@@ -969,9 +970,24 @@ class Events:
             cache_read_tokens=getattr(data, "cache_read_tokens", 0) or 0,
             cache_write_tokens=getattr(data, "cache_write_tokens", 0) or 0,
         )
-        if run and not self.runtime.shepherd.marked(session_id):
-            # A worker Pull requests started on its own: stopped once the day's cap is spent.
+        if run and not run["ended_at"] and not self.runtime.shepherd.marked(session_id):
+            # A worker Pull requests started on its own: stopped once the day's cap is spent
+            # (while it works on it: not for its closing words after its report).
             self.runtime.shepherd.work_spent(session_id, run["task_id"])
+
+    def call_run(self, row: dict) -> dict | None:
+        """The run a worker's model call counts for: the one in progress, else the one its turn
+        spent on until its report ended it in this turn (0.1.70 live U-1: its closing words
+        after its report counted for no task). None between tasks, and for another session."""
+        if row["role"] != WORKER:
+            return None
+        state = self.states[row["id"]]
+        if run := self.tasks.run(row["id"]):
+            state.turn_run = run["id"]
+            return run
+        if state.turn_run:
+            return self.store.one("SELECT * FROM runs WHERE id=?", (state.turn_run,))
+        return None
 
     def compaction(self, row: dict, event: Any):
         """Copilot summed up a conversation grown too long (session.compaction_complete): its
@@ -982,7 +998,7 @@ class Events:
             return
         # (The SDK keeps its cost as a private field.)
         cost = getattr(used, "_copilot_usage", None) or getattr(used, "copilot_usage", None)
-        run = self.tasks.run(row["id"]) if row["role"] == WORKER else None
+        run = self.call_run(row)
         spent = (getattr(cost, "total_nano_aiu", 0) or 0) / 1e9
         if row["role"] == WORKER and self.runtime.shepherd.marked(row["id"]):
             self.runtime.shepherd.usage(row["id"], spent)  # A step's spend too.
@@ -1114,6 +1130,7 @@ class Events:
         state.turn_owner, state.turn_picks, state.turn_asked = [], set(), set()
         state.steered.clear()
         state.run_ids = None
+        state.turn_run = ""
         last = self.store.value("SELECT max(id) FROM messages WHERE session_id=?", (session_id,))
         self.store.set(f"idle:{session_id}", str(last or 0))
         status = row["status"]

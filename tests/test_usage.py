@@ -258,3 +258,70 @@ async def test_spend_by_task_and_each_workers_tasks(harness):
         ("Write the docs", 1.0),
     ]
     assert "tasks" not in rows[router]
+
+
+async def test_a_turns_closing_call_after_its_report_counts_for_its_task(harness):
+    """0.1.70 live U-1: a worker's turn ends with a call after it filed its report (its closing
+    words, "2^10 = 1024 … I've reported this"). The report had ended its task's run, so that
+    call counted for no task: Most used understated every task (0.49 to 0.59 credits each), and
+    "Workers between tasks" showed spend no worker had between tasks. It counts for that task;
+    a new task the turn takes up then counts its own calls, and a later turn on no task spends
+    between tasks."""
+    runtime = await harness.connect()
+    router = harness.router_id
+    worker = (await spawn(runtime, router, "Compute 2^10"))["session_id"]
+    await settle(runtime)
+    session = harness.session(worker)
+    first = runtime.tasks.current(worker)
+
+    def call(spent: float):
+        session.emit(
+            "assistant.usage", model="m", cost=1.0, input_tokens=1, output_tokens=1,
+            initiator="agent", copilot_usage=SimpleNamespace(total_nano_aiu=spent * 1e9),
+        )  # fmt: skip
+
+    def took_up(steered: bool = False):
+        how = SimpleNamespace(value="steering") if steered else None
+        session.emit("user.message", content=session.sent[-1], delivery=how)
+
+    async def spent() -> dict[str, float]:
+        await settle(runtime)
+        return {row["task_id"]: row["credits"] for row in runtime.usage(0, 9e9)["by_task"]}
+
+    async def give(title: str) -> dict:
+        await call_tool(runtime, "message_session", router, session_id=worker, task="new",
+                        title=title, text=title, why_new="test")  # fmt: skip
+        await settle(runtime)
+        return runtime.tasks.current(worker)
+
+    took_up()
+    session.emit("assistant.turn_start")
+    call(10.0)  # Its work, the call that files its report.
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="2^10 = 1024")
+    call(0.5)  # Its closing words.
+    session.emit("session.idle")
+    assert await spent() == {first["id"]: 10.5}
+    # A turn of its own later (a command it left running ended): on no task.
+    session.emit("assistant.turn_start")
+    call(0.25)
+    session.emit("session.idle")
+    assert await spent() == {first["id"]: 10.5, "": 0.25}
+    # A new task given on its report: its turn, which then takes up one more.
+    second = await give("Sum the boxes")
+    took_up()
+    session.emit("assistant.turn_start")
+    call(2.0)
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="122")
+    call(0.5)  # Its closing words on the second.
+    await settle(runtime)
+    third = await give("Relay the tally")
+    took_up(steered=True)
+    call(1.0)
+    session.emit("session.idle")
+    assert await spent() == {first["id"]: 10.5, second["id"]: 2.5, third["id"]: 1.0, "": 0.25}
+    assert runtime.tasks.credits(second["id"]) == 2.5
+    spend = runtime.usage(0, 9e9)["spend"]
+    assert spend["in_progress"] == {"tasks": 3, "credits": 14.0}
+    assert spend["untasked"]["by"] == [{"who": "Workers between tasks", "credits": 0.25}]
