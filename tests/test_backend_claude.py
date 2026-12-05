@@ -1931,9 +1931,17 @@ async def test_a_session_open_in_another_claude_process_is_found_by_its_live_fil
             (config / "sessions" / f"{pid}.json").write_text(
                 json.dumps({"pid": pid, "sessionId": session, "kind": "interactive"})
             )
-        await until(lambda: running.pid in backend_claude.process_table())
-        table = backend_claude.process_table()
-        assert backend_claude.live_sessions({os.getpid()}, table) == {"s-open": running.pid}
+        # Its command line once it is the program's: before, a moment after it starts, `ps` can
+        # show it as something else (`(sh)` as /bin/sh starts the script). Asked of that table.
+        tables: list[dict[int, tuple[int, str]]] = []
+
+        def started() -> bool:
+            tables.append(backend_claude.process_table())
+            found = tables[-1].get(running.pid)
+            return bool(found) and backend_claude.claude_program(found[1])
+
+        await until(started)
+        assert backend_claude.live_sessions({os.getpid()}, tables[-1]) == {"s-open": running.pid}
     finally:
         running.kill()
         await running.wait()
