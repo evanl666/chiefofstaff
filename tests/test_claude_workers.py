@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 from agent_paths import without_agents
-from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_once
+from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_once, seen_by_hand
 from conftest import Harness, asked_in_place, call_tool, settle
 from copilot.tools import ToolInvocation
 from test_floor_branches import remote_branches, teammate_repo
@@ -991,7 +991,7 @@ async def test_a_claude_worker_continues_in_a_terminal_and_is_left_alone_there(
             str(fake), "--resume", backend_claude.dashed(worker)
         )
         try:
-            await until(lambda: True)
+            await seen_by_hand(runtime, worker, terminal)  # (Shown a moment after it starts.)
             with pytest.raises(OpenElsewhereError, match="open in another Claude window"):
                 await runtime.refuse_if_open_elsewhere(row)
             assert runtime.view(harness.store.session(worker))["elsewhere"]
@@ -1069,8 +1069,11 @@ async def test_the_owners_claude_sessions_are_listed_and_one_adopted_goes_on_as_
         live.parent.mkdir(parents=True, exist_ok=True)
         live.write_text(json.dumps({"pid": terminal.pid, "sessionId": session}))
         try:
-            await until(lambda: terminal.pid in backend_claude.process_table())
-            assert (await runtime.workers.history(session))["open"]
+            deadline = time.monotonic() + 10
+            # (Seen once `ps` shows its command line: a moment after it starts, it can say `(sh)`.)
+            while not (await runtime.workers.history(session))["open"]:
+                assert time.monotonic() < deadline, "never seen open in its window"
+                await asyncio.sleep(0.05)
             with pytest.raises(ValueError, match="open in another Claude window"):
                 await runtime.workers.adopt(session)
             assert not harness.store.find_session(session), "nothing of it made"

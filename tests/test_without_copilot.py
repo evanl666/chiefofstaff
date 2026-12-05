@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 from agent_paths import without_agents
+from by_hand import seen_by_hand
 from conftest import FakeClient, Harness, call_tool, settle
 from test_roles import saved, until
 
@@ -547,7 +548,7 @@ async def test_with_codex_alone_a_worker_open_in_its_cli_is_left_alone(
         terminal = await asyncio.create_subprocess_exec(
             str(script), "resume", runtime.copilot_id(worker)
         )
-        await runtime.workers.refresh_elsewhere()
+        await seen_by_hand(runtime, worker, terminal)  # (Its command line shows a moment later.)
         row = harness.store.session(worker)
         assert runtime.is_elsewhere(row) == terminal.pid
         harness.store.update_session(worker, status="working")
