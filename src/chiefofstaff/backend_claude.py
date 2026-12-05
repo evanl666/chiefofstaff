@@ -3809,11 +3809,14 @@ class ClaudeAgent:
         self.begins: Callable[[Any], bool] | None = None
         self.ended: Callable[[str, str, str], None] | None = None
         self.on_start: Callable[[], None] | None = None
-        # Told when a plan limit changes, or when its gate was found missing a prompt; and when
-        # its /usage says no plan's limits are available (billed by an API key, Bedrock or
-        # Vertex), so that no reading of a plan from before stands (Runtime.plan_gone).
+        # Told when a plan limit changes (with when it was said: `at`), or when its gate was
+        # found missing a prompt; when its /usage says no plan's limits are available (billed by
+        # an API key, Bedrock or Vertex), so that no reading or hold of a plan from before stands
+        # (Runtime.plan_gone); and when its build is found to have no /usage reads, with that
+        # build's file (build_mark), kept so that it isn't asked again (Runtime.usage_unread).
         self.on_limit: Callable[[dict], None] | None = None
         self.on_no_plan: Callable[[], None] | None = None
+        self.on_no_usage: Callable[[str], None] | None = None
         self.on_refused: Callable[[str, str, str], None] | None = None
         self.on_update: Callable[[str, str, str], Awaitable[None]] | None = None
         self.workers: dict[str, ClaudeWorker] = {}
@@ -3835,7 +3838,9 @@ class ClaudeAgent:
         self.usage_lock = asyncio.Lock()
         self.trouble = ""
         self.gate_failures: dict[str, str] = {}
+        # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
+        self.mark = ""
 
     def notes_for(self, ask_first: bool, sandboxed: bool = False) -> list[str]:
         """What a worker of it does differently from a Copilot worker, a short line each."""
@@ -3872,6 +3877,7 @@ class ClaudeAgent:
         if not self.auth.get("loggedIn"):
             raise RuntimeError(NOT_SIGNED_IN)
         self.key = await asyncio.to_thread(check_key, path, self.cli_version)
+        self.mark = build_mark(path)
         if self.folder is None:
             raise RuntimeError("Chief of Staff has no folder for Claude's launcher.")
         self.launcher = await asyncio.to_thread(write_launcher, self.folder, path)
@@ -3933,6 +3939,7 @@ class ClaudeAgent:
 
     def use_checked_build(self, probe: ClaudeAgent):
         self.cli_version, self.key, self.checked = probe.cli_version, probe.key, probe.checked
+        self.mark = probe.mark
         self.auth, self.trouble = probe.auth, probe.trouble
 
     async def get_auth_status(self) -> Any:
@@ -4044,24 +4051,34 @@ class ClaudeAgent:
             **({"used": round(used * 100)} if isinstance(used, int | float) else {}),
             **({"extra": True} if extra else {}),
         }
+        now = time.time()
         if found["window"] in agents.WINDOWS and isinstance(used, int | float):
             # Its window's latest reading (limits_now), as /usage's are.
-            self.window_heard(found["window"], plan_percent(used * 100), found["resets_at"])
+            self.window_heard(found["window"], plan_percent(used * 100), found["resets_at"], now)
         if found != self.limit:
             self.limit = found
             if self.on_limit:
                 with suppress(Exception):
-                    self.on_limit(dict(found))
+                    self.on_limit(dict(found) | {"at": now})
 
     def limits_now(self) -> list[dict]:
         """Its plan's limits ({window, used: percent, resets_at}), each window as its latest
         reading said it: its /usage's (read_limits) or a worker's stream's (limit_seen); none
         before either said one."""
         return [
-            {"window": label, "used": found["used"], "resets_at": found["resets_at"]}
+            {key: entry[key] for key in ("window", "used", "resets_at")}
+            for entry in self.readings()
+        ]
+
+    def readings(self) -> list[dict]:
+        """limits_now's, each with when it was read (`at`): which of two readings of a limit is
+        the newer (Runtime.plan_gauges)."""
+        return [
+            {"window": label, "used": found["used"], "resets_at": found["resets_at"],
+             "at": found["at"]}
             for key, label in agents.WINDOWS.items()
             if (found := self.usage.get(key))
-        ]
+        ]  # fmt: skip
 
     async def read_limits(self, start: bool = False) -> bool:
         """Its plan's limits read again from its /usage (no model call), kept (limits_now): by
@@ -4120,7 +4137,7 @@ class ClaudeAgent:
     async def read_from(self, process: ClaudeWorker) -> bool:
         """One /usage read, by `process`: whether it said its plan's use (usage_heard). One that
         failed is a line in the log (the last reading stands); a Claude without /usage reads is
-        not asked again on that build."""
+        not asked again on that build, kept by its file (on_no_usage) when it is this one's."""
         began = time.time()
         try:
             said = await process.read_usage()
@@ -4128,6 +4145,9 @@ class ClaudeAgent:
             why = str(exc)[:200] or repr(exc)
             if NO_USAGE.search(why):
                 self.usage_unread = process.build_key
+                if self.no_usage and self.mark and self.on_no_usage:
+                    with suppress(Exception):
+                        self.on_no_usage(self.mark)
             logger.info("Claude's plan could not be read (%s); its last reading stands.", why)
             return False
         return self.usage_heard(said, began)
@@ -4136,11 +4156,13 @@ class ClaudeAgent:
         """What /usage said of its plan (asked at `at`): each of its windows, unless a later
         reading of it came first (window_heard), its reset at its nearest minute (to_the_minute).
         Whether it said any; one saying none is available (billed by an API key, Bedrock or
-        Vertex) leaves none standing, here or kept elsewhere (on_no_plan). A window it doesn't
-        know yet (null: as just after a start) leaves its reading as it was."""
+        Vertex) leaves none standing, nor its limit used up as its stream said it, here or kept
+        elsewhere (on_no_plan). A window it doesn't know yet (null: as just after a start)
+        leaves its reading as it was."""
         said = mapping(said)
         if said.get("rate_limits_available") is False:
             self.usage.clear()
+            self.limit = {}
             if self.on_no_plan:
                 with suppress(Exception):
                     self.on_no_plan()
@@ -4529,25 +4551,27 @@ def claude_backend(command: str = "claude", folder: Path | None = None) -> Claud
 
 
 async def read_plan_usage(
-    folder: Path, command: str = "claude", on_no_plan: Callable[[], None] | None = None
+    folder: Path,
+    command: str = "claude",
+    on_no_plan: Callable[[], None] | None = None,
+    on_no_usage: Callable[[str], None] | None = None,
 ) -> dict:
     """Claude's plan use with nothing of it running (Usage, new work, since Chief of Staff
     started): its /usage read by a process started for this in `folder` (Chief of Staff's own,
     its launcher apart from the workers') and ended, no prompt sent (no model call). Its version
-    and sign-in, its limits as read (none: it can't say now), and whether this Claude has no
-    /usage reads (`no_usage`); `on_no_plan` told when it says no plan's limits are available
-    (ClaudeAgent.on_no_plan). Raises with why it can't run here (not found, too old, signed
-    out)."""
+    and sign-in, and its limits as read, each with when (readings; none: it can't say now);
+    `on_no_plan` told when it says no plan's limits are available, `on_no_usage` when this
+    Claude has no /usage reads (ClaudeAgent's). Raises with why it can't run here (not found,
+    too old, signed out)."""
     reader = claude_backend(command, folder)
-    reader.on_no_plan = on_no_plan
+    reader.on_no_plan, reader.on_no_usage = on_no_plan, on_no_usage
     await reader.start()
     try:
         await reader.read_limits(start=True)
         return {
             "version": reader.cli_version,
             **sign_in_facts(reader.auth),
-            "limits": reader.limits_now(),
-            **({"no_usage": True} if reader.no_usage else {}),
+            "limits": reader.readings(),
         }
     finally:
         await reader.stop()

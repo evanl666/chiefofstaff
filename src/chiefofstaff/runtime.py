@@ -2236,6 +2236,9 @@ class Runtime:
             if hasattr(backend, "on_no_plan"):
                 # Billed otherwise than by a plan now, as its /usage says.
                 backend.on_no_plan = lambda: self.plan_gone(agent)  # type: ignore[attr-defined]
+            if hasattr(backend, "on_no_usage"):
+                # A build of it without /usage reads, kept by its file.
+                backend.on_no_usage = lambda mark: self.usage_unread(agent, mark)  # type: ignore[attr-defined]
             if hasattr(backend, "on_refused"):
                 backend.on_refused = lambda why, version, key: self.agent_gate_failed(  # type: ignore[attr-defined]
                     agent, backend, why, version, key
@@ -2246,6 +2249,8 @@ class Runtime:
                 )
             entry.backend = backend
             entry.offline = False
+            if agent == "claude" and getattr(backend, "account", "") in agents.NO_PLAN:
+                self.plan_gone(agent)  # Billed otherwise as it starts: no plan of before holds.
             entry.watch = asyncio.ensure_future(self.watch_agent(agent, backend, entry.connections))
             try:
                 await self.end_epochs(agent, backend)
@@ -3509,6 +3514,9 @@ class Runtime:
         if not (why := await self.worker_agent_why(chosen, row)):
             if named:
                 return chosen, ""  # The owner's choice: there, however much of it is used.
+            # Its plans read for it PLAN_WAIT at most in all, whichever agents' (QA's RC2-3: each
+            # waited for on its own), then as known; a read not done goes on for the next.
+            until = time.monotonic() + PLAN_WAIT
             await self.read_plans(chosen, start=True, wait=PLAN_WAIT)
             if not (near := self.near_limit(chosen)):
                 return chosen, ""
@@ -3516,7 +3524,8 @@ class Runtime:
             for other in agents.fallbacks(self.store, chosen):
                 if self.near_limit(other) or await self.worker_agent_why(other, row):
                     continue
-                await self.read_plans(other, start=True, wait=PLAN_WAIT)  # (Started now: read.)
+                left = max(0.0, until - time.monotonic())
+                await self.read_plans(other, start=True, wait=left)  # (Started now: read.)
                 if not self.near_limit(other):
                     self.near_limits_said()
                     said = self.near_words(chosen, near)
@@ -6203,18 +6212,31 @@ class Runtime:
                 return None
         else:
             backend, _ = self.connection(name)
-            live = getattr(backend, "limits_now", None)
-            facts = {"limits": live()} if live is not None else {}
-            found = agents.plan_usage(self.store, name, facts)
             kept = self.plan_seen.get(name) or []
-            # (Claude's: each limit as last read, one its processes haven't said as read
-            # without them: plan_kept.)
-            found = agents.merged_usage(kept, found, time.time()) if name == "claude" else found
-            found = found or kept
+            if name == "claude":
+                # Each limit as its newest reading says it (QA's RC2-2: a stream's kept from
+                # before a restart beat a read since): one read without its processes
+                # (plan_kept), its workers' streams' as kept, its processes' own.
+                live = getattr(backend, "readings", None) or getattr(backend, "limits_now", None)
+                found = agents.latest_usage(
+                    [
+                        *kept,
+                        *agents.streamed_usage(self.store, name),
+                        *agents.said_usage(live() if live is not None else []),
+                    ]
+                )
+            else:
+                live = getattr(backend, "limits_now", None)
+                facts = {"limits": live()} if live is not None else {}
+                found = agents.plan_usage(self.store, name, facts) or kept
             if not found:
                 return None
         now = time.time()
-        gauges = [gauge for gauge in found if not gauge["resets_at"] or gauge["resets_at"] > now]
+        gauges = [
+            {key: value for key, value in gauge.items() if key != "at"}
+            for gauge in found
+            if not gauge["resets_at"] or gauge["resets_at"] > now
+        ]
         # (Every limit's reset passed: not known until a read says it; none said: no limit.)
         return gauges if gauges or found == [] else None
 
@@ -6323,20 +6345,22 @@ class Runtime:
     async def plan_read_alone(self, agent: str) -> bool:
         """Claude's plan read with none of its processes there (backend_claude.read_plan_usage),
         in a folder of Chief of Staff's own apart from its workers': whether it said it. A build
-        without /usage reads is kept by its build (usage_refused); one saying no plan's limits
-        are available leaves no figure of one (plan_gone); a limit it doesn't say keeps its last
-        reading (plan_kept)."""
-        from .backend_claude import build_mark, read_plan_usage
+        without /usage reads is kept by its file (usage_unread); one saying no plan's limits are
+        available leaves no figure or hold of one (plan_gone); a limit it doesn't say keeps its
+        last reading (plan_kept)."""
+        from .backend_claude import read_plan_usage
 
-        command = agents.command(agent)
-        mark = build_mark(command)
         folder = self.agent_folder(agent) / "plan-read"
         facts = await asyncio.wait_for(
-            read_plan_usage(folder, command, lambda: self.plan_gone(agent)), PLAN_ALONE_SECONDS
+            read_plan_usage(
+                folder,
+                agents.command(agent),
+                lambda: self.plan_gone(agent),
+                lambda mark: self.usage_unread(agent, mark),
+            ),
+            PLAN_ALONE_SECONDS,
         )
         self.seen_ready(agent, facts)
-        if facts.get("no_usage") and mark:
-            self.store.set(f"agentnousage:{agent}", mark)
         if not facts.get("limits"):
             return False
         self.plan_kept(agent, agents.plan_usage(self.store, agent, facts))
@@ -6344,29 +6368,47 @@ class Runtime:
 
     def plan_kept(self, name: str, usage: list[dict]):
         """A plan's limits as read without a process of its agent's (a look, one started for
-        the read), standing until one of its processes says them (plan_gauges): Claude's by
-        window, one this read doesn't say keeping its last reading until its reset (QA's B2: a
-        read that didn't know the weekly limit yet forgot it at 95%)."""
+        the read), standing until a newer reading says them (plan_gauges): Claude's by window,
+        each as its newest reading says it (agents.latest_usage), one this read doesn't say
+        keeping its last reading until its reset (QA's B2: a read that didn't know the weekly
+        limit yet forgot it at 95%)."""
         if name == "claude":
-            usage = agents.merged_usage(self.plan_seen.get(name) or [], usage, time.time())
+            now = time.time()
+            usage = [
+                gauge
+                for gauge in agents.latest_usage([*(self.plan_seen.get(name) or []), *usage])
+                if not gauge["resets_at"] or gauge["resets_at"] > now
+            ]
         self.plan_seen[name] = usage
 
     def plan_gone(self, agent: str):
-        """An agent whose /usage says no plan's limits are available now (billed by an API key,
-        Bedrock or Vertex; QA's B1: a plan read before still moved new work on): no figure of a
-        plan stands, neither one read without its processes nor its workers' streams' (its
-        processes' own went with that read: ClaudeAgent.usage_heard). Its row says why
-        (plan_note); new work moves on only at its limit."""
+        """An agent billed otherwise than by a plan now (an API key, Bedrock or Vertex), as its
+        /usage or its sign-in says: no figure of a plan stands, neither one read without its
+        processes nor its workers' streams' (its processes' own went with that read:
+        ClaudeAgent.usage_heard), nor its limit used up (QA's B1 and RC2-1: a plan's 94% still
+        moved new work on, its limit used up still held work): that reset is no longer waited
+        for, and what it held goes on (limit_over). Its row says why (plan_note)."""
         self.plan_seen.pop(agent, None)
         kept = agents.live_limit(self.store, agent)
-        if "used" in kept:
-            kept.pop("used")
-            self.store.set(f"agentlimit:{agent}", json.dumps(kept))
+        if kept:
+            self.store.delete(f"agentlimit:{agent}")
+        if (waiting := self.limit_waits.pop(agent, None)) and not waiting.done():
+            waiting.cancel()
+        if agents.limit_status(kept, agent):
+            self.background(self.limit_over(agent))
+
+    def usage_unread(self, agent: str, mark: str):
+        """A build of the agent's CLI found to have no /usage reads, by a process started for a
+        read or one of its own (`mark`: that build's file, backend_claude.build_mark): kept, so
+        that none is started to ask it again, after a restart too (usage_refused; QA's B5 and
+        RC2-4)."""
+        if mark:
+            self.store.set(f"agentnousage:{agent}", mark)
 
     def usage_refused(self, agent: str) -> bool:
         """Whether the agent's build there now is one known to say no plan's figures (a Claude
-        without /usage reads, kept by its build: plan_read_alone; QA's B5), so that no process
-        is started to ask it again; an update is asked."""
+        without /usage reads, kept by its file: usage_unread), so that no process is started to
+        ask it again; an update is asked."""
         kept = self.store.get(f"agentnousage:{agent}")
         if not kept:
             return False
@@ -6414,14 +6456,15 @@ class Runtime:
 
     def plan_note(self, name: str) -> str:
         """Why an agent says no plan's use, where its sign-in says: billed otherwise than by a
-        plan (an API key, Bedrock, Vertex), as it is signed in now, else as last seen."""
+        plan (an API key, Bedrock, Vertex), as its process started or as last seen since, either
+        (QA's RC2-1: a Claude billed by an API key since its process started said no why)."""
         if name == COPILOT_AGENT:
             return ""
         backend, _ = self.connection(name)
-        account = getattr(backend, "account", "") if backend is not None else ""
-        if not account and isinstance(seen := self.glanced.get(name, (0, ""))[1], dict):
-            account = seen.get("account", "")
-        return agents.NO_PLAN.get(account, "")
+        accounts = [getattr(backend, "account", "") if backend is not None else ""]
+        if isinstance(seen := self.glanced.get(name, (0, ""))[1], dict):
+            accounts.append(seen.get("account", ""))
+        return next((agents.NO_PLAN[a] for a in accounts if a in agents.NO_PLAN), "")
 
     def near_limits_said(self):
         """A plan past the point new work moves on, said once on Home for each of its windows
@@ -7675,6 +7718,8 @@ class Runtime:
         ):
             self.agent_failed.pop(name, None)
         self.lost_sign_in.pop(name, None)
+        if name == "claude" and facts.get("account") in agents.NO_PLAN:
+            self.plan_gone(name)  # Billed otherwise now: no plan of before holds (QA's RC2-1).
         self.agent_up(name)
 
     def agent_up(self, name: str):

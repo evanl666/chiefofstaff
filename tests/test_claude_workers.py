@@ -262,6 +262,8 @@ async def test_a_plan_limit_a_worker_hears_is_kept_for_settings_and_stops_new_tu
     harness, runtime, worker, _ = await claude_worker(tmp_path)
     try:
         kept = json.loads(harness.store.get("agentlimit:claude"))
+        said = kept.pop("at")
+        assert 0 < said <= time.time(), "kept with when it was said"
         assert kept == {"status": "rejected", "window": "five_hour", "resets_at": resets}
         why = runtime.agent_block(harness.store.session(worker))
         assert why.startswith("Claude's 5-hour limit is used up · resets ")

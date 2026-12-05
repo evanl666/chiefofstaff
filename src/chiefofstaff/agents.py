@@ -655,26 +655,26 @@ def shown_usage(usage: list[dict] | None) -> list[dict] | None:
     """An agent's limits as Usage and Settings show them: a model's own only once close
     (SHOWN_FROM), beside the others. Where no other is known (a read that said only a model's
     own, Opus and Sonnet), those it said show all the same, rather than none: the owner's
-    choice (0.1.70, QA's B6)."""
+    choice (0.1.70, QA's B6). When each was read is not shown."""
     if not usage:
         return usage
     shown = [g for g in usage if g["label"] not in MODEL_WINDOWS or g["used"] >= SHOWN_FROM]
-    return shown or usage
+    return [{key: value for key, value in g.items() if key != "at"} for g in shown or usage]
 
 
-def merged_usage(before: list[dict], after: list[dict], now: float) -> list[dict]:
-    """A plan's limits as a reading says them (`after`), and each it doesn't say as an earlier
-    one did (`before`) until that one's reset: a limit a read doesn't know (null, as /usage may
-    say just after a start) is not one that reset. In WINDOWS' order."""
-    said = {gauge["label"] for gauge in after}
-    kept = [
-        gauge
-        for gauge in before
-        if gauge["label"] not in said and (not gauge["resets_at"] or gauge["resets_at"] > now)
-    ]
+def latest_usage(readings: list[dict]) -> list[dict]:
+    """A plan's limits, each as its newest reading here says it (`at`: when it was read; one
+    without is older than any with one, and of two alike the later here wins), in WINDOWS'
+    order. A limit a reading doesn't say (null, as /usage may say just after a start) is not
+    one that reset: an older reading of it stands (until its reset: Runtime.plan_gauges)."""
+    newest: dict[str, dict] = {}
+    for gauge in readings:
+        kept = newest.get(gauge["label"])
+        if kept is None or gauge.get("at", float("-inf")) >= kept.get("at", float("-inf")):
+            newest[gauge["label"]] = gauge
     order = list(WINDOWS.values())
     return sorted(
-        [*after, *kept],
+        newest.values(),
         key=lambda gauge: order.index(gauge["label"]) if gauge["label"] in order else len(order),
     )
 
@@ -802,19 +802,30 @@ def pause_line(facts: dict, now: float | None = None) -> str:
 
 def plan_usage(store: Store, name: str, facts: dict) -> list[dict]:
     """How much of each of its plan's limits is used, where the agent says it ({label, used:
-    percent, resets_at}): Codex's and Claude's as their own reads say them (`limits`: Claude's
-    /usage, each window as its latest reading, its workers' streams' too); else Claude's as its
-    workers' streams last said it (none before a worker ran, nor with an API key). Never
-    anything about the account."""
-    found = [
-        {"label": str(entry["window"]), "used": int(entry["used"]),
-         "resets_at": int(entry.get("resets_at") or 0)}
-        for entry in facts.get("limits") or []
-        if isinstance(entry, dict) and isinstance(entry.get("used"), int)
-    ]  # fmt: skip
+    percent, resets_at}, and `at`, when it was read, where said): Codex's and Claude's as their
+    own reads say them (`limits`: Claude's /usage, each window as its latest reading, its
+    workers' streams' too); else Claude's as its workers' streams last said it (none before a
+    worker ran, nor with an API key). Never anything about the account."""
+    found = said_usage(facts.get("limits"))
     if found or name == "codex":
         return found
-    live = facts.get("limit")
+    return streamed_usage(store, name, facts.get("limit"))
+
+
+def said_usage(limits: Any) -> list[dict]:
+    """An agent's limits as its read says them ({window, used, resets_at, at}), as gauges."""
+    return [
+        {"label": str(entry["window"]), "used": int(entry["used"]),
+         "resets_at": int(entry.get("resets_at") or 0), **read_at(entry)}
+        for entry in limits or []
+        if isinstance(entry, dict) and isinstance(entry.get("used"), int)
+    ]  # fmt: skip
+
+
+def streamed_usage(store: Store, name: str, live: Any = None) -> list[dict]:
+    """Claude's plan as its workers' streams last said it (`live`, else as kept: kv
+    `agentlimit:<agent>`): that limit's use, reset and when it was said (`at`, where kept); none
+    before a worker ran, with an API key, or once its reset passed."""
     if not live:
         try:
             live = json.loads(store.get(f"agentlimit:{name}") or "{}")
@@ -826,7 +837,14 @@ def plan_usage(store: Store, name: str, facts: dict) -> list[dict]:
     if resets and resets <= time.time():
         return []  # Reset since: not known now.
     label = WINDOWS.get(str(live.get("window") or ""), "usage limit")
-    return [{"label": label, "used": live["used"], "resets_at": resets}]
+    return [{"label": label, "used": live["used"], "resets_at": resets, **read_at(live)}]
+
+
+def read_at(said: dict) -> dict:
+    """When a reading was taken, where it says ({at: seconds since the epoch}), else nothing:
+    older than any reading that says (latest_usage)."""
+    at = said.get("at")
+    return {"at": float(at)} if isinstance(at, int | float) and not isinstance(at, bool) else {}
 
 
 def live_limit(store: Store, name: str, live: Any = None) -> dict:

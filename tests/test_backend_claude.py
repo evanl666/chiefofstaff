@@ -1484,7 +1484,9 @@ async def test_a_plan_limit_reached_keeps_workers_from_running_until_it_resets(
     turn = Turn(session)
     await session.send("Reply with just: ok")
     await turn.ended()
-    assert limits == [{"status": "rejected", "window": "five_hour", "resets_at": resets}]
+    said = [{key: value for key, value in limit.items() if key != "at"} for limit in limits]
+    assert said == [{"status": "rejected", "window": "five_hour", "resets_at": resets}]
+    assert all(limit["at"] > 0 for limit in limits), "with when it was said"
     assert agent.acting_refused.startswith("Claude's 5-hour limit is used up · resets ")
     agent.limit["resets_at"] = 1
     assert agent.acting_refused == "", "past its reset: it runs again"
@@ -2017,7 +2019,8 @@ async def test_what_claude_says_of_its_conversation_and_dropped_messages(agent, 
     info = {"status": "allowed_warning", "rateLimitType": "seven_day", "resetsAt": 5}
     await worker.handle_message({"type": "rate_limit_event", "rate_limit_info": info})
     await worker.handle_message({"type": "rate_limit_event", "rate_limit_info": info})
-    assert limits == [{"status": "allowed_warning", "window": "seven_day", "resets_at": 5}]
+    said = [{key: value for key, value in limit.items() if key != "at"} for limit in limits]
+    assert said == [{"status": "allowed_warning", "window": "seven_day", "resets_at": 5}]
     assert agent.acting_refused == "", "a warning keeps nothing from running"
 
 

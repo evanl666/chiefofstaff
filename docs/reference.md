@@ -2199,12 +2199,14 @@ opens the worker it went to.
   quota, Codex's rate limits, Claude Code's `/usage`), as a worker starts and as *Usage* opens;
   Copilot's not while it's signed out. A read that fails keeps the figures before it until their
   reset (the terminal says why in one line, once for each reason), and so does a limit a read
-  doesn't give yet; once a limit has reset, its use isn't known until the next read. One read at
+  doesn't give yet; once a limit has reset, its use isn't known until the next read. Each limit
+  shows its newest reading, whether a worker's own or a read, also across a restart. One read at
   a time: a second *Usage* and a new worker wait for the one under way (a new worker 10 seconds
-  at most, then it starts as the figures known say). Claude Code before 2.1.332 is read by a
-  process started for it, never by a worker's (that worker's next message would wait for the
-  read); one without `/usage` isn't asked again until it's updated. Billed by an API key after a
-  plan, no figure of that plan stays.
+  at most for all the plans it reads, then it starts as the figures known say). Claude Code
+  before 2.1.332 is read by a process started for it, never by a worker's (that worker's next
+  message would wait for the read); one without `/usage` isn't asked again until it's updated,
+  also after a restart. Billed by an API key after a plan (as `/usage` or its sign-in says), no
+  figure of that plan stays, and a limit of it used up no longer holds work.
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
   tomorrow 11:11 AM", your local time). Its row and card say it in a line, its time first:

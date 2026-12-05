@@ -668,6 +668,177 @@ async def test_a_limits_reset_is_its_nearest_minute_and_gone_once_passed(
         await runtime.stop()
 
 
+def refusals(harness) -> dict[str, dict]:
+    """The owner's cards of work an agent could not start (agent_refused_card), by key."""
+    return {key: json.loads(raw) for key, raw in harness.store.items("agentrefusal:").items()}
+
+
+@pytest.mark.parametrize("seen", ["usage-read", "sign-in-seen"])
+async def test_a_used_up_plan_holds_nothing_once_claude_is_billed_otherwise(
+    tmp_path, claude_on_path, monkeypatch, seen
+):
+    """QA (0.1.70 RC2, RC2-1): Claude's 5-hour limit used up (a worker's stream said so: rejected,
+    100%), then Chief of Staff restarted with Claude billed by an API key: its /usage said no
+    plan and its row said so, yet new work went to Copilot and work named for Claude was refused
+    until the old reset. Its /usage saying no plan, or its sign-in seen billed otherwise, ends
+    the plan's hold: its reset no longer waited for, what it held goes on."""
+    resets = (int(time.time()) // 60 + 120) * 60
+    info = {"status": "rejected", "utilization": 1.0, "rateLimitType": "five_hour",
+            "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    harness, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        await saved(runtime, {"new_workers": "claude"})
+        held = await spawn_on(harness, runtime, title="Named", instructions="Reply: done",
+                              agent="claude")  # fmt: skip
+        assert held.error.startswith("Not started: Claude's 5-hour limit is used up"), held
+    finally:
+        await runtime.stop()
+    monkeypatch.delenv("FAKE_CLAUDE_LIMIT")
+    auth, note = BILLED_OTHERWISE["api-key"]
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
+    (Path(os.environ["FAKE_CLAUDE_HOME"]) / "usage.json").write_text(json.dumps(NO_PLAN_SAID))
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        runtime.arm_limit("claude")  # (As its start does: Runtime.start.)
+        waiting = runtime.limit_waits["claude"]  # Its reset, waited for again.
+        assert runtime.limit_held("claude") and len(refusals(harness)) == 1
+        if seen == "usage-read":
+            await runtime.read_plans(start=True)  # Usage open.
+            assert row_of(runtime, "claude")["note"] == note
+        else:
+            await runtime.glance_agent("claude")  # The page focused, say.
+        assert runtime.limit_held("claude") == ""
+        await until(waiting.done)
+        assert waiting.cancelled() and "claude" not in runtime.limit_waits
+        await until(lambda: [card.get("resuming") for card in refusals(harness).values()] != [None])
+        later = await spawned(runtime, harness, "Later")
+        assert runtime.agent(later) == "claude"
+        named = await spawned(runtime, harness, "Named again", agent="claude")
+        assert runtime.agent(named) == "claude"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(("streamed", "read", "goes_to"), [(81, 96, "copilot"), (94, 12, "claude")],
+                         ids=["rises", "falls"])  # fmt: skip
+async def test_a_newer_reading_of_a_limit_wins_over_a_streams_kept_from_before_a_restart(
+    tmp_path, claude_on_path, monkeypatch, streamed, read, goes_to
+):
+    """QA (0.1.70 RC2, RC2-2): a worker's stream said Claude's 5-hour limit at 81%; restarted,
+    Chief of Staff read 96% for that limit from Claude's /usage, kept it, yet showed 81% and
+    started new work on Claude (and the other way: 94% kept, 12% read, new work to Copilot). The
+    stream's reading kept was taken for the newer as found first. Each kept with when it was read,
+    the newer reading of a limit wins."""
+    resets = (int(time.time()) // 60 + 120) * 60
+    info = {"status": "allowed_warning", "utilization": streamed / 100,
+            "rateLimitType": "five_hour", "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    await runtime.stop()
+    monkeypatch.delenv("FAKE_CLAUDE_LIMIT")
+    claude_usage(monkeypatch, five_hour=(read, resets))
+    _, runtime = await claude_alone(tmp_path, new_workers="claude")
+    try:
+        await runtime.read_plans(start=True)  # Usage open: its /usage, read now.
+        assert row_of(runtime, "claude")["usage"] == [
+            {"label": "5-hour limit", "used": read, "resets_at": resets}
+        ]
+        assert (await runtime.new_worker_agent("", False))[0] == goes_to
+    finally:
+        await runtime.stop()
+
+
+async def test_a_streams_reading_kept_with_no_time_is_older_than_any_read_since(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """A stream's reading kept before Chief of Staff kept when it was read (0.1.70 RC2 and
+    earlier) is older than any reading since."""
+    resets = (int(time.time()) // 60 + 120) * 60
+    harness = Harness(tmp_path / "data")
+    kept = {"status": "allowed_warning", "window": "five_hour", "resets_at": resets, "used": 81}
+    harness.store.set("agentlimit:claude", json.dumps(kept))
+    runtime = await harness.connect()
+    claude_usage(monkeypatch, five_hour=(96, resets))
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        assert [gauge["used"] for gauge in runtime.plan_gauges("claude") or []] == [81]
+        await runtime.read_plans(start=True)
+        assert [gauge["used"] for gauge in runtime.plan_gauges("claude") or []] == [96]
+    finally:
+        await runtime.stop()
+
+
+class SlowQuota(Quota):
+    """A Copilot whose quota read takes `seconds`."""
+
+    def __init__(self, used: int, seconds: float):
+        super().__init__(used)
+        self.seconds = seconds
+
+    async def quota(self):
+        await asyncio.sleep(self.seconds)
+        return await super().quota()
+
+
+async def test_new_work_waits_for_plans_so_long_in_all(tmp_path, claude_on_path, monkeypatch):
+    """QA (0.1.70 RC2, RC2-3): new work for Copilot (94%, its quota read in 7 s) moved on to
+    Claude (its /usage read in 7 s more): 14.6 s before the worker started, each read waited
+    for up to 10 s on its own. The wait (PLAN_WAIT) is one for the whole placement."""
+
+    async def check(self, folder):  # Its version's check, passed (at once).
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    monkeypatch.setattr("chiefofstaff.runtime.PLAN_WAIT", 3.0)
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "2.5")
+    claude_usage(monkeypatch, five_hour=(12, 0))
+    client = SlowQuota(used=94, seconds=2.5)
+    harness = Harness(tmp_path / "data", client=client)
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})  # Copilot's new work, Claude next.
+        await runtime.connect_agent("claude")  # Both ready, as QA's.
+        began = time.monotonic()
+        chosen, said = await runtime.new_worker_agent("", False)
+        took = time.monotonic() - began
+        assert chosen == "claude" and said.startswith("Started on Claude: Copilot is at 94%"), said
+        assert client.reads == 1 and usage_reads(log), "both read meanwhile"
+        assert took < 4.5, f"{took:.1f} s for its plans"
+        await until(lambda: runtime.plan_gauges("claude") is not None, 30)  # Read on, after.
+    finally:
+        await runtime.stop()
+
+
+async def test_a_claude_without_usage_reads_found_running_isnt_asked_again_after_a_restart(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC2, RC2-4): a running Claude found its build has no /usage reads, and kept
+    that only while it ran: restarted, a process was started to ask that build again. Kept by
+    its build however it was found."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", "unsupported")
+    _, runs = claude_on_path
+    harness, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        await runtime.read_plans("claude", fresh=True, start=True)  # Usage open.
+        assert len(usage_reads(log)) == 1
+        assert harness.store.get("agentnousage:claude"), "kept by its build"
+    finally:
+        await runtime.stop()
+    started = sessions(runs)
+    _, runtime = await claude_alone(tmp_path)
+    try:
+        await runtime.read_plans(start=True)  # Usage open, restarted.
+        assert (sessions(runs), len(usage_reads(log))) == (started, 1), "not asked again"
+    finally:
+        await runtime.stop()
+
+
 def test_the_point_is_one_of_a_few_or_only_at_the_limit(tmp_path):
     harness = Harness(tmp_path / "data")
     store = harness.store
