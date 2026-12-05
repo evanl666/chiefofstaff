@@ -2197,8 +2197,13 @@ opens the worker it went to.
   figures are read every five minutes where the agent gives them without a model call (Copilot's
   quota, Codex's rate limits, Claude Code's `/usage`), as a worker starts and as *Usage* opens;
   Copilot's not while it's signed out. A read that fails keeps the figures before it until their
-  reset (the terminal says why in one line, once for each reason); once a limit has reset, its
-  use isn't known until the next read.
+  reset (the terminal says why in one line, once for each reason), and so does a limit a read
+  doesn't give yet; once a limit has reset, its use isn't known until the next read. One read at
+  a time: a second *Usage* and a new worker wait for the one under way (a new worker 10 seconds
+  at most, then it starts as the figures known say). Claude Code before 2.1.332 is read by a
+  process started for it, never by a worker's (that worker's next message would wait for the
+  read); one without `/usage` isn't asked again until it's updated. Billed by an API key after a
+  plan, no figure of that plan stays.
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
   tomorrow 11:11 AM", your local time). Its row and card say it in a line, its time first:
@@ -2247,9 +2252,9 @@ In *Who does the work*, each of them runs on any agent on (Copilot by default).
 **Usage.** Each agent's row says how much of its plan's limits is used and when they reset, where
 the agent says it (Copilot its AI credits or premium requests, or its chat requests on a plan
 that counts only those, from CLIs that answer its quota; Codex and Claude Code read their own,
-Claude its 5-hour and weekly limits, and a model's own weekly limit once it is 80% used), with a
-chip from 80%. An agent billed by an API key (or Claude through Amazon Bedrock or Google Cloud)
-has no plan limits, and its row says so. *Usage* starts
+Claude its 5-hour and weekly limits, and a model's own weekly limit once it is 80% used, or when it
+gives only those), with a chip from 80%. An agent billed by an API key (or Claude through Amazon
+Bedrock or Google Cloud) has no plan limits, and its row says so. *Usage* starts
 with *Plans now*: each agent on, each limit's use and reset, a note from 80%, and where new work
 goes once one is past the point (*Before a plan's limit*, above). A worker's spend is in tokens,
 never credits: in its header (against its limit), its tasks' tips and *Usage*; the daily summary

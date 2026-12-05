@@ -1516,7 +1516,8 @@ async def test_claudes_plan_is_read_from_its_usage_by_a_process_that_runs(
     and its models' own entries are not its plan's limits."""
     log = tmp_path / "claude-log.jsonl"
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
-    resets = int(time.time()) + 3600
+    monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps({"capabilities": ["get_usage_detached_v1"]}))
+    resets = (int(time.time()) // 60 + 60) * 60  # (A minute's: its reset as Claude says it.)
     limits = {
         "five_hour": {"utilization": 100, "utilization_precise": 99.6, "resets_at": iso(resets)},
         "seven_day": {"utilization": 41.2, "resets_at": iso(resets + 86400)},
@@ -1536,7 +1537,7 @@ async def test_claudes_plan_is_read_from_its_usage_by_a_process_that_runs(
         {"window": "weekly limit", "used": 41, "resets_at": resets + 86400},
         {"window": "weekly Opus limit", "used": 100, "resets_at": resets + 2 * 86400},
     ]
-    assert usage_reads(log) == [{"subtype": "get_usage", "skip_behaviors": True}]
+    assert usage_reads(log) == [{"subtype": "get_usage", "skip_behaviors": True, "detached": True}]
     sent = [json.loads(line).get("type") for line in log.read_text().splitlines()]
     assert "user" not in sent, "no prompt: no model call"
     assert (await agent.about())["limits"] == agent.limits_now()
@@ -1549,8 +1550,9 @@ async def test_a_usage_read_is_detached_where_claude_says_it_can_be(
 ):
     """2.1.332 and later list get_usage_detached_v1 (initialize's capabilities): asked detached,
     what is sent after a read does not wait for its answer, so a process in a turn is read too.
-    An earlier Claude is never asked so, and a process of it in a turn never read: what follows
-    its read would wait for the answer."""
+    An earlier Claude is never asked so, and a process of it never read, in a turn or at rest
+    (QA's B4: the owner's next message came while it was read, and waited for its answer): one
+    is started for the read instead."""
     log = tmp_path / "claude-log.jsonl"
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
     if version == "2.1.335":
@@ -1571,7 +1573,12 @@ async def test_a_usage_read_is_detached_where_claude_says_it_can_be(
     )
     assert read is (version == "2.1.335")
     await turn.ended()
-    assert await agent.read_limits(), "at rest: read"
+    if version == "2.1.335":
+        assert await agent.read_limits(), "at rest: read"
+    else:
+        assert not await agent.read_limits(), "nor at rest"
+        assert await agent.read_limits(start=True), "by a process started for it"
+        assert usage_reads(log) == [{"subtype": "get_usage", "skip_behaviors": True}]
     assert agent.limits_now() == [{"window": "5-hour limit", "used": 12, "resets_at": 0}]
     await session.disconnect()
 
@@ -1596,6 +1603,22 @@ async def test_the_newest_reading_of_each_window_wins_usage_or_stream(agent):
     # Billed otherwise now (an API key): nothing of its plan stands.
     assert not agent.usage_heard({"rate_limits_available": False, "rate_limits": None})
     assert agent.limits_now() == []
+
+
+async def test_a_usage_reset_is_said_to_its_nearest_minute(agent):
+    """The real-Claude lane (0.1.70 RC1, B9): Claude Code 2.1.335's /usage said its resets a
+    fraction of a second before their minute; its own /usage showed 3:30pm and Dec 8 at 6am,
+    Chief of Staff 3:29 PM and Tue 5:59 AM (cut to the second, then shown by its minute). Each
+    is its nearest minute."""
+    answer = {"rate_limits": {
+        "five_hour": {"utilization": 16, "resets_at": "2026-12-05T23:29:59.828895+00:00"},
+        "seven_day": {"utilization": 7, "resets_at": "2026-12-08T13:59:59.828915+00:00"},
+    }}  # fmt: skip
+    assert agent.usage_heard(answer)
+    assert [entry["resets_at"] for entry in agent.limits_now()] == [
+        int(datetime(2026, 12, 5, 23, 30, tzinfo=UTC).timestamp()),
+        int(datetime(2026, 12, 8, 14, 0, tzinfo=UTC).timestamp()),
+    ]
 
 
 async def test_with_none_running_a_process_is_started_to_read_its_plan_and_ended(

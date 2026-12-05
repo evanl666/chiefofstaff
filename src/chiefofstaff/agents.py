@@ -652,11 +652,31 @@ NO_PLAN = {
 
 
 def shown_usage(usage: list[dict] | None) -> list[dict] | None:
-    """An agent's limits as Usage and Settings show them: a model's own only once close."""
+    """An agent's limits as Usage and Settings show them: a model's own only once close
+    (SHOWN_FROM), beside the others. Where no other is known (a read that said only a model's
+    own, Opus and Sonnet), those it said show all the same, rather than none: the owner's
+    choice (0.1.70, QA's B6)."""
     if not usage:
         return usage
     shown = [g for g in usage if g["label"] not in MODEL_WINDOWS or g["used"] >= SHOWN_FROM]
     return shown or usage
+
+
+def merged_usage(before: list[dict], after: list[dict], now: float) -> list[dict]:
+    """A plan's limits as a reading says them (`after`), and each it doesn't say as an earlier
+    one did (`before`) until that one's reset: a limit a read doesn't know (null, as /usage may
+    say just after a start) is not one that reset. In WINDOWS' order."""
+    said = {gauge["label"] for gauge in after}
+    kept = [
+        gauge
+        for gauge in before
+        if gauge["label"] not in said and (not gauge["resets_at"] or gauge["resets_at"] > now)
+    ]
+    order = list(WINDOWS.values())
+    return sorted(
+        [*after, *kept],
+        key=lambda gauge: order.index(gauge["label"]) if gauge["label"] in order else len(order),
+    )
 
 
 def clock(at: float) -> str:

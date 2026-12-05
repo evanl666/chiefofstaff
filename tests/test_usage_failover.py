@@ -18,11 +18,11 @@ import pytest
 from conftest import FakeClient, Harness, settle
 from copilot._jsonrpc import JsonRpcError
 from test_agents import spawn_on
-from test_claude_workers import claude_worker
+from test_claude_workers import PASSED, claude_worker
 from test_roles import saved, until
 from test_without_copilot import SignedOut
 
-from chiefofstaff import agents
+from chiefofstaff import agents, backend_claude
 from chiefofstaff.backend import NotStartedError, quota_usage
 from chiefofstaff.runtime import PLANS_EVERY
 
@@ -235,7 +235,7 @@ async def test_claudes_usage_moves_new_work_on_before_its_limit(
     Chief of Staff heard its figures only in a stream's rate_limit_event, near a limit. Claude
     Code's /usage says them (no model call): Plans now shows them, and new work moves on at 90%
     as for Codex, said once on Home."""
-    resets = int(time.time()) + 7200
+    resets = (int(time.time()) // 60 + 120) * 60  # (A minute's: its reset as Claude says it.)
     claude_usage(monkeypatch, five_hour=(93, resets), seven_day=(41.2, resets + 86400))
     harness, runtime, worker, _ = await claude_worker(tmp_path)
     try:
@@ -260,20 +260,22 @@ async def test_usage_shows_a_models_own_weekly_limit_only_once_it_is_close(
     tmp_path, claude_on_path, monkeypatch
 ):
     """Usage shows Claude's 5-hour and weekly limits, and a model's own weekly one (Opus, Sonnet)
-    only from 80%; where new work goes still weighs every one of them."""
+    only from 80%; where new work goes still weighs every one of them. Settings' meter for Claude
+    (its tip, what a screen reader says: QA's B6) shows the same."""
     resets = int(time.time()) + 7200
     claude_usage(monkeypatch, five_hour=(20, resets), seven_day=(30, 0),
                  seven_day_opus=(85, 0), seven_day_sonnet=(12, 0))  # fmt: skip
     _, runtime, _, _ = await claude_worker(tmp_path)
     try:
-        await runtime.read_plans("claude", fresh=True)
+        await runtime.read_plans("claude", fresh=True, start=True)
         assert [gauge["label"] for gauge in runtime.plan_gauges("claude") or []] == [
             "5-hour limit", "weekly limit", "weekly Opus limit", "weekly Sonnet limit",
         ]  # fmt: skip
         claude = row_of(runtime, "claude")
-        assert [(gauge["label"], gauge["used"]) for gauge in claude["usage"]] == [
-            ("5-hour limit", 20), ("weekly limit", 30), ("weekly Opus limit", 85),
-        ]  # fmt: skip
+        shown = [("5-hour limit", 20), ("weekly limit", 30), ("weekly Opus limit", 85)]
+        assert [(gauge["label"], gauge["used"]) for gauge in claude["usage"]] == shown
+        meter = runtime.agent_status("claude").get("usage") or []
+        assert [(gauge["label"], gauge["used"]) for gauge in meter] == shown
         assert not claude["near"]
         await saved(runtime, {"failover_at": 80})
         assert row_of(runtime, "claude")["near"], "its Opus limit, past 80%"
@@ -410,6 +412,258 @@ async def test_claudes_plan_is_read_by_a_process_started_for_it_at_most_each_few
         await runtime.read_plans("claude", start=True)
         assert sessions(runs) == started + 2, "tried once, read or not"
         assert runtime.plan_gauges("claude"), "the last reading stands"
+    finally:
+        await runtime.stop()
+
+
+async def claude_alone(tmp_path, **more):
+    """Chief of Staff with Claude on (and `more` of Agents & models) and nothing of Claude run
+    since it started: its plan read by a process started for that alone (plan_read_alone)."""
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    await saved(runtime, {"claude": {"enabled": True}, **more})
+    assert runtime.connection("claude")[0] is None, "nothing of Claude runs"
+    return harness, runtime
+
+
+# What Claude Code's /usage says billed otherwise than by a plan (an API key, Bedrock, Vertex).
+NO_PLAN_SAID = {"subscription_type": None, "rate_limits_available": False, "rate_limits": None}
+
+
+def updated(command: str):
+    """The stand-in Claude Code updated: another build of it (its file changed)."""
+    path = Path(command)
+    path.write_text(path.read_text() + "# Updated.\n")
+
+
+def usage_said(resets: float, **windows: int | None):
+    """What any process of the stand-in Claude's /usage says from now on (usage.json): each
+    window's use (None: not known, as just after a start), resetting at `resets`."""
+    limits = {key: {"utilization": used, "resets_at": iso(resets) if used is not None else None}
+              for key, used in windows.items()}  # fmt: skip
+    home = Path(os.environ["FAKE_CLAUDE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "usage.json").write_text(json.dumps({"rate_limits": limits}))
+
+
+@pytest.mark.parametrize("before", ["read-alone", "a-workers-stream"])
+async def test_claude_billed_otherwise_now_keeps_no_figure_of_its_plan_before(
+    tmp_path, claude_on_path, monkeypatch, before
+):
+    """QA (0.1.70 RC1, B1): Claude's plan read at 94%, then Claude billed by an API key (its
+    /usage says no plan's limits are available): the 94% stood (one read with no process of
+    Claude's, or a worker's stream's), new work went to Copilot and its line blamed a plan Claude
+    no longer had. A read saying none leaves no figure of a plan standing: Claude moves on only
+    at its limit, and its row says why it has none."""
+    clock = Clock(monkeypatch)
+    resets = int(time.time()) + 7200
+    if before == "read-alone":
+        claude_usage(monkeypatch, five_hour=(94, resets))
+        harness, runtime = await claude_alone(tmp_path)
+        await runtime.read_plans(start=True)  # Usage open.
+    else:
+        info = {"status": "allowed_warning", "utilization": 0.94, "rateLimitType": "five_hour",
+                "resetsAt": resets}  # fmt: skip
+        monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+        harness, runtime, _, _ = await claude_worker(tmp_path)
+        monkeypatch.delenv("FAKE_CLAUDE_LIMIT")
+        assert agents.live_limit(harness.store, "claude")["used"] == 94
+    try:
+        await saved(runtime, {"new_workers": "claude"})
+        assert row_of(runtime, "claude")["near"]
+        auth, note = BILLED_OTHERWISE["api-key"]
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
+        (Path(os.environ["FAKE_CLAUDE_HOME"]) / "usage.json").write_text(json.dumps(NO_PLAN_SAID))
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans(start=True)  # Usage open again, five minutes on.
+        claude = row_of(runtime, "claude")
+        assert claude["usage"] is None and not claude["near"], claude
+        if before == "read-alone":
+            assert claude["note"] == note
+        assert "used" not in agents.live_limit(harness.store, "claude")
+        later = await spawned(runtime, harness, "Later")
+        assert runtime.agent(later) == "claude"
+        assert not [line for line in notices(harness, later) if line.startswith("Started on")]
+    finally:
+        await runtime.stop()
+
+
+async def test_a_limit_a_read_doesnt_say_keeps_its_last_figure_until_its_reset(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC1, B2): Claude's weekly limit read at 95%, then a read that didn't know it
+    (null, as /usage may say just after a start): the 95% was forgotten, and new work went to
+    Claude until a read said it again. A limit a read doesn't say keeps its last figure until its
+    reset, also beside what a process of Claude's own read since."""
+    clock = Clock(monkeypatch)
+    resets = (int(time.time()) // 60 + 120) * 60
+    usage_said(resets, five_hour=20, seven_day=95)
+    harness, runtime = await claude_alone(tmp_path, new_workers="claude")
+    try:
+        await runtime.read_plans(start=True)  # Usage open.
+        usage_said(resets, five_hour=21, seven_day=None)
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans(start=True)
+        assert [(g["label"], g["used"]) for g in runtime.plan_gauges("claude") or []] == [
+            ("5-hour limit", 21), ("weekly limit", 95),
+        ]  # fmt: skip
+        later = await spawned(runtime, harness, "Later")
+        assert runtime.agent(later) == "copilot"
+        # A worker on Claude (named): a read by Claude's own processes knows its 5-hour limit only.
+        usage_said(resets, five_hour=22, seven_day=None)
+        named = await spawned(runtime, harness, "Named", agent="claude")
+        assert runtime.agent(named) == "claude"
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans(start=True)
+        assert [(g["label"], g["used"]) for g in runtime.plan_gauges("claude") or []] == [
+            ("5-hour limit", 22), ("weekly limit", 95),
+        ]  # fmt: skip
+        third = await spawned(runtime, harness, "Third")
+        assert runtime.agent(third) == "copilot"
+        clock.ahead = resets + 1 - time.time()  # Reset since: not known now.
+        assert runtime.plan_gauges("claude") is None
+    finally:
+        await runtime.stop()
+
+
+async def test_usage_and_new_work_share_a_plan_read_under_way(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC1, B3): Claude's plan being read (by a process started for it, a few
+    seconds), a second Usage got no figures, and new work started on Claude at 95%: each saw that
+    a read was tried just now and went on without it. They wait for that one read."""
+
+    async def check(self, folder):  # Its version's check, passed (at once).
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "5")
+    _, runs = claude_on_path
+    usage_said(time.time() + 7200, five_hour=95, seven_day=29)
+    _, runtime = await claude_alone(tmp_path, new_workers="claude")
+    try:
+
+        async def usage_opened() -> dict:
+            await runtime.read_plans(start=True)
+            return row_of(runtime, "claude")
+
+        first = asyncio.ensure_future(usage_opened())
+        await until(lambda: usage_reads(log), 30)  # Asked, its answer on its way.
+        second = asyncio.ensure_future(usage_opened())  # Usage in another tab.
+        chosen, said = await runtime.new_worker_agent("", False)  # (Claude started for it.)
+        assert (chosen, said.partition(" of ")[0]) == (
+            "copilot", "Started on Copilot: Claude is at 95%",
+        ), said  # fmt: skip
+        for row in [await first, await second]:
+            assert [gauge["used"] for gauge in row["usage"] or []] == [95, 29], row
+        assert (sessions(runs), len(usage_reads(log))) == (1, 1), "one read"
+    finally:
+        await runtime.stop()
+
+
+async def test_new_work_waits_for_a_plan_read_only_so_long(tmp_path, claude_on_path, monkeypatch):
+    """A read that takes long (Claude slow to answer) holds new work only so long (PLAN_WAIT):
+    it starts as what is known says, and the read, going on, is for the next and Home."""
+    monkeypatch.setattr("chiefofstaff.runtime.PLAN_WAIT", 0.5, raising=False)
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "4")
+    usage_said(time.time() + 7200, five_hour=95)
+    harness, runtime = await claude_alone(tmp_path, new_workers="claude")
+    try:
+        assert (await runtime.new_worker_agent("", False))[0] == "claude", "not held for it"
+        await until(lambda: runtime.plan_gauges("claude") is not None, 30)
+        assert (await runtime.new_worker_agent("", False))[0] == "copilot"
+        said = [line for line in notices(harness, harness.router_id) if "new work goes" in line]
+        assert len(said) == 1 and said[0].endswith("; new work goes to Copilot."), said
+    finally:
+        await runtime.stop()
+
+
+async def test_a_plan_read_never_holds_up_the_next_message_to_an_earlier_claude(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC1, B4): an earlier Claude (2.1.317 to 2.1.331, no get_usage_detached_v1)
+    holds what is sent after a /usage read until its answer: a worker at rest, read so, held the
+    owner's next message for the read (3 s in QA's). Its plan is read by a process started for
+    that alone, never by a worker's."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "4")
+    claude_usage(monkeypatch, five_hour=(30, 0))
+    harness, runtime, worker, _ = await claude_worker(tmp_path)
+    try:
+        process = runtime.states.handle(worker).worker
+        assert process.idle() and not process.detaches()
+        reading = asyncio.ensure_future(runtime.read_plans("claude", fresh=True, start=True))
+        await until(lambda: usage_reads(log), 30)
+        await runtime.owner_send(worker, "Reply with just: Pine")
+        await until(lambda: ("assistant", "Pine") in harness.kinds(worker), 30)
+        assert not reading.done(), "its answer waited for the read"
+        await reading
+        assert runtime.plan_gauges("claude") == [
+            {"label": "5-hour limit", "used": 30, "resets_at": 0}
+        ]
+    finally:
+        await runtime.stop()
+
+
+async def test_a_claude_without_usage_reads_isnt_started_for_them_again_until_updated(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC1, B5): a Claude without /usage reads (an error naming get_usage) was asked
+    again by a process started for it every five minutes: what it said went with that process.
+    Kept by its build, nothing is started to ask that build again; a new build is asked."""
+    clock = Clock(monkeypatch)
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", "unsupported")
+    command, runs = claude_on_path
+    _, runtime = await claude_alone(tmp_path)
+    try:
+        await runtime.read_plans(start=True)  # Usage open.
+        assert (sessions(runs), len(usage_reads(log))) == (1, 1)
+        await runtime.read_plans(start=True)  # Again at once,
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans(start=True)  # and five minutes on.
+        assert (sessions(runs), len(usage_reads(log))) == (1, 1), "not asked again on that build"
+        assert runtime.plan_gauges("claude") is None
+        updated(command)
+        clock.ahead += PLANS_EVERY + 1
+        await runtime.read_plans(start=True)
+        assert (sessions(runs), len(usage_reads(log))) == (2, 2), "a new build is asked"
+    finally:
+        await runtime.stop()
+
+
+def test_a_models_own_limits_show_while_no_other_figure_of_its_plan_is_known():
+    """The owner's choice (0.1.70, QA's B6): a model's own weekly limits (Opus, Sonnet) show
+    beside Claude's 5-hour and weekly ones only from 80%; while neither of those is known (a read
+    that said only a model's own), those it says show rather than none."""
+    opus = {"label": "weekly Opus limit", "used": 34, "resets_at": 0}
+    sonnet = {"label": "weekly Sonnet limit", "used": 26, "resets_at": 0}
+    assert agents.shown_usage([opus, sonnet]) == [opus, sonnet]
+    weekly = {"label": "weekly limit", "used": 31, "resets_at": 0}
+    assert agents.shown_usage([weekly, opus, sonnet]) == [weekly]
+
+
+async def test_a_limits_reset_is_its_nearest_minute_and_gone_once_passed(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """The real-Claude lane (0.1.70 RC1, B9): /usage says a reset a fraction of a second before
+    its minute (23:29:59.83), shown a minute early (3:29 PM, Claude's own: 3:30pm). Its nearest
+    minute; gone once that has passed."""
+    clock = Clock(monkeypatch)
+    minute = (int(time.time()) // 60 + 120) * 60
+    claude_usage(monkeypatch, five_hour=(16, minute - 0.171105))
+    _, runtime = await claude_alone(tmp_path)
+    try:
+        await runtime.read_plans(start=True)
+        assert row_of(runtime, "claude")["usage"] == [
+            {"label": "5-hour limit", "used": 16, "resets_at": minute}
+        ]
+        clock.ahead = minute + 1 - time.time()
+        assert runtime.plan_gauges("claude") is None, "reset: not known now"
     finally:
         await runtime.stop()
 

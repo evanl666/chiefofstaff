@@ -460,7 +460,7 @@ in its own worktree (⇄ in the sidebar), and the Router gives you both results 
 **Usage.** Each agent's row shows its plan's limits and resets, as the agent says them: Copilot
 its AI credits, premium requests, or chat requests according to the quota its CLI reports;
 Codex and Claude Code their 5-hour and weekly limits (Claude also a model's own weekly limit once
-it is 80% used). An agent billed by an API key has no plan limits, and its row says so. *Usage* starts with them (*Plans now*) and notes calmly
+it is 80% used, or when it gives only those). An agent billed by an API key has no plan limits, and its row says so. *Usage* starts with them (*Plans now*) and notes calmly
 when one is close (80%). Copilot work counts in credits, Codex and Claude work in tokens, on each
 worker and in *Usage*. A *Limit per worker* (unfold the agent's row) stops a worker once it has
 spent it.

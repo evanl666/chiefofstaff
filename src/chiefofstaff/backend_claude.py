@@ -499,6 +499,12 @@ def epoch(value) -> float:
     return 0.0
 
 
+def to_the_minute(at: float) -> int:
+    """A reset as /usage says it, at its nearest minute: 2.1.335's are a fraction of a second
+    before theirs (23:29:59.83), which Claude's own /usage shows as 3:30pm; 0 (none) stays 0."""
+    return math.floor(at / 60 + 0.5) * 60 if at > 0 else 0
+
+
 def bash_shell() -> str:
     """The shell Claude's Bash tool runs a command line in, as the policy reads it: the one
     CLAUDE_CODE_SHELL names, else the owner's login shell when it is bash or zsh, else bash."""
@@ -3803,8 +3809,11 @@ class ClaudeAgent:
         self.begins: Callable[[Any], bool] | None = None
         self.ended: Callable[[str, str, str], None] | None = None
         self.on_start: Callable[[], None] | None = None
-        # Told when a plan limit changes, or when its gate was found missing a prompt.
+        # Told when a plan limit changes, or when its gate was found missing a prompt; and when
+        # its /usage says no plan's limits are available (billed by an API key, Bedrock or
+        # Vertex), so that no reading of a plan from before stands (Runtime.plan_gone).
         self.on_limit: Callable[[dict], None] | None = None
+        self.on_no_plan: Callable[[], None] | None = None
         self.on_refused: Callable[[str, str, str], None] | None = None
         self.on_update: Callable[[str, str, str], Awaitable[None]] | None = None
         self.workers: dict[str, ClaudeWorker] = {}
@@ -4056,11 +4065,11 @@ class ClaudeAgent:
 
     async def read_limits(self, start: bool = False) -> bool:
         """Its plan's limits read again from its /usage (no model call), kept (limits_now): by
-        a process that runs, one not in a turn first (usage_process), else (`start`) by one
+        a process that runs whose read is detached (usage_process), else (`start`) by one
         started for it and ended once read. False when none may be read and none started, or it
         can't say (an API key, Bedrock or Vertex: no plan limits; a read that failed: the last
         reading stands; a Claude without /usage reads, not asked again on that build)."""
-        if not self.running or self.launcher is None or self.usage_unread == self.key:
+        if not self.running or self.launcher is None or self.no_usage:
             return False
         async with self.usage_lock:
             if process := self.usage_process():
@@ -4089,16 +4098,24 @@ class ClaudeAgent:
                 await process.stop()
 
     def usage_process(self) -> ClaudeWorker | None:
-        """A worker's process to read the plan with: one at rest first; one in a turn only where
-        its read is detached (else what is sent after the read would wait for its answer)."""
+        """A worker's process to read the plan with, one at rest first: only one whose read is
+        detached (detaches, 2.1.332 and later). An earlier Claude holds what is sent after a read
+        until its answer, even one at rest (the owner's next message may come meanwhile): its
+        plan is read by a process started for it (read_limits' `start`), never by a worker's."""
         live = [
             worker
             for worker in self.workers.values()
-            if worker.live() and worker.query is not None and not worker.opening
+            if worker.live()
+            and worker.query is not None
+            and not worker.opening
+            and worker.detaches()
         ]
-        return next((w for w in live if w.idle()), None) or next(
-            (w for w in live if w.detaches()), None
-        )
+        return next((w for w in live if w.idle()), None) or next(iter(live), None)
+
+    @property
+    def no_usage(self) -> bool:
+        """Whether its build's Claude has no /usage reads, as one found (read_from)."""
+        return bool(self.usage_unread) and self.usage_unread == self.key
 
     async def read_from(self, process: ClaudeWorker) -> bool:
         """One /usage read, by `process`: whether it said its plan's use (usage_heard). One that
@@ -4117,12 +4134,16 @@ class ClaudeAgent:
 
     def usage_heard(self, said: Any, at: float | None = None) -> bool:
         """What /usage said of its plan (asked at `at`): each of its windows, unless a later
-        reading of it came first (window_heard). Whether it said any; one saying none is
-        available (billed by an API key, Bedrock or Vertex) leaves none standing. A window it
-        doesn't know yet (null: as just after a start) leaves its reading as it was."""
+        reading of it came first (window_heard), its reset at its nearest minute (to_the_minute).
+        Whether it said any; one saying none is available (billed by an API key, Bedrock or
+        Vertex) leaves none standing, here or kept elsewhere (on_no_plan). A window it doesn't
+        know yet (null: as just after a start) leaves its reading as it was."""
         said = mapping(said)
         if said.get("rate_limits_available") is False:
             self.usage.clear()
+            if self.on_no_plan:
+                with suppress(Exception):
+                    self.on_no_plan()
             return False
         at = time.time() if at is None else at
         limits, found = mapping(said.get("rate_limits")), False
@@ -4130,7 +4151,8 @@ class ClaudeAgent:
             window = mapping(limits.get(key))
             used = plan_percent(window.get("utilization_precise"), window.get("utilization"))
             if used is not None:
-                self.window_heard(key, used, int(epoch(window.get("resets_at"))), at)
+                resets = to_the_minute(epoch(window.get("resets_at")))
+                self.window_heard(key, used, resets, at)
                 found = True
         return found
 
@@ -4506,13 +4528,18 @@ def claude_backend(command: str = "claude", folder: Path | None = None) -> Claud
     return ClaudeAgent(shutil.which(command) or command, folder)
 
 
-async def read_plan_usage(folder: Path, command: str = "claude") -> dict:
+async def read_plan_usage(
+    folder: Path, command: str = "claude", on_no_plan: Callable[[], None] | None = None
+) -> dict:
     """Claude's plan use with nothing of it running (Usage, new work, since Chief of Staff
     started): its /usage read by a process started for this in `folder` (Chief of Staff's own,
     its launcher apart from the workers') and ended, no prompt sent (no model call). Its version
-    and sign-in, and its limits as read (none: it can't say now); raises with why it can't run
-    here (not found, too old, signed out)."""
+    and sign-in, its limits as read (none: it can't say now), and whether this Claude has no
+    /usage reads (`no_usage`); `on_no_plan` told when it says no plan's limits are available
+    (ClaudeAgent.on_no_plan). Raises with why it can't run here (not found, too old, signed
+    out)."""
     reader = claude_backend(command, folder)
+    reader.on_no_plan = on_no_plan
     await reader.start()
     try:
         await reader.read_limits(start=True)
@@ -4520,6 +4547,22 @@ async def read_plan_usage(folder: Path, command: str = "claude") -> dict:
             "version": reader.cli_version,
             **sign_in_facts(reader.auth),
             "limits": reader.limits_now(),
+            **({"no_usage": True} if reader.no_usage else {}),
         }
     finally:
         await reader.stop()
+
+
+def build_mark(command: str = "claude") -> str:
+    """What tells the Claude Code that `command` runs now from another build, without running
+    it (its resolved path, size and modification time: an update changes them); "" when it is
+    not found."""
+    path = shutil.which(command)
+    if not path:
+        return ""
+    real = Path(path).resolve()
+    try:
+        info = real.stat()
+    except OSError:
+        return ""
+    return f"{real}:{info.st_size}:{info.st_mtime_ns}"

@@ -416,6 +416,9 @@ PLANS_EVERY = float(os.environ.get("CHIEFOFSTAFF_PLANS_EVERY", "300"))
 # How long Claude's plan may take to read where none of its processes runs (one is started for
 # it: Runtime.plan_read_alone), Usage waiting for it.
 PLAN_ALONE_SECONDS = 45.0
+# How long new work waits at most for its agent's plan to be read (read_plans' `wait`): then it
+# starts as what is known says, the read going on for the next (seconds).
+PLAN_WAIT = 10.0
 # Items sent with Send to Chief: at most this many in a while (seconds) are taken; the same
 # note and capture again within SENT_AGAIN_SECONDS is the command run twice.
 SENT_RATES = ((60, 10, "a minute"), (86400, 300, "a day"))
@@ -641,6 +644,16 @@ def span(iso: str) -> str:
     """How long since an ISO time, in words: "under a minute", "1 min", "12 min"."""
     minutes = ago_minutes(iso)
     return f"{minutes} min" if minutes else "under a minute"
+
+
+def plan_was_read(reading: asyncio.Task) -> bool:
+    """Whether a plan's read (Runtime.plan_read) has ended having read it."""
+    return (
+        reading.done()
+        and not reading.cancelled()
+        and reading.exception() is None
+        and reading.result() is True
+    )
 
 
 def read_text_file(raw: str, cwd: str, roots: list[str]) -> dict:
@@ -931,12 +944,14 @@ class Runtime:
         # what the @ picker and Settings say of it (agent_status).
         self.glanced: dict[str, tuple[float, dict | str]] = {}
         # Each agent's plan as last read (plan_gauges): Copilot's quota (when, its limits or
-        # None: it can't say), the limits a look found, when each was read last (read_plans).
+        # None: it can't say), the limits a look found, when each was read last (read_plans),
+        # and each one's read under way (one at a time, shared: read_plans).
         self.copilot_quota: tuple[float, list[dict] | None] = (float("-inf"), None)
         self.plan_seen: dict[str, list[dict]] = {}
         self.plans_read: dict[str, float] = {}
         self.plans_tried: dict[str, float] = {}  # (A process started to read them: when.)
         self.plans_unread: dict[str, str] = {}  # (Why its last read failed, as said: plan_unread.)
+        self.plans_reading: dict[str, asyncio.Task] = {}
         # The agents seen able to run since they last could not (agent_up: what waited on one
         # goes on), and the words a worker's turn last lost its agent's sign-in with.
         self.ready_seen: set[str] = set()
@@ -2218,6 +2233,9 @@ class Runtime:
             if hasattr(backend, "on_limit"):
                 # A plan's limit as a worker's stream said it (nothing about the account).
                 backend.on_limit = lambda limit: self.plan_limit_seen(agent, limit)  # type: ignore[attr-defined]
+            if hasattr(backend, "on_no_plan"):
+                # Billed otherwise than by a plan now, as its /usage says.
+                backend.on_no_plan = lambda: self.plan_gone(agent)  # type: ignore[attr-defined]
             if hasattr(backend, "on_refused"):
                 backend.on_refused = lambda why, version, key: self.agent_gate_failed(  # type: ignore[attr-defined]
                     agent, backend, why, version, key
@@ -3491,14 +3509,14 @@ class Runtime:
         if not (why := await self.worker_agent_why(chosen, row)):
             if named:
                 return chosen, ""  # The owner's choice: there, however much of it is used.
-            await self.read_plans(chosen, start=True)
+            await self.read_plans(chosen, start=True, wait=PLAN_WAIT)
             if not (near := self.near_limit(chosen)):
                 return chosen, ""
             # Its plan almost used: the next agent ready that isn't (else it, until its limit).
             for other in agents.fallbacks(self.store, chosen):
                 if self.near_limit(other) or await self.worker_agent_why(other, row):
                     continue
-                await self.read_plans(other, start=True)  # (Started now: read as it is.)
+                await self.read_plans(other, start=True, wait=PLAN_WAIT)  # (Started now: read.)
                 if not self.near_limit(other):
                     self.near_limits_said()
                     said = self.near_words(chosen, near)
@@ -6187,7 +6205,12 @@ class Runtime:
             backend, _ = self.connection(name)
             live = getattr(backend, "limits_now", None)
             facts = {"limits": live()} if live is not None else {}
-            found = agents.plan_usage(self.store, name, facts) or self.plan_seen.get(name)
+            found = agents.plan_usage(self.store, name, facts)
+            kept = self.plan_seen.get(name) or []
+            # (Claude's: each limit as last read, one its processes haven't said as read
+            # without them: plan_kept.)
+            found = agents.merged_usage(kept, found, time.time()) if name == "claude" else found
+            found = found or kept
             if not found:
                 return None
         now = time.time()
@@ -6220,71 +6243,136 @@ class Runtime:
             return other
         return ""
 
-    async def read_plans(self, name: str = "", fresh: bool = False, start: bool = False):
+    async def read_plans(
+        self, name: str = "", fresh: bool = False, start: bool = False, wait: float | None = None
+    ):
         """Its plan's figures read again where an agent says them without a model call
         (Copilot's quota; Codex's rate limits, Claude's /usage, by a process that runs, or for
         new work and Usage, `start`, one started for it), at most each PLANS_EVERY seconds
         (`fresh`: now); then a plan past the point said (near_limits_said). A read that failed
         keeps the one before (until its reset: plan_gauges); only one that happened counts as
-        read."""
+        read. One read at a time for each agent (plan_read): one under way is waited for by
+        any that may start one (Usage, new work; QA's B3: a second Usage and new work went on
+        without its figures), never by the tick; each waits `wait` seconds at most (None: until
+        it ends), the read going on."""
         for agent in [name] if name else agents.usable(self.store):
-            now = time.monotonic()
-            if not fresh and now - self.plans_read.get(agent, float("-inf")) < PLANS_EVERY:
-                continue
+            for _ in range(2):
+                reading = self.plans_reading.get(agent)
+                joined = reading is not None and not reading.done()
+                if reading is None or reading.done():
+                    since = time.monotonic() - self.plans_read.get(agent, float("-inf"))
+                    if not fresh and since < PLANS_EVERY:
+                        break
+                    reading = self.background(self.plan_read(agent, fresh, start))
+                    self.plans_reading[agent] = reading
+                elif not start:
+                    break  # (Under way: it says what it reads.)
+                await asyncio.wait({reading}, timeout=wait)
+                # One under way that read nothing (the tick's, with no process to read it): this
+                # one may start one.
+                if not joined or not reading.done() or plan_was_read(reading):
+                    break
+        self.near_limits_said()
+
+    async def plan_read(self, agent: str, fresh: bool, start: bool) -> bool:
+        """One read of an agent's plan (read_plans'): whether it happened; then a plan past the
+        point said (near_limits_said), also where nothing waits for it any more."""
+        now = time.monotonic()
+        try:
             if agent == COPILOT_AGENT:
                 reader = getattr(self.backend, "quota", None)
                 if reader is None or self.copilot_down():
-                    continue  # (Signed out, say: its row says why; read once it runs.)
+                    return False  # (Signed out, say: its row says why; read once it runs.)
                 self.plans_read[agent] = now  # (Tried: one that times out isn't tried each tick.)
                 try:
                     found = await reader()
                 except Exception as exc:
                     self.plan_unread(agent, exc)
-                    continue
+                    return False
                 self.plans_unread.pop(agent, None)
                 self.copilot_quota = (time.monotonic(), found)
-            else:
-                backend, _ = self.connection(agent)
-                reader = getattr(backend, "read_limits", None)
-                if reader is None and agent not in {"codex", "claude"}:
-                    continue
-                # A process started to read them at most each PLANS_EVERY, read or not, and
-                # none for one that can't run now (signed out, say).
-                tried = self.plans_tried.get(agent, float("-inf"))
-                if starting := start and (fresh or now - tried >= PLANS_EVERY):
-                    starting = not self.agent_unavailable(agent)
-                    self.plans_tried[agent] = now
-                read = False
-                with suppress(Exception):
-                    if reader is not None:
-                        read = await reader(start=starting)
-                    elif starting and agent == "claude":
-                        # Nothing of it run since Chief of Staff started: its /usage, read by a
-                        # process started for it (as Codex's look says Codex's).
-                        read = await self.plan_read_alone(agent)
-                    elif starting:
-                        # Not started since Chief of Staff did: its look says them (as Agents &
-                        # models' does).
-                        read = "usage" in await self.looked_at_agent(agent)
-                if read:
-                    self.plans_read[agent] = time.monotonic()
-        self.near_limits_said()
+                return True
+            backend, _ = self.connection(agent)
+            reader = getattr(backend, "read_limits", None)
+            if reader is None and agent not in {"codex", "claude"}:
+                return False
+            # A process started to read them at most each PLANS_EVERY, read or not, and none for
+            # one that can't run now (signed out, say), nor for a build that can't say them.
+            tried = self.plans_tried.get(agent, float("-inf"))
+            if starting := start and (fresh or now - tried >= PLANS_EVERY):
+                starting = not self.agent_unavailable(agent) and not self.usage_refused(agent)
+                self.plans_tried[agent] = now
+            read = False
+            with suppress(Exception):
+                if reader is not None:
+                    read = await reader(start=starting)
+                elif starting and agent == "claude":
+                    # Nothing of it run since Chief of Staff started: its /usage, read by a
+                    # process started for it (as Codex's look says Codex's).
+                    read = await self.plan_read_alone(agent)
+                elif starting:
+                    # Not started since Chief of Staff did: its look says them (as Agents &
+                    # models' does).
+                    read = "usage" in await self.looked_at_agent(agent)
+            if read:
+                self.plans_read[agent] = time.monotonic()
+            return read
+        finally:
+            self.near_limits_said()
 
     async def plan_read_alone(self, agent: str) -> bool:
         """Claude's plan read with none of its processes there (backend_claude.read_plan_usage),
-        in a folder of Chief of Staff's own apart from its workers': whether it said it."""
-        from .backend_claude import read_plan_usage
+        in a folder of Chief of Staff's own apart from its workers': whether it said it. A build
+        without /usage reads is kept by its build (usage_refused); one saying no plan's limits
+        are available leaves no figure of one (plan_gone); a limit it doesn't say keeps its last
+        reading (plan_kept)."""
+        from .backend_claude import build_mark, read_plan_usage
 
+        command = agents.command(agent)
+        mark = build_mark(command)
         folder = self.agent_folder(agent) / "plan-read"
         facts = await asyncio.wait_for(
-            read_plan_usage(folder, agents.command(agent)), PLAN_ALONE_SECONDS
+            read_plan_usage(folder, command, lambda: self.plan_gone(agent)), PLAN_ALONE_SECONDS
         )
         self.seen_ready(agent, facts)
+        if facts.get("no_usage") and mark:
+            self.store.set(f"agentnousage:{agent}", mark)
         if not facts.get("limits"):
             return False
-        usage = agents.plan_usage(self.store, agent, facts)
-        self.plan_seen[agent] = usage  # (Until one of its processes says it: plan_gauges.)
+        self.plan_kept(agent, agents.plan_usage(self.store, agent, facts))
         return True
+
+    def plan_kept(self, name: str, usage: list[dict]):
+        """A plan's limits as read without a process of its agent's (a look, one started for
+        the read), standing until one of its processes says them (plan_gauges): Claude's by
+        window, one this read doesn't say keeping its last reading until its reset (QA's B2: a
+        read that didn't know the weekly limit yet forgot it at 95%)."""
+        if name == "claude":
+            usage = agents.merged_usage(self.plan_seen.get(name) or [], usage, time.time())
+        self.plan_seen[name] = usage
+
+    def plan_gone(self, agent: str):
+        """An agent whose /usage says no plan's limits are available now (billed by an API key,
+        Bedrock or Vertex; QA's B1: a plan read before still moved new work on): no figure of a
+        plan stands, neither one read without its processes nor its workers' streams' (its
+        processes' own went with that read: ClaudeAgent.usage_heard). Its row says why
+        (plan_note); new work moves on only at its limit."""
+        self.plan_seen.pop(agent, None)
+        kept = agents.live_limit(self.store, agent)
+        if "used" in kept:
+            kept.pop("used")
+            self.store.set(f"agentlimit:{agent}", json.dumps(kept))
+
+    def usage_refused(self, agent: str) -> bool:
+        """Whether the agent's build there now is one known to say no plan's figures (a Claude
+        without /usage reads, kept by its build: plan_read_alone; QA's B5), so that no process
+        is started to ask it again; an update is asked."""
+        kept = self.store.get(f"agentnousage:{agent}")
+        if not kept:
+            return False
+        from .backend_claude import build_mark
+
+        return kept == build_mark(agents.command(agent))
 
     def plan_unread(self, agent: str, failed: BaseException):
         """A plan's read that failed, said once for its reason in a line (until a read works):
@@ -7177,7 +7265,7 @@ class Runtime:
         usage = agents.plan_usage(self.store, name, facts)
         if usage:
             entry["usage"] = agents.shown_usage(usage)
-            self.plan_seen[name] = usage  # (Until one of its processes says it: plan_gauges.)
+            self.plan_kept(name, usage)  # (Until one of its processes says it: plan_gauges.)
         settings = self.store.settings()
         if settings.worker_sandbox and self.sandbox_host:
             # Why its workers can't start while sandboxed, said on its row (none: they can),
@@ -7319,11 +7407,12 @@ class Runtime:
             # name that very command.
             found["update"] = found["update"] | self.setups.update_fix(name)
             found["said"] = self.setups.update_said(name, found.get("said", ""))
-        # Its plan's use, as it says it (its meter), while it can work: not from a reading
-        # before it was signed out, or uninstalled, or while it starts.
+        # Its plan's use, as it says it (its meter, its tip and what a screen reader says: the
+        # limits Usage shows, agents.shown_usage), while it can work: not from a reading before
+        # it was signed out, or uninstalled, or while it starts.
         working = found.get("status") in {agents.READY, agents.LIMITED}
         if working and (gauges := self.plan_gauges(name)) is not None:
-            found["usage"] = gauges
+            found["usage"] = agents.shown_usage(gauges)
         return found
 
     def agent_status_now(self, name: str, on: bool, entry: dict) -> dict:
