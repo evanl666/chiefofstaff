@@ -18,6 +18,14 @@
   reported that it could not start one instead of doing the tally. Workers now read such a
   message as yours to the Router, its delegating done, and do the work themselves; the Router
   also writes out the worker's part of a message like that.
+- **Work you hand over to a new worker runs where your new workers run.** Asked to hand a Codex
+  worker's task over to a new worker, with new workers set to run on Copilot, the Router started
+  the new worker on Codex: one that starts from a summary of another worker's work took that
+  worker's agent. Asked why, the Router said Copilot wasn't available, though it was: it was told
+  where your other agents stood, but not Copilot. A worker that starts from such a summary now
+  runs where any new worker would, or on the agent you named; one that carries on the other
+  worker's own conversation (a copy of its Copilot session) still stays on Copilot. The Router
+  now hears whether Copilot can take a new worker, and why not, as it does for Codex and Claude.
 - **A Router on Claude you haven't written to yet goes on quietly after a restart.** Claude
   Code saves a conversation only once it gets its first message. When Chief of Staff restarted
   before that (after you moved the Router to Claude, say), Home said *The Router's Claude session

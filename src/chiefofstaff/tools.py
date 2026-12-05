@@ -551,9 +551,9 @@ PARALLEL = (
 FORK_OF = (
     "The session id of a related worker this new worker starts from, with "
     f"{prompts.SECOND_CONTEXT} (what it read, found and was told): when the owner asks for a new "
-    "worker for work that needs what that worker knows. It runs on that worker's agent, in a "
-    "folder and branch of its own, and that worker goes on with its own work. Empty: a new "
-    "worker with none of it"
+    "worker for work that needs what that worker knows. It runs on that worker's agent with its "
+    "conversation, and with a brief where any new worker would; in a folder and branch of its "
+    "own, and that worker goes on with its own work. Empty: a new worker with none of it"
 )
 MessageSessionForks = create_model(
     "MessageSession",
@@ -2295,8 +2295,9 @@ class Tools:
         """`untrusted`: a helper that reads untrusted content (the connector) runs as a worker
         that reads Slack does, whether or not Slack is connected. `agent`: the one the owner
         chose for it on a card (else its params' or Settings'); `instead`: what its one notice
-        adds then (" on Copilot instead"). `fork`: a second worker of another (forks.py), on its
-        agent: the session it runs on (a fork of that worker's, or a new one with a brief).
+        adds then (" on Copilot instead"). `fork`: a second worker of another (forks.py): the
+        session it runs on (a fork of that worker's, on its agent; or a new one with a brief,
+        where any new worker would run).
         `request`: the owner request a replay was asked in (its record's; "" for none), never
         the turn running now; left out, this Router tool call's own (TURN_REQUEST).
         `in_place_asked`: a replay of one whose in_place the owner asked for when it was made
@@ -2369,7 +2370,7 @@ class Tools:
             self.runtime.agents
             and not special
             and not agent
-            and not fork
+            and not (fork and fork.native)
             and caller == self.runtime.router_id()
             and (chip := self.runtime.chosen_agent())
         ):
@@ -2379,8 +2380,11 @@ class Tools:
             if chosen := self.runtime.chip_model(chip):
                 params = params.model_copy(update=chosen)
         agent, agent_notice = agents.COPILOT, ""
-        if fork:
-            agent = self.runtime.agent(fork.source["id"])  # As careful, on its agent (forks.py).
+        if fork and fork.native:
+            # Its conversation goes on: on that worker's agent. One made from a brief of its work
+            # is a new worker like any other (0.1.68: the owner's handover of a Codex worker's
+            # task, new workers on Copilot, ran on Codex).
+            agent = self.runtime.agent(fork.source["id"])
         elif not special and (self.runtime.agents or named or picked):
             try:
                 agent, agent_notice = await self.runtime.new_worker_agent(
@@ -2424,6 +2428,17 @@ class Tools:
             # Watch for you and the helpers on the agent Settings put their kind on, once that
             # can run them (another meanwhile).
             agent = await self.runtime.helper_agent(agents.runs_as(WORKER, special))
+        # A second worker on the agent of the one it comes from: that one's model and effort,
+        # unless the Router chose others (on another agent, its model's name means nothing).
+        same = bool(fork and agent == self.runtime.agent(fork.source["id"]))
+        if fork and same and agent == agents.COPILOT:
+            source = fork.source
+            params = params.model_copy(update={
+                "model": params.model or source["model"],
+                "effort": params.effort or (
+                    source["effort"] if source["effort"] in SPAWN_EFFORTS else ""
+                ),
+            })  # fmt: skip
         if agent == agents.COPILOT:
             await self.runtime.check_model(params.model)
         else:
@@ -2519,9 +2534,11 @@ class Tools:
         )
         if fork:
             await self.runtime.forks.record(row, fork)
-            # As careful as the worker it came from (Ask first), on its context tier.
+            # As careful as the worker it came from (Ask first); on its agent, on its context
+            # tier (a Copilot model's).
             source = fork.source
-            self.store.update_session(session_id, yolo=source["yolo"], context=source["context"])
+            tier = {"context": source["context"]} if same else {}
+            self.store.update_session(session_id, yolo=source["yolo"], **tier)
         elif not special and self.runtime.agents_on():
             # Until its first step, it can start over on another agent (restart_on).
             self.store.set(f"untouched:{session_id}", "1")
@@ -2558,6 +2575,7 @@ class Tools:
             self.store.update_session(session_id, model=params.model, effort=effort)
         elif (
             fork
+            and same
             and agent != agents.COPILOT
             and (chosen := self.store.get(f"agentmodel:{fork.source['id']}"))
         ):
@@ -2747,10 +2765,12 @@ class Tools:
             result["warning"] = f"Effort {params.effort} is not offered by this model ({offered})."
         if fork:
             had = "its conversation so far" if fork.native else "a brief of its work"
+            # Where it runs, while there is a choice (from a brief: where new workers run).
+            where = f" on {agents.display(agent)}" if self.runtime.agents_on() else ""
             result["note"] = (
                 f"A second worker of worker {short(fork.source['id'])}, with {had}, took this "
-                "task: this session (that worker goes on with its own). Message it about this "
-                "task."
+                f"task{where}: this session (that worker goes on with its own). Message it about "
+                "this task."
             )
         elif params.after:
             result["note"] = (
@@ -3556,8 +3576,6 @@ class Tools:
             done_when=params.done_when,
             review=params.review,
             decisions=params.decisions,
-            model=target["model"],
-            effort=target["effort"] if target["effort"] in SPAWN_EFFORTS else "",
             follow=params.follow,
             why_new=why_new,
             replaces=params.replaces,
@@ -3686,15 +3704,10 @@ class Tools:
             and not risky(params.instructions)
         ):
             self.check_title_style(title, "Not started")
-            # Its folder as the worker it comes from has its, unless the Router says another.
+            # Its folder as the worker it comes from has its, unless the Router says another (on
+            # that worker's agent, its model and effort too: t_spawn_worker).
             where = {} if params.project else self.second_workspace(source)
-            spawn = params.model_copy(update={
-                **where,
-                "model": params.model or source["model"],
-                "effort": params.effort or (
-                    source["effort"] if source["effort"] in SPAWN_EFFORTS else ""
-                ),
-            })  # fmt: skip
+            spawn = params.model_copy(update=where)
             if made := await self.start_second(
                 source, spawn, caller, title, refused=True, request=request
             ):
@@ -4093,7 +4106,7 @@ class Tools:
             "projects": await self.workspaces.project_cards(),
             "models": models,
             "default_worker_model": settings.role_models.get(WORKER) or settings.model or "auto",
-            # Only while other coding agents are on: who new workers use, and their models.
+            # Only while other coding agents are on: who new workers use, and where each stands.
             **(
                 {"agents": await self.agents_listed(on)} if (on := self.runtime.agents_on()) else {}
             ),
@@ -4110,7 +4123,9 @@ class Tools:
         return shortened(listed)
 
     async def agents_listed(self, on: list[str]) -> dict:
-        """The other coding agents on, for the Router: who new workers use, and their models."""
+        """The coding agents new workers can run on, for the Router: who new workers use, the
+        models of those beside Copilot (its own: list_sessions().models), and which of them,
+        Copilot too, can run a new worker now, and why not (turned off in Settings: said so)."""
         models = {}
         for name in on:
             try:
@@ -4118,12 +4133,14 @@ class Tools:
             except Exception:
                 models[name] = []
         # Which can run a new worker of the owner's now, and why not (the Router chooses only
-        # among those that can).
-        not_now = {name: why for name in on if (why := self.runtime.agent_unavailable(name))}
+        # among those that can). Copilot as each other: left out, it read as one that can't
+        # (0.1.68, a Router on Claude: "Copilot isn't listed as available right now").
+        every = [agents.COPILOT, *on]
+        not_now = {name: why for name in every if (why := self.runtime.agent_unavailable(name))}
         return {
             "new_workers": agents.new_workers(self.store),
             "models": models,
-            "available": [name for name in on if name not in not_now],
+            "available": [name for name in every if name not in not_now],
             **({"not_now": not_now} if not_now else {}),
         }
 

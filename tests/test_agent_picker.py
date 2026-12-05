@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import Harness, owner_framed, settle
+from conftest import Harness, call_tool, owner_framed, settle
 from test_agents import ran, router_options, saved, schema, spawn_on
 
 from chiefofstaff import agents, backend_claude, backend_codex, prompts, task_actions
@@ -1120,7 +1120,9 @@ async def test_the_routers_own_pick_that_cannot_run_starts_on_copilot_an_owners_
     try:
         await saved(runtime, {"codex": {"enabled": True}, "router_chooses": True})
         assert "owner_named" in schema(router_options(harness, runtime))["properties"]
-        assert (await runtime.toolset.agents_listed(["codex"]))["available"] == ["codex"]
+        assert (await runtime.toolset.agents_listed(["codex"]))["available"] == [
+            "copilot", "codex"
+        ]  # fmt: skip
         monkeypatch.setenv("FAKE_CODEX_SIGNED_OUT", "1")
         await runtime.disconnect_agent("codex")
         chose = await spawn_on(
@@ -1131,10 +1133,42 @@ async def test_the_routers_own_pick_that_cannot_run_starts_on_copilot_an_owners_
             "agent_fallback"
         ].startswith("Started on Copilot: Codex could not start: Codex is not signed in")
         listed = await runtime.toolset.agents_listed(["codex"])
-        assert listed["available"] == [] and "not signed in" in listed["not_now"]["codex"]
+        assert listed["available"] == ["copilot"] and "not signed in" in listed["not_now"]["codex"]
         named = await spawn_on(harness, runtime, title="Fix it", instructions="Fix",
                                agent="codex", owner_named=True)  # fmt: skip
         assert named.result_type == "failure", "the owner named it: never replaced"
+    finally:
+        await runtime.stop()
+
+
+async def test_the_router_hears_where_copilot_stands_as_each_other_agent(
+    tmp_path, codex_installed, claude_on_path
+):
+    """0.1.68 (the owner's, its Router on Claude): list_sessions().agents named only the agents
+    beside Copilot, and the Router took Copilot, which ran, for one that could not ("Copilot
+    isn't listed as available right now, only Claude and Codex"). Every agent a new worker can
+    run on is there with where it stands, Copilot too: available, or why not now (signed out,
+    turned off in Settings)."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "claude": {"enabled": True}})
+
+        async def listed() -> dict:
+            said = await call_tool(runtime, "list_sessions", harness.router_id)
+            return json.loads(said.text_result_for_llm)["agents"]
+
+        found = await listed()
+        assert found["new_workers"] == "copilot" and found["available"][0] == "copilot"
+        assert {*found["available"], *found.get("not_now", {})} == {"copilot", "codex", "claude"}
+        runtime.copilot_problem = "Copilot is not signed in."
+        found = await listed()
+        assert found["not_now"]["copilot"] == "Copilot is not signed in."
+        assert "copilot" not in found["available"]
+        runtime.copilot_problem = ""
+        agents.save(harness.store, agents.planned(harness.store, {"copilot": {"enabled": False}}))
+        found = await listed()
+        assert found["not_now"]["copilot"] == "Copilot is turned off in Settings → Agents & models."
+        assert "copilot" not in found["available"] and found["new_workers"] == "codex"
     finally:
         await runtime.stop()
 

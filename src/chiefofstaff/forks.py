@@ -11,7 +11,7 @@ slot, the Router's same_worker) leaves the task with the busy worker, as before.
 also start a new worker from a related one's conversation (spawn_worker's fork_of). Where its
 conversation cannot be copied (its agent's sessions are not forked, or the fork failed), the
 second worker gets a fuller brief of its work instead (its tasks' results, folders and files, as
-context_from gives). See docs/design/worker-fork.md.
+context_from gives), and runs where any new worker would. See docs/design/worker-fork.md.
 """
 
 from __future__ import annotations
@@ -182,8 +182,9 @@ class Forks:
 
     async def second(self, source: dict, title: str) -> Second | None:
         """A second worker of this one: on a fork of its session when that can be made (its
-        conversation so far), else on a new session with a brief of its work; None when its
-        agent cannot run one now."""
+        conversation so far, on its agent), else on a new session with a brief of its work (on
+        the agent any new worker would run on: Tools.t_spawn_worker); None when its agent
+        cannot run one now."""
         if not (why := self.uncopied(source)):
             try:
                 return Second(source, await self.make(source, title), True)

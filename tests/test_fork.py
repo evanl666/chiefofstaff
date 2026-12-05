@@ -14,7 +14,7 @@ import pytest
 from conftest import FakeClient, Harness, call_tool, owner_framed, settle
 from copilot.tools import ToolInvocation
 from test_agents import saved, spawn_on
-from test_backends import live, on, received, until
+from test_backends import on, until
 from test_repos import commit, published
 
 from chiefofstaff import backend as backend_module
@@ -318,25 +318,27 @@ async def test_a_busy_worker_whose_conversation_cannot_be_copied_hands_on_a_brie
     )
 
 
-async def test_a_busy_worker_on_another_agent_gets_a_second_worker_there_with_a_brief(harness):
-    """An agent whose sessions are not forked (a Codex-like one): the second worker runs on that
-    agent too, at once, with a brief of the busy worker's work; while that agent cannot run
-    one, the task waits for the busy worker, as before."""
+async def test_a_busy_worker_on_another_agent_gets_a_second_worker_with_a_brief(harness):
+    """An agent whose sessions are not forked (a Codex-like one): the second worker takes the
+    task at once, with a brief of the busy worker's work, on the agent new workers run on (here
+    Copilot, without that worker's model: its agent's); while that worker's agent cannot run
+    one, the task waits for it, as before."""
     runtime = await harness.connect()
     on(harness, "codex-like")
     worker = (await spawn(runtime, harness.router_id, "Ponder at length"))["session_id"]
+    harness.store.create_session = Store.create_session.__get__(harness.store)  # Then as chosen.
     await until(lambda: runtime.forks.in_turn(harness.store.session(worker)))
     told = await new_task(runtime, harness, worker, "Fix logout", "Fix logout.", earlier="keep")
     assert told.startswith("Delivered"), told
     chosen = json.dumps({"model": "codex-like-large", "effort": "high"})
     harness.store.set(f"agentmodel:{worker}", chosen)
     result = await new_task(runtime, harness, worker, "Export CSV", "Add a CSV export.")
+    await settle(runtime)
     second = result["session_id"]
-    assert second != worker and runtime.agent(second) == "codex-like"
-    assert harness.store.get(f"agentmodel:{second}") == chosen, "its model and effort there"
+    assert second != worker and runtime.agent(second) == "copilot"
+    assert harness.store.get(f"agentmodel:{second}") is None, "its model is Codex-like's"
     assert tasks_of(harness, second) == ["Export CSV"] and not harness.client.forks
-    await until(lambda: received(live(runtime, second)))
-    given = received(live(runtime, second))[0]
+    given = harness.session(second).sent[0]
     assert "Add a CSV export." in given and "its conversation is not copied to you" in given
     assert "“Fix logout”" in given
 
@@ -635,6 +637,61 @@ async def test_a_new_worker_from_a_related_one_on_another_agent_the_owner_named_
         assert runtime.forks.origin(second) is None
         task = tasks_of_ids(harness, second)[0]
         assert json.loads(harness.store.get(f"contextfrom:{task}")) == tasks_of_ids(harness, source)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_second_worker_made_from_a_brief_runs_where_new_workers_run(
+    tmp_path, codex_installed
+):
+    """0.1.68 (the owner's): asked to hand a Codex worker's task over to a new worker, with new
+    workers on Copilot, the Router started its second worker on Codex: one made from a brief of
+    that worker's work (Codex's sessions are not forked) took that worker's agent, and the
+    Router told the owner such a handover stays there. Made from a brief, it is a new worker
+    like any other: on the agent new workers run on, with that worker's model only there. One
+    that goes on with its conversation (Copilot's session fork) stays on its agent."""
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        ours = await finished(runtime, harness, "Read the spec", model="smart-model", effort="high")
+        await saved(runtime, {"codex": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Make the intro video", agent="codex",
+                              instructions="Report done: x", model="gpt-mini")  # fmt: skip
+        theirs = made["session_id"]
+        await until(lambda: harness.store.session(theirs)["status"] == "done", 30)
+
+        async def handed_over(source: str) -> dict:
+            return await spawn_from(runtime, harness, "Produce the narrated video",
+                                    instructions="Produce the narrated video.", fork_of=source,
+                                    why_new="“hand it over to a new worker”")  # fmt: skip
+
+        result = await handed_over(theirs)
+        brief = result["session_id"]
+        assert runtime.agent(brief) == "copilot", "where new workers run, not on Codex"
+        assert runtime.forks.origin(brief)["id"] == theirs and not harness.client.forks
+        assert harness.store.get(f"agentmodel:{brief}") is None, "Codex's model stays there"
+        assert "its conversation is not copied to you" in harness.session(brief).sent[-1]
+        notices = [m for m in harness.store.messages(harness.router_id) if m["kind"] == "notice"]
+        assert notices[-1]["meta"]["agent"] == "copilot" and notices[-1]["meta"]["fork"]
+        assert "on Copilot" in result["note"], result["note"]
+        # New workers on Codex: there, with that worker's model.
+        await saved(runtime, {"new_workers": "codex"})
+        there = (await handed_over(theirs))["session_id"]
+        assert runtime.agent(there) == "codex"
+        assert harness.store.get(f"agentmodel:{there}") == harness.store.get(f"agentmodel:{theirs}")
+        # Its conversation copied (a session fork): on its own agent, with its model.
+        forked = (await handed_over(ours))["session_id"]
+        assert runtime.agent(forked) == "copilot" and harness.client.forks == [(ours, forked)]
+        assert harness.store.session(forked)["model"] == "smart-model"
+
+        async def refused(*args, **kwargs):
+            raise RuntimeError("no")
+
+        # Its fork failing: a brief, where new workers run, with none of its Copilot model.
+        harness.client.fork_session = refused
+        moved = (await handed_over(ours))["session_id"]
+        assert runtime.agent(moved) == "codex" and runtime.forks.origin(moved)["id"] == ours
+        assert harness.store.session(moved)["model"] == ""
     finally:
         await runtime.stop()
 

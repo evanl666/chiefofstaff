@@ -499,7 +499,7 @@ async def test_a_task_runs_on_the_agent_the_owner_named(tmp_path, codex_on_path)
         assert listed["agents"] == {
             "new_workers": "copilot",
             "models": {"codex": ["gpt-test", "gpt-mini"]},
-            "available": ["codex"],
+            "available": ["copilot", "codex"],
         }
     finally:
         await runtime.stop()

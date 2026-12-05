@@ -448,7 +448,8 @@ to a second worker for “…”*. Work you ask for in parallel goes
 to a second worker at once, busy or not, and a new worker you ask for on a known subject can
 start from that conversation too. With every slot taken, or when only that worker can do it (its
 branch or PR, or you asked for it), the task waits. On Codex or Claude Code (not forked yet), or
-when a fork fails, the second worker gets a brief instead: tasks, findings, folders and files.
+when a fork fails, the second worker gets a brief instead (tasks, findings, folders and files) and
+runs where any new worker would, or on the agent you named.
 Always on since 0.1.65 (its switch is gone; `fork_busy` stays `true` in the saved settings for an
 earlier version).
 
