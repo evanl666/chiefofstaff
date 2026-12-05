@@ -46,7 +46,8 @@ jobs:
   test:
     name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # macOS runners take 55–62 minutes for the whole suite.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
