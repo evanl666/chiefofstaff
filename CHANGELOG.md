@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.70 (2026-12-05)
+
+- **Usage says how much of your Claude plan is used.** *Plans now* said of Claude *Doesn't say
+  how much of its plan is used: new work moves on only at its limit*: Chief of Staff heard
+  Claude's figures only when a worker came close to a limit. It now reads them from Claude Code's
+  own `/usage`, without a model call, even with no Claude work running. Usage shows the 5-hour
+  and weekly limits and when each resets, and a model's own weekly limit once it is 80% used. New
+  work moves to the next agent once Claude's plan is 90% used (or the point you set), as it does
+  for Codex, and Home says so once. Claude on an API key, Amazon Bedrock or Google Cloud has no
+  plan limits, and its row says so.
+- **Usage shows only the numbers you need.** For a range, Usage listed the credits, the premium
+  requests recorded and those from older calls, model calls and compactions, four kinds of
+  tokens, the average context and a note on credits, then five tables and each other agent's
+  tokens by model. It now shows each agent's plan as before, then the range's Copilot credits
+  with its premium requests, Pull requests' spend, and one line of each other agent's tokens;
+  then one table, *Most used*: the ten tasks that used the most, and what no task used. Hover the
+  credits to see what a credit is. An agent that gives no figures says *No usage figures yet.*
+
 ## 0.1.69 (2026-12-05)
 
 - **A message sent while Copilot is signed out comes back to you instead of getting lost.** With
