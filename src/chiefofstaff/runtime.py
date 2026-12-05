@@ -41,6 +41,7 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import time as wall_time
 from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
@@ -957,6 +958,9 @@ class Runtime:
         # its newest sign-in read (when, how: signed_in_seen), each by Claude's own clock.
         self.billing: dict[str, dict[str, float]] = {}
         self.signed_seen: dict[str, tuple[float, str]] = {}
+        # When each agent's sign-in and readiness were last seen, as its status says them
+        # (seen_since): what was seen before that stands for nothing (QA's RC4-1).
+        self.signin_at: dict[str, float] = {}
         # The agents seen able to run since they last could not (agent_up: what waited on one
         # goes on), and the words a worker's turn last lost its agent's sign-in with.
         self.ready_seen: set[str] = set()
@@ -2255,9 +2259,10 @@ class Runtime:
                 )
             entry.backend = backend
             entry.offline = False
-            if isinstance(at := getattr(backend, "auth_at", None), float) and math.isfinite(at):
-                # Its sign-in as it started: how it is billed now.
-                self.signed_in_seen(agent, at, str(getattr(backend, "account", "") or ""))
+            if callable(seen := getattr(backend, "sign_in", None)) and isinstance(
+                facts := seen(), dict
+            ):
+                self.start_seen(agent, facts)  # Its sign-in as it started: how it runs now.
             entry.watch = asyncio.ensure_future(self.watch_agent(agent, backend, entry.connections))
             try:
                 await self.end_epochs(agent, backend)
@@ -3022,6 +3027,7 @@ class Runtime:
     def agent_start_failed(self, agent: str, error: BaseException) -> str:
         why = f"{agents.display(agent)} could not start: {describe(error)}"
         if agent != COPILOT_AGENT:
+            self.seen_since(agent, wall_time())
             self.agent_failed[agent] = why
             self.agent_down(agent)
         return why
@@ -3571,6 +3577,7 @@ class Runtime:
             await self.recheck_agent(agent)
         except Exception as exc:
             why = f"{agents.display(agent)} could not start: {describe(exc)}"
+            self.seen_since(agent, wall_time())
             self.agent_failed[agent] = why  # Said to the Router (agent_unavailable).
             self.agent_down(agent)
             return why
@@ -5938,12 +5945,13 @@ class Runtime:
             self.store.update_message_meta(message["id"], {**meta, **change})
             self.bus.publish("message", {**self.store.message(message["id"]), "amended": True})
 
-    async def resume_held(self, name: str, held: frozenset[str] = agents.HELD):
+    async def resume_held(self, name: str, held: frozenset[str] = agents.HELD, because: str = ""):
         """An agent that can run now (signed in, installed): each card of work it held for that
         (agent_refused_card) goes on by itself on it, once, after RESUME_SECONDS in which the
         owner can Cancel ("Resuming…"); a receipt says so, and it is listed under Handled for
-        you. One the owner answered, kept for them to start (Cancel), or held for another
-        reason is left as it is."""
+        you, saying why (`because`, where not what it was held for: plan_gone). One the owner
+        answered, kept for them to start (Cancel), or held for another reason is left as it
+        is."""
         armed = False
         for key, raw in self.store.items("agentrefusal:").items():
             try:
@@ -5959,7 +5967,8 @@ class Runtime:
                 continue
             until = time.time() + RESUME_SECONDS
             self.resuming.add(key)
-            self.store.set(f"agentrefusal:{key}", json.dumps(found | {"resuming": until}))
+            why = {"because": because} if because else {}
+            self.store.set(f"agentrefusal:{key}", json.dumps(found | {"resuming": until} | why))
             self.refusal_said(found, {"resuming": until})
             self.background(self.resume_later(key, until))
             armed = True
@@ -5976,7 +5985,9 @@ class Runtime:
                 found = json.loads(raw)
                 if found.get("resuming") != until:
                     return  # Cancelled meanwhile.
-                await self.resume_refused(key, found, after=RESUMED[found.get("status", "")])
+                because = found.get("because")
+                after = f"resumed, as {because}" if because else RESUMED[found.get("status", "")]
+                await self.resume_refused(key, found, after=after)
         finally:
             self.resuming.discard(key)
 
@@ -6037,9 +6048,10 @@ class Runtime:
             agents.UNCHECKED: "once Chief of Staff's check of it ran",
         }.get(found.get("status", ""), "once installed")
         did = f"Gave “{title}” your message" if found.get("worker") else f"Started “{title}”"
+        because = found.get("because")
         self.handled.record(
             "resumed",
-            f"{did} on {name} {once}",
+            f"{did}: {because}" if because else f"{did} on {name} {once}",
             session_id=made.get("session_id", ""),
             ref=key,
         )
@@ -6456,7 +6468,7 @@ class Runtime:
         RC3-1: a plan's 94% still moved new work on, its limit used up still held work): that
         reset is no longer waited for, and what it held (`held`: its limit was) goes on as at
         that reset (limit_over: work held for it; its tasks paused for it,
-        TaskActions.go_on_now). Its row says why (plan_note)."""
+        TaskActions.go_on_now), saying why (billed_now). Its row says why (plan_note)."""
         if agent in self.plan_seen:
             self.plan_seen[agent] = [
                 g for g in self.plan_seen[agent] if g.get("at", float("-inf")) > at
@@ -6468,9 +6480,20 @@ class Runtime:
             held = held or bool(agents.limit_status(kept, agent))
         if (waiting := self.limit_waits.pop(agent, None)) and not waiting.done():
             waiting.cancel()
+        because = self.billed_now(agent)  # (Not its limit's reset: QA's RC4-2.)
         if held or self.held_for_limit(agent):
-            self.background(self.limit_over(agent))
-        self.task_actions.go_on_now(agent)
+            self.background(self.limit_over(agent, because))
+        self.task_actions.go_on_now(agent, because)
+
+    def billed_now(self, agent: str) -> str:
+        """Why what an agent's plan limit held goes on before that limit's reset, as it says
+        so: billed otherwise now, by what where its newest sign-in read says ("Claude is billed
+        by your API key now")."""
+        payer = agents.BILLED_BY.get(self.signed_seen.get(agent, (0.0, ""))[1])
+        name = agents.display(agent)
+        return (
+            f"{name} is billed by {payer} now" if payer else f"{name} isn't billed by its plan now"
+        )
 
     def held_for_limit(self, agent: str) -> bool:
         """Whether work the owner named the agent for waits for its plan's limit to reset
@@ -6624,14 +6647,15 @@ class Runtime:
             logger.info("Could not read %s's plan limits.", agent, exc_info=True)
             return None
 
-    async def limit_over(self, agent: str):
-        """An agent's plan limit reset: the page says it can run, and the work held for it
-        (agent_refused_card) goes on, once, as after a sign-in (resume_held)."""
+    async def limit_over(self, agent: str, because: str = ""):
+        """An agent's plan limit reset (or, `because`, holds no more: plan_gone): the page says
+        it can run, and the work held for it (agent_refused_card) goes on, once, as after a
+        sign-in (resume_held), saying why."""
         found = agents.live_limit(self.store, agent)
         if agents.blocked(found):
             self.store.set(f"agentlimit:{agent}", json.dumps(found | {"status": "allowed"}))
         self.publish_state()
-        await self.resume_held(agent, frozenset({agents.LIMITED}))
+        await self.resume_held(agent, frozenset({agents.LIMITED}), because)
 
     def continue_checks(self, row: dict, agent: str):
         """Why a worker cannot continue on that agent now (raises), as Continue with… asks."""
@@ -7366,6 +7390,7 @@ class Runtime:
             entry["problem"] = f"Not found on this computer: install {agents.INSTALL[name]}."
             return entry
         connection = self.agents.get(name)
+        began = wall_time()
         try:
             if connection and connection.backend:
                 facts = await connection.backend.about()  # type: ignore[attr-defined]
@@ -7373,7 +7398,8 @@ class Runtime:
                 facts = await agents.look(name, self.agent_folder(name))
         except Exception as exc:
             entry["problem"] = describe(exc)
-            self.glanced[name] = (time.monotonic(), entry["problem"])
+            if self.seen_since(name, began):
+                self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
         self.seen_ready(name, facts)
         models = [described(model) for model in facts["models"]]
@@ -7733,9 +7759,12 @@ class Runtime:
         # On first use Claude's own sign-in comes before the optional SDK, including when
         # checking whether sign-in just finished. Only a full check can mark workers ready.
         cli_only = name == "claude" and self.first_run() and bool(self.claude_setup.refused())
+        began = wall_time()
         try:
             facts = await agents.glance(name, self.agent_folder(name), sdk=not cli_only)
         except Exception as exc:
+            if not self.seen_since(name, began):
+                raise  # (Seen otherwise since it began: that stands.)
             said = describe(exc)
             self.glanced[name] = (time.monotonic(), said)
             if agents.status_of(name, said).get("update"):
@@ -7797,8 +7826,13 @@ class Runtime:
         return ""
 
     def seen_ready(self, name: str, facts: dict):
-        """An agent's glance or look found it signed in: its status, and a start that failed
-        for its sign-in (or as not installed) is past, as is a sign-in a turn lost."""
+        """An agent's glance or look found it signed in (or its start, or a process started to
+        read its plan): its status, and a start that failed for its sign-in (or as not
+        installed) is past, as is a sign-in a turn lost. Seen before what was seen of it since
+        (`seen_at`: when it looked), it stands for nothing (seen_since)."""
+        at = facts.get("seen_at")
+        if isinstance(at, int | float) and math.isfinite(at) and not self.seen_since(name, at):
+            return
         kept = {key: facts[key] for key in ("expires", "key_env") if facts.get(key)}
         self.glanced[name] = (
             time.monotonic(),
@@ -7811,9 +7845,37 @@ class Runtime:
         ):
             self.agent_failed.pop(name, None)
         self.lost_sign_in.pop(name, None)
-        if isinstance(at := facts.get("seen_at"), int | float) and math.isfinite(at):
+        if isinstance(at, int | float) and math.isfinite(at):
             self.signed_in_seen(name, float(at), str(facts.get("account") or ""))
         self.agent_up(name)
+
+    def start_seen(self, name: str, facts: dict):
+        """An agent's sign-in as its start read it (`facts`, seen_ready's): what its status
+        says of it, and of how it is billed, unless seen otherwise since (seen_since); what a
+        start that ran does besides is its starter's (worker_agent_why's agent_up)."""
+        at = facts.get("seen_at")
+        if (
+            not isinstance(at, int | float)
+            or not math.isfinite(at)
+            or not self.seen_since(name, at)
+        ):
+            return
+        kept = {key: facts[key] for key in ("expires", "key_env") if facts.get(key)}
+        account = str(facts.get("account") or "")
+        version = facts.get("version", "")
+        self.glanced[name] = (time.monotonic(), {"version": version, "account": account, **kept})
+        self.signed_in_seen(name, float(at), account)
+
+    def seen_since(self, name: str, at: float) -> bool:
+        """Whether what was seen of an agent's sign-in and readiness at `at` (when it looked, by
+        the clock Claude's facts are dated with: a glance, a look, a start, a process started to
+        read its plan; a start that failed, a turn that lost its sign-in) is as new as what was
+        seen since: then it is the newest. QA's RC4-1: a read's, begun before a look saw Claude
+        billed by a key (or signed out), put back its plan as who pays at Send (or Ready)."""
+        if at < self.signin_at.get(name, float("-inf")):
+            return False
+        self.signin_at[name] = at
+        return True
 
     def agent_up(self, name: str):
         """An agent seen able to run (its glance or look, a start), the first time since it
@@ -7843,6 +7905,7 @@ class Runtime:
         Sign-in needed now, wherever its status shows, until a look finds it signed in."""
         if agent not in agents.NAMES or not agents.NEEDS_SIGN_IN.search(message):
             return
+        self.seen_since(agent, wall_time())
         self.lost_sign_in[agent] = message[:300]
         self.glanced[agent] = (time.monotonic(), message[:300])
         self.agent_down(agent)

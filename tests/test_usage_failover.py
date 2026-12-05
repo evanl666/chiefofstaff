@@ -966,6 +966,90 @@ async def test_new_work_waits_so_long_in_all_for_a_read_it_joined_and_tries_agai
         await runtime.stop()
 
 
+@pytest.mark.parametrize("change", ["billed-by-a-key", "signed-out", "started-on-a-key"])
+async def test_a_reads_own_sign_in_never_replaces_one_seen_since(
+    tmp_path, claude_on_path, monkeypatch, change
+):
+    """QA (0.1.70 RC4, RC4-1): Claude's plan read by a process started for it (Usage), slow to
+    answer; meanwhile Claude was billed by an API key (or signed out), as Settings saw. The
+    read's own sign-in, read as it began, then put the plan back as who pays at Send (or Claude
+    Ready, signed out). What a read saw of its sign-in, older than what a glance, a look or a
+    start saw since, stands for nothing."""
+
+    async def check(self, folder):  # Its version's check, passed (at once).
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    usage_said(time.time() + 7200, five_hour=30)
+    _, runtime = await claude_alone(tmp_path)
+    home = Path(os.environ["FAKE_CLAUDE_HOME"])
+    try:
+        assert runtime.agent_status("claude").get("pays") == "Uses your Claude plan"
+        (home / "usage-held").write_text("")
+        reading = asyncio.ensure_future(runtime.read_plans(start=True))  # Usage open.
+        await until(lambda: usage_reads(log), 30)  # Its reader asked, on the plan: held.
+        if change == "signed-out":
+            monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+            seen = {"status": agents.SIGN_IN}
+        else:
+            monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(BILLED_OTHERWISE["api-key"][0]))
+            seen = {"pays": "Uses your Anthropic API key"}
+        if change == "started-on-a-key":
+            await runtime.connect_agent("claude")  # New work, say: Claude started for it.
+        else:
+            await runtime.look_for_agent("claude")  # Settings → Agents & models, another tab.
+        status = runtime.agent_status("claude")
+        assert {key: status.get(key) for key in seen} == seen, status
+        (home / "usage-held").unlink()
+        await reading
+        status = runtime.agent_status("claude")
+        assert {key: status.get(key) for key in seen} == seen, status
+    finally:
+        await runtime.stop()
+
+
+async def test_work_a_billing_change_lets_go_on_says_why_not_a_reset(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC4, RC4-2): billed by an API key now, the work Claude's used-up plan held
+    went on, once, rightly at once; but Handled for you and the Router said it went on "once
+    its limit reset", two hours before that. It says why: how Claude is billed now. A reset
+    keeps its words (test_agent_setup's test_work_held_for_a_limit_goes_on_by_itself…)."""
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0.2)
+    monkeypatch.setattr("chiefofstaff.runtime.RESUME_SECONDS", 0.2)
+    resets = (int(time.time()) // 60 + 120) * 60
+    info = {"status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0,
+            "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    harness, runtime = await claude_alone(tmp_path)
+    try:
+        _, paused, _ = await limited(harness, runtime, "claude", "Hit the usage limit")
+        await saved(runtime, {"new_workers": "claude"})
+        held = await spawn_on(harness, runtime, title="Count the rows", instructions="Reply: 4",
+                              agent="claude")  # fmt: skip
+        assert held.error.startswith("Not started: Claude's 5-hour limit is used up"), held
+        (card,) = [m for m in harness.store.messages(harness.router_id)
+                   if m["meta"].get("agent_refused")]  # fmt: skip
+        monkeypatch.delenv("FAKE_CLAUDE_LIMIT")
+        await runtime.workers.release_idle(time.time() + 86400)
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(BILLED_OTHERWISE["api-key"][0]))
+        await runtime.glance_agent("claude")  # Billed by a key now, seen.
+        await until(lambda: len(harness.store.all("SELECT id FROM handled")) == 2, 30)
+        because = "Claude is billed by your API key now"
+        said = sorted(row["text"] for row in harness.store.all("SELECT text FROM handled"))
+        assert said == [f"Started “Count the rows”: {because}", f"“Fix it” went on: {because}"]
+        resumed = harness.store.message(card["id"])["meta"]["resumed"]
+        assert resumed == f"Resumed, as {because}"
+        router = [text for _, text in harness.kinds(harness.router_id)]
+        assert [text for text in router if "resumed" in text.lower()], router
+        assert not [text for text in router if "limit reset" in text], router
+        assert runtime.tasks.get(paused)["status"] != "waiting"
+    finally:
+        await runtime.stop()
+
+
 def readers(tmp_path) -> dict[int, str]:
     """This test's stand-in Claude session processes running now (a /usage reader among them),
     by their command lines as the process table lists them."""

@@ -918,6 +918,7 @@ async def look(command: str = "claude", folder: Path | None = None) -> dict:
     version and how it is signed in, from two short-lived commands; its models as its workers
     last listed them, else Claude's aliases); raises with why its workers cannot run (not found,
     too old, the extra missing, signed out)."""
+    seen_at = time.time()  # (When it looked: what it says of its sign-in dates from then.)
     path = shutil.which(command)
     if not path:
         raise RuntimeError(NOT_FOUND)
@@ -926,7 +927,6 @@ async def look(command: str = "claude", folder: Path | None = None) -> dict:
     version = await claude_version(path, folder)
     if why := claude_refused(version):
         raise RuntimeError(why)
-    seen_at = time.time()
     auth = await auth_status(path, folder)
     if not auth.get("loggedIn"):
         raise RuntimeError(NOT_SIGNED_IN)
@@ -947,6 +947,7 @@ async def glance(command: str = "claude", folder: Path | None = None, sdk: bool 
     signed in (`claude auth status`, only where Claude was set up: set_up); raises with why its
     workers cannot run (`sdk` False: but for its Agent SDK, which Chief of Staff sets up
     itself). Nothing else: its models and its check's key are Settings' look's."""
+    seen_at = time.time()  # (When it looked: what it says of its sign-in dates from then.)
     path = shutil.which(command)
     if not path:
         raise RuntimeError(NOT_FOUND)
@@ -955,7 +956,6 @@ async def glance(command: str = "claude", folder: Path | None = None, sdk: bool 
     version = await claude_version(path, folder)
     if why := claude_refused(version):
         raise RuntimeError(why)
-    seen_at = time.time()
     auth = await auth_status(path, folder)
     if not auth.get("loggedIn"):
         raise RuntimeError(NOT_SIGNED_IN)
@@ -3883,6 +3883,7 @@ class ClaudeAgent:
         checked once now: a Claude that cannot run says why here."""
         if why := sdk_refused():
             raise RuntimeError(why)
+        began = time.time()
         path = shutil.which(self.command)
         if not path:
             raise RuntimeError(f"Claude Code '{self.command}' not found. Install it and sign in.")
@@ -3890,7 +3891,7 @@ class ClaudeAgent:
         self.cli_version = await claude_version(path, self.folder)
         if why := claude_refused(self.cli_version):
             raise RuntimeError(why)
-        self.auth_at = time.time()
+        self.auth_at = began
         self.auth = await auth_status(path, self.folder)
         if not self.auth.get("loggedIn"):
             raise RuntimeError(NOT_SIGNED_IN)
@@ -3985,6 +3986,11 @@ class ClaudeAgent:
     def account(self) -> str:
         """How it is signed in, as its start found it (agents.SIGNED_IN's kinds)."""
         return sign_in_facts(self.auth)["account"] if self.auth else ""
+
+    def sign_in(self) -> dict:
+        """Its version and sign-in as its start read them, and when (`seen_at`): what a look
+        says of them (Runtime.seen_ready)."""
+        return {"version": self.cli_version, **sign_in_facts(self.auth), "seen_at": self.auth_at}
 
     async def list_models(self) -> list[Any]:
         return list(LISTED.get(self.cli_version) or alias_models())

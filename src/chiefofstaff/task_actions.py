@@ -4618,6 +4618,7 @@ class TaskActions:
             and self.store.get(f"stopped:{task_id}") == agents.PLAN_STOP
         ):
             self.store.delete(f"goonat:{task_id}")
+            self.store.delete(f"goonwhy:{task_id}")
             return
         agent = self.runtime.agent(task["session_id"])
         fresh = await self.runtime.read_limit(agent)
@@ -4629,6 +4630,7 @@ class TaskActions:
             self.arm_go_on(task_id, later["resets_at"])
             self.publish(self.tasks.get(task_id))
             return
+        because = self.going_on_why(task_id, at)
         try:
             await self.follow_up(task_id, "Go on where you stopped.")
         except Exception:
@@ -4639,7 +4641,9 @@ class TaskActions:
             return
         self.runtime.handled.record(
             "resumed",
-            f"“{task['title']}” went on on {agents.display(agent)} once its limit reset",
+            f"“{task['title']}” went on: {because}"
+            if because
+            else f"“{task['title']}” went on on {agents.display(agent)} once its limit reset",
             session_id=task["session_id"],
             ref=task_id,
         )
@@ -4651,10 +4655,10 @@ class TaskActions:
             with suppress(ValueError):
                 self.arm_go_on(task_id, int(value))
 
-    def go_on_now(self, agent: str):
+    def go_on_now(self, agent: str, because: str):
         """An agent's plan no longer limits it (billed otherwise now: Runtime.plan_gone): each
         task of its paused for that limit, to go on once it reset (go_on_at), goes on now, as
-        then (going_on_at)."""
+        then (going_on_at), saying why (`because`, kept with it: not its limit's reset)."""
         now = int(time.time())
         for task_id, value in self.store.items("goonat:").items():
             task = self.tasks.find(task_id)
@@ -4662,9 +4666,19 @@ class TaskActions:
                 continue  # (To go on now already.)
             if not task or self.runtime.agent(task["session_id"]) != agent:
                 continue
+            self.store.set(f"goonwhy:{task_id}", json.dumps({"at": now, "why": because}))
             self.store.set(f"goonat:{task_id}", str(now))
             self.arm_go_on(task_id, now)
             self.publish(self.tasks.get(task_id))
+
+    def going_on_why(self, task_id: str, at: int) -> str:
+        """Why a task goes on at `at`, where it is not its limit's reset (go_on_now), once."""
+        try:
+            kept = json.loads(self.store.get(f"goonwhy:{task_id}") or "{}")
+        except ValueError:
+            kept = {}
+        self.store.delete(f"goonwhy:{task_id}")
+        return str(kept.get("why") or "") if kept.get("at") == at else ""
 
     async def follow_up(
         self,
@@ -4699,6 +4713,7 @@ class TaskActions:
         # its schedules (Claude's) fire again.
         if self.store.get(f"goonat:{task_id}"):
             self.store.delete(f"goonat:{task_id}")
+            self.store.delete(f"goonwhy:{task_id}")
             self.stop_going_on(task_id)
         self.runtime.release_schedules(task["session_id"])
         if task["status"] == "cancelled" and not resume:

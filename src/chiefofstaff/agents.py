@@ -642,12 +642,19 @@ WINDOWS = {
 # weighs where new work goes all the same.
 MODEL_WINDOWS = frozenset({WINDOWS["seven_day_opus"], WINDOWS["seven_day_sonnet"]})
 SHOWN_FROM = 80
-# Why an agent says no plan's use, by how it is signed in: billed otherwise than by a plan.
+# Why an agent says no plan's use, by how it is signed in: billed otherwise than by a plan;
+# and what bills it then, as what its plan's limit held, going on, says (Runtime.billed_now).
 NO_PLAN = {
     "apiKey": "Billed by API key: no plan limits.",
     "amazonBedrock": "Billed by Amazon Bedrock: no plan limits.",
     "gcp": "Billed by Google Cloud: no plan limits.",
     "foundry": "Billed by Foundry: no plan limits.",
+}
+BILLED_BY = {
+    "apiKey": "your API key",
+    "amazonBedrock": "Amazon Bedrock",
+    "gcp": "Google Cloud",
+    "foundry": "Foundry",
 }
 
 
