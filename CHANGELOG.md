@@ -14,9 +14,22 @@
   requests recorded and those from older calls, model calls and compactions, four kinds of
   tokens, the average context and a note on credits, then five tables and each other agent's
   tokens by model. It now shows each agent's plan as before, then the range's Copilot credits
-  with its premium requests, Pull requests' spend, and one line of each other agent's tokens;
-  then one table, *Most used*: the ten tasks that used the most, and what no task used. Hover the
-  credits to see what a credit is. An agent that gives no figures says *No usage figures yet.*
+  with its premium requests, Pull requests' spend, and one line with each other agent's tokens
+  (*up to* its most where it gave a range, and for how many workers it isn't known); then one
+  table, *Most used*: the ten tasks that used the most, and what no task used. *What's a
+  credit?* beside the total explains credits. An agent that gives no figures says *No usage
+  figures yet.*
+- **Usage shows the range you picked.** When an earlier range's figures arrived after you picked
+  another, Usage showed them under the new one. *Custom…* kept the previous figures until you
+  picked dates, and *Pull requests, on their own: … today* showed under past ranges. Now only the
+  range picked last is shown, *Custom…* asks for dates, and the Pull requests line appears only
+  for a range that includes today.
+- **Usage counts each task's last step.** A worker's last model call after it reported (its
+  closing words) counted under *No task · Workers between tasks*, so *Most used* showed each
+  task about half a credit under what it cost; it now counts for its task.
+- **A refused message is no longer said to be kept.** With another agent installed but turned
+  off and Copilot signed out, a message to the Router came back to your box, yet the Router's
+  chat said *What it is sent is kept until then*; that line no longer appears.
 
 ## 0.1.69 (2026-12-05)
 
