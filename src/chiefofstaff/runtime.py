@@ -8396,6 +8396,11 @@ class Runtime:
                 # Copilot keeps a session only once it has had a message: until then it cannot
                 # be resumed after a restart, and is created again instead.
                 self.store.set(f"fresh:{copilot_id}", "1")
+            else:
+                # Another agent's alike (Claude 2.1.335 keeps none before its first message),
+                # under a key of its own: an earlier version would make a Copilot session in
+                # place of one marked `fresh:` (made).
+                self.store.set(f"agentfresh:{copilot_id}", "1")
         else:
             if agent == COPILOT_AGENT and self.store.get(f"toolarge:{copilot_id}"):
                 # Its resume killed Copilot's connection: never tried again (too_large).
@@ -8419,16 +8424,21 @@ class Runtime:
                     ) from None
                 if agent == COPILOT_AGENT and compat.mismatch(exc):
                     return await self.continue_fresh(row, copilot_id, exc)
-                # A worker's conversation its agent never kept (never_made): made afresh. Not a
-                # role's (Router, Watchdog, Slack: renewed with a handover, role_session).
+                # A conversation its agent never kept (never_made): a worker's made afresh. One
+                # never sent a message (`agentfresh:`; or its handover still waits, as for one an
+                # earlier version made) is made again as it was, unsaid: nothing of it was lost.
+                # A role's that had messages is renewed with a handover, said (role_session).
+                kept_none = bool(getattr(exc, "never_made", False))
                 born = self.store.get(f"born:{row['id']}")
-                never = (
-                    bool(getattr(exc, "never_made", False))
-                    and row["role"] == WORKER
-                    and born is not None
+                never = kept_none and row["role"] == WORKER and born is not None
+                unsent = kept_none and bool(
+                    self.store.get(f"agentfresh:{copilot_id}")
+                    or self.store.get(f"preamble:{row['id']}")
                 )
-                if not never and not self.store.get(f"fresh:{copilot_id}"):
+                if not never and not unsent and not self.store.get(f"fresh:{copilot_id}"):
                     raise
+                if unsent and not never:
+                    logger.info("%s had no conversation yet: made again as it was.", row["id"])
                 session = await self.without_unsupported_effort(
                     row,
                     options | trusted,

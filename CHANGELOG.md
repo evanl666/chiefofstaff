@@ -7,6 +7,14 @@
   how you write…* were cut short. The column now grows with the window, up to 960 px from 1680
   px wide, and more of each line shows. Workers' chats, the message box and a team's page grow
   with it. At 1440 px wide and below, and on a phone, nothing changes.
+- **A Router on Claude you haven't written to yet goes on quietly after a restart.** Claude
+  Code saves a conversation only once it gets its first message. When Chief of Staff restarted
+  before that (after you moved the Router to Claude, say), Home said *The Router's Claude session
+  could not be resumed (… it has no conversation …): a fresh one took over, with a summary of
+  what it knew*, and each restart put another unused session in its place and said it again.
+  Nothing was lost: the Router now goes on in the same session without a notice, and your first
+  message brings it what it was to know. The Watchdog and the Slack session on Claude do the
+  same. A Router whose Claude conversation is gone after it had turns still says so.
 
 ## 0.1.68 (2026-12-04)
 

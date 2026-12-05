@@ -1065,6 +1065,7 @@ class Delivery:
             self.store.set("teamdigest:upto", str(digest_upto))
         self.store.delete(f"sending:{session_id}")
         self.store.delete(f"fresh:{self.runtime.copilot_id(session_id)}")
+        self.store.delete(f"agentfresh:{self.runtime.copilot_id(session_id)}")
         if preamble:
             self.store.delete(f"preamble:{session_id}")
         if self.store.get(f"undelivered:{session_id}"):

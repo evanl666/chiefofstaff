@@ -2218,14 +2218,28 @@ def given_claude(log: Path, text: str) -> int:
     return found
 
 
-async def test_a_role_on_claude_killed_before_its_first_message_is_renewed_given_only_what_is_new(
+def handovers(log: Path) -> list[str]:
+    """Each handover Claude (any process of it) was given."""
+    if not log.exists():
+        return []
+    found = []
+    for line in log.read_text().splitlines():
+        content = (json.loads(line).get("message") or {}).get("content") or ""
+        if not isinstance(content, str):
+            content = " ".join(str(part.get("text") or "") for part in content)
+        found += HANDOVER.findall(content)
+    return found
+
+
+async def test_a_role_on_claude_killed_before_its_first_message_goes_on_given_only_what_is_new(
     tmp_path, claude_on_path, monkeypatch
 ):
     """Code review of RA-1: the Router moved to Claude (a fresh conversation there), its process
     killed before its first message reached it; the owner's next message then gave Claude every
     message the Router ever had ("OLD-REQUEST…", handled on Copilot long before). A role switches
-    conversations and keeps what the earlier ones had: one Claude never kept is renewed (a fresh
-    one, with its handover), as before, given only what is new."""
+    conversations and keeps what the earlier ones had: one Claude never kept, never sent a
+    message, goes on as it was (0.1.69: unsaid, nothing of it was lost), given only what is new
+    and the handover of its move."""
     log = tmp_path / "claude-log.jsonl"
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
     monkeypatch.setenv("FAKE_CLAUDE_SAVES_LATE", "1")
@@ -2247,7 +2261,109 @@ async def test_a_role_on_claude_killed_before_its_first_message_is_renewed_given
         await until(lambda: ("assistant", "fresh") in harness.kinds(router), 60)
         assert given_claude(log, "Hello NEW") == 1
         assert given_claude(log, "OLD-REQUEST-ALREADY-HANDLED") == 0
-        assert any("a fresh one took over" in text for _, text in harness.kinds(router))
+        (handover,) = handovers(log)
+        assert "earlier Router session on Copilot" in handover
+        assert not any("could not be resumed" in text for _, text in harness.kinds(router))
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("made_by", ["this-version", "0.1.68"])
+async def test_the_router_on_claude_not_written_to_yet_goes_on_unsaid_across_restarts(
+    tmp_path, claude_on_path, monkeypatch, made_by
+):
+    """The owner's (0.1.68): the Router moved to Claude, and Chief of Staff restarted twice (an
+    update) before they wrote to it: each restart said "The Router's Claude session could not be
+    resumed (… it has no conversation …): a fresh one took over, with a summary of what it
+    knew", and put another one, as unused, in its place. Claude keeps a conversation only from
+    its first message (2.1.335: none of one let go of before it), so nothing was lost: it goes
+    on as it was, unsaid, and its first message brings what the move gave it to know; also one
+    0.1.68 made (no `agentfresh:`, its handover still waiting). One that had turns and lost
+    them still says so."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_SAVES_LATE", "1")
+    harness, runtime = await started(tmp_path)
+    router = harness.router_id
+    try:
+        await runtime.owner_send(router, "Remember: the launch is on FRIDAY-42.")
+        harness.session(router).emit("session.idle")
+        await settle(runtime)
+        await saved(runtime, {"claude": {"enabled": True}, "roles": {"router": "claude"}})
+        assert runtime.agent(router) == "claude"
+        conversation = runtime.copilot_id(router)
+        assert harness.store.get(f"agentfresh:{conversation}")
+        if made_by == "0.1.68":
+            harness.store.delete(f"agentfresh:{conversation}")
+    finally:
+        await runtime.stop()
+
+    def renewed(harness) -> list[str]:
+        return [text for kind, text in harness.kinds(router) if "could not be resumed" in text]
+
+    async def restarted():
+        harness = Harness(tmp_path / "data")
+        runtime = await harness.connect()
+        await until(lambda: runtime.states.handle(router) is not None, 30)
+        return harness, runtime
+
+    for _ in range(2):
+        harness, runtime = await restarted()
+        try:
+            assert not renewed(harness)
+            assert runtime.copilot_id(router) == conversation, "the same, never replaced"
+        finally:
+            await runtime.stop()
+    harness, runtime = await restarted()
+    try:
+        await runtime.owner_send(router, "Hello: reply with just: here")
+        await until(lambda: ("assistant", "here") in harness.kinds(router), 60)
+        (handover,) = handovers(log)
+        assert "earlier Router session on Copilot" in handover and "FRIDAY-42" in handover
+        assert not renewed(harness) and runtime.copilot_id(router) == conversation
+    finally:
+        await runtime.stop()
+    # Written to: resumed as it is.
+    harness, runtime = await restarted()
+    try:
+        assert not renewed(harness) and runtime.copilot_id(router) == conversation
+    finally:
+        await runtime.stop()
+    # Its conversation lost (gone from Claude): a fresh one, with a summary, said.
+    (Path(os.environ["FAKE_CLAUDE_HOME"]) / "sessions" / f"{conversation}.json").unlink()
+    harness, runtime = await restarted()
+    try:
+        assert renewed(harness) == [
+            "The Router's Claude session could not be resumed (Claude Code could not start this "
+            f"worker: it has no conversation {conversation}): a fresh one took over, with a "
+            "summary of what it knew."
+        ]
+        assert runtime.copilot_id(router) != conversation
+    finally:
+        await runtime.stop()
+
+
+async def test_the_watchdog_on_claude_not_used_yet_goes_on_unsaid_after_a_restart(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """As the Router's (above), a role that never has a handover: the Watchdog put on Claude and
+    not used before a restart goes on as it was, not renewed."""
+    monkeypatch.setenv("FAKE_CLAUDE_SAVES_LATE", "1")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}, "roles": {"watchdog": "claude"}})
+        watchdog = await runtime.watchdog.session_id()
+        assert runtime.agent(watchdog) == "claude"
+        conversation = runtime.copilot_id(watchdog)
+        assert not harness.store.get(f"preamble:{watchdog}")
+    finally:
+        await runtime.stop()
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await runtime.session_for(watchdog)
+        assert runtime.copilot_id(watchdog) == conversation
+        assert not [text for _, text in harness.kinds(watchdog) if "could not be resumed" in text]
     finally:
         await runtime.stop()
 

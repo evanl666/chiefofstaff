@@ -1632,7 +1632,9 @@ class Fake:
                 process.kill()
         for task in list(self.background.values()):
             await kill_group(task["process"].pid)
-        self.save()
+        written = self.state["transcript"] or self.flags.get("resume")
+        if written or not os.environ.get("FAKE_CLAUDE_SAVES_LATE"):
+            self.save()  # (SAVES_LATE: one never given a message ends unwritten, as 2.1.335's.)
         os._exit(0)
 
 
