@@ -273,7 +273,9 @@ summary { min-height: 28px; }
 
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #body { flex: 1; display: flex; min-height: 0; }
-#conversation { --chat-width: 760px; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The column a chat is read in: 760px, growing on a large window to 960px from 1680px wide,
+   where Home still has that room beside Needs you. */
+#conversation { --chat-width: clamp(760px, 100vw - 720px, 960px); flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #main:has(#session-menu:not([hidden])) #conversation[data-width="wide"] { --chat-width: 1120px; }
 #main:has(#session-menu:not([hidden])) #conversation[data-width="full"] { --chat-width: 100%; }
 
@@ -1591,7 +1593,7 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
 #session-meta > .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; vertical-align: 0; }
 #session-meta .tp-meta { display: inline-flex; align-items: center; white-space: pre; font-variant-numeric: tabular-nums; }
 #session-meta .tp-meta .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; }
-.team-page { display: grid; gap: 14px; width: 100%; max-width: 920px; margin: 0 auto; min-width: 0; padding-top: 4px; }
+.team-page { display: grid; gap: 14px; width: 100%; max-width: var(--chat-width); margin: 0 auto; min-width: 0; padding-top: 4px; }
 .tv2-why { display: flex; align-items: center; gap: 8px; min-width: 0; margin: -8px 0 -4px; font-size: var(--small); color: var(--muted); }
 .tv2-why .why-label { flex: none; }
 .tv2-why .quote { min-width: 0; min-height: 28px; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; color: var(--soft); font-weight: 400; text-align: left; }

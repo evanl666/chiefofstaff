@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.69 (unreleased)
+
+- **Chats are wider on a large window.** On a window about 1680 px wide, Home's chat stayed a
+  760 px column between wide empty margins, and lines such as *Disk space is low…* and *Learned
+  how you write…* were cut short. The column now grows with the window, up to 960 px from 1680
+  px wide, and more of each line shows. Workers' chats, the message box and a team's page grow
+  with it. At 1440 px wide and below, and on a phone, nothing changes.
+
 ## 0.1.68 (2026-12-04)
 
 - **The Router's answer shows when it also starts a worker.** Asked in one message for an answer

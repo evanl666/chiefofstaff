@@ -93,9 +93,9 @@ A diamond on each worker's sidebar row shows its agent (purple Copilot, green Co
 Claude); its line in your chat has a chip.
 
 For a wider chat, open **⋯ → Conversation width** on Home or in a worker. Choose **Wide** or
-**Fill available space**; **Reading width** restores the original column. The choice stays in
-this browser. On a wide screen you can also drag the border beside *Needs you* to give Home's
-conversation more room.
+**Fill available space**; **Reading width** restores the original column, which widens on a
+large window. The choice stays in this browser. On a wide screen you can also drag the border
+beside *Needs you* to give Home's conversation more room.
 
 ### Needs you
 

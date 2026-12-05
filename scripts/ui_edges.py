@@ -6776,7 +6776,7 @@ async def main():
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table, round_copilot_terminal,
-                          round_timeline_rhythm):  # fmt: skip
+                          round_timeline_rhythm, round_wide_column):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -6950,6 +6950,114 @@ async def round_timeline_rhythm(runtime, browser, failures: list[str]):
             if name in gaps:
                 assert under - 0.5 <= gaps[name] <= under + 8, (where, name, gaps)
         assert 12 <= gaps.get("card → card", 12) <= 18.5, (where, gaps)
+
+
+# Two lines of the owner's screenshot (0.1.68), as Chief of Staff writes them.
+WIDE_LEARNED = (
+    "Learned how you write: Answers and reports to you (v19). It applies now; 1 new habit "
+    "waits for your OK under Needs you on Home."
+)
+WIDE_RESUMED = (
+    "The Router's Claude session could not be resumed (Claude Code could not start this "
+    "worker: it has no conversation to resume in this folder): a fresh one took over, with a "
+    "summary of what it knew."
+)
+# The chat's pane, its column and composer, a team's page in it, and how far anything runs
+# past the page or sideways in the chat.
+WIDE_BOXES = """() => {
+  const width = (selector) => document.querySelector(selector)?.getBoundingClientRect().width;
+  const scroller = document.querySelector("#scroller");
+  return {
+    pane: width("#conversation"), column: width("#timeline"), composer: width("#composer"),
+    team: width("#timeline .team-page") ?? null,
+    past: Math.max(document.documentElement.scrollWidth - innerWidth,
+                   scroller.scrollWidth - scroller.clientWidth),
+  };
+}"""
+
+
+async def round_wide_column(runtime, browser, failures: list[str]):
+    """The owner's screenshot (0.1.68), a window 1677 px wide: Home's chat a 760 px column
+    between wide margins, its lines cut short (“Learned how you write: …”). The column grows
+    with a large window, to 960 px from 1680 px: Home's chat beside Needs you, a worker's chat
+    and a team's page alike, each with its composer as wide, and a line shows more of itself.
+    At 1440 and 1280 px and on a phone, as before; light and dark, nothing wider than the
+    page."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    worker = await fresh_started(runtime, "修复硅谷浮生记的学历、签证与工作连续性问题")
+    # A decision an earlier round left in force would be every new part's too: not this scene's.
+    store.execute("UPDATE decisions SET status='replaced' WHERE status='active'")
+    team = (await teams_scene.refund_team(runtime))["team"]
+    runtime.add_message(router, "notice", WIDE_LEARNED, {"settings": "you"})
+    runtime.add_message(router, "notice", WIDE_RESUMED)
+    shots = SHOTS / "wide-column"
+    shots.mkdir(parents=True, exist_ok=True)
+    found: dict[str, dict] = {}
+    for width, scheme in ((1680, "light"), (1680, "dark"), (1920, "light"), (1440, "light"),
+                          (1280, "light"), (390, "light")):  # fmt: skip
+        context = await browser.new_context(
+            viewport={"width": width, "height": 844 if width < 600 else 900}, color_scheme=scheme
+        )
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=chat]").click()
+        line = page.locator("#timeline .event", has_text="Learned how you write").last
+        await expect(line).to_be_visible(timeout=15000)
+        await line.scroll_into_view_if_needed()
+        home = await page.evaluate(WIDE_BOXES)
+        for key, said in (("learned", "Learned how you write"), ("resumed", "not be resumed")):
+            what = page.locator("#timeline .event", has_text=said).last.locator(".what")
+            home[key] = await what.evaluate("n => ({shown: n.clientWidth, whole: n.scrollWidth})")
+        await page.screenshot(path=shots / f"home-{width}-{scheme}.png")
+        await page.evaluate(
+            f"import('/static/session.js').then((m) => m.select({json.dumps(worker)}))"
+        )
+        await expect(page.locator("#worker-tabs")).to_be_visible()
+        chat = await page.evaluate(WIDE_BOXES)
+        await page.locator("#back-home").click()
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        await (await team_row(page, team)).click()
+        await expect(page.locator("#timeline .tp-brief")).to_be_visible(timeout=15000)
+        on_team = await page.evaluate(WIDE_BOXES)
+        await page.screenshot(path=shots / f"team-{width}-{scheme}.png")
+        assert not errors, errors
+        await context.close()
+        found[f"{width} {scheme}"] = {"home": home, "worker": chat, "team": on_team}
+    log(f"wide column: {json.dumps(found)}")
+    for where, views in found.items():
+        width = int(where.split()[0])
+        home, chat, on_team = views["home"], views["worker"], views["team"]
+        for name, view in views.items():
+            assert view["past"] <= 0, ("wider than the page", where, name, view)
+            # (On a phone the composer is 8 px wider than the column, as it was.)
+            if width > 760:
+                assert abs(view["composer"] - view["column"]) < 0.5, (where, name, view)
+        assert abs(on_team["team"] - on_team["column"]) < 0.5, (where, on_team)
+        if width >= 1680:
+            # Wherever the window has room for it: on Home beside Needs you too.
+            for view in views.values():
+                assert view["column"] == 960, (where, views)
+        elif width > 760:
+            # As in 0.1.68: a worker's chat 760 px; Home's, beside Needs you, its whole pane.
+            assert chat["column"] == 760, (where, chat)
+            for view in (home, on_team):
+                assert abs(view["column"] - (view["pane"] - 48)) < 0.5, (where, view)
+        else:
+            assert abs(home["column"] - (home["pane"] - 32)) < 0.5, (where, home)
+            assert abs(home["composer"] - (home["pane"] - 24)) < 0.5, (where, home)
+    # A line cut short shows all of itself now, or 200 px more.
+    for key in ("learned", "resumed"):
+        wide, narrow = found["1680 light"]["home"][key], found["1440 light"]["home"][key]
+        assert narrow["shown"] < narrow["whole"], (key, narrow)
+        assert wide["shown"] >= min(wide["whole"], narrow["shown"] + 200), (key, narrow, wide)
 
 
 async def round_first_run(runtime, browser, failures: list[str]):
