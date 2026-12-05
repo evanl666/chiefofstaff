@@ -447,6 +447,7 @@ function mostUsed(rows, untasked) {
 // it resets; close to it (80%), calmly; past the point new work moves on, where it goes; an
 // agent that gives no figures, what it says of that (its note), else that there are none yet.
 export async function showPlans() {
+  creditShown = false; // (Usage opening: what a credit is, folded again.)
   const box = $("#usage-plans");
   let plans;
   try {
@@ -514,10 +515,41 @@ export function refreshPrSpend() {
   const used = (spent.settled || 0) + (spent.reserved || 0) + (spent.started || 0);
   const text = `Pull requests, on their own: ${used.toFixed(1)} of ${spent.cap} credits today`;
   if (line) line.textContent = text;
-  else total.querySelector(".sum").after(el("span", { class: "prs-spent", text }));
+  else if (total.querySelector(".others")) total.querySelector(".others").before(el("span", { class: "prs-spent", text }));
+  else total.append(el("span", { class: "prs-spent", text }));
 }
-// What a credit is, in the tip of the range's credits.
-const CREDITS_TIP = "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. On request-based plans, each message sent to a session counts at its model's multiplier.";
+// What a credit is: folded beside the range's total until asked (a click, a tap or a key), then
+// kept while another range is shown; folded again each time Usage opens (showPlans).
+const CREDIT_WORDS = "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. On request-based plans, each message sent to a session counts at its model's multiplier.";
+let creditShown = false;
+function creditHelp() {
+  const note = el("p", { id: "usage-credit-note", class: "credit-note", text: CREDIT_WORDS, hidden: !creditShown });
+  const button = el("button", {
+    type: "button",
+    class: "link quiet credit-help",
+    text: "What's a credit?",
+    "aria-expanded": String(creditShown),
+    "aria-controls": "usage-credit-note",
+    onclick: () => {
+      creditShown = !creditShown;
+      note.hidden = !creditShown;
+      button.setAttribute("aria-expanded", String(creditShown));
+    },
+  });
+  return { button, note };
+}
+// Another agent's use in a range, in a few words: its tokens ("up to" its most where it gave a
+// range), and for how many of its workers it isn't known (one that stopped before it said); a
+// session of Chief of Staff's own among them makes them sessions.
+function agentWords(part) {
+  const most = part.models.reduce((sum, row) => sum + row.tokens, 0);
+  const least = part.models.reduce((sum, row) => sum + row.least, 0);
+  const amount = most ? `${least < most ? "up to " : ""}${tokens(most)} tokens` : "";
+  const stopped = [...new Set(part.unknown.map((row) => row.session_id))];
+  const workers = stopped.every((id) => [undefined, "worker"].includes(sessions().find((session) => session.id === id)?.role));
+  const unknown = stopped.length ? `not known for ${plural(stopped.length, workers ? "worker" : "session")}` : "";
+  return amount ? `${part.name} ${amount}${unknown ? `, ${unknown}` : ""}` : `${part.name}: ${unknown}`;
+}
 export async function showUsage(range) {
   const form = $("#usage-dialog form");
   let since;
@@ -544,15 +576,17 @@ export async function showUsage(range) {
     const requests = total.premium;
     const premium = requests > 0 ? el("span", { text: ` · ${requests.toLocaleString(undefined, { maximumSignificantDigits: 12 })} premium request${requests === 1 ? "" : "s"}` }) : "";
     const sum = total.calls
-      ? el("div", { class: "sum" }, el("strong", { text: credits(total.credits), title: CREDITS_TIP }), premium)
+      ? el("div", { class: "sum" }, el("strong", { text: credits(total.credits) }), premium)
       : copilot
       ? el("div", { class: "sum none", text: "No Copilot use in this range." })
       : null;
-    const others = agentTokens(usage);
-    const line = others.length ? el("span", { class: "others", text: others.map((part) => `${part.name} ${tokens(part.tokens)} tokens`).join(" · ") }) : null;
+    const help = sum ? creditHelp() : null;
+    // Each other agent that used any, or whose use isn't known: never "nothing" then.
+    const others = (usage.agents || []).filter((part) => part.models.some((row) => row.tokens) || part.unknown.length);
+    const line = others.length ? el("span", { class: "others", text: others.map(agentWords).join(" · ") }) : null;
     const box = $("#usage-total");
     box.toggleAttribute("data-copilot", Boolean(sum));
-    box.replaceChildren(...[sum, line].filter(Boolean));
+    box.replaceChildren(...[sum && el("div", { class: "head" }, sum, help.button), help?.note, line].filter(Boolean));
     if (!box.children.length) box.append(el("div", { class: "none", text: "Nothing used in this range." }));
     refreshPrSpend();
     $("#usage-tables").replaceChildren(...[mostUsed(usage.by_task, usage.spend.untasked)].filter(Boolean));

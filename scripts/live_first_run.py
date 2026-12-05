@@ -371,14 +371,11 @@ async def f2_fresh(root: Path, home: Path, browser):
     await page.screenshot(path=SHOTS / "f2-first-result.png")
     log(f"F2: first result in {time.monotonic() - asked:.0f}s")
     await page.locator("#usage-button").click()
-    # What a credit is, in the tip of the range's credits (0.1.70: no note under them).
-    await expect(page.locator("#usage-total .sum strong")).to_have_attribute(
-        "title",
-        re.compile(
-            r"^Credits are the cost Copilot reports across model calls\. Token-based plans use AI "
-            r"credits\."
-        ),
-    )
+    # What a credit is: folded beside the range's total until asked (0.1.70).
+    await page.get_by_role("button", name="What's a credit?").click()
+    note = page.locator("#usage-credit-note")
+    await expect(note).to_contain_text("Credits are the cost Copilot reports across model calls.")
+    await expect(note).to_contain_text("Token-based plans use AI credits.")
     await page.locator("#usage-dialog").screenshot(path=SHOTS / "f2-usage.png")
     await page.keyboard.press("Escape")
     log("F2: Usage says what a credit is")

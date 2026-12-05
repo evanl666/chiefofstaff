@@ -1355,6 +1355,11 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .usage-total strong { font-size: var(--title); font-weight: 600; font-variant-numeric: tabular-nums; }
 .usage-total span { color: var(--muted); font-size: var(--small); font-variant-numeric: tabular-nums; }
 .usage-total .none { color: var(--muted); }
+/* What a credit is: a quiet link beside the credits, its words in place under them. */
+.usage-total .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.usage-total button.credit-help { padding: 0; color: var(--soft); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.usage-total button.credit-help:not(:disabled):hover { color: var(--text); text-decoration-color: currentColor; }
+.usage-total .credit-note { margin: 0 0 4px; max-width: 64ch; color: var(--soft); font-size: var(--small); line-height: 1.5; }
 .usage-tables { display: grid; gap: 16px; }
 .usage-tables h3 { margin: 0 0 4px; font-size: var(--small); color: var(--muted); font-weight: 600; }
 .usage-tables table { width: 100%; border-collapse: collapse; font-size: var(--body); }

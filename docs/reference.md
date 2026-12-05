@@ -1986,16 +1986,17 @@ agents](#workers-on-other-coding-agents)), and its *Model* and *Effort* there.
 
 **Usage** (the chart icon, bottom left, with today's Copilot credits and other agents' tokens)
 starts with each agent's plan now ([Usage and requirements](#usage-and-requirements)), then, for
-any date range, Copilot's credits and premium requests, a line for each other agent's tokens,
-and *Most used*: the ten tasks that used the most credits (a row opens its worker) and what no
-task used (the Router, Watch for you…). Every task shows its own on Home (hover its time).
+any date range, Copilot's credits and premium requests, a line with each other agent's tokens
+(*up to* its most where it gave a range, and for how many workers it isn't known), and *Most
+used*: the ten tasks that used the most credits (a row opens its worker) and what no task used
+(the Router, Watch for you…). Every task shows its own on Home (hover its time).
 
 - A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
-  counts, and a long context or a costly model costs more (hover the range's credits). A
-  token-based Copilot plan counts AI credits. **Premium requests** apply to request-based plans:
-  one per message a session is sent, at its model's multiplier, not for calls the model makes on
-  its own after it. For example, a small fix can be 30 credits and 5 premium requests on a
-  request-based plan.
+  counts, and a long context or a costly model costs more (*What's a credit?* beside the range's
+  total says so). A token-based Copilot plan counts AI credits. **Premium requests** apply to
+  request-based plans: one per message a session is sent, at its model's multiplier, not for
+  calls the model makes on its own after it. For example, a small fix can be 30 credits and 5
+  premium requests on a request-based plan.
 - The credits include what a worker used while open in a terminal, read from Copilot's log.
 
 ## Workers on other coding agents
@@ -2284,7 +2285,7 @@ adds them on a day with some.
   in flight and by what subagents spend before they stop (on Claude, also their output since its
   last answer). Tokens are counted as each agent counts them, cached input included. If the agent
   stops mid-turn, that spend isn't known: a worker with a limit waits for *Go on* (or *Retry*);
-  without one, it is recorded as unknown, and isn't in the tokens *Usage* shows.
+  without one, it is recorded as unknown, and *Usage* says for how many workers it isn't known.
 - **Ask first:** every command, edit and MCP call asks Chief of Staff, which answers as for a
   Copilot worker, on every version whose check (on this machine, without a model, before the
   first worker) showed doing so; a version's number never refuses it. Each new build is checked

@@ -6778,7 +6778,8 @@ async def main():
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table, round_copilot_terminal,
                           round_timeline_rhythm, round_wide_column,
-                          round_usage_necessary):  # fmt: skip
+                          round_usage_necessary, round_credit_help,
+                          round_unknown_use):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -7067,7 +7068,7 @@ async def round_first_run(runtime, browser, failures: list[str]):
     that asks for it ("Open the private launch URL…") did nothing until a reload. D8: Home's
     "Where is your code?" answered with one repository went for good, the code folder unset:
     the folder it is in is offered now. NU2: with no git, Add said "Request failed (500)": what
-    is needed now. NU4: Usage says what a credit is (in its credits' tip since 0.1.70). NU13:
+    is needed now. NU4: Usage says what a credit is (a click away since 0.1.70). NU13:
     Storage counts the Copilot runtimes Chief of Staff set up."""
     import subprocess
 
@@ -7125,19 +7126,16 @@ async def round_first_run(runtime, browser, failures: list[str]):
         os.environ["PATH"] = path
         log("NU2: Add with no git says git is needed and how to get it")
 
-        # What a credit is: in the tip of the range's credits (0.1.70: no note under them).
-        store.record_usage(store.get("router_id"), "router", "smart-model", 0.4, 1, 900, 90)
+        # What a credit is: folded beside the range's total until asked (0.1.70; with no call
+        # yet too: round_credit_help).
         await page.locator("#usage-button").click()
-        await expect(page.locator("#usage-total .sum strong")).to_have_attribute(
-            "title",
-            "Credits are the cost Copilot reports across model calls. Token-based plans use AI "
-            "credits. On request-based plans, each message sent to a session counts at its "
-            "model's multiplier.",
-        )
-        await expect(page.locator("#usage-total")).not_to_contain_text("Credits are the cost")
+        note = page.locator("#usage-credit-note")
+        await expect(note).to_be_hidden()
+        await page.get_by_role("button", name="What's a credit?").click()
+        await expect(note).to_have_text(CREDIT_WORDS)
         await page.locator("#usage-dialog").screenshot(path=shots / "usage-credits-1280-light.png")
         await page.keyboard.press("Escape")
-        log("NU4: Usage says what a credit is, in the tip of its credits")
+        log("NU4: Usage says what a credit is, a click away beside its total")
 
         await page.locator("#storage-button").click()
         dialog = page.locator("#storage-dialog")
@@ -9008,7 +9006,7 @@ async def round_usage(runtime, browser, failures: list[str]):
     untasked = tables.locator("tr").last
     await expect(untasked.locator("td").first).to_have_text(re.compile(r"^No task.*Watch for you"))
     for words in DROPPED:
-        await expect(dialog).not_to_contain_text(words)
+        await expect(dialog).not_to_contain_text(words, use_inner_text=True)
     # A call kept before Copilot said what started it is no premium request.
     period = runtime.store.usage(0, 1)
     for known, earlier, line in ((0.33, 0, " · 0.33 premium requests"), (0, 0.33, "")):
@@ -9046,7 +9044,8 @@ NECESSARY_AGENTS = [
 FIGURE = re.compile(r"\d[\d,.:]*(?:%|[kM]\b)?")
 # Each node's box.
 BOXES = "nodes => nodes.map((n) => { const b = n.getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom}; })"  # noqa: E501
-# Words of what Usage no longer shows (0.1.70).
+# Words of what Usage no longer shows (0.1.70); what a credit is, only once asked (its words
+# are in the page, hidden: the text shown is what counts).
 DROPPED = (
     "recorded", "older calls", "model calls", "compact", "Tokens:", "cache", "context a call",
     "Credits are the cost", "By session", "By task", "By model", "By role", "Tasks with spend",
@@ -9054,10 +9053,13 @@ DROPPED = (
 )  # fmt: skip
 
 
-def usage_figures(session_id: str, untasked: float = 0.9, calls: bool = True):
+def usage_figures(
+    session_id: str, untasked: float = 0.9, calls: bool = True, agents=NECESSARY_AGENTS
+):
     """A page's /api/usage answered as the server's, with NECESSARY_TASKS (each `session_id`'s)
     and the rest of a range as the server says it: `untasked` credits no task used (the
-    Router's and Watch for you's); `calls` False: no Copilot call in the range."""
+    Router's and Watch for you's); `calls` False: no Copilot call in the range; `agents`:
+    other agents' parts."""
 
     async def answer(route):
         response = await route.fetch()
@@ -9073,7 +9075,7 @@ def usage_figures(session_id: str, untasked: float = 0.9, calls: bool = True):
                 "credits": untasked, "calls": 4}  # fmt: skip
         by = [{"who": "Router", "credits": untasked * 2 / 3},
               {"who": "Watch for you", "credits": untasked / 3}]  # fmt: skip
-        data["agents"] = NECESSARY_AGENTS
+        data["agents"] = agents
         data["spend"] = {
             "accepted": {"tasks": len(tasks), "credits": tasked, "each": tasked / len(tasks)},
             "in_progress": {"tasks": 0, "credits": 0},
@@ -9182,9 +9184,11 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
             f"{spent:.1f} credits · 7 premium requests"
         )
         await expect(total.locator(".others")).to_have_text(
-            "Codex 120k tokens · Claude 812k tokens"
+            "Codex up to 120k tokens, not known for 1 worker · Claude 812k tokens"
         )
-        await expect(total.locator(":scope > :not(.sum, .others, .prs-spent)")).to_have_count(0)
+        await expect(
+            total.locator(":scope > :not(.head, .credit-note, .others, .prs-spent)")
+        ).to_have_count(0)
         tables = dialog.locator("#usage-tables")
         await expect(tables.locator("h3")).to_have_text(["Most used"])
         await expect(tables.locator("table")).to_have_count(1)
@@ -9194,10 +9198,10 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
         await expect(tables.locator("td.num")).to_have_text(
             [*(f"{cost:.1f} credits" for _, cost in top), "0.9 credits"]
         )
-        wanted = [f"{spent:.1f}", "7", "120k", "812k", *(f"{c:.1f}" for _, c in top), "0.9"]
+        wanted = [f"{spent:.1f}", "7", "120k", "1", "812k", *(f"{c:.1f}" for _, c in top), "0.9"]
         assert await figures_in(dialog) == sorted(wanted), (await figures_in(dialog), wanted)
         for words in DROPPED:
-            await expect(dialog).not_to_contain_text(words)
+            await expect(dialog).not_to_contain_text(words, use_inner_text=True)
         found = await dialog.evaluate(OVERFLOWS)
         assert not found, (width, scheme, found)
         await dialog.screenshot(path=shots / f"range-{width}-{scheme}.png")
@@ -9238,16 +9242,165 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
         total = dialog.locator("#usage-total")
         await expect(total.locator(".sum")).to_have_text("No Copilot use in this range.")
         await expect(total.locator(".others")).to_have_text(
-            "Codex 120k tokens · Claude 812k tokens"
+            "Codex up to 120k tokens, not known for 1 worker · Claude 812k tokens"
         )
         await expect(dialog.locator("#usage-tables")).to_be_empty()
-        assert await figures_in(dialog) == sorted(["120k", "812k"]), await figures_in(dialog)
+        assert await figures_in(dialog) == sorted(["120k", "1", "812k"]), await figures_in(dialog)
         for words in DROPPED:
-            await expect(dialog).not_to_contain_text(words)
+            await expect(dialog).not_to_contain_text(words, use_inner_text=True)
         await dialog.screenshot(path=shots / f"no-copilot-1280-{scheme}.png")
         assert not errors, errors
         await context.close()
     log("usage: only the numbers needed; Most used, ten and what no task used; limits stacked")
+
+
+# What a credit is, as Usage says it when asked (and 0.1.69 said it always).
+CREDIT_WORDS = (
+    "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. "
+    "On request-based plans, each message sent to a session counts at its model's multiplier."
+)
+
+
+async def usage_opened(page, width: int):
+    """Usage opened as the owner does at this width (the sidebar behind ☰ on a phone)."""
+    if width <= 760:
+        await page.locator("#sidebar-toggle").click()
+    await page.locator("#usage-button").click()
+    dialog = page.locator("#usage-dialog")
+    await expect(dialog).to_be_visible()
+    return dialog
+
+
+async def round_credit_help(runtime, browser, failures: list[str]):
+    """QA of 0.1.70 RC1 (B7): what a credit is was only a tip on the range's credits, which no
+    key and no tap reaches, and nowhere before Copilot's first call (0.1.69 said it in a note
+    either way, NU4). Now a quiet "What's a credit?" beside the range's total unfolds it in
+    place by a click, a tap or a key (aria-expanded), with no call yet and with some; folded
+    until asked, kept while another range is shown, folded again each time Usage opens. 1280
+    and 390 px (by touch), light and dark (browser-shots/usage-credit/)."""
+    shots = SHOTS / "usage-credit"
+    shots.mkdir(parents=True, exist_ok=True)
+    worker = await fresh_started(runtime, "Migrate the billing exports")
+    spent = sum(cost for _, cost in NECESSARY_TASKS) + 0.9
+    states = {
+        "zero": (usage_figures(worker, calls=False, agents=[]), "No Copilot use in this range."),
+        "calls": (usage_figures(worker), f"{spent:.1f} credits · 7 premium requests"),
+    }
+    for (state, (figures, said)), width, scheme in itertools.product(
+        states.items(), (1280, 390), ("light", "dark")
+    ):
+        touch = width < 600
+        context = await browser.new_context(
+            viewport={"width": width, "height": 844 if touch else 900},
+            color_scheme=scheme, has_touch=touch, is_mobile=touch,
+        )  # fmt: skip
+        page = await context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        await page.route("**/api/usage?*", figures)
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        dialog = await usage_opened(page, width)
+        await expect(dialog.locator("#usage-total .sum")).to_have_text(said)
+        help_ = dialog.get_by_role("button", name="What's a credit?")
+        note = dialog.locator("#usage-credit-note")
+        await expect(help_).to_have_attribute("aria-expanded", "false")
+        await expect(help_).to_have_attribute("aria-controls", "usage-credit-note")
+        await expect(note).to_be_hidden()
+        await dialog.screenshot(path=shots / f"{state}-{width}-{scheme}-folded.png")
+        if touch:
+            await help_.tap()
+        else:
+            # By key: the stop after the range's last button.
+            await dialog.get_by_role("button", name="Custom…").focus()
+            await page.keyboard.press("Tab")
+            await expect(help_).to_be_focused()
+            await page.keyboard.press("Enter")
+        await expect(help_).to_have_attribute("aria-expanded", "true")
+        await expect(note).to_have_text(CREDIT_WORDS)
+        await expect(note).to_be_visible()
+        found = await dialog.evaluate(OVERFLOWS)
+        assert not found, (state, width, scheme, found)
+        await dialog.screenshot(path=shots / f"{state}-{width}-{scheme}.png")
+        # Kept while another range is shown; folded by the same control.
+        await dialog.locator('[data-range="7"]').click()
+        await expect(note).to_be_visible()
+        await expect(help_).to_have_attribute("aria-expanded", "true")
+        if touch:
+            await help_.tap()
+        else:
+            await help_.focus()
+            await page.keyboard.press("Space")
+        await expect(note).to_be_hidden()
+        await expect(help_).to_have_attribute("aria-expanded", "false")
+        if (width, scheme) == (1280, "light"):
+            # Folded again each time Usage opens.
+            await help_.click()
+            await expect(note).to_be_visible()
+            await page.keyboard.press("Escape")
+            await expect(dialog).to_be_hidden()
+            dialog = await usage_opened(page, width)
+            await expect(dialog.locator("#usage-total .sum")).to_have_text(said)
+            await expect(note).to_be_hidden()
+            await expect(help_).to_have_attribute("aria-expanded", "false")
+        assert not errors, errors
+        await context.close()
+    log("usage: What's a credit? unfolds it by click, tap and key, with no call and with some")
+
+
+def unknown_part(agent: str, models: list, *sessions: str) -> dict:
+    """Another agent's part of /api/usage: `models` (tokens, least) and each session it stopped
+    in before it said what it spent."""
+    rows = [{"model": "m", "updates": 1, "tokens": most, "least": least} for most, least in models]
+    stopped = [{"session_id": session, "title": "", "at": 1} for session in sessions]
+    return {"agent": agent.lower(), "name": agent, "models": rows, "unknown": stopped}
+
+
+async def round_unknown_use(runtime, browser, failures: list[str]):
+    """QA of 0.1.70 RC1 (B8): with Copilot off, a range whose only use was a Claude turn that
+    stopped before saying its tokens said "Nothing used in this range.", as an empty one does,
+    and a Codex estimate of 12k to 36k tokens said "36k tokens". Now an agent whose use isn't wholly
+    known says so, for how many of its workers (sessions, where one is Chief of Staff's own), a
+    range says "up to" its most, and only a range with nothing in it says nothing was used;
+    Copilot on and unused, the same beside its line (browser-shots/usage-unknown/)."""
+    shots = SHOTS / "usage-unknown"
+    shots.mkdir(parents=True, exist_ok=True)
+    router = runtime.store.get("router_id")
+    worker = await fresh_started(runtime, "Write the Dune notes")
+    cases = {
+        "unknown-only": (
+            [unknown_part("Claude", [], worker)], "Claude: not known for 1 worker"),
+        "empty": ([], "Nothing used in this range."),
+        "range": (
+            [unknown_part("Codex", [(36_000, 12_000)])], "Codex up to 36k tokens"),
+        "both": (
+            [unknown_part("Codex", [(36_000, 12_000)], worker, worker),
+             unknown_part("Claude", [(45_000, 45_000)], worker, "a-deleted-worker")],
+            "Codex up to 36k tokens, not known for 1 worker · Claude 45k tokens, not known for "
+            "2 workers"),
+        "router": ([unknown_part("Claude", [], router)], "Claude: not known for 1 session"),
+    }  # fmt: skip
+    for name, (parts, said) in cases.items():
+        routes = {"**/api/state": state_as(["codex", "claude"]),
+                  "**/api/usage?*": usage_as(agents=parts)}  # fmt: skip
+        context, page, errors, _, _ = await settings_page(browser, routes=routes)
+        dialog = await usage_opened(page, 1280)
+        await expect(dialog.locator("#usage-total")).to_have_text(said)
+        await expect(dialog.get_by_role("button", name="What's a credit?")).to_have_count(0)
+        await dialog.screenshot(path=shots / f"{name}-1280-light.png")
+        assert not errors, errors
+        await context.close()
+    # Copilot on, unused in the range: its line, then the other agents'.
+    routes = {"**/api/usage?*": usage_as(agents=[unknown_part("Claude", [], worker)])}
+    context, page, errors, _, _ = await settings_page(browser, "dark", routes=routes)
+    dialog = await usage_opened(page, 1280)
+    total = dialog.locator("#usage-total")
+    await expect(total.locator(".sum")).to_have_text("No Copilot use in this range.")
+    await expect(total.locator(".others")).to_have_text("Claude: not known for 1 worker")
+    await dialog.screenshot(path=shots / "copilot-unused-1280-dark.png")
+    assert not errors, errors
+    await context.close()
+    log("usage: use not wholly known said so, a range said up to its most; nothing only if none")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):
@@ -12304,8 +12457,9 @@ async def agents_differences(runtime, browser, worker: str):
 
 
 async def agents_usage(runtime, browser, worker: str):
-    """Usage: Codex's tokens in one line under Copilot's credits, one number (a range as its
-    most); since 0.1.70 nothing of its models, nor of a turn it stopped in (its spend unknown)."""
+    """Usage: Codex's tokens in one line under Copilot's credits, one number (a range "up to"
+    its most), and that a turn it stopped in isn't known; since 0.1.70 nothing of its models,
+    nor when it stopped."""
     store = runtime.store
     now = time.time()
     rows = [
@@ -12325,8 +12479,9 @@ async def agents_usage(runtime, browser, worker: str):
             exact = sum(row["tokens"] for row in spent if row.get("model") == "gpt-test")
             most = 120_000 + exact
             words = f"{most / 1e6:.1f}M" if most >= 1e6 else f"{int(most / 1e3 + 0.5)}k"
+            # (A range up to its most; the turn it stopped in, its spend unknown, said so.)
             await expect(dialog.locator("#usage-total .others")).to_contain_text(
-                f"Codex {words} tokens"
+                f"Codex up to {words} tokens, not known for 1 worker"
             )
             for dropped in ("gpt-mini", "gpt-test", "crashed", "Unknown"):
                 await expect(dialog).not_to_contain_text(dropped)
