@@ -96,8 +96,9 @@ class SessionState:
     # The runs it declared in its current turn, by task (run_marks): a check-back it sets in
     # the turn naming none is on them.
     turn_runs: dict[str, set[str]] = field(default_factory=dict)
-    # The run its current turn's model calls count for (Events.call_run): ended by its report
-    # in this turn, the calls after it (its closing words) still count there.
+    # The run its current turn's model calls count for (Events.call_run): that of the task its
+    # message reached it about, or its first call's; ended by its report in this turn, the calls
+    # after it (its closing words) still count there.
     turn_run: str = ""
     # Tasks it reported done in its current turn: another done report on one is an amendment.
     turn_reported: set[str] = field(default_factory=set)

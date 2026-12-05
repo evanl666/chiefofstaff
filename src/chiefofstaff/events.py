@@ -712,6 +712,19 @@ class Events:
         if not joined:
             state.turn_tools = 0
             state.turn_run = ""
+        if (
+            row["role"] == WORKER
+            and (named := tasks_named(content) or news_tasks(content))
+            and (
+                run := self.store.one(
+                    "SELECT id FROM runs WHERE task_id=? AND session_id=? AND ended_at IS NULL",
+                    (named[-1], row["id"]),
+                )
+            )
+        ):
+            # Its calls count for the task this message reached it about, from now: not for a
+            # task given meanwhile that it has not taken up yet (0.1.70 RC2-5).
+            state.turn_run = run["id"]
 
     def assistant_message(self, row: dict, event: Any):
         data = event.data
@@ -976,18 +989,26 @@ class Events:
             self.runtime.shepherd.work_spent(session_id, run["task_id"])
 
     def call_run(self, row: dict) -> dict | None:
-        """The run a worker's model call counts for: the one in progress, else the one its turn
-        spent on until its report ended it in this turn (0.1.70 live U-1: its closing words
-        after its report counted for no task). None between tasks, and for another session."""
+        """The run a worker's model call counts for: on a connection that shows what it takes
+        up (echoes), the one its turn is on (Events.user_message, or its report: Tools.t_report),
+        also once its report ended it in this turn; else the one in progress, then the turn's
+        (0.1.70 live U-1: its closing words after its report counted for no task; RC2-5: a call
+        read after its report, a task given meanwhile). None between tasks, and for another
+        session."""
         if row["role"] != WORKER:
             return None
         state = self.states[row["id"]]
+        turn = (
+            self.store.one("SELECT * FROM runs WHERE id=?", (state.turn_run,))
+            if state.turn_run
+            else None
+        )
+        if turn and state.echoes:
+            return turn
         if run := self.tasks.run(row["id"]):
             state.turn_run = run["id"]
             return run
-        if state.turn_run:
-            return self.store.one("SELECT * FROM runs WHERE id=?", (state.turn_run,))
-        return None
+        return turn
 
     def compaction(self, row: dict, event: Any):
         """Copilot summed up a conversation grown too long (session.compaction_complete): its

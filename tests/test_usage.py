@@ -1,15 +1,20 @@
 """Usage as Copilot counts it (E131-E136): premium requests only for a call a user message
 started, compactions' calls, the prompt cache's tokens apart, what the spend went to, by task."""
 
+import asyncio
 import json
+import re
 import sqlite3
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from conftest import call_tool, settle
+from conftest import Harness, call_tool, settle
 
+from chiefofstaff import events
+from chiefofstaff import runtime as runtime_module
+from chiefofstaff.scripted import CallTool, Say, ScriptedBackend
 from chiefofstaff.store import Store
 
 # A real Copilot session (CLI 1.0.112, claude-haiku-5.5): a message whose turn called a tool
@@ -325,3 +330,122 @@ async def test_a_turns_closing_call_after_its_report_counts_for_its_task(harness
     spend = runtime.usage(0, 9e9)["spend"]
     assert spend["in_progress"] == {"tasks": 3, "credits": 14.0}
     assert spend["untasked"]["by"] == [{"who": "Workers between tasks", "credits": 0.25}]
+
+
+def promptly(monkeypatch):
+    """A worker's turn's end taken at once (as test_backends has it)."""
+    monkeypatch.setattr(events, "HELD_AFTER_IDLE", 0)
+    monkeypatch.setattr(events, "HELD_AFTER_TURN", 0)
+    monkeypatch.setattr(runtime_module, "PROCESS_CHECK", 0.02)
+
+
+async def until(check):
+    for _ in range(1000):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never happened")
+
+
+def calls_of(harness, worker: str) -> list[str]:
+    """A worker's calls, each by the task it counts for ("" for none)."""
+    found = harness.store.all(
+        "SELECT r.task_id FROM usage u LEFT JOIN runs r ON r.id=u.run_id "
+        "WHERE u.session_id=? ORDER BY u.id",
+        (worker,),
+    )
+    return [row["task_id"] or "" for row in found]
+
+
+async def test_a_turns_calls_count_for_its_task_whatever_is_read_first(tmp_path, monkeypatch):
+    """0.1.70 RC2-5 (QA, with the product's ScriptedBackend): a call's usage is read on the loop
+    after its tools ran, so the call that filed a report was read once the report had ended the
+    task's run; and a task given after the report, before the closing words, opened a run the
+    worker had not taken up yet. Its calls counted for no task, then for the new task. A turn's
+    calls count for the task its message reached it about, until it takes up the next: also
+    while a task given before them waits."""
+    promptly(monkeypatch)
+    begin, close, then = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def brain(session, prompt):
+        given = re.search(
+            r'<message from="router" type="task" title="([^"]+)" task="(\w+)"', prompt
+        )
+        title, task = given.groups() if given else ("", "")
+        if title == "Count the quartz":
+            await begin.wait()
+            yield Say("Counting the quartz.")
+            yield CallTool("report", {"status": "done", "summary": "Four.", "task_id": task})
+            await close.wait()  # Its think time after its report.
+            yield Say("Quartz is four. This closes it.")
+        elif title:
+            await then.wait()  # Its first call once the first task's are checked.
+            yield CallTool("report", {"status": "done", "summary": "Counted.", "task_id": task})
+            yield Say(f"{title}: done. This closes it.")
+        else:
+            yield Say("Noted.")
+
+    harness = Harness(tmp_path / "data", client=ScriptedBackend(brain))
+    runtime = await harness.connect()
+    try:
+        router = harness.router_id
+        made = await spawn(runtime, router, "Count the quartz")
+        worker, first = made["session_id"], made["task_id"]
+
+        async def give(title: str) -> str:
+            await call_tool(runtime, "message_session", router, session_id=worker, task="new",
+                            title=title, text=title, why_new="test", earlier="keep")  # fmt: skip
+            return runtime.tasks.current(worker)["id"]
+
+        def rows() -> list[str]:
+            return calls_of(harness, worker)
+
+        await until(lambda: runtime.states[worker].echoes)  # Its turn on the first began.
+        second = await give("Count the linden")  # Before its first call is read.
+        begin.set()
+        await until(lambda: runtime.tasks.get(first)["status"] == "review")
+        third = await give("Count the cedar")  # After its report, before its closing words.
+        close.set()
+        await until(lambda: len(rows()) == 3)
+        assert rows() == [first] * 3, "its call, its report's (read after it), its last words"
+        then.set()
+        await until(lambda: len(rows()) == 7 and runtime.tasks.get(third)["status"] == "review")
+        await settle(runtime)
+        assert rows() == [first] * 3 + [second] * 2 + [third] * 2
+        assert runtime.tasks.credits(first) == pytest.approx(0.12)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_report_in_a_turn_on_no_task_counts_for_the_task_it_reports(tmp_path, monkeypatch):
+    """The owner's answer in a worker's chat names none of its tasks: its turn is on no task
+    until it reports one. Reported at once (RC2-5: the call that filed it read after the report
+    ended the run), that call and its closing words count for the task it reported."""
+    promptly(monkeypatch)
+    given: dict[str, str] = {}
+
+    async def brain(session, prompt):
+        if found := re.search(r'type="task" title="Count the oak" task="(\w+)"', prompt):
+            given["task"] = found[1]
+            yield CallTool("report", {"status": "question", "summary": "Park or yard?",
+                                      "task_id": found[1]})  # fmt: skip
+        elif 'from="owner"' in prompt and given:
+            yield CallTool("report", {"status": "done", "summary": "Six oaks.",
+                                      "task_id": given["task"]})  # fmt: skip
+            yield Say("Six oaks. This closes it.")
+        else:
+            yield Say("Noted.")
+
+    harness = Harness(tmp_path / "data", client=ScriptedBackend(brain))
+    runtime = await harness.connect()
+    try:
+        made = await spawn(runtime, harness.router_id, "Count the oak")
+        worker, task = made["session_id"], made["task_id"]
+        await until(lambda: len(calls_of(harness, worker)) == 1 and not runtime.states[worker].busy)
+        await runtime.owner_send(worker, "The park.")
+        await until(lambda: len(calls_of(harness, worker)) == 3)
+        await settle(runtime)
+        assert runtime.tasks.get(task)["status"] == "review"
+        assert calls_of(harness, worker) == [task] * 3
+    finally:
+        await runtime.stop()

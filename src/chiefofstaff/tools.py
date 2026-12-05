@@ -5064,6 +5064,21 @@ class Tools:
         # Where its runs stood before this report: one that says them all again, still going,
         # is no news.
         runs_before = self.runs_said(task)
+        state = self.states[caller]
+        if (
+            task
+            and row["role"] == WORKER
+            and not state.turn_run
+            and (
+                run := self.store.one(
+                    "SELECT id FROM runs WHERE task_id=? AND session_id=? AND ended_at IS NULL",
+                    (task["id"], caller),
+                )
+            )
+        ):
+            # The run this report may end is the one its turn is on: its calls read after the
+            # report count there (Events.call_run; 0.1.70 RC2-5).
+            state.turn_run = run["id"]
         declared: list[dict] = []
         if task and params.artifacts:
             # What they are and where they stand is a fact, whatever becomes of the report.

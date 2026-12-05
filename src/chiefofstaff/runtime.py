@@ -8404,6 +8404,7 @@ class Runtime:
         state.held = False  # Its next connection holds nothing.
         state.awaiting = None
         state.echoes = False
+        state.turn_run = ""
         if state.busy:
             # A disconnected session ends no turn: free its worker slot.
             state.busy = False
