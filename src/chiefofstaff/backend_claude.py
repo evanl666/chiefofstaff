@@ -824,6 +824,13 @@ async def run_claude(
             kill_process_tree(process.pid)
         await process.wait()
         raise RuntimeError("Claude Code did not answer in time: try again.") from None
+    except asyncio.CancelledError:
+        # Stopped meanwhile (a plan's read as Chief of Staff stops, say): it ends too, waited
+        # for, so nothing of it outlives what ran it.
+        with suppress(PermissionError, ProcessLookupError):
+            kill_process_tree(process.pid)
+        await process.wait()
+        raise
     return process.returncode or 0, output.decode(errors="replace")
 
 
@@ -919,12 +926,14 @@ async def look(command: str = "claude", folder: Path | None = None) -> dict:
     version = await claude_version(path, folder)
     if why := claude_refused(version):
         raise RuntimeError(why)
+    seen_at = time.time()
     auth = await auth_status(path, folder)
     if not auth.get("loggedIn"):
         raise RuntimeError(NOT_SIGNED_IN)
     return {
         "version": version,
         **sign_in_facts(auth),
+        "seen_at": seen_at,  # (When its sign-in was read: Runtime.signed_in_seen.)
         "models": list(LISTED.get(version) or alias_models()),
         # Its own list once a worker's process said it; until then, its aliases (not kept).
         "models_known": version in LISTED,
@@ -946,10 +955,11 @@ async def glance(command: str = "claude", folder: Path | None = None, sdk: bool 
     version = await claude_version(path, folder)
     if why := claude_refused(version):
         raise RuntimeError(why)
+    seen_at = time.time()
     auth = await auth_status(path, folder)
     if not auth.get("loggedIn"):
         raise RuntimeError(NOT_SIGNED_IN)
-    return {"version": version, **sign_in_facts(auth)}
+    return {"version": version, **sign_in_facts(auth), "seen_at": seen_at}
 
 
 # Each version's models as the last worker's process listed them (initialize), for Settings.
@@ -3804,6 +3814,7 @@ class ClaudeAgent:
         self.folder = folder
         self.cli_version = ""
         self.auth: dict = {}
+        self.auth_at = float("-inf")  # (When its sign-in was read.)
         self.checked: dict | None = None
         self.admit: Callable[..., Awaitable[str]] | None = None
         self.begins: Callable[[Any], bool] | None = None
@@ -3811,11 +3822,12 @@ class ClaudeAgent:
         self.on_start: Callable[[], None] | None = None
         # Told when a plan limit changes (with when it was said: `at`), or when its gate was
         # found missing a prompt; when its /usage says no plan's limits are available (billed by
-        # an API key, Bedrock or Vertex), so that no reading or hold of a plan from before stands
-        # (Runtime.plan_gone); and when its build is found to have no /usage reads, with that
-        # build's file (build_mark), kept so that it isn't asked again (Runtime.usage_unread).
+        # an API key, Bedrock or Vertex: with when it was asked), so that no reading or hold of a
+        # plan from before stands (Runtime.billing_seen); and when its build is found to have no
+        # /usage reads, with that build's file (build_mark), kept so that it isn't asked again
+        # (Runtime.usage_unread).
         self.on_limit: Callable[[dict], None] | None = None
-        self.on_no_plan: Callable[[], None] | None = None
+        self.on_no_plan: Callable[[float], object] | None = None
         self.on_no_usage: Callable[[str], None] | None = None
         self.on_refused: Callable[[str, str, str], None] | None = None
         self.on_update: Callable[[str, str, str], Awaitable[None]] | None = None
@@ -3826,12 +3838,17 @@ class ClaudeAgent:
         self.started_apart: set[asyncio.Task] = set()
         self.running = False
         self.launcher: Path | None = None
-        # The plan's limit as the stream last said it (status, window, reset), and a failure
-        # of the last turn that says how it is signed in (until the next look).
+        # The plan's limit as the stream last said it (status, window, reset) and when, and a
+        # failure of the last turn that says how it is signed in (until the next look).
         self.limit: dict = {}
+        self.limit_at = float("-inf")
         # Its plan's use by window (agents.WINDOWS' keys), each as its latest reading said it,
         # its /usage's (read_limits) or a worker's stream's (limit_seen): {used, resets_at, at}.
         self.usage: dict[str, dict] = {}
+        # When it was last said to be billed by a plan (its /usage, a stream's limit, a sign-in)
+        # and otherwise (an API key, Bedrock, Vertex): what says so earlier than the newest of
+        # the other kind stands for nothing (billing_seen).
+        self.plan_at = self.otherwise_at = float("-inf")
         # A build whose Claude has no /usage reads (its check key): not asked again; and one
         # read at a time.
         self.usage_unread = ""
@@ -3873,6 +3890,7 @@ class ClaudeAgent:
         self.cli_version = await claude_version(path, self.folder)
         if why := claude_refused(self.cli_version):
             raise RuntimeError(why)
+        self.auth_at = time.time()
         self.auth = await auth_status(path, self.folder)
         if not self.auth.get("loggedIn"):
             raise RuntimeError(NOT_SIGNED_IN)
@@ -3940,7 +3958,7 @@ class ClaudeAgent:
     def use_checked_build(self, probe: ClaudeAgent):
         self.cli_version, self.key, self.checked = probe.cli_version, probe.key, probe.checked
         self.mark = probe.mark
-        self.auth, self.trouble = probe.auth, probe.trouble
+        self.auth, self.auth_at, self.trouble = probe.auth, probe.auth_at, probe.trouble
 
     async def get_auth_status(self) -> Any:
         return SimpleNamespace(
@@ -3958,6 +3976,7 @@ class ClaudeAgent:
             "models": await self.list_models(),
             "models_known": self.models_known,
             "check_key": self.key,
+            "seen_at": self.auth_at,
             "limit": dict(self.limit),
             "limits": self.limits_now(),
         }
@@ -4052,9 +4071,11 @@ class ClaudeAgent:
             **({"extra": True} if extra else {}),
         }
         now = time.time()
+        self.billing_seen(now, True)  # (A plan's limit said: on a plan now.)
         if found["window"] in agents.WINDOWS and isinstance(used, int | float):
             # Its window's latest reading (limits_now), as /usage's are.
             self.window_heard(found["window"], plan_percent(used * 100), found["resets_at"], now)
+        self.limit_at = now
         if found != self.limit:
             self.limit = found
             if self.on_limit:
@@ -4156,18 +4177,19 @@ class ClaudeAgent:
         """What /usage said of its plan (asked at `at`): each of its windows, unless a later
         reading of it came first (window_heard), its reset at its nearest minute (to_the_minute).
         Whether it said any; one saying none is available (billed by an API key, Bedrock or
-        Vertex) leaves none standing, nor its limit used up as its stream said it, here or kept
-        elsewhere (on_no_plan). A window it doesn't know yet (null: as just after a start)
-        leaves its reading as it was."""
+        Vertex) leaves none of before standing, nor its limit used up as its stream said it,
+        here or kept elsewhere (on_no_plan). Either, asked before the newest saying otherwise,
+        stands for nothing (billing_seen). A window it doesn't know yet (null: as just after a
+        start) leaves its reading as it was."""
         said = mapping(said)
-        if said.get("rate_limits_available") is False:
-            self.usage.clear()
-            self.limit = {}
-            if self.on_no_plan:
-                with suppress(Exception):
-                    self.on_no_plan()
-            return False
         at = time.time() if at is None else at
+        if said.get("rate_limits_available") is False:
+            if self.billing_seen(at, False) and self.on_no_plan:
+                with suppress(Exception):
+                    self.on_no_plan(at)
+            return False
+        if not self.billing_seen(at, True):
+            return False  # Begun before it was seen billed otherwise: a plan it no longer has.
         limits, found = mapping(said.get("rate_limits")), False
         for key in agents.WINDOWS:
             window = mapping(limits.get(key))
@@ -4184,6 +4206,23 @@ class ClaudeAgent:
         kept = self.usage.get(key)
         if used is not None and (kept is None or kept["at"] <= at):
             self.usage[key] = {"used": used, "resets_at": resets, "at": at}
+
+    def billing_seen(self, at: float, plan: bool) -> bool:
+        """What says how it is billed, said at `at` (a sign-in read, a /usage answer begun, a
+        stream's limit): by a plan (`plan`), or otherwise (an API key, Bedrock, Vertex). Said
+        before the newest saying the other, it stands for nothing (QA's RC3-2: an answer begun
+        on the plan put it back after the key was seen); billed otherwise, none of its plan's
+        readings or its limit from before stands. Whether it stands."""
+        if at < (self.otherwise_at if plan else self.plan_at):
+            return False
+        if plan:
+            self.plan_at = max(self.plan_at, at)
+            return True
+        self.otherwise_at = max(self.otherwise_at, at)
+        self.usage = {key: found for key, found in self.usage.items() if found["at"] > at}
+        if self.limit_at <= at:
+            self.limit = {}
+        return True
 
     def turn_failed(self, message: dict):
         """A turn that failed for how Claude is signed in: Settings says so until its next look."""
@@ -4553,7 +4592,7 @@ def claude_backend(command: str = "claude", folder: Path | None = None) -> Claud
 async def read_plan_usage(
     folder: Path,
     command: str = "claude",
-    on_no_plan: Callable[[], None] | None = None,
+    on_no_plan: Callable[[float], object] | None = None,
     on_no_usage: Callable[[str], None] | None = None,
 ) -> dict:
     """Claude's plan use with nothing of it running (Usage, new work, since Chief of Staff
@@ -4571,6 +4610,7 @@ async def read_plan_usage(
         return {
             "version": reader.cli_version,
             **sign_in_facts(reader.auth),
+            "seen_at": reader.auth_at,
             "limits": reader.readings(),
         }
     finally:

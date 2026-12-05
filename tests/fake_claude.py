@@ -20,7 +20,9 @@ with its first message, as Claude Code's: one ended before that has no conversat
 USAGE (its /usage answer to get_usage: JSON merged into one that knows no window yet, as just after
 a start; "unsupported", as a Claude Code without it; "error: <words>", a read that failed; a file
 usage.json in FAKE_CLAUDE_HOME, when there is one, is read instead at each request), USAGE_DELAY
-(seconds before it answers). A get_usage holds what comes after it (a prompt, a control request)
+(seconds before it answers, with the answer as it stood when asked; held longer while a file
+usage-held is in FAKE_CLAUDE_HOME). A get_usage holds what comes after it (a prompt, a control
+request)
 until it is answered, unless it was asked detached and its initialize said get_usage_detached_v1
 (INIT's capabilities), as Claude Code's does.
 With ANTHROPIC_BASE_URL set (Chief of Staff's check), its turns come from that stand-in Messages
@@ -488,8 +490,11 @@ class Fake:
         elif subtype == "mcp_status":
             answer = {"mcpServers": self.mcp_status()}
         elif subtype == "get_usage":
+            said = usage_answer()  # (As it stands when asked: answered USAGE_DELAY later.)
             await asyncio.sleep(float(os.environ.get("FAKE_CLAUDE_USAGE_DELAY") or 0))
-            said = usage_answer()
+            # Held on its way until that file goes (removed by another process: polled).
+            while (HOME / "usage-held").exists():  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
             if isinstance(said, str):
                 self.send({"type": "control_response", "response": {
                     "subtype": "error", "request_id": message.get("request_id"),

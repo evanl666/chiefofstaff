@@ -6,6 +6,7 @@ limit, as before. Stand-ins say their plans: Copilot's quota (Quota, below), Cod
 FAKE_CLAUDE_USAGE, FAKE_CLAUDE_LIMIT); the harness's own Copilot says none."""
 
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -17,13 +18,15 @@ from typing import Any
 import pytest
 from conftest import FakeClient, Harness, settle
 from copilot._jsonrpc import JsonRpcError
+from test_agent_picker import limited
 from test_agents import spawn_on
 from test_claude_workers import PASSED, claude_worker
 from test_roles import saved, until
 from test_without_copilot import SignedOut
 
-from chiefofstaff import agents, backend_claude
+from chiefofstaff import agents, backend_claude, task_actions
 from chiefofstaff.backend import NotStartedError, quota_usage
+from chiefofstaff.processes import process_table
 from chiefofstaff.runtime import PLANS_EVERY
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
@@ -806,9 +809,10 @@ async def test_new_work_waits_for_plans_so_long_in_all(tmp_path, claude_on_path,
         chosen, said = await runtime.new_worker_agent("", False)
         took = time.monotonic() - began
         assert chosen == "claude" and said.startswith("Started on Claude: Copilot is at 94%"), said
-        assert client.reads == 1 and usage_reads(log), "both read meanwhile"
+        assert client.reads == 1 and "claude" in runtime.plans_reading, "both read meanwhile"
         assert took < 4.5, f"{took:.1f} s for its plans"
         await until(lambda: runtime.plan_gauges("claude") is not None, 30)  # Read on, after.
+        assert len(usage_reads(log)) == 1
     finally:
         await runtime.stop()
 
@@ -837,6 +841,175 @@ async def test_a_claude_without_usage_reads_found_running_isnt_asked_again_after
         assert (sessions(runs), len(usage_reads(log))) == (started, 1), "not asked again"
     finally:
         await runtime.stop()
+
+
+async def test_a_sign_in_seen_billed_otherwise_ends_a_running_claudes_hold(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC3, RC3-1): Claude's 5-hour limit used up (its stream: rejected), its backend
+    running on; then billed by an API key, as Claude's sign-in said (a glance: the page focused,
+    say). The limit kept went, but not the running backend's: new work went to Copilot, work
+    named for Claude was held, and what it held stayed so after /usage said no plan. Seen billed
+    otherwise, by any way, nothing of the plan holds: what it held goes on as at its reset."""
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0.2)
+    resets = (int(time.time()) // 60 + 120) * 60
+    info = {"status": "rejected", "rateLimitType": "five_hour", "utilization": 1.0,
+            "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    harness, runtime = await claude_alone(tmp_path)
+    try:
+        _, paused, _ = await limited(harness, runtime, "claude", "Hit the usage limit")
+        assert harness.store.get(f"goonat:{paused}") == str(resets), "to go on at its reset"
+        await saved(runtime, {"new_workers": "claude"})
+        held = await spawn_on(harness, runtime, title="Named", instructions="Reply: done",
+                              agent="claude")  # fmt: skip
+        assert held.error.startswith("Not started: Claude's 5-hour limit is used up"), held
+        monkeypatch.delenv("FAKE_CLAUDE_LIMIT")
+        await runtime.workers.release_idle(time.time() + 86400)  # (Its backend runs on.)
+        auth, note = BILLED_OTHERWISE["api-key"]
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
+        await runtime.glance_agent("claude")  # Seen billed by a key.
+        assert runtime.limit_held("claude") == ""
+        claude = row_of(runtime, "claude")
+        assert claude["usage"] is None and claude["note"] == note, claude
+        await until(lambda: [card.get("resuming") for card in refusals(harness).values()] != [None])
+        await until(lambda: runtime.tasks.get(paused)["status"] != "waiting", 30)
+        later = await spawned(runtime, harness, "Later")
+        assert runtime.agent(later) == "claude"
+        named = await spawned(runtime, harness, "Named again", agent="claude")
+        assert runtime.agent(named) == "claude"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("change", ["plan-to-key", "key-to-plan"])
+async def test_a_usage_answer_begun_before_a_billing_change_doesnt_undo_it(
+    tmp_path, claude_on_path, monkeypatch, change
+):
+    """QA (0.1.70 RC3, RC3-2): a /usage answer on its way as Claude's billing changed undid
+    the change: one begun on the plan (96%) put the plan back after the key was seen, so new
+    work went to Copilot; one begun on the key (no plan) wiped a newer stream's 96%, so new work
+    went to Claude. What says how Claude is billed is taken with when it was said: older than
+    the newest, it stands for nothing."""
+    monkeypatch.setattr("chiefofstaff.runtime.PLAN_WAIT", 1.0)
+    monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps({"capabilities": ["get_usage_detached_v1"]}))
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    auth, note = BILLED_OTHERWISE["api-key"]
+    if change == "key-to-plan":
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
+    harness, runtime, _, _ = await claude_worker(tmp_path)
+    resets = (int(time.time()) // 60 + 120) * 60
+    home = Path(os.environ["FAKE_CLAUDE_HOME"])
+    if change == "plan-to-key":
+        usage_said(resets, five_hour=96)
+    else:
+        (home / "usage.json").write_text(json.dumps(NO_PLAN_SAID))
+    try:
+        await saved(runtime, {"new_workers": "claude"})
+        (home / "usage-held").write_text("")
+        reading = asyncio.ensure_future(runtime.read_plans("claude", fresh=True))  # The tick's.
+        await until(lambda: usage_reads(log), 30)  # Asked: its answer on its way, held.
+        if change == "plan-to-key":
+            monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(auth))
+            await runtime.glance_agent("claude")  # Billed by a key, seen.
+        else:
+            monkeypatch.delenv("FAKE_CLAUDE_AUTH")
+            await runtime.glance_agent("claude")  # On a plan, seen.
+            info = {"status": "allowed_warning", "utilization": 0.96, "rateLimitType": "five_hour",
+                    "resetsAt": resets}  # fmt: skip
+            monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+            await spawned(runtime, harness, "Fresh", agent="claude")  # Its stream: 96% now.
+            await until(lambda: runtime.plan_gauges("claude"), 30)
+        assert not reading.done(), "the answer begun before is on its way still"
+        (home / "usage-held").unlink()
+        await reading
+        (home / "usage.json").write_text("error: Request timed out")  # (The next read fails.)
+        claude = row_of(runtime, "claude")
+        if change == "plan-to-key":
+            assert claude["usage"] is None and claude["note"] == note, claude
+            assert (await runtime.new_worker_agent("", False))[0] == "claude"
+        else:
+            assert [gauge["used"] for gauge in claude["usage"] or []] == [96], claude
+            assert "note" not in claude
+            assert (await runtime.new_worker_agent("", False))[0] == "copilot"
+    finally:
+        await runtime.stop()
+
+
+async def test_new_work_waits_so_long_in_all_for_a_read_it_joined_and_tries_again(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC3, RC3-3): new work joined a read of Claude's plan under way (the tick's),
+    which failed after 7 s; it tried again, read 96% 7 s later, and the worker started after
+    14 s: each wait had PLAN_WAIT of its own. One deadline for all of a placement's waits."""
+    monkeypatch.setattr("chiefofstaff.runtime.PLAN_WAIT", 3.0)
+    monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps({"capabilities": ["get_usage_detached_v1"]}))
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "2.5")
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    home = Path(os.environ["FAKE_CLAUDE_HOME"])
+    (home / "usage.json").write_text("error: Request timed out")  # The read under way fails,
+    try:
+        await saved(runtime, {"new_workers": "claude"})
+        tick = asyncio.ensure_future(runtime.read_plans("claude", fresh=True))
+        await until(lambda: usage_reads(log), 30)
+        usage_said(time.time() + 7200, five_hour=96)  # and the one tried again reads 96%.
+        began = time.monotonic()
+        await runtime.new_worker_agent("", False)
+        took = time.monotonic() - began
+        assert took < 3.8, f"{took:.1f} s for its plan"
+        await tick
+        await until(lambda: runtime.plan_gauges("claude"), 30)  # Read on, after.
+    finally:
+        await runtime.stop()
+
+
+def readers(tmp_path) -> dict[int, str]:
+    """This test's stand-in Claude session processes running now (a /usage reader among them),
+    by their command lines as the process table lists them."""
+    return {
+        pid: command
+        for pid, (_, command) in process_table().items()
+        if str(tmp_path) in command and "stream-json" in command
+    }
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["nothing-of-claude-runs", "claude-runs"])
+def test_a_plan_read_under_way_ends_with_chief_of_staff_and_its_reader_too(
+    tmp_path, claude_on_path, monkeypatch, running
+):
+    """A plan's read goes on after what waited for it (PLAN_WAIT): one under way as Chief of
+    Staff stops ends with it, and so does the process started for it (a reader of Claude's
+    /usage, slow to answer), waited for: none outlives Chief of Staff, and nothing of it is
+    left to the end of its event loop."""
+    unraisable: list = []
+    monkeypatch.setattr(sys, "unraisablehook", unraisable.append)
+    monkeypatch.setattr("chiefofstaff.runtime.PLAN_WAIT", 0.5)
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE_DELAY", "60")
+    claude_usage(monkeypatch, five_hour=(30, 0))
+
+    async def stopped_mid_read() -> dict[int, str]:
+        _, runtime = await claude_alone(tmp_path, new_workers="claude")
+        try:
+            if running:  # New work: Claude started for it, its plan read by a reader of its own.
+                assert (await runtime.new_worker_agent("", False))[0] == "claude"
+            else:  # Usage: nothing of Claude runs, its plan read by a reader started alone.
+                await runtime.read_plans(start=True, wait=0.5)
+                assert runtime.connection("claude")[0] is None
+            await until(lambda: usage_reads(log), 30)  # Asked: its answer comes in a minute.
+            assert readers(tmp_path), "its reader runs"
+        finally:
+            await runtime.stop()
+        assert all(task.done() for task in runtime.plans_reading.values())
+        return readers(tmp_path)
+
+    assert asyncio.run(stopped_mid_read()) == {}, "no reader outlives Chief of Staff"
+    gc.collect()
+    assert not unraisable, [str(said.exc_value) for said in unraisable]
 
 
 def test_the_point_is_one_of_a_few_or_only_at_the_limit(tmp_path):

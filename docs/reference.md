@@ -2202,11 +2202,14 @@ opens the worker it went to.
   doesn't give yet; once a limit has reset, its use isn't known until the next read. Each limit
   shows its newest reading, whether a worker's own or a read, also across a restart. One read at
   a time: a second *Usage* and a new worker wait for the one under way (a new worker 10 seconds
-  at most for all the plans it reads, then it starts as the figures known say). Claude Code
-  before 2.1.332 is read by a process started for it, never by a worker's (that worker's next
-  message would wait for the read); one without `/usage` isn't asked again until it's updated,
-  also after a restart. Billed by an API key after a plan (as `/usage` or its sign-in says), no
-  figure of that plan stays, and a limit of it used up no longer holds work.
+  at most in all for the plans it reads, one tried again included, then it starts as the figures
+  known say; *Usage* 45 seconds). Claude Code before 2.1.332 is read by a process started for
+  it, never by a worker's (that worker's next message would wait for the read); one without
+  `/usage` isn't asked again until it's updated, also after a restart. Billed by an API key
+  after a plan (as `/usage` or its sign-in says, however it is seen), no figure of that plan
+  stays, and a limit of it used up no longer holds work: what it held goes on, as at its reset.
+  What says how Claude is billed counts as of when it was said: an answer asked for before a
+  newer change of billing counts for nothing.
 - **A usage limit mid-task** (a plan's limit used up, or a rate limit the agent gave up on): the
   worker pauses, saying which limit and until when ("Codex's weekly limit is used up · resets
   tomorrow 11:11 AM", your local time). Its row and card say it in a line, its time first:

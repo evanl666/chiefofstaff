@@ -1588,7 +1588,7 @@ async def test_a_usage_read_is_detached_where_claude_says_it_can_be(
 async def test_the_newest_reading_of_each_window_wins_usage_or_stream(agent):
     """A worker's stream says one window as it goes (limit_seen), /usage every window when read:
     each window is as its latest reading said it. A read begun before the stream said it does not
-    undo it."""
+    undo it; nor does one begun before a billing change (QA's RC3-2), either way."""
     resets = int(time.time()) + 3600
     window = {"utilization": 20, "resets_at": iso(resets)}
     answer = {"rate_limits_available": True, "rate_limits": {"five_hour": window,
@@ -1602,9 +1602,17 @@ async def test_the_newest_reading_of_each_window_wins_usage_or_stream(agent):
     assert agent.limits_now()[0]["used"] == 85
     agent.usage_heard(answer, time.time() + 1)
     assert [entry["used"] for entry in agent.limits_now()] == [20, 5]
-    # Billed otherwise now (an API key): nothing of its plan stands.
-    assert not agent.usage_heard({"rate_limits_available": False, "rate_limits": None})
+    # Billed otherwise now (an API key): nothing of its plan stands, nor an answer of the plan
+    # asked before that.
+    none = {"rate_limits_available": False, "rate_limits": None}
+    assert not agent.usage_heard(none, time.time() + 2)
     assert agent.limits_now() == []
+    assert not agent.usage_heard(answer, time.time() + 1.5)
+    assert agent.limits_now() == []
+    # On a plan again: an answer saying none, asked before that, wipes nothing.
+    assert agent.usage_heard(answer, time.time() + 3)
+    assert not agent.usage_heard(none, time.time() + 2.5)
+    assert [entry["used"] for entry in agent.limits_now()] == [20, 5]
 
 
 async def test_a_usage_reset_is_said_to_its_nearest_minute(agent):

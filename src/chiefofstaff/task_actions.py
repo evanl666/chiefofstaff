@@ -4651,6 +4651,21 @@ class TaskActions:
             with suppress(ValueError):
                 self.arm_go_on(task_id, int(value))
 
+    def go_on_now(self, agent: str):
+        """An agent's plan no longer limits it (billed otherwise now: Runtime.plan_gone): each
+        task of its paused for that limit, to go on once it reset (go_on_at), goes on now, as
+        then (going_on_at)."""
+        now = int(time.time())
+        for task_id, value in self.store.items("goonat:").items():
+            task = self.tasks.find(task_id)
+            if not value.isdigit() or int(value) <= now:
+                continue  # (To go on now already.)
+            if not task or self.runtime.agent(task["session_id"]) != agent:
+                continue
+            self.store.set(f"goonat:{task_id}", str(now))
+            self.arm_go_on(task_id, now)
+            self.publish(self.tasks.get(task_id))
+
     async def follow_up(
         self,
         task_id: str,

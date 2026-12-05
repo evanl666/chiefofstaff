@@ -63,7 +63,7 @@ from .models import (
     WatchRun,
 )
 from .pagestate import page_state
-from .runtime import ModelsUnreadError, Runtime
+from .runtime import PLAN_ALONE_SECONDS, ModelsUnreadError, Runtime
 from .shares import ChangedError
 from .sharing import link_alone
 from .storage import StorageDelete, StorageKeep, StorageSession
@@ -648,10 +648,11 @@ def create_app(
         return runtime.usage(since, time.time() + 1 if until is None else until)
 
     # Each agent's plan, as it says it now (Usage's first part): read again when old (Codex's
-    # with a process started for it when none runs: no model call).
+    # with a process started for it when none runs: no model call), PLAN_ALONE_SECONDS at most
+    # in all, every agent's read and one tried again, the reads going on.
     @app.get("/api/usage/plans")
     async def usage_plans():
-        await runtime.read_plans(start=True)
+        await runtime.read_plans(start=True, wait=PLAN_ALONE_SECONDS)
         return runtime.plans_view()
 
     # Disk space (see storage.py): its own report, from what was measured; never in /api/state.
