@@ -263,6 +263,18 @@ def says_again(piece: str, text: str) -> bool:
     return not piece
 
 
+# A stop that ends what is said: one more or fewer makes no other words.
+STOPS = " .!\u3002\uff01\u2026"
+
+
+def word_for_word(one: str, other: str) -> bool:
+    """Whether two texts are the same words, however spaced, whatever stop ends them ("Checksum:
+    130." and "Checksum: 130"); never one only found in the other (0.1.68 RC7: "Sky" is not
+    "Looking for Sky or Jade on the roster.")."""
+    one, other = (flat(text).rstrip(STOPS) for text in (one, other))
+    return bool(one) and one == other
+
+
 # Copilot's tools that write files, by the argument naming the file.
 EDIT_TOOLS = {"edit", "str_replace", "str_replace_editor", "create", "write", "write_file"}
 # What str_replace_editor does that writes nothing.
@@ -755,7 +767,9 @@ class Events:
     def reply_after(self, session_id: str, reply: str = "") -> str:
         """The Router's reply in the owner's turn, after what it said on the way there that the
         reply does not say again: one message. A reply that only says it has nothing to say,
-        or none: what it said on the way."""
+        or none, or the same words as what it said on the way: what it said on the way. Any
+        other reply is never lost, though it is found in what it said on the way (0.1.68 RC7:
+        "Sky", the owner's answer after "Looking for Sky or Jade on the roster.")."""
         kept = self.store.get(f"narrated:{session_id}")
         if kept is None:
             return reply
@@ -764,8 +778,10 @@ class Events:
         if not reply or ONLY_NOTHING_TO_SAY.match(flat(reply)):
             return "\n\n".join(said)
         first = [text for text in said if not says_again(text, reply)]
-        if first and says_again(reply, " ".join(first)):
-            return "\n\n".join(first)  # Its reply says nothing it did not say on the way.
+        if first and word_for_word(reply, " ".join(said)):
+            return "\n\n".join(said)  # Its reply is all it said on the way, word for word.
+        if any(word_for_word(reply, text) for text in first):
+            return "\n\n".join(first)  # Its reply is what it said on the way, word for word.
         return "\n\n".join([*first, reply])
 
     def unreplied(self, row: dict):

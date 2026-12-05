@@ -601,8 +601,9 @@ async def test_the_router_answer_said_again_in_its_reply_is_shown_once(harness):
         (["6加9\n等于15。"] * 2, f"6加9 等于15。{STARTED}", f"6加9 等于15。{STARTED}"),
         # Said twice on the way, spaced otherwise: once, before its reply.
         ([f"{ANSWER}\n\n…", f"{ANSWER} …"], STARTED, f"{ANSWER}\n\n…\n\n{STARTED}"),
-        # Its reply only says again the end of what it said on the way: that alone.
-        ([f"{ANSWER}{STARTED}"], STARTED, f"{ANSWER}{STARTED}"),
+        # Its reply says again only the end of what it said on the way: both, the answer once
+        # (0.1.68 RC7: a reply only found in what it said on the way is never dropped).
+        ([f"{ANSWER}{STARTED}"], STARTED, f"{ANSWER}{STARTED}\n\n{STARTED}"),
     ):
         before = len(harness.store.messages(harness.router_id))
         router.emit("user.message", content=said(ASKED_BOTH))
@@ -700,14 +701,27 @@ KEPT_WHOLE = {
     "quiet-as-code": (["Answered first."], "`quiet`", "Answered first."),
     "quiet-trailing-off": (["Answered first."], "Quiet…", "Answered first."),
     "quiet-and-a-dash": (["Answered first."], "Quiet —", "Answered first."),
+    # 0.1.68 RC7 (real Copilot): a reply found as whole words in what the Router said on the way
+    # (an option it named, a number it said it was not) was taken for said again, and the answer
+    # the owner asked for was lost. It gives way only to the same words, whatever stop ends them.
+    "option-named-on-the-way": (["Looking for Sky or Jade on the roster."], "Sky",
+                                "Looking for Sky or Jade on the roster.\n\nSky"),
+    "number-denied-on-the-way": (["It isn't 42; checking."], "42", "It isn't 42; checking.\n\n42"),
+    "answer-said-before-a-check": (["Sky or Jade? Sky. Let me double-check."], "Sky.",
+                                   "Sky or Jade? Sky. Let me double-check.\n\nSky."),
+    "same-words-again": (["Checksum: 130."], "Checksum: 130", "Checksum: 130."),
+    "same-chinese-again": (["答案是十五。"], "答案是十五", "答案是十五。"),
+    "all-of-it-again": (["Checksum: 130.", "Worker started."], "Checksum: 130. Worker started",
+                        "Checksum: 130.\n\nWorker started."),
 }  # fmt: skip
 
 
 @pytest.mark.parametrize("shape", KEPT_WHOLE)
 async def test_the_router_reply_and_what_it_said_on_the_way_are_kept_whole(harness, shape):
     """A reply gives way to what the Router said on the way only when it says nothing but that
-    it has nothing to say; a piece of either is said again by the other only as whole words
-    where its edge is a letter or digit (Chinese, or a stop, wherever it is)."""
+    it has nothing to say, or is the same words as what it said; a piece of what it said is said
+    again in the reply only as whole words where its edge is a letter or digit (Chinese, or a
+    stop, wherever it is)."""
     on_the_way, reply, shown = KEPT_WHOLE[shape]
     runtime = await harness.connect()
     router = harness.session(harness.router_id)
