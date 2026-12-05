@@ -21,9 +21,10 @@
   figures yet.*
 - **Usage shows the range you picked.** When an earlier range's figures arrived after you picked
   another, Usage showed them under the new one. *Custom…* kept the previous figures until you
-  picked dates, and *Pull requests, on their own: … today* showed under past ranges. Now only the
-  range picked last is shown, *Custom…* asks for dates, and the Pull requests line appears only
-  for a range that includes today.
+  picked dates, *Pull requests, on their own: … today* showed under past ranges, and a range's
+  days were 24 hours each, so on the day the clocks change a day took in an hour of the next or
+  lost its last. Now only the range picked last is shown, *Custom…* asks for dates, days follow
+  the calendar, and the Pull requests line appears only for a range that includes today.
 - **Usage counts each task's last step.** A worker's last model call after it reported (its
   closing words) counted under *No task · Workers between tasks*, so *Most used* showed each
   task about half a credit under what it cost; it now counts for its task.
