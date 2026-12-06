@@ -1,10 +1,13 @@
-"""What a Claude turn says of its sign-in or billing (ClaudeAgent.trouble), as 0.1.69 has it and
-0.1.70 keeps it (the owner's decision after QA's RC7): kept by a turn whose words name a key, a
-login or billing; said by each look of Settings while Claude's backend runs (until it restarts,
-or a new build of it is checked); a look that finds Claude signed in clears the sign-in a turn
-lost, never that. Each test here runs as it is against 0.1.69's own source and tests (with this
-stand-in Claude, tests/fake_claude.py: refused.json), and passes there too."""
+"""Whether Claude is ready, and what a Claude turn says of its sign-in or billing
+(ClaudeAgent.trouble), as 0.1.69 has them and 0.1.70 keeps them (the owner's decisions after QA's
+RC7 and RC9): each glance, look or start says Claude's status as it returns, the last one
+standing; a turn whose words name a key, a login or billing keeps them, said by each look of
+Settings while Claude's backend runs (until it restarts, or a new build of it is checked); a
+look that finds Claude signed in clears the sign-in a turn lost, never that. Each test here runs
+as it is against 0.1.69's own source and tests (with this stand-in Claude, tests/fake_claude.py:
+AUTH_DELAY, refused.json), and passes there too."""
 
+import asyncio
 import json
 import os
 import sys
@@ -244,5 +247,74 @@ async def test_work_saved_for_a_sign_in_goes_once_signed_in_as_settings_says_a_t
         await until(lambda: not harness.store.items("agentrefusal:") and started(), 30)
         (made,) = started()
         await until(lambda: harness.store.session(made["id"])["status"] == "done", 30)
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("returns", ["older-first", "newer-first"])
+async def test_a_failed_start_and_a_look_say_claudes_status_as_they_return(
+    tmp_path, claude_on_path, monkeypatch, returns
+):
+    """QA's RC5-1: work named for Claude while it was signed out, its start's `auth status`
+    slow; meanwhile Claude was signed in on its key, and Settings looked. The work is refused
+    (its start found Claude signed out); Claude's status is what returned last: the failure,
+    then Settings' look, Ready on the key; Settings' look, then the failure, Sign-in needed."""
+    _, runs = claude_on_path
+    _, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        older, newer = (1.0, 2.0) if returns == "older-first" else (3.0, 0.1)
+        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", str(older))
+        asked = auth_reads(runs)
+        work = asyncio.ensure_future(runtime.new_worker_agent("claude", False))  # @Claude.
+        await until(lambda: auth_reads(runs) > asked, 30)  # Its start read it signed out.
+        monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", str(newer))
+        look = asyncio.ensure_future(runtime.look_for_agent("claude"))  # Settings, signed in.
+        ended: list[str] = []
+        work.add_done_callback(lambda _: ended.append("work"))
+        look.add_done_callback(lambda _: ended.append("look"))
+        await asyncio.wait({work, look})
+        assert ended == (["work", "look"] if returns == "older-first" else ["look", "work"])
+        with pytest.raises(ValueError, match="Not signed in"):
+            work.result()
+        assert look.result()["status"] == agents.READY
+        then = agents.READY if returns == "older-first" else agents.SIGN_IN
+        assert status(runtime) == then
+        if then == agents.READY:
+            assert runtime.agent_status("claude")["pays"] == "Uses your Anthropic API key"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_look_that_found_claude_signed_out_stands_until_a_newer_one_returns(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA's RC9-1: Settings looked while Claude was signed out (its `auth status` slow);
+    Claude was signed in on its key meanwhile, that sign-in's own look began, and work started
+    Claude, whose first turn its provider refused for credit. Settings' look then returned,
+    signed out (Sign-in needed), and the sign-in's look last, signed in: Ready on the key."""
+    _, runs = claude_on_path
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "3.0")
+        asked = auth_reads(runs)
+        look = asyncio.ensure_future(runtime.look_for_agent("claude"))
+        await until(lambda: auth_reads(runs) > asked, 30)  # Settings' look, signed out.
+        monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "3.6")
+        asked = auth_reads(runs)
+        glance = asyncio.ensure_future(runtime.glance_agent("claude"))
+        await until(lambda: auth_reads(runs) > asked, 30)  # The sign-in's look, signed in.
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "0")
+        await refused(harness, runtime, NO_CREDIT)  # Claude started for work, refused credit.
+        refusing(None)
+        assert not look.done(), "Settings' look returns after the work"
+        assert (await look)["problem"].startswith("Not signed in")
+        assert status(runtime) == agents.SIGN_IN
+        await glance
+        assert status(runtime) == agents.READY
+        assert runtime.agent_status("claude")["pays"] == "Uses your Anthropic API key"
     finally:
         await runtime.stop()

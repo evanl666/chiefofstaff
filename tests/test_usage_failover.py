@@ -966,15 +966,14 @@ async def test_new_work_waits_so_long_in_all_for_a_read_it_joined_and_tries_agai
         await runtime.stop()
 
 
-@pytest.mark.parametrize("change", ["billed-by-a-key", "signed-out", "started-on-a-key"])
-async def test_a_reads_own_sign_in_never_replaces_one_seen_since(
+@pytest.mark.parametrize("change", ["billed-by-a-key", "signed-out"])
+async def test_a_plan_reads_own_sign_in_is_never_claudes_status_nor_who_pays(
     tmp_path, claude_on_path, monkeypatch, change
 ):
     """QA (0.1.70 RC4, RC4-1): Claude's plan read by a process started for it (Usage), slow to
-    answer; meanwhile Claude was billed by an API key (or signed out), as Settings saw. The
-    read's own sign-in, read as it began, then put the plan back as who pays at Send (or Claude
-    Ready, signed out). What a read saw of its sign-in, older than what a glance, a look or a
-    start saw since, stands for nothing."""
+    answer; meanwhile Claude was billed by an API key (or signed out), as a glance saw. The
+    read's own sign-in, older, then put the plan back as who pays at Send (or Claude Ready,
+    signed out). What a plan read's process finds says nothing of Claude's status nor payer."""
 
     async def check(self, folder):  # Its version's check, passed (at once).
         return dict(PASSED)
@@ -996,84 +995,13 @@ async def test_a_reads_own_sign_in_never_replaces_one_seen_since(
         else:
             monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(BILLED_OTHERWISE["api-key"][0]))
             seen = {"pays": "Uses your Anthropic API key"}
-        if change == "started-on-a-key":
-            await runtime.connect_agent("claude")  # New work, say: Claude started for it.
-        else:
-            await runtime.look_for_agent("claude")  # Settings → Agents & models, another tab.
+        await runtime.glance_soon("claude")  # The @ list's, say.
         status = runtime.agent_status("claude")
         assert {key: status.get(key) for key in seen} == seen, status
         (home / "usage-held").unlink()
         await reading
         status = runtime.agent_status("claude")
         assert {key: status.get(key) for key in seen} == seen, status
-    finally:
-        await runtime.stop()
-
-
-def auth_reads(runs) -> int:
-    """How many times the stand-in Claude was asked how it is signed in (`auth status`)."""
-    lines = runs.read_text().splitlines() if runs.exists() else []
-    return sum(json.loads(line)[:2] == ["auth", "status"] for line in lines)
-
-
-@pytest.mark.parametrize("returns", ["older-first", "newer-first"])
-@pytest.mark.parametrize("failed", ["its-start", "a-glance-as-it-runs"])
-async def test_what_failed_before_claude_was_seen_signed_in_never_hides_it(
-    tmp_path, claude_on_path, monkeypatch, failed, returns
-):
-    """QA (0.1.70 RC5, RC5-1): work named for Claude, signed out: its start read it signed out,
-    and said so 0.75 s later. The owner had signed in on an API key meanwhile, and Settings
-    (another tab) read that after the start's read, returning after the start's failure, which
-    was dated by when it returned: newer than Settings' look, which counted for nothing. Settings
-    said "signed in with an API key" and Sign-in needed, and @Claude opened its sign-in. What
-    failed is as old as the look it is from (when that began), as a look that found Claude
-    signed in is: Claude ends Ready, on the key, whichever returns first; the work goes where
-    the newest look says (refused while that one said signed out, else on Claude). The same for
-    the glance before work goes to a Claude seen signed out as it runs (looked_again)."""
-
-    async def check(self, folder):  # Its version's check, passed (at once).
-        return dict(PASSED)
-
-    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
-    _, runs = claude_on_path
-    _, runtime = await claude_alone(tmp_path)
-    try:
-        if failed == "a-glance-as-it-runs":
-            await runtime.connect_agent("claude")
-            monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
-            with pytest.raises(RuntimeError, match="Not signed in"):
-                await runtime.glance_agent("claude")  # Seen signed out as it runs.
-        older, newer = (1.0, 2.0) if returns == "older-first" else (3.0, 0.1)
-        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", str(older))
-        asked = auth_reads(runs)
-        work = asyncio.ensure_future(runtime.new_worker_agent("claude", False))  # @Claude.
-        await until(lambda: auth_reads(runs) > asked, 30)  # Read signed out: said later.
-        monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")  # Signed in on an API key, then seen:
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps(BILLED_OTHERWISE["api-key"][0]))
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", str(newer))
-        look = asyncio.ensure_future(
-            runtime.look_for_agent("claude")  # Settings → Agents & models, another tab;
-            if failed == "its-start"
-            else runtime.glance_agent("claude")  # a glance (a sign-in from the page, done).
-        )
-        ended: list[str] = []
-        work.add_done_callback(lambda _: ended.append("work"))
-        look.add_done_callback(lambda _: ended.append("look"))
-        await asyncio.wait({work, look})
-        assert ended == (["work", "look"] if returns == "older-first" else ["look", "work"])
-        status = runtime.agent_status("claude")
-        assert (status["status"], status.get("pays")) == (
-            agents.READY,
-            "Uses your Anthropic API key",
-        ), status
-        if failed == "its-start":
-            assert look.result()["status"] == agents.READY, look.result()  # What Settings said.
-        if returns == "older-first":
-            with pytest.raises(ValueError, match=r"Not signed in|Not logged in"):
-                work.result()  # It really was signed out as that work came.
-        else:
-            assert work.result() == ("claude", "")  # Signed in since: it runs on Claude.
     finally:
         await runtime.stop()
 

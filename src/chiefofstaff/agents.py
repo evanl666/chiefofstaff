@@ -15,7 +15,6 @@ import re
 import shutil
 import sys
 import time
-from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -627,30 +626,6 @@ def status_of(name: str, why: str) -> dict[str, Any]:
     if TOO_OLD.search(why) and name in UPDATE_FIX:
         return {"status": PROBLEM, "said": why, "update": UPDATE_FIX[name]}
     return {"status": PROBLEM, "said": why}
-
-
-def settled_by_a_look(name: str, why: str) -> bool:
-    """Whether a look that found an agent able to run says why it could not (`why`) is past: it
-    was its sign-in, its install or its version (Runtime.seen_ready)."""
-    return status_of(name, why)["status"] in HELD or bool(TOO_OLD.search(why))
-
-
-def seen_from(error: BaseException, at: float) -> BaseException:
-    """`error`, from a look at its agent begun at `at` (a glance's, a start's reads of its version
-    and sign-in), by the real clock Claude's facts are dated with: what it says of the agent is as
-    old as that (failed_at), however long it took to say it, as what a look that found it ready
-    says is (QA's RC5-1). The first date stands: the look it came from, not one around that."""
-    if not isinstance(getattr(error, "seen_at", None), float):
-        with suppress(AttributeError):
-            error.seen_at = at  # type: ignore[attr-defined]
-    return error
-
-
-def failed_at(error: BaseException) -> float:
-    """When what an error says of its agent was seen (seen_from); else now, as it is said (what
-    raised it read nothing before: a session that would not open, Chief of Staff stopping)."""
-    at = getattr(error, "seen_at", None)
-    return at if isinstance(at, float) else time.time()
 
 
 # What an agent's workers do differently while workers are sandboxed (its row says so).
