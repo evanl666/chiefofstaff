@@ -2080,6 +2080,12 @@ keychain above all); it only runs the agent's program and its status command. Th
 - **Copilot**: *Sign in* runs `copilot login --device-code` and shows its page and one-time code
   (*Sign in in the browser instead* under *Other ways*); once you've entered it, Chief of Staff
   starts on Copilot by itself, with no restart.
+- **Refused by Anthropic**: a Claude turn refused for its credentials (a key it doesn't take, a
+  login it ended: *Sign-in needed*) or for its account's credit (*Can't run here* in Settings,
+  in Anthropic's words) stays said whatever Claude's own status command says (signed in on that
+  key, it still is): until a Claude turn begun since runs, Claude is signed in as another kind
+  of account (your plan instead of a key), or Chief of Staff restarts; a refused credential also
+  once you sign in again from here.
 
 **Install** shows the official installer's command word for word before anything runs (Codex's
 `curl -fsSL https://chatgpt.com/codex/install.sh | sh`, Claude Code's `curl -fsSL

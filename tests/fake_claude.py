@@ -25,7 +25,9 @@ usage.json in FAKE_CLAUDE_HOME, when there is one, is read instead at each reque
 usage-held is in FAKE_CLAUDE_HOME). A get_usage holds what comes after it (a prompt, a control
 request)
 until it is answered, unless it was asked detached and its initialize said get_usage_detached_v1
-(INIT's capabilities), as Claude Code's does.
+(INIT's capabilities), as Claude Code's does. A file refused.json in FAKE_CLAUDE_HOME has its
+provider refuse each turn's request, as it says (its HTTP `status`, Claude's `error` kind, its
+`result` words).
 With ANTHROPIC_BASE_URL set (Chief of Staff's check), its turns come from that stand-in Messages
 API, as Claude Code's would. A prompt
 saying "Hit the usage limit" (or "rate limit") is refused as for a rate limit (a 429), as 2.1.322
@@ -678,6 +680,33 @@ class Fake:
                     "session_id": self.session_id,
                 }
             )
+        if (refused := HOME / "refused.json").is_file():
+            # Its provider refusing each request (an account with no credit, a key it does not
+            # take): its HTTP `status`, Claude's `error` kind and words, as 2.1.335 says them.
+            said = json.loads(refused.read_text())
+            self.send(
+                {
+                    "type": "assistant",
+                    "error": said["error"],
+                    "message": {
+                        "id": str(uuid.uuid4()),
+                        "role": "assistant",
+                        "model": "<synthetic>",
+                        "content": [{"type": "text", "text": said["result"]}],
+                    },
+                    "parent_tool_use_id": None,
+                    "session_id": self.session_id,
+                    "uuid": str(uuid.uuid4()),
+                }
+            )
+            self.result(
+                turns=1,
+                spent=dict.fromkeys(usage(0), 0),
+                error=said["result"],
+                reason="api_error",
+                api_error_status=said["status"],
+            )
+            return
         if "Fail this turn" in text:
             self.send(
                 {
