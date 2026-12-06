@@ -7432,8 +7432,7 @@ class Runtime:
                 facts = await agents.look(name, self.agent_folder(name))
         except Exception as exc:
             entry["problem"] = describe(exc)
-            # (As old as this look, or as the turn whose lost sign-in its backend says.)
-            if self.seen_since(name, agents.failed_at(agents.seen_from(exc, began))):
+            if self.seen_since(name, began):
                 self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
         self.seen_ready(name, facts)
@@ -7634,11 +7633,6 @@ class Runtime:
             alive = backend and backend.alive()
             if not alive or agents.status_of(name, seen)["status"] in agents.HELD:
                 why = seen
-        refused = str(getattr(backend, "trouble", "") or "") if backend and backend.alive() else ""
-        if not why and refused and agents.status_of(name, refused)["status"] == agents.SIGN_IN:
-            # A credential its provider refused a turn for (a key, a login), however it is signed
-            # in: until a turn runs (ClaudeAgent.turn_failed). Its credit is Settings' to say.
-            why = refused
         if why := self.lost_sign_in.get(name) or why:
             return entry | self.unready(name, why)
         if not facts and not (backend and backend.alive()):
@@ -7871,10 +7865,9 @@ class Runtime:
     def seen_ready(self, name: str, facts: dict):
         """An agent's glance or look found it signed in (or its start, or a process started to
         read its plan): its status, and a start that failed for its sign-in (or as not
-        installed, or too old: agents.settled_by_a_look) is past, as is a sign-in a turn lost;
-        not what its provider refused a turn for, as its running backend keeps it (signed in on
-        a key its provider refuses, it still is: ClaudeAgent.turn_failed). Seen before what was
-        seen of it since (`seen_at`: when it looked), it stands for nothing (seen_since)."""
+        installed, or too old: agents.settled_by_a_look) is past, as is a sign-in a turn lost.
+        Seen before what was seen of it since (`seen_at`: when it looked), it stands for nothing
+        (seen_since)."""
         at = facts.get("seen_at")
         if isinstance(at, int | float) and math.isfinite(at) and not self.seen_since(name, at):
             return
@@ -7888,18 +7881,8 @@ class Runtime:
             self.agent_failed.pop(name, None)
         self.lost_sign_in.pop(name, None)
         if isinstance(at, int | float) and math.isfinite(at):
-            backend, _ = self.connection(name)
-            if callable(seen := getattr(backend, "seen_signed_in", None)):
-                seen(float(at), str(facts.get("account") or ""))  # (Another kind of account?)
             self.signed_in_seen(name, float(at), str(facts.get("account") or ""))
         self.agent_up(name)
-
-    def signed_in_again(self, name: str):
-        """An agent signed in again from Settings (its own login, run there and done): a
-        credential its provider refused before is past (agentsetup.signed_in)."""
-        backend, _ = self.connection(name)
-        if callable(again := getattr(backend, "signed_in_again", None)):
-            again()
 
     def start_seen(self, name: str, facts: dict):
         """An agent's sign-in as its start read it (`facts`, seen_ready's): what its status

@@ -27,7 +27,7 @@ request)
 until it is answered, unless it was asked detached and its initialize said get_usage_detached_v1
 (INIT's capabilities), as Claude Code's does. A file refused.json in FAKE_CLAUDE_HOME has its
 provider refuse each turn's request, as it says (its HTTP `status`, Claude's `error` kind, its
-`result` words).
+`result` words; `delay`: seconds that answer takes, decided as the request was made).
 With ANTHROPIC_BASE_URL set (Chief of Staff's check), its turns come from that stand-in Messages
 API, as Claude Code's would. A prompt
 saying "Hit the usage limit" (or "rate limit") is refused as for a rate limit (a 429), as 2.1.322
@@ -684,6 +684,7 @@ class Fake:
             # Its provider refusing each request (an account with no credit, a key it does not
             # take): its HTTP `status`, Claude's `error` kind and words, as 2.1.335 says them.
             said = json.loads(refused.read_text())
+            await asyncio.sleep(float(said.get("delay") or 0))
             self.send(
                 {
                     "type": "assistant",

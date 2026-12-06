@@ -636,11 +636,10 @@ def settled_by_a_look(name: str, why: str) -> bool:
 
 
 def seen_from(error: BaseException, at: float) -> BaseException:
-    """`error`, from what saw its agent at `at` (when a look began: a glance's, a start's reads
-    of its version and sign-in; a turn that lost its sign-in), by the real clock Claude's facts
-    are dated with: what it says of the agent is as old as that (failed_at), however long it took
-    to say it, as what a look that found it ready says is (QA's RC5-1). The first date stands:
-    what saw it, not a look around that."""
+    """`error`, from a look at its agent begun at `at` (a glance's, a start's reads of its version
+    and sign-in), by the real clock Claude's facts are dated with: what it says of the agent is as
+    old as that (failed_at), however long it took to say it, as what a look that found it ready
+    says is (QA's RC5-1). The first date stands: the look it came from, not one around that."""
     if not isinstance(getattr(error, "seen_at", None), float):
         with suppress(AttributeError):
             error.seen_at = at  # type: ignore[attr-defined]

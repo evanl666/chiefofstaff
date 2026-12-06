@@ -1174,9 +1174,6 @@ class Setups:
         what it held goes on: Runtime.agent_up, from that look), else why not."""
         if run.state != "running":
             return
-        if run.agent != agents.COPILOT and code == 0:
-            # Signed in again (its CLI says so as it ends): a credential refused before is past.
-            self.runtime.signed_in_again(run.agent)
         if run.agent == agents.COPILOT and code == 0:
             # Signed in (its CLI says so as it ends): Copilot starts now.
             await self.copilot_up()

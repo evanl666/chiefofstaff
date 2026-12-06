@@ -1372,10 +1372,6 @@ class ClaudeWorker:
         # Its turn's request was refused for a rate limit (its plan's, or the account's): its
         # failure pauses it rather than failing it (Events.plan_limited).
         self.rate_limited = False
-        # What else its turn's request was refused for, as Claude names it (`billing_error`,
-        # `authentication_failed`: ClaudeAgent.turn_failed), and when its turn began.
-        self.refused_for = ""
-        self.turn_began = 0.0
         # Each Stop (abort): a turn starting when one comes is stopped before it begins.
         self.aborts = 0
         self.unshown = ""
@@ -2572,8 +2568,6 @@ class ClaudeWorker:
         if message.get("error"):
             if message["error"] == "rate_limit" and not parent:
                 self.rate_limited = True
-            elif not parent:
-                self.refused_for = str(message["error"])
             return  # Claude's words for a failed request: its turn's error says them.
         if self.turn is None and not parent and not self.checking:
             # A response no turn of Chief of Staff's admitted: what passed its gate unseen.
@@ -2820,20 +2814,16 @@ class ClaudeWorker:
                 )
             else:
                 self.emit("session.error", message=self.failure(message))
-            self.agent.turn_failed(
-                self.failure(message), message.get("api_error_status"), self.refused_for
-            )
+            self.agent.turn_failed(message)
             return
-        elif not self.checking:
-            self.agent.turn_ran(self.turn_began)  # (Its requests were answered.)
-        if self.queue and self.process_effort != self.effort and not self.background:
+        elif self.queue and self.process_effort != self.effort and not self.background:
             # Its next turn may start in a new process (a new effort it does not take in place),
             # which would end this task, the one that reads its messages: started from a task
             # of its own.
             self.starting = True
             self.agent.apart(self.next_turn_apart())
             return
-        if self.queue and await self.next_turn():
+        elif self.queue and await self.next_turn():
             return
         self.rest()
 
@@ -3108,8 +3098,6 @@ class ClaudeWorker:
         self.turns.add(turn)
         self.aborting = False
         self.rate_limited = False
-        self.refused_for = ""
-        self.turn_began = time.time()
         if show:
             self.unshown = turn
             self.show_turn()
@@ -3865,11 +3853,7 @@ class ClaudeAgent:
         # read at a time.
         self.usage_unread = ""
         self.usage_lock = asyncio.Lock()
-        # What its provider refused a turn for (its credit, its credentials), when, and the
-        # kind of account it was refused on (turn_failed); the kind of account the newest look
-        # found it signed in as, and when that look began (seen_signed_in).
-        self.trouble, self.trouble_at, self.trouble_as = "", float("-inf"), ""
-        self.seen_as, self.seen_as_at = "", float("-inf")
+        self.trouble = ""
         self.gate_failures: dict[str, str] = {}
         # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
@@ -3975,7 +3959,7 @@ class ClaudeAgent:
     def use_checked_build(self, probe: ClaudeAgent):
         self.cli_version, self.key, self.checked = probe.cli_version, probe.key, probe.checked
         self.mark = probe.mark
-        self.auth, self.auth_at = probe.auth, probe.auth_at  # (A refusal stands: turn_failed.)
+        self.auth, self.auth_at, self.trouble = probe.auth, probe.auth_at, probe.trouble
 
     async def get_auth_status(self) -> Any:
         return SimpleNamespace(
@@ -3986,8 +3970,7 @@ class ClaudeAgent:
         """Its version, how it is signed in (never who), its models, and its plan's limit and
         use."""
         if self.trouble:
-            # (As old as the turn that said it: Runtime.looked_at_agent.)
-            raise agents.seen_from(RuntimeError(self.trouble), self.trouble_at)
+            raise RuntimeError(self.trouble)
         return {
             "version": self.cli_version,
             **sign_in_facts(self.auth),
@@ -4250,49 +4233,13 @@ class ClaudeAgent:
             self.limit = {}
         return True
 
-    def turn_failed(self, said: str, status: Any = None, refused_for: str = ""):
-        """A turn its provider refused for Claude's account or its credentials (`refused_for`:
-        Claude's `billing_error`, `authentication_failed`; a 401; its words for a key or a login
-        it does not take, or for billing): Settings says so (about), and Sign-in needed for a
-        credential (Runtime.agent_status_now), until a turn begun since runs, Claude restarts or
-        is signed in again from Settings, or another kind of account is seen (seen_signed_in).
-        A look that finds it signed in settles none of it: on a key its provider refuses, or an
-        account with no credit, Claude is signed in all the same (QA's RC6-1)."""
-        if (
-            refused_for in {"billing_error", "authentication_failed"}
-            or status == 401
-            or any(
-                word in said.lower() for word in ("invalid api key", "please run /login", "billing")
-            )
+    def turn_failed(self, message: dict):
+        """A turn that failed for how Claude is signed in: Settings says so until its next look."""
+        said = str(message.get("result") or "")
+        if any(
+            word in said.lower() for word in ("invalid api key", "please run /login", "billing")
         ):
-            self.trouble, self.trouble_at = said[:300], time.time()
-            self.trouble_as = self.seen_as or self.account
-
-    def turn_ran(self, began: float):
-        """A turn begun at `began` ran, its requests answered: what its provider refused one
-        before for is past."""
-        if began > self.trouble_at:
-            self.trouble = ""
-
-    def seen_signed_in(self, at: float, account: str):
-        """Claude seen signed in by a look begun at `at`, as `account` (agents.SIGNED_IN's kinds:
-        Runtime.seen_ready). As another kind of account than the one its provider refused (its
-        key, then its Claude plan), that refusal is past; as the same, it stands."""
-        if at >= self.seen_as_at:
-            self.seen_as, self.seen_as_at = account, at
-        if self.trouble and at > self.trouble_at and account and account != self.trouble_as:
-            self.trouble = ""
-
-    def signed_in_again(self):
-        """Claude signed in again from Settings (its own login, run there and done): a credential
-        its provider refused before is past, not its account's credit (Runtime.signed_in_again);
-        nor a key in Chief of Staff's environment, which its workers use instead."""
-        if (
-            self.trouble
-            and not os.environ.get("ANTHROPIC_API_KEY")
-            and agents.status_of("claude", self.trouble)["status"] == agents.SIGN_IN
-        ):
-            self.trouble = ""
+            self.trouble = said[:300]
 
     def gate_failed(self, why: str, version: str, key: str):
         said = f"Chief of Staff's check of Claude Code {version} found that {why}."
