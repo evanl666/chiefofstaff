@@ -7432,7 +7432,10 @@ class Runtime:
                 facts = await agents.look(name, self.agent_folder(name))
         except Exception as exc:
             entry["problem"] = describe(exc)
-            if self.seen_since(name, began):
+            # A turn's trouble its backend keeps, said again (as 0.1.69 does), is nothing this
+            # look saw: never newer than a look of Claude's sign-in under way (QA's RC8-1).
+            kept = getattr(connection.backend if connection else None, "trouble", "")
+            if kept or self.seen_since(name, began):
                 self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
         self.seen_ready(name, facts)

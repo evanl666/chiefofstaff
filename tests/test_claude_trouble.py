@@ -16,6 +16,7 @@ from test_claude_workers import PASSED, spawn_on
 from test_roles import saved, until
 
 from chiefofstaff import agents, backend_claude
+from chiefofstaff.roles import WORKER
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Claude workers need macOS/Linux")
 
@@ -95,6 +96,12 @@ def status(runtime) -> str:
 async def picker(runtime) -> str:
     """The @ list opened (POST /api/agents/status: Claude looked at again): its status."""
     return {row["name"]: row for row in await runtime.refresh_agent_status()}["claude"]["status"]
+
+
+def auth_reads(runs) -> int:
+    """How many times the stand-in Claude was asked how it is signed in (`auth status`)."""
+    lines = runs.read_text().splitlines() if runs.exists() else []
+    return sum(json.loads(line)[:2] == ["auth", "status"] for line in lines)
 
 
 async def settings(runtime) -> tuple[str, str]:
@@ -198,5 +205,44 @@ async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_n
         assert status(runtime) == agents.SIGN_IN
         assert await picker(runtime) == agents.READY
         assert runtime.agent_status("claude")["pays"] == "Uses your Claude plan"
+    finally:
+        await runtime.stop()
+
+
+async def test_work_saved_for_a_sign_in_goes_once_signed_in_as_settings_says_a_turns_trouble(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA's RC8-1: a turn's key was refused, Claude was signed out, and work named for Claude
+    was saved for once signed in. Signed in again from Settings, its look found it signed in,
+    slowly; meanwhile Settings looked, and said the turn's refusal again, as Claude's backend
+    keeps it. RC8 took that for a newer look than the sign-in's, which counted for nothing: the
+    work waited for the next look. It goes on by itself, once, as Claude is seen signed in."""
+    monkeypatch.setattr("chiefofstaff.runtime.RESUME_SECONDS", 0.2)
+    _, runs = claude_on_path
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        await refused(harness, runtime, INVALID_KEY)
+        refusing(None)
+        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+        title = "Willow standing order"
+        await spawn_on(harness, runtime, title=title, instructions="Reply with just: Willow",
+                       agent="claude")  # fmt: skip
+        assert harness.store.items("agentrefusal:"), "saved for once signed in"
+        await runtime.setups.sign_in("claude", "console")
+        await until(lambda: runtime.setups.view()["claude"].get("url"), 30)
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "1.5")
+        asked = auth_reads(runs)
+        (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "approve").write_text("ok")
+        await until(lambda: auth_reads(runs) > asked, 30)  # Its look of the sign-in, under way:
+        assert (await settings(runtime))[1] == INVALID_KEY["result"]  # Settings, meanwhile.
+        await until(lambda: runtime.setups.view()["claude"]["state"] != "running", 30)
+        assert runtime.setups.view()["claude"]["state"] == "done"
+
+        def started() -> list[dict]:
+            return [row for row in harness.store.open_sessions(WORKER) if row["title"] == title]
+
+        await until(lambda: not harness.store.items("agentrefusal:") and started(), 30)
+        (made,) = started()
+        await until(lambda: harness.store.session(made["id"])["status"] == "done", 30)
     finally:
         await runtime.stop()
