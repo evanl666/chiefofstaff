@@ -6785,7 +6785,7 @@ async def main():
                           round_unknown_use, round_usage_late_answer,
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
-                          round_usage_calendar_days):  # fmt: skip
+                          round_usage_calendar_days, round_credit_help_focus):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -9353,6 +9353,56 @@ async def round_credit_help(runtime, browser, failures: list[str]):
         assert not errors, errors
         await context.close()
     log("usage: What's a credit? unfolds it by click, tap and key, with no call and with some")
+
+
+async def round_credit_help_focus(runtime, browser, failures: list[str]):
+    """QA of 0.1.70 RC12: with the keyboard on an unfolded "What's a credit?", the answer for a
+    range picked before drew the total again with a new button: the focus fell to the page, and
+    Space folded nothing (nor did a Space already held down). The total is drawn again around
+    the same button now: it keeps the focus and its fold, by key and by a key held down across
+    the drawing."""
+    held, done = asyncio.Event(), asyncio.Event()
+    routes = {"**/api/usage?*": ranged_usage(WEEK, TODAY, held, done)}
+    context, page, errors, _, _ = await settings_page(browser, routes=routes)
+    dialog = await usage_opened(page, 1280)
+    total = dialog.locator("#usage-total .sum")
+    await expect(total).to_have_text("3.1 credits")
+    help_ = dialog.get_by_role("button", name="What's a credit?")
+    note = dialog.locator("#usage-credit-note")
+    # Tabbed to and opened with Space.
+    await dialog.get_by_role("button", name="Custom…").focus()
+    await page.keyboard.press("Tab")
+    await expect(help_).to_be_focused()
+    await page.keyboard.press("Space")
+    await expect(note).to_be_visible()
+    # 7 days picked by key; back on the disclosure while its answer is on its way.
+    for _ in range(3):
+        await page.keyboard.press("Shift+Tab")
+    await expect(dialog.locator('[data-range="7"]')).to_be_focused()
+    await page.keyboard.press("Enter")
+    for _ in range(3):
+        await page.keyboard.press("Tab")
+    await expect(help_).to_be_focused()
+    held.set()
+    await done.wait()
+    await expect(total).to_have_text("42.2 credits")
+    await expect(help_).to_be_focused()
+    await expect(help_).to_have_attribute("aria-expanded", "true")
+    await expect(note).to_be_visible()
+    await page.keyboard.press("Space")
+    await expect(note).to_be_hidden()
+    await expect(help_).to_have_attribute("aria-expanded", "false")
+    # A Space held down as the total is drawn again: let go, it unfolds, focus where it was.
+    await page.keyboard.down("Space")
+    await page.evaluate("import('/static/settings.js').then((m) => m.showUsage('today'))")
+    await expect(total).to_have_text("3.1 credits")
+    await page.keyboard.up("Space")
+    await expect(help_).to_have_attribute("aria-expanded", "true")
+    await expect(note).to_be_visible()
+    await expect(help_).to_be_focused()
+    assert not errors, errors
+    await context.close()
+    log("usage: What's a credit? keeps its focus and fold while the total is drawn again")
 
 
 def unknown_part(agent: str, models: list, *sessions: str) -> dict:

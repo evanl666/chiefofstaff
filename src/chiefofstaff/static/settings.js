@@ -457,7 +457,7 @@ let usageAsked = 0;
 // it resets; close to it (80%), calmly; past the point new work moves on, where it goes; an
 // agent that gives no figures, what it says of that (its note), else that there are none yet.
 export async function showPlans() {
-  creditShown = false; // (Usage opening: what a credit is, folded again.)
+  showCredit(false); // (Usage opening: what a credit is, folded again.)
   const asked = ++plansAsked;
   const box = $("#usage-plans");
   let plans;
@@ -516,11 +516,12 @@ function planGauge(agent, gauge) {
 // data-copilot) with today in it (data-today), while their daily cap is on.
 export function refreshPrSpend() {
   const total = $("#usage-total");
-  if (!$("#usage-dialog").open || !total.hasAttribute("data-copilot") || !total.hasAttribute("data-today")) return;
+  if (!$("#usage-dialog").open) return;
   const line = total.querySelector(".prs-spent");
   const shepherd = state.snapshot?.shepherd;
   const spent = shepherd?.on ? shepherd.spent : null;
-  if (!spent?.cap) {
+  // (Gone too where the total, drawn again around the same nodes, is no longer one it goes in.)
+  if (!spent?.cap || !total.hasAttribute("data-copilot") || !total.hasAttribute("data-today")) {
     line?.remove();
     return;
   }
@@ -534,6 +535,12 @@ export function refreshPrSpend() {
 // kept while another range is shown; folded again each time Usage opens (showPlans).
 const CREDIT_WORDS = "Credits are the cost Copilot reports across model calls. Token-based plans use AI credits. On request-based plans, each message sent to a session counts at its model's multiplier.";
 let creditShown = false;
+function showCredit(shown) {
+  creditShown = shown;
+  const note = $("#usage-credit-note");
+  if (note) note.hidden = !shown;
+  $("#usage-total .credit-help")?.setAttribute("aria-expanded", String(shown));
+}
 function creditHelp() {
   const note = el("p", { id: "usage-credit-note", class: "credit-note", text: CREDIT_WORDS, hidden: !creditShown });
   const button = el("button", {
@@ -542,13 +549,24 @@ function creditHelp() {
     text: "What's a credit?",
     "aria-expanded": String(creditShown),
     "aria-controls": "usage-credit-note",
-    onclick: () => {
-      creditShown = !creditShown;
-      note.hidden = !creditShown;
-      button.setAttribute("aria-expanded", String(creditShown));
-    },
+    onclick: () => showCredit(!creditShown),
   });
   return { button, note };
+}
+// The range's total drawn again. While it is Copilot's before and after, only its figures and
+// lines change: "What's a credit?" and its words stay the same nodes, so the focus, the fold
+// and a key held down on it stay too.
+function drawTotal(box, sum, line) {
+  const head = box.querySelector(":scope > .head");
+  if (sum && head) {
+    head.querySelector(".sum").replaceWith(sum);
+    box.querySelector(":scope > .others")?.remove();
+    if (line) box.append(line);
+    return;
+  }
+  const help = sum ? creditHelp() : null;
+  box.replaceChildren(...[sum && el("div", { class: "head" }, sum, help.button), help?.note, line].filter(Boolean));
+  if (!box.children.length) box.append(el("div", { class: "none", text: "Nothing used in this range." }));
 }
 // Another agent's use in a range, in a few words: its tokens ("up to" its most where it gave a
 // range), and for how many of its workers it isn't known (one that stopped before it said); a
@@ -599,15 +617,13 @@ export async function showUsage(range) {
       : copilot
       ? el("div", { class: "sum none", text: "No Copilot use in this range." })
       : null;
-    const help = sum ? creditHelp() : null;
     // Each other agent that used any, or whose use isn't known: never "nothing" then.
     const others = (usage.agents || []).filter((part) => part.models.some((row) => row.tokens) || part.unknown.length);
     const line = others.length ? el("span", { class: "others", text: others.map(agentWords).join(" · ") }) : null;
     const box = $("#usage-total");
     box.toggleAttribute("data-copilot", Boolean(sum));
     box.toggleAttribute("data-today", since <= Date.now() / 1000 && until > startOfDay(new Date()));
-    box.replaceChildren(...[sum && el("div", { class: "head" }, sum, help.button), help?.note, line].filter(Boolean));
-    if (!box.children.length) box.append(el("div", { class: "none", text: "Nothing used in this range." }));
+    drawTotal(box, sum, line);
     refreshPrSpend();
     $("#usage-tables").replaceChildren(...[mostUsed(usage.by_task, usage.spend.untasked)].filter(Boolean));
   } catch (error) {
