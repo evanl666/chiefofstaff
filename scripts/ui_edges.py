@@ -6765,7 +6765,9 @@ async def main():
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
                           round_slack_threads, round_watch_templates,
-                          round_usage_plans, round_settings_after_save, round_fresh_values,
+                          round_usage_plans, round_meter_after_a_reset,
+                          round_meter_newer_figures,
+                          round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
                           round_note_goes_with_its_card, round_accept_undo,
@@ -15299,6 +15301,9 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
         data = await response.json()
         data["workers"] = {"chosen": "copilot", "now": "codex", "now_model": "",
                            "why": near, "near": True}  # fmt: skip
+        for row in data["agents"]:  # Its plan as its status says it (both plan_gauges' now).
+            if row["name"] in usage:
+                row["usage"] = usage[row["name"]]
         await route.fulfill(response=response, json=data)
 
     try:
@@ -15336,6 +15341,69 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
         codex_off_path(folder)
         runtime.found_cache = (float("-inf"), [])
     log("usage plans: each agent's plan now, close calmly, past the point where new work goes")
+
+
+def codex_limits(used: int, resets_at: int):
+    """What the stand-in Codex says of its plan's 5-hour window (tests/fake_codex.py)."""
+    os.environ["FAKE_CODEX_LIMITS"] = json.dumps({"used": used, "resets_at": resets_at})
+
+
+async def round_meter_after_a_reset(runtime, browser, failures: list[str]):
+    """QA (0.1.70 RC11, RC11-1): Settings → Agents & models stayed open while an agent's last
+    known window reset, then a fresh state came, its status with no figures now: the row still
+    said its look's 96% (a status's figures, else its look's). Once a status came since its
+    look, the meter is that status's: its figures, or none."""
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    resets = int(time.time()) + 15
+    codex_limits(96, resets)
+    runtime.glanced.pop("codex", None)  # Not looked at since it started: Checking, no figures.
+    runtime.plan_seen.pop("codex", None)
+    try:
+        context, page, errors, _ = await agents_page(browser, "light")
+        meter = (await open_agents(page)).locator("#agent-codex .plan-meter")
+        await expect(meter).to_have_text("96% 5-hour")  # Its look's, as Settings opened.
+        assert time.time() < resets, "Settings looked before the window's reset"
+        await asyncio.sleep(resets - time.time() + 1)
+        runtime.publish_state()  # A fresh state: Codex ready, no figures now.
+        await expect(meter).to_have_count(0)
+        assert not errors, errors
+        await context.close()
+    finally:
+        os.environ.pop("FAKE_CODEX_LIMITS", None)
+        codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])
+    log("agents' meters: a window reset since Settings looked, a fresh status says none")
+
+
+async def round_meter_newer_figures(runtime, browser, failures: list[str]):
+    """QA's RC11-1, the other way: Settings' look is newer than the status the page had (41%,
+    then 96% as the look read it), and a status that comes since says newer figures, falling
+    and rising: the meter says the newest each time."""
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    hour = int(time.time()) + 3600
+    try:
+        await agents_saved(runtime, {"codex": {"enabled": True}})  # On: its plan read for Usage.
+        codex_limits(41, hour)
+        await runtime.read_plans("codex", fresh=True, start=True)
+        assert [g["used"] for g in runtime.agent_status("codex").get("usage") or []] == [41]
+        codex_limits(96, hour)
+        context, page, errors, _ = await agents_page(browser, "light")
+        meter = (await open_agents(page)).locator("#agent-codex .plan-meter")
+        await expect(meter).to_have_text("96% 5-hour")  # Its look's, newer than its status.
+        for used in (12, 97):  # Read again, as Usage reads it: the page is told (plan_read).
+            codex_limits(used, hour)
+            await runtime.read_plans("codex", fresh=True, start=True)
+            await expect(meter).to_have_text(f"{used}% 5-hour")
+        assert not errors, errors
+        await context.close()
+    finally:
+        os.environ.pop("FAKE_CODEX_LIMITS", None)
+        await agents_saved(runtime, {"codex": {"enabled": False}})
+        codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])
+    log("agents' meters: its look's newer figures, then each newer status's")
 
 
 async def round_router_appears(runtime, browser, failures: list[str]):

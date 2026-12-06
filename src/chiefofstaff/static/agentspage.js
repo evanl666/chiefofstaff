@@ -57,6 +57,7 @@ function fieldsOf(kind, agent) {
 const work = () => state.snapshot.work || { agents: ["copilot"], default: "copilot", new_workers: state.snapshot.agents?.new_workers || "copilot", roles: {}, unavailable: {}, models: {} };
 // The page's own state, from one opening of Settings to the next.
 let looked = null; // The look's answer (GET /api/agents), once it came.
+let statusAtLook = new Map(); // Each agent's status as the page had it when the look came.
 let looking = null; // The look under way.
 let failed = ""; // Why the last look failed.
 let others = []; // The other agents with a row.
@@ -268,6 +269,7 @@ async function lookAtAgents() {
   if (looking !== mine) return;
   looking = null;
   looked = answer;
+  statusAtLook = new Map(ALL.map((name) => [name, statusOf(name) || null]));
   // None of them found after all (uninstalled since): which it supports, and what to do.
   const none = !answer.agents?.length;
   $("#agents-none").hidden = !none;
@@ -639,9 +641,11 @@ function drawRow(name) {
   const on = savedOn(name);
   box.disabled = (!on && !box.checked && !status.works && !status.turnsOn) || (box.checked && agentsOnNow().length === 1);
   box.closest("label").classList.toggle("locked", box.disabled);
-  // Its plan's use while it can work (as it says it now, its running workers' readings too,
-  // else as its look found it): none on a row that can't run, whatever was read before.
-  drawMeter(name, status.works ? now.status?.usage || now.look?.usage : null);
+  // Its plan's use while it can work: as its look found it until a status came since (a state,
+  // a status refresh), then as that one says it, its figures or none (QA's RC11-1: a limit
+  // reset since, the look's figure stayed); none on a row that can't run, whatever was read.
+  const heard = now.look && now.status === (statusAtLook.get(name) ?? null) ? now.look : now.status;
+  drawMeter(name, status.works ? heard?.usage : null);
   // Its one action.
   const action = row.querySelector(".action-slot");
   const said = { signin: "Sign in", install: "Install", update: "Update", show: "Show", retry: status.words }[status.action];
