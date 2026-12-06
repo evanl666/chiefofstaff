@@ -32,9 +32,6 @@
 - **A refused message is no longer said to be kept.** With another agent installed but turned
   off and Copilot signed out, a message to the Router came back to your box, yet the Router's
   chat said *What it is sent is kept until then*; that line no longer appears.
-- **Work you name for Claude while it is being signed in starts once it is ready.** A message
-  naming Claude, sent while Chief of Staff still saw Claude signed out, was refused even when a
-  newer check found it signed in; it now starts on Claude once Claude is ready.
 
 ## 0.1.69 (2026-12-05)
 
