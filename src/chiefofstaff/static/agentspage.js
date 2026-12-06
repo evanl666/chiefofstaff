@@ -57,7 +57,7 @@ function fieldsOf(kind, agent) {
 const work = () => state.snapshot.work || { agents: ["copilot"], default: "copilot", new_workers: state.snapshot.agents?.new_workers || "copilot", roles: {}, unavailable: {}, models: {} };
 // The page's own state, from one opening of Settings to the next.
 let looked = null; // The look's answer (GET /api/agents), once it came.
-let statusAtLook = new Map(); // Each agent's status as the page had it when the look came.
+let statusAtLook = new Map(); // Each agent's status as the page had it when the look was asked for.
 let looking = null; // The look under way.
 let failed = ""; // Why the last look failed.
 let others = []; // The other agents with a row.
@@ -255,6 +255,9 @@ async function lookAtAgents() {
   looking = mine;
   failed = "";
   section.dataset.looked = "running";
+  // Each agent's status as the look is asked for: one that comes while it runs is newer than
+  // what it says of that agent, read before (QA's RC12-1: Codex's row, read before Claude's).
+  const asked = new Map(ALL.map((name) => [name, statusOf(name) || null]));
   let answer;
   try {
     answer = await api("/api/agents");
@@ -269,7 +272,7 @@ async function lookAtAgents() {
   if (looking !== mine) return;
   looking = null;
   looked = answer;
-  statusAtLook = new Map(ALL.map((name) => [name, statusOf(name) || null]));
+  statusAtLook = asked;
   // None of them found after all (uninstalled since): which it supports, and what to do.
   const none = !answer.agents?.length;
   $("#agents-none").hidden = !none;
@@ -641,9 +644,10 @@ function drawRow(name) {
   const on = savedOn(name);
   box.disabled = (!on && !box.checked && !status.works && !status.turnsOn) || (box.checked && agentsOnNow().length === 1);
   box.closest("label").classList.toggle("locked", box.disabled);
-  // Its plan's use while it can work: as its look found it until a status came since (a state,
-  // a status refresh), then as that one says it, its figures or none (QA's RC11-1: a limit
-  // reset since, the look's figure stayed); none on a row that can't run, whatever was read.
+  // Its plan's use while it can work: as its look found it until a status came since the look
+  // was asked for (a state, a status refresh), then as that one says it, its figures or none
+  // (QA's RC11-1: a limit reset since, the look's figure stayed; RC12-1: a look that ended
+  // later said an older one); none on a row that can't run, whatever was read.
   const heard = now.look && now.status === (statusAtLook.get(name) ?? null) ? now.look : now.status;
   drawMeter(name, status.works ? heard?.usage : null);
   // Its one action.

@@ -6766,7 +6766,7 @@ async def main():
                           round_qa61_words, round_qa61_needs, round_autopilot,
                           round_slack_threads, round_watch_templates,
                           round_usage_plans, round_meter_after_a_reset,
-                          round_meter_newer_figures,
+                          round_meter_newer_figures, round_meter_late_look,
                           round_settings_after_save, round_fresh_values,
                           round_fresh_sessions, round_fresh_card, round_fresh_settings,
                           round_fresh_agent_switches, round_fresh_notes,
@@ -15404,6 +15404,61 @@ async def round_meter_newer_figures(runtime, browser, failures: list[str]):
         codex_off_path(folder)
         runtime.found_cache = (float("-inf"), [])
     log("agents' meters: its look's newer figures, then each newer status's")
+
+
+async def round_meter_late_look(runtime, browser, failures: list[str]):
+    """QA (0.1.70 RC12, RC12-1): Settings' look reads Codex, then Claude (its sign-in slow); a
+    status with Codex's newer figures came meanwhile and the page said them, then the look's
+    older row once it ended. A status that comes after the look was asked for is newer than any
+    row of it: the meter keeps it, rising and falling."""
+    folder, _ = codex_on_path()
+    runtime.found_cache = (float("-inf"), [])
+    hour = int(time.time()) + 3600
+    runs = folder / "claude-runs"
+
+    def auth_checks() -> int:  # Claude's sign-in asked (`claude auth status`), each time.
+        lines = runs.read_text().splitlines() if runs.exists() else []
+        return sum(json.loads(line)[:2] == ["auth", "status"] for line in lines)
+
+    try:
+        await agents_saved(runtime, {"codex": {"enabled": True}})  # On: its plan read for Usage.
+        for before, after in ((41, 96), (94, 12)):
+            codex_limits(before, hour)
+            await runtime.read_plans("codex", fresh=True, start=True)
+            context, page, errors, _ = await agents_page(browser, "light")
+            looks: list[dict] = []
+
+            async def answered(response, looks=looks):
+                if response.url.endswith("/api/agents"):
+                    looks.append(await response.json())
+
+            page.on("response", answered)
+            os.environ["FAKE_CLAUDE_AUTH_DELAY"] = "6"  # Claude's row, read last, slow.
+            asked = auth_checks()
+            await page.locator("#settings-button").click()
+            await page.locator("#settings-tabs [data-tab=agents]").click()
+            section = page.locator("#settings-page-agents")
+            await until(lambda asked=asked: auth_checks() > asked, 20)  # Codex's row read.
+            os.environ.pop("FAKE_CLAUDE_AUTH_DELAY")
+            await expect(section).to_have_attribute("data-looked", "running")
+            codex_limits(after, hour)
+            await runtime.read_plans("codex", fresh=True, start=True)  # As Usage: a state.
+            meter = section.locator("#agent-codex .plan-meter")
+            await expect(meter).to_have_text(f"{after}% 5-hour")
+            await expect(section).to_have_attribute("data-looked", "done", timeout=20000)
+            await until(lambda looks=looks: bool(looks))
+            (row,) = [agent for agent in looks[-1]["agents"] if agent["name"] == "codex"]
+            assert [gauge["used"] for gauge in row["usage"]] == [before], row  # Read before.
+            await expect(meter).to_have_text(f"{after}% 5-hour")
+            assert not errors, errors
+            await context.close()
+    finally:
+        os.environ.pop("FAKE_CLAUDE_AUTH_DELAY", None)
+        os.environ.pop("FAKE_CODEX_LIMITS", None)
+        await agents_saved(runtime, {"codex": {"enabled": False}})
+        codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])
+    log("agents' meters: a status that came while the look ran stays, its older row aside")
 
 
 async def round_router_appears(runtime, browser, failures: list[str]):
