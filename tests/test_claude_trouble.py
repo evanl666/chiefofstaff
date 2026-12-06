@@ -298,12 +298,12 @@ async def test_a_look_that_found_claude_signed_out_stands_until_a_newer_one_retu
     harness, runtime = await on_a_key(tmp_path, monkeypatch)
     try:
         monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "3.0")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "5.0")
         asked = auth_reads(runs)
         look = asyncio.ensure_future(runtime.look_for_agent("claude"))
         await until(lambda: auth_reads(runs) > asked, 30)  # Settings' look, signed out.
         monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "3.6")
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH_DELAY", "5.6")
         asked = auth_reads(runs)
         glance = asyncio.ensure_future(runtime.glance_agent("claude"))
         await until(lambda: auth_reads(runs) > asked, 30)  # The sign-in's look, signed in.

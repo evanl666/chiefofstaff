@@ -1532,9 +1532,11 @@ async def test_each_plans_usage_is_in_its_row(tmp_path, codex_installed, claude_
         reached = {"status": "rejected", "window": "seven_day", "resets_at": int(time.time()) + 60}
         harness.store.set("agentlimit:claude", json.dumps(reached))
         claude = await runtime.look_for_agent("claude")
-        assert "usage" not in claude and claude["limit_line"].startswith(
-            "Claude's weekly limit is used up · resets "
-        ), "no percent known: in words"
+        assert claude["limit_line"].startswith("Claude's weekly limit is used up · resets "), (
+            "no percent said: in words"
+        )
+        # Its meter as Usage says it: the reading before (QA's RC10-1: not its look's own).
+        assert [(u["label"], u["used"]) for u in claude["usage"]] == [("weekly limit", 85)]
     finally:
         await runtime.stop()
 

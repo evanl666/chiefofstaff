@@ -745,10 +745,76 @@ async def test_a_newer_reading_of_a_limit_wins_over_a_streams_kept_from_before_a
     _, runtime = await claude_alone(tmp_path, new_workers="claude")
     try:
         await runtime.read_plans(start=True)  # Usage open: its /usage, read now.
-        assert row_of(runtime, "claude")["usage"] == [
-            {"label": "5-hour limit", "used": read, "resets_at": resets}
-        ]
+        shown = row_of(runtime, "claude")["usage"]
+        assert shown == [{"label": "5-hour limit", "used": read, "resets_at": resets}]
+        # Settings → Agents & models says the same (QA's RC10-1: the stream's, its look's own).
+        assert (await runtime.look_for_agent("claude")).get("usage") == shown
         assert (await runtime.new_worker_agent("", False))[0] == goes_to
+    finally:
+        await runtime.stop()
+
+
+async def test_settings_says_claudes_plan_as_usage_does_its_model_limit_too(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA (0.1.70 RC10, RC10-1): Usage read Claude's plan with none of its processes there
+    (96% of its 5-hour limit, 31% weekly, 82% of its weekly Opus limit). Settings → Agents &
+    models then looked, found Claude ready, and said no meter at all: its look's own facts,
+    with no stream of a worker's kept. It says what Usage says, its model's limit too."""
+    resets = (int(time.time()) // 60 + 120) * 60
+    weekly = resets + 3 * 86400
+    claude_usage(monkeypatch, five_hour=(96, resets), seven_day=(31, weekly),
+                 seven_day_opus=(82, weekly))  # fmt: skip
+    _, runtime = await claude_alone(tmp_path, new_workers="claude")
+    try:
+        await runtime.read_plans(start=True)  # Usage open.
+        shown = row_of(runtime, "claude")["usage"]
+        assert [gauge["label"] for gauge in shown] == [
+            "5-hour limit", "weekly limit", "weekly Opus limit"
+        ]  # fmt: skip
+        row = await runtime.look_for_agent("claude")  # Settings → Agents & models.
+        assert (row["status"], row.get("usage")) == (agents.READY, shown)
+        assert runtime.agent_status("claude")["usage"] == shown
+    finally:
+        await runtime.stop()
+
+
+def claude_of(statuses: list[dict]) -> dict:
+    return next(status for status in statuses if status["name"] == "claude")
+
+
+@pytest.mark.parametrize(("streamed", "read"), [(81, 96), (94, 12)], ids=["rises", "falls"])
+async def test_settings_meter_says_a_read_made_since_the_page_had_claudes_status(
+    tmp_path, claude_on_path, monkeypatch, streamed, read
+):
+    """QA's RC10-1, the page's side: Settings' meter is the page's status's where it has one,
+    else its look's (agentspage.js: drawRow). The page had Claude's status (its @ list) with a
+    stream's figure kept from before a restart, then Usage read Claude's plan: the page is told
+    (a "state" event: it reads its status again), and its meter says what Usage says."""
+    resets = (int(time.time()) // 60 + 120) * 60
+    info = {"status": "allowed_warning", "utilization": streamed / 100,
+            "rateLimitType": "five_hour", "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    await runtime.stop()
+    monkeypatch.delenv("FAKE_CLAUDE_LIMIT")
+    claude_usage(monkeypatch, five_hour=(read, resets), seven_day=(31, resets + 3 * 86400))
+    _, runtime = await claude_alone(tmp_path, new_workers="claude")
+    page: dict[str, list[dict]] = {}
+
+    def reread():  # A "state" event: the page reads its state again.
+        page["status"] = runtime.agents_status()
+
+    monkeypatch.setattr(runtime, "publish_state", reread)
+    try:
+        await runtime.glance_agent("claude")
+        page["status"] = await runtime.refresh_agent_status()  # The @ list, opened.
+        assert [gauge["used"] for gauge in claude_of(page["status"])["usage"]] == [streamed]
+        await runtime.read_plans(start=True)  # Usage open.
+        shown = row_of(runtime, "claude")["usage"]
+        assert [gauge["used"] for gauge in shown] == [read, 31]
+        look = await runtime.look_for_agent("claude")  # Settings → Agents & models.
+        assert (claude_of(page["status"]).get("usage") or look.get("usage")) == shown
     finally:
         await runtime.stop()
 

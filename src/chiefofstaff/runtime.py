@@ -6331,8 +6331,10 @@ class Runtime:
 
     async def plan_read(self, agent: str, fresh: bool, start: bool) -> bool:
         """One read of an agent's plan (read_plans'): whether it happened; then a plan past the
-        point said (near_limits_said), also where nothing waits for it any more."""
+        point said (near_limits_said), also where nothing waits for it any more, and the page
+        told where its figures changed (Settings' meter is its status's: QA's RC10-1)."""
         now = time.monotonic()
+        before = self.plan_gauges(agent)
         try:
             if agent == COPILOT_AGENT:
                 reader = getattr(self.backend, "quota", None)
@@ -6374,6 +6376,8 @@ class Runtime:
             return read
         finally:
             self.near_limits_said()
+            if self.plan_gauges(agent) != before:
+                self.publish_state()
 
     async def plan_read_alone(self, agent: str) -> bool:
         """Claude's plan read with none of its processes there (backend_claude.read_plan_usage),
@@ -7361,7 +7365,9 @@ class Runtime:
         }
 
     async def look_for_agent(self, name: str) -> dict:
-        """One agent's row (look_for_agents), with its status as the @ picker says it."""
+        """One agent's row (look_for_agents), with its status as the @ picker says it, its
+        plan's use too: as Usage says it, never as its look found it (QA's RC10-1: a worker's
+        stream kept from before a restart, 41%, where Usage had read 96% since)."""
         entry = await self.looked_at_agent(name)
         status = self.agent_status(name)
         kept = (
@@ -7371,6 +7377,9 @@ class Runtime:
         if "setup" in status:
             entry["problem"] = ""  # Its Agent SDK: its status says where its setup stands.
         entry["problem"] = self.setups.update_said(name, entry["problem"])
+        entry.pop("usage", None)
+        if (gauges := self.plan_gauges(name)) is not None:
+            entry["usage"] = agents.shown_usage(gauges)
         return entry | {key: status[key] for key in kept if key in status}
 
     async def looked_at_agent(self, name: str) -> dict:
