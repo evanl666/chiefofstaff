@@ -32,12 +32,9 @@
 - **A refused message is no longer said to be kept.** With another agent installed but turned
   off and Copilot signed out, a message to the Router came back to your box, yet the Router's
   chat said *What it is sent is kept until then*; that line no longer appears.
-- **Claude reads as ready again once you sign in again.** After Claude refused a turn for its
-  sign-in and you signed in again from Settings → Agents & models, Settings went on saying Claude
-  needed signing in until Chief of Staff restarted. Signing in again there, a turn that goes
-  through, or another kind of account now clears it; a check that only finds Claude signed in
-  doesn't, so a refused key or an account without credit still says so. Work you named for
-  Claude while it was being signed in now starts there once it is ready.
+- **Work you name for Claude while it is being signed in starts once it is ready.** A message
+  naming Claude, sent while Chief of Staff still saw Claude signed out, was refused even when a
+  newer check found it signed in; it now starts on Claude once Claude is ready.
 
 ## 0.1.69 (2026-12-05)
 
