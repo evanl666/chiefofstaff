@@ -1422,11 +1422,13 @@ class Workers:
         for task in {t["id"]: t for t in stopped if t}.values():
             # Work typed into a finished task's chat, stopped by the owner (or the Router for
             # them; bug bash WK3: Stop left it Done, its edits half made): it waits as a stopped
-            # follow-up does, for Go on, or Cancel (its result stands). Only the owner's words
-            # in its chat this turn, not a note of the Router's on finished work; not a stop to
-            # switch its settings (its message goes again, as one alone).
+            # follow-up does, for Go on, or Cancel (its result stands). So does one its agent's
+            # plan limit refused, which goes on by itself once that resets, as a paused task does
+            # (TaskActions.go_on_once_reset: 0.1.65 live M7, never answered). Only the owner's
+            # words in its chat this turn, not a note of the Router's on finished work; not a stop
+            # to switch its settings (its message goes again, as one alone).
             chat = (
-                by in {"you", "the Router"}
+                by in {"you", "the Router", agents.PLAN_STOP}
                 and task["status"] in {"review", "done"}
                 and self.store.get(f"followup:{task['id']}") == "chat"
                 and self.store.one(

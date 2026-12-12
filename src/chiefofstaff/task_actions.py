@@ -4631,6 +4631,9 @@ class TaskActions:
             self.publish(self.tasks.get(task_id))
             return
         because = self.going_on_why(task_id, at)
+        # A chat on finished work its limit refused (Workers.mark_stopped): what went is the
+        # owner's message, not the task's work.
+        chat = bool(self.chat_stopped(task_id))
         try:
             await self.follow_up(task_id, "Go on where you stopped.")
         except Exception:
@@ -4639,14 +4642,14 @@ class TaskActions:
             if task := self.tasks.find(task_id):
                 self.publish(task)
             return
-        self.runtime.handled.record(
-            "resumed",
-            f"“{task['title']}” went on: {because}"
-            if because
-            else f"“{task['title']}” went on on {agents.display(agent)} once its limit reset",
-            session_id=task["session_id"],
-            ref=task_id,
-        )
+        name = agents.display(agent)
+        if chat:
+            went = f"went: {because}" if because else f"went to {name} once its limit reset"
+            said = f"Your message about “{task['title']}” {went}"
+        else:
+            went = f"went on: {because}" if because else f"went on on {name} once its limit reset"
+            said = f"“{task['title']}” {went}"
+        self.runtime.handled.record("resumed", said, session_id=task["session_id"], ref=task_id)
 
     def arm_scheduled(self):
         """At start: each task that goes on by itself once its limit resets (go_on_at) still
@@ -4807,7 +4810,11 @@ class TaskActions:
             # Its next done report says its Done when criteria as they stand after these
             # changes (Tools.t_report; live L2).
             self.store.set(f"changesasked:{task_id}", "1")
-        prompt = wrap("owner", "message", said, task=task_id, reply_in=spoken)
+        # A chat on finished work going on (stopped by the owner, or refused by its agent's
+        # limit) is said as one, as Runtime.owner_send says a chat: naming no task, so its
+        # worker reading it reopens nothing (continued); what it reports is news on the task.
+        named = None if chatted else task_id
+        prompt = wrap("owner", "message", said, task=named, reply_in=spoken)
         notes = [f"This answers your decision card: {c['target']['question']}" for c in decided]
         notes += [
             f"The owner asks about your decision card before deciding: answer them. The card "

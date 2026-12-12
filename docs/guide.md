@@ -452,7 +452,8 @@ in its own worktree (⇄ in the sidebar), and the Router gives you both results 
   on only at its limit. Work you named an agent for waits for it instead, with *Sign in* and
   *Continue with Copilot* on its card.
 - **Work in progress** that hits a usage limit pauses and says until when; it goes on by itself
-  when the limit resets, or *Continue with…* moves it now. Nothing switches agents mid-task by
+  when the limit resets, or *Continue with…* moves it now. A message about work it finished that
+  the limit refused is answered once it resets, too. Nothing switches agents mid-task by
   itself.
 - **Chief of Staff's own sessions** go on with the next agent that can, say so in one line, and
   go back once theirs can.

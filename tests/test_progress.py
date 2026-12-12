@@ -4321,6 +4321,9 @@ async def test_stop_on_work_typed_into_a_finished_tasks_chat_waits_for_go_on_or_
     assert not [m for m in harness.store.messages(worker) if m["meta"].get("report_nudge")]
     await runtime.task_actions.follow_up(task["id"], "Go on where you stopped.")
     assert "Go on where you stopped." in session.sent[-1]
+    # Its conversation shows the Go on: still the chat, not a follow-up reopening the task.
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
     going = runtime.task_actions.view(runtime.tasks.get(task["id"]))
     assert (going["status"], going["stopped"], going["follow_up"]) == ("done", "", True)
     result = await call_tool(runtime, "report", worker, status="done", summary="Not started yet.")
