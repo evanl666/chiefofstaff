@@ -1795,6 +1795,56 @@ async def test_stop_drops_what_waited_and_ends_the_turn_and_then_its_command(cod
     assert await session.stop_background() == 0
 
 
+@pytest.mark.parametrize(
+    "cleaned", ["failed 143", "failed 137", "failed -1", "failed null", "completed -1"]
+)
+async def test_a_command_chief_of_staff_stopped_ends_with_no_exit_code(
+    tmp_path, monkeypatch, cleaned
+):
+    """A command left running that Chief of Staff stopped ends stopped, with no exit code (no
+    failed test run), whatever Codex says of its end: from 0.176.0, Codex sends a terminal it
+    cleans SIGTERM first (openai/codex#66235), and a command that ends on it says 143; before,
+    -1. One that ends by itself keeps its own, 143 too."""
+    monkeypatch.setenv("FAKE_CODEX_CLEANED", cleaned)
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path)
+        await session.send("Leave the command `sleep 30` running. Then reply with just: started")
+        await until(lambda: "assistant.idle" in turn.kinds())
+        assert await session.stop_background() == 1
+        await turn.wait()
+        await session.send(
+            "Leave the command `sleep 1; exit 143` running. Then reply with just: up"
+        )
+        await turn.wait()
+        stopped, by_itself = [d.kind.exit_code for d in turn.data("system.notification")]
+        assert (stopped, by_itself) == (None, 143)
+    finally:
+        await codex.stop()
+
+
+async def test_a_command_still_its_turns_when_chief_of_staff_stops_it_has_no_exit_code(
+    tmp_path, monkeypatch
+):
+    """A command Chief of Staff stopped that ends before its turn's end is seen (as one may when
+    a stop follows abort at once) is still the turn's own: it ends as stopped too, not with
+    Codex's 143."""
+    monkeypatch.setenv("FAKE_CODEX_CLEANED", "failed 143")
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path)
+        await session.send("Run the shell command `sleep 30`. Then reply with just: slept")
+        await until(lambda: "tool.execution_start" in turn.kinds())
+        assert await session.stop_background() == 1
+        await turn.wait()
+        (ended,) = turn.data("tool.execution_complete")
+        assert (ended.success, ended.shell_execution) == (False, None)
+    finally:
+        await codex.stop()
+
+
 async def test_a_turn_codex_interrupted_by_itself_drops_what_waited(codex, tmp_path):
     session, turn = await opened(codex, tmp_path)
     await session.send("Wait 5 s. Then reply with just: first")

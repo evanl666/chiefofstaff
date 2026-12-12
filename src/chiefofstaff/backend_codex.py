@@ -2634,6 +2634,10 @@ class CodexSession:
         # Commands its turns (and its child agents') left running (background terminals): item
         # id -> the thread that runs it.
         self.left_running: dict[str, str] = {}
+        # Commands Chief of Staff asked Codex to end (stop_background, sweep), by item id: each
+        # ends stopped, with no exit code, whatever Codex says of its end (from 0.176.0 a
+        # terminal it cleans is sent SIGTERM first, and says 143 if that ended it).
+        self.stop_asked: set[str] = set()
         # Child threads at work: thread id -> the `task` call that shows its turn, and its turn;
         # and every child thread it had (what they run is ended with its own).
         self.children: dict[str, str] = {}
@@ -2945,6 +2949,7 @@ class CodexSession:
                     "thread/backgroundTerminals/list", {"threadId": thread}
                 )
                 if found := listed.get("data"):
+                    self.asked_to_stop(found)
                     await self.backend.request(
                         "thread/backgroundTerminals/clean", {"threadId": thread}
                     )
@@ -2982,12 +2987,20 @@ class CodexSession:
                     return
                 thread = {"threadId": self.session_id}
                 listed = await self.backend.request("thread/backgroundTerminals/list", thread)
-                if listed.get("data"):
+                if found := listed.get("data"):
+                    self.asked_to_stop(found)
                     await self.backend.request("thread/backgroundTerminals/clean", thread)
         except (CodexError, ConnectionError):
             return  # Its process ended (what it ran ended with it), or Codex cannot say.
         finally:
             self.sweeper = None
+
+    def asked_to_stop(self, terminals: list):
+        """The terminals Codex listed for a thread, about to be ended (cleaned) by Chief of
+        Staff: each ends stopped (stop_asked)."""
+        for entry in terminals:
+            if isinstance(entry, dict) and entry.get("itemId"):
+                self.stop_asked.add(str(entry["itemId"]))
 
     async def let_go(self, thread: str):
         """A child thread Codex no longer has (closed): nothing of it can be followed or ended
@@ -3340,12 +3353,15 @@ class CodexSession:
                 narration = [SimpleNamespace()] if item.get("phase") == "commentary" else None
                 self.emit("assistant.message", content=text, tool_requests=narration, **parent)
             return
+        # One Chief of Staff stopped ends stopped, whatever exit code Codex gives it.
+        asked = item_id in self.stop_asked
+        self.stop_asked.discard(item_id)
         if item_id in self.left_running:
             # A command its turn left running ended: its receipt settles.
             del self.left_running[item_id]
             self.items.pop(item_id, None)
             code = item.get("exitCode")
-            stopped = item.get("status") != "completed" and code in (None, -1)
+            stopped = asked or (item.get("status") != "completed" and code in (None, -1))
             kind_ = SimpleNamespace(
                 type="shell_completed", shell_id=item_id, exit_code=None if stopped else code
             )
@@ -3354,7 +3370,7 @@ class CodexSession:
             return
         if self.items.pop(item_id, None) is None:
             return
-        self.completed(item, parent)
+        self.completed(item, parent, stopped=asked)
 
     def completed(self, item: dict, parent: dict, stopped: bool = False):
         kind, item_id, status = item.get("type"), item.get("id", ""), item.get("status")

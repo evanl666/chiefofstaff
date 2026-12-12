@@ -66,6 +66,8 @@ class Server:
         self.steers: dict[str, list[tuple[str, str]]] = {}
         # Background terminals: item id -> (thread, process, turn, command, task)
         self.terminals: dict[str, tuple] = {}
+        # Those thread/backgroundTerminals/clean ended (as FAKE_CODEX_CLEANED says them).
+        self.cleaned: set[str] = set()
         self.serving: set[asyncio.Task] = set()
         self.experimental = False
         self.extra_roots: list[str] = []
@@ -493,8 +495,9 @@ class Server:
 
     async def on_thread_backgroundterminals_clean(self, params):
         self.loaded_thread(params["threadId"])
-        for thread, process, *_rest in list(self.terminals.values()):
+        for item, (thread, process, *_rest) in list(self.terminals.items()):
             if thread == params["threadId"]:
+                self.cleaned.add(item)
                 await kill_group(process.pid)  # The command's whole group.
         return {}
 
@@ -1043,11 +1046,13 @@ class Server:
         code = process.returncode
         if code is not None and code < 0:
             code = -1  # Killed: as Codex reports a cleaned terminal.
-        item.update(
-            status="completed" if code == 0 else "failed",
-            exitCode=code,
-            aggregatedOutput=out.decode(errors="replace"),
-        )
+        status = "completed" if code == 0 else "failed"
+        if item["id"] in self.cleaned and (said := os.environ.get("FAKE_CODEX_CLEANED")):
+            # As another Codex says a terminal it cleaned ended: "failed 143" from 0.176.0,
+            # which sends it SIGTERM first ("<status> <exit code or null>").
+            status, told = said.split()
+            code = None if told == "null" else int(told)
+        item.update(status=status, exitCode=code, aggregatedOutput=out.decode(errors="replace"))
         self.item("item/completed", thread_id, turn_id, item)
 
     def at(self, thread_id, path):
