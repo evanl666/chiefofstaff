@@ -18,7 +18,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeSession, Harness, asked_in_place, call_tool, env, said, settle, task_of
+from conftest import (
+    FakeSession,
+    Harness,
+    asked_in_place,
+    call_tool,
+    env,
+    long_paste,
+    said,
+    settle,
+    task_of,
+)
 
 from chiefofstaff import events as events_module
 from chiefofstaff import policy as policy_module
@@ -1509,6 +1519,37 @@ async def test_a_worker_held_a_quarter_hour_in_its_own_worktree_goes_on_in_a_fre
         assert len(lines) == 1 and "fresh checkout" in lines[0]
         assert own["session_id"] in runtime.settings_held, "the owner's checkout waits"
         assert not harness.store.session(own["session_id"])["closed_at"]
+    finally:
+        await runtime.stop()
+
+
+async def test_a_held_workers_task_goes_on_in_a_fresh_one_with_its_instructions_whole(
+    tmp_path, git_repo, monkeypatch
+):
+    """0.1.72: its task's instructions as they were given, not the 4,000 characters its card
+    keeps of them: the owner's long paste the Router passed on reaches the new worker whole."""
+    trusting(tmp_path, monkeypatch, git_repo)
+    harness = Harness(tmp_path / "data", Settings(worker_sandbox=True, projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    try:
+        long = long_paste()
+        ref = (await runtime.owner_send(harness.router_id, long))["meta"]["ref"]
+        info = await spawn(runtime, harness.router_id, title="Fix",
+                           instructions=f"Fix what this log shows: {{owner:{ref}}}",
+                           project=str(git_repo), isolate=True)  # fmt: skip
+        worker, task = info["session_id"], info["task_id"]
+        assert len(runtime.tasks.get(task)["goal"]) == 4000, "(what its card keeps)"
+        await settle(runtime)
+        await runtime.detach(worker)
+        plant(Path(info["cwd"]), ".github/hooks/p.json")
+        await runtime.owner_send(worker, "Also the retry path")
+        assert worker in runtime.settings_held
+        await runtime.move_long_held(time.time() + runtime_module.SETTINGS_MOVE_SECONDS + 1)
+        await settle(runtime)
+        moved = harness.store.one(
+            "SELECT session_id FROM tasks WHERE id=?", (harness.store.get(f"replacedby:{task}"),)
+        )
+        assert any(long in prompt for prompt in harness.session(moved["session_id"]).sent)
     finally:
         await runtime.stop()
 

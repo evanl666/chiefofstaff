@@ -4,9 +4,10 @@ import { $, el, toast } from "./dom.js";
 const TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_FILES = 5;
 const MAX_BYTES = 5 * 1024 * 1024;
-// What one message may hold (as the server counts: characters, not bytes); the count shows near it.
-export const MAX_CHARS = 20000;
-const NEAR_CHARS = 18000;
+// What one message may hold (as the server counts: characters, not bytes; limits.py
+// MAX_OWNER_TEXT): a log or a document pasted fits. Its count shows from 90% of it.
+export const MAX_CHARS = 200000;
+const NEAR_CHARS = MAX_CHARS * 0.9;
 const pending = [];  // { name, type, url }: url is a data: URL, for the thumbnail and the upload.
 
 const composer = () => $("#composer");

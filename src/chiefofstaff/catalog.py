@@ -55,13 +55,11 @@ def rank(query: str, docs: dict[str, dict[str, str]]) -> list[tuple[str, list[st
     scores = []
     for doc_id, fields in indexed.items():
         score, matched = 0.0, []
-        for term in sorted(wanted):
-            weight = max(
-                (WEIGHTS[field] for field, found in fields.items() if term in found), default=0
-            )
-            if weight:
-                matched.append(term)
-                score += weight * math.log(1 + len(docs) / frequency[term])
+        # Only the terms the doc has: a long query (a log the owner pasted) has thousands.
+        for term in sorted(set().union(*fields.values()) & wanted):
+            weight = max(WEIGHTS[field] for field, found in fields.items() if term in found)
+            matched.append(term)
+            score += weight * math.log(1 + len(docs) / frequency[term])
         if matched:
             scores.append((score * len(matched) / len(wanted), doc_id, matched))
     return [(doc_id, matched) for _, doc_id, matched in sorted(scores, key=lambda s: -s[0])]

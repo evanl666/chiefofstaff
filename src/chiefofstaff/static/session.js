@@ -1,7 +1,7 @@
 // The main pane: Home or one session, with its header, model settings and timeline.
 
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
-import { $, api, blobLive, blobUrl, el, foldable, freshButton, toast, whenNearScreen } from "./dom.js";
+import { $, api, blobLive, blobUrl, el, freshButton, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
 import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
@@ -751,11 +751,21 @@ function prependMessages(messages) {
 // What you typed and did not send, per chat: back after a reload, or after signing in again.
 const DRAFT = "cos.draft.";
 let drafted = null;  // The chat whose text the composer holds.
+// This origin's storage written, or not when it is full (a few long pastes): what it keeps is
+// for after a reload, and neither the words in the box nor their send ever wait on it.
+function stored(key, text) {
+  try {
+    localStorage.setItem(key, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function keepDraft() {
   if (drafted === null) return;
   const text = $("#composer-input").value;
-  if (text.trim()) localStorage.setItem(DRAFT + drafted, text);
-  else localStorage.removeItem(DRAFT + drafted);
+  // Not kept: not an older draft either, to come back instead of these words.
+  if (!text.trim() || !stored(DRAFT + drafted, text)) localStorage.removeItem(DRAFT + drafted);
 }
 export function showDraft(chat) {
   const input = $("#composer-input");
@@ -804,7 +814,7 @@ function unsentList() {
   }
 }
 function keepUnsent(list) {
-  if (list.length) localStorage.setItem(UNSENT, JSON.stringify(list));
+  if (list.length) stored(UNSENT, JSON.stringify(list));
   else localStorage.removeItem(UNSENT);
 }
 export function noteUnsent(record) {
@@ -1611,6 +1621,45 @@ function quarantineButtons(sessionId, removable) {
   if (removable) buttons.push(el("button", { type: "button", class: "link", text: "Keep it removed", onclick: answer(false) }));
   return buttons;
 }
+// A long message of the owner's (a log or a document pasted, up to 200,000 characters) shows its
+// first lines, OWNER_LINES at most and OWNER_CHARS: only those are drawn, until Show all draws
+// it whole (Show less, its start again).
+const OWNER_LINES = 12;
+const OWNER_CHARS = 1500;
+let ownerTexts = 0;
+// Where its start ends: after its OWNER_LINES-th line or OWNER_CHARS characters, whichever
+// comes first, never inside a character; its length when it is no longer.
+function ownerStart(text) {
+  let end = -1;
+  for (let line = 0; line < OWNER_LINES && end < OWNER_CHARS; line += 1) {
+    end = text.indexOf("\n", end + 1);
+    if (end === -1) break;
+  }
+  let cut = Math.min(end === -1 ? text.length : end, OWNER_CHARS, text.length);
+  const code = text.charCodeAt(cut - 1);
+  if (cut < text.length && code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return cut;
+}
+function ownerText(node, text) {
+  const cut = ownerStart(text);
+  const box = el("div", { class: "text", text: cut < text.length ? text.slice(0, cut) : text });
+  node.append(box);
+  if (cut >= text.length) return;
+  ownerTexts += 1;
+  box.id = `owner-text-${ownerTexts}`;
+  box.classList.add("folded");
+  const toggle = el("button", { type: "button", class: "more", text: "Show all", "aria-expanded": "false", "aria-controls": box.id });
+  toggle.addEventListener("click", () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    box.textContent = open ? text : text.slice(0, cut);
+    box.classList.toggle("folded", !open);
+    toggle.textContent = open ? "Show less" : "Show all";
+    toggle.setAttribute("aria-expanded", String(open));
+    // Folded again from far below: its button where the owner reads on.
+    if (!open) toggle.scrollIntoView({ block: "nearest" });
+  });
+  node.append(toggle);
+}
 // The owner's message: long ones fold, images show small and open full size; under it, whether
 // it reached its session (`delivery`), in a word.
 function ownerMessage(text, meta = {}, time = "", delivery = "", messageId = 0) {
@@ -1635,7 +1684,7 @@ function ownerMessage(text, meta = {}, time = "", delivery = "", messageId = 0) 
       ),
     );
   }
-  if (text) foldable(node, el("div", { class: "text", text }), text);
+  if (text) ownerText(node, text);
   if (meta.settings_hold && messageId && WAITING.has(delivery)) node.append(settingsHoldCard(messageId, meta.settings_hold));
   else if (meta.settings_handled && meta.settings_handled.status !== "released") node.append(settingsHandledCard(meta.settings_handled));
   const [said, tone] = DELIVERY_WORDS[delivery] || [];

@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from .envelope import visible
+from .limits import MAX_OWNER_TEXT
 
 # owner/repo, also from its github.com address (https://github.com/acme/app, git@github.com:…).
 GITHUB_URL = re.compile(
@@ -877,7 +878,7 @@ class AgentSetupInput(StrictModel):
 
 
 class OwnerMessage(StrictModel):
-    text: str = Field(default="", max_length=20000)
+    text: str = Field(default="", max_length=MAX_OWNER_TEXT)
     # From the Router chat, addressed to one worker: it goes to that worker directly.
     to: str = Field(default="", max_length=64)
     # The coding agent the owner chose in the composer (@codex) for what this asks.
@@ -945,12 +946,12 @@ class SentItem(StrictModel):
     along (capture). A note or a capture is required."""
 
     item: str = Field(pattern=r"^[0-9a-f]{32}$")
-    note: str = Field(default="", max_length=20000)
+    note: str = Field(default="", max_length=MAX_OWNER_TEXT)
     url: Annotated[str, AfterValidator(sent_link)] = Field(default="", max_length=2048)
     title: Annotated[str, AfterValidator(lambda title: visible(" ".join(title.split())))] = Field(
         default="", max_length=300
     )
-    text: str = Field(default="", max_length=20000)
+    text: str = Field(default="", max_length=MAX_OWNER_TEXT)
 
     @model_validator(mode="after")
     def something(self) -> "SentItem":
@@ -981,7 +982,7 @@ class ProjectPath(StrictModel):
 
 
 class TaskNote(StrictModel):
-    text: str = Field(default="", max_length=20000)
+    text: str = Field(default="", max_length=MAX_OWNER_TEXT)
 
 
 class TeamNudge(StrictModel):
@@ -998,7 +999,7 @@ class TeamTell(StrictModel):
     """The owner's word to parts of a team from its page (static/teampage.js): the parts by
     their ids, and the page's key for this send (a second click is the same send)."""
 
-    text: str = Field(max_length=20000)
+    text: str = Field(max_length=MAX_OWNER_TEXT)
     to: list[str] = Field(max_length=40)
     key: str = Field(max_length=32)
 

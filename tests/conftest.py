@@ -55,6 +55,21 @@ def said(text: str) -> str:
     return env("owner", "message", text, reply_in=language(text))
 
 
+def long_paste(length: int = 200_000, first: int = 0) -> str:
+    """A log the owner pastes, `length` characters exactly (its lines numbered from `first`):
+    tabs, Chinese, an emoji, quotes, backslashes and a tag (none of the kind an envelope
+    escapes), as it must arrive."""
+    lines, size, number = [], 0, first
+    while size < length:
+        line = (
+            f"{number:06d}\t日志 log — “quoted” 'it' \\ back\\slash <b>café</b> 😀 {number % 97}\n"
+        )
+        lines.append(line)
+        size += len(line)
+        number += 1
+    return "".join(lines)[: length - 1] + "."
+
+
 # The real-bash oracles (tests/policy_oracle.py, tests/checkout_oracle.py) run thousands of
 # command lines, SPAWN_THREADS at a time, each in bash (on macOS, in sandbox-exec), and check each
 # in Python: their time is how fast a runner starts processes that many at a time (its cores as

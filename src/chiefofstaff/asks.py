@@ -540,7 +540,7 @@ class Asks:
         whose = "the Slack session" if row["role"] == "slack" else f"\u201c{name}\u201d"
         on = f", task {task['id']}" if task else ""
         asked = " ".join(asked.split())[:300]
-        said = " ".join(text.split())[:1000]
+        said = self.runtime.told_router(" ".join(text.split()))
         self.delivery.hold(
             router,
             wrap(

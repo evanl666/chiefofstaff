@@ -407,6 +407,10 @@ DISCONNECT_WAIT = 5.0
 # at rest, with this, until the owner starts a fresh one for it.
 TOO_LARGE_WAIT = "waiting for you: its Copilot session is too large to reopen here"
 TOO_LARGE = "is too large for Copilot to reopen here"
+# What the Router reads of what the owner wrote a worker (or a team's parts) directly, an answer
+# to its question too: it only hears of it, and a long paste would fill its context; the worker
+# has it whole (told_router).
+TOLD_ROUTER = 4000
 # Recovery (Runtime.recover) waits RECONNECT_DELAY seconds at first while Chief of Staff can't
 # run, and this long while it runs on another agent with Copilot on but unable to run (signed
 # out, not installed, can't start), doubling up to RECONNECT_MOST.
@@ -6807,7 +6811,7 @@ class Runtime:
         if also.strip():
             summary += (
                 "\n\nThen this, which the Router gave it and which did not reach it (its agent "
-                f"could not run): do it too.\n{also.strip()[:3000]}"
+                f"could not run): do it too.\n{also.strip()}"
             )
         # As it is now (a turn may have begun while the summary was written).
         row = self.store.session(session_id)
@@ -10668,7 +10672,9 @@ class Runtime:
         replacement = await self.spawn_instead(
             row,
             title=task["title"],
-            goal=task["goal"],
+            # Its instructions as given, not the start its goal keeps (0.1.72: a long paste of
+            # the owner's the Router passed on, whole).
+            goal=self.task_actions.given_to(task),
             why=why,
             context_from=[task["id"]],
             replaces=[task["id"]],
@@ -12649,7 +12655,7 @@ class Runtime:
                     "prompt": wrap(
                         "system",
                         "to-worker",
-                        f"The owner told this worker directly: {text}",
+                        f"The owner told this worker directly: {self.told_router(text)}",
                         worker=short(row["id"]),
                         title=row["title"],
                     ),
@@ -12659,6 +12665,14 @@ class Runtime:
             if given:
                 # Where the worker has it, at once (it was sent before this copy was made).
                 self.delivery.publish_delivery(copy["session_id"], [copy])
+
+    @staticmethod
+    def told_router(text: str) -> str:
+        """The owner's words to a worker (or a team's parts) as the Router hears of them: whole,
+        or their first TOLD_ROUTER characters saying how many more went (never cut unsaid)."""
+        if len(text) <= TOLD_ROUTER:
+            return text
+        return f"{text[:TOLD_ROUTER]}\n[… {len(text) - TOLD_ROUTER:,} more characters, sent whole]"
 
     def usage(self, since: float, until: float) -> dict:
         """What was spent in a range. A worker's session by the name it has everywhere, with
@@ -12742,8 +12756,8 @@ class Runtime:
         return wrap(
             "system",
             "to-worker",
-            f"The owner told this worker directly: {message['text']}\nIt answered already "
-            f"(the owner read it in its chat): {said}",
+            f"The owner told this worker directly: {self.told_router(message['text'])}\nIt "
+            f"answered already (the owner read it in its chat): {said}",
             worker=short(row["id"]),
             title=row["title"],
         )

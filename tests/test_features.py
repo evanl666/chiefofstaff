@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import Harness, call_tool, env, said, settle, task_of
+from conftest import Harness, call_tool, env, long_paste, said, settle, task_of
 
 from chiefofstaff import catalog, prompts
 from chiefofstaff.digest import digest
@@ -545,6 +545,22 @@ async def test_what_the_owner_said_to_reply_reaches_the_slack_session_as_they_wr
     await call_tool(runtime, "message_session", harness.router_id, session_id=slack_id,
                     text="Bob reacted: nothing to answer.")  # fmt: skip
     assert asked not in harness.session(slack_id).sent[-1], "not the owner's turn"
+
+
+async def test_a_long_reply_the_owner_wrote_reaches_the_slack_session_whole(tmp_path):
+    """0.1.72: their message as they wrote it, whole (0.1.71 quoted its first 2,000 characters
+    as all of it: a long reply's draft would have been cut)."""
+    harness = Harness(tmp_path / "data", Settings(slack_enabled=True))
+    runtime = await harness.connect()
+    slack_id = harness.store.open_sessions("slack")[0]["id"]
+    router = harness.session(harness.router_id)
+    asked = "Reply to Bob's DM for me, word for word:\n" + long_paste(6000)
+    await runtime.owner_send(harness.router_id, asked)
+    router.emit("user.message", content=router.sent[-1])
+    await settle(runtime)
+    await call_tool(runtime, "message_session", harness.router_id, session_id=slack_id,
+                    text="Draft the reply in Bob's DM, word for word.")  # fmt: skip
+    assert f"\u201c{asked}\u201d" in harness.session(slack_id).sent[-1]
 
 
 async def test_a_broken_dependency_is_reported_and_the_router_can_release(harness):

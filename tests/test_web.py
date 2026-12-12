@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import sys
@@ -19,6 +20,7 @@ from conftest import (
     FakeTokens,
     call_tool,
     env,
+    long_paste,
     said,
     settle,
 )
@@ -976,6 +978,133 @@ async def test_no_event_can_end_the_tabs_live_updates():
     payload.encode("utf-8")  # As the stream sends it.
     sent = {"type": "message", "data": {**data, "text": "Done ?"}}
     assert payload == json.dumps(sent, ensure_ascii=False), "the rest exactly as before"
+
+
+# Each box the owner writes in, by the request it sends (static/composer.js MAX_CHARS, its page's
+# own count): its path (ids no request needs, as the limit is checked first) and what else it holds.
+OWNER_BOXES = [
+    ("/api/sessions/s1/messages", {}),
+    ("/api/questions/s1:q1/answer", {}),
+    ("/api/tasks/t1/follow-up", {}),
+    ("/api/tasks/t1/request-changes", {}),
+    ("/api/tasks/t1/cancel", {}),
+    ("/api/tasks/t1/retry", {}),
+    ("/api/tasks/t1/rename", {}),
+    ("/api/tasks/t1/split", {}),
+    ("/api/sessions/s1/label", {}),
+    ("/api/teams/team-s1/tell", {"to": ["t1"], "key": "k1"}),
+    ("/api/external/x1/messages", {}),
+]
+
+
+@pytest.mark.parametrize(("path", "more"), OWNER_BOXES)
+def test_each_box_the_owner_writes_in_holds_200000_characters_and_no_more(app_client, path, more):
+    """0.1.72, the owner's (“现在home 里面的chat box 最多只能放20k个 character”): a message
+    may hold 200,000 characters, ten times 0.1.71's 20,000. One more is refused with the limit
+    (which the page says in words, static/dom.js), never cut."""
+    sign_in(app_client)
+    over = app_client.post(path, json={"text": long_paste(200_001), **more}, headers=ORIGIN)
+    assert over.status_code == 422
+    [problem] = over.json()["detail"]
+    assert problem["type"] == "string_too_long" and problem["loc"] == ["body", "text"]
+    assert problem["ctx"] == {"max_length": 200_000}
+    held = app_client.post(path, json={"text": long_paste(), **more}, headers=ORIGIN)
+    assert held.status_code != 422, held.json()
+
+
+def test_200000_characters_the_owner_writes_reach_each_session_whole(app_client):
+    """Home's box, a worker's chat, Home's @worker, a task's follow-up and changes, a question's
+    answer, a retry's words, Tell the team and a session continued here: each takes 200,000
+    characters and its session gets them as written, to the character."""
+    sign_in(app_client)
+    runtime = app_client.app.state.runtime
+    router = app_client.get("/api/state").json()["router_id"]
+    pastes = iter(long_paste(first=1000 * n) for n in range(1, 20))
+
+    def post(path, **body):
+        answer = app_client.post(path, json=body, headers=ORIGIN)
+        assert answer.status_code == 200, (path, answer.status_code, answer.text[:300])
+        return answer.json()
+
+    def got(session_id):
+        found = runtime.store.get(f"copilot:{session_id}") or session_id
+        return app_client.fake.sessions[found].sent[-1]
+
+    def spawn(title, **extra):
+        result = app_client.portal.call(
+            lambda: call_tool(runtime, "spawn_worker", router, title=title, instructions=title,
+                              why_new="t", **extra)
+        )  # fmt: skip
+        return json.loads(result.text_result_for_llm)
+
+    def report(worker, **said):
+        app_client.portal.call(lambda: call_tool(runtime, "report", worker, **said))
+
+    async def request():
+        await runtime.owner_send(router, "Rotate the API token, then use it in the client.")
+        session = app_client.fake.sessions[runtime.store.get(f"copilot:{router}") or router]
+        session.emit("user.message", content=session.raw_sent[-1])
+        await settle(runtime)
+
+    text = next(pastes)
+    stored = post(f"/api/sessions/{router}/messages", text=text)
+    assert stored["text"] == text and text in got(router)
+    app_client.portal.call(request)
+    scout = spawn("Rotate the API token")
+    worker, task = scout["session_id"], scout["task_id"]
+    text = next(pastes)
+    assert post(f"/api/sessions/{worker}/messages", text=text)["text"] == text
+    assert text in got(worker)
+    text = next(pastes)
+    post(f"/api/sessions/{router}/messages", text=text, to=worker)
+    assert text in got(worker)
+    copy = runtime.store.messages(router)[-1]
+    assert copy["meta"]["to"] == worker and copy["text"] == text, "Home's copy, whole"
+    # The Router hears of it, its context not filled with it: its start, saying so.
+    heard = copy["meta"]["prompt"]
+    assert text[:4000] in heard and "[… 196,000 more characters, sent whole]" in heard
+    assert len(heard) < 5000
+    report(worker, status="done", summary="Rotated.", task_id=task)
+    text = next(pastes)
+    post(f"/api/tasks/{task}/follow-up", text=text)
+    assert text in got(worker)
+    report(worker, status="done", summary="Rotated again.", task_id=task)
+    text = next(pastes)
+    post(f"/api/tasks/{task}/request-changes", text=text)
+    assert text in got(worker)
+    asker = spawn("Pick a port")
+    report(asker["session_id"], status="question", summary="8080 or 9090?")
+    [question] = [key.removeprefix("ownerq:") for key in runtime.store.keys("ownerq:")]
+    text = next(pastes)
+    post(f"/api/questions/{question}/answer", text=text)
+    assert text in got(asker["session_id"])
+    # The Router hears the answer, its start saying how much more went.
+    heard = next(
+        prompt
+        for message in reversed(runtime.store.messages(router))
+        if "The owner answered" in (prompt := message["meta"].get("prompt", ""))
+    )
+    assert re.search(r"\[… [\d,]+ more characters, sent whole\]", heard) and len(heard) < 5500
+    asker = spawn("Use the new token in the client", works_with=[task])
+    [team] = app_client.get("/api/state").json()["teams"]
+    text = next(pastes)
+    told = post(f"/api/teams/{team['id']}/tell", text=text, to=[asker["task_id"]], key="k1")
+    assert [item["how"] for item in told["to"]] == ["now"]
+    assert text in got(asker["session_id"])
+    copy = runtime.store.messages(router)[-1]
+    assert copy["text"] == text and len(copy["meta"]["prompt"]) < 5000
+    post(f"/api/tasks/{asker['task_id']}/cancel", text=next(pastes))
+    text = next(pastes)
+    post(f"/api/tasks/{asker['task_id']}/retry", text=text)
+    assert text in got(asker["session_id"])
+    app_client.fake.metas = [
+        SimpleNamespace(session_id="ext-9", summary="Read the log", is_remote=False,
+                        modified_time=datetime(2026, 12, 1, tzinfo=UTC), context=None)
+    ]  # fmt: skip
+    app_client.fake.sessions["ext-9"] = FakeSession("ext-9", {})
+    text = next(pastes)
+    post("/api/external/ext-9/messages", text=text)
+    assert text in app_client.fake.sessions["ext-9"].sent[-1]
 
 
 def test_tell_the_team_and_since_you_looked_through_the_owners_api_only(app_client):

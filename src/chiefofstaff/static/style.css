@@ -385,8 +385,9 @@ summary { min-height: 28px; }
   border-radius: 16px 16px 4px 16px;
   white-space: pre-wrap;
 }
+/* Its start only (session.js ownerText): about twelve lines, the last fading. */
 .msg.owner .text.folded {
-  max-height: 15.5em;
+  max-height: 18.6em;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
   mask-image: linear-gradient(to bottom, #000 70%, transparent);

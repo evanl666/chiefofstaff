@@ -285,8 +285,9 @@ doesn't repeat it.
   closes the list). The message goes straight to it (`→ worker` in the chat), and the Router hears
   of it with its next message. Or open the worker, or use *Add a note* in its card's **⋯**.
 - **Images:** paste, drop, or use the paperclip (up to five, 5 MB each). A message holds up to
-  20,000 characters (the box counts near the limit; a longer one stays for you to shorten). Long
-  messages fold, with *Show more*.
+  200,000 characters, so a long log or document can be pasted whole (the box counts from 180,000;
+  a longer one stays for you to shorten). In the chat, a long message of yours shows its first 12
+  lines (or 1,500 characters), with *Show all*.
 - **Progress:** ask the Router ("how is it going?"): it answers at once from what each worker is
   doing and said last. Ask it to put a question to a worker and the answer comes to Home once, a
   line marked *Answer*; it changes nothing about the task. Routine progress reports stay on the
@@ -1763,7 +1764,7 @@ send …` (Settings shows what works here).
 - **Only to this computer's Chief of Staff**, through a socket in its data directory only your
   user can use (see [SECURITY.md](../SECURITY.md#send-to-chief)); pass `--data-dir` when it runs
   with one. Nothing is queued: when it isn't running, the command says so at once. Text past what
-  an item holds (20,000 characters, or 64 KB) is cut, and the command says so.
+  an item holds (200,000 characters) is cut, and the command says so.
 
 The command prints *Sent to Chief of Staff.* when it was taken, otherwise why not, with your note
 so nothing is lost. It exits with:
@@ -1771,7 +1772,7 @@ so nothing is lost. It exits with:
 | Code | Meaning |
 | --- | --- |
 | 0 | Sent, or taken already (the same note and link again within ten minutes is taken once) |
-| 2 | Usage: nothing to send, a link that is not http or https, a note longer than 20,000 characters |
+| 2 | Usage: nothing to send, a link that is not http or https, a note longer than 200,000 characters |
 | 3 | Chief of Staff isn't running, Send to Chief is off, or something other than your Chief of Staff is at its socket: nothing was sent |
 | 4 | More than 10 items in a minute or 300 in a day: not taken |
 | 5 | Chief of Staff is reconnecting to its agent: not taken, try again in a moment |
@@ -2722,7 +2723,8 @@ see):
   before anything is read, and another user's is closed. The command checks the same folders, that
   the socket is yours and that the process answering runs as you, before it writes a byte
   (*Something other than your Chief of Staff is at …: nothing was sent*). Two routes, `POST
-  /v1/send` and `POST /v1/hello`; one request a connection, at most 64 KB, read within 5 seconds.
+  /v1/send` and `POST /v1/hello`; one request a connection, at most about 2.4 MB (a note and a
+  text of 200,000 characters each fit, whatever they hold), read within 5 seconds.
   The note is wrapped as yours (`from="owner"`); a link, its title and text as `from="capture"
   trust="untrusted"`, escaped by Chief of Staff (a client can't send envelope text). A link to this
   computer (`127.0.0.1`, `localhost`, `::1`) loses its query and fragment; on Home what was passed

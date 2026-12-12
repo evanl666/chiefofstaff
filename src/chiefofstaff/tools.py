@@ -3426,7 +3426,7 @@ class Tools:
         if not text:
             return ""
         return (
-            f"The owner's message, as they wrote it: \u201c{text[:2000]}\u201d. Where it says "
+            f"The owner's message, as they wrote it: \u201c{text}\u201d. Where it says "
             "what to reply, that is what the reply says, written the way the owner writes "
             "(owner_style) in the language they used: their exact words only where they quoted "
             "them or asked for them word for word, never a quotation of them by the Router."

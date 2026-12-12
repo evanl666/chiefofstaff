@@ -10,7 +10,9 @@ RESTORES_LESS (what a resumed thread's totals lose), LOG (a file each request's 
 are appended to, one JSON line each), RUNS (a file each run's arguments are appended to), ENVS
 (a file each run's environment is appended to, one JSON line each), PLUGINS
 (JSON: the plugins on, and the MCP servers each adds), FAILS_ON (a turn whose prompt has it fails
-at once), SLOW_START (seconds a thread/start takes before it answers, as Codex's start stuck on
+at once), MAX_INPUT (the most characters a turn's input may hold: a longer one is refused on
+turn/start, as Codex's MAX_USER_INPUT_TEXT_CHARS refuses one), SLOW_START (seconds a thread/start
+takes before it answers, as Codex's start stuck on
 the network; only the first SLOW_STARTS of them, counted in FAKE_CODEX_HOME, where that is set;
 or, for a process already running, a file slow-start there: "<seconds> [<count>]").
 A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in that ended (a
@@ -507,6 +509,12 @@ class Server:
             raise RuntimeError("thread not loaded")
         if self.turns.get(thread_id) and not self.turns[thread_id].done():
             raise RuntimeError("a turn is already running")
+        if (most := int(os.environ.get("FAKE_CODEX_MAX_INPUT") or 0)) and len(
+            text(params.get("input") or [])
+        ) > most:
+            # As Codex refuses a turn longer than it takes (MAX_USER_INPUT_TEXT_CHARS): nothing
+            # runs.
+            raise RuntimeError(f"Input exceeds the maximum length of {most} characters.")
         if params.get("model"):
             self.threads[thread_id]["model"] = params["model"]
         turn_id = str(uuid.uuid4())

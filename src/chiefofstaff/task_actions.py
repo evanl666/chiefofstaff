@@ -1060,6 +1060,19 @@ class TaskActions:
             return task["title"]
         return f"{task['title']}: {detail[:600]}"
 
+    def given_to(self, task: dict) -> str:
+        """What a task was given to do, whole: the message that gave it (the Router's
+        instructions, the owner's paste it passed on, their own words in a worker's chat), of
+        which its goal keeps the first 4,000 characters; else its goal."""
+        goal = (task["goal"] or "").strip()
+        first = self.store.one(
+            "SELECT text FROM messages WHERE session_id=? AND kind IN ('router', 'owner') "
+            "AND json_extract(meta, '$.task_id')=? ORDER BY id LIMIT 1",
+            (task["session_id"], task["id"]),
+        )
+        given = (first["text"] if first else "").strip()
+        return given if goal and given.startswith(goal) else task["goal"] or ""
+
     def task_commands(self, task_id: str) -> tuple[int, list[dict]]:
         """The commands a task's runs ran, as of a version of them (Store.commands_changes):
         read again only once a command or a run changed since (one task can have thousands)."""

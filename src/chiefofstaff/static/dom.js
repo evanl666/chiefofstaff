@@ -49,7 +49,7 @@ function fieldLabel(name) {
   const shown = (label?.querySelector("span") || label)?.textContent?.trim() || field?.getAttribute?.("aria-label") || "";
   return shown || `${name[0].toUpperCase()}${name.slice(1).replace(/_/g, " ")}`;
 }
-// The server's "String should have at most 20000 characters", in words.
+// The server's "String should have at most 200000 characters", in words.
 function tooLongText({ input, ctx }) {
   const count = typeof input === "string" ? [...input].length : 0;
   const limit = Number(ctx.max_length).toLocaleString("en-US");

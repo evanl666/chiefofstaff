@@ -35,6 +35,7 @@ from conftest import (  # noqa: E402
     FakeSlackMcp,
     FakeTokens,
     call_tool,
+    long_paste,
     settle,
 )
 
@@ -121,6 +122,17 @@ async def unfold(card):
     if "row" in classes and "unfolded" not in classes:
         await card.locator(":scope > .head .title").click()
         await expect(card).to_have_class(re.compile(r"\bunfolded\b"))
+
+
+async def paste(page, box, text: str):
+    """Text pasted in a box as the owner pastes it (the clipboard, then ⌘V): the box holds it
+    all, in one edit. Not `fill`: that types each line of a long text apart (seconds for
+    150,000 characters). The page's context must have the clipboard granted."""
+    await page.evaluate("(text) => navigator.clipboard.writeText(text)", text)
+    await box.focus()
+    await page.keyboard.press("ControlOrMeta+A")
+    await page.keyboard.press("ControlOrMeta+V")
+    await expect(box).to_have_value(text)
 
 
 def take_up(runtime, session_id: str, title: str):
@@ -364,7 +376,7 @@ async def home(runtime, browser, failures: list[str]):
 
     owner = page.locator("#timeline .msg.owner", has_text="Line 1:")
     await expect(owner.locator(".text")).to_have_class("text folded")
-    await owner.get_by_role("button", name="Show more").click()
+    await owner.get_by_role("button", name="Show all").click()
     await expect(owner.locator(".text")).to_have_class("text")
     await expect(owner.get_by_role("button", name="Show less")).to_be_visible()
     notice = page.locator("#timeline .event", has_text="Learned how you write")
@@ -2812,6 +2824,7 @@ async def round_eight(runtime, browser, failures: list[str]):
     runtime.publish_state()
 
     context = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])  # E6 pastes.
     page = await context.new_page()
     page.on("pageerror", lambda error: failures.append(str(error)))
     await page.goto(f"{BASE}/#token={TOKEN}")
@@ -2830,10 +2843,10 @@ async def round_eight(runtime, browser, failures: list[str]):
                                 "Alice: you decide.")  # fmt: skip
     # E6 (any form): over the limit, the server's answer is said in words.
     await question.get_by_role("button", name="Reply").click()
-    await question.locator("textarea").fill("x" * 20001)
+    await paste(page, question.locator("textarea"), long_paste(200_001))
     await question.get_by_role("button", name="Send").click()
     await expect(question.locator(".actions .error")).to_have_text(
-        "Too long: 20,001 characters, the limit is 20,000"
+        "Too long: 200,001 characters, the limit is 200,000"
     )
     await question.get_by_role("button", name="Cancel").click()
     await question.locator(".head .title").click()
@@ -3002,11 +3015,12 @@ async def round_eight(runtime, browser, failures: list[str]):
     # E6: the count near the limit; over it, refused with the limit in words, the text kept.
     count = page.locator("#composer-count")
     await expect(count).to_be_hidden()
-    await composer.fill("y" * 18500)
-    await expect(count).to_have_text("18,500 of 20,000 characters")
+    await paste(page, composer, long_paste(185_000))
+    await expect(count).to_have_text("185,000 of 200,000 characters")
     sent = store.value("SELECT count(*) FROM messages WHERE session_id=?", (router,))
-    await composer.fill("z" * 20512)
-    await expect(count).to_have_text("Too long: 20,512 characters, the limit is 20,000")
+    over = long_paste(200_512)
+    await paste(page, composer, over)
+    await expect(count).to_have_text("Too long: 200,512 characters, the limit is 200,000")
     await expect(count).to_have_class(re.compile(r"\bover\b"))
     for scheme in ("light", "dark"):
         await page.emulate_media(color_scheme=scheme)
@@ -3022,9 +3036,9 @@ async def round_eight(runtime, browser, failures: list[str]):
     await page.emulate_media(color_scheme="light")
     await page.set_viewport_size({"width": 1440, "height": 900})
     await composer.press("Enter")
-    await expect(page.locator(".toast.error", has_text="Too long: 20,512 characters, the limit "
-                              "is 20,000")).to_be_visible()  # fmt: skip
-    assert await composer.input_value() == "z" * 20512, "the text stays"
+    await expect(page.locator(".toast.error", has_text="Too long: 200,512 characters, the limit "
+                              "is 200,000")).to_be_visible()  # fmt: skip
+    assert await composer.input_value() == over, "the text stays"
     now_sent = store.value("SELECT count(*) FROM messages WHERE session_id=?", (router,))
     assert now_sent == sent, store.all(
         "SELECT kind, text FROM messages WHERE session_id=? ORDER BY id DESC LIMIT ?",
@@ -3032,7 +3046,7 @@ async def round_eight(runtime, browser, failures: list[str]):
     )
     await composer.fill("")
     await expect(count).to_be_hidden()
-    log("E6: the count near 20,000; over it, “Too long: N characters, the limit is 20,000”")
+    log("E6: the count near 200,000; over it, “Too long: N characters, the limit is 200,000”")
     store.update_session(slack, closed_at=stamp)
     runtime.slack.status["user_id"] = owner_id
     await context.close()
@@ -6785,7 +6799,8 @@ async def main():
                           round_unknown_use, round_usage_late_answer,
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
-                          round_usage_calendar_days, round_credit_help_focus):  # fmt: skip
+                          round_usage_calendar_days, round_credit_help_focus,
+                          round_long_messages):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -20752,6 +20767,95 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
     runtime.publish_state()
     log("a Copilot worker's ⋯ menu continues it in a terminal: let go of, its command copied")
     log("not offered while it is queued, starting, or a command it left running goes on")
+
+
+async def round_long_messages(runtime, browser, failures: list[str]):
+    """0.1.72, the owner's (“现在home 里面的chat box 最多只能放20k个 character”): 150,000
+    characters pasted on Home and in a worker's chat go whole; each timeline draws only their
+    start, folded (Show all, Show less, by the keyboard too). The count shows only from 90% of
+    200,000; past it, the box refuses with the limit in words and keeps the text."""
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Read the build log",
+                           instructions="Read the build log", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator("#application")).to_be_visible()
+    box, count = page.locator("#composer-input"), page.locator("#composer-count")
+    timeline = page.locator("#timeline")
+    for chat, first in ((router, 0), (worker, 50_000)):
+        if chat == worker:
+            await page.locator("#session-list .item", has_text="Read the build log").click()
+            await expect(page.locator("#session-title")).to_have_text("Read the build log")
+        text = long_paste(150_000, first=first)
+        started = time.monotonic()
+        await paste(page, box, text)
+        filled = time.monotonic() - started
+        await expect(count).to_be_hidden()
+        await box.press("Enter")
+        mine = timeline.locator(".msg.owner").last
+        await expect(mine).to_have_attribute("data-id", re.compile(r"^\d+$"), timeout=20000)
+        sent = time.monotonic() - started
+        stored = [m for m in store.messages(chat) if m["kind"] == "owner"][-1]
+        assert stored["text"] == text, "stored whole"
+        assert text in runtime.backend.sessions[runtime.copilot_id(chat)].sent[-1], "sent whole"
+        shown = mine.locator(".text")
+        await expect(shown).to_have_class("text folded")
+        drawn = await shown.evaluate("(node) => node.textContent")
+        assert text.startswith(drawn) and len(drawn) <= 1500, len(drawn)
+        toggle = mine.get_by_role("button", name="Show all")
+        await expect(toggle).to_have_attribute("aria-expanded", "false")
+        assert await toggle.get_attribute("aria-controls") == await shown.get_attribute("id")
+        await toggle.focus()
+        opened = time.monotonic()
+        await page.keyboard.press("Enter")
+        await expect(shown).to_have_class("text")
+        assert await shown.evaluate("(node) => node.textContent") == text, "drawn whole"
+        drawing = time.monotonic() - opened
+        fewer = mine.get_by_role("button", name="Show less")
+        await expect(fewer).to_have_attribute("aria-expanded", "true")
+        await expect(fewer).to_be_focused()
+        await page.keyboard.press("Space")
+        await expect(shown).to_have_class("text folded")
+        assert await shown.evaluate("(node) => node.textContent") == drawn
+        assert filled < 5 and sent < 10 and drawing < 3, (filled, sent, drawing)
+        log(f"150,000 characters in {'Home' if chat == router else 'a worker'}'s chat: sent "
+            f"whole in {sent:.1f} s, drawn folded ({len(drawn)} characters), whole on Show all "
+            f"in {drawing:.2f} s")  # fmt: skip
+
+    # The count: only from 90%, a key typed there is no slower; past the limit, the box refuses
+    # in words and keeps the text.
+    await paste(page, box, long_paste(179_999))
+    await expect(count).to_be_hidden()
+    typed = time.monotonic()
+    await page.keyboard.type("a")
+    await expect(count).to_have_text("180,000 of 200,000 characters")
+    typed = time.monotonic() - typed
+    full = long_paste(200_000)
+    await paste(page, box, full)
+    await expect(count).to_have_text("200,000 of 200,000 characters")
+    await expect(count).not_to_have_class(re.compile(r"\bover\b"))
+    before = len(store.messages(worker))
+    await page.keyboard.type("!")
+    await expect(count).to_have_text("Too long: 200,001 characters, the limit is 200,000")
+    await expect(count).to_have_class(re.compile(r"\bover\b"))
+    await box.press("Enter")
+    await expect(page.locator(".toast.error", has_text="Too long: 200,001 characters, the limit "
+                              "is 200,000")).to_be_visible()  # fmt: skip
+    assert await box.input_value() == full + "!", "the text stays"
+    await page.wait_for_timeout(300)
+    assert len(store.messages(worker)) == before, "nothing sent"
+    await box.fill("")
+    await expect(count).to_be_hidden()
+    assert typed < 3, typed
+    log(f"the count from 180,000 (a key typed at 179,999 counted in {typed:.2f} s); 200,001 "
+        "refused in the box, with the limit in words")  # fmt: skip
+    await context.close()
 
 
 if __name__ == "__main__":

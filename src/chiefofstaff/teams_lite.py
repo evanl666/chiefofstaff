@@ -1304,7 +1304,8 @@ class TeamsLite:
                         "system",
                         "to-worker",
                         f"The owner told these workers directly, the parts of their request "
-                        f"\u201c{team['goal']}\u201d: {'; '.join(reached)}. They said: {text}",
+                        f"\u201c{team['goal']}\u201d: {'; '.join(reached)}. They said: "
+                        f"{self.runtime.told_router(text)}",
                         title=team["goal"],
                     ),
                     "deferred": True,
