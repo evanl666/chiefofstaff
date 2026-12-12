@@ -691,6 +691,10 @@ class SetupRun:
         self.asks_code = False
         self.seq += 1
 
+    def going(self) -> bool:
+        """Whether its process runs still (its end not seen yet): over or not."""
+        return self.process is not None and self.process.returncode is None
+
     def terminate(self):
         """Its process group asked to end (Windows: its process)."""
         if not self.process or self.process.returncode is not None:
@@ -747,6 +751,10 @@ class Setups:
     def __init__(self, runtime: Runtime):
         self.runtime = runtime
         self.runs: dict[str, SetupRun] = {}
+        # Runs another took the place of while their process still ran (a sign-in done by a
+        # look, its login given END_SECONDS to end by itself: watch): ended with Chief of Staff
+        # too (stop), as the runs it shows are.
+        self.replaced: list[SetupRun] = []
         self.sent_at: dict[str, float] = {}
         self.later: set[str] = set()
         # How each agent's install updates (update_recipe), by the path it was worked out for.
@@ -807,6 +815,8 @@ class Setups:
     ) -> dict:
         """A run started, as the page shows it, and watched to its end (watch)."""
         run.changed = lambda: self.changed(run)
+        before = self.runs.get(run.key)
+        self.replaced = [kept for kept in (*self.replaced, before) if kept and kept.going()]
         self.runs[run.key] = run
         try:
             await run.start(argv, cwd, env, secret=key)
@@ -1066,12 +1076,13 @@ class Setups:
         """Chief of Staff stops: each run still going ends with it (its process group), as
         Cancel does, and so does the process of one over but not ended yet (a sign-in done by a
         look, its login given END_SECONDS to end by itself: watch, whose wait stops with Chief
-        of Staff). None is left waiting (a sign-in on its local port, say)."""
-        for run in list(self.runs.values()):
+        of Staff), another run in its place or not (QA's SI1-2). None is left waiting (a sign-in
+        on its local port, say)."""
+        for run in [*self.runs.values(), *self.replaced]:
             running = run.state == "running"
             if running:
                 run.finish("cancelled")
-            if running or (run.process is not None and run.process.returncode is None):
+            if running or run.going():
                 with contextlib.suppress(Exception):
                     await run.end()
 

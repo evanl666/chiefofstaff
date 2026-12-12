@@ -148,6 +148,61 @@ def ended(process) -> bool:
     return process is None or process.returncode is not None
 
 
+def alive(pid: int) -> bool:
+    """Whether a process runs still (by its id: one Chief of Staff no longer holds too)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+# A `claude auth login` that keeps waiting whatever it is asked (SIGTERM, SIGHUP, SIGINT) and
+# doesn't end with whoever started it, as a real one waiting on its local port may: only a kill
+# ends it. It writes its process id where STUBBORN_LOGIN_PID says.
+STUBBORN = """
+import os, signal, time
+for kind in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(kind, signal.SIG_IGN)
+open(os.environ["STUBBORN_LOGIN_PID"], "w").write(str(os.getpid()))
+print("Opening browser to sign in...", flush=True)
+print("If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true", flush=True)
+while True:
+    time.sleep(0.2)
+"""
+
+
+def stubborn_login(tmp_path, monkeypatch) -> Path:
+    """`claude auth login` as STUBBORN, the rest of `claude` as the stand-in (claude_on_path's):
+    where its process id is written."""
+    folder = tmp_path / "fake-claude"
+    body = folder / "stubborn_login.py"
+    body.write_text(STUBBORN)
+    written = tmp_path / "login.pid"
+    monkeypatch.setenv("STUBBORN_LOGIN_PID", str(written))
+    (folder / "claude").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "auth" ] && [ "$2" = "login" ]; then\n'
+        f'  exec "{sys.executable}" "{body}" "$@"\n'
+        "fi\n"
+        f'exec "{sys.executable}" "{folder / "stand-in" / "claude"}" "$@"\n'
+    )
+    return written
+
+
+def taken(written: Path) -> int:
+    """The process id a stubborn login wrote (its file gone, for the next one's)."""
+    pid = int(written.read_text())
+    written.unlink()
+    return pid
+
+
+async def login_started(written: Path) -> int:
+    """The process id a stubborn login wrote, once it has."""
+    await until(lambda: written.exists() and written.read_text(), 10)
+    return taken(written)
+
+
 def page_of(runtime, monkeypatch) -> dict[str, str]:
     """A page open on Chief of Staff (the @ list reads its state's statuses): Claude's status as
     its state last said it, read again at each "state" event."""
@@ -522,6 +577,44 @@ async def test_a_refusal_of_a_turn_begun_before_a_sign_in_again_says_nothing_of_
         assert await settings(runtime) == (agents.READY, "")
     finally:
         await stopped(runtime)
+
+
+async def test_a_replaced_sign_ins_login_ends_with_chief_of_staff(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.73, QA's SI1-2: a first sign-in done by a look, its login still waiting out
+    END_SECONDS, then another sign-in begun in its place, then Chief of Staff stopped within
+    those seconds: the first login was left running (its stop knew only the newest run). With
+    logins that keep waiting whatever they are asked, and don't end with their parent (as a
+    real one on its local port may), both end."""
+    written = stubborn_login(tmp_path, monkeypatch)
+    _, runtime = await on_a_key(tmp_path, monkeypatch)
+    first = second = 0
+    stopping = False
+    try:
+        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+        assert await picker(runtime) == agents.SIGN_IN
+        await runtime.setups.sign_in("claude", "console")
+        first = await login_started(written)
+        monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")
+        await until(lambda: runtime.setups.view()["claude"]["state"] == "done", 30)
+        await runtime.setups.sign_in("claude", "browser", confirm=True)  # (Within END_SECONDS.)
+        second = await login_started(written)
+        stopping = True
+        await runtime.stop()
+        with suppress(AssertionError):
+            await until(lambda: not alive(first) and not alive(second), 20)
+        assert {"first": alive(first), "second": alive(second)} == {
+            "first": False,
+            "second": False,
+        }, "a login left running"
+    finally:
+        for pid in (first, second):
+            if pid and alive(pid):
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)  # (Never left behind, however it went.)
+        if not stopping:
+            await stopped(runtime)
 
 
 @pytest.mark.parametrize("said", [NO_CREDIT, INVALID_KEY], ids=["no-credit", "invalid-key"])
