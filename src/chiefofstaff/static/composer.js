@@ -28,11 +28,14 @@ export function showImagesOf(chat) {
   shownChat = chat;
   render();
 }
-// The box's count, with what is still missing (the owner said nothing of those yet).
-function counted(chat, items) {
+// The box's count. An image added takes the place of one not kept (a reload lost it), if any
+// (CODE-REVIEW-1 #3: added again, it was counted on top, the notice never went); one taken
+// away goes, those not kept still said.
+function counted(chat, items, added = false) {
   const missing = missingOf(chat);
+  const before = boxOf(chat).images;
   lists.set(chat, items);
-  editBox(chat, { images: missing + items.length });
+  editBox(chat, { images: added ? Math.max(before, items.length) : missing + items.length });
 }
 async function digest(url) {
   try {
@@ -74,7 +77,7 @@ export async function addFiles(files, chat = shownChat) {
     try {
       const url = await read(file);
       const sha = await digest(url);
-      if (imagesOf(chat).length < MAX_FILES) counted(chat, [...imagesOf(chat), { name, type: file.type, url, sha }]);
+      if (imagesOf(chat).length < MAX_FILES) counted(chat, [...imagesOf(chat), { name, type: file.type, url, sha }], true);
     } catch {
       toast(`Could not read ${name}.`, "error");
     } finally {

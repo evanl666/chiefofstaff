@@ -22878,6 +22878,40 @@ async def round_box_agent_popover(runtime, browser, failures: list[str]):
     log("Home's agent popover: its pick is the box's, with an event and the 30 s tick meanwhile")
 
 
+async def round_box_image_again(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #3 (0.1.72's first cut): an image added again after a reload never filled its
+    place: "1 image wasn't kept" stayed, Enter kept refusing, and the box counted one more (two
+    after the next reload). An image added takes the place of one that wasn't kept."""
+    mercury, _, path = await box_pair(runtime, "IA")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await pick(page, "IA Mercury")
+    await box.fill("IA: see the picture, added again")
+    await attach(page, "screen.png", png((10, 120, 200)))
+    await reloaded(page)
+    assert (await box_shows(page))["missing"] == "1 image wasn't kept: add it again"
+    await attach(page, "screen.png", png((10, 120, 200)))
+    shows = await box_shows(page)
+    seen = {
+        "added again": (shows["images"], shows["missing"], (await kept_box(page, "home"))["images"])
+    }
+    await reloaded(page)
+    seen["reloaded again"] = (await box_shows(page))["missing"]
+    want = {"added again": (1, None, 1), "reloaded again": "1 image wasn't kept: add it again"}
+    assert seen == want, unlike(seen, want)
+    await attach(page, "screen.png", png((10, 120, 200)))
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to"), len(sent.get("attachments") or [])) == (
+        "IA: see the picture, added again",
+        mercury,
+        1,
+    ), sent
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("an image added again after a reload takes the place of the one not kept")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -22889,6 +22923,7 @@ BOX_ROUNDS = (
     round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
     round_box_lost_agent, round_box_migration,
     round_box_agent_popover,
+    round_box_image_again,
 )  # fmt: skip
 
 
