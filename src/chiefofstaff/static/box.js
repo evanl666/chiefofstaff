@@ -379,13 +379,21 @@ function whom(record) {
   else if (record.images) parts.push(`${record.images} image${record.images > 1 ? "s" : ""}`);
   return parts.join(" · ");
 }
+// Put back fills the box only while it can take it: not while it is locked (its worker open in a
+// terminal; QA HC1-4: the words went into the box out of sight), said why.
+const lockedNow = () => Boolean(shown.takes) && !shown.takes();
+function lockedTitle() {
+  const note = $("#composer-note")?.textContent.trim();
+  return note ? `Not while the box is locked: ${note}` : "Not while the box is locked";
+}
 export function renderItems() {
   const box = $("#composer-items");
   if (!box) return;
   const chat = shown.chat();
   const items = chat ? sendsOf(chat).filter((record) => standing(record) !== "sending") : [];
   box.hidden = !items.length;
-  const empty = items.length && shown.empty(chat);
+  const locked = items.length && lockedNow();
+  const empty = items.length && !locked && shown.empty(chat);
   box.replaceChildren(
     ...items.map((record) => {
       const how = standing(record);
@@ -394,10 +402,10 @@ export function renderItems() {
         type: "button",
         class: "link",
         text: how === "refused" ? "Put back" : "Put back a copy",
-        title: empty ? (how === "refused" ? "Put it back in the box, to change it or send it again" : "A copy goes in the box: sent, it is a new message, and may arrive twice") : "Send or clear what's in the box first",
+        title: locked ? lockedTitle() : empty ? (how === "refused" ? "Put it back in the box, to change it or send it again" : "A copy goes in the box: sent, it is a new message, and may arrive twice") : "Send or clear what's in the box first",
         disabled: !empty,
         onclick: () => {
-          if (!shown.empty(chat)) return renderItems();
+          if (lockedNow() || !shown.empty(chat)) return renderItems();
           if (!shown.putBack(chat, record)) return renderItems();
           if (how === "refused") settleSend(record.id, null);
           else renderItems();

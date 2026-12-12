@@ -23301,6 +23301,53 @@ async def round_box_duplicate_tab(runtime, browser, failures: list[str]):
     log("a tab duplicated says nothing of the original's message on its way (QA HC1-3)")
 
 
+async def lock_worker(runtime, worker: str, on: bool = True):
+    """The worker open in a terminal (its box locked), or not any more."""
+    key = runtime.copilot_id(worker)
+    if on:
+        runtime.backend.in_use[key] = 4242
+    else:
+        runtime.backend.in_use.pop(key, None)
+    await runtime.workers.refresh_elsewhere()
+    runtime.publish_state()
+
+
+async def round_box_locked_put_back(runtime, browser, failures: list[str]):
+    """QA HC1-4 (699b7ba5): a message refused while its worker's box was locked (the worker open
+    in a terminal) offered Put back, which put its words into the hidden box. Put back waits,
+    and says why, until the box opens again."""
+    mercury, _, _ = await box_pair(runtime, "LK")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await to_chat(page, mercury, "LK Mercury")
+    gate = await Gate(page, f"**/api/sessions/{mercury}/messages").on()
+    words = "LK: rerun the export, then tell me"
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await lock_worker(runtime, mercury, True)
+    await expect(page.locator("#composer")).to_have_class(re.compile(r"\blocked\b"), timeout=10000)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    put = page.locator("#composer-items .composer-item .acts button").first
+    title = await put.get_attribute("title") or ""
+    seen = {"locked": (await put.is_disabled(), title.startswith("Not while the box is locked"))}
+    await lock_worker(runtime, mercury, False)
+    await expect(page.locator("#composer")).not_to_have_class(
+        re.compile(r"\blocked\b"), timeout=10000
+    )
+    seen["open again"] = await put.is_enabled()
+    want = {"locked": (True, True), "open again": True}
+    assert seen == want, unlike(seen, want)
+    await put.click()
+    await expect(box).to_have_value(words)
+    await expect(box).to_be_visible()
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("Put back waits while the box is locked, and says why (QA HC1-4)")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23323,6 +23370,7 @@ BOX_ROUNDS = (
     round_box_keys_elsewhere,
     round_box_offer_other_tab,
     round_box_duplicate_tab,
+    round_box_locked_put_back,
 )  # fmt: skip
 
 

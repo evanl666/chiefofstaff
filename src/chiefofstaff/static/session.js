@@ -397,6 +397,7 @@ export function setComposer({ placeholder = "", locked = "", attach = true } = {
   $("#composer-note").textContent = locked;
   input.disabled = Boolean(locked);
   input.placeholder = placeholder;
+  renderItems();  // (Put back: only while the box can take it.)
 }
 // The agent's name in the meta line of a worker on another coding agent: where it works
 // differently from a Copilot worker, its tooltip (and description) says how, a line each.
@@ -765,6 +766,11 @@ const boxShown = () => (drafted && (state.selected === drafted || (drafted === H
 export function emptyBox(chat) {
   return bare(boxOf(chat)) && !imagesOf(chat).length && !readingOf(chat) && !missingOf(chat) && !unsaved(chat);
 }
+// The box can take what is put back: shown, not locked (its worker open in a terminal, say).
+function boxTakes() {
+  const form = $("#composer");
+  return !form.hidden && !form.classList.contains("locked") && !$("#composer-input").disabled;
+}
 // A message not sent (or not confirmed), put back in its empty box as it was, and its images,
 // if this page has them (not, it says how many were not kept). A box kept aside when its team
 // grew (box.js moveChat) comes back as it was, its To line too.
@@ -813,7 +819,7 @@ export function showDraft(chat) {
   if (drafted === null) {
     // (Here, not as the module loads: box.js may not have loaded yet, the two importing each
     // other through state.js.)
-    showItemsWith({ chat: boxShown, empty: emptyBox, putBack });
+    showItemsWith({ chat: boxShown, empty: emptyBox, putBack, takes: boxTakes });
     input.addEventListener("input", () => {
       if (drafted !== null) editBox(drafted, { words: input.value });
     });

@@ -228,8 +228,8 @@ can't store it (storage full or off), your words stay in that page and it says s
 it when it takes a moment. The same message sent again to the same chat while the first is on its
 way (the same words, pick, card and images) sends nothing more (the message stands out instead).
 An answer never changes the box. A message that can't be sent waits above the box, in its own
-chat, as *Not sent —* and why, with *Put back* (into an empty box, to change or send again as a new
-message) and *Delete*. One whose answer was lost (a reload mid-send, the connection) says *Not
+chat, as *Not sent —* and why, with *Put back* (into an empty box that isn't locked, to change or
+send again as a new message) and *Delete*. One whose answer was lost (a reload mid-send, the connection) says *Not
 confirmed — it may have been sent* until the page finds it *Received* or *Handled*; *Put back a
 copy* makes a new message, which may arrive twice. Nothing is sent again by itself. On Home, a worker closed since you
 picked it says *closed* in the box, and Enter refuses until you remove it (×); a shared card goes
