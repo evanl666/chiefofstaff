@@ -29,6 +29,7 @@ from conftest import (
 
 from chiefofstaff import events as events_module
 from chiefofstaff import runtime as runtime_module
+from chiefofstaff.envelope import wrap
 from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.roles import WORKER
 from chiefofstaff.runtime import AgentConnection
@@ -4309,6 +4310,38 @@ async def test_a_finished_task_reported_again_word_for_word_is_no_news(
         assert "not shown again" not in said[0]
     finally:
         await runtime.stop()
+
+
+async def test_a_report_is_whole_while_a_message_to_its_worker_is_on_its_way(harness):
+    """0.1.71 RC3 CI (macOS): a report on a finished task waited for any message then on its way
+    to its worker (Delivery.retell, which needs only a new task's that names it), and the turn
+    that message began came in between: the runs the report declared were no longer its turn's,
+    and its check-back in the same turn covered none of them ("Not set: task … is finished")."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Run the backfill")
+    session = harness.session(worker)
+    session.emit("user.message", content=session.sent[0])
+    await settle(runtime)
+    task = runtime.tasks.current(worker)
+    await call_tool(runtime, "report", worker, status="done", summary="Backfill launched.")
+    assert runtime.tasks.get(task["id"])["status"] == "review"
+    state = runtime.states[worker]
+    await state.sending.acquire()  # A message to it on its way (Delivery.send_pending).
+
+    def sent():
+        # Sent, it begins its next turn (its conversation shows it), and the send is over.
+        session.emit("user.message", content=wrap("router", "message", "Check the logs."))
+        state.sending.release()
+
+    asyncio.get_running_loop().call_soon(sent)  # As soon as anything here waits.
+    console = "https://flyte.acme.dev/console/projects/ml/domains/prod/executions/"
+    backfill = {"url": console + "b7c1", "name": "Backfill", "status": "running"}
+    await call_tool(runtime, "report", worker, status="progress", summary="Backfill at 40%.",
+                    artifacts=[backfill])  # fmt: skip
+    told = await call_tool(runtime, "check_back", worker, minutes=60, what="the backfill")
+    assert "and \u201cBackfill\u201d" in told.text_result_for_llm, told.text_result_for_llm
+    await settle(runtime)
+    assert not state.sending.locked()
 
 
 async def test_a_report_given_again_in_the_same_turn_amends_it_quietly(harness):

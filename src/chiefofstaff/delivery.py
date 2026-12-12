@@ -1541,7 +1541,7 @@ class Delivery:
         self.runtime.add_message(session_id, "error", text)
         self.runtime.alert(text, session_id=session_id, needs_action=True)
 
-    async def retell(self, session_id: str) -> bool:
+    async def retell(self, session_id: str, task_id: str) -> bool:
         """A worker reported a task while a new task's message waits unread in its agent's
         queue, worded as it was sent: "report that task first", or "go back to it" (0.1.70 live
         D-1: it read that once its turn ended, and reported the task again: two lines on Home,
@@ -1550,7 +1550,10 @@ class Delivery:
         is all it was sent and has not read (a note steered into its turn would go twice).
         Whether it was."""
         state = self.states[session_id]
-        if not (state.unseen or state.sending.locked()):
+        if not self.says_of(session_id, task_id):
+            # Nothing on its way to it says what becomes of that task: the report waits for no
+            # send (0.1.71 RC3 CI: waiting for any, it let the turn that send began come between
+            # it and the check-back of its own turn).
             return False
         # Under the lock: a send under way as it reported is in its agent's queue by then.
         async with state.sending:
@@ -1599,6 +1602,17 @@ class Delivery:
         logger.info("Sent %s a message again without what its report settled.", session_id)
         self.check_echo_later(session_id, session, fresh)
         return True
+
+    def says_of(self, session_id: str, task_id: str) -> bool:
+        """Whether a message on its way to a worker (to be sent, being sent, or sent and not
+        read yet) says what becomes of a task it was at work on (earlier_notes)."""
+        mark = int(self.store.get(f"sent:{session_id}") or 0)
+        first = min(self.states[session_id].unseen.values(), default=mark + 1)
+        named = (
+            {task["id"] for task in (message["meta"].get("earlier") or {}).get("tasks", [])}
+            for message in self.store.prompts(session_id, after=min(first - 1, mark))
+        )
+        return any(task_id in ids for ids in named)
 
     async def take_back(self, session_id: str, session) -> bool:
         """Its turn ended with a command left running in the background (Events.held_idle):

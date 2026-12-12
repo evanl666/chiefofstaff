@@ -5647,7 +5647,7 @@ class Tools:
                 task = self.tasks.update(task["id"], progress=params.summary[:6000])
         if task and task["status"] != "running":
             # A task given it meanwhile, in its queue still, may say to report this one first.
-            await self.delivery.retell(caller)
+            await self.delivery.retell(caller, task["id"])
         if duplicate and task:
             return (
                 f"Task {task['id']} was already reported with this same result: Home and the "
