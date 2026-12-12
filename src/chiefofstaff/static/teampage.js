@@ -939,11 +939,13 @@ function composer(model, view) {
 }
 function toMenu(model, view, chosen) {
   const ids = new Set(chosen.map((part) => part.id));
+  // Chosen, and none to tell now: ticked, to untick as Send says (CODE-REVIEW-1 #2).
+  const off = new Set(untellable(model, view).map((part) => part.id));
   const rows = model.st.parts.map((part) => {
     const [how, words] = ts.tellHow(model.team, model.st, part);
-    const box = el("input", { type: "checkbox", checked: ids.has(part.id) || undefined, disabled: !how || undefined });
+    const box = el("input", { type: "checkbox", checked: ids.has(part.id) || off.has(part.id) || undefined, disabled: (!how && !off.has(part.id)) || undefined });
     box.addEventListener("change", () => {
-      const next = new Set([...recipients(model, view), ...untellable(model, view)].map((one) => one.id));
+      const next = new Set(chosenTo(view) ?? recipients(model, view).map((one) => one.id));
       if (box.checked) next.add(part.id);
       else next.delete(part.id);
       editBox(TEAM + view.id, { team_to: [...next] });
@@ -951,7 +953,20 @@ function toMenu(model, view, chosen) {
     });
     return el("label", { class: how ? "" : "off" }, box, partAvatar(part), el("span", {}, part.name, el("span", { class: "how", text: words })));
   });
-  const menu = el("div", { class: "menu tp-to-menu", role: "dialog", "aria-label": "Who gets it" }, ...rows, el("p", { class: "note", text: "Each part at work spends one turn reading it. Nothing is sent until you press Send." }));
+  // Chosen: back to whom it goes unless changed (and the box empty again, words aside).
+  const reset = chosenTo(view)
+    ? el("button", {
+        type: "button",
+        class: "link reset",
+        text: "Back to the default",
+        title: "Every part not finished that can take it",
+        onclick: () => {
+          editBox(TEAM + view.id, { team_to: null });
+          composer(model, view);
+        },
+      })
+    : "";
+  const menu = el("div", { class: "menu tp-to-menu", role: "dialog", "aria-label": "Who gets it" }, ...rows, reset, el("p", { class: "note", text: "Each part at work spends one turn reading it. Nothing is sent until you press Send." }));
   menu.addEventListener("click", (event) => event.stopPropagation());
   menu.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {

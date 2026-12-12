@@ -1832,6 +1832,8 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
 .tp-to-menu label { display: grid; grid-template-columns: 18px 20px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 34px; padding: 2px 6px; border-radius: 6px; color: var(--text); font-size: var(--body); cursor: pointer; }
 .tp-to-menu label:hover { background: var(--hover); }
 .tp-to-menu label.off { color: var(--muted); cursor: default; }
+.tp-to-menu label.off:has(input:enabled) { cursor: pointer; }
+.tp-to-menu .reset { justify-self: start; align-self: start; padding: 4px 6px; font-size: var(--small); color: var(--accent); }
 .tp-to-menu label .pa { width: 20px; height: 20px; font-size: 11px; }
 .tp-to-menu label .how { display: block; font-size: var(--small); color: var(--muted); }
 .tp-to-menu .note { margin: 0; padding: 0 6px; font-size: var(--small); color: var(--muted); }

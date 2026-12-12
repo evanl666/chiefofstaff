@@ -387,8 +387,10 @@ run it:
   side panel while the page is open; narrower, it is under the plan.
 - **Tell the team**: sends your word to the parts on its *To* line (*Change ▾*): a part at work
   reads it now, one not started gets it when it starts, a done part only when you tick it (it
-  reopens as a follow-up). Each is told who else got it; the Router keeps one copy for its next
-  turn. The line under the plan says where each has it (*✓ read*, *when it starts*).
+  reopens as a follow-up). A part you chose that can't be told any more (cancelled since) is
+  said at *Send*: untick it under *Change ▾*, where *Back to the default* also undoes your
+  choice. Each is told who else got it; the Router keeps one copy for its next turn. The line
+  under the plan says where each has it (*✓ read*, *when it starts*).
 - **Delivered**: when done, the brief says what it came to (*Done in 1 h 13 min: 3 PRs merged and
   2 decisions kept.*), with *Copy summary* (Markdown).
 - What the parts told each other is folded at the bottom (*API → UI · note*).

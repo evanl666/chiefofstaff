@@ -22389,7 +22389,8 @@ async def round_box_team_to(runtime, browser, failures: list[str]):
     confirmed, with the To line it went with; Put back a copy brings both back (0.1.67 to 0.1.70:
     its words came back under the To line as it was then, nothing said). A part chosen that can't
     be told any more (cancelled since) is said and refused at Send, never left out on the quiet
-    (0.1.70: sent to the others)."""
+    (0.1.70: sent to the others); unticked as the refusal says (CODE-REVIEW-1 #2: it could not
+    be), the rest get it. A To line chosen goes back to the default, the box empty again."""
     team = await box_team(runtime, "Box: S3 check the imports", ["S3 Ledger", "S3 Invoices"])
     (csv, csv_task), (_, xls_task) = ((p["name"], p["task"]) for p in team["parts"])
     context, page, errors = await box_tab(browser)
@@ -22441,10 +22442,46 @@ async def round_box_team_to(runtime, browser, failures: list[str]):
     await page.wait_for_timeout(300)
     assert len(gate.bodies) == 2, gate.bodies
     assert (await box_shows(page))["words"] == "S3: for both imports"
+    # As the refusal says: Change ▾, the part gone unticked; the rest get it.
+    change, menu = page.locator("#composer-to .change"), page.locator("#composer .tp-to-menu")
+    await change.click()
+    gone_part = menu.locator("label", has_text="S3 Invoices").locator("input")
+    seen = {
+        "ticked, and it can be unticked": (
+            await gone_part.is_checked(),
+            await gone_part.is_enabled(),
+        )
+    }
+    assert seen == {"ticked, and it can be unticked": (True, True)}, seen
+    await gone_part.click()
+    await change.click()
+    await expect(menu).to_have_count(0)
+    assert (await to_line(page), await page.locator("#composer-to .rcpt.off").count()) == ([csv], 0)
+    await box.press("Enter")
+    await gate.arrived(3)
+    assert gate.bodies[2]["to"] == [csv_task], gate.bodies[2]
+    await gate.through(2)
+    await gone(page, gate.bodies[2])
+    # A To line chosen, and back to the default: the box empty again, for Put back.
+    await box.fill("S3: cut off, then put back")
+    await box.press("Enter")
+    await gate.arrived(4)
+    await gate.cut(3)
+    put = page.locator("#composer-items .composer-item .acts button").first
+    await expect(put).to_be_enabled()
+    await choose_to(page, [])  # (Ledger alone is the default now: nobody, chosen.)
+    await expect(put).to_be_disabled()
+    await change.click()
+    await menu.get_by_role("button", name="Back to the default").click()
+    await change.click()
+    await expect(menu).to_have_count(0)
+    await expect(put).to_be_enabled()
+    assert await kept_box(page, f"team:{team['team']}") is None
     await gate.off()
     assert not errors, errors
     await context.close()
-    log("a team message keeps its To; cut off, Not confirmed; a part gone since: refused, said")
+    log("a team message keeps its To; cut off, Not confirmed; a part gone since: refused, said,"
+        " unticked as said; a To chosen goes back to the default")  # fmt: skip
 
 
 async def round_box_closed_worker(runtime, browser, failures: list[str]):
