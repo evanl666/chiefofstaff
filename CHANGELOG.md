@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.72 (2026-12-12)
+
+- **Long messages.** A message you write could be at most 20,000 characters; it can now be
+  200,000, so a long log or document can be pasted whole: on Home, in a worker's chat, in an
+  answer, a note on a task or to a team, and with `chiefofstaff send`. It reaches the agent whole,
+  also when the Router passes it on to a worker. The box shows its count only from 180,000
+  characters, and in the chat a long message of yours shows its first 12 lines, with *Show all*.
+  If an agent can't take one that long, you see its own reason; nothing is cut on the way.
+
 ## 0.1.71 (2026-12-12)
 
 - **Settings' usage meter keeps up with your workers.** After a worker's turn used more of Codex's
