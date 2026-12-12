@@ -22780,7 +22780,7 @@ async def round_box_storage_full(runtime, browser, failures: list[str]):
 
 async def round_box_lost_agent(runtime, browser, failures: list[str]):
     """QA R3-LOST-AGENT: a message On Codex refused came back without its agent. It keeps it now:
-    Not sent "on codex", and Put back brings the agent back with the words."""
+    Not sent "On Codex", and Put back brings the agent back with the words."""
     path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
     async with codex_on(runtime):
         context, page, errors = await box_tab(browser)
@@ -22799,7 +22799,7 @@ async def round_box_lost_agent(runtime, browser, failures: list[str]):
             "refused": (
                 ("", None),
                 [[f"Not sent — {REFUSAL}", "R3: port the parser"]],
-                ["on codex"],
+                ["On Codex"],
             )
         }
         assert seen == want, unlike(seen, want)
@@ -23383,6 +23383,35 @@ async def round_box_items_steady(runtime, browser, failures: list[str]):
     log("the lines above the box stay as drawn while typing; a focused button keeps focus (HC1-5)")
 
 
+async def round_box_agent_names(runtime, browser, failures: list[str]):
+    """QA HC1-6 (699b7ba5): a message's line said "on codex" and "compare on codex, copilot", the
+    agents' ids, where its chip had said "On Codex" and "Compare on Codex and Copilot"."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        gate = await Gate(page, f"**{path}").on()
+        await pick_agent(page, "Codex")
+        await box.fill("AN: on one agent")
+        await box.press("Enter")
+        await pick_agent(page, "Codex")
+        await box.press_sequentially(" @cop")
+        await page.locator("#mention-list li.agent", has_text="Copilot").first.click()
+        await box.fill("AN: on two, compared")
+        await box.press("Enter")
+        await gate.arrived(2)
+        await gate.refuse(REFUSAL, 0)
+        await gate.refuse(REFUSAL, 1)
+        await expect(page.locator("#composer-items .composer-item")).to_have_count(2)
+        seen = (await box_shows(page))["whom"]
+        want = ["On Codex", "Compare on Codex and Copilot"]
+        assert seen == want, (seen, want)
+        await gate.off()
+        assert not errors, errors
+        await context.close()
+    log("a message's line names its agents as its chip did (QA HC1-6)")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23407,6 +23436,7 @@ BOX_ROUNDS = (
     round_box_duplicate_tab,
     round_box_locked_put_back,
     round_box_items_steady,
+    round_box_agent_names,
 )  # fmt: skip
 
 

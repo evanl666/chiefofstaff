@@ -9,6 +9,7 @@
 // "Not confirmed". Put back fills an empty box only, and then it is a new message (new id).
 import { $, api, el, toast } from "./dom.js";
 import { byId, closedWorkers, HOME, routerId, state } from "./state.js";
+import { agentName, modelLabel } from "./agentpick.js";
 
 const BOX = "cos.box.";
 const SEND = "cos.send.";
@@ -368,11 +369,13 @@ export function showItemsWith(hooks) {
   shown = hooks;
 }
 const SAID = { refused: "Not sent", unconfirmed: "Not confirmed — it may have been sent" };
+const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "");
 function whom(record) {
   const parts = [];
   if (record.to) parts.push(`→ ${record.to.title}`);
-  else if (record.agents?.length) parts.push(`compare on ${record.agents.join(", ")}`);
-  else if (record.agent) parts.push(`on ${record.agent.name}`);
+  // Its agents by name, as its chip said them (QA HC1-6: "on codex").
+  else if (record.agents?.length) parts.push(`Compare on ${listed(record.agents.map(agentName))}`);
+  else if (record.agent) parts.push(`On ${agentName(record.agent.name)}${record.agent.model ? ` (${modelLabel(record.agent.name, record.agent.model)})` : ""}`);
   if (record.card) parts.push(`with card “${record.card.title}”`);
   if (record.team_sent?.length) parts.push(`to ${record.team_sent.map((part) => part.name).join(", ")}`);
   if (record.images && !imagesOfSend(record.id).length) parts.push(`${record.images} image${record.images > 1 ? "s" : ""} not kept`);
