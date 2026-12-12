@@ -1179,6 +1179,7 @@ class Setups:
             await self.copilot_up()
             run.finish("done")
         elif run.agent != agents.COPILOT and await self.ready_now(run.agent):
+            self.runtime.signed_in_again(run.agent)
             await self.ready_here(run)
             run.finish("done")
         elif code == 0:

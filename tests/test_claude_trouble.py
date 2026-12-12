@@ -2,15 +2,19 @@
 (ClaudeAgent.trouble), as 0.1.69 has them and 0.1.70 keeps them (the owner's decisions after QA's
 RC7 and RC9): each glance, look or start says Claude's status as it returns, the last one
 standing; a turn whose words name a key, a login or billing keeps them, said by each look of
-Settings while Claude's backend runs (until it restarts, or a new build of it is checked); a
-look that finds Claude signed in clears the sign-in a turn lost, never that. Each test here runs
-as it is against 0.1.69's own source and tests (with this stand-in Claude, tests/fake_claude.py:
-AUTH_DELAY, refused.json), and passes there too."""
+Settings while Claude's backend runs; a look that finds Claude signed in clears the sign-in a
+turn lost, never that. 0.1.71 (the owner's choice) keeps them until evidence Claude runs again,
+not until it restarts only: a turn begun after them that its provider took; for a key's refusal
+(not billing's), a sign-in from Chief of Staff (unless its own environment has the key); another
+kind of account seen; a restart, or a new build checked, as before. Each test here but those
+marked "0.1.71" runs as it is against 0.1.69's own source and tests (with this stand-in Claude,
+tests/fake_claude.py: AUTH_DELAY, refused.json), and passes there too."""
 
 import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -113,6 +117,15 @@ async def settings(runtime) -> tuple[str, str]:
     return row["status"], row["problem"]
 
 
+async def signed_in_from_settings(runtime):
+    """Claude signed in again from Settings (its console sign-in: a key of its own), done."""
+    await runtime.setups.sign_in("claude", "console")
+    await until(lambda: runtime.setups.view()["claude"].get("url"), 30)
+    (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "approve").write_text("ok")
+    await until(lambda: runtime.setups.view()["claude"]["state"] != "running", 30)
+    assert runtime.setups.view()["claude"]["state"] == "done"
+
+
 @pytest.mark.parametrize(
     ("said", "then"), [(NO_CREDIT, agents.READY), (INVALID_KEY, agents.SIGN_IN)],
     ids=["no-credit", "invalid-key"],
@@ -170,23 +183,86 @@ async def test_a_sign_in_from_settings_leaves_what_a_turn_said_of_billing(
         await runtime.stop()
 
 
-async def test_a_turn_that_runs_after_a_refused_key_leaves_claude_signed_out_until_a_look(
-    tmp_path, claude_on_path, monkeypatch
+@pytest.mark.parametrize(
+    ("said", "then"), [(INVALID_KEY, agents.SIGN_IN), (NO_CREDIT, agents.READY)],
+    ids=["invalid-key", "no-credit"],
+)  # fmt: skip
+async def test_a_turn_that_runs_after_a_refusal_clears_it(
+    tmp_path, claude_on_path, monkeypatch, said, then
 ):
-    """QA's RC7-2: its provider refused Claude's key, then took it again, and another worker on
-    Claude ran a turn (the owner's message): Claude still says Sign-in needed (@Claude opens its
-    sign-in), and Settings what that turn said; the @ list's next look finds it signed in."""
+    """QA's RC7-2: its provider refused Claude's key (or credit), then took it again, and
+    another worker on Claude ran a turn (the owner's message). Claude's status is as that
+    refusal left it (Sign-in needed for a key: @Claude opens its sign-in) until the @ list's
+    next look finds it signed in. 0.1.71: that turn, begun after the refusal, is evidence Claude
+    runs again, and Settings says Ready (0.1.69 and 0.1.70 said the refusal again, until Claude
+    restarted)."""
     harness, runtime = await on_a_key(tmp_path, monkeypatch)
     try:
         other = await worker(harness, runtime, "Other")
         await until(lambda: harness.store.session(other)["status"] == "done", 30)
-        await refused(harness, runtime, INVALID_KEY)
+        await refused(harness, runtime, said)
+        assert (await settings(runtime))[1] == said["result"]
         refusing(None)
         await runtime.owner_send(other, "Reply with just: Amber")
         await until(lambda: ("assistant", "Amber") in harness.kinds(other), 30)
-        assert status(runtime) == agents.SIGN_IN
-        assert await settings(runtime) == (agents.SIGN_IN, INVALID_KEY["result"])
+        assert status(runtime) == then
+        assert await settings(runtime) == (agents.READY, "")
         assert await picker(runtime) == agents.READY
+    finally:
+        await runtime.stop()
+
+
+def test_only_a_turn_begun_after_a_refusal_says_claude_runs_again():
+    """QA's RC7-2: a turn begun before its provider's refusal was said, ended after it (an
+    older one that finished later), says nothing of it; one begun after it does (0.1.71)."""
+    claude = backend_claude.ClaudeAgent("claude")
+    began = time.time()
+    claude.turn_failed({"result": INVALID_KEY["result"], "api_error_status": 401}, began)
+    assert claude.trouble == INVALID_KEY["result"]
+    claude.turn_ran(began)  # Begun with the refused one: older than its refusal.
+    assert claude.trouble == INVALID_KEY["result"]
+    claude.turn_ran(time.time() + 1)
+    assert claude.trouble == ""
+
+
+@pytest.mark.parametrize("key_here", [False, True], ids=["its-own-key", "key-in-environment"])
+async def test_a_sign_in_from_settings_clears_a_refusal_of_its_key(
+    tmp_path, claude_on_path, monkeypatch, key_here
+):
+    """0.1.71: its provider refused Claude's key (Sign-in needed); signed in again from
+    Settings, Claude says Ready there too (0.1.69 and 0.1.70 said the refusal until Claude
+    restarted). Not where Chief of Staff's own environment has ANTHROPIC_API_KEY: Claude's
+    workers use that key whatever its sign-in, and the refusal stands."""
+    if key_here:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-chiefofstaff-test-not-a-key")
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        await refused(harness, runtime, INVALID_KEY)
+        assert status(runtime) == agents.SIGN_IN
+        await signed_in_from_settings(runtime)
+        assert status(runtime) == agents.READY
+        stands = (agents.SIGN_IN, INVALID_KEY["result"]) if key_here else (agents.READY, "")
+        assert await settings(runtime) == stands
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("said", [NO_CREDIT, INVALID_KEY], ids=["no-credit", "invalid-key"])
+async def test_another_kind_of_account_seen_clears_a_refusal(
+    tmp_path, claude_on_path, monkeypatch, said
+):
+    """0.1.71: its provider refused a turn on Claude's key, then Claude was signed in on its
+    Claude plan (in a terminal, say) and the @ list's look saw it: the key's refusal says
+    nothing of the plan, and Settings says Ready (0.1.69 and 0.1.70 said the refusal until
+    Claude restarted)."""
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        await refused(harness, runtime, said)
+        refusing(None)
+        assert (await settings(runtime))[1] == said["result"]
+        monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps({"authMethod": "claude.ai"}))
+        assert await picker(runtime) == agents.READY
+        assert await settings(runtime) == (agents.READY, "")
     finally:
         await runtime.stop()
 
@@ -196,7 +272,9 @@ async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_n
 ):
     """QA's RC7-3: a turn on Claude's key was refused, its answer late: meanwhile Claude was
     signed in on its Claude plan, and a look saw it. That answer, as it came, said Sign-in
-    needed; the @ list's next look finds the plan: Ready, picked."""
+    needed; the @ list's next look finds the plan: Ready, picked. 0.1.71: a turn begun before
+    the plan was seen says nothing of it, so Settings says Ready too (0.1.69 and 0.1.70 said the
+    key's refusal of the plan, until Claude restarted)."""
     harness, runtime = await on_a_key(tmp_path, monkeypatch)
     try:
         refusing(INVALID_KEY | {"delay": 3.0})
@@ -206,6 +284,7 @@ async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_n
         assert harness.store.session(session)["status"] != "failed", "seen before its answer"
         await until(lambda: harness.store.session(session)["status"] == "failed", 30)
         assert status(runtime) == agents.SIGN_IN
+        assert await settings(runtime) == (agents.READY, "")
         assert await picker(runtime) == agents.READY
         assert runtime.agent_status("claude")["pays"] == "Uses your Claude plan"
     finally:

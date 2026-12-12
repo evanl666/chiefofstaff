@@ -6452,9 +6452,14 @@ class Runtime:
     def signed_in_seen(self, agent: str, at: float, account: str):
         """An agent's sign-in as read at `at` (a glance, a look, a start, a read's own process),
         by its clock: the newest says why it gives no plan's figures (plan_note), and says how
-        it is billed (billing_seen): on a plan (Claude's), or otherwise (agents.NO_PLAN)."""
+        it is billed (billing_seen): on a plan (Claude's), or otherwise (agents.NO_PLAN). Its
+        running backend is told (a turn's trouble on another kind of account is past:
+        ClaudeAgent.account_seen)."""
         if at >= self.signed_seen.get(agent, (float("-inf"), ""))[0]:
             self.signed_seen[agent] = (at, account)
+        backend, _ = self.connection(agent)
+        if callable(seen := getattr(backend, "account_seen", None)):
+            seen(at, account)
         if account == "claudePlan":
             self.billing_seen(agent, at, True)
         elif account in agents.NO_PLAN:
@@ -7894,6 +7899,14 @@ class Runtime:
         waits on it goes on (agent_up)."""
         self.ready_seen.discard(name)
         self.down_seen.add(name)
+
+    def signed_in_again(self, agent: str):
+        """The owner signed an agent in again from Chief of Staff (its sign-in done, seen signed
+        in): a turn's trouble of its sign-in, kept by its running backend, is past
+        (ClaudeAgent.signed_in_again)."""
+        backend, _ = self.connection(agent)
+        if callable(again := getattr(backend, "signed_in_again", None)):
+            again()
 
     def sign_in_lost(self, agent: str, message: str):
         """A turn of an agent's session failed for its sign-in (signed out, expired): it says
