@@ -4260,8 +4260,10 @@ async def test_a_finished_task_reported_again_word_for_word_is_no_news(
     tmp_path, monkeypatch, again
 ):
     """D-1's other half: a worker that reports a finished task's result again, word for word,
-    in a later turn (told to, or not) adds nothing: no second line on Home, no Router turn. One
-    that changes the result is a new result to review, as before."""
+    in a later turn (told to, or not) adds nothing: no second line on Home, no Router turn. The
+    repeat stays in its chat, and the tool tells it so (0.1.71 live S-1: it said "it is not shown
+    again" under the card it drew, and the worker told the owner that). One that changes the
+    result is a new result to review, as before."""
     said: list[str] = []
 
     async def brain(session, prompt):
@@ -4291,7 +4293,20 @@ async def test_a_finished_task_reported_again_word_for_word_is_no_news(
         same = again == "Slept."
         assert told_of(harness, worker, sleep["id"]) == (2, 1 if same else 2)
         assert runtime.tasks.get(sleep["id"])["result"] == again
-        assert ("reported already" in said[0]) is same, said
+        # Its chat shows the repeat as a report card all the same (the owner may have asked).
+        cards = [
+            m
+            for m in harness.store.messages(worker)
+            if m["kind"] == "report" and m["meta"].get("task_id") == sleep["id"]
+        ]
+        assert [card["text"] for card in cards] == ["Slept.", again]
+        repeated = (
+            f"Task {sleep['id']} was already reported with this same result: Home and the Router "
+            "already have it, so this repeat stays in your chat only. Go on with what you were "
+            "given."
+        )
+        assert (said[0] == repeated) is same, said
+        assert "not shown again" not in said[0]
     finally:
         await runtime.stop()
 

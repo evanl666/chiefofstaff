@@ -5542,6 +5542,7 @@ class Tools:
                 # Its result reported again word for word, its work unchanged: the owner and
                 # the Router have it (0.1.70 live D-1: told in a task given meanwhile to report
                 # this one first, it reported it a second time: two lines on Home, two turns).
+                # The repeat stays in its chat (the owner may have asked for it there).
                 self.store.update_message_meta(reported["id"], {**meta, "told": True})
                 duplicate = True
             elif params.status == "done" and task["status"] == "done" and not asked and not changed:
@@ -5649,8 +5650,9 @@ class Tools:
             await self.delivery.retell(caller)
         if duplicate and task:
             return (
-                f"Task {task['id']} was reported already with this result, word for word: it is "
-                "not shown again, and the Router is not told. Go on with what you were given."
+                f"Task {task['id']} was already reported with this same result: Home and the "
+                "Router already have it, so this repeat stays in your chat only. Go on with what "
+                "you were given."
             )
         if not answer:
             # An answer changes nothing: asked about its work, it returns to where it was.
