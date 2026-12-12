@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.71 (2026-12-12)
+
+- **Settings' usage meter keeps up with your workers.** After a worker's turn used more of Codex's
+  or Claude's plan, Usage showed the new figure, but an open Settings page kept the old one. Now
+  Settings changes as soon as Chief of Staff hears a new figure, from a worker's turn or a
+  reading, and stays as it is when nothing changed.
+- **Claude's sign-in warning goes once Claude works again.** After a Claude turn failed for its
+  key, its sign-in or its billing, Settings said so until Chief of Staff restarted, even after
+  you signed in again. The warning now goes when a later Claude turn goes through, when you sign
+  in again from Settings (for a sign-in problem; a billing problem stays until Claude runs), or
+  when Claude is used with another kind of account; the @ list then says *Ready* too, and work
+  held for Claude's sign-in goes on. Looking at Claude's sign-in alone never clears it.
+- **A message a usage limit refused is answered after the reset.** Your message to a worker
+  about work it finished, refused because Codex's or Claude's limit was used up, was never
+  answered. It now waits like a paused task and goes once the limit resets, to the same worker
+  on the same agent, and *Handled for you* says so. Cancel before then and it doesn't go.
+- **A worker reports a finished task once.** A task given to a busy worker told it to report its
+  current task first even when it had just done so, so it reported it again: a second line on
+  Home and another Router turn. Now it is told only while that task is unreported, and a
+  word-for-word repeat no longer shows on Home or wakes the Router.
+
 ## 0.1.70 (2026-12-05)
 
 - **Usage says how much of your Claude plan is used.** *Plans now* said of Claude *Doesn't say
