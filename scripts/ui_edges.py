@@ -22009,9 +22009,10 @@ async def round_box_k4(runtime, browser, failures: list[str]):
 
 async def round_box_lookups(runtime, browser, failures: list[str]):
     """REVIEW-2 B1 and QA R3-RECOVER-MISROUTES: a message whose answer was lost is confirmed only
-    once its lookup finds it beyond doubt taken (received, read: "sent" included); nothing found,
-    still queued, held, failed or undelivered, it stays Not confirmed, never Not sent (0.1.70: any
-    row found counted as sent). And a lookup never writes the box: what Venus has stays."""
+    once its lookup finds it beyond doubt taken: received or handled. Nothing found, still queued,
+    held, given to its session but not yet seen there ("sent", "resending": it may still end
+    undelivered; CODE-REVIEW-1 #7), failed or undelivered, it stays Not confirmed, never Not sent
+    (0.1.70: any row found counted as sent). And a lookup never writes the box."""
     mercury, _, path = await box_pair(runtime, "B1")
     context, page, errors = await box_tab(browser)
     box = page.locator("#composer-input")
@@ -22038,25 +22039,31 @@ async def round_box_lookups(runtime, browser, failures: list[str]):
     await pick(page, "B1 Venus")
     await box.fill("B1: Venus's own words")
     seen = {}
-    for delivery in (None, "queued", "held", "", "undelivered", "failed"):
+    waiting = (None, "queued", "held", "", "sent", "resending", "undelivered", "failed")
+    for delivery in waiting:
         answers.append(None if delivery is None else {"delivery": delivery})
         before = len(asked)
         await away_and_back(page, mercury)
         await page.wait_for_timeout(800)  # (Its lookup, answered.)
         shows = await box_shows(page)
         seen[f"found {delivery!r}"] = (words_to(shows), shows["items"], len(asked) > before)
-    answers.append({"delivery": "sent", "meta": {"client_id": sent_id}})
+    answers.append({"delivery": "received", "meta": {"client_id": sent_id}})
     await away_and_back(page, mercury)
     await page.wait_for_timeout(800)
     shows = await box_shows(page)
-    seen["found 'sent'"] = (words_to(shows), shows["items"], sent_id in await sends(page))
+    seen["found 'received'"] = (words_to(shows), shows["items"], sent_id in await sends(page))
+    seen["taken"] = await page.evaluate(
+        """() => import('/static/box.js').then((box) => ['sent', 'resending', 'received',
+          'processed'].map((delivery) => box.taken({ delivery })))"""
+    )
     stays = (
         ("B1: Venus's own words", "To B1 Venus"),
         [[UNCONFIRMED, "B1: is it there yet?"]],
         True,
     )
-    want = {f"found {d!r}": stays for d in (None, "queued", "held", "", "undelivered", "failed")}
-    want["found 'sent'"] = (("B1: Venus's own words", "To B1 Venus"), [], False)
+    want = {f"found {d!r}": stays for d in waiting}
+    want["found 'received'"] = (("B1: Venus's own words", "To B1 Venus"), [], False)
+    want["taken"] = [False, False, True, True]
     assert seen == want, unlike(seen, want)
     await page.unroute("**/sends/*", lookup)
     assert not errors, errors

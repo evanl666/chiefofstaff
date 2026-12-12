@@ -262,10 +262,13 @@ window.addEventListener("pageshow", (event) => {
   renderItems();
 });
 
-// Where a message stands, once it is beyond doubt that it was taken: given to the session (its
-// "sent" mark moves only once the agent has it), read or handled. Not while it waits ("queued",
-// "held": it may still fail, its prompt then removed), nor one that failed or never had one.
-const TAKEN = new Set(["sent", "resending", "received", "processed"]);
+// Where a message stands, once it is beyond doubt that it was taken: its session's conversation
+// shows it ("received") or its turn ended ("processed"). Not while it waits ("queued", "held": it
+// may still fail, its prompt then removed), nor given to its session and not seen there yet
+// ("sent", "resending": not seen within 20 seconds it is sent again, and may end "undelivered":
+// REVIEW-2 B1, CODE-REVIEW-1 #7), nor one that failed or never had a prompt (nor "", what a
+// backend that keeps no seen marks says: there, it stays not confirmed until deleted).
+const TAKEN = new Set(["received", "processed"]);
 export const taken = (message) => Boolean(message && TAKEN.has(message.delivery));
 // Its answer lost: asked by its id, where it went (pinned when it was sent). Confirmed only when
 // taken; nothing found, or not yet beyond doubt, it stays not confirmed (never "Not sent").
