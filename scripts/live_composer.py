@@ -8,8 +8,8 @@ K1  On Home, a message to the Router: its bubble is there at once, before the se
 K2  The same words again while the first is on its way (its send held 3 s in the page, as a
     busy computer holds it): its bubble stands out, one send, one stored message, one answer.
 K3  The page reloads while a send is on its way (it reached Chief of Staff, its answer was cut
-    off): back, its words are no draft (no "Not sent" line), the message is there once, and the
-    Router answers it once.
+    off): back, its words are no draft, nothing says Not sent (asked about by its id, it is
+    confirmed once the Router has it), the message is there once, and the Router answers it once.
 
 Uses your signed-in Copilot CLI (a Copilot home of its own, made from your config) and consumes a
 few premium requests (LIVE_COMPOSER_MODEL: claude-haiku-5.5 by default); about 2 minutes. The
@@ -212,16 +212,20 @@ async def k3_a_reload_mid_send_leaves_no_draft(run: Run, router: str):
     await expect(page.locator("#application")).to_be_visible()
     bubble = run.bubble(RELOADED)
     await expect(bubble).to_have_count(1, timeout=30000)
-    await page.wait_for_function("() => !localStorage.getItem('cos.unsent')", timeout=30000)
+    # Asked about by its id once the page is back: confirmed (its record settled) once taken.
+    await page.wait_for_function(
+        "() => !Object.keys(localStorage).some((key) => key.startsWith('cos.send.'))",
+        timeout=30000,
+    )
     stored = await run.stored(router, RELOADED)
     said = await run.answer_after(router, stored[0]["id"], "44") if stored else ""
     value = await box.input_value()
-    draft = await page.evaluate("localStorage.getItem('cos.draft.home')")
+    draft = await page.evaluate("localStorage.getItem('cos.box.home')")
     run.check(
         "K3 reloaded mid-send: no draft of it, no Not sent line, the message once, one answer",
         not value
         and draft is None
-        and await page.locator("#composer-unsent").is_hidden()
+        and await page.locator("#composer-items").is_hidden()
         and len(stored) == 1
         and await bubble.count() == 1
         and bool(said),

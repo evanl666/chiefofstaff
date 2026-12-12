@@ -16,6 +16,7 @@ import struct
 import sys
 import tempfile
 import time
+import traceback
 import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -6802,9 +6803,21 @@ async def main():
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
                           round_long_messages, round_long_shapes,
-                          round_storage_full):  # fmt: skip
+                          round_storage_full, *BOX_ROUNDS):  # fmt: skip
                 if not only or check.__name__ in only:
-                    await check(runtime, browser, failures)
+                    try:
+                        await check(runtime, browser, failures)
+                    except Exception as error:
+                        # (UI_EDGES_KEEP_GOING=1, for fail-first runs: each round's own outcome.)
+                        if os.environ.get("UI_EDGES_KEEP_GOING") != "1":
+                            raise
+                        said = str(error).strip().splitlines() or [""]
+                        failures.append(f"{check.__name__}: {type(error).__name__}: {said[0]}")
+                        lines = " | ".join(line.strip() for line in said[:14])
+                        where = [frame.lineno for frame in traceback.extract_tb(error.__traceback__)
+                                 if frame.filename == __file__]  # fmt: skip
+                        print(f"FAILED {check.__name__} (line {where[1:]}): "
+                              f"{type(error).__name__}: {lines}", flush=True)  # fmt: skip
             await browser.close()
         server.should_exit = True
         await serving
@@ -7224,18 +7237,15 @@ class Held:
             await route.continue_()
 
 
-UNSENT_GONE = "() => !localStorage.getItem('cos.unsent')"
-
-
 async def composer_reloads(runtime, page, router: str, bubble):
-    """0.1.58 (round_scale C5 under load): the page reloaded while a send was on its way. The
-    answer is lost with the page; its words were put back and kept as a draft as it went, though
-    Chief of Staff had it: sent again, it went twice. Now its words are no draft; back, the page
-    asks whether it was stored: stored, nothing comes back; not, its words do, with a quiet "Not
-    sent — press Enter to send it", and go again under the same id (one that reached Chief of
-    Staff after all is not sent twice)."""
+    """0.1.58 (round_scale C5 under load): the page reloaded while a send was on its way: its
+    answer is lost with the page. Its words were put back and kept as a draft as it went, though
+    Chief of Staff had it: sent again, it went twice. Enter takes them from the box for good now:
+    back, the page asks about the message by its id. Found taken, it is settled; else it waits
+    above the box, Not confirmed (never Not sent), and nothing sends it again by itself (0.1.70
+    put its words back to go again under its id)."""
     box = page.locator("#composer-input")
-    unsent = page.locator("#composer-unsent")
+    items = page.locator("#composer-items .composer-item")
     posts: list[dict] = []
     reached, release = asyncio.Event(), asyncio.Event()
 
@@ -7247,9 +7257,12 @@ async def composer_reloads(runtime, page, router: str, bubble):
         await route.fetch()  # Chief of Staff has it: stored.
         reached.set()
         await release.wait()
-        # Its answer never reaches the page: cut off, as the reload cut it off before the page
-        # went (its words put back, then kept as a draft as it went).
-        await route.abort()
+        await route.abort()  # Its answer never reaches the page.
+
+    async def kept_as(client_id: str):
+        return await page.evaluate(
+            "(id) => JSON.parse(localStorage.getItem('cos.send.' + id))?.state ?? null", client_id
+        )
 
     url = f"**/api/sessions/{router}/messages"
     await page.route(url, stored_on_the_way)
@@ -7258,19 +7271,23 @@ async def composer_reloads(runtime, page, router: str, bubble):
     await box.press("Enter")
     await asyncio.wait_for(reached.wait(), 15)
     release.set()
-    await expect(box).to_have_value(stored)
+    await page.wait_for_timeout(300)
+    await expect(box).to_have_value("")
     await page.reload()
     await expect(page.locator("#application")).to_be_visible()
     await expect(bubble(stored)).to_have_count(1, timeout=15000)
-    await page.wait_for_function(UNSENT_GONE, timeout=15000)
     await expect(box).to_have_value("")
     assert await page.evaluate("localStorage.getItem('cos.draft.home')") is None
-    await expect(unsent).to_be_hidden()
+    assert await page.evaluate("localStorage.getItem('cos.box.home')") is None
+    # Taken beyond doubt, settled; else (this stand-in has no "seen" marks) Not confirmed.
+    assert await kept_as(posts[-1]["client_id"]) in (None, "unconfirmed")
+    await expect(items.locator(".said", has_text="Not sent")).to_have_count(0)
     await page.unroute(url, stored_on_the_way)
-    log("reloaded on its way, stored: no draft of it after, the message once")
+    for line in await items.all():
+        await line.get_by_role("button", name="Delete").click()
+    log("reloaded on its way, stored: no draft of it after, the message once, never Not sent")
 
-    # Not stored: back in the box, said so; sent again under its id, once, though the first
-    # reached Chief of Staff meanwhile.
+    # Not stored: Not confirmed above the box, its words not in it; nothing sends it again.
     held_back = asyncio.Event()
 
     async def lost_on_the_way(route):
@@ -7291,39 +7308,37 @@ async def composer_reloads(runtime, page, router: str, bubble):
     held_back.set()
     await page.unroute(url, lost_on_the_way)
     await expect(page.locator("#application")).to_be_visible()
-    await expect(box).to_have_value(lost, timeout=15000)
-    await expect(unsent).to_have_text("Not sent — press Enter to send it")
+    line = items.filter(has_text=lost)
+    await expect(line.locator(".said")).to_have_text("Not confirmed — it may have been sent")
+    await expect(box).to_have_value("")
     await expect(bubble(lost)).to_have_count(0)
     first = posts[-1]["client_id"]
-    # It reaches Chief of Staff after all (late), before the owner sends it again.
+    assert await kept_as(first) == "unconfirmed"
+    # It reaches Chief of Staff late (another way): once; the page sends nothing by itself.
     await runtime.owner_send_once(
         router, first, lambda: runtime.owner_send(router, lost, typed=True, client_id=first)
     )
     await expect(bubble(lost)).to_have_count(1)
-    async with page.expect_request(
-        lambda request: request.method == "POST" and request.url.endswith("/messages")
-    ) as again:
-        await box.press("Enter")
-    assert (await again.value).post_data_json["client_id"] == first, "the same id"
-    await expect(unsent).to_be_hidden()
-    await page.wait_for_function(UNSENT_GONE, timeout=15000)
     await page.wait_for_timeout(500)
-    await expect(bubble(lost)).to_have_count(1)
-    await expect(box).to_have_value("")
+    if await line.count():
+        await line.get_by_role("button", name="Delete").click()
+    await expect(line).to_have_count(0)
+    assert await kept_as(first) is None
     owners = [
         m for m in runtime.store.messages(router) if m["text"] == lost and m["kind"] == "owner"
     ]
     assert len(owners) == 1, owners
-    log("reloaded on its way, not stored: its words back, Not sent; sent again, once")
+    assert len([post for post in posts if post["client_id"] == first]) == 1, posts
+    log("reloaded on its way, not stored: Not confirmed above the box; nothing sent again")
 
 
 async def round_composer(runtime, browser, failures: list[str]):
     """0.1.58 (owner report "我输了回车 没有反应 又输了一遍"): Enter shows the owner's message at
     once, "Sending…" under it once that takes a moment, until it is stored; then the stored one
     takes its place, once (no flicker, no copy, nothing moved). The same words again while it is
-    on its way are not sent twice: its bubble stands out. Failed, it goes and the words and
-    images are back in the composer. On Home, to one worker (@), with an agent chosen, and in a
-    worker's chat."""
+    on its way are not sent twice: its bubble stands out. Failed, it goes, and the message waits
+    above the box as Not sent, its words and images put back from there. On Home, to one worker
+    (@), with an agent chosen, and in a worker's chat."""
     store = runtime.store
     router = store.get("router_id")
     made = await call_tool(runtime, "spawn_worker", router, title="Tidy the exports",
@@ -7396,7 +7411,7 @@ async def round_composer(runtime, browser, failures: list[str]):
     log("Home: the message at once, Sending… under it; the same again not sent twice; "
         "replaced once by the stored one, after what came meanwhile")  # fmt: skip
 
-    # Failed: it goes, and the words and the image are back, with why.
+    # Failed: it goes; Not sent above the box, with why; Put back: the words and the image.
     home.gate, home.fail = asyncio.Event(), "Could not deliver the message: Copilot went away."
     await page.locator("#attach-input").set_input_files(
         files=[{"name": "shot.png", "mimeType": "image/png", "buffer": PNG}]
@@ -7410,12 +7425,18 @@ async def round_composer(runtime, browser, failures: list[str]):
     home.gate.set()
     await expect(page.locator(".toast", has_text="Copilot went away")).to_be_visible()
     await expect(bubble(failing)).to_have_count(0)
+    refused = page.locator("#composer-items .composer-item")
+    await expect(refused.locator(".said")).to_have_text(f"Not sent — {home.fail}")
+    await expect(box).to_have_value("")
+    await expect(page.locator("#attachments .thumb")).to_have_count(0)
+    await refused.get_by_role("button", name="Put back").click()
     await expect(box).to_have_value(failing)
     await expect(page.locator("#attachments .thumb")).to_have_count(1)
+    await expect(refused).to_have_count(0)
     home.fail = ""
     await box.fill("")
     await page.locator("#attachments .thumb button").click()
-    log("failed: the bubble goes; the words and the image are back, with the error")
+    log("failed: the bubble goes; Not sent above the box, with the error; Put back: all of it")
 
     # To one worker from Home (@), and with an agent chosen: as the stored one shows them.
     home.gate = asyncio.Event()
@@ -7438,8 +7459,10 @@ async def round_composer(runtime, browser, failures: list[str]):
     assert home.posts[-1]["to"] == worker, home.posts[-1]
     home.gate = asyncio.Event()
     await page.evaluate(
-        """async () => { const { mention } = await import('/static/mention.js');
-          mention.agent = { name: 'copilot', model: 'smart-model', effort: '' }; }"""
+        """async () => { const { editBox } = await import('/static/box.js');
+          const { showChip } = await import('/static/mention.js');
+          editBox('home', { agent: { name: 'copilot', model: 'smart-model', effort: '' } });
+          showChip(); }"""
     )
     chosen = "Compare the two exporters"
     await box.fill(chosen)
@@ -15862,7 +15885,7 @@ async def round_typed_agents(runtime, browser, failures: list[str]):
     @'s list, went as text: no agent chosen, so the Router was free to start it anywhere. The
     README and the guide say to type @codex or @claude. Typed so, an agent counts as picked (the
     bubble says "On Claude"; two typed are a Compare); a worker whose name starts like an agent's
-    is not read as one, nor is an address; one turned off says so, the words back in the box."""
+    is not read as one, nor is an address; one turned off says so (Not sent, to put back)."""
     folder, _ = codex_on_path()
     try:
         runtime.found_cache = (float("-inf"), [])
@@ -15914,7 +15937,7 @@ async def round_typed_agents(runtime, browser, failures: list[str]):
         log("@codex, @claude, @copilot typed in one go: picked (start, middle, punctuation, case,"
             " CJK, two to compare); a worker's name, an address or a glued word: not")  # fmt: skip
 
-        # Turned off since: it says so, and the words are back to send otherwise.
+        # Turned off since: it says so; Not sent, its words put back to send otherwise.
         await agents_saved(runtime, {"claude": {"enabled": False}})
         await runtime.refresh_agent_status()
         await page.reload()
@@ -15924,13 +15947,17 @@ async def round_typed_agents(runtime, browser, failures: list[str]):
         await box.press_sequentially(off, delay=5)
         await box.press("Enter")
         await expect(page.locator(".toast", has_text="Claude is turned off")).to_be_visible()
+        refused = page.locator("#composer-items .composer-item")
+        await expect(refused.locator(".said")).to_contain_text("Not sent — ")
+        await expect(box).to_have_value("")
+        await refused.get_by_role("button", name="Put back").click()
         await expect(box).to_have_value(off)
         await box.fill("")
         await page.locator("#composer-to button.clear").click()
         # (The refusal is the browser's one line about a 400: said, as it should be.)
         assert [e for e in errors if "status of 400" not in e] == [], errors
         await context.close()
-        log("@claude typed while Claude is off: said so, the words back in the box")
+        log("@claude typed while Claude is off: said so; Not sent, its words put back")
     finally:
         await agents_saved(runtime, {"codex": {"enabled": False}, "claude": {"enabled": False}})
         codex_off_path(folder)
@@ -20955,6 +20982,1826 @@ async def round_storage_full(runtime, browser, failures: list[str]):
     await box.fill("")
     log("storage full: the page says once that what is written isn't kept for a reload")
     await context.close()
+
+
+# ---- 0.1.72: each chat's box, and each message sent from one (static/box.js) ----------------
+# Design: rel-0171/home-composer/DESIGN.md (v3.1). Every round names the issue it closes; each
+# fails on v0.1.70 (fail-first) and passes now.
+
+
+def unlike(got: dict, want: dict) -> str:
+    """What differs, key by key (got, want): an assertion's message."""
+    keys = sorted(set(got) | set(want), key=str)
+    diff = {
+        key: {"got": got.get(key), "want": want.get(key)}
+        for key in keys
+        if got.get(key) != want.get(key)
+    }
+    return json.dumps(diff, ensure_ascii=False, indent=1, default=str)
+
+
+# --- The composer's boxes and sends (0.1.72, docs: static/box.js) -------------------------------
+#
+# One round per item it closes (P3-a, K1-K8, the closed worker, REVIEW-2's cases, the 0.1.68 QA
+# findings that still apply): each fails on 0.1.70 (fail-first, UI_EDGES_KEEP_GOING=1) unless
+# it says it guards against a regression of the 0.1.68 candidates only.
+
+REFUSAL = "Refused: it is open in a terminal right now."
+UNCONFIRMED = "Not confirmed — it may have been sent"
+
+
+async def box_tab(browser, context=None, errors=None):
+    """A tab on Home (in `context`, sharing its storage, or a fresh one)."""
+    context = context or await browser.new_context(viewport={"width": 1280, "height": 1000})
+    page = await context.new_page()
+    page.set_default_timeout(10000)
+    errors = [] if errors is None else errors
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    # (A tab opens on the chat last shown in this browser: `cos.selected`, shared by its tabs.)
+    await expect(page.locator(".home-item.selected, #session-title").first).to_be_visible(
+        timeout=15000
+    )
+    if not await page.locator(".home-item.selected").count():
+        await to_home(page)
+    return context, page, errors
+
+
+async def box_pair(runtime, tag: str) -> tuple[str, str, str]:
+    """A round's two open workers (Mercury and Venus, `tag` before their names) and the path
+    Home's messages take."""
+    mercury = await fresh_started(runtime, f"{tag} Mercury")
+    venus = await fresh_started(runtime, f"{tag} Venus")
+    return mercury, venus, f"/api/sessions/{runtime.store.get('router_id')}/messages"
+
+
+BOX_SHOWS = """() => {
+  const to = document.querySelector('#composer-to');
+  const items = document.querySelector('#composer-items');
+  const lines = items && !items.hidden ? [...items.querySelectorAll('.composer-item')] : [];
+  return {
+    words: document.querySelector('#composer-input').value,
+    to: to.hidden || !to.textContent ? null
+      : to.textContent.replace(/[\\u00d7\\u25be]/g, '').replace(/\\s+/g, ' ').trim(),
+    card: document.querySelector('#composer-with strong')?.textContent ?? null,
+    images: document.querySelectorAll('#attachments .thumb:not(.adding)').length,
+    missing: document.querySelector('#attachments .missing span')?.textContent ?? null,
+    items: lines.map((n) =>
+      [n.querySelector('.said').textContent, n.querySelector('.words').textContent]),
+    whom: lines.map((n) => [...n.querySelectorAll('.whom')].map((w) => w.textContent).join(' · ')),
+  };
+}"""
+
+
+async def box_shows(page) -> dict:
+    """What the composer shows: words, its To/On chip, card line, images, notice, items."""
+    return await page.evaluate(BOX_SHOWS)
+
+
+def words_to(seen: dict) -> tuple:
+    return seen["words"], seen["to"]
+
+
+def with_card(seen: dict) -> tuple:
+    return seen["words"], seen["to"], seen["card"]
+
+
+def shown_words(words: str) -> str:
+    """An item's words as its line shows them (cut at 120)."""
+    return words if len(words) <= 120 else f"{words[:119]}…"
+
+
+async def pick(page, title: str):
+    """@ and the start of a worker's name, then it in the list: picked."""
+    await page.locator("#composer-input").press_sequentially(f"@{title[:14]}")
+    await page.locator("#mention-list li", has_text=title).first.click()
+    await expect(page.locator("#composer-to strong")).to_have_text(title)
+
+
+async def pick_agent(page, name: str):
+    """@ and an agent's name, then it in the list: "On <name>"."""
+    await page.locator("#composer-input").press_sequentially(f"@{name[:3].lower()}")
+    await page.locator("#mention-list li.agent", has_text=name).first.click()
+    await expect(page.locator("#composer-to")).to_contain_text(f"On {name}")
+
+
+@contextlib.asynccontextmanager
+async def codex_on(runtime):
+    """Codex on for workers, Claude ready and off (dimmed in @'s list): as @ lists them."""
+    folder, _ = codex_on_path()
+    try:
+        runtime.found_cache = (float("-inf"), [])
+        await agents_saved(runtime, {"codex": {"enabled": True}})
+        await runtime.refresh_agent_status()
+        yield
+    finally:
+        await agents_saved(runtime, {"codex": {"enabled": False}, "claude": {"enabled": False}})
+        codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])
+        await runtime.refresh_agent_status()
+
+
+async def to_chat(page, session: str, title: str):
+    await page.locator(f'#session-list .item[data-id="{session}"]').click()
+    await expect(page.locator("#session-title")).to_have_text(title)
+
+
+async def to_home(page):
+    await page.locator("button.home-item").click()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+
+
+async def away_and_back(page, session: str):
+    """Another chat shown, then Home again."""
+    await page.locator(f'#session-list .item[data-id="{session}"]').click()
+    await expect(page.locator("#session-title")).to_be_visible()
+    await to_home(page)
+
+
+async def reloaded(page):
+    await page.reload()
+    await expect(page.locator(".home-item.selected, #session-title").first).to_be_visible(
+        timeout=15000
+    )
+
+
+async def looked_up(page, step):
+    """`step` (a view shown again, a reload), and the lookup it makes of a message whose answer
+    was lost, answered."""
+    async with page.expect_response(lambda r: "/sends/" in r.url, timeout=10000):
+        await step()
+    await page.wait_for_timeout(300)  # (The page acts on its answer.)
+
+
+async def entered(page, path: str) -> dict:
+    """Enter, and the POST it makes to `path` (the request as sent)."""
+    async with page.expect_request(
+        lambda r: r.method == "POST" and r.url.split("?")[0].endswith(path), timeout=10000
+    ) as request:
+        await page.locator("#composer-input").press("Enter")
+    return (await request.value).post_data_json
+
+
+async def gone(page, sent: dict):
+    """The message sent (its POST body) settled as taken: its own record is gone (REVIEW-2 S5)."""
+    await page.wait_for_function(
+        "(id) => localStorage.getItem('cos.send.' + id) === null",
+        arg=sent.get("client_id") or sent.get("key"),
+        timeout=10000,
+    )
+
+
+async def put_back(page, nth: int = 0):
+    """An item's Put back (Put back a copy), once the box is empty."""
+    button = page.locator("#composer-items .composer-item").nth(nth).locator(".acts button")
+    await expect(button.first).to_be_enabled()
+    await button.first.click()
+
+
+class Gate:
+    """POSTs to a path held until told what becomes of each: through, refused, stored or cut."""
+
+    def __init__(self, page, glob: str):
+        self.page, self.glob, self.bodies, self.routes = page, glob, [], []
+
+    async def __call__(self, route):
+        if route.request.method != "POST":
+            await route.continue_()
+            return
+        self.bodies.append(route.request.post_data_json)
+        self.routes.append(route)
+
+    async def on(self):
+        await self.page.route(self.glob, self)
+        return self
+
+    async def off(self):
+        await self.page.unroute(self.glob, self)
+
+    async def arrived(self, count: int = 1):
+        await until(lambda: len(self.bodies) >= count, 10)
+
+    async def through(self, index: int = -1):
+        """Through to the server; back once the page has its answer."""
+        sent = self.routes[index].request.post_data
+        async with self.page.expect_response(
+            lambda r: r.request.method == "POST" and r.request.post_data == sent, timeout=15000
+        ):
+            await self.routes[index].continue_()
+        await self.page.wait_for_timeout(300)  # (The page acts on it.)
+
+    async def refuse(self, detail: str, index: int = -1, status: int = 409, **extra):
+        await self.routes[index].fulfill(status=status, json={"detail": detail, **extra})
+
+    async def stored(self, index: int = -1):
+        """Given to the server, which stores it; its answer never comes back to the page."""
+        await self.routes[index].fetch()
+
+    async def cut(self, index: int = -1):
+        await self.routes[index].abort()
+
+
+async def sends(page) -> dict:
+    """The page's kept messages (cos.send.*), by id."""
+    return await page.evaluate(
+        """() => Object.fromEntries(Object.keys(localStorage)
+          .filter((k) => k.startsWith('cos.send.'))
+          .map((k) => [k.slice(9), JSON.parse(localStorage.getItem(k))]))"""
+    )
+
+
+async def kept_box(page, chat: str):
+    return await page.evaluate(
+        "(chat) => JSON.parse(localStorage.getItem('cos.box.' + chat))", chat
+    )
+
+
+def png(rgb: tuple[int, int, int], side: int = 8) -> bytes:
+    """A square PNG of one color, stored uncompressed: every color the same size in bytes."""
+    rows = b"".join(b"\x00" + bytes(rgb) * side for _ in range(side))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    head = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + chunk(b"IDAT", zlib.compress(rows, 0))
+        + chunk(b"IEND", b"")
+    )
+
+
+async def attach(page, name: str, data: bytes = PNG):
+    count = await page.locator("#attachments .thumb:not(.adding)").count()
+    await page.locator("#attach-input").set_input_files(
+        files=[{"name": name, "mimeType": "image/png", "buffer": data}]
+    )
+    await expect(page.locator("#attachments .thumb:not(.adding)")).to_have_count(count + 1)
+
+
+def card_link(title: str) -> str:
+    """The link to a card someone shared (the viewer's, its card in it)."""
+    from chiefofstaff import offline, sharing
+
+    card = sharing.clean_card(
+        {"title": title, "result": f"{title}: the figures.", "verdict": "unverified",
+         "criteria": [], "checks": []}
+    )  # fmt: skip
+    return offline.links(card, "2026-12-01T12:00:00Z")["local"]
+
+
+async def shared_card(runtime, title: str) -> str:
+    """A card someone shared, opened on Home (its line has Start a task from this): its id."""
+    opened = await runtime.shares.open_link(card_link(title))
+    return opened["message"]["meta"]["shared"]["id"]
+
+
+async def start_from(page, title: str):
+    line = page.locator("#timeline .event.shared-in", has_text=title)
+    await line.get_by_role("button", name="Start a task from this").click()
+    await expect(page.locator("#composer-with strong")).to_contain_text(title)
+
+
+async def box_team(runtime, goal: str, names: list[str]) -> dict:
+    """A request in parts that work together (a team): its id and its parts' sessions."""
+    import teams_scene
+
+    teams_scene.owner_request(runtime, goal, minutes_ago=5)
+    parts, previous = [], ""
+    for name in names:
+        session, task = await teams_scene.spawned(
+            runtime, name, **({"works_with": [previous]} if previous else {})
+        )
+        parts.append({"session": session, "task": task, "name": name})
+        previous = task
+    runtime.states[runtime.store.get("router_id")].turn_request = ""
+    runtime.publish_state()
+    teams = runtime.snapshot()["teams"]
+    # (Its goal as the team names it: the request's words, "Box:" left out.)
+    words = goal.split(": ", 1)[-1].lower()
+    found = [t["id"] for t in teams if words in t["goal"].lower()]
+    assert found, [(t["id"], t["goal"]) for t in teams]
+    return {"team": found[-1], "parts": parts}
+
+
+async def open_team(page, team: str):
+    """The team's page, from Home's row of it."""
+    if not await page.locator(".home-item.selected").count():
+        await to_home(page)
+    await page.locator(f'#tasks-teams .team2-row[data-team="{team}"]').click()
+    await expect(page.locator("#composer-to .change")).to_be_visible(timeout=15000)
+
+
+async def to_line(page) -> list[str]:
+    """The team page's To line: the parts it goes to."""
+    return await page.locator("#composer-to .rcpt:not(.off) .name").all_inner_texts()
+
+
+async def choose_to(page, names: list[str]):
+    """Change ▾: only these parts ticked (those that can be), the menu closed again."""
+    change = page.locator("#composer-to .change")
+    await change.click()
+    menu = page.locator("#composer .tp-to-menu")
+    await expect(menu).to_be_visible()
+    labels = menu.locator("label")
+    for index in range(await labels.count()):
+        label = labels.nth(index)
+        tick = label.locator("input")
+        if await tick.is_disabled():
+            continue
+        text = await label.inner_text()
+        want = any(name in text for name in names)
+        if await tick.is_checked() != want:
+            await tick.click()
+    await change.click()
+    await expect(menu).to_have_count(0)
+
+
+FILL_STORAGE = """() => {
+  let index = 0;
+  for (const size of [1 << 20, 1 << 16, 1 << 12, 1 << 8, 16]) {
+    const chunk = 'x'.repeat(size);
+    for (;;) {
+      try { localStorage.setItem('fill.' + index, chunk); index += 1; } catch { break; }
+    }
+  }
+  return index;
+}"""
+FREE_STORAGE = """() => Object.keys(localStorage).filter((key) => key.startsWith('fill.'))
+  .forEach((key) => localStorage.removeItem(key))"""
+
+
+async def round_box_p3a_worker(runtime, browser, failures: list[str]):
+    """P3-a (0.1.67 to 0.1.70): the worker picked with @ for Home's words went on any other view,
+    with Back and with a reload: the words came back alone, for the Router. Kept with them now,
+    as one record: away, Back, a reload; Enter sends them to it."""
+    mercury, venus, path = await box_pair(runtime, "P3a")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "P3-a: these are for Mercury, kept with its pick."
+    await pick(page, "P3a Mercury")
+    await box.fill(words)
+    seen = {}
+    await to_chat(page, venus, "P3a Venus")
+    seen["in Venus's chat"] = words_to(await box_shows(page))
+    await to_home(page)
+    seen["away and back"] = words_to(await box_shows(page))
+    await to_chat(page, venus, "P3a Venus")
+    await page.go_back()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    seen["Back"] = words_to(await box_shows(page))
+    await reloaded(page)
+    seen["reload"] = words_to(await box_shows(page))
+    sent = await entered(page, path)
+    seen["Enter"] = (sent.get("text"), sent.get("to"))
+    picked = (words, "To P3a Mercury")
+    want = {"in Venus's chat": ("", None), "away and back": picked, "Back": picked,
+            "reload": picked, "Enter": (words, mercury)}  # fmt: skip
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    await until(lambda: any(m["text"] == words for m in runtime.store.messages(mercury)), 10)
+    assert words_to(await box_shows(page)) == ("", None)
+    assert not errors, errors
+    await context.close()
+    log("P3-a: a worker's pick stays with its words: away, Back, a reload; Enter goes to it")
+
+
+async def round_box_p3a_agent_card(runtime, browser, failures: list[str]):
+    """P3-a for an agent chosen with @ (On Codex) and a card someone shared (Start a task from
+    this): both went with Back and with a reload (0.1.67 to 0.1.70), the words staying alone.
+    Kept with the words now; Enter sends them with both."""
+    _, venus, path = await box_pair(runtime, "P3b")
+    amber = await shared_card(runtime, "P3b Amber sheet")
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        await start_from(page, "P3b Amber sheet")
+        await pick_agent(page, "Codex")
+        words = "P3-a: what does this sheet say about March?"
+        await box.fill(words)
+        seen = {}
+        await to_chat(page, venus, "P3b Venus")
+        await page.go_back()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        seen["Back"] = with_card(await box_shows(page))
+        await reloaded(page)
+        seen["reload"] = with_card(await box_shows(page))
+        sent = await entered(page, path)
+        seen["Enter"] = (sent.get("text"), sent.get("agent"), sent.get("shared_card"))
+        kept = (words, "On Codex", "shared card “P3b Amber sheet”")
+        want = {"Back": kept, "reload": kept, "Enter": (words, "codex", amber)}
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("P3-a: an agent (On Codex) and a card stay with the words the same way")
+
+
+async def round_box_images_said(runtime, browser, failures: list[str]):
+    """REVIEW-2 B3: images stay in the page, not over a reload. A box that had some says so after
+    a reload ("1 image wasn't kept: add it again"), with its words and pick (0.1.70: the words
+    alone, nothing said), and Enter waits: the image added again, or let go (x). A box of an
+    image alone keeps the notice too."""
+    mercury, _, path = await box_pair(runtime, "B3")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await pick(page, "B3 Mercury")
+    await box.fill("B3: see the picture")
+    await attach(page, "screen.png")
+    await reloaded(page)
+    shows = await box_shows(page)
+    seen = {"reload": (shows["words"], shows["to"], shows["images"], shows["missing"])}
+    said = "1 image wasn't kept: add it again"
+    want = {"reload": ("B3: see the picture", "To B3 Mercury", 0, said)}
+    assert seen == want, unlike(seen, want)
+    await box.press("Enter")
+    await expect(page.locator(".toast", has_text="1 image wasn't kept")).to_be_visible()
+    await page.locator("#attachments .missing button").click()
+    sent = await entered(page, path)
+    await gone(page, sent)
+    assert (sent["text"], sent.get("to"), sent.get("attachments")) == (
+        "B3: see the picture",
+        mercury,
+        None,
+    ), sent
+    await attach(page, "alone.png")
+    await reloaded(page)
+    assert (await box_shows(page))["missing"] == said
+    await page.locator("#attachments .missing button").click()
+    await expect(page.locator("#attachments")).to_be_hidden()
+    assert await kept_box(page, "home") is None
+    assert not errors, errors
+    await context.close()
+    log("images: not kept over a reload, and the box says so (image-only too); Enter waits")
+
+
+async def round_box_two_tabs(runtime, browser, failures: list[str]):
+    """QA R68-3: words and pick kept apart came back apart (a tab clearing its old chip left
+    another tab's newer words with no worker). One record now: a tab looked at again reads it
+    whole, and a third tab has the words with what they were last written with."""
+    _, _, path = await box_pair(runtime, "R683")
+    context, a, errors = await box_tab(browser)
+    await pick(a, "R683 Mercury")
+    await a.locator("#composer-input").fill("R68-3: tab A's note")
+    _, b, _ = await box_tab(browser, context, errors)
+    two = {"B opens": words_to(await box_shows(b))}
+    newer = "R68-3: tab B's newer note, still for Mercury"
+    await b.locator("#composer-input").fill(newer)
+    await a.bring_to_front()
+    await a.evaluate("window.dispatchEvent(new Event('focus'))")
+    two["A looked at again"] = words_to(await box_shows(a))
+    await a.locator("#composer-to button.clear").click()
+    _, c, _ = await box_tab(browser, context, errors)
+    two["C"] = words_to(await box_shows(c))
+    sent = await entered(c, path)
+    two["C sends"] = (sent["text"], sent.get("to"))
+    want = {
+        "B opens": ("R68-3: tab A's note", "To R683 Mercury"),
+        "A looked at again": (newer, "To R683 Mercury"),
+        "C": (newer, None),
+        "C sends": (newer, None),
+    }
+    assert two == want, unlike(two, want)
+    await gone(c, sent)
+    assert not errors, errors
+    await context.close()
+    log("two tabs: a tab looked at again has the box; words and pick always one record (R68-3)")
+
+
+async def round_box_pagehide(runtime, browser, failures: list[str]):
+    """QA RC6-PAGEHIDE, and 0.1.67 to 0.1.70 alike: a page going away (a reload) wrote the words
+    it showed as the draft, over newer words another tab had written since. Only the owner's
+    edits write a box now."""
+    context, a, errors = await box_tab(browser)
+    _, b, _ = await box_tab(browser, context, errors)
+    await a.bring_to_front()
+    await a.locator("#composer-input").fill("RC6: A's words, older")
+    await b.bring_to_front()
+    await b.evaluate("window.dispatchEvent(new Event('focus'))")
+    await b.locator("#composer-input").fill("RC6: B's words, newest")
+    await reloaded(a)
+    _, c, _ = await box_tab(browser, context, errors)
+    seen = {"A reloaded": (await box_shows(a))["words"], "C": (await box_shows(c))["words"]}
+    want = {"A reloaded": "RC6: B's words, newest", "C": "RC6: B's words, newest"}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("a page reloaded writes no box: the newest words stay (RC6's pagehide)")
+
+
+async def round_box_team_chip(runtime, browser, failures: list[str]):
+    """Live R68-1 and REVIEW-2 B5: a team's page draws its To line where Home's chip is. Left by
+    Back, Home (its To menu open) or Forward, nothing of it is drawn over Home's chip, and the
+    pick stays (0.1.67 to 0.1.70: showing a team's page let go of Home's pick)."""
+    mercury, _, path = await box_pair(runtime, "B5")
+    team = await box_team(runtime, "Box: B5 ship the two exports", ["B5 CSV export", "B5 XLS"])
+    context, page, errors = await box_tab(browser)
+    words = "B5: for Mercury, across a team's page"
+    await pick(page, "B5 Mercury")
+    await page.locator("#composer-input").fill(words)
+    chips = {}
+    await open_team(page, team["team"])
+    await page.go_back()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    chips["Back"] = words_to(await box_shows(page))
+    await page.go_forward()
+    await expect(page.locator("#composer-to .change")).to_be_visible(timeout=15000)
+    await page.locator("#composer-to .change").click()
+    await expect(page.locator("#composer .tp-to-menu")).to_be_visible()
+    await to_home(page)
+    chips["Home, its To menu open"] = words_to(await box_shows(page))
+    chips["menu left"] = await page.locator("#composer .tp-to-menu").count()
+    await page.go_back()
+    await expect(page.locator("#composer-to .change")).to_be_visible(timeout=15000)
+    await page.go_forward()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    chips["Forward"] = words_to(await box_shows(page))
+    sent = await entered(page, path)
+    chips["Enter"] = (sent["text"], sent.get("to"))
+    picked = (words, "To B5 Mercury")
+    want = {"Back": picked, "Home, its To menu open": picked, "menu left": 0, "Forward": picked,
+            "Enter": (words, mercury)}  # fmt: skip
+    assert chips == want, unlike(chips, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("a team's page left by Back, Home (its To menu open) or Forward: Home's chip in sight")
+
+
+async def round_box_k1(runtime, browser, failures: list[str]):
+    """K1 (0.1.67 to 0.1.70): an earlier message's 200 let go of the worker picked since for newer
+    words, and the next Enter sent them to the Router. An answer settles its own message only."""
+    _, venus, path = await box_pair(runtime, "K1")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K1 Mercury")
+    await box.fill("K1: earlier words for Mercury")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K1 Venus")
+    await box.fill("K1: newer words for Venus")
+    await gate.through(0)
+    seen = {"box after the 200": words_to(await box_shows(page))}
+    await gate.off()
+    sent = await entered(page, path)
+    seen["next Enter"] = (sent["text"], sent.get("to"))
+    want = {
+        "box after the 200": ("K1: newer words for Venus", "To K1 Venus"),
+        "next Enter": ("K1: newer words for Venus", venus),
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, gate.bodies[0])
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K1: an earlier message's 200 leaves the worker picked since, and its words")
+
+
+async def round_box_older_agent_ack(runtime, browser, failures: list[str]):
+    """K1 for an agent (QA RC6-OLDER-AGENT-ACK): a 200 for a message sent On Codex let go of the
+    agent picked again since for newer words (0.1.67 to 0.1.70: any such 200 did)."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        gate = await Gate(page, f"**{path}").on()
+        await pick_agent(page, "Codex")
+        await box.fill("RC6: earlier words on Codex")
+        await box.press("Enter")
+        await gate.arrived(1)
+        # (Picked again, unless its chip still shows: 0.1.70 kept it until the answer.)
+        if not await page.locator("#composer-to").is_visible():
+            await pick_agent(page, "Codex")
+        await box.fill("RC6: newer words on Codex")
+        await gate.through(0)
+        seen = {"box after the 200": words_to(await box_shows(page))}
+        await gate.off()
+        sent = await entered(page, path)
+        seen["next Enter"] = (sent["text"], sent.get("agent"))
+        want = {
+            "box after the 200": ("RC6: newer words on Codex", "On Codex"),
+            "next Enter": ("RC6: newer words on Codex", "codex"),
+        }
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("K1 (an agent): an earlier message's 200 leaves the agent picked since (RC6)")
+
+
+async def round_box_k2(runtime, browser, failures: list[str]):
+    """K2 (0.1.67 to 0.1.70): Mercury's message refused late put its words back under Venus,
+    picked since for newer words, which were lost. Refused, a message waits above the box now as
+    Not sent; Put back fills the box once it is empty, and goes as a new message (a new id)."""
+    mercury, venus, path = await box_pair(runtime, "K2")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K2 Mercury")
+    await box.fill("K2: earlier words for Mercury")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K2 Venus")
+    await box.fill("K2: newer words for Venus")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"box after the 409": words_to(shows), "items": shows["items"], "whom": shows["whom"]}
+    want = {
+        "box after the 409": ("K2: newer words for Venus", "To K2 Venus"),
+        "items": [[f"Not sent — {REFUSAL}", "K2: earlier words for Mercury"]],
+        "whom": ["→ K2 Mercury"],
+    }
+    assert seen == want, unlike(seen, want)
+    refused = gate.bodies[0]["client_id"]
+    assert (await sends(page))[refused]["state"] == "refused"
+    put = page.locator("#composer-items .composer-item").get_by_role("button", name="Put back")
+    assert await put.is_disabled(), "Put back waits for an empty box"
+    await gate.off()
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == ("K2: newer words for Venus", venus), sent
+    await gone(page, sent)
+    await put_back(page)
+    assert words_to(await box_shows(page)) == ("K2: earlier words for Mercury", "To K2 Mercury")
+    assert refused not in await sends(page)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == ("K2: earlier words for Mercury", mercury), sent
+    assert sent["client_id"] != refused, "put back, it is a new message"
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K2: a late refusal leaves the box written since; Not sent, Put back, a new id")
+
+
+async def round_box_draft_pending(runtime, browser, failures: list[str]):
+    """QA DRAFT-PENDING-RESPONSE (0.1.67 to 0.1.70): in a worker's chat, a message refused late
+    put its words back over what the owner had written since, and so after a reload. The newer
+    words stay now; the refused one waits above the box, Not sent."""
+    mercury, _, _ = await box_pair(runtime, "DP")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await to_chat(page, mercury, "DP Mercury")
+    gate = await Gate(page, f"**/api/sessions/{mercury}/messages").on()
+    await box.fill("DP: rerun the export")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await box.fill("DP: newer words, written since")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"refused": (shows["words"], shows["items"])}
+    await gate.off()
+    await reloaded(page)
+    await expect(page.locator("#session-title")).to_have_text("DP Mercury")
+    shows = await box_shows(page)
+    seen["reload"] = (shows["words"], shows["items"])
+    kept = ("DP: newer words, written since", [[f"Not sent — {REFUSAL}", "DP: rerun the export"]])
+    want = {"refused": kept, "reload": kept}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("a worker's chat: a late refusal leaves the newer words; Not sent above (DRAFT-PENDING)")
+
+
+async def round_box_rc4(runtime, browser, failures: list[str]):
+    """QA RC4-HOMEDRAFT-PERSISTS-MISROUTE: the Router's note refused late came back under Venus,
+    picked since, and was kept so (the 0.1.68 candidate went on to send it to Venus after a
+    reload; 0.1.67 to 0.1.70 put it in the box over Venus's words). Now the box keeps Venus's own
+    words; the note waits above, for the Router, through a reload."""
+    _, venus, path = await box_pair(runtime, "RC4")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("RC4: a note for the Router")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "RC4 Venus")
+    await box.fill("RC4: newer words for Venus")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    await reloaded(page)
+    shows = await box_shows(page)
+    rc4 = {"after a reload": (words_to(shows), shows["items"])}
+    sent = await entered(page, path)
+    rc4["Enter"] = (sent["text"], sent.get("to"))
+    want = {
+        "after a reload": (
+            ("RC4: newer words for Venus", "To RC4 Venus"),
+            [[f"Not sent — {REFUSAL}", "RC4: a note for the Router"]],
+        ),
+        "Enter": ("RC4: newer words for Venus", venus),
+    }
+    assert rc4 == want, unlike(rc4, want)
+    await gone(page, sent)
+    await put_back(page)
+    assert words_to(await box_shows(page)) == ("RC4: a note for the Router", None)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == ("RC4: a note for the Router", None), sent
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("RC4: a refused note for the Router never goes to the worker picked since, reloaded or not")
+
+
+async def round_box_worker_origin(runtime, browser, failures: list[str]):
+    """K2 in another chat (QA RC6-WORKER-ORIGIN): a message from Mercury's chat refused while
+    Home was shown came back in Home's box, over Home's words (0.1.67 to 0.1.70). It stays in
+    Mercury's chat now, Not sent; Home is as it was."""
+    mercury, _, _ = await box_pair(runtime, "RC6w")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**/api/sessions/{mercury}/messages").on()
+    await to_chat(page, mercury, "RC6w Mercury")
+    await box.fill("In Mercury's own chat: rerun the export")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await to_home(page)
+    await pick(page, "RC6w Venus")
+    await box.fill("Home's words for Venus")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    origin = {"Home": (words_to(shows), shows["items"])}
+    await to_chat(page, mercury, "RC6w Mercury")
+    shows = await box_shows(page)
+    origin["Mercury's chat"] = (shows["words"], shows["items"])
+    want = {
+        "Home": (("Home's words for Venus", "To RC6w Venus"), []),
+        "Mercury's chat": (
+            "",
+            [[f"Not sent — {REFUSAL}", "In Mercury's own chat: rerun the export"]],
+        ),
+    }
+    assert origin == want, unlike(origin, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a worker's chat's send refused while Home is shown: Not sent in that chat; Home as it was")
+
+
+async def round_box_put_back_empty(runtime, browser, failures: list[str]):
+    """REVIEW-2 B4: Put back fills a box that is empty only (no words, pick, card nor image: an
+    image alone is something), and replaces, never merges. Delete lets the message go."""
+    _, _, path = await box_pair(runtime, "B4")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    words = "B4: words refused, then an image alone in the box"
+    await pick(page, "B4 Mercury")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"refused": (words_to(shows), shows["items"])}
+    want = {"refused": (("", None), [[f"Not sent — {REFUSAL}", words]])}
+    assert seen == want, unlike(seen, want)
+    put = page.locator("#composer-items .composer-item").get_by_role("button", name="Put back")
+    await attach(page, "only-this.png")
+    await expect(put).to_be_disabled()
+    await page.locator("#attachments .thumb button.remove").click()
+    await expect(put).to_be_enabled()
+    await box.fill("B4: other words")
+    await expect(put).to_be_disabled()
+    await box.fill("")
+    await put.click()
+    shows = await box_shows(page)
+    assert (words_to(shows), shows["images"], shows["items"]) == (
+        (words, "To B4 Mercury"),
+        0,
+        [],
+    ), shows
+    await box.press("Enter")
+    await gate.arrived(2)
+    await gate.refuse(REFUSAL, 1)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await (
+        page.locator("#composer-items .composer-item").get_by_role("button", name="Delete").click()
+    )
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    assert gate.bodies[1]["client_id"] not in await sends(page)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("Put back: only into a box that is empty (an image alone is something); Delete")
+
+
+async def round_box_other_tab(runtime, browser, failures: list[str]):
+    """QA RC5-REFUSAL-OVERWRITES-OTHER-TABS-DRAFT: a late refusal in tab A wrote its words over
+    the draft tab B had written since (0.1.67 to 0.1.70: into tab A's box, which had read B's).
+    A refusal writes no box: every tab keeps B's draft; A's message waits above, Not sent."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    _, venus, _ = await box_pair(runtime, "RC5o")
+    context, a, errors = await box_tab(browser)
+    gate = await Gate(a, f"**{path}").on()
+    await a.locator("#composer-input").fill("RC5: tab A's note for the Router")
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    await to_chat(a, venus, "RC5o Venus")
+    _, b, _ = await box_tab(browser, context, errors)
+    await b.locator("#composer-input").fill("RC5: tab B's own draft")
+    await to_home(a)
+    await gate.refuse(REFUSAL, 0)
+    await expect(a.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    _, c, _ = await box_tab(browser, context, errors)
+    shows = await box_shows(c)
+    other = {"A": (await box_shows(a))["words"], "C": shows["words"], "C's items": shows["items"]}
+    want = {
+        "A": "RC5: tab B's own draft",
+        "C": "RC5: tab B's own draft",
+        "C's items": [[f"Not sent — {REFUSAL}", "RC5: tab A's note for the Router"]],
+    }
+    assert other == want, unlike(other, want)
+    assert not errors, errors
+    await context.close()
+    log("a late refusal in tab A leaves tab B's draft as it is, in every tab (RC5)")
+
+
+async def round_box_fresh(runtime, browser, failures: list[str]):
+    """`fresh` (a Copilot session that can't be reopened): the message is kept for its worker,
+    Start fresh offered. Settled so, never Not sent. (Guards 0.1.70's behaviour: passes there.)"""
+    mercury, _, path = await box_pair(runtime, "FR")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("fresh: for a session Copilot can't reopen")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse("This Copilot session can't be reopened.", 0, fresh=mercury)
+    await expect(page.locator(".toast", has_text="can't be reopened")).to_be_visible()
+    await gone(page, gate.bodies[0])
+    shows = await box_shows(page)
+    assert (shows["words"], shows["items"]) == ("", []), shows
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("fresh: kept for its worker, the record settled; no Not sent")
+
+
+async def round_box_settled_ids(runtime, browser, failures: list[str]):
+    """REVIEW-2 S1: a message deleted (here, by another tab) is never brought back by its late
+    answer; back from the browser's cache, a message of the page no longer on its way is Not
+    confirmed. (0.1.70 kept no such records.)"""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("S1: deleted elsewhere before its answer")
+    await box.press("Enter")
+    await gate.arrived(1)
+    deleted = gate.bodies[0]["client_id"]
+    await page.evaluate("(id) => localStorage.removeItem('cos.send.' + id)", deleted)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    seen = {"deleted": (deleted in await sends(page), (await box_shows(page))["items"])}
+    await box.fill("S1: on its way as the page went")
+    await box.press("Enter")
+    await gate.arrived(2)
+    copied = await page.evaluate(
+        """(id) => { const kept = JSON.parse(localStorage.getItem('cos.send.' + id));
+          const copy = { ...kept, id: 'b'.repeat(32) };
+          localStorage.setItem('cos.send.' + copy.id, JSON.stringify(copy));
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+          return JSON.parse(localStorage.getItem('cos.send.' + copy.id)).state; }""",
+        gate.bodies[1]["client_id"],
+    )
+    state = (await sends(page)).get(gate.bodies[1]["client_id"], {}).get("state")
+    seen["from the cache"] = (copied, state)
+    want = {"deleted": (False, []), "from the cache": ("unconfirmed", "sending")}
+    assert seen == want, unlike(seen, want)
+    await gate.through(1)
+    await gone(page, gate.bodies[1])
+    await page.evaluate("localStorage.removeItem('cos.send.' + 'b'.repeat(32))")
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a deleted message stays deleted after its late answer; back from the cache, Not confirmed")
+
+
+async def round_box_k3(runtime, browser, failures: list[str]):
+    """K3 (0.1.67 to 0.1.70): a message to Mercury stored, its answer lost with a reload; the same
+    words written for Venus since were cleared once its lookup found Mercury's (equal words were
+    taken for the same message). A lookup settles its own message only: Venus's words stay with
+    Venus, and go to Venus; Mercury has its one message."""
+    mercury, venus, path = await box_pair(runtime, "K3")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "K3: please give me your short status."
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K3 Mercury")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K3 Venus")
+    await box.fill(words)
+    await gate.stored(0)
+    owners = lambda session: [  # noqa: E731
+        m for m in runtime.store.messages(session) if m["kind"] == "owner" and m["text"] == words
+    ]
+    await until(lambda: len(owners(mercury)) == 1, 10)
+    await looked_up(page, lambda: reloaded(page))
+    await gate.off()
+    seen = {"after a reload": words_to(await box_shows(page))}
+    await away_and_back(page, mercury)
+    await page.wait_for_timeout(500)  # (A lookup, if it is still asked about.)
+    seen["away and back"] = words_to(await box_shows(page))
+    state = (await sends(page)).get(gate.bodies[0]["client_id"], {}).get("state")
+    seen["Mercury's message"] = state in (None, "unconfirmed")
+    want = {
+        "after a reload": (words, "To K3 Venus"),
+        "away and back": (words, "To K3 Venus"),
+        "Mercury's message": True,
+    }
+    assert seen == want, unlike(seen, want)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == (words, venus), sent
+    await gone(page, sent)
+    await until(lambda: len(owners(venus)) == 1, 10)
+    assert len(owners(mercury)) == 1, "Mercury's, once"
+    assert not errors, errors
+    await context.close()
+    log("K3: a lookup that finds Mercury's message leaves the same words written for Venus")
+
+
+async def round_box_k4(runtime, browser, failures: list[str]):
+    """K4 (0.1.67 to 0.1.70): a message to Mercury whose answer never came (a reload cut it off)
+    was put back by its lookup into a box holding only an image the owner had added for Venus
+    since: Enter sent the image to Mercury, with the old words. A lookup never writes a box now:
+    the image goes to Venus alone; the old message waits above, Not confirmed. Refused (409),
+    the same."""
+    mercury, venus, path = await box_pair(runtime, "K4")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K4 Mercury")
+    await box.fill("K4: old words to Mercury with no picture.")
+    await box.press("Enter")
+    await gate.arrived(1)
+    old = gate.bodies[0]["client_id"]
+    await reloaded(page)
+    await gate.off()
+    await box.fill("")
+    await pick(page, "K4 Venus")
+    await box.fill("")
+    await attach(page, "for-venus.png", png((0, 160, 0)))
+    await looked_up(page, lambda: away_and_back(page, mercury))
+    shows = await box_shows(page)
+    seen = {"box": (shows["words"], shows["to"], shows["images"]), "items": shows["items"]}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"), len(sent.get("attachments") or []))
+    seen["a new message"] = sent["client_id"] != old
+    want = {
+        "box": ("", "To K4 Venus", 1),
+        "items": [[UNCONFIRMED, "K4: old words to Mercury with no picture."]],
+        "Enter": ("", venus, 1),
+        "a new message": True,
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert (await sends(page))[old]["state"] == "unconfirmed"
+    # Refused (a 409): the same.
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K4 Mercury")
+    await box.fill("K4: refused words to Mercury.")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K4 Venus")
+    await attach(page, "for-venus-too.png", png((0, 0, 160)))
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    await looked_up(page, lambda: away_and_back(page, mercury))
+    shows = await box_shows(page)
+    assert (shows["words"], shows["to"], shows["images"]) == ("", "To K4 Venus", 1), shows
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to"), len(sent.get("attachments") or [])) == ("", venus, 1)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K4: a lookup or a refusal never puts old words in a box holding an image for Venus")
+
+
+async def round_box_lookups(runtime, browser, failures: list[str]):
+    """REVIEW-2 B1 and QA R3-RECOVER-MISROUTES: a message whose answer was lost is confirmed only
+    once its lookup finds it beyond doubt taken (received, read: "sent" included); nothing found,
+    still queued, held, failed or undelivered, it stays Not confirmed, never Not sent (0.1.70: any
+    row found counted as sent). And a lookup never writes the box: what Venus has stays."""
+    mercury, _, path = await box_pair(runtime, "B1")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    answers: list[dict | None] = [None]
+    asked: list[str] = []
+
+    async def lookup(route):
+        asked.append(route.request.url)
+        answer = answers[-1]
+        message = answer and {"id": 1, "kind": "owner", "session_id": mercury, **answer}
+        await route.fulfill(json={"message": message})
+
+    await page.route("**/sends/*", lookup)
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "B1 Mercury")
+    await box.fill("B1: is it there yet?")
+    await box.press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    await gate.cut(0)
+    await page.wait_for_timeout(500)
+    await gate.off()
+    await box.fill("")
+    await pick(page, "B1 Venus")
+    await box.fill("B1: Venus's own words")
+    seen = {}
+    for delivery in (None, "queued", "held", "", "undelivered", "failed"):
+        answers.append(None if delivery is None else {"delivery": delivery})
+        before = len(asked)
+        await away_and_back(page, mercury)
+        await page.wait_for_timeout(800)  # (Its lookup, answered.)
+        shows = await box_shows(page)
+        seen[f"found {delivery!r}"] = (words_to(shows), shows["items"], len(asked) > before)
+    answers.append({"delivery": "sent", "meta": {"client_id": sent_id}})
+    await away_and_back(page, mercury)
+    await page.wait_for_timeout(800)
+    shows = await box_shows(page)
+    seen["found 'sent'"] = (words_to(shows), shows["items"], sent_id in await sends(page))
+    stays = (
+        ("B1: Venus's own words", "To B1 Venus"),
+        [[UNCONFIRMED, "B1: is it there yet?"]],
+        True,
+    )
+    want = {f"found {d!r}": stays for d in (None, "queued", "held", "", "undelivered", "failed")}
+    want["found 'sent'"] = (("B1: Venus's own words", "To B1 Venus"), [], False)
+    assert seen == want, unlike(seen, want)
+    await page.unroute("**/sends/*", lookup)
+    assert not errors, errors
+    await context.close()
+    log("lookups: confirmed only when taken beyond doubt; else Not confirmed; the box untouched")
+
+
+async def round_box_k5(runtime, browser, failures: list[str]):
+    """K5 and QA R3-SHARED-CARD-CONTEXT (0.1.67 to 0.1.70): words sent with a shared card (Amber)
+    and refused late came back beside the card started from since (Violet): Enter sent Amber's
+    words with Violet's card. A refused message keeps its own card now, and the box its own:
+    the card switched alone, with other words, or after Violet's words went."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    amber = await shared_card(runtime, "K5 Amber sheet")
+    violet = await shared_card(runtime, "K5 Violet sheet")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    amber_line, violet_line = "shared card “K5 Amber sheet”", "shared card “K5 Violet sheet”"
+    # The card switched, nothing else.
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K5 Amber sheet")
+    await box.fill("K5: what does it say about March?")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K5 Violet sheet")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"card switched": ((shows["words"], shows["card"]), shows["items"], shows["whom"])}
+    want = {
+        "card switched": (
+            ("", violet_line),
+            [[f"Not sent — {REFUSAL}", "K5: what does it say about March?"]],
+            ["with card “K5 Amber sheet”"],
+        )
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    await page.locator("#composer-with button.clear").click()
+    await put_back(page)
+    assert (await box_shows(page))["card"] == amber_line
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("shared_card")) == ("K5: what does it say about March?", amber)
+    await gone(page, sent)
+    # Other words with the other card.
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K5 Amber sheet")
+    await box.fill("K5: Amber's question")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K5 Violet sheet")
+    await box.fill("K5: Violet's question")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await gate.off()
+    shows = await box_shows(page)
+    assert (shows["words"], shows["card"]) == ("K5: Violet's question", violet_line), shows
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("shared_card")) == ("K5: Violet's question", violet), sent
+    await gone(page, sent)
+    await put_back(page)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("shared_card")) == ("K5: Amber's question", amber), sent
+    await gone(page, sent)
+    # Refused after Violet's words went: its own card still.
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K5 Amber sheet")
+    await box.fill("K5: Amber's, refused last")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K5 Violet sheet")
+    await box.fill("K5: Violet's, sent first")
+    await box.press("Enter")
+    await gate.arrived(2)
+    await gate.through(1)
+    await gone(page, gate.bodies[1])
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await gate.off()
+    await put_back(page)
+    shows = await box_shows(page)
+    assert (shows["words"], shows["card"]) == ("K5: Amber's, refused last", amber_line), shows
+    sent = await entered(page, path)
+    assert sent.get("shared_card") == amber, sent
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K5: a refused message keeps its own card; the box keeps the card started from since")
+
+
+async def round_box_k6(runtime, browser, failures: list[str]):
+    """K6 and QA R3-INCOMPLETE-SEND-IDENTITY (0.1.67 to 0.1.70): the same words with another
+    shared card, sent while the first was on its way, were taken for the same message (its card
+    was not in what made it the same) and never went. Its card makes it another message now:
+    both go, each with its card, and one refused then written again is a new one (new id)."""
+    router = runtime.store.get("router_id")
+    path = f"/api/sessions/{router}/messages"
+    amber = await shared_card(runtime, "K6 Amber sheet")
+    violet = await shared_card(runtime, "K6 Violet sheet")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "K6: summarize this one for me."
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K6 Amber sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K6 Violet sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(2)
+    await gate.through(0)
+    await gate.through(1)
+    cards = [body.get("shared_card") for body in gate.bodies]
+    assert cards == [amber, violet], cards
+    rows = lambda: [  # noqa: E731
+        m for m in runtime.store.messages(router) if m["kind"] == "owner" and m["text"] == words
+    ]
+    await until(lambda: len(rows()) == 2, 10)
+    # Refused, then the same again: a new message.
+    await start_from(page, "K6 Amber sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(3)
+    await gate.refuse(REFUSAL, 2)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await start_from(page, "K6 Amber sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(4)
+    assert gate.bodies[3]["client_id"] != gate.bodies[2]["client_id"]
+    await gate.through(3)
+    await until(lambda: len(rows()) == 3, 10)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("K6: the same words with another card are another message; both go")
+
+
+async def round_box_image_bytes(runtime, browser, failures: list[str]):
+    """REVIEW-2 B2 (0.1.67 to 0.1.70): two screenshots of the same name, type and size, the second
+    sent while the first was on its way, were taken for the same message (name and size made it
+    the same): the second never went. What an image is, by its bytes, makes it the same now."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    for color in ((255, 0, 0), (0, 0, 255)):
+        await box.fill("B2: what is wrong on this screen?")
+        await attach(page, "shot.png", png(color))
+        await box.press("Enter")
+        await gate.arrived(1 if color[0] else 2)
+    first, second = (body["attachments"][0] for body in gate.bodies)
+    assert first["name"] == second["name"] and first != second, (first, second)
+    await gate.through(0)
+    await gate.through(1)
+    await gone(page, gate.bodies[0])
+    await gone(page, gate.bodies[1])
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("B2: two images of one name and size, other bytes: two messages")
+
+
+async def round_box_link_addressed(runtime, browser, failures: list[str]):
+    """REVIEW-2 B7: a shared link alone on Home opens its card; it goes to no one, so a worker or
+    a card picked with it went with nothing (0.1.67 to 0.1.70: the link opened, the pick let go).
+    Refused at Enter now, said, the box kept. A card with a worker the same: Home's message to
+    one worker carries no card."""
+    await box_pair(runtime, "B7")
+    link = card_link("B7 Teal sheet")
+    await shared_card(runtime, "B7 Amber sheet")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    posts: list[str] = []
+    page.on(
+        "request",
+        lambda r: (
+            posts.append(r.url.split(str(PORT), 1)[-1])
+            if r.method == "POST" and ("/api/shared/open" in r.url or r.url.endswith("/messages"))
+            else None
+        ),
+    )
+    link_said = "A shared link opens a card here. It doesn't go to a worker or an agent"
+    card_said = "A shared card goes to your chief of staff, not to one worker"
+
+    async def entered_kept(words: str, said: str) -> tuple:
+        await box.fill(words)
+        await box.press("Enter")
+        await page.wait_for_timeout(500)
+        told = await page.locator(".toast", has_text=said).count() > 0
+        return with_card(await box_shows(page)), told, posts[:]
+
+    seen = {}
+    await pick(page, "B7 Mercury")
+    seen["link with a worker"] = await entered_kept(link, link_said)
+    await page.locator("#composer-to button.clear").click()
+    await start_from(page, "B7 Amber sheet")
+    seen["link with a card"] = await entered_kept(link, link_said)
+    await box.fill("")
+    await pick(page, "B7 Mercury")
+    seen["card with a worker"] = await entered_kept("B7: about this sheet", card_said)
+    amber = "shared card “B7 Amber sheet”"
+    want = {
+        "link with a worker": ((link, "To B7 Mercury", None), True, []),
+        "link with a card": ((link, None, amber), True, []),
+        "card with a worker": (("B7: about this sheet", "To B7 Mercury", amber), True, []),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("B7: a link with a worker or a card, a card with a worker: refused at Enter, kept")
+
+
+async def round_box_k7(runtime, browser, failures: list[str]):
+    """K7 (0.1.67 to 0.1.70): a team's To line changed for newer words while a message was on its
+    way was set back by its answer: a 200 widened it to every part, a 409 put the old words under
+    it. A message takes its To line with it at Send now (the box's is the newer one); Put back
+    brings it back with its words."""
+    team = await box_team(runtime, "Box: K7 ship the reports", ["K7 Ledger", "K7 Invoices"])
+    csv, xls = (part["task"] for part in team["parts"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, team["team"])
+    gate = await Gate(page, f"**/api/teams/{team['team']}/tell").on()
+    await choose_to(page, ["K7 Ledger"])
+    await box.fill("K7: first, for the Ledger")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await choose_to(page, ["K7 Invoices"])
+    await box.fill("K7: second, for the Invoices")
+    await gate.through(0)
+    seen = {"after the 200": (await to_line(page), (await box_shows(page))["words"])}
+    await box.press("Enter")
+    await gate.arrived(2)
+    seen["the second goes to"] = gate.bodies[1]["to"]
+    await gate.through(1)
+    await choose_to(page, ["K7 Ledger"])
+    await box.fill("K7: third, for the Ledger")
+    await box.press("Enter")
+    await gate.arrived(3)
+    await choose_to(page, ["K7 Invoices"])
+    await box.fill("K7: fourth, for the Invoices")
+    await gate.refuse(REFUSAL, 2)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen["after the 409"] = (await to_line(page), shows["words"], shows["items"], shows["whom"])
+    await box.press("Enter")
+    await gate.arrived(4)
+    seen["the fourth goes to"] = gate.bodies[3]["to"]
+    await gate.through(3)
+    want = {
+        "after the 200": (["K7 Invoices"], "K7: second, for the Invoices"),
+        "the second goes to": [xls],
+        "after the 409": (
+            ["K7 Invoices"],
+            "K7: fourth, for the Invoices",
+            [[f"Not sent — {REFUSAL}", "K7: third, for the Ledger"]],
+            ["to K7 Ledger"],
+        ),
+        "the fourth goes to": [xls],
+    }
+    assert seen == want, unlike(seen, want)
+    assert [body["to"] for body in gate.bodies] == [[csv], [xls], [csv], [xls]]
+    keys = [body["key"] for body in gate.bodies]
+    assert all(re.fullmatch(r"[0-9a-f]{32}", key) for key in keys) and len(set(keys)) == 4, keys
+    await put_back(page)
+    assert (await to_line(page), (await box_shows(page))["words"]) == (
+        ["K7 Ledger"],
+        "K7: third, for the Ledger",
+    )
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("K7: a team message keeps its own To line; the box keeps the one chosen since")
+
+
+async def round_box_k8_team(runtime, browser, failures: list[str]):
+    """K8 for a team (0.1.67 to 0.1.70): a message to the team refused late came back over the
+    words written since, and so through a reload. The newer words stay now; the refused one waits
+    above the box, Not sent, with whom it was for."""
+    team = await box_team(runtime, "Box: K8 tidy the exports", ["K8 CSV export", "K8 XLS export"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, team["team"])
+    gate = await Gate(page, f"**/api/teams/{team['team']}/tell").on()
+    await box.fill("K8: first words for the team")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await box.fill("K8: newer words for the team")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"same tab": (shows["words"], shows["items"])}
+    await gate.off()
+    await reloaded(page)
+    await open_team(page, team["team"])
+    shows = await box_shows(page)
+    seen["reload"] = (shows["words"], shows["items"])
+    kept = (
+        "K8: newer words for the team",
+        [[f"Not sent — {REFUSAL}", "K8: first words for the team"]],
+    )
+    want = {"same tab": kept, "reload": kept}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("K8 (a team): a late refusal leaves the newer words; Not sent above, after a reload too")
+
+
+async def round_box_k8_link(runtime, browser, failures: list[str]):
+    """K8 for a shared link and QA R3-VOLATILE-HELD-OPERATIONS (0.1.67 to 0.1.70): a link alone on
+    Home whose opening was refused late came back over the words written since, and so through a
+    reload. The newer words stay now; the link waits above, Not sent, kept through a reload, and
+    put back it opens its card."""
+    link = card_link("K8 Teal sheet")
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, "**/api/shared/open").on()
+    await box.fill(link)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await box.fill("K8: newer words for the Router")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"same tab": (shows["words"], shows["items"])}
+    await gate.off()
+    await reloaded(page)
+    shows = await box_shows(page)
+    seen["reload"] = (shows["words"], shows["items"])
+    kept = ("K8: newer words for the Router", [[f"Not sent — {REFUSAL}", shown_words(link)]])
+    want = {"same tab": kept, "reload": kept}
+    assert seen == want, unlike(seen, want)
+    sent = await entered(page, path)
+    await gone(page, sent)
+    await put_back(page)
+    assert (await box_shows(page))["words"] == link
+    async with page.expect_response("**/api/shared/open"):
+        await box.press("Enter")
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    assert not errors, errors
+    await context.close()
+    log("K8 (a link): a late refusal leaves the newer words; the link kept above, then opened")
+
+
+async def round_box_team_to(runtime, browser, failures: list[str]):
+    """REVIEW-2 S3 and QA R3-TEAM-RECIPIENTS: a team message cut off (no answer) waits above, Not
+    confirmed, with the To line it went with; Put back a copy brings both back (0.1.67 to 0.1.70:
+    its words came back under the To line as it was then, nothing said). A part chosen that can't
+    be told any more (cancelled since) is said and refused at Send, never left out on the quiet
+    (0.1.70: sent to the others)."""
+    team = await box_team(runtime, "Box: S3 check the imports", ["S3 Ledger", "S3 Invoices"])
+    (csv, csv_task), (_, xls_task) = ((p["name"], p["task"]) for p in team["parts"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, team["team"])
+    gate = await Gate(page, f"**/api/teams/{team['team']}/tell").on()
+    await choose_to(page, [csv])
+    await box.fill("S3: for the Ledger only")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.cut(0)
+    await page.wait_for_timeout(500)
+    shows = await box_shows(page)
+    seen = {"cut off": (shows["words"], await to_line(page), shows["items"], shows["whom"])}
+    want = {
+        "cut off": (
+            "",
+            ["S3 Ledger", "S3 Invoices"],
+            [[UNCONFIRMED, "S3: for the Ledger only"]],
+            [f"to {csv}"],
+        )
+    }
+    assert seen == want, unlike(seen, want)
+    await put_back(page)
+    assert (await to_line(page), (await box_shows(page))["words"]) == (
+        [csv],
+        "S3: for the Ledger only",
+    )
+    assert (await sends(page))[gate.bodies[0]["key"]]["state"] == "unconfirmed", "a copy"
+    await box.press("Enter")
+    await gate.arrived(2)
+    assert gate.bodies[1]["to"] == [csv_task] and gate.bodies[1]["key"] != gate.bodies[0]["key"]
+    await gate.through(1)
+    await gone(page, gate.bodies[1])
+    await (
+        page.locator("#composer-items .composer-item").get_by_role("button", name="Delete").click()
+    )
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    # Chosen, then cancelled: said, and nothing sent.
+    await choose_to(page, [csv])
+    await choose_to(page, [csv, "S3 Invoices"])
+    runtime.tasks.move(xls_task, "cancelled")
+    runtime.publish_state()
+    await expect(page.locator("#composer-to .rcpt.off")).to_contain_text("S3 Invoices")
+    await box.fill("S3: for both imports")
+    await box.press("Enter")
+    said = "S3 Invoices can't be told now: remove it from To (Change ▾)."
+    await expect(page.locator(".toast", has_text=said)).to_be_visible()
+    await page.wait_for_timeout(300)
+    assert len(gate.bodies) == 2, gate.bodies
+    assert (await box_shows(page))["words"] == "S3: for both imports"
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a team message keeps its To; cut off, Not confirmed; a part gone since: refused, said")
+
+
+async def round_box_closed_worker(runtime, browser, failures: list[str]):
+    """QA EXISTING-CLOSED-VISIBLE-IMMEDIATE (0.1.67 to 0.1.70): Mercury picked, then closed (by
+    the Router, another tab): its chip still showed, and Enter sent the words to it, reopening
+    it. The chip says it is closed now, Enter refuses (nothing sent), its x lets it go for the
+    Router; a page that still sends it there is refused by the server too."""
+    mercury, _, path = await box_pair(runtime, "CW")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    posts: list[dict] = []
+    page.on(
+        "request",
+        lambda r: (
+            posts.append(r.post_data_json)
+            if r.method == "POST" and r.url.split("?")[0].endswith(path)
+            else None
+        ),
+    )
+    words = "CW: words for Mercury, closed since"
+    await pick(page, "CW Mercury")
+    await box.fill(words)
+    await runtime.workers.close(mercury)
+    runtime.publish_state()
+    await page.wait_for_timeout(1500)  # (The page has read the state.)
+    await box.press("Enter")
+    await page.wait_for_timeout(500)
+    seen = {
+        "sent": posts[:],
+        "still closed": bool(runtime.store.session(mercury)["closed_at"]),
+        "box": words_to(await box_shows(page)),
+    }
+    want = {"sent": [], "still closed": True, "box": (words, "To CW Mercury· closed")}
+    assert seen == want, unlike(seen, want)
+    said = "“CW Mercury” was closed. Remove it (×) to send this to your chief of staff."  # noqa: RUF001
+    await expect(page.locator(".toast", has_text=said)).to_be_visible()
+    await page.locator("#composer-to button.clear").click()
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == (words, None), sent
+    await gone(page, sent)
+    refused = await page.request.post(
+        f"{BASE}{path}",
+        headers={"x-chief-key": TOKEN, "origin": BASE},
+        data={"text": "CW: from a page that still had it", "to": mercury, "client_id": "e" * 32},
+    )
+    assert refused.status == 400, refused.status
+    assert "was closed" in (await refused.json())["detail"]
+    assert runtime.store.session(mercury)["closed_at"], "never reopened from Home"
+    assert not errors, errors
+    await context.close()
+    log("a worker closed since it was picked: the chip says so; Enter and the server refuse")
+
+
+async def round_box_refused_closed(runtime, browser, failures: list[str]):
+    """QA RC5-REFUSAL-REOPENS-CLOSED-WORKER: a message to Mercury refused, Mercury closed since:
+    sent again, it reopened Mercury (0.1.67 to 0.1.70: the words came back under its chip). Put
+    back, the chip says Mercury is closed, and Enter refuses."""
+    mercury, _, path = await box_pair(runtime, "RC5c")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    words = "RC5: refused words for Mercury"
+    await pick(page, "RC5c Mercury")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await runtime.workers.close(mercury)
+    runtime.publish_state()
+    await page.wait_for_timeout(1500)  # (The page has read the state.)
+    shows = await box_shows(page)
+    seen = {"refused": (words_to(shows), shows["items"])}
+    want = {"refused": (("", None), [[f"Not sent — {REFUSAL}", words]])}
+    assert seen == want, unlike(seen, want)
+    await put_back(page)
+    assert words_to(await box_shows(page)) == (words, "To RC5c Mercury· closed")
+    await box.press("Enter")
+    await expect(page.locator(".toast", has_text="“RC5c Mercury” was closed.")).to_be_visible()
+    assert len(gate.bodies) == 1 and runtime.store.session(mercury)["closed_at"]
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a refused message put back for a worker closed since: said closed, never reopened")
+
+
+async def round_box_new_image(runtime, browser, failures: list[str]):
+    """QA RC5-NEW-ATTACHMENT-WRONG-RECIPIENT: Mercury's message refused late while the owner had
+    picked Venus and added an image for it: the image went with Mercury's words (0.1.67 to 0.1.70:
+    under Venus's chip). The box is the owner's: the image goes to Venus; Mercury's message waits
+    above, Not sent."""
+    _, venus, path = await box_pair(runtime, "RC5n")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "RC5n Mercury")
+    await box.fill("RC5: old words to Mercury")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "RC5n Venus")
+    await attach(page, "for-venus.png", png((200, 120, 0)))
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    shows = await box_shows(page)
+    seen = {"box": (shows["words"], shows["to"], shows["images"]), "items": shows["items"]}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"), len(sent.get("attachments") or []))
+    want = {
+        "box": ("", "To RC5n Venus", 1),
+        "items": [[f"Not sent — {REFUSAL}", "RC5: old words to Mercury"]],
+        "Enter": ("", venus, 1),
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("a late refusal leaves Venus's image with Venus (RC5's new attachment)")
+
+
+async def round_box_external(runtime, browser, failures: list[str]):
+    """REVIEW-2 B6 and S2: another Copilot session's view and the worker it becomes keep one box,
+    by its id. Continuing it refused, the message stays there, Not sent, through a reload (0.1.67
+    to 0.1.70: the words came back in the box and a reload said nothing). Taken (it becomes a
+    worker) and the page then failing to read the state, it stays sent (0.1.70: its words came
+    back as if refused)."""
+    client = runtime.backend
+    client.home = runtime.store.directory / "copilot-home"
+    outside = finished(client, "Box: notes from another session", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+    was = runtime.store.settings().other_sessions
+    await others_setting(runtime, True)
+    try:
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        title = page.locator("#session-title")
+
+        async def to_outside():
+            """Its view (shown again after a reload, or opened from Other sessions' list)."""
+            name = "Box: notes from another session"
+            await expect(title).to_be_visible(timeout=15000)
+            if await title.inner_text() == name:
+                return
+            if await page.locator("#external").get_attribute("open") is None:
+                await page.locator("#external > summary").click()
+            row = page.locator(f'#external-list button.item[data-id="{outside}"]')
+            await expect(row).to_be_visible(timeout=15000)
+            await row.click()
+            await expect(title).to_have_text(name)
+
+        await to_outside()
+        gate = await Gate(page, f"**/api/external/{outside}/messages").on()
+        await box.fill("B6: carry on with the notes")
+        await box.press("Enter")
+        await gate.arrived(1)
+        await gate.refuse("Refused: that session is open in a terminal.", 0)
+        await expect(page.locator(".toast", has_text="open in a terminal")).to_be_visible()
+        shows = await box_shows(page)
+        seen = {"refused": (shows["words"], shows["items"])}
+        await reloaded(page)
+        await to_outside()
+        shows = await box_shows(page)
+        seen["reload"] = (shows["words"], shows["items"])
+        kept = ("", [["Not sent — Refused: that session is open in a terminal.",
+                      "B6: carry on with the notes"]])  # fmt: skip
+        want = {"refused": kept, "reload": kept}
+        assert seen == want, unlike(seen, want)
+        failed: list[str] = []
+
+        async def state_once(route):
+            if failed:
+                await route.continue_()
+                return
+            failed.append(route.request.url)
+            await route.fulfill(status=500, json={"detail": "Couldn't read the state."})
+
+        await put_back(page)
+        await page.route("**/api/state", state_once)
+        await box.press("Enter")
+        await gate.arrived(2)
+        await gate.through(1)
+        await expect(page.locator(".toast", has_text="Couldn't read the state.")).to_be_visible()
+        await gone(page, gate.bodies[1])
+        shows = await box_shows(page)
+        assert (shows["words"], shows["items"]) == ("", []), shows
+        await page.unroute("**/api/state", state_once)
+        await gate.off()
+        assert failed, "the state read failed once"
+        assert not errors, errors
+        await context.close()
+    finally:
+        client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+        client.in_use.pop(outside, None)
+        await others_setting(runtime, was)
+        await runtime.workers.refresh_elsewhere()
+    log("another session: refused, Not sent in its view through a reload; taken, it stays sent")
+
+
+async def round_box_late_offer(runtime, browser, failures: list[str]):
+    """REVIEW-2 B5: Claude picked from @'s list while off for workers is turned on first (its
+    offer), then picked. A worker picked meanwhile stays picked now: the late answer makes Claude
+    available and picks nothing (0.1.67 to 0.1.70: it picked Claude over the worker)."""
+    _, _, path = await box_pair(runtime, "B5o")
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        offer = await Gate(page, "**/api/agents/claude/offer").on()
+        await box.press_sequentially("@cla")
+        await page.locator("#mention-list li.agent.dim", has_text="Claude").click()
+        await offer.arrived(1)
+        await box.fill("")
+        await pick(page, "B5o Mercury")
+        await offer.through(0)
+        await expect(page.locator(".toast", has_text="Claude is available")).to_be_visible()
+        seen = {"after the offer": words_to(await box_shows(page))}
+        await box.fill("B5: for Mercury, not for Claude")
+        sent = await entered(page, path)
+        seen["Enter"] = (sent.get("to") is not None, sent.get("agent"))
+        want = {"after the offer": ("", "To B5o Mercury"), "Enter": (True, None)}
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        await offer.off()
+        assert not errors, errors
+        await context.close()
+    log("a late agent offer after a worker was picked: available, nothing picked over it")
+
+
+async def round_box_storage_full(runtime, browser, failures: list[str]):
+    """QA RC2-DRAFT-QUOTA and REVIEW-2 S4: with the browser's storage full, words typed stay in
+    the page, said once (0.1.67 to 0.1.70: each key threw, nothing said); written once there is
+    room, a reload the next thing; a message sent meanwhile never comes back as a draft."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await page.evaluate(FILL_STORAGE)
+    await box.fill("RC2: typed with the storage full")
+    await expect(page.locator(".toast", has_text="can't keep what you write")).to_be_visible()
+    seen = {"full": ((await box_shows(page))["words"], await kept_box(page, "home"))}
+    await page.evaluate(FREE_STORAGE)
+    await reloaded(page)
+    seen["room again, reloaded"] = (await box_shows(page))["words"]
+    await page.evaluate(FILL_STORAGE)
+    await box.fill("S4: sent while the storage is full")
+    sent = await entered(page, path)
+    await until(
+        lambda: any(
+            m["text"] == "S4: sent while the storage is full"
+            for m in runtime.store.messages(runtime.store.get("router_id"))
+        ),
+        10,
+    )
+    await page.evaluate(FREE_STORAGE)
+    await reloaded(page)
+    seen["sent, then reloaded"] = (
+        (await box_shows(page))["words"],
+        sent["client_id"] in await sends(page),
+    )
+    want = {
+        "full": ("RC2: typed with the storage full", None),
+        "room again, reloaded": "RC2: typed with the storage full",
+        "sent, then reloaded": ("", False),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("storage full: words kept in the page, said once; written once there is room (RC2, S4)")
+
+
+async def round_box_lost_agent(runtime, browser, failures: list[str]):
+    """QA R3-LOST-AGENT: a message On Codex refused came back without its agent. It keeps it now:
+    Not sent "on codex", and Put back brings the agent back with the words."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        gate = await Gate(page, f"**{path}").on()
+        await pick_agent(page, "Codex")
+        await box.fill("R3: port the parser")
+        await box.press("Enter")
+        await gate.arrived(1)
+        await gate.refuse(REFUSAL, 0)
+        await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+        await gate.off()
+        shows = await box_shows(page)
+        seen = {"refused": (words_to(shows), shows["items"], shows["whom"])}
+        want = {
+            "refused": (
+                ("", None),
+                [[f"Not sent — {REFUSAL}", "R3: port the parser"]],
+                ["on codex"],
+            )
+        }
+        assert seen == want, unlike(seen, want)
+        await put_back(page)
+        assert words_to(await box_shows(page)) == ("R3: port the parser", "On Codex")
+        sent = await entered(page, path)
+        assert sent.get("agent") == "codex", sent
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("a refused message keeps its agent: put back On Codex (R3-LOST-AGENT)")
+
+
+async def round_box_migration(runtime, browser, failures: list[str]):
+    """0.1.70's own records, read once: its words alone per chat (cos.draft.home) come back as
+    words; its sends cut off by a reload (cos.unsent) become messages Not confirmed in their chat,
+    with whom they were for (0.1.70 put them back in the box, or nowhere once other words were
+    there). The first edit writes the new box; the old keys go."""
+    router = runtime.store.get("router_id")
+    mercury, _, _ = await box_pair(runtime, "MG")
+    context, page, errors = await box_tab(browser)
+    await page.evaluate(
+        """([router, mercury]) => {
+          localStorage.removeItem('cos.box.home');
+          localStorage.setItem('cos.draft.home', 'MG: words 0.1.70 kept alone');
+          localStorage.setItem('cos.unsent', JSON.stringify([{ id: 'd'.repeat(32), chat: router,
+            text: 'MG: cut off by a reload', to: { id: mercury, title: 'MG Mercury' }, images: 0,
+            at: Date.now() }]));
+        }""",
+        [router, mercury],
+    )
+    await reloaded(page)
+    shows = await box_shows(page)
+    seen = {
+        "box": words_to(shows),
+        "items": shows["items"],
+        "whom": shows["whom"],
+        "cos.unsent": await page.evaluate("localStorage.getItem('cos.unsent')"),
+    }
+    want = {
+        "box": ("MG: words 0.1.70 kept alone", None),
+        "items": [[UNCONFIRMED, "MG: cut off by a reload"]],
+        "whom": ["→ MG Mercury"],
+        "cos.unsent": None,
+    }
+    assert seen == want, unlike(seen, want)
+    await page.locator("#composer-input").press("End")
+    await page.locator("#composer-input").press_sequentially("!")
+    assert (await kept_box(page, "home"))["words"] == "MG: words 0.1.70 kept alone!"
+    assert await page.evaluate("localStorage.getItem('cos.draft.home')") is None
+    assert not errors, errors
+    await context.close()
+    log("0.1.70's draft and cut-off sends: read once, as words and Not confirmed messages")
+
+
+BOX_ROUNDS = (
+    round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
+    round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
+    round_box_k2, round_box_draft_pending, round_box_rc4, round_box_worker_origin,
+    round_box_put_back_empty, round_box_other_tab, round_box_fresh, round_box_settled_ids,
+    round_box_k3, round_box_k4, round_box_lookups, round_box_k5, round_box_k6,
+    round_box_image_bytes, round_box_link_addressed, round_box_k7, round_box_k8_team,
+    round_box_k8_link, round_box_team_to, round_box_closed_worker, round_box_refused_closed,
+    round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
+    round_box_lost_agent, round_box_migration,
+)  # fmt: skip
 
 
 if __name__ == "__main__":
