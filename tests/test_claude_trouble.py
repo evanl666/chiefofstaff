@@ -8,10 +8,11 @@ not until it restarts only: a turn begun after them that its provider took; for 
 (not billing's), a sign-in from Chief of Staff whose own login ended well (unless its own
 environment has the key), not a look meanwhile; another kind of account seen; a restart, or a
 new build checked, as before. On that evidence Claude's status (the @ list's) drops at once what
-it took from them, never what a look found itself.
-Each test here but those marked "0.1.71" runs as it is against 0.1.69's own source and tests
-(with this stand-in Claude, tests/fake_claude.py: AUTH_DELAY, refused.json), and passes there
-too."""
+it took from them, never what a look found itself. 0.1.73: a refusal of a turn begun before such
+a sign-in, or another kind of account seen, says nothing of Claude's status as it comes.
+Each test here but those marked "0.1.71" or "0.1.73" runs as it is against 0.1.69's own source
+and tests (with this stand-in Claude, tests/fake_claude.py: AUTH_DELAY, refused.json), and
+passes there too."""
 
 import asyncio
 import json
@@ -495,6 +496,34 @@ async def test_a_sign_in_that_takes_too_long_ends_its_login(tmp_path, claude_on_
         await stopped(runtime)
 
 
+async def test_a_refusal_of_a_turn_begun_before_a_sign_in_again_says_nothing_of_it(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.73, QA's SI1-1: its provider refused Claude's key; a worker's turn began, its request
+    refused late (the old key's answer); meanwhile the owner opened Settings (Sign-in needed)
+    and signed in again (done: Ready). That refusal landed, and Claude said Sign-in needed again
+    until a turn ran. Begun before the sign-in again, it says nothing of it, as one begun before
+    another kind of account was seen says nothing of that (RC7-3): Claude's status, the page and
+    Settings stay Ready."""
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        await refused(harness, runtime, INVALID_KEY)
+        refusing(INVALID_KEY | {"delay": 8.0})  # (Kept: this test begins no other turn.)
+        late = await worker(harness, runtime, "Refused late")
+        claude, _ = runtime.connection("claude")
+        await until(lambda: any(found.turn for found in claude.workers.values()), 30)
+        page = page_of(runtime, monkeypatch)
+        assert await settings(runtime) == (agents.SIGN_IN, INVALID_KEY["result"])
+        await signed_in_from_settings(runtime)
+        assert harness.store.session(late)["status"] != "failed", "its refusal comes later"
+        assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
+        await until(lambda: harness.store.session(late)["status"] == "failed", 30)
+        assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
+        assert await settings(runtime) == (agents.READY, "")
+    finally:
+        await stopped(runtime)
+
+
 @pytest.mark.parametrize("said", [NO_CREDIT, INVALID_KEY], ids=["no-credit", "invalid-key"])
 async def test_another_kind_of_account_seen_clears_a_refusal(
     tmp_path, claude_on_path, monkeypatch, said
@@ -519,10 +548,12 @@ async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_n
     tmp_path, claude_on_path, monkeypatch
 ):
     """QA's RC7-3: a turn on Claude's key was refused, its answer late: meanwhile Claude was
-    signed in on its Claude plan, and a look saw it. That answer, as it came, said Sign-in
-    needed; the @ list's next look finds the plan: Ready, picked. 0.1.71: a turn begun before
-    the plan was seen says nothing of it, so Settings says Ready too (0.1.69 and 0.1.70 said the
-    key's refusal of the plan, until Claude restarted)."""
+    signed in on its Claude plan, and a look saw it. The @ list's next look finds the plan:
+    Ready, picked. 0.1.71: a turn begun before the plan was seen says nothing of it, so Settings
+    says Ready too (0.1.69 and 0.1.70 said the key's refusal of the plan, until Claude
+    restarted). 0.1.73: nor does Claude's status as that answer comes, as for a turn begun
+    before the owner signed Claude in again (QA's SI1-1); it said Sign-in needed until the next
+    look before."""
     harness, runtime = await on_a_key(tmp_path, monkeypatch)
     try:
         refusing(INVALID_KEY | {"delay": 3.0})
@@ -531,7 +562,7 @@ async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_n
         assert await picker(runtime) == agents.READY
         assert harness.store.session(session)["status"] != "failed", "seen before its answer"
         await until(lambda: harness.store.session(session)["status"] == "failed", 30)
-        assert status(runtime) == agents.SIGN_IN
+        assert status(runtime) == agents.READY
         assert await settings(runtime) == (agents.READY, "")
         assert await picker(runtime) == agents.READY
         assert runtime.agent_status("claude")["pays"] == "Uses your Claude plan"

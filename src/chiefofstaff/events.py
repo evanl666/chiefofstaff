@@ -1277,9 +1277,15 @@ class Events:
         self.states[session_id].retuned = False
         self.states[session_id].awaiting = None  # Copilot said what went wrong.
         self.states[session_id].steps.clear()
-        if not self.runtime.on_copilot(session_id) and not MCP_SAID.search(message):
+        if (
+            not self.runtime.on_copilot(session_id)
+            and not MCP_SAID.search(message)
+            and not getattr(event.data, "before_sign_in", False)
+        ):
             # Its agent's own sign-in lost (signed out, expired): Sign-in needed wherever its
-            # status shows, at once (an MCP server's sign-in is that server's).
+            # status shows, at once (an MCP server's sign-in is that server's; a Claude turn's
+            # begun before Claude was signed in again, or seen on another kind of account, is of
+            # the sign-in it had then: ClaudeAgent.turn_failed).
             self.runtime.sign_in_lost(self.runtime.agent(session_id), message)
         if self.runtime.role_key(row) and self.runtime.role_turn_failed(
             row,

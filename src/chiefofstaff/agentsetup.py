@@ -1202,6 +1202,7 @@ class Setups:
         failed changes nothing, not looked at (QA's 0.1.71 RC1-3: its old sign-in said Ready)."""
         if run.state != "running":
             return
+        ended = time.time()  # (Its login's end, just seen.)
         if run.agent == agents.COPILOT and code == 0:
             # Signed in (its CLI says so as it ends): Copilot starts now.
             await self.copilot_up()
@@ -1210,7 +1211,7 @@ class Setups:
             run.finish("failed", run.last_words() or "Sign-in did not finish: try again.")
         elif run.agent != agents.COPILOT and await self.ready_now(run.agent):
             if run.again:
-                self.runtime.signed_in_again(run.agent)
+                self.runtime.signed_in_again(run.agent, ended)
             await self.ready_here(run)
             run.finish("done")
         elif code == 0:

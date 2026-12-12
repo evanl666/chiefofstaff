@@ -2827,16 +2827,20 @@ class ClaudeWorker:
             self.emit("abort", reason="user initiated")
         elif message.get("is_error"):
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
+            # Begun before Claude was signed in again, or seen on another kind of account, what
+            # its provider said of its sign-in says nothing of Claude's now (Events).
+            before = self.agent.turn_failed(message, self.turn_began, self.turn_error)
+            said = {"before_sign_in": True} if before else {}
             if limited or message.get("api_error_status") == 429:
                 self.emit(
                     "session.error",
                     message=self.failure(message),
                     error_type="plan_limit",
                     limit=self.limit_now(),
+                    **said,
                 )
             else:
-                self.emit("session.error", message=self.failure(message))
-            self.agent.turn_failed(message, self.turn_began, self.turn_error)
+                self.emit("session.error", message=self.failure(message), **said)
             return
         elif self.queue and self.process_effort != self.effort and not self.background:
             # Its next turn may start in a new process (a new effort it does not take in place),
@@ -3886,6 +3890,8 @@ class ClaudeAgent:
         # account; and when that kind last changed (account_seen).
         self.account_read: tuple[float, str] = (float("-inf"), "")
         self.switched_at = float("-inf")
+        # When the owner's sign-in again from Chief of Staff last ended well (signed_in_again).
+        self.signed_again_at = float("-inf")
         # Told when a turn's trouble is past on evidence Claude runs again: when that evidence
         # was said, and when the trouble was (its trouble_at; Runtime.turn_trouble_past: its
         # status said again at once); not by a restart.
@@ -4268,25 +4274,29 @@ class ClaudeAgent:
             self.limit = {}
         return True
 
-    def turn_failed(self, message: dict, began: float | None = None, error: str = ""):
+    def turn_failed(self, message: dict, began: float | None = None, error: str = "") -> bool:
         """A turn begun at `began` that failed for Claude's sign-in or billing (its words name a
         key, a login or billing, as 0.1.69 keeps them): Settings says so (about) until evidence
         Claude runs again (trouble_past). Of its sign-in or its billing as its provider said it
         (`error`, its HTTP status), its words only where it said neither (trouble_kind). One begun
         before Claude was seen on another kind of account says nothing of that one (QA's RC7-3:
-        a key's late refusal said the plan signed in meanwhile needed signing in)."""
+        a key's late refusal said the plan signed in meanwhile needed signing in), nor, but for
+        its billing (RC7-1), one begun before the owner signed Claude in again (QA's SI1-1): kept
+        nowhere, and whether it was such (its turn's words then say nothing of Claude's status:
+        Events, sign_in_lost)."""
         said = str(message.get("result") or "")
+        began = time.time() if began is None else began
+        kind = trouble_kind(said, error, message.get("api_error_status"))
+        if self.switched_at > began or (kind == "auth" and self.signed_again_at > began):
+            return True
         if not any(
             word in said.lower() for word in ("invalid api key", "please run /login", "billing")
         ):
-            return
-        began = time.time() if began is None else began
-        if self.switched_at > began:
-            return
-        self.trouble = said[:300]
-        self.trouble_kind = trouble_kind(said, error, message.get("api_error_status"))
+            return False
+        self.trouble, self.trouble_kind = said[:300], kind
         self.trouble_at, self.trouble_began = time.time(), began
         self.trouble_account = self.account_read[1] or self.account
+        return False
 
     def turn_ran(self, began: float):
         """A turn its provider took, begun at `began` (none of Chief of Staff's check's): one
@@ -4295,12 +4305,17 @@ class ClaudeAgent:
         if self.trouble and began > self.trouble_at:
             self.trouble_past(began)
 
-    def signed_in_again(self):
-        """The owner signed Claude in again from Chief of Staff (its sign-in done, seen signed
-        in): a turn's trouble of its sign-in is past; not one of its billing (QA's RC7-1: words
-        that said to sign in again), nor where the key its workers use is ANTHROPIC_API_KEY in
-        Chief of Staff's own environment, which no sign-in changes."""
-        if self.trouble_kind == "auth" and not os.environ.get("ANTHROPIC_API_KEY"):
+    def signed_in_again(self, at: float):
+        """The owner signed Claude in again from Chief of Staff, its login ended well at `at`
+        (seen signed in since): a turn's trouble of its sign-in, of a turn begun before then, is
+        past, and so is what a turn begun before then is refused for later (turn_failed: QA's
+        SI1-1); not one of its billing (QA's RC7-1: words that said to sign in again), nor where
+        the key its workers use is ANTHROPIC_API_KEY in Chief of Staff's own environment, which
+        no sign-in changes."""
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            return
+        self.signed_again_at = max(self.signed_again_at, at)
+        if self.trouble_kind == "auth" and self.trouble_began < at:
             self.trouble_past(time.time())
 
     def account_seen(self, at: float, account: str):

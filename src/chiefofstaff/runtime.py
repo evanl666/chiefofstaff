@@ -7926,13 +7926,13 @@ class Runtime:
         self.ready_seen.discard(name)
         self.down_seen.add(name)
 
-    def signed_in_again(self, agent: str):
-        """The owner signed an agent in again from Chief of Staff (its sign-in done, seen signed
-        in): a turn's trouble of its sign-in, kept by its running backend, is past
-        (ClaudeAgent.signed_in_again)."""
+    def signed_in_again(self, agent: str, at: float):
+        """The owner signed an agent in again from Chief of Staff (its login ended well at `at`,
+        seen signed in since): a turn's trouble of its sign-in, kept by its running backend, is
+        past (ClaudeAgent.signed_in_again)."""
         backend, _ = self.connection(agent)
         if callable(again := getattr(backend, "signed_in_again", None)):
-            again()
+            again(at)
 
     def sign_in_lost(self, agent: str, message: str):
         """A turn of an agent's session failed for its sign-in (signed out, expired): it says
