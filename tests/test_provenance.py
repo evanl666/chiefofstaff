@@ -24,7 +24,7 @@ from conftest import Harness, call_tool
 
 from chiefofstaff import provenance, tidy
 from chiefofstaff.backend import CopilotBackend
-from chiefofstaff.habits import learned_from
+from chiefofstaff.habits import LOOKBACK_DAYS, learned_from
 from chiefofstaff.provenance import (
     ALIKE,
     BATCH,
@@ -1875,6 +1875,12 @@ def said_in(lines: list[str]) -> list[dict]:
     return [json.loads(line) for line in lines]
 
 
+def read_as_of_t0(habits):
+    """The learner's lookback taken from T0, not today: these sessions were written then, and a
+    fixed T0 more than LOOKBACK_DAYS ago would leave them all unread."""
+    habits.since = lambda: T0 - LOOKBACK_DAYS * 86400
+
+
 async def test_learning_takes_words_only_from_sessions_the_owner_talked_in(tmp_path, home):
     """QA on 0.1.42: after a restart the learner took in more of a script's prompts as the
     owner's instructions. Words are read only from sessions the owner talked in (two messages
@@ -1894,6 +1900,7 @@ async def test_learning_takes_words_only_from_sessions_the_owner_talked_in(tmp_p
     home.open[ids["named, running"]] = 4343
     batch = home.batch(10)
     harness = await connected(tmp_path, home)
+    read_as_of_t0(harness.runtime.habits)
     for name, session_id in ids.items():
         harness.client.logs[session_id] = said_in(logs[name])
     for session_id in batch:
@@ -1919,6 +1926,7 @@ async def test_learning_takes_words_only_from_sessions_the_owner_talked_in(tmp_p
 async def test_without_a_log_of_its_own_what_is_read_says_whether_someone_talked(tmp_path):
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
+    read_as_of_t0(runtime.habits)
     harness.client.metas = [listed(name, T0) for name in ("once", "twice")]
     harness.client.logs = {
         name: said_in(lines)
