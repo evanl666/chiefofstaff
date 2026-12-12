@@ -23224,6 +23224,44 @@ async def round_box_keys_elsewhere(runtime, browser, failures: list[str]):
     log("no other key or click elsewhere writes Home's box (QA HC1-1's audit)")
 
 
+async def round_box_offer_other_tab(runtime, browser, failures: list[str]):
+    """QA HC1-2 (699b7ba5): tab A picked Claude (off for workers: its offer asked first); before
+    the answer, tab B picked Mercury for newer words in Home's box, and A read them on its next
+    look. The offer's late answer put "On Claude" over Mercury there. It picks only if the box
+    kept still has the pick it was made for."""
+    mercury, _, _ = await box_pair(runtime, "OT")
+    async with codex_on(runtime):
+        context, a, errors = await box_tab(browser)
+        offer = await Gate(a, "**/api/agents/claude/offer").on()
+        box = a.locator("#composer-input")
+        await box.fill("OT: A's earlier words ")
+        await box.press_sequentially("@cla")
+        await a.locator("#mention-list li.agent.dim", has_text="Claude").click()
+        await offer.arrived(1)
+        _, b, _ = await box_tab(browser, context, errors)
+        await b.locator("#composer-input").fill("")
+        await pick(b, "OT Mercury")
+        await b.locator("#composer-input").fill("OT: B's newer words, for Mercury")
+        await a.bring_to_front()
+        await a.evaluate("window.dispatchEvent(new Event('focus'))")
+        newer = ("OT: B's newer words, for Mercury", "To OT Mercury")
+        seen = {"A looked at again": words_to(await box_shows(a))}
+        await offer.through(0)
+        await expect(a.locator(".toast", has_text="Claude is available")).to_be_visible()
+        seen["A after the offer"] = words_to(await box_shows(a))
+        seen["kept"] = ((await kept_box(a, "home")) or {}).get("to")
+        want = {
+            "A looked at again": newer,
+            "A after the offer": newer,
+            "kept": {"id": mercury, "title": "OT Mercury"},
+        }
+        assert seen == want, unlike(seen, want)
+        await offer.off()
+        assert not errors, errors
+        await context.close()
+    log("a late agent offer picks nothing over another tab's newer pick (QA HC1-2)")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23244,6 +23282,7 @@ BOX_ROUNDS = (
     round_box_backspace_other_session,
     round_box_backspace_two_tabs,
     round_box_keys_elsewhere,
+    round_box_offer_other_tab,
 )  # fmt: skip
 
 

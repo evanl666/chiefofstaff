@@ -7,7 +7,7 @@ import { $, api, el, toast } from "./dom.js";
 import { byId, HOME, sessions, state, workerTitle } from "./state.js";
 import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, popoverIn, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
 import { openSetup, setupKind, setupWords } from "./agentsetup.js";
-import { boxOf, editBox, editsOf } from "./box.js";
+import { asRead, boxOf, editBox, editsOf, keptPick } from "./box.js";
 
 // Who Home's words go to is kept with them, in Home's box (box.js): a worker (`to`), or an agent
 // (`agent`), or several to compare (`agents`); read here as the box has them.
@@ -129,14 +129,16 @@ async function pickUnready(option) {
     return;
   }
   if (!(ready(status) && !status.on)) return;
-  // Picked for the box as it is now: changed before the answer (another pick, other words), the
-  // box is the owner's newer one and this picks nothing in it (REVIEW-2 B5).
+  // Picked for the box as it is now: changed before the answer (another pick, other words here;
+  // another pick kept by another tab), the box is the owner's newer one and this picks nothing
+  // in it (REVIEW-2 B5; QA HC1-2: another tab's Mercury became "On Claude").
   const asked = editsOf(HOME);
+  const pick = keptPick(HOME);
   try {
     const fresh = await api(`/api/agents/${option.agent}/offer`, { method: "POST", body: { allow: true } });
     state.snapshot = { ...state.snapshot, ...fresh };
     toast(`${option.label} is available for workers.`);
-    if (editsOf(HOME) === asked) setAgent(option);
+    if (routerSide() && editsOf(HOME) === asked && keptPick(HOME) === pick && asRead(HOME)) setAgent(option);
   } catch (error) {
     toast(error.message, "error");
   }

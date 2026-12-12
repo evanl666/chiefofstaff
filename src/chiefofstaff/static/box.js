@@ -113,6 +113,13 @@ const asKept = (chat) => (dirty.has(chat) ? boxOf(chat) : fromStore(chat));
 export function editBox(chat, change) {
   return onScreen(chat) ? putBox(chat, change, boxOf(chat)) : boxOf(chat);
 }
+// Whom a box is for, as kept: a pick made since in another tab shows here.
+export const keptPick = (chat) => {
+  const box = asKept(chat);
+  return JSON.stringify([box.to?.id || "", box.agent, box.agents]);
+};
+// This page's copy of a box is the one kept: no other tab wrote it since this page read it.
+export const asRead = (chat) => dirty.has(chat) || valueOf(boxOf(chat)) === read(BOX + chat);
 // Changed by Chief of Staff itself, not on screen (an image read landing once its chat was left,
 // a team page's box moving with its team): onto the box as kept, never this page's older copy.
 export function keepBox(chat, change) {
