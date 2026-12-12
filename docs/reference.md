@@ -218,18 +218,29 @@ worker*. A file path in a report or message opens the file when it is in a worke
   it, and the Router says it had finished. The Router hears of a cancel with its next message and
   doesn't start that work again (nor does a new Router after a handover) unless you ask.
 
-**Sending a message.** It shows at once, with *Sending…* under it when it takes a moment. The same
-words sent again to the same chat while the first is on its way send nothing more (the message
-stands out instead). If it can't be sent, your words and images come back to the box with why; after
-a reload mid-send, the page checks whether it was stored and, if not, puts it back (*Not sent —
-press Enter to send it*). Under your latest messages a chat says where they stand: *Waiting to be
-sent*, *Sent*, *Received* (its conversation shows it), *Handled* (that turn ended). One the
-conversation doesn't show within 20 seconds, and the agent doesn't hold either, is sent again (*Not
-received yet — sending again*); after two tries it says *Not delivered* and tells you. One that
-waits says why: *Not sent yet: you stopped this worker* or *Not sent yet: waiting for a free worker
-slot*, each with *Send now* (over the limit if need be); *Not sent yet: waiting for memory* (or disk
-space, or another task) goes once that allows. Home's copy of what you wrote a worker (*→ worker*)
-and a task's row show the same.
+**Writing a message.** Each chat's box keeps what you write with whom it is for: on Home, the
+worker, agent or shared card you picked; on a team's page, its *To* line. It stays through other
+views, Back and a reload (images stay in the page: after a reload the box says how many weren't
+kept, to add again or leave out). Two tabs show the box as last written in either. If the browser
+can't store it (storage full or off), your words stay in that page and it says so once.
+
+**Sending a message.** Enter empties the box and the message shows at once, with *Sending…* under
+it when it takes a moment. The same message sent again to the same chat while the first is on its
+way (the same words, pick, card and images) sends nothing more (the message stands out instead).
+An answer never changes the box. A message that can't be sent waits above the box, in its own
+chat, as *Not sent —* and why, with *Put back* (into an empty box, to change or send again as a new
+message) and *Delete*. One whose answer was lost (a reload mid-send, the connection) says *Not
+confirmed — it may have been sent* until the page finds it taken; *Put back a copy* makes a new
+message, which may arrive twice. Nothing is sent again by itself. On Home, a worker closed since you
+picked it says *closed* in the box, and Enter refuses until you remove it (×); a shared card goes
+to the Router, so a card with a worker picked is refused too. Under your latest messages a chat says
+where they stand: *Waiting to be sent*, *Sent*, *Received* (its conversation shows it), *Handled*
+(that turn ended). One the conversation doesn't show within 20 seconds, and the agent doesn't
+hold either, is sent again (*Not received yet — sending again*); after two tries it says *Not
+delivered* and tells you. One that waits says why: *Not sent yet: you stopped this worker* or *Not
+sent yet: waiting for a free worker slot*, each with *Send now* (over the limit if need be); *Not
+sent yet: waiting for memory* (or disk space, or another task) goes once that allows. Home's copy
+of what you wrote a worker (*→ worker*) and a task's row show the same.
 
 **Which task a message is about.** In a worker's chat, it answers the task that asked you (or
 the card it waits on), and that task goes on at once; otherwise it is about the task you opened
@@ -877,7 +888,8 @@ browser, with nothing to install or sign in to.
 - **Older links only:** *Share…* on a card with a live gist link shows it, to copy or *Revoke*;
   Settings → You → *Shared links* lists those links. Their existing encrypted expiry and original
   viewer still apply. New shares have no gist, expiry or revocation.
-- **Saving a report you received.** Paste a link alone into Home's message box and press Enter,
+- **Saving a report you received.** Paste a link alone into Home's message box (no worker, agent
+  or card picked with it) and press Enter,
   or use *Open Home to save a copy* and confirm *Save on Home*. Opening the viewer alone does
   neither. Chief of Staff saves the card itself, as a line in the chat, and sends the
   link to no AI. It is someone else's words, read as information. *Start a task from this* puts it

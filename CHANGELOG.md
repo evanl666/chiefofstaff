@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.73 (unreleased)
+
+- **What you write stays with whom it's for, and an answer never changes it.** On Home, the
+  worker, agent or shared card you picked for your words was dropped when you looked at anything
+  else or reloaded, so the words went to the Router. And an earlier message's answer could change
+  what you were writing: a success dropped the worker you had picked since, and a refusal put the
+  old words back over yours (on Home under the newer worker, in another chat's box, in a team's
+  box with its To line changed). Each chat's box now keeps its words with whom they are for (Home's
+  pick and card, a team's *To* line) through other views, Back and a reload. Images stay in the
+  page; after a reload the box says how many weren't kept. Enter empties the box. A message that
+  can't be sent waits above its chat's box as *Not sent —* and why, with *Put back* (into an empty
+  box, sent as a new message) and *Delete*. One whose answer was lost says *Not confirmed — it may
+  have been sent* until Chief of Staff finds it taken. Nothing is sent again by itself. A worker
+  closed since you picked it shows *closed*, and Enter refuses; the API now refuses Home's message
+  to a closed worker too. A shared card with a worker picked, or a share link with any pick, is
+  refused at Enter instead of the pick being dropped. With the browser's storage full, what you
+  write stays in the page, and the page says so.
+
 ## 0.1.72 (2026-12-12)
 
 - **Long messages.** A message you write could be at most 20,000 characters; it can now be
