@@ -3886,9 +3886,10 @@ class ClaudeAgent:
         # account; and when that kind last changed (account_seen).
         self.account_read: tuple[float, str] = (float("-inf"), "")
         self.switched_at = float("-inf")
-        # Told when a turn's trouble is past on evidence Claude runs again, said at a time
-        # (Runtime.turn_trouble_past: its status said again at once); not by a restart.
-        self.on_trouble_past: Callable[[float], None] | None = None
+        # Told when a turn's trouble is past on evidence Claude runs again: when that evidence
+        # was said, and when the trouble was (its trouble_at; Runtime.turn_trouble_past: its
+        # status said again at once); not by a restart.
+        self.on_trouble_past: Callable[[float, float], None] | None = None
         self.gate_failures: dict[str, str] = {}
         # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
@@ -4320,12 +4321,12 @@ class ClaudeAgent:
         """A turn's trouble past: on evidence Claude runs again said at `since` (turn_ran,
         signed_in_again, account_seen), Chief of Staff is told (on_trouble_past); not on a
         restart or a new build checked."""
-        had = bool(self.trouble)
+        had, said_at = bool(self.trouble), self.trouble_at
         self.trouble, self.trouble_kind, self.trouble_account = "", "", ""
         self.trouble_at = self.trouble_began = float("-inf")
         if had and since is not None and self.on_trouble_past:
             with suppress(Exception):
-                self.on_trouble_past(since)
+                self.on_trouble_past(since, said_at)
 
     def gate_failed(self, why: str, version: str, key: str):
         said = f"Chief of Staff's check of Claude Code {version} found that {why}."

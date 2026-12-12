@@ -973,11 +973,13 @@ class Runtime:
         self.ready_seen: set[str] = set()
         self.down_seen: set[str] = set()
         self.lost_sign_in: dict[str, str] = {}
-        # When a turn lost it (by Claude's clock), and the status a turn's trouble put in place
-        # of its last look's (a lost sign-in, a look that said its backend's trouble): when, what,
-        # and what it replaced (turn_trouble_past).
-        self.lost_at: dict[str, float] = {}
-        self.trouble_glance: dict[str, tuple[float, tuple, Any]] = {}
+        # When a turn lost it, by the wall clock (time.time(), as its backend says when Claude
+        # ran again: turn_trouble_past). And the status a turn's trouble put in place of its last
+        # look's: from what (a turn that lost its sign-in, then: ("turn", when); a look that said
+        # its backend's trouble: ("look", that trouble's trouble_at)), the entry, and what it
+        # replaced.
+        self.sign_in_lost_at: dict[str, float] = {}
+        self.trouble_glance: dict[str, tuple[tuple[str, float], tuple, Any]] = {}
         # Each agent's look running now (one at a time), and how many failed in a row for a
         # reason other than its sign-in or install (refresh_agent_status: looked at later).
         self.glancing: dict[str, asyncio.Task] = {}
@@ -1014,6 +1016,8 @@ class Runtime:
         # at a time (a double click, a stale card, two tabs: the second finds it done).
         self.continue_locks: dict[str, asyncio.Lock] = {}
         self.refusal_locks: dict[str, asyncio.Lock] = {}
+        # When each worker's own agent process was last lost (stopped answering or by itself),
+        # by time.monotonic(): lost again within AGENT_LOST_AGAIN, it says so (worker_lost).
         self.lost_at: dict[str, float] = {}
         # Each agent's processes as last recorded (kv `agentpids:<agent>`).
         self.agent_pids: dict[str, dict[int, str]] = {}
@@ -2257,7 +2261,9 @@ class Runtime:
                 backend.on_limit = lambda limit: self.plan_limit_seen(agent, limit)  # type: ignore[attr-defined]
             if hasattr(backend, "on_trouble_past"):
                 # A turn's trouble past on evidence Claude runs again: its status said again.
-                backend.on_trouble_past = lambda since: self.turn_trouble_past(agent, since)  # type: ignore[attr-defined]
+                backend.on_trouble_past = lambda since, said_at: self.turn_trouble_past(  # type: ignore[attr-defined]
+                    agent, since, said_at
+                )
             if hasattr(backend, "on_usage"):
                 # Its plan's figures said by one of its processes (Codex's rate limits).
                 backend.on_usage = lambda: self.plan_heard(agent)  # type: ignore[attr-defined]
@@ -7448,7 +7454,9 @@ class Runtime:
         except Exception as exc:
             entry["problem"] = describe(exc)
             if connection and str(exc) == getattr(connection.backend, "trouble", None):
-                self.turn_trouble_said(name, entry["problem"])  # (A turn's, its backend keeps.)
+                # A turn's trouble its backend keeps: it goes with that trouble.
+                said_at = getattr(connection.backend, "trouble_at", float("-inf"))
+                self.turn_trouble_said(name, entry["problem"], ("look", said_at))
             else:
                 self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
@@ -7931,36 +7939,44 @@ class Runtime:
         Sign-in needed now, wherever its status shows, until a look finds it signed in."""
         if agent not in agents.NAMES or not agents.NEEDS_SIGN_IN.search(message):
             return
+        lost = time.time()
         self.lost_sign_in[agent] = message[:300]
-        self.lost_at[agent] = time.time()
-        self.turn_trouble_said(agent, message[:300])
+        self.sign_in_lost_at[agent] = lost
+        self.turn_trouble_said(agent, message[:300], ("turn", lost))
         self.agent_down(agent)
         self.publish_state()
 
-    def turn_trouble_said(self, agent: str, said: str):
-        """An agent's status as a turn's trouble says it (the sign-in a turn lost, a look that
-        said its backend's trouble), in place of its last look's: kept apart from what a look
-        found itself, with what it replaced, so that evidence it runs again takes it away
+    def turn_trouble_said(self, agent: str, said: str, source: tuple[str, float]):
+        """An agent's status as a turn's trouble says it, in place of its last look's, kept with
+        where it came from (`source`: a turn that lost its sign-in, ("turn", when); a look that
+        said its backend's trouble, ("look", that trouble's trouble_at)) and what it replaced:
+        apart from what a look found itself, so that evidence it runs again takes it away
         (turn_trouble_past)."""
         before = self.glanced.get(agent)
         if (kept := self.trouble_glance.get(agent)) and before is kept[1]:
             before = kept[2]  # (In place of an earlier one of a turn's: what that replaced.)
         placed = (time.monotonic(), said)
         self.glanced[agent] = placed
-        self.trouble_glance[agent] = (time.time(), placed, before)
+        self.trouble_glance[agent] = (source, placed, before)
 
-    def turn_trouble_past(self, agent: str, since: float):
-        """A turn's trouble its backend kept is past, on evidence the agent runs again said at
-        `since` (a turn begun then that its provider took, the owner's sign-in, another kind of
-        account seen: ClaudeAgent.trouble_past). What its status took from turns' trouble before
-        that goes too (the sign-in a turn lost, a look that said it), never what a look found
-        itself; its status is said again from what is left, at once, and the page told, so the
-        @ list says what Settings says (the owner's choice for 0.1.71)."""
-        if self.lost_at.get(agent, float("inf")) < since:
+    def turn_trouble_past(self, agent: str, since: float, said_at: float):
+        """A turn's trouble its backend kept (said at `said_at`, its trouble_at) is past, on
+        evidence the agent runs again said at `since` (a turn begun then that its provider took,
+        the owner's sign-in, another kind of account seen: ClaudeAgent.trouble_past). What its
+        status took from it goes too: a look that said it (or an older trouble), whenever that
+        look was (QA's 0.1.71 RC1-1: one while the turn that ran again ran); the sign-in a turn
+        lost before `since`. Never what a look found itself, nor a newer turn's. Its status is
+        said again from what is left, at once, and the page told, so the @ list says what
+        Settings says (the owner's choice for 0.1.71)."""
+        if self.sign_in_lost_at.get(agent, float("inf")) < since:
             self.lost_sign_in.pop(agent, None)
-            self.lost_at.pop(agent, None)
+            self.sign_in_lost_at.pop(agent, None)
         kept = self.trouble_glance.get(agent)
-        if kept and kept[0] < since and self.glanced.get(agent) is kept[1]:
+        if (
+            kept
+            and self.glanced.get(agent) is kept[1]
+            and (kept[0][1] <= said_at if kept[0][0] == "look" else kept[0][1] < since)
+        ):
             del self.trouble_glance[agent]
             if kept[2] is None:
                 self.glanced.pop(agent, None)
