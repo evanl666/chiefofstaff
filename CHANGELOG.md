@@ -18,8 +18,13 @@
   on the same agent, and *Handled for you* says so. Cancel before then and it doesn't go.
 - **A worker reports a finished task once.** A task given to a busy worker told it to report its
   current task first even when it had just done so, so it reported it again: a second line on
-  Home and another Router turn. Now it is told only while that task is unreported, and a
-  word-for-word repeat no longer shows on Home or wakes the Router.
+  Home and another Router turn. Now that note goes only with a task sent while the current one
+  is still unreported, and a word-for-word repeat of a report stays in the worker's chat instead
+  of showing on Home again or waking the Router.
+- **Ready for Codex 0.176 and later.** When Chief of Staff stopped a command a Codex worker had
+  left running, Codex 0.176 and later reported it as failed with exit code 143, so its receipt
+  said so and a stopped test run counted as failing. It now shows as stopped, as on earlier
+  Codex.
 
 ## 0.1.70 (2026-12-05)
 
