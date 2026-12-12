@@ -14,20 +14,12 @@ const BOX = "cos.box.";
 const SEND = "cos.send.";
 const OLD_DRAFT = "cos.draft.";  // 0.1.70's words alone, per chat.
 const OLD_UNSENT = "cos.unsent";  // 0.1.70's sends cut off by a reload, in one list.
-const PAGE_KEY = "cos.page";  // This tab's page before this one (a reload).
+const ALIVE = "cos.alive.";  // Each page open now: when it last said so (gone as the page goes).
 
-// This page, and the one this tab had before it (its sends cut off by the reload).
+// This page load's own id, carried nowhere (QA HC1-3: one kept in the tab's sessionStorage went
+// along to a tab duplicated from it, which took the original's live messages for cut off).
 const newId = () => [...window.crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 const PAGE_ID = newId();
-const EARLIER_PAGE = (() => {
-  try {
-    const earlier = window.sessionStorage.getItem(PAGE_KEY);
-    window.sessionStorage.setItem(PAGE_KEY, PAGE_ID);
-    return earlier || "";
-  } catch {
-    return "";
-  }
-})();
 export { newId };
 
 // Storage that never throws: full or turned off, what was written stays in this page, said once.
@@ -258,26 +250,52 @@ export const imagesOfSend = (id) => images.get(id) || [];
 export function holdImages(id, items) {
   if (items.length) images.set(id, items);
 }
-// How it stands for the owner: on its way (from a page that is still waiting for its answer),
-// refused, or not confirmed (its answer lost: the page went, a reload, a connection cut off).
+// Each open page says so, every half minute, and takes it back as it goes: a page that has not
+// said so for three minutes is gone too (its browser quit). (Quietly: storage full, it says
+// nothing of it.)
+const ALIVE_FOR = 180000;
+function sayAlive(open = true) {
+  try {
+    if (open) localStorage.setItem(ALIVE + PAGE_ID, String(Date.now()));
+    else localStorage.removeItem(ALIVE + PAGE_ID);
+  } catch {
+    // (Storage full or off: its messages count as this page's still, in this page.)
+  }
+}
+const alive = (page) => {
+  const said = Number(read(ALIVE + page));
+  return Boolean(said) && Date.now() - said < ALIVE_FOR;
+};
+sayAlive();
+setInterval(sayAlive, 30000);
+window.addEventListener("pagehide", () => sayAlive(false));
+// How it stands for the owner: on its way (from a page still open, waiting for its answer),
+// refused, or not confirmed (its answer lost: its page went, a reload, a connection cut off).
 export function standing(record) {
   if (record.state === "refused") return "refused";
   if (record.state === "unconfirmed") return "unconfirmed";
   if (record.page === PAGE_ID) return flying.has(record.id) ? "sending" : "unconfirmed";
-  if (record.page === EARLIER_PAGE || Date.now() - record.at > 120000) return "unconfirmed";
-  return "sending";
+  return alive(record.page) ? "sending" : "unconfirmed";
 }
-// This tab's page before a reload: what it had on its way is not confirmed now, for every tab.
-function settleEarlierPage() {
-  if (!EARLIER_PAGE) return;
+// Pages gone (a reload, a closed tab): what they had on their way is not confirmed now, for every
+// tab; their word that they were open goes too.
+function settleGonePages() {
   for (const record of sendRecords()) {
-    if (record.state === "sending" && record.page === EARLIER_PAGE) keepSend({ ...record, state: "unconfirmed" });
+    if (record.state === "sending" && record.page !== PAGE_ID && !alive(record.page)) keepSend({ ...record, state: "unconfirmed" });
+  }
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(ALIVE) && !alive(key.slice(ALIVE.length))) localStorage.removeItem(key);
+    }
+  } catch {
+    // (Storage off: nothing kept to tidy.)
   }
 }
-// Back to this same page (the browser's back-forward cache): a send whose request is no longer
-// on its way here is not confirmed.
+// Back to this same page (the browser's back-forward cache): open again, and a send whose request
+// is no longer on its way here is not confirmed.
 window.addEventListener("pageshow", (event) => {
   if (!event.persisted) return;
+  sayAlive();
   for (const record of sendRecords()) {
     if (record.state === "sending" && record.page === PAGE_ID && !flying.has(record.id)) keepSend({ ...record, state: "unconfirmed" });
   }
@@ -338,7 +356,7 @@ export function migrate() {
 }
 export function start() {
   migrate();
-  settleEarlierPage();
+  settleGonePages();
 }
 
 // --- The lines above the box ----------------------------------------------------------------
@@ -400,10 +418,10 @@ export function renderItems() {
 }
 // Every tab shows the same: what another tab kept or settled shows here (no box: those are read
 // when shown, focused or seen again).
-window.addEventListener("storage", (event) => {
-  if (event.key === null || event.key.startsWith(SEND)) renderItems();
+window.addEventListener("storage", ({ key, newValue }) => {
+  if (!key || key.startsWith(SEND) || (key.startsWith(ALIVE) && newValue === null)) renderItems();
 });
-// (A record from another tab's earlier page: shown once it is two minutes old.)
+// (A record from a page that went without saying so: shown once that page is three minutes quiet.)
 setInterval(() => {
   if (shown.chat() && sendsOf(shown.chat()).some((record) => record.page !== PAGE_ID && record.state === "sending")) renderItems();
 }, 30000);

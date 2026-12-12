@@ -23262,6 +23262,45 @@ async def round_box_offer_other_tab(runtime, browser, failures: list[str]):
     log("a late agent offer picks nothing over another tab's newer pick (QA HC1-2)")
 
 
+async def round_box_duplicate_tab(runtime, browser, failures: list[str]):
+    """QA HC1-3 (699b7ba5): Chrome's Duplicate tab copies the tab's sessionStorage, and the copy
+    took the original page's id for its own page before a reload: the original's message, still
+    on its way, showed Not confirmed in both tabs (a copy put back from it went twice). A page
+    takes another's messages for cut off only once that page is gone."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, a, errors = await box_tab(browser)
+    gate = await Gate(a, f"**{path}").on()
+    await a.locator("#composer-input").fill("DT: on its way while the tab is duplicated")
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    copied = await a.evaluate("() => JSON.stringify(Object.entries(sessionStorage))")
+    b = await context.new_page()
+    b.on("pageerror", lambda error: errors.append(str(error)))
+    await b.add_init_script(
+        f"{copied}.forEach(([key, value]) => sessionStorage.setItem(key, value))"
+    )
+    await b.goto(f"{BASE}/#token={TOKEN}")
+    await expect(b.locator(".home-item.selected, #session-title").first).to_be_visible(
+        timeout=15000
+    )
+    await b.wait_for_timeout(800)
+    await a.evaluate("window.dispatchEvent(new Event('storage'))")
+    seen = {
+        "A": (await box_shows(a))["items"],
+        "B, the copy": (await box_shows(b))["items"],
+        "kept": (await sends(a)).get(sent_id, {}).get("state"),
+    }
+    want = {"A": [], "B, the copy": [], "kept": "sending"}
+    assert seen == want, unlike(seen, want)
+    await gate.through(0)
+    await gone(a, gate.bodies[0])
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a tab duplicated says nothing of the original's message on its way (QA HC1-3)")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23283,6 +23322,7 @@ BOX_ROUNDS = (
     round_box_backspace_two_tabs,
     round_box_keys_elsewhere,
     round_box_offer_other_tab,
+    round_box_duplicate_tab,
 )  # fmt: skip
 
 
