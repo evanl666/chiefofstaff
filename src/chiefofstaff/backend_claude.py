@@ -484,6 +484,19 @@ def sign_in_facts(auth: dict) -> dict:
     return facts
 
 
+def trouble_kind(said: str, error: str, status: Any) -> str:
+    """What a turn's trouble is of (ClaudeAgent.turn_failed): Claude's billing ("billing": no
+    credit) or its sign-in ("auth": a key it does not take, revoked, a login to run again), as
+    its provider said it, its kind of error or HTTP status, first; its words only where it said
+    neither (QA's RC7-1: a billing error whose words say to sign in again is billing's)."""
+    if error == "billing_error":
+        return "billing"
+    if error == "authentication_failed" or status == 401:
+        return "auth"
+    words = said.lower()
+    return "billing" if "billing" in words or "credit" in words else "auth"
+
+
 def epoch(value) -> float:
     """A time as Claude may say it (seconds or milliseconds since the epoch, or ISO 8601) in
     seconds since the epoch; 0 when it is none of these."""
@@ -1372,6 +1385,11 @@ class ClaudeWorker:
         # Its turn's request was refused for a rate limit (its plan's, or the account's): its
         # failure pauses it rather than failing it (Events.plan_limited).
         self.rate_limited = False
+        # When its turn began (Chief of Staff's clock), and the kind of error its provider said
+        # for it (a failed request's: billing_error, authentication_failed): ClaudeAgent's
+        # trouble, kept or past.
+        self.turn_began = 0.0
+        self.turn_error = ""
         # Each Stop (abort): a turn starting when one comes is stopped before it begins.
         self.aborts = 0
         self.unshown = ""
@@ -2568,6 +2586,8 @@ class ClaudeWorker:
         if message.get("error"):
             if message["error"] == "rate_limit" and not parent:
                 self.rate_limited = True
+            if not parent:
+                self.turn_error = str(message["error"])
             return  # Claude's words for a failed request: its turn's error says them.
         if self.turn is None and not parent and not self.checking:
             # A response no turn of Chief of Staff's admitted: what passed its gate unseen.
@@ -2800,6 +2820,8 @@ class ClaudeWorker:
         self.spent()
         if self.handle is None or self.handle.closed:
             self.queue.clear()  # Let go of: what it was sent is sent again (Delivery).
+        if not aborted and not message.get("is_error") and not self.checking:
+            self.agent.turn_ran(self.turn_began)  # Its provider took it (not the check's).
         if aborted:
             self.queue.clear()
             self.emit("abort", reason="user initiated")
@@ -2814,7 +2836,7 @@ class ClaudeWorker:
                 )
             else:
                 self.emit("session.error", message=self.failure(message))
-            self.agent.turn_failed(message)
+            self.agent.turn_failed(message, self.turn_began, self.turn_error)
             return
         elif self.queue and self.process_effort != self.effort and not self.background:
             # Its next turn may start in a new process (a new effort it does not take in place),
@@ -3098,6 +3120,7 @@ class ClaudeWorker:
         self.turns.add(turn)
         self.aborting = False
         self.rate_limited = False
+        self.turn_began, self.turn_error = time.time(), ""
         if show:
             self.unshown = turn
             self.show_turn()
@@ -3838,8 +3861,7 @@ class ClaudeAgent:
         self.started_apart: set[asyncio.Task] = set()
         self.running = False
         self.launcher: Path | None = None
-        # The plan's limit as the stream last said it (status, window, reset) and when, and a
-        # failure of the last turn that says how it is signed in (until the next look).
+        # The plan's limit as the stream last said it (status, window, reset) and when.
         self.limit: dict = {}
         self.limit_at = float("-inf")
         # Its plan's use by window (agents.WINDOWS' keys), each as its latest reading said it,
@@ -3853,7 +3875,17 @@ class ClaudeAgent:
         # read at a time.
         self.usage_unread = ""
         self.usage_lock = asyncio.Lock()
+        # What a turn's provider said of Claude's sign-in or billing (turn_failed), as Settings
+        # says it: of which ("auth" or "billing"), when it was said, when that turn began and on
+        # which kind of account; until evidence Claude runs again (trouble_past).
         self.trouble = ""
+        self.trouble_kind = ""
+        self.trouble_at = self.trouble_began = float("-inf")
+        self.trouble_account = ""
+        # Its newest sign-in read (a start, a glance, a look, a sign-in): when, of what kind of
+        # account; and when that kind last changed (account_seen).
+        self.account_read: tuple[float, str] = (float("-inf"), "")
+        self.switched_at = float("-inf")
         self.gate_failures: dict[str, str] = {}
         # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
@@ -3900,7 +3932,8 @@ class ClaudeAgent:
             raise RuntimeError("Chief of Staff has no folder for Claude's launcher.")
         self.launcher = await asyncio.to_thread(write_launcher, self.folder, path)
         await asyncio.to_thread(clear_private, self.launcher)
-        self.trouble = ""
+        self.trouble_past()
+        self.account_seen(self.auth_at, self.account)
         self.running = True
 
     def apart(self, coroutine: Awaitable[Any]):
@@ -3958,7 +3991,11 @@ class ClaudeAgent:
     def use_checked_build(self, probe: ClaudeAgent):
         self.cli_version, self.key, self.checked = probe.cli_version, probe.key, probe.checked
         self.mark = probe.mark
-        self.auth, self.auth_at, self.trouble = probe.auth, probe.auth_at, probe.trouble
+        self.auth, self.auth_at = probe.auth, probe.auth_at
+        self.trouble, self.trouble_kind = probe.trouble, probe.trouble_kind
+        self.trouble_at, self.trouble_began = probe.trouble_at, probe.trouble_began
+        self.trouble_account = probe.trouble_account
+        self.account_seen(probe.auth_at, probe.account)
 
     async def get_auth_status(self) -> Any:
         return SimpleNamespace(
@@ -4227,13 +4264,58 @@ class ClaudeAgent:
             self.limit = {}
         return True
 
-    def turn_failed(self, message: dict):
-        """A turn that failed for how Claude is signed in: Settings says so until its next look."""
+    def turn_failed(self, message: dict, began: float | None = None, error: str = ""):
+        """A turn begun at `began` that failed for Claude's sign-in or billing (its words name a
+        key, a login or billing, as 0.1.69 keeps them): Settings says so (about) until evidence
+        Claude runs again (trouble_past). Of its sign-in or its billing as its provider said it
+        (`error`, its HTTP status), its words only where it said neither (trouble_kind). One begun
+        before Claude was seen on another kind of account says nothing of that one (QA's RC7-3:
+        a key's late refusal said the plan signed in meanwhile needed signing in)."""
         said = str(message.get("result") or "")
-        if any(
+        if not any(
             word in said.lower() for word in ("invalid api key", "please run /login", "billing")
         ):
-            self.trouble = said[:300]
+            return
+        began = time.time() if began is None else began
+        if self.switched_at > began:
+            return
+        self.trouble = said[:300]
+        self.trouble_kind = trouble_kind(said, error, message.get("api_error_status"))
+        self.trouble_at, self.trouble_began = time.time(), began
+        self.trouble_account = self.account_read[1] or self.account
+
+    def turn_ran(self, began: float):
+        """A turn its provider took, begun at `began` (none of Chief of Staff's check's): one
+        begun after a turn's trouble was said is evidence Claude runs again, and that trouble
+        is past; one begun before it, ended after (QA's RC7-2), is not."""
+        if self.trouble and began > self.trouble_at:
+            self.trouble_past()
+
+    def signed_in_again(self):
+        """The owner signed Claude in again from Chief of Staff (its sign-in done, seen signed
+        in): a turn's trouble of its sign-in is past; not one of its billing (QA's RC7-1: words
+        that said to sign in again), nor where the key its workers use is ANTHROPIC_API_KEY in
+        Chief of Staff's own environment, which no sign-in changes."""
+        if self.trouble_kind == "auth" and not os.environ.get("ANTHROPIC_API_KEY"):
+            self.trouble_past()
+
+    def account_seen(self, at: float, account: str):
+        """Claude's sign-in as read at `at` (a start, a glance, a look, a sign-in), by Chief of
+        Staff's clock: another kind of account than the newest read before says it changed then
+        (turn_failed). A turn's trouble on another kind of account than one read since that turn
+        began is past: it says nothing of this one. The same kind of account read again says
+        nothing either way (QA's RC6-1: signed in is no proof a request runs)."""
+        if not account or at < self.account_read[0]:
+            return
+        if self.account_read[1] and account != self.account_read[1]:
+            self.switched_at = at
+        self.account_read = (at, account)
+        if self.trouble and at > self.trouble_began and account != self.trouble_account:
+            self.trouble_past()
+
+    def trouble_past(self):
+        self.trouble, self.trouble_kind, self.trouble_account = "", "", ""
+        self.trouble_at = self.trouble_began = float("-inf")
 
     def gate_failed(self, why: str, version: str, key: str):
         said = f"Chief of Staff's check of Claude Code {version} found that {why}."
