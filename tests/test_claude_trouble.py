@@ -6,9 +6,11 @@ Settings while Claude's backend runs; a look that finds Claude signed in clears 
 turn lost, never that. 0.1.71 (the owner's choice) keeps them until evidence Claude runs again,
 not until it restarts only: a turn begun after them that its provider took; for a key's refusal
 (not billing's), a sign-in from Chief of Staff (unless its own environment has the key); another
-kind of account seen; a restart, or a new build checked, as before. Each test here but those
-marked "0.1.71" runs as it is against 0.1.69's own source and tests (with this stand-in Claude,
-tests/fake_claude.py: AUTH_DELAY, refused.json), and passes there too."""
+kind of account seen; a restart, or a new build checked, as before. On that evidence Claude's
+status (the @ list's) drops at once what it took from them, never what a look found itself.
+Each test here but those marked "0.1.71" runs as it is against 0.1.69's own source and tests
+(with this stand-in Claude, tests/fake_claude.py: AUTH_DELAY, refused.json), and passes there
+too."""
 
 import asyncio
 import json
@@ -126,6 +128,32 @@ async def signed_in_from_settings(runtime):
     assert runtime.setups.view()["claude"]["state"] == "done"
 
 
+def page_of(runtime, monkeypatch) -> dict[str, str]:
+    """A page open on Chief of Staff (the @ list reads its state's statuses): Claude's status as
+    its state last said it, read again at each "state" event."""
+    page = {"claude": status(runtime)}
+    publish = runtime.bus.publish
+
+    def heard(kind: str, data=None):
+        publish(kind, data)
+        if kind == "state":
+            said = {row["name"]: row for row in runtime.agents_status()}
+            page["claude"] = said["claude"]["status"]
+
+    monkeypatch.setattr(runtime.bus, "publish", heard)
+    return page
+
+
+async def turn_over(runtime, session: str):
+    """Its worker's turn ended, as Claude said it (ClaudeWorker.end_turn)."""
+
+    def over() -> bool:
+        handle = runtime.states.handle(session)
+        return not (handle and handle.worker.turn)
+
+    await until(over, 30)
+
+
 @pytest.mark.parametrize(
     ("said", "then"), [(NO_CREDIT, agents.READY), (INVALID_KEY, agents.SIGN_IN)],
     ids=["no-credit", "invalid-key"],
@@ -191,23 +219,73 @@ async def test_a_turn_that_runs_after_a_refusal_clears_it(
     tmp_path, claude_on_path, monkeypatch, said, then
 ):
     """QA's RC7-2: its provider refused Claude's key (or credit), then took it again, and
-    another worker on Claude ran a turn (the owner's message). Claude's status is as that
-    refusal left it (Sign-in needed for a key: @Claude opens its sign-in) until the @ list's
-    next look finds it signed in. 0.1.71: that turn, begun after the refusal, is evidence Claude
-    runs again, and Settings says Ready (0.1.69 and 0.1.70 said the refusal again, until Claude
-    restarted)."""
+    another worker on Claude ran a turn (the owner's message): @Claude opened its sign-in, as
+    the refusal left Claude's status, until the @ list's next look. 0.1.71: that turn, begun
+    after the refusal, is evidence Claude runs again: Settings says Ready (0.1.69 and 0.1.70
+    said the refusal again, until Claude restarted), and so do Claude's status and the page at
+    once, no look needed (0.1.69 and 0.1.70: Sign-in needed until one)."""
+    _, runs = claude_on_path
     harness, runtime = await on_a_key(tmp_path, monkeypatch)
     try:
         other = await worker(harness, runtime, "Other")
         await until(lambda: harness.store.session(other)["status"] == "done", 30)
         await refused(harness, runtime, said)
         assert (await settings(runtime))[1] == said["result"]
+        assert status(runtime) == then
         refusing(None)
+        page, asked = page_of(runtime, monkeypatch), auth_reads(runs)
         await runtime.owner_send(other, "Reply with just: Amber")
         await until(lambda: ("assistant", "Amber") in harness.kinds(other), 30)
-        assert status(runtime) == then
+        await turn_over(runtime, other)
+        assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
+        assert auth_reads(runs) == asked, "no look of Claude's since"
         assert await settings(runtime) == (agents.READY, "")
         assert await picker(runtime) == agents.READY
+    finally:
+        await runtime.stop()
+
+
+async def test_a_turn_begun_before_a_refusal_leaves_claudes_status_as_it_was(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA's RC7-2: a turn begun before its provider refused Claude's key, ended after (an
+    older one that finished later), says nothing of that refusal: Claude still says Sign-in
+    needed, and the page isn't told otherwise; one begun after it says Claude runs (0.1.71)."""
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        began = time.time()
+        await refused(harness, runtime, INVALID_KEY)
+        claude, _ = runtime.connection("claude")
+        page = page_of(runtime, monkeypatch)
+        claude.turn_ran(began)  # The older turn's end.
+        assert (status(runtime), page["claude"]) == (agents.SIGN_IN, agents.SIGN_IN)
+        assert claude.trouble == INVALID_KEY["result"]
+        claude.turn_ran(time.time())
+        assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_glance_that_found_claude_signed_out_stands_after_a_turn_runs(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.71: a turn that runs after a refusal takes away what Claude's status took from that
+    refusal, never what a look found itself: signed out (its own `auth status`), Claude still
+    says Sign-in needed."""
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        other = await worker(harness, runtime, "Other")
+        await until(lambda: harness.store.session(other)["status"] == "done", 30)
+        await refused(harness, runtime, INVALID_KEY)
+        refusing(None)
+        monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+        assert await picker(runtime) == agents.SIGN_IN  # Its look found it signed out.
+        await runtime.owner_send(other, "Reply with just: Amber")
+        await until(lambda: ("assistant", "Amber") in harness.kinds(other), 30)
+        await turn_over(runtime, other)
+        claude, _ = runtime.connection("claude")
+        assert claude.trouble == ""
+        assert status(runtime) == agents.SIGN_IN
     finally:
         await runtime.stop()
 
@@ -239,8 +317,9 @@ async def test_a_sign_in_from_settings_clears_a_refusal_of_its_key(
     try:
         await refused(harness, runtime, INVALID_KEY)
         assert status(runtime) == agents.SIGN_IN
+        page = page_of(runtime, monkeypatch)
         await signed_in_from_settings(runtime)
-        assert status(runtime) == agents.READY
+        assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
         stands = (agents.SIGN_IN, INVALID_KEY["result"]) if key_here else (agents.READY, "")
         assert await settings(runtime) == stands
     finally:

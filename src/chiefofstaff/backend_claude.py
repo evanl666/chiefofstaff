@@ -3886,6 +3886,9 @@ class ClaudeAgent:
         # account; and when that kind last changed (account_seen).
         self.account_read: tuple[float, str] = (float("-inf"), "")
         self.switched_at = float("-inf")
+        # Told when a turn's trouble is past on evidence Claude runs again, said at a time
+        # (Runtime.turn_trouble_past: its status said again at once); not by a restart.
+        self.on_trouble_past: Callable[[float], None] | None = None
         self.gate_failures: dict[str, str] = {}
         # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
@@ -4289,7 +4292,7 @@ class ClaudeAgent:
         begun after a turn's trouble was said is evidence Claude runs again, and that trouble
         is past; one begun before it, ended after (QA's RC7-2), is not."""
         if self.trouble and began > self.trouble_at:
-            self.trouble_past()
+            self.trouble_past(began)
 
     def signed_in_again(self):
         """The owner signed Claude in again from Chief of Staff (its sign-in done, seen signed
@@ -4297,7 +4300,7 @@ class ClaudeAgent:
         that said to sign in again), nor where the key its workers use is ANTHROPIC_API_KEY in
         Chief of Staff's own environment, which no sign-in changes."""
         if self.trouble_kind == "auth" and not os.environ.get("ANTHROPIC_API_KEY"):
-            self.trouble_past()
+            self.trouble_past(time.time())
 
     def account_seen(self, at: float, account: str):
         """Claude's sign-in as read at `at` (a start, a glance, a look, a sign-in), by Chief of
@@ -4311,11 +4314,18 @@ class ClaudeAgent:
             self.switched_at = at
         self.account_read = (at, account)
         if self.trouble and at > self.trouble_began and account != self.trouble_account:
-            self.trouble_past()
+            self.trouble_past(at)
 
-    def trouble_past(self):
+    def trouble_past(self, since: float | None = None):
+        """A turn's trouble past: on evidence Claude runs again said at `since` (turn_ran,
+        signed_in_again, account_seen), Chief of Staff is told (on_trouble_past); not on a
+        restart or a new build checked."""
+        had = bool(self.trouble)
         self.trouble, self.trouble_kind, self.trouble_account = "", "", ""
         self.trouble_at = self.trouble_began = float("-inf")
+        if had and since is not None and self.on_trouble_past:
+            with suppress(Exception):
+                self.on_trouble_past(since)
 
     def gate_failed(self, why: str, version: str, key: str):
         said = f"Chief of Staff's check of Claude Code {version} found that {why}."
