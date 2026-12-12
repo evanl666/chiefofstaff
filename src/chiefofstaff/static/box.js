@@ -212,6 +212,13 @@ export function settleSend(id, change) {
   renderItems();
   return record;
 }
+// Its request cut off by the page going away: no longer on its way from here, so the page back
+// from the browser's cache says it is not confirmed (CODE-REVIEW-1 #4: it stayed on its way for
+// good); a page reloaded says so anyway (an earlier page's).
+export function cutOff(id) {
+  flying.delete(id);
+  renderItems();
+}
 // The images a message took with it (this page only: put back with it while the page lasts).
 const images = new Map();
 export const imagesOfSend = (id) => images.get(id) || [];

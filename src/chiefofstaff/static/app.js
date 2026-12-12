@@ -17,7 +17,7 @@ import { watchFocus } from "./agentsetup.js";
 import { confirmSave, linkAlone, noteLink, offlineCandidate, openLink, showOpened, withCardBody } from "./share.js";
 import { isTeamView } from "./team.js";
 import { teamPlan, tellTeam, toldTeam } from "./teampage.js";
-import { boxOf, holdImages, lookUp, newId, recordSend, renderItems, settleSend, start as startSends, takeBox } from "./box.js";
+import { boxOf, cutOff, holdImages, lookUp, newId, recordSend, renderItems, settleSend, start as startSends, takeBox } from "./box.js";
 // Whether Other Copilot sessions are unfolded (kept with the setting on).
 const FOLD = "cos.section.external";
 function bindUi() {
@@ -143,10 +143,10 @@ function bindUi() {
       sent = await api(path, { method: "POST", body });
     } catch (error) {
       if (other) input.disabled = false;
-      // Cut off by the page going away (a reload): left on its way; the page back says it was not
-      // confirmed (and asks).
-      if (unloading && !error.answered) return;
       if (target) dropSending(id);
+      // Cut off by the page going away (a reload, the browser's cache): the page back says it was
+      // not confirmed (and asks), never refused.
+      if (unloading && !error.answered) return cutOff(id);
       if (error.fresh) {
         // Kept for its worker (its Copilot session can't be reopened): not to be sent twice.
         settleSend(id, null);
@@ -197,7 +197,7 @@ function bindUi() {
     try {
       told = await tellTeam(plan.id, text, plan.parts, id);
     } catch (error) {
-      if (unloading && !error.answered) return;
+      if (unloading && !error.answered) return cutOff(id);
       settleSend(id, refusedOrNot(error));
       toast(error.message, "error");
       return;
@@ -220,7 +220,7 @@ function bindUi() {
     try {
       opened = await openLink(text);
     } catch (error) {
-      if (unloading && !error.answered) return;
+      if (unloading && !error.answered) return cutOff(id);
       settleSend(id, refusedOrNot(error));
       noteLink(true);
       toast(error.message, "error");

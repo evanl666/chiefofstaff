@@ -21846,8 +21846,9 @@ async def round_box_fresh(runtime, browser, failures: list[str]):
 
 async def round_box_settled_ids(runtime, browser, failures: list[str]):
     """REVIEW-2 S1: a message deleted (here, by another tab) is never brought back by its late
-    answer; back from the browser's cache, a message of the page no longer on its way is Not
-    confirmed. (0.1.70 kept no such records.)"""
+    answer. Back from the browser's cache, a message whose request was cut off as the page went
+    is Not confirmed, its Sending… gone (CODE-REVIEW-1 #4: it was left on its way, for good);
+    one still on its way is, and settles. (0.1.70 kept no such records.)"""
     path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
     context, page, errors = await box_tab(browser)
     box = page.locator("#composer-input")
@@ -21860,24 +21861,43 @@ async def round_box_settled_ids(runtime, browser, failures: list[str]):
     await gate.refuse(REFUSAL, 0)
     await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
     seen = {"deleted": (deleted in await sends(page), (await box_shows(page))["items"])}
-    await box.fill("S1: on its way as the page went")
+    went = "S1: on its way as the page went"
+    await box.fill(went)
     await box.press("Enter")
     await gate.arrived(2)
-    copied = await page.evaluate(
-        """(id) => { const kept = JSON.parse(localStorage.getItem('cos.send.' + id));
-          const copy = { ...kept, id: 'b'.repeat(32) };
-          localStorage.setItem('cos.send.' + copy.id, JSON.stringify(copy));
-          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-          return JSON.parse(localStorage.getItem('cos.send.' + copy.id)).state; }""",
-        gate.bodies[1]["client_id"],
+    await box.fill("S1: still on its way when the page is back")
+    await box.press("Enter")
+    await gate.arrived(3)
+    cut, going = gate.bodies[1]["client_id"], gate.bodies[2]["client_id"]
+    # The page goes into the browser's cache, the first request cut off on its way, and is back.
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))"
     )
-    state = (await sends(page)).get(gate.bodies[1]["client_id"], {}).get("state")
-    seen["from the cache"] = (copied, state)
-    want = {"deleted": (False, []), "from the cache": ("unconfirmed", "sending")}
+    await gate.cut(1)
+    await page.wait_for_timeout(300)
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))"
+    )
+    await page.wait_for_timeout(300)
+    kept, shows = await sends(page), await box_shows(page)
+    bubble = page.locator("#timeline .msg.owner", has_text=went)
+    seen["back from the cache"] = (
+        kept.get(cut, {}).get("state"),
+        kept.get(going, {}).get("state"),
+        shows["items"],
+        await bubble.count(),
+    )
+    want = {
+        "deleted": (False, []),
+        "back from the cache": ("unconfirmed", "sending", [[UNCONFIRMED, went]], 0),
+    }
     assert seen == want, unlike(seen, want)
-    await gate.through(1)
-    await gone(page, gate.bodies[1])
-    await page.evaluate("localStorage.removeItem('cos.send.' + 'b'.repeat(32))")
+    await gate.through(2)
+    await gone(page, gate.bodies[2])
+    await (
+        page.locator("#composer-items .composer-item").get_by_role("button", name="Delete").click()
+    )
+    await expect(page.locator("#composer-items")).to_be_hidden()
     await gate.off()
     assert not errors, errors
     await context.close()
