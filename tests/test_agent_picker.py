@@ -1442,25 +1442,48 @@ def given(tmp_path, agent: str) -> list[str]:
 
 
 ASKED = "In one line: what did you fix?"
+# Seconds from the chat to its limit's reset: still ahead once its turn is refused and paused,
+# on CI too.
+RESET = 15
 
 
-async def chat_refused(harness, runtime, tmp_path, monkeypatch, agent: str, resets: int):
+async def let_go(runtime, worker: str):
+    """Its process let go of, as one quiet a while is (Workers.release_idle): its next message
+    starts a new one."""
+    deadline = time.monotonic() + 30
+    while runtime.states.is_live(worker):
+        if worker in await runtime.workers.release_idle(time.time() + 86400):
+            return
+        assert time.monotonic() < deadline, "its process let go of"
+        await asyncio.sleep(0.05)
+
+
+async def chat_refused(
+    harness, runtime, tmp_path, monkeypatch, agent: str, seconds: int | None = RESET
+):
     """A worker on `agent` that finished its task, and the owner's chat about it that its plan's
-    limit refuses, used up until `resets` (Codex: every turn meanwhile; Claude: a turn that says
-    so, in a process started then): once paused, its worker, task, and the chat's words."""
+    limit refuses, used up for `seconds` from then (Codex: every turn meanwhile; Claude: a turn
+    that says so, in a process started then; None: Claude's rate limit, no reset said, as on an
+    API key): once paused, its worker, task, the chat's words, and when its limit resets."""
     made = await spawn_on(harness, runtime, title="Fix it", instructions="Report done: Fixed.",
                           agent=agent)  # fmt: skip
     worker, task = made["session_id"], made["task_id"]
     await until(lambda: runtime.tasks.get(task)["status"] == "review", 30)
-    await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+    # Its turn over, not only its report made (its row says done from then): a turn that ends
+    # late, on a slow runner, took the chat in the process from before the limit, which never
+    # says it (macOS CI: "it didn't say for how long", nothing to go on at).
+    await until(lambda: not runtime.states[worker].busy and worker not in runtime.begun, 30)
+    # (Counted from here: a slow start eats none of it.)
+    resets = 0 if seconds is None else int(time.time()) + seconds
     asked = ASKED
     if agent == "codex":
         limit = {"minutes": 300, "resets_at": resets}
         (tmp_path / "fake" / "home" / "limit.json").write_text(json.dumps(limit))
     else:
-        info = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}
-        monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
-        await runtime.workers.release_idle(time.time() + 86400)  # (A new process for it.)
+        if resets:
+            info = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}
+            monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+        await let_go(runtime, worker)  # Its chat starts a process that says the limit.
         asked = f"Hit the usage limit. {ASKED}"
     await runtime.owner_send(worker, asked)
 
@@ -1469,11 +1492,7 @@ async def chat_refused(harness, runtime, tmp_path, monkeypatch, agent: str, rese
 
     await until(paused, 30)
     await until(lambda: harness.store.session(worker)["status"] != "working", 30)
-    return worker, task, asked
-
-
-# Seconds to its reset: still ahead once its turn is refused and paused, on CI too.
-RESET = 15
+    return worker, task, asked, resets
 
 
 def went_on_once(harness, runtime, tmp_path, agent: str, task: str, before: list[str]) -> str:
@@ -1498,12 +1517,11 @@ async def test_a_chat_its_agents_limit_refused_goes_on_by_itself_once_that_reset
     once, its task is back as it was, and Handled for you says the message went."""
     logging_agents(tmp_path, monkeypatch)
     monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
-    resets = int(time.time()) + RESET
     harness, runtime = await started(tmp_path)
     try:
         await saved(runtime, {agent: {"enabled": True}})
-        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
-                                                 agent, resets)  # fmt: skip
+        worker, task, asked, resets = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                         agent)  # fmt: skip
         name = agents.display(agent)
         line = f"{name}'s 5-hour limit is used up · resets {agents.reset_words(resets)}"
         assert f"Paused: {line}" in [m["text"] for m in harness.store.messages(worker)]
@@ -1534,12 +1552,11 @@ async def test_the_owners_message_after_a_refused_chat_goes_too_in_order(
     both reach its agent, in order, each once, and one Go on at the reset answers them."""
     logging_agents(tmp_path, monkeypatch)
     monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
-    resets = int(time.time()) + RESET
     harness, runtime = await started(tmp_path)
     try:
         await saved(runtime, {"codex": {"enabled": True}})
-        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
-                                                 "codex", resets)  # fmt: skip
+        worker, task, asked, resets = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                         "codex")  # fmt: skip
         later = "And which file did you change?"
         await runtime.owner_send(worker, later)
         await until(lambda: later in "".join(given(tmp_path, "codex")), 30)
@@ -1564,12 +1581,11 @@ async def test_a_message_claude_refuses_before_the_reset_comes_back_and_the_chat
     the reset, once."""
     logging_agents(tmp_path, monkeypatch)
     monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
-    resets = int(time.time()) + RESET
     harness, runtime = await started(tmp_path)
     try:
         await saved(runtime, {"claude": {"enabled": True}})
-        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
-                                                 "claude", resets)  # fmt: skip
+        worker, task, asked, resets = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                         "claude")  # fmt: skip
         before = given(tmp_path, "claude")
         later = "And which file did you change?"
         with pytest.raises(RuntimeError, match="Claude's 5-hour limit is used up"):
@@ -1589,12 +1605,11 @@ async def test_a_refused_chat_still_goes_on_once_after_a_restart_before_its_rese
     """Chief of Staff stopped, and started again, before the reset: it goes on then, once."""
     logging_agents(tmp_path, monkeypatch)
     monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
-    resets = int(time.time()) + RESET
     harness, runtime = await started(tmp_path)
     try:
         await saved(runtime, {"claude": {"enabled": True}})
-        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
-                                                 "claude", resets)  # fmt: skip
+        worker, task, asked, resets = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                         "claude")  # fmt: skip
         assert harness.store.get(f"goonat:{task}") == str(resets)
     finally:
         await runtime.stop()
@@ -1621,12 +1636,11 @@ async def test_a_refused_chat_the_owner_cancelled_does_not_go_on(
     nothing goes to its worker when its time comes."""
     logging_agents(tmp_path, monkeypatch)
     monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
-    resets = int(time.time()) + 3600
     harness, runtime = await started(tmp_path)
     try:
         await saved(runtime, {"codex": {"enabled": True}})
-        _worker, task, _ = await chat_refused(harness, runtime, tmp_path, monkeypatch, "codex",
-                                              resets)  # fmt: skip
+        _worker, task, _, _ = await chat_refused(harness, runtime, tmp_path, monkeypatch, "codex",
+                                                 3600)  # fmt: skip
         cancelled = await runtime.task_actions.cancel(task)
         assert cancelled["status"] == "review" and cancelled["result"] == "Fixed."
         assert cancelled["progress"] == "Follow-up cancelled (Cancelled by you.)"
@@ -1637,6 +1651,32 @@ async def test_a_refused_chat_the_owner_cancelled_does_not_go_on(
         await asyncio.sleep(0.3)
         assert given(tmp_path, "codex") == before, "nothing goes"
         assert runtime.tasks.get(task)["status"] == "review"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_chat_refused_with_no_reset_said_waits_for_go_on(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Refused for a rate limit that said no reset (an API key's, a passing throttle's; a plan's
+    limit says when, before its refusal): nothing to go on at, so it waits under Needs you for
+    Go on, as a paused task does, and is never lost: Go on answers it, once."""
+    logging_agents(tmp_path, monkeypatch)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        worker, task, asked, _ = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                    "claude", None)  # fmt: skip
+        line = "Claude is refusing requests for a rate limit; it didn't say for how long"
+        assert f"Paused: {line}" in [m["text"] for m in harness.store.messages(worker)]
+        view = runtime.task_actions.view(runtime.tasks.get(task))
+        assert (view["status"], view["stopped"]) == ("waiting", agents.PLAN_STOP)
+        assert (view["paused"]["resets_at"], view["paused"]["go_on_at"]) == (0, 0)
+        before = given(tmp_path, "claude")
+        await runtime.task_actions.follow_up(task, "Go on where you stopped.")
+        await until(lambda: len(given(tmp_path, "claude")) > len(before), 30)
+        await until(lambda: not runtime.states[worker].busy and worker not in runtime.begun, 30)
+        assert asked not in went_on_once(harness, runtime, tmp_path, "claude", task, before)
     finally:
         await runtime.stop()
 
