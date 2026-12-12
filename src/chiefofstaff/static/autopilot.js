@@ -8,6 +8,7 @@ import { HOME, noteView, ownChange, state } from "./state.js";
 import { select, setLayout } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions } from "./mention.js";
+import { renderItems } from "./box.js";
 
 export const RECORD = "autopilot-record";
 export const isRecordView = () => state.selected === RECORD;
@@ -238,6 +239,9 @@ export async function showRecord({ run = "", entry = "" } = {}) {
   delete actions.dataset.key;
   actions.replaceChildren();
   $("#composer").hidden = true;
+  // (No box here: nor the lines above one, another chat's, whose Put back filled Home's box out
+  // of sight: CODE-REVIEW-1 #6.)
+  renderItems();
   $("#session-title").textContent = "Autopilot record";
   $("#session-title").title = "";
   $("#session-meta").replaceChildren();

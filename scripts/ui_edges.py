@@ -22990,6 +22990,38 @@ async def round_box_team_grew(runtime, browser, failures: list[str]):
     log("a team page whose team grew: its box as it is; the other team's words above, to put back")
 
 
+async def round_box_record_view(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #6 (0.1.72's first cut): the Autopilot record (a view with no box) kept
+    showing the chat's messages not sent from before, and Put back there filled Home's box out
+    of sight. Shown with the box only."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("R6: refused, then the record opened")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    items = page.locator("#composer-items")
+    await expect(items.locator(".composer-item")).to_have_count(1)
+    await page.evaluate("import('/static/session.js').then((m) => m.select('autopilot-record'))")
+    await expect(page.locator("#session-title")).to_have_text("Autopilot record")
+    seen = {"in the record": await items.is_visible()}
+    await page.locator("#back-home").click()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    shows = await box_shows(page)
+    seen["Home again"] = (shows["words"], shows["items"])
+    want = {
+        "in the record": False,
+        "Home again": ("", [[f"Not sent — {REFUSAL}", "R6: refused, then the record opened"]]),
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("the Autopilot record shows no messages not sent; Home has them, its box as it was")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23003,6 +23035,7 @@ BOX_ROUNDS = (
     round_box_agent_popover,
     round_box_image_again,
     round_box_team_grew,
+    round_box_record_view,
 )  # fmt: skip
 
 
