@@ -1837,6 +1837,15 @@ async def test_a_command_still_its_turns_when_chief_of_staff_stops_it_has_no_exi
         session, turn = await opened(codex, tmp_path)
         await session.send("Run the shell command `sleep 30`. Then reply with just: slept")
         await until(lambda: "tool.execution_start" in turn.kinds())
+        # The fake lists a command once its process runs, a moment after it says it started
+        # (on a slow runner, after the stop: nothing to stop yet).
+        for _ in range(200):
+            listed = await codex.request(
+                "thread/backgroundTerminals/list", {"threadId": session.session_id}
+            )
+            if listed.get("data"):
+                break
+            await asyncio.sleep(0.05)
         assert await session.stop_background() == 1
         await turn.wait()
         (ended,) = turn.data("tool.execution_complete")
