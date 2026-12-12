@@ -766,7 +766,8 @@ export function emptyBox(chat) {
   return bare(boxOf(chat)) && !imagesOf(chat).length && !readingOf(chat) && !missingOf(chat) && !unsaved(chat);
 }
 // A message not sent (or not confirmed), put back in its empty box as it was, and its images,
-// if this page has them (not, it says how many were not kept).
+// if this page has them (not, it says how many were not kept). A box kept aside when its team
+// grew (box.js moveChat) comes back as it was, its To line too.
 function putBack(chat, record) {
   if (!emptyBox(chat)) return false;
   const team = record.kind === "team";
@@ -776,7 +777,7 @@ function putBack(chat, record) {
     agent: chat === HOME ? record.agent || null : null,
     agents: chat === HOME ? record.agents || [] : [],
     card: chat === HOME ? record.card || null : null,
-    team_to: team ? (record.team_sent || []).map((part) => part.id) : null,
+    team_to: record.kind === "kept" ? (record.team_to ?? null) : team ? (record.team_sent || []).map((part) => part.id) : null,
     images: record.images || 0,
   });
   setImages(chat, imagesOfSend(record.id));

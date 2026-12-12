@@ -22932,6 +22932,64 @@ async def round_box_image_again(runtime, browser, failures: list[str]):
     log("an image added again after a reload takes the place of the one not kept")
 
 
+async def round_box_team_grew(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #5 (0.1.72's first cut): a team page whose team grew into another (a part
+    bridging two groups: its id is the other's now) kept showing its words over the other
+    team's box, and the next key wrote them over that box's own. The page shows its box as it
+    is now; the other team's words wait above it, Not sent, to put back."""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    request = teams_scene.owner_request(runtime, "Box: T5 merge the two ledgers", minutes_ago=5)
+    _, alpha = await teams_scene.spawned(runtime, "T5 Alpha")
+    _, bravo = await teams_scene.spawned(runtime, "T5 Bravo", works_with=[alpha])
+    _, charlie = await teams_scene.spawned(runtime, "T5 Charlie")
+    _, delta = await teams_scene.spawned(runtime, "T5 Delta", works_with=[charlie])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+
+    def team_of(task: str) -> str:
+        return next(
+            t["id"]
+            for t in runtime.snapshot()["teams"]
+            if any(task in member["tasks"] for member in t["members"])
+        )
+
+    first, second = team_of(alpha), team_of(charlie)
+    assert first != second, (first, second)
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, first)
+    await box.fill("T5: written for Alpha and Bravo")
+    await open_team(page, second)
+    await box.fill("T5: written for Charlie and Delta")
+    # A part that works with Bravo and Delta: one team now, by the first one's id.
+    runtime.states[router].turn_request = request
+    await teams_scene.spawned(runtime, "T5 Echo", works_with=[bravo, delta])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    assert team_of(charlie) == first, (team_of(charlie), first)
+    await expect(page.locator("#composer-to")).to_contain_text("T5 Echo", timeout=15000)
+    shows = await box_shows(page)
+    seen = {"box": shows["words"], "items": shows["items"]}
+    await box.press("End")
+    await box.press_sequentially("!")
+    seen["kept"] = (await kept_box(page, f"team:{first}"))["words"]
+    want = {
+        "box": "T5: written for Charlie and Delta",
+        "items": [["Not sent — written before this team grew", "T5: written for Alpha and Bravo"]],
+        "kept": "T5: written for Charlie and Delta!",
+    }
+    assert seen == want, unlike(seen, want)
+    await box.fill("")
+    await put_back(page)
+    assert (await box_shows(page))["words"] == "T5: written for Alpha and Bravo"
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    assert not errors, errors
+    await context.close()
+    log("a team page whose team grew: its box as it is; the other team's words above, to put back")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -22944,6 +23002,7 @@ BOX_ROUNDS = (
     round_box_lost_agent, round_box_migration,
     round_box_agent_popover,
     round_box_image_again,
+    round_box_team_grew,
 )  # fmt: skip
 
 

@@ -12,7 +12,7 @@
 import { $, api, el, moreMenu, once, toast } from "./dom.js";
 import { clock, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
-import { redraft, select, setComposer, setLayout, showDraft } from "./session.js";
+import { redraft, renderBox, select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions } from "./mention.js";
 import { bare, boxOf, editBox, moveChat, sendsOf } from "./box.js";
@@ -118,6 +118,7 @@ export async function refreshTeam() {
     // What was written there, and what was not sent, go with it (REVIEW-2 S3).
     moveChat(was, TEAM + view.id);
     redraft(was, TEAM + view.id);
+    renderBox(TEAM + view.id);
   }
   // Since you looked: from the look before this visit (another tab's, too), kept while here.
   if (view.since === null) view.since = data.team.looked || "";

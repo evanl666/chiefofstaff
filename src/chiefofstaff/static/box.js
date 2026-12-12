@@ -147,11 +147,22 @@ export function takeBox(chat) {
   write(OLD_DRAFT + chat, null);
   return box;
 }
-// A team page's id when it grew (two groups made one): its box and messages go with it.
+// A team page's id when it grew (two groups made one): its box and messages go with it. Both
+// written (the grown team's in another page): never merged, and neither lost: the box goes on
+// as this page shows it, and what the grown team's had waits above it, Not sent, to put back
+// (CODE-REVIEW-1 #5: the page went on showing its words over the other box, and wrote them over
+// it at the next key).
 export function moveChat(from, to) {
   if (from === to) return;
   const box = boxOf(from);
-  if (bare(boxOf(to)) && !bare(box)) {
+  if (!bare(box)) {
+    const there = boxOf(to);
+    if (!bare(there)) {
+      keepSend({
+        v: 1, id: newId(), kind: "kept", chat: to, lookup: null, words: there.words, to: null, agent: null, agents: [], card: null,
+        team_to: there.team_to, team_sent: [], images: 0, state: "refused", reason: "written before this team grew", page: PAGE_ID, at: Date.now(),
+      });
+    }
     editBox(to, box);
     takeBox(from);
   }
