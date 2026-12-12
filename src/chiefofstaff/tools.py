@@ -3264,10 +3264,6 @@ class Tools:
             )
             if note:
                 prompt += "\n\n" + wrap("system", "context", note)
-            prompt += "".join(
-                "\n\n" + wrap("system", "context", text)
-                for text in self.settle_earlier(earlier, params.earlier)
-            )
             notice = f"New task “{title}” for the worker of “{worker_name}”" + self.new_because(
                 why_new
             )
@@ -3359,6 +3355,13 @@ class Tools:
         )
         steer = params.task in {"continue", "note"} and not unseen
         meta: dict[str, Any] = {"task_id": task["id"]} if task else {}
+        if params.task == "new" and earlier:
+            # What becomes of its running tasks: said as this reaches it (Delivery.as_given),
+            # never "report it first" of one it reported meanwhile (0.1.70 live D-1).
+            meta["earlier"] = {
+                "how": params.earlier,
+                "tasks": [{"id": t["id"], "title": t["title"]} for t in earlier],
+            }
         if params.task == "note" and steer and target["status"] == "working":
             # Into its turn on whatever it is at: what it says next is about that (Workers).
             meta["mid_turn"] = True
@@ -5387,7 +5390,7 @@ class Tools:
             if run and params.changed_code is not None:
                 # What it says it changed, held against its checkouts (see receipts.summarize).
                 self.store.set(f"saidchanged:{run['id']}", "1" if params.changed_code else "0")
-        settled = chat_news = said_again = again = False
+        settled = chat_news = said_again = again = duplicate = False
         if task:
             # It reports on it: whatever it says next (a question, say), it is not "stopped".
             if not answer:
@@ -5529,6 +5532,18 @@ class Tools:
                     caller, report=params.summary[:4000], status="idle" if others else "done"
                 )
                 chat_news = True
+            elif (
+                params.status == "done"
+                and task["status"] in {"review", "done"}
+                and not asked
+                and not changed
+                and " ".join(clip_report(shown).split()) == " ".join((task["result"] or "").split())
+            ):
+                # Its result reported again word for word, its work unchanged: the owner and
+                # the Router have it (0.1.70 live D-1: told in a task given meanwhile to report
+                # this one first, it reported it a second time: two lines on Home, two turns).
+                self.store.update_message_meta(reported["id"], {**meta, "told": True})
+                duplicate = True
             elif params.status == "done" and task["status"] == "done" and not asked and not changed:
                 # Accepted, or its PR merged: news about it does not reopen the review.
                 self.runtime.task_actions.remember_prs(task["id"], params.summary)
@@ -5629,6 +5644,14 @@ class Tools:
                 task = self.tasks.move(task["id"], "running", progress=params.summary[:6000])
             else:
                 task = self.tasks.update(task["id"], progress=params.summary[:6000])
+        if task and task["status"] != "running":
+            # A task given it meanwhile, in its queue still, may say to report this one first.
+            await self.delivery.retell(caller)
+        if duplicate and task:
+            return (
+                f"Task {task['id']} was reported already with this result, word for word: it is "
+                "not shown again, and the Router is not told. Go on with what you were given."
+            )
         if not answer:
             # An answer changes nothing: asked about its work, it returns to where it was.
             self.states[caller].resting = ""

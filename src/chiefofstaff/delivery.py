@@ -883,7 +883,7 @@ class Delivery:
             self.runtime.autopilot.origins.taken(worker, pending)
         # A restart's note goes before what it is about (Delivery.settle_cut).
         ordered = sorted(pending, key=lambda message: not message["meta"].get("restart"))
-        prompts = [self.runtime.told_prompt(message) for message in ordered]
+        prompts = [self.as_given(message) for message in ordered]
         if any(message["id"] in again for message in pending) and self.again_record(session_id).get(
             "others"
         ):
@@ -1215,6 +1215,29 @@ class Delivery:
                 finished = index + 1
         return received, finished
 
+    def as_given(self, message: dict) -> str:
+        """A message's words as it reaches its session now: for a worker's new task, with what
+        still holds of what becomes of the tasks it was at work on (earlier_notes)."""
+        holds, _ = self.earlier_notes(message)
+        return self.runtime.told_prompt(message) + "".join(as_context(text) for text in holds)
+
+    def earlier_notes(self, message: dict) -> tuple[list[str], list[str]]:
+        """What a worker's new task says of the tasks it was at work on (Tools.settle_earlier),
+        decided as it reaches the worker, not as it was given: the notes that hold, and those
+        that no longer do (one reported meanwhile is not to be reported first, nor gone back
+        to: 0.1.70 live D-1, told so, it reported it again)."""
+        earlier = message["meta"].get("earlier") or {}
+        how = earlier.get("how", "")
+        # Superseded ones are cancelled once it has the new task (maybe before it reaches it).
+        still = {"running", "cancelled"} if how == "superseded" else {"running"}
+        holds: list[str] = []
+        stale: list[str] = []
+        for task in earlier.get("tasks", []):
+            now = self.runtime.tasks.find(task["id"])
+            notes = self.runtime.toolset.settle_earlier([task], how)
+            (holds if now and now["status"] in still else stale).extend(notes)
+        return holds, stale
+
     def prompt_texts(self, message: dict) -> list[str]:
         """The words a message with a prompt reached its session in."""
         texts = (message["meta"]["prompt"], self.runtime.told_prompt(message))
@@ -1518,6 +1541,65 @@ class Delivery:
         self.runtime.add_message(session_id, "error", text)
         self.runtime.alert(text, session_id=session_id, needs_action=True)
 
+    async def retell(self, session_id: str) -> bool:
+        """A worker reported a task while a new task's message waits unread in its agent's
+        queue, worded as it was sent: "report that task first", or "go back to it" (0.1.70 live
+        D-1: it read that once its turn ended, and reported the task again: two lines on Home,
+        two Router turns). Taken back and sent again without that (earlier_notes). In its
+        report's call, before its turn can end and its agent take it up; only when that message
+        is all it was sent and has not read (a note steered into its turn would go twice).
+        Whether it was."""
+        state = self.states[session_id]
+        if not (state.unseen or state.sending.locked()):
+            return False
+        # Under the lock: a send under way as it reported is in its agent's queue by then.
+        async with state.sending:
+            session = self.states.handle(session_id)
+            sent = next(iter(state.unseen), "")
+            if (
+                session is None
+                or state.after_abort
+                or state.held
+                or len(state.unseen) != 1
+                or sent not in state.echo_wait
+            ):
+                return False
+            first, last, text, attachments, _ = state.echo_wait[sent]
+            told = text
+            for message in self.store.prompts(session_id, after=first - 1):
+                for note in self.earlier_notes(message)[1] if message["id"] <= last else []:
+                    told = told.replace(as_context(note), "", 1)
+            if told == text:
+                return False
+            taken = await take_queued(session)
+            if not taken:
+                return False  # Taken up already, or its agent cannot say: it reads it as sent.
+            if taken > 1:
+                logger.warning(
+                    "Took back %d messages queued for %s to send one.", taken, session_id
+                )
+            fresh = digest(told)
+            for entries in (
+                state.echo_wait,
+                state.echo_ids,
+                state.unseen,
+                state.unread,
+                state.unread_orders,
+            ):
+                rekey(entries, sent, fresh)
+            state.echo_wait[fresh] = (first, last, told, attachments, 0)
+            try:
+                if attachments:
+                    await session.send(told, mode="enqueue", attachments=attachments)
+                else:
+                    await session.send(told, mode="enqueue")
+            except Exception:
+                # Not shown, nor in its queue: the echo check sends it again (check_echo).
+                logger.warning("Could not send %s a message again.", session_id, exc_info=True)
+        logger.info("Sent %s a message again without what its report settled.", session_id)
+        self.check_echo_later(session_id, session, fresh)
+        return True
+
     async def take_back(self, session_id: str, session) -> bool:
         """Its turn ended with a command left running in the background (Events.held_idle):
         what it was sent while it worked waits in Copilot's queue until that command ends (a
@@ -1629,6 +1711,18 @@ class Delivery:
 
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+def as_context(text: str) -> str:
+    """A note that goes after a message's words, as Tools.message_session adds them."""
+    return "\n\n" + wrap("system", "context", text)
+
+
+def rekey(entries: dict, old: str, new: str):
+    """`old`'s entry under `new`, in its place."""
+    items = [(new if key == old else key, entry) for key, entry in entries.items()]
+    entries.clear()
+    entries.update(items)
 
 
 # How Claude Code's record says a turn was stopped before it ended.

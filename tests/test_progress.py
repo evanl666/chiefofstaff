@@ -27,8 +27,19 @@ from conftest import (
     task_of,
 )
 
+from chiefofstaff import events as events_module
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.models import DraftDecision, Settings
+from chiefofstaff.roles import WORKER
+from chiefofstaff.runtime import AgentConnection
+from chiefofstaff.scripted import (
+    CLAUDE_LIKE,
+    CODEX_LIKE,
+    AgentLikeBackend,
+    CallTool,
+    Say,
+    ScriptedBackend,
+)
 
 
 async def spawn(runtime, router, title, **extra):
@@ -4088,7 +4099,7 @@ async def test_a_new_task_says_what_becomes_of_the_running_one(harness):
     assert [t["title"] for t in runtime.tasks.for_session(worker)] == ["Write the spec"]
     finish = await new(worker, "Build it", earlier="finish")
     assert finish.result_type == "success", finish.text_result_for_llm
-    prompt = harness.store.messages(worker)[-1]["meta"]["prompt"]
+    prompt = harness.session(worker).sent[-1]  # Said as it is sent (Delivery.as_given).
     assert f"report task {spec['id']}" in prompt and "blocked or question" in prompt
     assert runtime.tasks.get(spec["id"])["status"] == "running"
 
@@ -4103,7 +4114,7 @@ async def test_a_new_task_says_what_becomes_of_the_running_one(harness):
     harness.session(worker).emit("assistant.turn_start")  # At work on it.
     await settle(runtime)
     await new(worker, "Then the docs", earlier="keep")
-    prompt = harness.store.messages(worker)[-1]["meta"]["prompt"]
+    prompt = harness.session(worker).sent[-1]
     assert f"Task {first['id']} “Fix login” stays open" in prompt
     assert runtime.tasks.get(first["id"])["status"] == "running"
     # Not taken up yet: the new one waits its turn (it is sent when this turn ends).
@@ -4113,6 +4124,176 @@ async def test_a_new_task_says_what_becomes_of_the_running_one(harness):
     harness.session(worker).emit("session.idle")
     await settle(runtime)
     assert runtime.task_actions.view(runtime.tasks.get(docs["id"]))["started"], "sent now"
+
+
+# A task message from the Router, as the scripted workers below read it: its title and task.
+GIVEN = re.compile(r'<message from="router" type="task" title="([^"]+)" task="(\w+)"')
+
+
+async def scripted(tmp_path, monkeypatch, brain) -> tuple[Harness, runtime_module.Runtime]:
+    """The product's ScriptedBackend, its turns' ends taken at once (as test_backends has it)."""
+    monkeypatch.setattr(events_module, "HELD_AFTER_IDLE", 0)
+    monkeypatch.setattr(events_module, "HELD_AFTER_TURN", 0)
+    monkeypatch.setattr(runtime_module, "PROCESS_CHECK", 0.02)
+    harness = Harness(tmp_path / "data", client=ScriptedBackend(brain))
+    return harness, await harness.connect()
+
+
+async def until(check):
+    for _ in range(1000):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never happened")
+
+
+def told_of(harness, worker: str, task_id: str) -> tuple[int, int]:
+    """How often a worker reported on a task, and how often the Router heard of it."""
+    reports = [
+        m
+        for m in harness.store.messages(worker)
+        if m["kind"] == "report" and m["meta"].get("task_id") == task_id
+    ]
+    heard = [
+        m
+        for m in harness.store.messages(harness.router_id)
+        if m["kind"] == "inbound" and m["meta"].get("task_id") == task_id
+    ]
+    return len(reports), len(heard)  # fmt: skip
+
+
+def copilot_queue(session):
+    """Copilot's queue (session.rpc.queue) on a scripted session: what it was sent while it
+    worked and has not started on, listed and taken back one item at a time."""
+
+    async def pending_items():
+        await asyncio.sleep(0)  # An RPC: others run meanwhile.
+        items = [SimpleNamespace(id=text, display_text=text) for text in session.inbox]
+        return SimpleNamespace(items=items, steering_messages=list(session.steering))
+
+    async def remove_at(request):
+        await asyncio.sleep(0)
+        removed = request.id in session.inbox
+        if removed:
+            session.inbox.remove(request.id)
+        return SimpleNamespace(removed=removed)
+
+    session.rpc = SimpleNamespace(
+        queue=SimpleNamespace(pending_items=pending_items, remove_at=remove_at)
+    )
+
+
+def on_agent(harness, name: str, brain):
+    """Workers made from now on run on a scripted agent's adapter (test_backends.on)."""
+    profile = {"codex-like": CODEX_LIKE, "claude-like": CLAUDE_LIKE}[name]
+    harness.runtime.agents[name] = AgentConnection(lambda: AgentLikeBackend(brain, profile))
+    create = harness.store.create_session
+
+    def creating(session_id, role, *args, **kwargs):
+        row = create(session_id, role, *args, **kwargs)
+        if role == WORKER:
+            harness.store.set(f"agent:{session_id}", name)
+        return row
+
+    harness.store.create_session = creating
+
+
+@pytest.mark.parametrize("agent", ["copilot", "codex-like", "claude-like"])
+@pytest.mark.parametrize("reported", [True, False])
+async def test_a_task_given_mid_turn_says_to_report_the_other_only_while_it_is_unreported(
+    tmp_path, monkeypatch, reported, agent
+):
+    """0.1.70 live D-1 (2 of 2): a task given to a worker mid-turn on another said "Before you
+    start this, report task X…", worded as it was given, and waited in its agent's queue. The
+    worker reported X as its turn ended, then read that and reported X again: two reports in its
+    chat, two lines on Home, two Router turns. It is said only while X is unreported: reported,
+    the message is taken back from its queue and sent again without it."""
+    held = asyncio.Event()
+    seen: dict[str, str] = {}
+
+    async def brain(session, prompt):
+        title, task = found.groups() if (found := GIVEN.search(prompt)) else ("", "")
+        seen[title] = prompt
+        if title == "Run the sleep":
+            await held.wait()  # Its long step (sleep 20): another task is given meanwhile.
+            if reported:
+                yield CallTool("report", {"status": "done", "summary": "Slept.", "task_id": task})
+            yield Say("Slept.")
+        elif title == "Count the boxes":
+            if first := re.search(r"report task (t[0-9a-f]+)", prompt):
+                yield CallTool("report", {"status": "done", "summary": "Slept.",
+                                          "task_id": first[1]})  # fmt: skip
+            yield CallTool("report", {"status": "done", "summary": "Twelve.", "task_id": task})
+            yield Say("Twelve.")
+        else:
+            yield Say("Noted.")
+
+    harness, runtime = await scripted(tmp_path, monkeypatch, brain)
+    try:
+        if agent != "copilot":
+            on_agent(harness, agent, brain)
+        router = harness.router_id
+        worker = await spawn(runtime, router, "Run the sleep")
+        sleep = runtime.tasks.current(worker)
+        await until(lambda: runtime.states[worker].echoes)  # At work on it.
+        if agent == "copilot":
+            copilot_queue(runtime.states.handle(worker))
+        given = await call_tool(runtime, "message_session", router, session_id=worker,
+                                task="new", title="Count the boxes", text="Count the boxes",
+                                why_new="test", earlier="finish")  # fmt: skip
+        assert given.result_type == "success", given.text_result_for_llm
+        boxes = runtime.tasks.current(worker)
+        held.set()
+        await until(lambda: runtime.tasks.get(boxes["id"])["status"] == "review")
+        await settle(runtime)
+        assert runtime.agent(worker) == agent
+        assert (f"report task {sleep['id']}" in seen["Count the boxes"]) is not reported
+        assert told_of(harness, worker, sleep["id"]) == (1, 1), "reported once, heard once"
+        assert runtime.tasks.get(sleep["id"])["status"] == "review"
+        assert told_of(harness, worker, boxes["id"]) == (1, 1)
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("again", ["Slept.", "Slept 20 s, then echoed again."])
+async def test_a_finished_task_reported_again_word_for_word_is_no_news(
+    tmp_path, monkeypatch, again
+):
+    """D-1's other half: a worker that reports a finished task's result again, word for word,
+    in a later turn (told to, or not) adds nothing: no second line on Home, no Router turn. One
+    that changes the result is a new result to review, as before."""
+    said: list[str] = []
+
+    async def brain(session, prompt):
+        title, task = found.groups() if (found := GIVEN.search(prompt)) else ("", "")
+        if title == "Run the sleep":
+            yield CallTool("report", {"status": "done", "summary": "Slept.", "task_id": task})
+        elif title == "Count the boxes":
+            sleep = runtime.tasks.for_session(session.session_id)[0]["id"]
+            answer = yield CallTool("report", {"status": "done", "summary": again,
+                                               "task_id": sleep})  # fmt: skip
+            said.append(answer)
+            yield CallTool("report", {"status": "done", "summary": "Twelve.", "task_id": task})
+        else:
+            yield Say("Noted.")
+
+    harness, runtime = await scripted(tmp_path, monkeypatch, brain)
+    try:
+        router = harness.router_id
+        worker = await spawn(runtime, router, "Run the sleep")
+        sleep = runtime.tasks.current(worker)
+        await until(lambda: runtime.tasks.get(sleep["id"])["status"] == "review")
+        await call_tool(runtime, "message_session", router, session_id=worker, task="new",
+                        title="Count the boxes", text="Count them", why_new="test")  # fmt: skip
+        boxes = runtime.tasks.current(worker)
+        await until(lambda: runtime.tasks.get(boxes["id"])["status"] == "review")
+        await settle(runtime)
+        same = again == "Slept."
+        assert told_of(harness, worker, sleep["id"]) == (2, 1 if same else 2)
+        assert runtime.tasks.get(sleep["id"])["result"] == again
+        assert ("reported already" in said[0]) is same, said
+    finally:
+        await runtime.stop()
 
 
 async def test_a_report_given_again_in_the_same_turn_amends_it_quietly(harness):
