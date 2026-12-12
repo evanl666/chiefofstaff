@@ -1416,6 +1416,231 @@ async def test_a_task_asked_to_go_on_at_its_reset_still_does_after_a_restart(
         await runtime.stop()
 
 
+def logging_agents(tmp_path, monkeypatch):
+    """What each stand-in is given is kept (given)."""
+    for name in ("codex", "claude"):
+        monkeypatch.setenv(f"FAKE_{name.upper()}_LOG", str(tmp_path / f"{name}-log.jsonl"))
+
+
+def given(tmp_path, agent: str) -> list[str]:
+    """The words of each message the stand-in `agent` was given, in order (Claude's: but the
+    probe a resumed process is sent first, stopped before its model sees it)."""
+    log = tmp_path / f"{agent}-log.jsonl"
+    lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def words(content) -> str:
+        if isinstance(content, str):
+            return content
+        return "\n".join(str(p.get("text") or "") for p in content or [] if isinstance(p, dict))
+
+    if agent == "codex":
+        turns = [e["params"] for e in lines if e.get("method") in {"turn/start", "turn/steer"}]
+        return [words(params.get("input")) for params in turns]
+    users = [e.get("message") or {} for e in lines if e.get("type") == "user"]
+    told = [words(message.get("content")) for message in users]
+    return [words for words in told if words != backend_claude.PROBE]
+
+
+ASKED = "In one line: what did you fix?"
+
+
+async def chat_refused(harness, runtime, tmp_path, monkeypatch, agent: str, resets: int):
+    """A worker on `agent` that finished its task, and the owner's chat about it that its plan's
+    limit refuses, used up until `resets` (Codex: every turn meanwhile; Claude: a turn that says
+    so, in a process started then): once paused, its worker, task, and the chat's words."""
+    made = await spawn_on(harness, runtime, title="Fix it", instructions="Report done: Fixed.",
+                          agent=agent)  # fmt: skip
+    worker, task = made["session_id"], made["task_id"]
+    await until(lambda: runtime.tasks.get(task)["status"] == "review", 30)
+    await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+    asked = ASKED
+    if agent == "codex":
+        limit = {"minutes": 300, "resets_at": resets}
+        (tmp_path / "fake" / "home" / "limit.json").write_text(json.dumps(limit))
+    else:
+        info = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}
+        monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+        await runtime.workers.release_idle(time.time() + 86400)  # (A new process for it.)
+        asked = f"Hit the usage limit. {ASKED}"
+    await runtime.owner_send(worker, asked)
+
+    def paused() -> bool:
+        return any(m["text"].startswith("Paused: ") for m in harness.store.messages(worker))
+
+    await until(paused, 30)
+    await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+    return worker, task, asked
+
+
+# Seconds to its reset: still ahead once its turn is refused and paused, on CI too.
+RESET = 15
+
+
+def went_on_once(harness, runtime, tmp_path, agent: str, task: str, before: list[str]) -> str:
+    """What its agent was given since `before`: one Go on, after its reset."""
+    since = given(tmp_path, agent)[len(before) :]
+    assert len(since) == 1, since
+    (went,) = since
+    assert "Go on where you stopped." in went, went
+    assert runtime.tasks.get(task)["status"] == "review", "back as it was"
+    assert harness.store.get(f"goonat:{task}") is None
+    return went
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+async def test_a_chat_its_agents_limit_refused_goes_on_by_itself_once_that_resets(
+    tmp_path, codex_installed, claude_on_path, monkeypatch, agent
+):
+    """The owner's (0.1.71; live M7 of 0.1.65): their chat with a worker about work it finished,
+    refused by its agent's plan limit, was never answered: a paused task goes on by itself at
+    the reset, a chat did not. It waits as a paused task does (its row says when it goes on),
+    and goes on at that reset, once, to that worker on that agent: its words reach the agent
+    once, its task is back as it was, and Handled for you says the message went."""
+    logging_agents(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + RESET
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {agent: {"enabled": True}})
+        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                 agent, resets)  # fmt: skip
+        name = agents.display(agent)
+        line = f"{name}'s 5-hour limit is used up · resets {agents.reset_words(resets)}"
+        assert f"Paused: {line}" in [m["text"] for m in harness.store.messages(worker)]
+        assert runtime.tasks.get(task)["status"] == "waiting", "it waits, as a paused task"
+        assert harness.store.get(f"stopped:{task}") == agents.PLAN_STOP
+        paused = runtime.task_actions.view(runtime.tasks.get(task))["paused"]
+        assert (paused["resets_at"], paused["go_on_at"]) == (resets, resets), paused
+        before = given(tmp_path, agent)
+        assert sum(asked in words for words in before) == 1
+        await until(lambda: len(given(tmp_path, agent)) > len(before), RESET + 30)
+        assert time.time() >= resets, "not before its reset"
+        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        assert asked not in went_on_once(harness, runtime, tmp_path, agent, task, before)
+        assert runtime.agent(worker) == agent
+        entry = runtime.handled.latest("resumed", task)
+        said = f"Your message about “Fix it” went to {name} once its limit reset"
+        assert entry and entry["text"] == said, entry
+        await asyncio.sleep(0.3)
+        assert len(given(tmp_path, agent)) == len(before) + 1, "once"
+    finally:
+        await runtime.stop()
+
+
+async def test_the_owners_message_after_a_refused_chat_goes_too_in_order(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Another message the owner sends it before the reset (Codex takes it, and refuses it too):
+    both reach its agent, in order, each once, and one Go on at the reset answers them."""
+    logging_agents(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + RESET
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                 "codex", resets)  # fmt: skip
+        later = "And which file did you change?"
+        await runtime.owner_send(worker, later)
+        await until(lambda: later in "".join(given(tmp_path, "codex")), 30)
+        await until(lambda: harness.store.get(f"goonat:{task}") == str(resets), 30)
+        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        before = given(tmp_path, "codex")
+        mine = [words for words in before if asked in words or later in words]
+        assert len(mine) == 2 and asked in mine[0] and later in mine[1], mine
+        await until(lambda: len(given(tmp_path, "codex")) > len(before), RESET + 30)
+        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        went = went_on_once(harness, runtime, tmp_path, "codex", task, before)
+        assert asked not in went and later not in went, "each once"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_message_claude_refuses_before_the_reset_comes_back_and_the_chat_still_goes(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Claude, its limit known once it refused the chat, refuses another message at once (its
+    words back in the box, as for any of its workers until the reset): the chat still goes at
+    the reset, once."""
+    logging_agents(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + RESET
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                 "claude", resets)  # fmt: skip
+        before = given(tmp_path, "claude")
+        later = "And which file did you change?"
+        with pytest.raises(RuntimeError, match="Claude's 5-hour limit is used up"):
+            await runtime.owner_send(worker, later)
+        assert harness.store.get(f"goonat:{task}") == str(resets), "it still goes then"
+        await until(lambda: len(given(tmp_path, "claude")) > len(before), RESET + 30)
+        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        went = went_on_once(harness, runtime, tmp_path, "claude", task, before)
+        assert asked not in went and later not in went
+    finally:
+        await runtime.stop()
+
+
+async def test_a_refused_chat_still_goes_on_once_after_a_restart_before_its_reset(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Chief of Staff stopped, and started again, before the reset: it goes on then, once."""
+    logging_agents(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + RESET
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        worker, task, asked = await chat_refused(harness, runtime, tmp_path, monkeypatch,
+                                                 "claude", resets)  # fmt: skip
+        assert harness.store.get(f"goonat:{task}") == str(resets)
+    finally:
+        await runtime.stop()
+    assert time.time() < resets, "(stopped before its reset)"
+    before = given(tmp_path, "claude")
+    again = Harness(tmp_path / "data")
+    runtime = await again.connect()
+    try:
+        runtime.task_actions.arm_scheduled()  # (As its start does.)
+        await until(lambda: len(given(tmp_path, "claude")) > len(before), RESET + 30)
+        assert time.time() >= resets, "not before its reset"
+        await until(lambda: again.store.session(worker)["status"] != "working", 30)
+        assert asked not in went_on_once(again, runtime, tmp_path, "claude", task, before)
+        await asyncio.sleep(0.3)
+        assert len(given(tmp_path, "claude")) == len(before) + 1, "once"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_refused_chat_the_owner_cancelled_does_not_go_on(
+    tmp_path, codex_installed, monkeypatch
+):
+    """Cancelled before its reset: it is over (the task's result stands, as for a follow-up), and
+    nothing goes to its worker when its time comes."""
+    logging_agents(tmp_path, monkeypatch)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + 3600
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"codex": {"enabled": True}})
+        _worker, task, _ = await chat_refused(harness, runtime, tmp_path, monkeypatch, "codex",
+                                              resets)  # fmt: skip
+        cancelled = await runtime.task_actions.cancel(task)
+        assert cancelled["status"] == "review" and cancelled["result"] == "Fixed."
+        assert cancelled["progress"] == "Follow-up cancelled (Cancelled by you.)"
+        before = given(tmp_path, "codex")
+        harness.store.set(f"goonat:{task}", str(int(time.time())))  # Its time come.
+        runtime.task_actions.arm_scheduled()
+        await until(lambda: harness.store.get(f"goonat:{task}") is None, 30)
+        await asyncio.sleep(0.3)
+        assert given(tmp_path, "codex") == before, "nothing goes"
+        assert runtime.tasks.get(task)["status"] == "review"
+    finally:
+        await runtime.stop()
+
+
 async def test_a_rate_limit_with_an_api_key_pauses_a_claude_worker_and_is_not_retried(
     tmp_path, claude_on_path
 ):

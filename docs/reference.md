@@ -2217,11 +2217,14 @@ opens the worker it went to.
   "Codex continues at 2:00 PM · 5-hour limit" when it goes on by itself then, "Claude can go on
   tomorrow at 11:11 AM · weekly limit" when it waits for you. Where the agent said when, it goes on by itself then, once
   (under *Monitoring* until then; a limit not reset after all is waited for again), unless you or
-  another worker told it something since, and is listed under *Handled for you*. *Continue with
-  Copilot* moves it now; *Go on now* is in its **⋯**. Where the agent didn't say when, it waits
-  under *Needs you* for *Go on* or *Continue with*. Until the reset, the `@` list and chips say so;
-  work you still name that agent for is saved with its card and starts there by itself after the
-  reset. Nothing switches agents by itself.
+  another worker told it something since, and is listed under *Handled for you*. A message of
+  yours about work a worker finished that its limit refused goes the same way: at the reset the
+  worker answers it, once, and its task is back as it was ("Your message about “Fix it” went to
+  Codex once its limit reset"); *Cancel* on its card keeps it from going, its result standing.
+  *Continue with Copilot* moves it now; *Go on now* is in its **⋯**. Where the agent didn't say
+  when, it waits under *Needs you* for *Go on* or *Continue with*. Until the reset, the `@` list
+  and chips say so; work you still name that agent for is saved with its card and starts there
+  by itself after the reset. Nothing switches agents by itself.
 
 ### Chief of Staff's own sessions on another agent
 
