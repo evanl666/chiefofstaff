@@ -1506,6 +1506,17 @@ def went_on_once(harness, runtime, tmp_path, agent: str, task: str, before: list
     return went
 
 
+async def said_it_went(harness, runtime, worker: str, task: str, agent: str):
+    """Handled for you says the chat went, then the turn its Go on began is over. That line comes
+    once the Go on's send returns (TaskActions.going_on_at), on a slow runner after its agent has
+    it, the worker's row still idle until then (macOS CI: no line yet)."""
+    await until(lambda: runtime.handled.latest("resumed", task) is not None, 30)
+    entry = runtime.handled.latest("resumed", task)
+    said = f"Your message about “Fix it” went to {agents.display(agent)} once its limit reset"
+    assert entry["text"] == said, entry
+    await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+
+
 @pytest.mark.parametrize("agent", ["codex", "claude"])
 async def test_a_chat_its_agents_limit_refused_goes_on_by_itself_once_that_resets(
     tmp_path, codex_installed, claude_on_path, monkeypatch, agent
@@ -1533,12 +1544,9 @@ async def test_a_chat_its_agents_limit_refused_goes_on_by_itself_once_that_reset
         assert sum(asked in words for words in before) == 1
         await until(lambda: len(given(tmp_path, agent)) > len(before), RESET + 30)
         assert time.time() >= resets, "not before its reset"
-        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        await said_it_went(harness, runtime, worker, task, agent)
         assert asked not in went_on_once(harness, runtime, tmp_path, agent, task, before)
         assert runtime.agent(worker) == agent
-        entry = runtime.handled.latest("resumed", task)
-        said = f"Your message about “Fix it” went to {name} once its limit reset"
-        assert entry and entry["text"] == said, entry
         await asyncio.sleep(0.3)
         assert len(given(tmp_path, agent)) == len(before) + 1, "once"
     finally:
@@ -1566,7 +1574,7 @@ async def test_the_owners_message_after_a_refused_chat_goes_too_in_order(
         mine = [words for words in before if asked in words or later in words]
         assert len(mine) == 2 and asked in mine[0] and later in mine[1], mine
         await until(lambda: len(given(tmp_path, "codex")) > len(before), RESET + 30)
-        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        await said_it_went(harness, runtime, worker, task, "codex")
         went = went_on_once(harness, runtime, tmp_path, "codex", task, before)
         assert asked not in went and later not in went, "each once"
     finally:
@@ -1592,7 +1600,7 @@ async def test_a_message_claude_refuses_before_the_reset_comes_back_and_the_chat
             await runtime.owner_send(worker, later)
         assert harness.store.get(f"goonat:{task}") == str(resets), "it still goes then"
         await until(lambda: len(given(tmp_path, "claude")) > len(before), RESET + 30)
-        await until(lambda: harness.store.session(worker)["status"] != "working", 30)
+        await said_it_went(harness, runtime, worker, task, "claude")
         went = went_on_once(harness, runtime, tmp_path, "claude", task, before)
         assert asked not in went and later not in went
     finally:
@@ -1621,7 +1629,7 @@ async def test_a_refused_chat_still_goes_on_once_after_a_restart_before_its_rese
         runtime.task_actions.arm_scheduled()  # (As its start does.)
         await until(lambda: len(given(tmp_path, "claude")) > len(before), RESET + 30)
         assert time.time() >= resets, "not before its reset"
-        await until(lambda: again.store.session(worker)["status"] != "working", 30)
+        await said_it_went(again, runtime, worker, task, "claude")
         assert asked not in went_on_once(again, runtime, tmp_path, "claude", task, before)
         await asyncio.sleep(0.3)
         assert len(given(tmp_path, "claude")) == len(before) + 1, "once"
