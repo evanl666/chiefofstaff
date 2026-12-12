@@ -1412,12 +1412,14 @@ def signed_in(mode: str):
 
 def approved() -> str:
     """What the owner's browser said of a sign-in waited for: "" while they have not."""
-    approve = HOME / "approve"
+    approve, parent = HOME / "approve", os.getppid()
     while True:
         if approve.exists():
             said = approve.read_text().strip() or "ok"
             approve.unlink(missing_ok=True)
             return said
+        if os.getppid() != parent:
+            sys.exit(1)  # Whoever started it is gone (a test that ended): so is it.
         time.sleep(0.05)
 
 

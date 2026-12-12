@@ -1820,8 +1820,10 @@ def auth(argv: list[str]):
         given = sys.stdin.readline().strip()
         said = "ok" if given == code else "Invalid code"
     else:
-        approve = config / "approve"
+        approve, parent = config / "approve", os.getppid()
         while not approve.exists():
+            if os.getppid() != parent:
+                sys.exit(1)  # Whoever started it is gone (a test that ended): so is it.
             time.sleep(0.05)
         said = approve.read_text().strip() or "ok"
         approve.unlink(missing_ok=True)

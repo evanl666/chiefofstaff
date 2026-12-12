@@ -1064,10 +1064,14 @@ class Setups:
 
     async def stop(self):
         """Chief of Staff stops: each run still going ends with it (its process group), as
-        Cancel does; none is left waiting (a sign-in on its local port, say)."""
+        Cancel does, and so does the process of one over but not ended yet (a sign-in done by a
+        look, its login given END_SECONDS to end by itself: watch, whose wait stops with Chief
+        of Staff). None is left waiting (a sign-in on its local port, say)."""
         for run in list(self.runs.values()):
-            if run.state == "running":
+            running = run.state == "running"
+            if running:
                 run.finish("cancelled")
+            if running or (run.process is not None and run.process.returncode is None):
                 with contextlib.suppress(Exception):
                     await run.end()
 
@@ -1076,7 +1080,9 @@ class Setups:
         it so, its backend runs (started signed in) with no look since, or a turn of it was
         refused for its sign-in or billing. Claude Code keeps its old sign-in while `claude
         auth login` waits, so a look finds it signed in at once (QA's 0.1.71 RC1-2): such a run
-        ends as its login does. (Codex's login signs it out first: looked at as before.)"""
+        ends as its login does: a real Claude Code's, with expired credentials on disk, waited
+        for the owner's approval and ended by itself after it (the owner's check, 2026-12-12).
+        (Codex's login signs it out first: looked at as before.)"""
         if name != "claude":
             return False
         seen = self.runtime.glanced.get(name, (0.0, None))[1]

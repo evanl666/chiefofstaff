@@ -16,8 +16,10 @@ too."""
 import asyncio
 import json
 import os
+import signal
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -25,7 +27,7 @@ from conftest import Harness
 from test_claude_workers import PASSED, spawn_on
 from test_roles import saved, until
 
-from chiefofstaff import agents, backend_claude
+from chiefofstaff import agents, agentsetup, backend_claude
 from chiefofstaff.roles import WORKER
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Claude workers need macOS/Linux")
@@ -129,6 +131,22 @@ async def signed_in_from_settings(runtime):
     assert runtime.setups.view()["claude"]["state"] == "done"
 
 
+async def stopped(runtime):
+    """Chief of Staff stopped, and any sign-in's login a test began ended with it, whatever the
+    test came to: one that failed before its owner approved left `claude auth login` waiting
+    for hours (QA's RC1-2 case, on code without its fix)."""
+    for run in list(runtime.setups.runs.values()):
+        if run.process is not None and run.process.returncode is None:
+            with suppress(Exception):
+                await run.end()
+    await runtime.stop()
+
+
+def ended(process) -> bool:
+    """Whether a process Chief of Staff started has ended (its exit seen)."""
+    return process is None or process.returncode is not None
+
+
 def page_of(runtime, monkeypatch) -> dict[str, str]:
     """A page open on Chief of Staff (the @ list reads its state's statuses): Claude's status as
     its state last said it, read again at each "state" event."""
@@ -173,7 +191,7 @@ async def test_a_look_never_clears_what_a_turn_said(
         assert await settings(runtime) == (then, said["result"])
         assert status(runtime) == then
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_refusal_in_words_of_no_key_nor_billing_is_not_kept(
@@ -188,7 +206,7 @@ async def test_a_refusal_in_words_of_no_key_nor_billing_is_not_kept(
         assert await settings(runtime) == (agents.READY, "")
         assert await picker(runtime) == agents.READY
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_sign_in_from_settings_leaves_what_a_turn_said_of_billing(
@@ -209,7 +227,7 @@ async def test_a_sign_in_from_settings_leaves_what_a_turn_said_of_billing(
         assert status(runtime) == agents.READY
         assert await settings(runtime) == (agents.SIGN_IN, NO_FUNDS["result"])
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 @pytest.mark.parametrize(
@@ -243,7 +261,7 @@ async def test_a_turn_that_runs_after_a_refusal_clears_it(
         assert await settings(runtime) == (agents.READY, "")
         assert await picker(runtime) == agents.READY
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_turn_begun_before_a_refusal_leaves_claudes_status_as_it_was(
@@ -264,7 +282,7 @@ async def test_a_turn_begun_before_a_refusal_leaves_claudes_status_as_it_was(
         claude.turn_ran(time.time())
         assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_glance_that_found_claude_signed_out_stands_after_a_turn_runs(
@@ -288,7 +306,7 @@ async def test_a_glance_that_found_claude_signed_out_stands_after_a_turn_runs(
         assert claude.trouble == ""
         assert status(runtime) == agents.SIGN_IN
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 def test_only_a_turn_begun_after_a_refusal_says_claude_runs_again():
@@ -324,7 +342,7 @@ async def test_a_sign_in_from_settings_clears_a_refusal_of_its_key(
         stands = (agents.SIGN_IN, INVALID_KEY["result"]) if key_here else (agents.READY, "")
         assert await settings(runtime) == stands
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_look_while_the_turn_that_runs_again_runs_goes_with_its_trouble(
@@ -352,7 +370,7 @@ async def test_a_look_while_the_turn_that_runs_again_runs_goes_with_its_trouble(
         await turn_over(runtime, other)
         assert (status(runtime), page["claude"]) == (agents.READY, agents.READY)
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_sign_in_again_waits_for_the_owner_in_the_browser(
@@ -362,7 +380,9 @@ async def test_a_sign_in_again_waits_for_the_owner_in_the_browser(
     (`auth status` is local), and the owner signed in again from Settings, slower than a look's
     1.5 s: that look found the old sign-in and ended the run done, its login was stopped 10 s
     later, and the refusal stood. A sign-in again ends as its login does: under way until the
-    owner approves, then done, the refusal past."""
+    owner approves, then done, the refusal past. On a real Claude Code (the owner's check,
+    2026-12-12, its expired credentials on disk), `claude auth login` opened the browser, waited
+    for the approval, and exited by itself after it, as this stand-in does."""
     harness, runtime = await on_a_key(tmp_path, monkeypatch)
     try:
         await refused(harness, runtime, INVALID_KEY)
@@ -376,7 +396,7 @@ async def test_a_sign_in_again_waits_for_the_owner_in_the_browser(
         assert runtime.setups.view()["claude"]["state"] == "done"
         assert await settings(runtime) == (agents.READY, "")
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_failed_sign_in_again_leaves_the_refusal(tmp_path, claude_on_path, monkeypatch):
@@ -396,7 +416,7 @@ async def test_a_failed_sign_in_again_leaves_the_refusal(tmp_path, claude_on_pat
         assert status(runtime) == agents.SIGN_IN
         assert await settings(runtime) == (agents.SIGN_IN, INVALID_KEY["result"])
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_first_sign_in_is_done_once_claude_says_it_is_signed_in(
@@ -417,9 +437,62 @@ async def test_a_first_sign_in_is_done_once_claude_says_it_is_signed_in(
         assert not approve.exists() and status(runtime) == agents.READY
         approve.write_text("ok")  # (Its login, waiting all along, ends.)
         login = runtime.setups.runs["claude"].process
-        await until(lambda: login is None or login.returncode is not None, 30)
+        await until(lambda: ended(login), 30)
     finally:
+        await stopped(runtime)
+
+
+@pytest.mark.parametrize("over", [True, False], ids=["done-by-a-look", "under-way"])
+async def test_chief_of_staff_stopping_ends_a_sign_ins_login(
+    tmp_path, claude_on_path, monkeypatch, over
+):
+    """A sign-in's login never outlives Chief of Staff: one under way (a sign-in again, waiting
+    for the owner), or one whose run a look already said done (a first sign-in), its login still
+    waiting for an approval that won't come, given END_SECONDS to end by itself (0.1.71's tests
+    left stand-in `claude auth login`s running for hours)."""
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    login, stopping = None, False
+    try:
+        if over:
+            monkeypatch.setenv("FAKE_CLAUDE_SIGNED_OUT", "1")
+            assert await picker(runtime) == agents.SIGN_IN
+        else:
+            await refused(harness, runtime, INVALID_KEY)
+        await runtime.setups.sign_in("claude", "console")
+        await until(lambda: runtime.setups.view()["claude"].get("url"), 30)
+        login = runtime.setups.runs["claude"].process
+        if over:
+            monkeypatch.delenv("FAKE_CLAUDE_SIGNED_OUT")
+            await until(lambda: runtime.setups.view()["claude"]["state"] == "done", 30)
+        assert not ended(login), "its login waits for the owner"
+        stopping = True
         await runtime.stop()
+        await until(lambda: ended(login), 10)
+    finally:
+        if login is not None and not ended(login):
+            with suppress(ProcessLookupError):
+                os.killpg(login.pid, signal.SIGKILL)  # (Never left behind, however it went.)
+        if not stopping:
+            await stopped(runtime)
+
+
+async def test_a_sign_in_that_takes_too_long_ends_its_login(tmp_path, claude_on_path, monkeypatch):
+    """A sign-in again the owner never finishes fails, as taking too long, clearing nothing, and
+    its login, still waiting, is ended rather than left behind."""
+    monkeypatch.setattr(agentsetup, "RUN_SECONDS", 0.5)
+    monkeypatch.setattr(agentsetup, "POLL_SECONDS", 0.1)
+    monkeypatch.setattr(agentsetup, "END_SECONDS", 0.5)
+    harness, runtime = await on_a_key(tmp_path, monkeypatch)
+    try:
+        await refused(harness, runtime, INVALID_KEY)
+        await runtime.setups.sign_in("claude", "console")
+        login = runtime.setups.runs["claude"].process
+        await until(lambda: runtime.setups.view()["claude"]["state"] != "running", 30)
+        assert runtime.setups.view()["claude"].get("error") == "It took too long: try again."
+        await until(lambda: ended(login), 10)
+        assert await settings(runtime) == (agents.SIGN_IN, INVALID_KEY["result"])
+    finally:
+        await stopped(runtime)
 
 
 @pytest.mark.parametrize("said", [NO_CREDIT, INVALID_KEY], ids=["no-credit", "invalid-key"])
@@ -439,7 +512,7 @@ async def test_another_kind_of_account_seen_clears_a_refusal(
         assert await picker(runtime) == agents.READY
         assert await settings(runtime) == (agents.READY, "")
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_next_look(
@@ -463,7 +536,7 @@ async def test_a_key_refused_late_after_another_account_was_seen_goes_with_the_n
         assert await picker(runtime) == agents.READY
         assert runtime.agent_status("claude")["pays"] == "Uses your Claude plan"
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_work_saved_for_a_sign_in_goes_once_signed_in_as_settings_says_a_turns_trouble(
@@ -502,7 +575,7 @@ async def test_work_saved_for_a_sign_in_goes_once_signed_in_as_settings_says_a_t
         (made,) = started()
         await until(lambda: harness.store.session(made["id"])["status"] == "done", 30)
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 @pytest.mark.parametrize("returns", ["older-first", "newer-first"])
@@ -538,7 +611,7 @@ async def test_a_failed_start_and_a_look_say_claudes_status_as_they_return(
         if then == agents.READY:
             assert runtime.agent_status("claude")["pays"] == "Uses your Anthropic API key"
     finally:
-        await runtime.stop()
+        await stopped(runtime)
 
 
 async def test_a_look_that_found_claude_signed_out_stands_until_a_newer_one_returns(
@@ -571,4 +644,4 @@ async def test_a_look_that_found_claude_signed_out_stands_until_a_newer_one_retu
         assert status(runtime) == agents.READY
         assert runtime.agent_status("claude")["pays"] == "Uses your Anthropic API key"
     finally:
-        await runtime.stop()
+        await stopped(runtime)
