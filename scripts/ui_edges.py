@@ -23412,6 +23412,181 @@ async def round_box_agent_names(runtime, browser, failures: list[str]):
     log("a message's line names its agents as its chip did (QA HC1-6)")
 
 
+async def frozen(context, page):
+    """The tab's JavaScript stopped, as a frozen or suspended tab's is (Chrome's freezing,
+    Safari's suspension): paused in the debugger, no timers; its requests go on."""
+    cdp = await context.new_cdp_session(page)
+    await cdp.send("Debugger.enable")
+    await cdp.send("Debugger.pause")
+    return cdp
+
+
+async def silent_for(page, sender: str, seconds: int):
+    """The sender page's word that it is open, `seconds` old: what that long frozen leaves."""
+    await page.evaluate(
+        "([id, ms]) => localStorage.setItem('cos.alive.' + id, String(Date.now() - ms))",
+        [sender, seconds * 1000],
+    )
+    await page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+
+async def frozen_sender(runtime, browser, tag: str):
+    """Tab A's message on its way, held before the server; A frozen; tab B open beside it."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, a, errors = await box_tab(browser)
+    _, b, _ = await box_tab(browser, context, errors)
+    gate = await Gate(a, f"**{path}").on()
+    words = f"{tag}: on its way while its tab is frozen"
+    await a.locator("#composer-input").fill(words)
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    sender = (await sends(b))[sent_id]["page"]
+    cdp = await frozen(context, a)
+    return context, a, b, errors, gate, cdp, words, sent_id, sender
+
+
+async def round_box_sender_frozen(runtime, browser, failures: list[str]):
+    """QA HC2-1 (f8d458e5): a tab frozen three minutes and more with its message on its way (its
+    JavaScript stopped: a frozen or suspended tab) is silent, not gone. A tab opening then wrote
+    that message Not confirmed for good, in every tab, the sender's own included. Silent, it is
+    shown Not confirmed in the other tabs, for as long as it is silent, and stays on its way: its
+    tab, thawed, settles it as ever. (Its copy put back says it may arrive twice.)"""
+    router = runtime.store.get("router_id")
+    context, a, b, errors, gate, cdp, words, sent_id, sender = await frozen_sender(
+        runtime, browser, "FZ"
+    )
+    line = "#composer-items .composer-item"
+    seen = {}
+    await silent_for(b, sender, 190)
+    await expect(b.locator(line)).to_have_count(1, timeout=10000)  # (A page waits 2 s first.)
+    seen["B, three minutes"] = (await box_shows(b))["items"]
+    await silent_for(b, sender, 120)
+    seen["B, A heard from since"] = (await box_shows(b))["items"]
+    await silent_for(b, sender, 190)
+    seen["its copy"] = await b.locator('#composer-items [data-act="put"]').get_attribute("title")
+    _, c, _ = await box_tab(browser, context, errors)
+    seen["kept, C open"] = (await sends(c))[sent_id]["state"]
+    await expect(c.locator(line)).to_have_count(1, timeout=10000)
+    seen["C, after its wait"] = (await box_shows(c))["items"]
+    await cdp.send("Debugger.resume")
+    await a.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["A, thawed"] = (await box_shows(a))["items"]
+    await gate.through(0)
+    await gone(a, gate.bodies[0])
+    for page in (a, b, c):
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["after its 200"] = [(await box_shows(page))["items"] for page in (a, b, c)]
+    seen["rows"] = len(
+        [m for m in runtime.store.messages(router) if m["kind"] == "owner" and m["text"] == words]
+    )
+    want = {
+        "B, three minutes": [[UNCONFIRMED, words]],
+        "B, A heard from since": [],
+        "its copy": "A copy goes in the box: sent, it is a new message, and may arrive twice",
+        "kept, C open": "sending",
+        "C, after its wait": [[UNCONFIRMED, words]],
+        "A, thawed": [],
+        "after its 200": [[], [], []],
+        "rows": 1,
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a frozen tab's message: Not confirmed elsewhere while it is silent, still on its way")
+
+
+async def round_box_sender_frozen_refused(runtime, browser, failures: list[str]):
+    """QA HC2-1 (f8d458e5), deleted then refused: Delete on a silent tab's message removed it, and
+    its refusal once the tab thawed was dropped (no Not sent anywhere, a toast in the frozen tab
+    alone). Deleted while its tab is silent, it is hidden in every tab and kept: refused, it is
+    Not sent in every tab."""
+    context, a, b, errors, gate, cdp, words, sent_id, sender = await frozen_sender(
+        runtime, browser, "FR"
+    )
+    await silent_for(b, sender, 190)
+    line = b.locator("#composer-items .composer-item").filter(has_text=words)
+    await expect(line).to_have_count(1, timeout=10000)
+    delete = line.get_by_role("button", name="Delete")
+    seen = {"its Delete": await delete.get_attribute("title")}
+    await delete.click()
+    seen["B, deleted"] = (await box_shows(b))["items"]
+    _, c, _ = await box_tab(browser, context, errors)
+    seen["kept, C open"] = (await sends(c)).get(sent_id, {}).get("state")
+    await c.wait_for_timeout(3000)  # (A page opened waits 2 s before judging.)
+    await c.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["C, after its wait"] = (await box_shows(c))["items"]
+    await cdp.send("Debugger.resume")
+    await gate.refuse(REFUSAL, 0)
+    await expect(a.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    for page in (a, b, c):
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+    refused = [[f"Not sent — {REFUSAL}", words]]
+    seen["refused"] = [(await box_shows(page))["items"] for page in (a, b, c)]
+    want = {
+        "its Delete": "Delete it here (it may still arrive; refused, it comes back as Not sent)",
+        "B, deleted": [],
+        "kept, C open": "sending",
+        "C, after its wait": [],
+        "refused": [refused, refused, refused],
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a silent tab's message deleted: hidden everywhere, kept; refused, Not sent everywhere")
+
+
+async def round_box_sleep_wake(runtime, browser, failures: list[str]):
+    """QA HC2-1 (f8d458e5), the computer asleep with a message on its way: on waking every tab's
+    clock had jumped, its timers not yet run, so each tab took the others for silent at once:
+    another tab said Not confirmed, and one opened then wrote it so for good, the sender's own
+    tab included. A tab judges another silent only once it has said, awake, that it is open
+    itself, and a heartbeat later: nothing is said, and the message settles as ever."""
+    router = runtime.store.get("router_id")
+    path = f"/api/sessions/{router}/messages"
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.clock.install()
+    _, a, errors = await box_tab(browser, context)
+    _, b, _ = await box_tab(browser, context, errors)
+    gate = await Gate(a, f"**{path}").on()
+    words = "SW: on its way as the computer slept"
+    await a.locator("#composer-input").fill(words)
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    await context.clock.set_system_time(datetime.now(UTC) + timedelta(minutes=20))
+    seen = {}
+    for name, page in (("B on waking", b), ("A on waking", a)):
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+        seen[name] = (await box_shows(page))["items"]
+    _, c, _ = await box_tab(browser, context, errors)
+    seen["C opened on waking"] = (await box_shows(c))["items"]
+    seen["kept"] = (await sends(c)).get(sent_id, {}).get("state")
+    await context.clock.run_for(35000)  # (Every tab's timers run: each says it is open.)
+    await b.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["B, a heartbeat later"] = (await box_shows(b))["items"]
+    await gate.through(0)
+    await gone(a, gate.bodies[0])
+    seen["rows"] = len(
+        [m for m in runtime.store.messages(router) if m["kind"] == "owner" and m["text"] == words]
+    )
+    want = {
+        "B on waking": [],
+        "A on waking": [],
+        "C opened on waking": [],
+        "kept": "sending",
+        "B, a heartbeat later": [],
+        "rows": 1,
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("the computer asleep with a message on its way: nothing said on waking; it settles")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23437,6 +23612,9 @@ BOX_ROUNDS = (
     round_box_locked_put_back,
     round_box_items_steady,
     round_box_agent_names,
+    round_box_sender_frozen,
+    round_box_sender_frozen_refused,
+    round_box_sleep_wake,
 )  # fmt: skip
 
 

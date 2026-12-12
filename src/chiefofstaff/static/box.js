@@ -16,6 +16,7 @@ const SEND = "cos.send.";
 const OLD_DRAFT = "cos.draft.";  // 0.1.70's words alone, per chat.
 const OLD_UNSENT = "cos.unsent";  // 0.1.70's sends cut off by a reload, in one list.
 const ALIVE = "cos.alive.";  // Each page open now: when it last said so (gone as the page goes).
+const HIDDEN = "cos.hidden.";  // Deleted while its page may still answer: hidden, its page's to settle.
 
 // This page load's own id, carried nowhere (QA HC1-3: one kept in the tab's sessionStorage went
 // along to a tab duplicated from it, which took the original's live messages for cut off).
@@ -215,26 +216,36 @@ function keepSend(record) {
   if (write(SEND + record.id, JSON.stringify(record))) unkept.delete(record.id);
   else unkept.set(record.id, record);
 }
-// Enter: kept before it goes.
+function drop(id) {
+  write(SEND + id, null);
+  write(HIDDEN + id, null);
+  unkept.delete(id);
+  images.delete(id);
+}
+// Its answer lost for good (its page left, its request cut off): not confirmed, in every tab; or
+// gone, deleted by the owner while it might still have gone.
+function lost(record) {
+  if (read(HIDDEN + record.id) !== null) drop(record.id);
+  else keepSend({ ...record, state: "unconfirmed" });
+}
+// Enter: kept before it goes (its page saying first that it is open: never one without the other).
 export function recordSend(record) {
+  beat();
   const kept = { v: 1, state: "sending", reason: "", page: PAGE_ID, at: Date.now(), ...record };
   keepSend(kept);
   flying.add(kept.id);
   return kept;
 }
 // Its answer (or a lookup): only while it is still kept. Deleted or confirmed meanwhile, it is
-// gone for good: a late answer never brings it back.
+// gone for good: a late answer never brings it back. (Deleted while its page was silent, it was
+// only hidden: refused, it shows again, Not sent.)
 export function settleSend(id, change) {
   flying.delete(id);
   const record = sendOf(id);
   if (!record) return null;
-  if (change === null) {
-    write(SEND + id, null);
-    unkept.delete(id);
-    images.delete(id);
-  } else {
-    keepSend({ ...record, ...change });
-  }
+  if (change === null) drop(id);
+  else if (change.state === "unconfirmed") lost(record);
+  else keepSend({ ...record, ...change });
   renderItems();
   return record;
 }
@@ -251,54 +262,87 @@ export const imagesOfSend = (id) => images.get(id) || [];
 export function holdImages(id, items) {
   if (items.length) images.set(id, items);
 }
-// Each open page says so, every half minute, and takes it back as it goes: a page that has not
-// said so for three minutes is gone too (its browser quit). (Quietly: storage full, it says
-// nothing of it.)
+// Each open page says so, every half minute, and takes it back as it goes (pagehide). A page that
+// took it back has left: what it had on its way is not confirmed now, for good, in every tab. A
+// page silent three minutes may only be stopped (a frozen or suspended tab, the computer asleep)
+// or crashed: what it has on its way shows as not confirmed in the other tabs, and stays on its
+// way, its page's to settle should it run again (QA HC2-1: it was written not confirmed for good,
+// in every tab, its own included; its refusal then had no line to show on). A page stopped itself
+// (its own word late: everyone's clock jumps as the computer wakes) says so first, and takes no
+// other for silent until they had the time to say so too: each says so on seeing another does.
+// (Quietly: storage full, it says nothing of it.)
+const HEARTBEAT = 30000;
 const ALIVE_FOR = 180000;
+const LATE = 3 * HEARTBEAT;  // (A hidden tab's timers may run once a minute only.)
+const ASK = 2000;
+let saidAt = 0;
+let judgeFrom = 0;
 function sayAlive(open = true) {
+  saidAt = Date.now();
   try {
-    if (open) localStorage.setItem(ALIVE + PAGE_ID, String(Date.now()));
+    if (open) localStorage.setItem(ALIVE + PAGE_ID, String(saidAt));
     else localStorage.removeItem(ALIVE + PAGE_ID);
   } catch {
     // (Storage full or off: its messages count as this page's still, in this page.)
   }
 }
-const alive = (page) => {
-  const said = Number(read(ALIVE + page));
-  return Boolean(said) && Date.now() - said < ALIVE_FOR;
-};
-sayAlive();
-setInterval(sayAlive, 30000);
+const stopped = () => Date.now() - saidAt >= LATE;
+function wake() {
+  sayAlive();
+  judgeFrom = Date.now() + ASK;
+  setTimeout(() => renderItems(), ASK + 50);
+}
+const beat = () => (stopped() ? wake() : sayAlive());
+const rouse = () => stopped() && wake();
+const left = (page) => read(ALIVE + page) === null;
+const quietFor = (page) => Date.now() - (Number(read(ALIVE + page)) || 0);
+const silent = (page) => Date.now() >= judgeFrom && !stopped() && quietFor(page) >= ALIVE_FOR;
+wake();
+setInterval(beat, HEARTBEAT);
 window.addEventListener("pagehide", () => sayAlive(false));
+for (const [target, type] of [[window, "focus"], [window, "pageshow"], [document, "visibilitychange"], [document, "resume"]]) target.addEventListener(type, rouse);
 // How it stands for the owner: on its way (from a page still open, waiting for its answer),
-// refused, or not confirmed (its answer lost: its page went, a reload, a connection cut off).
+// refused, or not confirmed (its answer lost: its page went, a reload, a connection cut off; or
+// its page silent, for as long as it is).
 export function standing(record) {
   if (record.state === "refused") return "refused";
   if (record.state === "unconfirmed") return "unconfirmed";
   if (record.page === PAGE_ID) return flying.has(record.id) ? "sending" : "unconfirmed";
-  return alive(record.page) ? "sending" : "unconfirmed";
+  return left(record.page) || silent(record.page) ? "unconfirmed" : "sending";
 }
-// Pages gone (a reload, a closed tab): what they had on their way is not confirmed now, for every
-// tab; their word that they were open goes too.
-function settleGonePages() {
-  for (const record of sendRecords()) {
-    if (record.state === "sending" && record.page !== PAGE_ID && !alive(record.page)) keepSend({ ...record, state: "unconfirmed" });
-  }
+// On its way still, from another page that may answer yet (silent, it shows not confirmed).
+const mayGo = (record) => record.state === "sending" && record.page !== PAGE_ID && !left(record.page);
+const hidden = (record) => record.state === "sending" && read(HIDDEN + record.id) !== null;
+// Pages that left (a reload, a closed tab): what they had on their way is not confirmed now, for
+// good, in every tab. A silent page's word stays while a message of its is kept (that is how it
+// is told from one that left), a week at most: a page silent that long is gone.
+const GONE_AFTER = 7 * 24 * 3600000;
+function settleLeftPages() {
+  const records = sendRecords();
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(ALIVE) && !alive(key.slice(ALIVE.length))) localStorage.removeItem(key);
+      if (key.startsWith(ALIVE)) {
+        const page = key.slice(ALIVE.length);
+        const quiet = quietFor(page);
+        if (quiet >= ALIVE_FOR && (quiet >= GONE_AFTER || !records.some((record) => record.page === page && record.state === "sending"))) localStorage.removeItem(key);
+      } else if (key.startsWith(HIDDEN) && read(SEND + key.slice(HIDDEN.length)) === null) {
+        localStorage.removeItem(key);
+      }
     }
   } catch {
     // (Storage off: nothing kept to tidy.)
+  }
+  for (const record of records) {
+    if (record.state === "sending" && record.page !== PAGE_ID && left(record.page)) lost(record);
   }
 }
 // Back to this same page (the browser's back-forward cache): open again, and a send whose request
 // is no longer on its way here is not confirmed.
 window.addEventListener("pageshow", (event) => {
   if (!event.persisted) return;
-  sayAlive();
+  wake();
   for (const record of sendRecords()) {
-    if (record.state === "sending" && record.page === PAGE_ID && !flying.has(record.id)) keepSend({ ...record, state: "unconfirmed" });
+    if (record.state === "sending" && record.page === PAGE_ID && !flying.has(record.id)) lost(record);
   }
   renderItems();
 });
@@ -315,7 +359,7 @@ export const taken = (message) => Boolean(message && TAKEN.has(message.delivery)
 // taken; nothing found, or not yet beyond doubt, it stays not confirmed (never "Not sent").
 export async function lookUp(chat) {
   for (const record of sendsOf(chat)) {
-    if (standing(record) !== "unconfirmed" || !record.lookup) continue;
+    if (standing(record) !== "unconfirmed" || !record.lookup || hidden(record)) continue;
     let found = null;
     try {
       ({ message: found } = await api(`/api/sessions/${encodeURIComponent(record.lookup)}/sends/${record.id}`));
@@ -357,7 +401,7 @@ export function migrate() {
 }
 export function start() {
   migrate();
-  settleGonePages();
+  settleLeftPages();
 }
 
 // --- The lines above the box ----------------------------------------------------------------
@@ -408,7 +452,20 @@ function itemLine(chat, record) {
       else renderItems();
     },
   });
-  const remove = el("button", { type: "button", class: "link", "data-act": "delete", text: "Delete", title: how === "refused" ? "Delete it" : "Delete it here (it may still arrive)", onclick: () => settleSend(record.id, null) });
+  const remove = el("button", {
+    type: "button",
+    class: "link",
+    "data-act": "delete",
+    text: "Delete",
+    title: how === "refused" ? "Delete it" : mayGo(record) ? "Delete it here (it may still arrive; refused, it comes back as Not sent)" : "Delete it here (it may still arrive)",
+    // Its page silent, not gone: hidden in every tab, its record left to that page to settle.
+    onclick: () => {
+      const now = sendOf(record.id);
+      if (now && mayGo(now)) write(HIDDEN + record.id, "1");
+      else settleSend(record.id, null);
+      renderItems();
+    },
+  });
   return el(
     "div",
     { class: `composer-item ${how}`, "data-send": record.id, "data-how": how, role: "status" },
@@ -423,9 +480,9 @@ export function renderItems() {
   const box = $("#composer-items");
   if (!box) return;
   const chat = shown.chat();
-  const items = chat ? sendsOf(chat).filter((record) => standing(record) !== "sending") : [];
+  const items = chat ? sendsOf(chat).filter((record) => standing(record) !== "sending" && !hidden(record)) : [];
   box.hidden = !items.length;
-  const key = JSON.stringify([chat, items.map((record) => [record.id, standing(record), record.reason, record.words, whom(record), Boolean(record.earlier)])]);
+  const key = JSON.stringify([chat, items.map((record) => [record.id, standing(record), mayGo(record), record.reason, record.words, whom(record), Boolean(record.earlier)])]);
   if (key !== drawnItems) {
     drawnItems = key;
     const focused = box.contains(document.activeElement) ? document.activeElement : null;
@@ -448,11 +505,13 @@ export function renderItems() {
   }
 }
 // Every tab shows the same: what another tab kept or settled shows here (no box: those are read
-// when shown, focused or seen again).
-window.addEventListener("storage", ({ key, newValue }) => {
-  if (!key || key.startsWith(SEND) || (key.startsWith(ALIVE) && newValue === null)) renderItems();
+// when shown, focused or seen again); a page silent saying so again is on its way again. (A page
+// stopped itself, as the computer wakes, says so on seeing another does.)
+window.addEventListener("storage", ({ key }) => {
+  rouse();
+  if (!key || key.startsWith(SEND) || key.startsWith(ALIVE) || key.startsWith(HIDDEN)) renderItems();
 });
-// (A record from a page that went without saying so: shown once that page is three minutes quiet.)
+// (A record from a page silent three minutes: shown so as it falls silent.)
 setInterval(() => {
   if (shown.chat() && sendsOf(shown.chat()).some((record) => record.page !== PAGE_ID && record.state === "sending")) renderItems();
 }, 30000);

@@ -231,7 +231,10 @@ An answer never changes the box. A message that can't be sent waits above the bo
 chat, as *Not sent —* and why, with *Put back* (into an empty box that isn't locked, to change or
 send again as a new message) and *Delete*. One whose answer was lost (a reload mid-send, the connection) says *Not
 confirmed — it may have been sent* until the page finds it *Received* or *Handled*; *Put back a
-copy* makes a new message, which may arrive twice. Nothing is sent again by itself. On Home, a worker closed since you
+copy* makes a new message, which may arrive twice. In other tabs, one still on its way from a tab
+that hasn't answered for three minutes (frozen, or the computer asleep) says *Not confirmed* too,
+until that tab answers; *Delete* there hides it, and it comes back as *Not sent* if it's refused.
+Nothing is sent again by itself. On Home, a worker closed since you
 picked it says *closed* in the box, and Enter refuses until you remove it (×); a shared card goes
 to the Router, so a card with a worker picked is refused too. Under your latest messages a chat says
 where they stand: *Waiting to be sent*, *Sent*, *Received* (its conversation shows it), *Handled*
