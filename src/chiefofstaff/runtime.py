@@ -966,6 +966,11 @@ class Runtime:
         self.ready_seen: set[str] = set()
         self.down_seen: set[str] = set()
         self.lost_sign_in: dict[str, str] = {}
+        # When a turn lost it (by Claude's clock), and the status a turn's trouble put in place
+        # of its last look's (a lost sign-in, a look that said its backend's trouble): when, what,
+        # and what it replaced (turn_trouble_past).
+        self.lost_at: dict[str, float] = {}
+        self.trouble_glance: dict[str, tuple[float, tuple, Any]] = {}
         # Each agent's look running now (one at a time), and how many failed in a row for a
         # reason other than its sign-in or install (refresh_agent_status: looked at later).
         self.glancing: dict[str, asyncio.Task] = {}
@@ -2243,6 +2248,9 @@ class Runtime:
             if hasattr(backend, "on_limit"):
                 # A plan's limit as a worker's stream said it (nothing about the account).
                 backend.on_limit = lambda limit: self.plan_limit_seen(agent, limit)  # type: ignore[attr-defined]
+            if hasattr(backend, "on_trouble_past"):
+                # A turn's trouble past on evidence Claude runs again: its status said again.
+                backend.on_trouble_past = lambda since: self.turn_trouble_past(agent, since)  # type: ignore[attr-defined]
             if hasattr(backend, "on_usage"):
                 # Its plan's figures said by one of its processes (Codex's rate limits).
                 backend.on_usage = lambda: self.plan_heard(agent)  # type: ignore[attr-defined]
@@ -7432,7 +7440,10 @@ class Runtime:
                 facts = await agents.look(name, self.agent_folder(name))
         except Exception as exc:
             entry["problem"] = describe(exc)
-            self.glanced[name] = (time.monotonic(), entry["problem"])
+            if connection and str(exc) == getattr(connection.backend, "trouble", None):
+                self.turn_trouble_said(name, entry["problem"])  # (A turn's, its backend keeps.)
+            else:
+                self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
         self.seen_ready(name, facts)
         models = [described(model) for model in facts["models"]]
@@ -7914,8 +7925,42 @@ class Runtime:
         if agent not in agents.NAMES or not agents.NEEDS_SIGN_IN.search(message):
             return
         self.lost_sign_in[agent] = message[:300]
-        self.glanced[agent] = (time.monotonic(), message[:300])
+        self.lost_at[agent] = time.time()
+        self.turn_trouble_said(agent, message[:300])
         self.agent_down(agent)
+        self.publish_state()
+
+    def turn_trouble_said(self, agent: str, said: str):
+        """An agent's status as a turn's trouble says it (the sign-in a turn lost, a look that
+        said its backend's trouble), in place of its last look's: kept apart from what a look
+        found itself, with what it replaced, so that evidence it runs again takes it away
+        (turn_trouble_past)."""
+        before = self.glanced.get(agent)
+        if (kept := self.trouble_glance.get(agent)) and before is kept[1]:
+            before = kept[2]  # (In place of an earlier one of a turn's: what that replaced.)
+        placed = (time.monotonic(), said)
+        self.glanced[agent] = placed
+        self.trouble_glance[agent] = (time.time(), placed, before)
+
+    def turn_trouble_past(self, agent: str, since: float):
+        """A turn's trouble its backend kept is past, on evidence the agent runs again said at
+        `since` (a turn begun then that its provider took, the owner's sign-in, another kind of
+        account seen: ClaudeAgent.trouble_past). What its status took from turns' trouble before
+        that goes too (the sign-in a turn lost, a look that said it), never what a look found
+        itself; its status is said again from what is left, at once, and the page told, so the
+        @ list says what Settings says (the owner's choice for 0.1.71)."""
+        if self.lost_at.get(agent, float("inf")) < since:
+            self.lost_sign_in.pop(agent, None)
+            self.lost_at.pop(agent, None)
+        kept = self.trouble_glance.get(agent)
+        if kept and kept[0] < since and self.glanced.get(agent) is kept[1]:
+            del self.trouble_glance[agent]
+            if kept[2] is None:
+                self.glanced.pop(agent, None)
+            else:
+                self.glanced[agent] = kept[2]
+        if self.agent_status(agent)["status"] == agents.READY:
+            self.agent_up(agent)  # (Able to run: what waited on it goes on.)
         self.publish_state()
 
     async def agent_back(self, name: str, held: frozenset[str] = agents.HELD):
