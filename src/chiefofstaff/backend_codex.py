@@ -1375,22 +1375,25 @@ class CodexBackend:
             self.parents.setdefault(item["agentThreadId"], params.get("threadId", ""))
             self.adopt(params.get("threadId") or "", str(item["agentThreadId"]))
         if item.get("type") == "collabAgentToolCall":
-            self.collab(method, item, params.get("threadId") or "")
+            self.collab(item, params.get("threadId") or "")
 
-    def collab(self, method: str, item: dict, thread: str):
-        """A turn's call on other threads, seen before it acts: a child it spawns joins its
-        worker's tree; any other thread it names must be in that tree (Codex lets a turn
-        resume any thread it can name, from disk). Handled as read, not in turn."""
+    def collab(self, item: dict, thread: str):
+        """A turn's call on other threads, as Codex tells of it (as it starts it, or only once
+        done): a child it spawns joins its worker's tree; any other thread it names must be in
+        that tree, else its worker stops at once. Codex before 0.175.0 lets a turn resume any
+        thread it can name, from disk, and tells of the call before it acts; 0.175.0 on refuses
+        a thread of another session itself, before it acts or tells of anything ("agent with id
+        … not found": openai/codex#65287). Handled as read, not in turn."""
         session = self.session_of(thread, {})
         threads = [str(t) for t in item.get("receiverThreadIds") or [] if t]
-        if session is None or session.closed:
-            return
+        if session is None or session.closed or self.refusal:
+            return  # (Once stopping, what else it tells changes nothing.)
         if item.get("tool") == "spawnAgent":
             for child in threads:
                 self.adopt(thread, child)
             return
         foreign = [t for t in threads if t not in session.tree]
-        if method == "item/started" and item.get("tool") != "listAgents" and foreign:
+        if item.get("tool") != "listAgents" and foreign:
             session.reached_out(str(item.get("tool")), foreign)
 
     def adopt(self, thread: str, child: str):
@@ -2003,8 +2006,9 @@ class CodexBackend:
         if options.get("ask_first"):
             config["features.apps"] = False
             # Its subagents: a child's resume_agent opens any thread Codex can name (another
-            # worker's): none for a worker that asks first. `agents.enabled` overrides what a
-            # model's own catalog entry says; v2 would win over both (config/mod.rs).
+            # worker's, before 0.175.0): none for a worker that asks first. `agents.enabled`
+            # overrides what a model's own catalog entry says; v2 would win over both
+            # (config/mod.rs).
             config["features.multi_agent"] = False
             config["features.multi_agent_v2"] = False
             config["agents"] = {"enabled": False}

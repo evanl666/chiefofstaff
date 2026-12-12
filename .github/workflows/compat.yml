@@ -30,8 +30,9 @@ jobs:
     # it: its version runs, its check on this computer passes, the Router (which always asks
     # first) starts on it and workers that ask first may run there. A release Chief of Staff
     # would refuse turns this red the day it is out. For Codex, a worker's turn that names
-    # another worker's thread must still be seen and stopped (0.175.0-alpha.18 no longer
-    # reported it).
+    # another worker's thread must still never reach it: before 0.175.0 Codex tells of the call
+    # and Chief of Staff stops that worker; from 0.175.0 Codex refuses it itself and tells of
+    # nothing (openai/codex#65287).
     name: Newest ${{ matrix.cli }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

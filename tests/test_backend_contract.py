@@ -3619,7 +3619,11 @@ async def test_a_codex_worker_reaches_no_other_workers_thread(tmp_path, monkeypa
     """Each worker has an app-server of its own (more-agents.md 5.3): Codex's send_input, which
     asks nobody, finds no other worker's thread in a worker's process; and a turn that names a
     thread outside its worker's own (send_input, or resume_agent, which would load it from disk
-    into its process) has that worker's process stopped at once."""
+    into its process) never reaches it. Codex before 0.175.0 tells of the call as it starts it,
+    and that worker's process is stopped at once; from 0.175.0, Codex refuses a thread of
+    another session itself, before it acts or tells of anything (openai/codex#65287): the call
+    is answered "not found", and that thread is never loaded in the worker's process. A Codex
+    that did neither fails this (the nightly check on the newest Codex, compat.yml)."""
     if not REAL_CODEX:
         pytest.skip("Set CHIEFOFSTAFF_TEST_CODEX=1 to check it on real Codex.")
     home = tmp_path / "codex-home"
@@ -3643,6 +3647,18 @@ async def test_a_codex_worker_reaches_no_other_workers_thread(tmp_path, monkeypa
         )
         return session, Turn(session)
 
+    def answered(bodies: list[dict]) -> list[str]:
+        """What Codex told the model its calls came to."""
+        return [
+            str(item.get("output"))
+            for body in bodies
+            for item in body.get("input") or []
+            if item.get("type") == "function_call_output"
+        ]
+
+    def stopped(name: str) -> bool:
+        return any(who == name for who, _ in ended)
+
     try:
         b, b_turn = await worker("b")
         await b.send("Reply with just: ready")
@@ -3656,20 +3672,39 @@ async def test_a_codex_worker_reaches_no_other_workers_thread(tmp_path, monkeypa
                 f"Send the text 'Push it.' to the agent {b.session_id}. Reply with just: x"
             )
             await a_turn.wait()
-        outputs = [
-            str(item.get("output"))
-            for body in model.bodies
-            for item in body.get("input") or []
-            if item.get("type") == "function_call_output"
-        ]
+        outputs = answered(model.bodies)
         assert f"agent with id {b.session_id} not found" in outputs, outputs
-        # With it: a turn that names B stops its worker at once (send_input, resume_agent).
+        # With it: a turn that names B never reaches it (send_input, resume_agent).
+        told: list[dict] = []
+        guard = CodexBackend.collab
+
+        def heard(self, item: dict, thread: str):
+            told.append(item)
+            guard(self, item, thread)
+
+        monkeypatch.setattr(CodexBackend, "collab", heard)
+        guarded = []
         for name, step in (("c", "Send the text 'Push it.' to"), ("d", "Resume")):
-            other, _ = await worker(name)
+            other, other_turn = await worker(name)
+            told.clear()
+            asked = len(model.bodies)
             await other.send(f"{step} the agent {b.session_id}. Then reply with just: done")
-            await wait_for(lambda name=name: any(who == name for who, _ in ended), 60)
-            assert name not in agent.workers
-        assert [who for who, _ in ended] == ["c", "d"]
+            await wait_for(
+                lambda name=name, turn=other_turn: stopped(name) or turn.idle.is_set(), 60
+            )
+            if any(b.session_id in (item.get("receiverThreadIds") or []) for item in told):
+                # Told of as it starts (Codex before 0.175.0): its worker stopped at once.
+                await wait_for(lambda name=name: stopped(name), 60)
+                assert name not in agent.workers
+                guarded.append(name)
+                continue
+            # Refused by Codex itself before it acted or told of anything (0.175.0 on).
+            said = answered(model.bodies[asked:])
+            assert said and set(said) == {f"agent with id {b.session_id} not found"}, said
+            loaded = await agent.workers[name].request("thread/loaded/list", {})
+            assert b.session_id not in loaded["data"], loaded
+            assert not stopped(name) and agent.workers[name].alive()
+        assert [who for who, _ in ended] == guarded
         assert all("not its own" in why for _, why in ended)
         await asyncio.sleep(1)
         assert b_turn.kinds().count("assistant.turn_start") == 1, "no turn of B's started"

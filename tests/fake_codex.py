@@ -919,12 +919,17 @@ class Server:
                     "failureReason": None,
                 },
             )
-        for found in re.finditer(r"(Resume|Wait for|Send to) the agent ([0-9a-f-]+)", prompt):
+        for found in re.finditer(
+            r"(Resume|Wait for|Send to) the agent ([0-9a-f-]+)( \(told once done\))?", prompt
+        ):
             tool = {"Resume": "resumeAgent", "Wait for": "wait", "Send to": "sendInput"}
             call = collab(tool[found.group(1)], thread_id, [found.group(2)])
-            self.item("item/started", thread_id, turn_id, call)
-            await asyncio.sleep(0.5)  # Long enough to be stopped first, if it is.
+            if not found.group(3):  # Said as it starts (as Codex says it), not only once done.
+                self.item("item/started", thread_id, turn_id, call)
+                await asyncio.sleep(0.5)  # Long enough to be stopped first, if it is.
             self.item("item/completed", thread_id, turn_id, {**call, "status": "completed"})
+            if found.group(3):
+                await asyncio.sleep(0.5)
         if found := re.search(r"Reroute to (\S+)", prompt):
             self.notify(
                 "model/rerouted",

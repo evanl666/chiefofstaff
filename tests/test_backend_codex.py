@@ -924,20 +924,22 @@ async def test_a_turn_codex_starts_on_its_own_work_is_admitted_as_any(codex, tmp
     assert "On my own." not in [d.content for d in turn.data("assistant.message")]
 
 
-async def test_a_turn_that_names_a_thread_outside_its_own_stops_its_worker(codex, tmp_path):
-    """Codex lets a turn resume any thread it can name, from disk, into its own process (and
-    send it input there): naming one that is not its own or its children's stops its process
-    at once, with why. Its own children (spawned, waited for) it may reach."""
+@pytest.mark.parametrize("told", ["", " (told once done)"], ids=["as-it-starts", "once-done"])
+async def test_a_turn_that_names_a_thread_outside_its_own_stops_its_worker(codex, tmp_path, told):
+    """Codex before 0.175.0 lets a turn resume any thread it can name, from disk, into its own
+    process (and send it input there): naming one that is not its own or its children's stops
+    its process at once, with why, whether Codex tells of the call as it starts it or only once
+    done. Its own children (spawned, waited for) it may reach."""
     session, turn = await opened(codex, tmp_path, tools=[echo_tool([])])
     await session.send("Have a child agent call the echo tool with text 'hi'. Reply with just: ok")
     await turn.wait()
     assert len(session.tree) == 2 and turn.data("agent.child"), "its child joined its tree"
     child = turn.data("agent.child")[0].thread_id
-    await session.send(f"Wait for the agent {child}. Reply with just: waited")
+    await session.send(f"Wait for the agent {child}{told}. Reply with just: waited")
     await turn.wait()
     assert codex.alive()
     other = "0190aaaa-0000-7000-8000-000000000000"
-    await session.send(f"Resume the agent {other}. Reply with just: resumed")
+    await session.send(f"Resume the agent {other}{told}. Reply with just: resumed")
     await until(lambda: not codex.alive())
     assert "not its own" in codex.refusal
     assert "resumed" not in [d.content for d in turn.data("assistant.message")]
