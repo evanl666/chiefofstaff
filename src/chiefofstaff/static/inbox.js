@@ -1043,7 +1043,7 @@ export function welcomeCard() {
     duck("idle"),
     el("h2", { text: "Ask for anything" }),
     el("p", { text: "Several things at once is fine. Each task gets its own worker and shows up under Tasks; anything sent in your name waits for your OK." }),
-    el("div", { class: "examples" }, ...examples.map((text) => el("button", { type: "button", class: "secondary", text, onclick: () => { $("#composer-input").value = text; $("#composer-input").focus(); } }))),
+    el("div", { class: "examples" }, ...examples.map((text) => el("button", { type: "button", class: "secondary", text, onclick: () => { const box = $("#composer-input"); box.value = text; box.dispatchEvent(new Event("input")); box.focus(); } }))),
     watchStarters(),
   );
 }

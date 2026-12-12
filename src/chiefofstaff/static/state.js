@@ -11,6 +11,7 @@ import { scheduleWorkerMap } from "./workermap.js";
 import { isRecordView } from "./autopilot.js";
 import { refreshPrSpend, refreshUsageLink, renderConnections, renderLearning, settingsStateChanged, setupChanged } from "./settings.js";
 import { heardSetup } from "./agentsetup.js";
+import { seen } from "./box.js";
 // Home: the Router's conversation, with what needs the owner and every task beside it.
 export const HOME = "home";
 // Workers in the sidebar: running first.
@@ -356,6 +357,8 @@ function handleEvent({ type, data }) {
   } else if (type === "message") {
     noteUpdate(data);
     notePeer(data);
+    // A message of the owner's not confirmed here (its answer lost): taken, as this says, it is.
+    seen(data);
     // Where a message sent to a worker stands: the row it was sent from says it too (and a
     // team's page, what its parts have read of what the owner told them).
     if (noteDelivery(data) && data.session_id !== viewedId()) {

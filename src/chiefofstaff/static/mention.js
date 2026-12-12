@@ -7,8 +7,25 @@ import { $, api, el, toast } from "./dom.js";
 import { byId, HOME, sessions, state, workerTitle } from "./state.js";
 import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
 import { openSetup, setupKind, setupWords } from "./agentsetup.js";
+import { boxOf, editBox, editsOf } from "./box.js";
 
-export const mention = { to: null, agent: null, agents: [], options: [], active: 0, dismissed: -1 };
+// Who Home's words go to is kept with them, in Home's box (box.js): a worker (`to`), or an agent
+// (`agent`), or several to compare (`agents`); read here as the box has them.
+export const mention = {
+  get to() {
+    return boxOf(HOME).to;
+  },
+  get agent() {
+    const chosen = boxOf(HOME).agent;
+    return chosen ? { ...chosen, label: agentName(chosen.name) } : null;
+  },
+  get agents() {
+    return boxOf(HOME).agents;
+  },
+  options: [],
+  active: 0,
+  dismissed: -1,
+};
 // Agents on at once for one task, at most (Compare).
 const MOST_COMPARED = 3;
 
@@ -112,11 +129,14 @@ async function pickUnready(option) {
     return;
   }
   if (!(ready(status) && !status.on)) return;
+  // Picked for the box as it is now: changed before the answer (another pick, other words), the
+  // box is the owner's newer one and this picks nothing in it (REVIEW-2 B5).
+  const asked = editsOf(HOME);
   try {
     const fresh = await api(`/api/agents/${option.agent}/offer`, { method: "POST", body: { allow: true } });
     state.snapshot = { ...state.snapshot, ...fresh };
     toast(`${option.label} is available for workers.`);
-    setAgent(option);
+    if (editsOf(HOME) === asked) setAgent(option);
   } catch (error) {
     toast(error.message, "error");
   }
@@ -174,6 +194,7 @@ function choose(option) {
   if (found) {
     input.value = input.value.slice(0, found.start) + input.value.slice(input.selectionStart).replace(/^\s*/, "");
     input.setSelectionRange(found.start, found.start);
+    editBox(HOME, { words: input.value });  // (What was typed to find it goes from the box too.)
   }
   closeMentions();
   if (option.picks) setAgent(option);
@@ -181,12 +202,10 @@ function choose(option) {
   input.focus();
 }
 
+// The owner picks a worker for Home's words (or lets it go): kept with them.
 export function setRecipient(worker) {
-  mention.to = worker ? { id: worker.id, title: workerTitle(worker) } : null;
-  if (worker) {
-    mention.agent = null;  // A worker runs on its own agent.
-    mention.agents = [];
-  }
+  // A worker runs on its own agent.
+  editBox(HOME, worker ? { to: { id: worker.id, title: workerTitle(worker) }, agent: null, agents: [] } : { to: null });
   showChip();
 }
 
@@ -227,24 +246,34 @@ export function pickTyped(text) {
 // on it. A second one picked: the task runs on each (Compare).
 export function setAgent(option) {
   closeAgentPopover();
+  const { agent, agents } = boxOf(HOME);
+  let change;
   if (!option) {
-    mention.agent = null;
-    mention.agents = [];
-  } else if (mention.agent && mention.agent.name !== option.agent) {
-    mention.agents = [mention.agent.name, option.agent];
-    mention.agent = null;
-  } else if (mention.agents.length) {
-    if (!mention.agents.includes(option.agent) && mention.agents.length < MOST_COMPARED) mention.agents = [...mention.agents, option.agent];
+    change = { agent: null, agents: [] };
+  } else if (agent && agent.name !== option.agent) {
+    change = { agents: [agent.name, option.agent], agent: null };
+  } else if (agents.length) {
+    change = !agents.includes(option.agent) && agents.length < MOST_COMPARED ? { agents: [...agents, option.agent] } : {};
   } else {
-    mention.agent = { name: option.agent, label: option.label, model: "", effort: "" };
+    change = { agent: { name: option.agent, model: "", effort: "" } };
   }
-  if (option) mention.to = null;
+  editBox(HOME, option ? { ...change, to: null } : change);
   showChip();
 }
 
-function showChip() {
+// A worker the owner can still reach from Home: open (one closed since is said, never reopened
+// from here: QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE).
+export const openWorker = (id) => {
+  const worker = byId(id);
+  return Boolean(worker && worker.role === "worker" && !worker.closed_at);
+};
+
+// Home's chip, as Home's box has it (only while Home is shown: another view's To line is its own).
+export function showChip() {
+  if (!routerSide()) return;
   const chip = $("#composer-to");
   chip.hidden = !mention.to && !mention.agent && !mention.agents.length;
+  chip.classList.toggle("closed", Boolean(mention.to && !openWorker(mention.to.id)));
   const clear = (label, onclick) => el("button", { type: "button", class: "clear", "aria-label": label, title: label, text: "×", onclick });
   // Several finished tasks, the latest one the Router gave it: what is written goes as a task of
   // its own (Runtime.chat_task), said here before it is sent (review M1).
@@ -254,6 +283,7 @@ function showChip() {
       ? [
           el("span", { text: "To " }),
           el("strong", { text: mention.to.title, title: mention.to.title }),
+          !openWorker(mention.to.id) ? el("span", { class: "apart closed", text: "· closed", title: "This worker was closed: remove it (×) to send to your chief of staff" }) : "",
           apart ? el("span", { class: "apart", text: "· as a new task", title: "It is about none of its tasks in particular: it becomes a task of its own, named from your message" }) : "",
           clear("Send to your chief of staff instead", () => setRecipient(null)),
         ]
@@ -284,7 +314,9 @@ function agentChip() {
   );
   button.onclick = () =>
     agentPopover(button, { agent: mention.agent.name, model: mention.agent.model, effort: mention.agent.effort }, (picked) => {
-      mention.agent = { name: picked.agent, label: agentName(picked.agent), model: picked.model, effort: picked.effort };
+      // (Only while Home still shows this chip: the popover closes when another view opens.)
+      if (!routerSide() || !button.isConnected) return;
+      editBox(HOME, { agent: { name: picked.agent, model: picked.model, effort: picked.effort }, to: null, agents: [] });
       const fresh = agentChip();
       button.replaceChildren(...fresh.childNodes);
     });

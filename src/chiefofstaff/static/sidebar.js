@@ -6,7 +6,7 @@ import { ago, clock, plural, shortPath, since, span } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, forkOrigin, HOME, loadState, noteView, otherItem, othersOn, otherStatus, ownChange, routerId, sessions, state, workerTitle } from "./state.js";
 import { IN_TERMINAL, readOnlyTimeline, scrollToBottom, select, setComposer, setLayout, showDraft } from "./session.js";
 import { homeItem, needsCount, WORKER_STATES, workerStates } from "./inbox.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions } from "./mention.js";
 import { openSettings, watchGaps } from "./settings.js";
 import { ownTasks } from "./tasks.js";
 import { duck, setMood } from "./mascot.js";
@@ -476,15 +476,15 @@ function noOthers(count) {
 // A message continues it here (the Router manages it from then on, in its own folder).
 export const externalItem = () => (othersOn() ? otherItem(state.selected) : state.external.find((item) => item.id === state.selected));
 export function showExternal(item) {
-  // A worker chosen with @ is for messages sent from Home, not for this session.
+  // (A worker chosen with @ stays with Home's words: it shows on Home only.)
   closeMentions();
-  setRecipient(null);
   state.selected = item.id;
   // With the setting on, a reload shows it again (found by its id when it is in neither list).
   if (othersOn()) localStorage.setItem("cos.selected", item.id);
   noteView();
-  showDraft(item.id);
+  // Its box under its own id: the worker it becomes when continued here keeps it (REVIEW-2 B6).
   setLayout(false);
+  showDraft(item.id);
   renderSidebar();
   $("#back-home").hidden = false;
   $("#session-menu").hidden = true;

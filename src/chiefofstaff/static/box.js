@@ -1,0 +1,370 @@
+// What the owner writes, kept as one box per chat, and each message sent from one, kept until it is
+// settled. A box is the words with what they are addressed to: Home's worker, agent(s) and shared
+// card, a team page's To line, and how many images go with them (the images themselves stay in
+// this page). Only the owner's own edits write it, whole (P3-a: the pick went on any other view
+// and with a reload; QA R68-3: kept apart, a pick came back with words written for another).
+// Enter empties it at once, and the message is kept under its own key until its answer comes:
+// an answer, a lookup, a look away or the page going never writes a box (K1, K2, K3, K4, K8).
+// Refused, it stays in its chat as "Not sent", with Put back and Delete; never answered, as
+// "Not confirmed". Put back fills an empty box only, and then it is a new message (new id).
+import { $, api, el, toast } from "./dom.js";
+import { byId, closedWorkers, HOME, routerId, state } from "./state.js";
+
+const BOX = "cos.box.";
+const SEND = "cos.send.";
+const OLD_DRAFT = "cos.draft.";  // 0.1.70's words alone, per chat.
+const OLD_UNSENT = "cos.unsent";  // 0.1.70's sends cut off by a reload, in one list.
+const PAGE_KEY = "cos.page";  // This tab's page before this one (a reload).
+
+// This page, and the one this tab had before it (its sends cut off by the reload).
+const newId = () => [...window.crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+const PAGE_ID = newId();
+const EARLIER_PAGE = (() => {
+  try {
+    const earlier = window.sessionStorage.getItem(PAGE_KEY);
+    window.sessionStorage.setItem(PAGE_KEY, PAGE_ID);
+    return earlier || "";
+  } catch {
+    return "";
+  }
+})();
+export { newId };
+
+// Storage that never throws: full or turned off, what was written stays in this page, said once.
+let saidFull = false;
+function sayFull() {
+  if (saidFull) return;
+  saidFull = true;
+  toast("This browser can't keep what you write right now (its storage is full or off): it stays in this page.", "error");
+}
+export function read(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function write(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
+  } catch {
+    sayFull();
+    return false;
+  }
+}
+const parsed = (raw) => {
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+// --- Boxes ---------------------------------------------------------------------------------
+
+const blank = () => ({ words: "", to: null, agent: null, agents: [], card: null, team_to: null, images: 0 });
+// Nothing in it, as kept (the page's own images and reads are the composer's: emptyBox).
+export const bare = (box) => !box.words.trim() && !box.to && !box.agent && !box.agents.length && !box.card && box.team_to === null && !box.images;
+function fromStore(chat) {
+  const raw = read(BOX + chat);
+  const kept = raw === null ? null : parsed(raw);
+  if (kept) {
+    return {
+      words: typeof kept.words === "string" ? kept.words : "",
+      to: kept.to?.id ? { id: String(kept.to.id), title: String(kept.to.title || "") } : null,
+      agent: kept.agent?.name ? { name: String(kept.agent.name), model: String(kept.agent.model || ""), effort: String(kept.agent.effort || "") } : null,
+      agents: Array.isArray(kept.agents) ? kept.agents.map(String) : [],
+      card: kept.card?.id ? { id: String(kept.card.id), title: String(kept.card.title || ""), login: String(kept.card.login || "") } : null,
+      team_to: Array.isArray(kept.team_to) ? kept.team_to.map(String) : null,
+      images: Number.isInteger(kept.images) && kept.images > 0 ? kept.images : 0,
+    };
+  }
+  // 0.1.70 kept the words alone: they come back as words, nothing invented with them.
+  const words = raw === null ? read(OLD_DRAFT + chat) : null;
+  return { ...blank(), words: words || "" };
+}
+const boxes = new Map();  // chat -> this page's box (what the composer shows for it)
+const edits = new Map();  // chat -> how many edits the owner made to it in this page
+const dirty = new Map();  // chat -> { value, base }: an edit the browser could not keep (yet)
+export const editsOf = (chat) => edits.get(chat) || 0;
+export function boxOf(chat) {
+  if (!boxes.has(chat)) boxes.set(chat, fromStore(chat));
+  return boxes.get(chat);
+}
+export const unsaved = (chat) => dirty.has(chat);
+// Read again as kept (shown again, the tab looked at again): not over an edit the browser could
+// not keep, which is newer.
+export function reread(chat) {
+  if (dirty.has(chat)) return boxOf(chat);
+  boxes.set(chat, fromStore(chat));
+  return boxes.get(chat);
+}
+const valueOf = (box) => (bare(box) ? null : JSON.stringify({ v: 1, ...box }));
+// The owner changed this box: kept whole, at once. Not kept (storage full), it stays in this page,
+// retried best-effort while what is kept is what it was when this failed.
+export function editBox(chat, change) {
+  const box = { ...boxOf(chat), ...change };
+  boxes.set(chat, box);
+  edits.set(chat, editsOf(chat) + 1);
+  const value = valueOf(box);
+  const base = dirty.has(chat) ? dirty.get(chat).base : read(BOX + chat);
+  if (write(BOX + chat, value)) {
+    dirty.delete(chat);
+    write(OLD_DRAFT + chat, null);
+  } else {
+    dirty.set(chat, { value, base });
+  }
+  renderItems();  // (Put back is for an empty box only: its button says whether this one is.)
+  return box;
+}
+// An edit the browser could not keep, written now if what is kept is still what it was based on.
+export function retryUnsaved(chat) {
+  const kept = dirty.get(chat);
+  if (!kept) return;
+  if (read(BOX + chat) !== kept.base) {
+    dirty.delete(chat);  // Another tab wrote it since: theirs is newer.
+    return;
+  }
+  if (write(BOX + chat, kept.value)) {
+    dirty.delete(chat);
+    write(OLD_DRAFT + chat, null);
+  }
+}
+window.addEventListener("pagehide", () => {
+  for (const chat of [...dirty.keys()]) retryUnsaved(chat);
+});
+// Enter: the box goes with the message, emptied here and in storage (an edit not kept yet goes
+// with it, never written later).
+export function takeBox(chat) {
+  const box = boxOf(chat);
+  boxes.set(chat, blank());
+  edits.set(chat, editsOf(chat) + 1);
+  dirty.delete(chat);
+  write(BOX + chat, null);
+  write(OLD_DRAFT + chat, null);
+  return box;
+}
+// A team page's id when it grew (two groups made one): its box and messages go with it.
+export function moveChat(from, to) {
+  if (from === to) return;
+  const box = boxOf(from);
+  if (bare(boxOf(to)) && !bare(box)) {
+    editBox(to, box);
+    takeBox(from);
+  }
+  for (const record of sendsOf(from)) keepSend({ ...record, chat: to });
+  renderItems();
+}
+
+// --- Sends ---------------------------------------------------------------------------------
+
+// The messages on their way from this page: their answer still to come here.
+const flying = new Set();
+// Sends this page could not keep in storage (full): here until settled.
+const unkept = new Map();
+export const flyingNow = (id) => flying.has(id);
+function sendRecords() {
+  const found = new Map();
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(SEND)) continue;
+      const record = parsed(read(key));
+      if (record?.id && record.chat) found.set(record.id, record);
+    }
+  } catch {
+    // (Storage off: what this page has.)
+  }
+  for (const [id, record] of unkept) if (!found.has(id)) found.set(id, record);
+  return [...found.values()];
+}
+export const sendsOf = (chat) => sendRecords().filter((record) => record.chat === chat).sort((a, b) => a.at - b.at);
+export function sendOf(id) {
+  return parsed(read(SEND + id)) || unkept.get(id) || null;
+}
+function keepSend(record) {
+  if (write(SEND + record.id, JSON.stringify(record))) unkept.delete(record.id);
+  else unkept.set(record.id, record);
+}
+// Enter: kept before it goes.
+export function recordSend(record) {
+  const kept = { v: 1, state: "sending", reason: "", page: PAGE_ID, at: Date.now(), ...record };
+  keepSend(kept);
+  flying.add(kept.id);
+  return kept;
+}
+// Its answer (or a lookup): only while it is still kept. Deleted or confirmed meanwhile, it is
+// gone for good: a late answer never brings it back.
+export function settleSend(id, change) {
+  flying.delete(id);
+  const record = sendOf(id);
+  if (!record) return null;
+  if (change === null) {
+    write(SEND + id, null);
+    unkept.delete(id);
+    images.delete(id);
+  } else {
+    keepSend({ ...record, ...change });
+  }
+  renderItems();
+  return record;
+}
+// The images a message took with it (this page only: put back with it while the page lasts).
+const images = new Map();
+export const imagesOfSend = (id) => images.get(id) || [];
+export function holdImages(id, items) {
+  if (items.length) images.set(id, items);
+}
+// How it stands for the owner: on its way (from a page that is still waiting for its answer),
+// refused, or not confirmed (its answer lost: the page went, a reload, a connection cut off).
+export function standing(record) {
+  if (record.state === "refused") return "refused";
+  if (record.state === "unconfirmed") return "unconfirmed";
+  if (record.page === PAGE_ID) return flying.has(record.id) ? "sending" : "unconfirmed";
+  if (record.page === EARLIER_PAGE || Date.now() - record.at > 120000) return "unconfirmed";
+  return "sending";
+}
+// This tab's page before a reload: what it had on its way is not confirmed now, for every tab.
+function settleEarlierPage() {
+  if (!EARLIER_PAGE) return;
+  for (const record of sendRecords()) {
+    if (record.state === "sending" && record.page === EARLIER_PAGE) keepSend({ ...record, state: "unconfirmed" });
+  }
+}
+// Back to this same page (the browser's back-forward cache): a send whose request is no longer
+// on its way here is not confirmed.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  for (const record of sendRecords()) {
+    if (record.state === "sending" && record.page === PAGE_ID && !flying.has(record.id)) keepSend({ ...record, state: "unconfirmed" });
+  }
+  renderItems();
+});
+
+// Where a message stands, once it is beyond doubt that it was taken: given to the session (its
+// "sent" mark moves only once the agent has it), read or handled. Not while it waits ("queued",
+// "held": it may still fail, its prompt then removed), nor one that failed or never had one.
+const TAKEN = new Set(["sent", "resending", "received", "processed"]);
+export const taken = (message) => Boolean(message && TAKEN.has(message.delivery));
+// Its answer lost: asked by its id, where it went (pinned when it was sent). Confirmed only when
+// taken; nothing found, or not yet beyond doubt, it stays not confirmed (never "Not sent").
+export async function lookUp(chat) {
+  for (const record of sendsOf(chat)) {
+    if (standing(record) !== "unconfirmed" || !record.lookup) continue;
+    let found = null;
+    try {
+      ({ message: found } = await api(`/api/sessions/${encodeURIComponent(record.lookup)}/sends/${record.id}`));
+    } catch {
+      continue;  // Not known now: asked again when its chat is shown next.
+    }
+    if (taken(found)) settleSend(record.id, null);
+  }
+}
+// The page saw the message come (by its event or the chat read): taken, it is settled.
+export function seen(message) {
+  const id = message?.meta?.client_id;
+  if (!id || message.kind !== "owner" || !taken(message)) return;
+  const record = sendOf(id);
+  if (record && standing(record) !== "sending") settleSend(id, null);
+}
+
+// 0.1.70's records, once: words cut off by a reload become not confirmed messages in their chat
+// (its Router's: Home), asked about as any; nothing invented that they did not keep.
+export function migrate() {
+  const raw = read(OLD_UNSENT);
+  if (raw === null) return;
+  const list = parsed(raw);
+  let all = true;
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item?.id || !item.chat || sendOf(item.id)) continue;
+    const known = byId(item.chat) || closedWorkers().some((worker) => worker.id === item.chat);
+    const home = Boolean(item.to) || item.chat === routerId() || !known;
+    const record = {
+      v: 1, id: String(item.id), kind: "message", chat: home ? HOME : item.chat, lookup: item.chat,
+      words: String(item.text || ""), to: item.to?.id ? { id: item.to.id, title: item.to.title || "" } : null,
+      agent: null, agents: [], card: null, team_to: null, team_sent: [], images: Number(item.images) || 0,
+      state: "unconfirmed", reason: "", page: "", at: Number(item.at) || Date.now(),
+      earlier: home && !item.to && item.chat !== routerId(),
+    };
+    if (!write(SEND + record.id, JSON.stringify(record))) all = false;
+  }
+  if (all) write(OLD_UNSENT, null);
+}
+export function start() {
+  migrate();
+  settleEarlierPage();
+}
+
+// --- The lines above the box ----------------------------------------------------------------
+
+// What the composer knows of a box beyond its record (its images, reads on their way, an edit
+// not kept): given by the page (session.js), which shows it.
+let shown = { chat: () => "", empty: () => false, putBack: () => false };
+export function showItemsWith(hooks) {
+  shown = hooks;
+}
+const SAID = { refused: "Not sent", unconfirmed: "Not confirmed — it may have been sent" };
+function whom(record) {
+  const parts = [];
+  if (record.to) parts.push(`→ ${record.to.title}`);
+  else if (record.agents?.length) parts.push(`compare on ${record.agents.join(", ")}`);
+  else if (record.agent) parts.push(`on ${record.agent.name}`);
+  if (record.card) parts.push(`with card “${record.card.title}”`);
+  if (record.team_sent?.length) parts.push(`to ${record.team_sent.map((part) => part.name).join(", ")}`);
+  if (record.images && !imagesOfSend(record.id).length) parts.push(`${record.images} image${record.images > 1 ? "s" : ""} not kept`);
+  else if (record.images) parts.push(`${record.images} image${record.images > 1 ? "s" : ""}`);
+  return parts.join(" · ");
+}
+export function renderItems() {
+  const box = $("#composer-items");
+  if (!box) return;
+  const chat = shown.chat();
+  const items = chat ? sendsOf(chat).filter((record) => standing(record) !== "sending") : [];
+  box.hidden = !items.length;
+  const empty = items.length && shown.empty(chat);
+  box.replaceChildren(
+    ...items.map((record) => {
+      const how = standing(record);
+      const words = record.words.length > 120 ? `${record.words.slice(0, 119)}…` : record.words;
+      const put = el("button", {
+        type: "button",
+        class: "link",
+        text: how === "refused" ? "Put back" : "Put back a copy",
+        title: empty ? (how === "refused" ? "Put it back in the box, to change it or send it again" : "A copy goes in the box: sent, it is a new message, and may arrive twice") : "Send or clear what's in the box first",
+        disabled: !empty,
+        onclick: () => {
+          if (!shown.empty(chat)) return renderItems();
+          if (!shown.putBack(chat, record)) return renderItems();
+          if (how === "refused") settleSend(record.id, null);
+          else renderItems();
+        },
+      });
+      const remove = el("button", { type: "button", class: "link", text: "Delete", title: how === "refused" ? "Delete it" : "Delete it here (it may still arrive)", onclick: () => settleSend(record.id, null) });
+      return el(
+        "div",
+        { class: `composer-item ${how}`, "data-send": record.id, role: "status" },
+        el("span", { class: "said", text: how === "refused" && record.reason ? `${SAID.refused} — ${record.reason}` : SAID[how] }),
+        el("span", { class: "words", text: words || "(images)", title: record.words }),
+        whom(record) ? el("span", { class: "whom", text: whom(record) }) : "",
+        record.earlier ? el("span", { class: "whom", text: "from an earlier chat" }) : "",
+        el("span", { class: "acts" }, put, remove),
+      );
+    }),
+  );
+}
+// Every tab shows the same: what another tab kept or settled shows here (no box: those are read
+// when shown, focused or seen again).
+window.addEventListener("storage", (event) => {
+  if (event.key === null || event.key.startsWith(SEND)) renderItems();
+});
+// (A record from another tab's earlier page: shown once it is two minutes old.)
+setInterval(() => {
+  if (shown.chat() && sendsOf(shown.chat()).some((record) => record.page !== PAGE_ID && record.state === "sending")) renderItems();
+}, 30000);
+// Where a chat's box is kept: Home, a team page, or the session (another Copilot session's view
+// and the worker it becomes share it).
+export const chatOf = (selected) => (selected === routerId() ? HOME : selected);
+export const homeShown = () => state.selected === HOME;

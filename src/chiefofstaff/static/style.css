@@ -724,7 +724,18 @@ a.button:hover { text-decoration: none; opacity: 0.88; }
 #composer-count { flex-basis: 100%; font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; }
 #composer-count.over { color: var(--red); }
 /* Words back from a send the page lost on a reload, not stored: one quiet line. */
-#composer-unsent { flex-basis: 100%; font-size: var(--small); color: var(--muted); }
+/* Messages not sent (or not confirmed) above the box, outside it: a locked box hides its own buttons. */
+#composer-items { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; }
+#composer-items .composer-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); font-size: var(--small); color: var(--muted); }
+#composer-items .composer-item.refused .said { color: var(--red); }
+#composer-items .composer-item .words { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+#composer-items .composer-item .acts { display: inline-flex; gap: 10px; margin-left: auto; }
+#composer-items .composer-item button[disabled] { opacity: 0.5; cursor: default; }
+#composer-to.closed strong { text-decoration: line-through; }
+#composer-to .apart.closed { color: var(--red); }
+#attachments .thumb.adding { display: grid; place-items: center; font-size: var(--small); color: var(--muted); }
+#attachments .missing { display: inline-flex; align-items: center; gap: 6px; font-size: var(--small); color: var(--muted); }
+#composer.tp-composer #composer-to .rcpt.off .name { text-decoration: line-through; }
 #composer #composer-to .clear {
   width: 28px;
   height: 28px;

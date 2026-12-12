@@ -273,37 +273,30 @@ def test_every_closed_worker_is_counted_and_listed(http):
 
 
 def test_unsent_composer_text_is_kept_per_chat_until_sent():
+    """What the owner writes is kept per chat, whole: the words with whom they are for (box.js).
+    Back in a fresh page (a restart signed it out), gone once sent; 0.1.70's words kept alone
+    (cos.draft.*) are read once, as words, and go once the box is written."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     page = """
-    const box = () => ({ listeners: {}, style: {}, classList: { toggle() {} }, scrollHeight: 40,
-      value: "", addEventListener(type, run) { this.listeners[type] = run; } });
-    const nodes = { "#composer-input": box(), "#composer": box(), "#composer-count": box() };
-    document.querySelector = (selector) => nodes[selector] ?? null;
-    const input = nodes["#composer-input"];
+    localStorage.setItem("cos.draft.w2", "Words 0.1.70 kept alone");
     const first = await import(url);
-    first.showDraft("home");
-    input.value = "Half a question for the Router";
-    input.listeners.input();
-    first.showDraft("w1");
-    const elsewhere = input.value;
-    input.value = "For the worker";
-    input.listeners.input();
+    first.editBox("home", { words: "Half a question", to: { id: "w9", title: "Mercury" } });
+    first.editBox("w1", { words: "For the worker" });
     // The page again (a restart signed it out): a fresh module, the same storage.
     const again = await import(url + "?again");
-    input.value = "";
-    again.showDraft("home");
-    const restored = input.value;
-    nodes["#composer"].listeners.submit();
-    input.value = "";
-    await new Promise((done) => setTimeout(done, 10));
-    return [elsewhere, restored, localStorage.getItem("cos.draft.home"),
-            localStorage.getItem("cos.draft.w1")];
+    const home = again.boxOf("home");
+    const legacy = again.boxOf("w2").words;
+    again.editBox("w2", { words: `${legacy}!` });
+    const sent = again.takeBox("home");
+    const kept = (chat) => JSON.parse(localStorage.getItem(`cos.box.${chat}`));
+    return [home.words, home.to, sent.words, localStorage.getItem("cos.box.home"),
+            kept("w1").words, legacy, kept("w2").words, localStorage.getItem("cos.draft.w2")];
     """
     script = (
         STUBS
-        + f"const url = {json.dumps((STATIC / 'session.js').as_uri())};\n"
+        + f"const url = {json.dumps((STATIC / 'box.js').as_uri())};\n"
         + f"const result = await (async () => {{ {page} }})();\n"
         + "console.log(JSON.stringify(result)); process.exit(0);\n"
     )
@@ -311,11 +304,16 @@ def test_unsent_composer_text_is_kept_per_chat_until_sent():
         [node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60
     )
     assert done.returncode == 0, done.stderr
-    elsewhere, restored, home, worker = json.loads(done.stdout.strip().splitlines()[-1])
-    assert elsewhere == "", "another chat has its own"
-    assert restored == "Half a question for the Router"
-    assert home is None, "sent: gone"
-    assert worker == "For the worker"
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [
+        "Half a question",
+        {"id": "w9", "title": "Mercury"},
+        "Half a question",
+        None,
+        "For the worker",
+        "Words 0.1.70 kept alone",
+        "Words 0.1.70 kept alone!",
+        None,
+    ]
 
 
 # C6: the settings are parsed once for the many reads of a snapshot, and again once changed.

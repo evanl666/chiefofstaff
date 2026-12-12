@@ -12,9 +12,10 @@
 import { $, api, el, moreMenu, once, toast } from "./dom.js";
 import { clock, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
-import { select, setComposer, setLayout, showDraft } from "./session.js";
+import { redraft, select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions } from "./mention.js";
+import { bare, boxOf, editBox, moveChat, sendsOf } from "./box.js";
 import { markOf } from "./agentpick.js";
 import { needsYou } from "./inbox.js";
 import { reopenTask } from "./tasks.js";
@@ -29,7 +30,6 @@ const wide = () => window.matchMedia("(min-width: 1100px)").matches;
 // Motion only for what is new and under a minute old, in sight.
 const moving = () => !reduced() && document.visibilityState === "visible";
 const recent = (at) => !at || Date.now() - Date.parse(at) < 60000;
-const newKey = () => Math.random().toString(36).slice(2, 12);
 // Appended, leaving out what is not there (null, false, "").
 const put = (node, ...kids) => node.append(...kids.flat().filter((kid) => kid !== null && kid !== undefined && kid !== false && kid !== ""));
 const TOLD_HOURS = 12;
@@ -38,7 +38,6 @@ let page = null;
 
 export async function showTeam(teamId) {
   closeMentions();
-  setRecipient(null);
   state.selected = TEAM + teamId;
   noteView();
   setLayout(false);
@@ -50,7 +49,7 @@ export async function showTeam(teamId) {
   delete actions.dataset.key;
   actions.replaceChildren();
   watchRails();
-  page = { id: teamId, data: null, items: [], next: "", loadingMore: false, open: "", review: "", answering: "", changes: false, to: null, toOpen: false, prev: null, since: null, sendKey: newKey(), sending: false, asked: false };
+  page = { id: teamId, data: null, items: [], next: "", loadingMore: false, open: "", review: "", answering: "", changes: false, toOpen: false, prev: null, since: null, asked: false };
   const composer = $("#composer");
   composer.hidden = false;
   composer.classList.add("tp-composer");
@@ -74,6 +73,8 @@ function homePanel(panel) {
 }
 export function leaveTeamPage() {
   homePanel($("#panel"));
+  // Its To menu closed with it: nothing of it is drawn again over another view (REVIEW-2 B5).
+  if (page) page.toOpen = false;
   const composer = $("#composer");
   if (composer.classList.contains("tp-composer")) {
     composer.classList.remove("tp-composer");
@@ -114,6 +115,9 @@ export async function refreshTeam() {
     view.id = data.team.id;
     state.selected = TEAM + view.id;
     noteView(was);
+    // What was written there, and what was not sent, go with it (REVIEW-2 S3).
+    moveChat(was, TEAM + view.id);
+    redraft(was, TEAM + view.id);
   }
   // Since you looked: from the look before this visit (another tab's, too), kept while here.
   if (view.since === null) view.since = data.team.looked || "";
@@ -724,7 +728,7 @@ function rowMenu(model, part) {
   return moreMenu(items, `${part.name}: more`, "⋯", `${part.name}: more`);
 }
 function tellOnly(id) {
-  page.to = new Set([id]);
+  editBox(TEAM + page.id, { team_to: [id] });
   page.toOpen = false;
   renderTeam();
   $("#composer-input").focus();
@@ -881,21 +885,36 @@ function talkFold(model, view) {
   return node;
 }
 
-// 6 · Tell the team: the product's composer, addressed. Who gets it is always in sight.
+// 6 · Tell the team: the product's composer, addressed. Who gets it is always in sight. Whom the
+// owner chose is kept with what they write, in the team's box (box.js): null, its default.
+const chosenTo = (view) => boxOf(TEAM + view.id).team_to;
+const tellable = (model) => new Set(model.st.parts.filter((part) => ts.tellHow(model.team, model.st, part)[0]).map((part) => part.id));
 function recipients(model, view) {
-  const can = new Set(model.st.parts.filter((part) => ts.tellHow(model.team, model.st, part)[0]).map((part) => part.id));
-  const chosen = view.to ? [...view.to].filter((id) => can.has(id)) : ts.defaultRecipients(model.team, model.st);
+  const can = tellable(model);
+  const to = chosenTo(view);
+  const chosen = to ? to.filter((id) => can.has(id)) : ts.defaultRecipients(model.team, model.st);
   return model.st.parts.filter((part) => chosen.includes(part.id));
 }
+// Chosen, and none to tell now (finished since, cancelled, moved): said and refused at Send, never
+// left out on the quiet (REVIEW-2 S3).
+function untellable(model, view) {
+  const can = tellable(model);
+  return (chosenTo(view) || []).filter((id) => !can.has(id)).map((id) => model.st.parts.find((part) => part.id === id) || { id, name: id });
+}
 function composer(model, view) {
+  // Only while this team's page is shown (a redraw after leaving it drew over Home's chip).
+  if (page !== view || state.selected !== TEAM + view.id) return;
   const form = $("#composer");
   const to = $("#composer-to");
-  const shown = !model.st.done || Boolean(view.to?.size);
+  const chat = TEAM + view.id;
+  // Done, it may still be written to: a follow-up chosen, words kept, or a message not sent.
+  const shown = !model.st.done || Boolean(chosenTo(view)?.length) || !bare(boxOf(chat)) || sendsOf(chat).length > 0;
   form.hidden = !shown;
   if (!shown) return;
   const parts = recipients(model, view);
+  const off = untellable(model, view);
   const input = $("#composer-input");
-  const placeholder = model.st.done ? `Follow up on ${ts.listed(parts.map((part) => part.name))}…` : parts.length === 1 && view.to ? `Tell ${parts[0].name}…` : "Tell the team…";
+  const placeholder = model.st.done ? `Follow up on ${ts.listed(parts.map((part) => part.name))}…` : parts.length === 1 && chosenTo(view) ? `Tell ${parts[0].name}…` : "Tell the team…";
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
   const names = [];
   parts.forEach((part, index) => {
@@ -909,7 +928,11 @@ function composer(model, view) {
     view.toOpen = !view.toOpen;
     composer(model, view);
   });
-  to.replaceChildren(el("span", { class: "to-word", text: "To" }), ...(parts.length ? names : [el("span", { class: "later", text: "nobody yet" })]), change);
+  for (const part of off) {
+    if (names.length) names.push(el("span", { class: "to-word", text: "·", "aria-hidden": "true" }));
+    names.push(el("span", { class: "rcpt off" }, el("span", { class: "name", text: part.name }), el("span", { class: "later", text: "(can't be told now)" })));
+  }
+  to.replaceChildren(el("span", { class: "to-word", text: "To" }), ...(parts.length || off.length ? names : [el("span", { class: "later", text: "nobody yet" })]), change);
   to.hidden = false;
   form.querySelector(".tp-to-menu")?.remove();
   if (view.toOpen) form.append(toMenu(model, view, parts));
@@ -920,10 +943,10 @@ function toMenu(model, view, chosen) {
     const [how, words] = ts.tellHow(model.team, model.st, part);
     const box = el("input", { type: "checkbox", checked: ids.has(part.id) || undefined, disabled: !how || undefined });
     box.addEventListener("change", () => {
-      const next = new Set(recipients(model, view).map((one) => one.id));
+      const next = new Set([...recipients(model, view), ...untellable(model, view)].map((one) => one.id));
       if (box.checked) next.add(part.id);
       else next.delete(part.id);
-      view.to = next;
+      editBox(TEAM + view.id, { team_to: [...next] });
       composer(model, view);
     });
     return el("label", { class: how ? "" : "off" }, box, partAvatar(part), el("span", {}, part.name, el("span", { class: "how", text: words })));
@@ -942,36 +965,42 @@ function toMenu(model, view, chosen) {
 document.addEventListener("click", (event) => {
   if (!page?.toOpen || event.target.closest?.(".tp-to-menu, #composer-to .change")) return;
   page.toOpen = false;
-  if (page.model) composer(page.model, page);
+  // (Not over another view: a click that left the team page closes its menu, nothing more.)
+  if (page.model && state.selected === TEAM + page.id) composer(page.model, page);
 });
-// Sent from the composer (app.js): to the parts in its To line. True once sent.
-export async function tellTeam(text) {
+// The team page's composer, again as its box is (session.js renderBox).
+export function teamComposer() {
+  if (page?.model && state.selected === TEAM + page.id) composer(page.model, page);
+}
+// What Send on this team's page goes to (app.js): its parts in the To line, those chosen that
+// can't be told now, and whether its last message is still on its way (one at a time).
+const telling = new Set();  // team chats with a message on its way
+export function teamPlan() {
   const view = page;
-  if (!view?.model || view.sending) return false;
-  const parts = recipients(view.model, view);
-  if (!parts.length) {
-    toast("Choose who gets it: Change ▾.", "error");
-    return false;
-  }
-  view.sending = true;
+  if (!view?.model || state.selected !== TEAM + view.id) return null;
+  const parts = recipients(view.model, view).map((part) => ({ id: part.id, name: part.name }));
+  return { id: view.id, chat: TEAM + view.id, parts, off: untellable(view.model, view).map((part) => part.name), busy: telling.has(TEAM + view.id) };
+}
+// Sent from the composer (app.js): to the parts given, under the page's key for this send. What
+// the server answered, or its error as it came (refused, or cut off: app.js says which).
+export async function tellTeam(team, text, parts, key) {
+  const chat = TEAM + team;
+  telling.add(chat);
   try {
-    const told = await api(`/api/teams/${encodeURIComponent(view.id)}/tell`, { method: "POST", body: { text, to: parts.map((part) => part.id), key: view.sendKey } });
-    view.sendKey = newKey();
-    view.to = null;
-    view.toOpen = false;
-    const name = (id) => parts.find((part) => part.id === id)?.name || "";
-    const now = told.to.filter((item) => item.how === "now" || item.how === "reopen").map((item) => name(item.part));
-    const later = told.to.filter((item) => item.how === "start").map((item) => name(item.part));
-    const failed = told.to.filter((item) => item.how === "failed").map((item) => name(item.part));
-    toast([now.length ? `Sent to ${ts.listed(now)}` : "", later.length ? `${ts.listed(later)} ${later.length > 1 ? "get" : "gets"} it when ${later.length > 1 ? "they start" : "it starts"}` : "", failed.length ? `Not sent to ${ts.listed(failed)}` : ""].filter(Boolean).join("; ") + ".", failed.length ? "error" : "");
-    await refreshTeam();
-    return true;
-  } catch (error) {
-    toast(error.message, "error");
-    return false;
+    return await api(`/api/teams/${encodeURIComponent(team)}/tell`, { method: "POST", body: { text, to: parts.map((part) => part.id), key } });
   } finally {
-    view.sending = false;
+    telling.delete(chat);
   }
+}
+// Told: who has it now, who gets it when it starts, who could not be sent it (as before).
+export async function toldTeam(told, parts) {
+  const name = (id) => parts.find((part) => part.id === id)?.name || "";
+  const now = told.to.filter((item) => item.how === "now" || item.how === "reopen").map((item) => name(item.part));
+  const later = told.to.filter((item) => item.how === "start").map((item) => name(item.part));
+  const failed = told.to.filter((item) => item.how === "failed").map((item) => name(item.part));
+  toast([now.length ? `Sent to ${ts.listed(now)}` : "", later.length ? `${ts.listed(later)} ${later.length > 1 ? "get" : "gets"} it when ${later.length > 1 ? "they start" : "it starts"}` : "", failed.length ? `Not sent to ${ts.listed(failed)}` : ""].filter(Boolean).join("; ") + ".", failed.length ? "error" : "");
+  if (page) page.toOpen = false;
+  await refreshTeam();
 }
 // After Send, one quiet line under the plan: who has read it, who gets it when it starts.
 const READ = new Set(["received", "processed"]);

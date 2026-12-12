@@ -8,16 +8,17 @@ import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
 import { focusDraft, focusTask, renderHome, renderHomeHeader, showHomeTab, welcomeCard, workerStates } from "./inbox.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions, showChip as showPick } from "./mention.js";
 import { agentMark, agentName, agentPopover, agentsOn, closeAgentPopover, waitsForCopilot, fixLine, markOf, modelLabel, modelOptions, ready, severalAgents, statuses, statusOf } from "./agentpick.js";
 import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
-import { showLength } from "./composer.js";
+import { imagesOf, missingOf, readingOf, setImages, showImagesOf, showLength } from "./composer.js";
 import { duck } from "./mascot.js";
-import { offlineCandidate, openShare, sharedEntry } from "./share.js";
+import { offlineCandidate, openShare, sharedEntry, showCard } from "./share.js";
 import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
 import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
-import { leaveTeamPage } from "./teampage.js";
+import { leaveTeamPage, teamComposer } from "./teampage.js";
+import { bare, boxOf, editBox, imagesOfSend, lookUp, renderItems, reread, retryUnsaved, seen, showItemsWith, unsaved } from "./box.js";
 import { WATCH_TEMPLATES } from "./watchtemplates.js";
 // A chat loads a page of its messages at a time: its latest, then earlier ones when asked.
 export const PAGE = 400;
@@ -45,9 +46,10 @@ function sessionMenu(session, items = []) {
 }
 const menuButton = (text, onclick, className = "") => el("button", { type: "button", class: className, text, onclick });
 export function renderHeader() {
-  // A shared card to start a task from goes with a message on Home only.
-  const withCard = $("#composer-with");
-  if (withCard) withCard.hidden = state.selected !== HOME;
+  // A shared card to start a task from goes with a message on Home only; Home's chip says a
+  // worker closed since (each state read).
+  showCard();
+  showPick();
   if (state.selected === HOME) {
     backHome(false);
     $("#worker-tabs").hidden = true;
@@ -554,8 +556,8 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   // The Router's chat and the inbox of earlier versions are Home.
   if (sessionId === "inbox" || sessionId === routerId()) sessionId = HOME;
   closeMentions();
-  // A worker chosen with @ is for messages sent from Home.
-  if (sessionId !== HOME) setRecipient(null);
+  closeAgentPopover();
+  // (A worker chosen with @ stays with Home's words, in Home's box: shown there only.)
   if (sessionId !== HOME && !byId(sessionId)) {
     // One of the owner's other Copilot sessions: its view (with the setting off, as the
     // sidebar's list has it).
@@ -575,8 +577,10 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   state.selected = sessionId;
   localStorage.setItem("cos.selected", sessionId);
   noteView(instead);
-  showDraft(sessionId);
+  // The view left first (a team page clears its To line there), then this one's box: drawn the
+  // other way round, a team page wiped Home's chip and its pick stayed, unseen (live 0.1.68 RC).
   setLayout(sessionId === HOME);
+  showDraft(sessionId);
   renderSidebar();
   renderHeader();
   renderHome();
@@ -617,6 +621,7 @@ async function fillChat(viewed, messages, loading) {
   timeline.replaceChildren();
   state.lastId = 0;
   Object.assign(earlier, { session: viewed, first: messages[0] || null, more: false, count: null, busy: false });
+  messages.forEach(seen);
   appendMessages(messages);
   appendMessages(loading.held.filter((message) => !message.amended));
   // What changed meanwhile in messages it shows (where one stands): as they are now. Applied only
@@ -748,124 +753,95 @@ function prependMessages(messages) {
   updateDraftRecords();
   updateWorkerTabs();
 }
-// What you typed and did not send, per chat: back after a reload, or after signing in again.
-const DRAFT = "cos.draft.";
-let drafted = null;  // The chat whose text the composer holds.
-// This origin's storage written, or not when it is full (a few long pastes): what it keeps is
-// for after a reload, and neither the words in the box nor their send ever wait on it. Full, it is
-// said once a page (QA 0.1.72 RC1, HX-2: a long draft was dropped, and nothing said so).
-let fullSaid = false;
-function stored(key, text) {
-  try {
-    localStorage.setItem(key, text);
-    return true;
-  } catch {
-    if (!fullSaid) {
-      fullSaid = true;
-      toast("This browser's storage is full: what you write here isn't kept if you reload.", "attention");
-    }
-    return false;
-  }
+// What you typed and did not send, per chat, with whom it is for (box.js): back on another view,
+// after a reload, or after signing in again. Written as the owner edits it, never otherwise.
+let drafted = null;  // The chat whose box the composer shows.
+let composing = false;  // An input method (Chinese, Japanese) is putting a word together.
+export const draftedChat = () => drafted;
+// The chat the page shows a box for (none while a view without one is shown: the record).
+const boxShown = () => (drafted && (state.selected === drafted || (drafted === HOME && state.selected === HOME)) ? drafted : "");
+// Nothing in the box the composer shows for `chat`: no words, no one it is for, no images (here,
+// being read, or said not kept), no edit not kept yet. What Put back may fill (REVIEW-2 B4).
+export function emptyBox(chat) {
+  return bare(boxOf(chat)) && !imagesOf(chat).length && !readingOf(chat) && !missingOf(chat) && !unsaved(chat);
 }
-function keepDraft() {
-  if (drafted === null) return;
-  const text = $("#composer-input").value;
-  // Not kept: not an older draft either, to come back instead of these words.
-  if (!text.trim() || !stored(DRAFT + drafted, text)) localStorage.removeItem(DRAFT + drafted);
+// A message not sent (or not confirmed), put back in its empty box as it was, and its images,
+// if this page has them (not, it says how many were not kept).
+function putBack(chat, record) {
+  if (!emptyBox(chat)) return false;
+  const team = record.kind === "team";
+  editBox(chat, {
+    words: record.words || "",
+    to: chat === HOME ? record.to || null : null,
+    agent: chat === HOME ? record.agent || null : null,
+    agents: chat === HOME ? record.agents || [] : [],
+    card: chat === HOME ? record.card || null : null,
+    team_to: team ? (record.team_sent || []).map((part) => part.id) : null,
+    images: record.images || 0,
+  });
+  setImages(chat, imagesOfSend(record.id));
+  renderBox(chat);
+  $("#composer-input").focus();
+  return true;
+}
+// The box of the chat shown, as it is: its words, Home's chip and card line, a team page's To
+// line, its images and the messages above it that were not sent.
+export function renderBox(chat = drafted) {
+  if (!chat || chat !== drafted) return;
+  setDraft(boxOf(chat).words);
+  showImagesOf(chat);
+  showPick();
+  showCard();
+  if (chat !== HOME && !String(chat).startsWith(TEAM)) {
+    $("#composer-to").replaceChildren();
+    $("#composer-to").hidden = true;
+  }
+  teamComposer();
+  renderItems();
+}
+// Shown again, or the tab looked at again: as kept now (another tab may have written it), unless
+// an input method is putting a word together, or the browser could not keep this page's edit.
+function readAgain() {
+  if (drafted === null || composing || unsaved(drafted)) return;
+  const before = JSON.stringify(boxOf(drafted));
+  if (JSON.stringify(reread(drafted)) !== before) renderBox(drafted);
+  else renderItems();
 }
 export function showDraft(chat) {
   const input = $("#composer-input");
   if (drafted === null) {
-    // (Typed or sent, words that came back unsent are no longer said to be.)
+    // (Here, not as the module loads: box.js may not have loaded yet, the two importing each
+    // other through state.js.)
+    showItemsWith({ chat: boxShown, empty: emptyBox, putBack });
     input.addEventListener("input", () => {
-      keepDraft();
-      showUnsent(null);
+      if (drafted !== null) editBox(drafted, { words: input.value });
     });
-    // Sent: the composer is emptied first (and the text put back if sending fails).
-    $("#composer").addEventListener("submit", () => {
-      showUnsent(null);
-      setTimeout(keepDraft);
+    input.addEventListener("compositionstart", () => (composing = true));
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      if (drafted !== null) editBox(drafted, { words: input.value });
     });
-    window.addEventListener("pagehide", keepDraft);
-  } else if (drafted === chat) {
-    return;
-  } else {
-    keepDraft();
+    window.addEventListener("focus", readAgain);
+    window.addEventListener("pageshow", readAgain);
+    document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && readAgain());
+  } else if (drafted !== chat) {
+    retryUnsaved(drafted);
   }
   drafted = chat;
-  showUnsent(null);
-  setDraft(localStorage.getItem(DRAFT + chat) || "");
-  recoverUnsent(chat);
+  reread(chat);
+  renderBox(chat);
+  lookUp(chat).then(() => renderItems());
+}
+// A team page's id when it grew: its box goes with it (box.js moveChat).
+export function redraft(from, to) {
+  if (drafted === from) drafted = to;
 }
 function setDraft(text) {
   const input = $("#composer-input");
-  input.value = text;
+  if (input.value !== text) input.value = text;
   input.style.height = "auto";
   if (input.value && input.scrollHeight) input.style.height = `${input.scrollHeight}px`;
   showLength(state.selected === HOME && offlineCandidate(input.value.trim()));
-}
-// Sends on their way from this page, kept through a reload (its answer is lost with the page): by
-// the page's id for each, its chat, its words and whom it was to. One stored is forgotten (and
-// its words kept as a draft as the page went go); one that was not comes back in its chat's box,
-// to be sent again under the same id, so that one that reached Chief of Staff after all is not
-// sent twice. A day later, forgotten.
-const UNSENT = "cos.unsent";
-const UNSENT_KEPT = 86400000;
-function unsentList() {
-  try {
-    const list = JSON.parse(localStorage.getItem(UNSENT) || "[]");
-    return Array.isArray(list) ? list.filter((item) => item?.id && Date.now() - item.at < UNSENT_KEPT) : [];
-  } catch {
-    return [];
-  }
-}
-function keepUnsent(list) {
-  if (list.length) stored(UNSENT, JSON.stringify(list));
-  else localStorage.removeItem(UNSENT);
-}
-export function noteUnsent(record) {
-  keepUnsent([...unsentList().filter((item) => item.id !== record.id), { ...record, at: Date.now() }]);
-}
-export function forgetUnsent(id) {
-  if (id) keepUnsent(unsentList().filter((item) => item.id !== id));
-}
-// The one these words to this chat (and worker) came back from: sent again under its id.
-export const unsentFor = (chat, text, to = "") => unsentList().find((item) => item.chat === chat && item.text === text && (item.to?.id || "") === to) || null;
-let recovering = null;
-async function recoverUnsent(chat) {
-  const looked = (recovering = {});
-  // Home's words go to the Router's chat.
-  const session = chat === HOME ? routerId() : chat;
-  for (const record of unsentList().filter((item) => session && item.chat === session && !sending.has(item.id))) {
-    let found;
-    try {
-      ({ message: found } = await api(`/api/sessions/${session}/sends/${record.id}`));
-    } catch {
-      continue;  // Not known now: looked at again when this chat is shown next.
-    }
-    if (recovering !== looked || drafted !== chat) return;
-    const input = $("#composer-input");
-    const typed = input.value.trim();
-    if (found) {
-      forgetUnsent(record.id);
-      if (typed === record.text) {
-        setDraft("");
-        keepDraft();
-      }
-    } else if (!typed || typed === record.text) {
-      setDraft(record.text);
-      keepDraft();
-      if (record.to && chat === HOME && byId(record.to.id)) setRecipient(byId(record.to.id));
-      showUnsent(record);
-    }
-  }
-}
-// Under the box, quietly, while those words came back unsent.
-function showUnsent(record) {
-  const line = $("#composer-unsent");
-  if (!line) return;
-  line.hidden = !record;
-  line.textContent = record ? `Not sent — press Enter to send it${record.images ? " (its images: add them again)" : ""}` : "";
 }
 // A message of this chat (a line of the map above it): in sight, opened and lit a moment; earlier
 // messages, a page at a time, until it is there.

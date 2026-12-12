@@ -3,20 +3,21 @@
 import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, rememberKey, startFresh, submits, toast } from "./dom.js";
 import { byId, connectEvents, current, HOME, loadModels, loadState, markRead, othersOn, routerId, state, viewedId } from "./state.js";
 import { externalItem, bindSidebarToggle, loadExternal } from "./sidebar.js";
-import { agentModels, answerSending, appendMessages, chatAnchor, dropSending, followAnchor, forgetUnsent, noteUnsent, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending, unsentFor } from "./session.js";
-import { closeMentions, mention, onComposerInput, onMentionKey, pickTyped, routerSide, setAgent, setRecipient } from "./mention.js";
+import { agentModels, answerSending, appendMessages, chatAnchor, draftedChat, dropSending, followAnchor, renderBox, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending } from "./session.js";
+import { closeMentions, mention, onComposerInput, onMentionKey, openWorker, pickTyped, routerSide } from "./mention.js";
 import { openFile } from "./files.js";
 import { waitsForCopilot } from "./agentpick.js";
 import { scheduleHome, showHomeTab } from "./inbox.js";
-import { attachmentBody, bindAttachments, hasAttachments, restoreAttachments, showLength, takeAttachments, tooLong } from "./composer.js";
+import { attachmentBody, bindAttachments, hasAttachments, imagesOf, missingOf, readingOf, showLength, takeImages, tooLong } from "./composer.js";
 import { bindSettings, openSettings, refreshUsageLink, showPlans, showUsage } from "./settings.js";
 import { bindConversationWidth, bindSplitter } from "./splitter.js";
 import { bindReportTables } from "./tablewidths.js";
 import { bindStorage } from "./storage.js";
 import { watchFocus } from "./agentsetup.js";
-import { confirmSave, leaveOut, linkAlone, noteLink, offlineCandidate, openSharedLink, withCardBody } from "./share.js";
+import { confirmSave, linkAlone, noteLink, offlineCandidate, openLink, showOpened, withCardBody } from "./share.js";
 import { isTeamView } from "./team.js";
-import { tellTeam } from "./teampage.js";
+import { teamPlan, tellTeam, toldTeam } from "./teampage.js";
+import { boxOf, holdImages, lookUp, newId, recordSend, renderItems, settleSend, start as startSends, takeBox } from "./box.js";
 // Whether Other Copilot sessions are unfolded (kept with the setting on).
 const FOLD = "cos.section.external";
 function bindUi() {
@@ -40,42 +41,37 @@ function bindUi() {
       $("#composer").requestSubmit();
     }
   });
+  // Enter: the box goes as one message, kept under its own id (box.js) until its answer settles
+  // it; nothing of the answer is written back into a box (K1, K2, K8). Refused, it waits above
+  // the box as "Not sent"; never answered, as "Not confirmed".
+  const refusedOrNot = (error) => (error.answered ? { state: "refused", reason: error.message } : { state: "unconfirmed" });
+  const plural = (count, one, many) => (count > 1 ? many : one);
   $("#composer").addEventListener("submit", async (event) => {
     event.preventDefault();
     const text = input.value.trim();
     const sessionId = state.selected;
-    if (offlineCandidate(text) && (sessionId !== HOME || hasAttachments() || isTeamView())) {
+    const chat = draftedChat();
+    if (!chat) return;
+    const attaching = hasAttachments(chat);
+    if (offlineCandidate(text) && (sessionId !== HOME || attaching || isTeamView())) {
       return toast("Paste the shared link alone on Home to save a copy.", "error");
     }
-    if (isTeamView()) {
-      // Tell the team (teampage.js): to the parts in its To line, only on this Send.
-      if (!text) return;
-      const over = tooLong(text);
-      if (over) return toast(over, "error");
-      input.value = "";
-      autosize();
-      if (!(await tellTeam(text))) {
-        input.value = text;
-        autosize();
-      }
-      return;
-    }
+    if (readingOf(chat)) return toast("Still adding the image…", "error");
+    if (isTeamView()) return tellTheTeam(chat, text);
     const other = externalItem();
-    if ((!text && !hasAttachments()) || (sessionId !== HOME && !current() && !other)) return;
-    if (sessionId === HOME && !hasAttachments() && linkAlone(text)) {
-      // A share link alone: Chief of Staff opens its card itself; it goes to no session.
-      input.value = "";
-      autosize();
-      noteLink(true);
-      try {
-        await openSharedLink(text, (message) => appendMessages([message]));
-      } catch (error) {
-        input.value = text;
-        autosize();
-        noteLink(true);
-        toast(error.message, "error");
-      }
-      return;
+    if ((!text && !attaching) || (sessionId !== HOME && !current() && !other)) return;
+    // Images it was written with and this page no longer has (a reload): added again, or let go.
+    const missing = missingOf(chat);
+    if (missing) {
+      return toast(missing > 1 ? `${missing} images weren't kept: add them again, or press × on that line to send without them.` : "1 image wasn't kept: add it again, or press × on that line to send without it.", "error");
+    }
+    const box = boxOf(chat);
+    const addressed = sessionId === HOME && (box.to || box.agent || box.agents.length || box.card);
+    if (sessionId === HOME && !attaching && linkAlone(text)) {
+      // A share link alone: Chief of Staff opens its card itself; it goes to no session, so a
+      // worker, an agent or a card would go with nothing (REVIEW-2 B7): said, the box kept.
+      if (addressed) return toast("A shared link opens a card here. It doesn't go to a worker or an agent, nor with a card: remove those first.", "error");
+      return openTheLink(chat, text);
     }
     if (sessionId === HOME && !routerId()) {
       toast(waitsForCopilot() ? "Your chief of staff starts once Copilot is ready." : "Your chief of staff starts once one of your coding agents is ready.", "error");
@@ -87,91 +83,156 @@ function bindUi() {
       toast(over, "error");
       return;
     }
-    const files = takeAttachments();
-    input.value = "";
-    autosize();
     const to = routerSide() ? mention.to : null;
+    if (to && box.card) return toast("A shared card goes to your chief of staff, not to one worker: remove the card or the worker.", "error");
+    // Closed since it was picked: never reopened from here (QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE).
+    if (to && !openWorker(to.id)) return toast(`“${to.title}” was closed. Remove it (×) to send this to your chief of staff.`, "error");
     // "@claude …" typed in one go, never picked from the list: as if picked (README, the guide).
     if (routerSide() && !to) pickTyped(text);
     // The agent chosen with @ for what this asks (only from Home, only while agents are on),
     // with its model and effort; or several, to compare.
-    const agent = routerSide() && !to && mention.agent ? mention.agent.name : "";
+    const picked = routerSide() && !to ? mention.agent : null;
+    const agent = picked ? picked.name : "";
     const compare = routerSide() && !to ? mention.agents : [];
     const chosen = agent
-      ? { agent, ...(mention.agent.model ? { agent_model: mention.agent.model } : {}), ...(mention.agent.effort ? { agent_effort: mention.agent.effort } : {}) }
+      ? { agent, ...(picked.model ? { agent_model: picked.model } : {}), ...(picked.effort ? { agent_effort: picked.effort } : {}) }
       : compare.length
         ? { agents: compare }
         : {};
     // Shown at once, until it is stored (not to another session continued here: its composer
     // says so). The same again while it is on its way is not sent twice: it stands out instead.
-    const chat = other ? "" : viewedId();
-    const key = JSON.stringify([chat, to?.id || "", text, chosen, files.map((file) => [file.name, file.url.length])]);
-    if (chat && repeatSending(key)) return;
-    // Words back from a send this page lost on a reload go again under its id (never twice).
-    const clientId = chat ? unsentFor(chat, text, to?.id)?.id || newClientId() : "";
-    if (chat) {
-      noteUnsent({ id: clientId, chat, text, to: to ? { id: to.id, title: to.title } : null, images: files.length });
-      showSending(sendingMessage({ clientId, chat, text, to, chosen, files }), key);
+    const target = other ? "" : viewedId();
+    const files = imagesOf(chat);
+    // About the task of the worker's the owner looks at in its chat (several to choose from);
+    // and the line on its folder's settings it shows, when it waits for one (their word on it is
+    // for that line alone). On Home, a card someone shared goes along (Start a task from this).
+    const task = to || other ? "" : chatAnchor();
+    const held = to || other ? "" : byId(viewedId())?.settings_hold?.digest;
+    const card = sessionId === HOME && !to ? withCardBody() : {};
+    const extra = to ? { to: to.id } : other ? {} : { ...chosen, ...card, ...(task ? { task_id: task } : {}), ...(held ? { settings_digest: held } : {}) };
+    const path = to ? `/api/sessions/${routerId()}/messages` : other ? `/api/external/${sessionId}/messages` : `/api/sessions/${target}/messages`;
+    // The same message is the same request: where it goes, its words, whom and what with, and
+    // its images by what they are (REVIEW-2 B2: name and size alone took two screenshots for one).
+    const key = JSON.stringify(["message", path, text, extra, files.map((file) => [file.name, file.type, file.sha])]);
+    if (target && repeatSending(key)) {
+      takeBox(chat);
+      takeImages(chat);
+      renderBox(chat);
+      return;
     }
+    const id = newId();
+    recordSend({
+      id, kind: other ? "external" : "message", chat, lookup: to ? to.id : target || null,
+      words: text, to: to ? { id: to.id, title: to.title } : null,
+      agent: picked ? { name: picked.name, model: picked.model || "", effort: picked.effort || "" } : null,
+      agents: compare, card: card.shared_card ? box.card : null, team_to: null, team_sent: [], images: files.length,
+    });
+    takeBox(chat);
+    holdImages(id, takeImages(chat));
+    renderBox(chat);
+    if (target) showSending(sendingMessage({ clientId: id, chat: target, text, to, chosen, files }), key);
     // Images go along only when there are any: a server without them takes the message as before.
-    const body = (extra = {}) => ({ text, ...extra, ...(files.length ? { attachments: attachmentBody(files) } : {}), ...(clientId ? { client_id: clientId } : {}) });
+    const body = other ? { text } : { text, ...extra, ...(files.length ? { attachments: attachmentBody(files) } : {}), client_id: id };
+    if (other) {
+      // Another Copilot session: the message continues it here, as a worker.
+      input.disabled = true;
+      input.placeholder = "Continuing it here…";
+    }
+    let sent;
     try {
-      if (to) {
-        // Straight to one worker; the Router hears of it with its next message.
-        const sent = await api(`/api/sessions/${routerId()}/messages`, { method: "POST", body: body({ to: to.id }) });
-        forgetUnsent(clientId);
-        setRecipient(null);
-        // Home shows its copy ("→ worker").
-        answerSending(clientId, sent.copy || null);
-        // A worker deep in a step reads it only when the step ends: said here, where the owner is.
-        toast(sent.note ? `Sent to “${to.title}”. ${sent.note.split("; said")[0]}` : `Sent to “${to.title}”`);
+      sent = await api(path, { method: "POST", body });
+    } catch (error) {
+      if (other) input.disabled = false;
+      // Cut off by the page going away (a reload): left on its way; the page back says it was not
+      // confirmed (and asks).
+      if (unloading && !error.answered) return;
+      if (target) dropSending(id);
+      if (error.fresh) {
+        // Kept for its worker (its Copilot session can't be reopened): not to be sent twice.
+        settleSend(id, null);
+        toast(error.message, "error", null, { text: FRESH_START, onclick: () => startFresh(error.fresh) });
         return;
       }
-      if (other) {
-        // Another Copilot session: the message continues it here, as a worker.
-        input.disabled = true;
-        input.placeholder = "Continuing it here…";
-        await api(`/api/external/${sessionId}/messages`, { method: "POST", body: { text } });
+      settleSend(id, refusedOrNot(error));
+      if (!error.answered) lookUp(chat).then(() => renderItems());
+      toast(error.message, "error");
+      return;
+    }
+    // Taken: settled first; what is shown of it after can't make it look otherwise.
+    settleSend(id, null);
+    try {
+      if (to) {
+        // Home shows its copy ("→ worker"). A worker deep in a step reads it only when the step
+        // ends: said here, where the owner is.
+        answerSending(id, sent.copy || null);
+        toast(sent.note ? `Sent to “${to.title}”. ${sent.note.split("; said")[0]}` : `Sent to “${to.title}”`);
+      } else if (other) {
         state.external = state.external.filter((item) => item.id !== sessionId);
         state.others.delete(sessionId);
         await loadState();
         await select(sessionId);
-        return;
+      } else {
+        answerSending(id, sent);
       }
-      // About the task of the worker's the owner looks at in its chat (several to choose from);
-      // and the line on its folder's settings it shows, when it waits for one (their word on
-      // it is for that line alone).
-      const task = chatAnchor();
-      const held = byId(viewedId())?.settings_hold?.digest;
-      // On Home, a card someone shared goes along, quoted as information (Start a task from this).
-      const card = sessionId === HOME ? withCardBody() : {};
-      const extra = { ...chosen, ...card, ...(task ? { task_id: task } : {}), ...(held ? { settings_digest: held } : {}) };
-      const sent = await api(`/api/sessions/${chat}/messages`, { method: "POST", body: body(extra) });
-      forgetUnsent(clientId);
-      answerSending(clientId, sent);
-      if (agent || compare.length) setAgent(null);
-      if (card.shared_card) leaveOut();
     } catch (error) {
       if (other) input.disabled = false;
-      // Cut off by the page going away (a reload): whether it was stored is looked up once the
-      // page is back (session.js recoverUnsent); its words are not kept as a draft meanwhile.
-      if (unloading && !error.answered) return;
-      dropSending(clientId);
-      // Answered with an error, it was not taken: as before, its words back to change or send
-      // again (a new send). Never answered (the connection broke), it may have been: sent
-      // again, it goes under the same id.
-      if (error.answered) forgetUnsent(clientId);
-      if (error.fresh) {
-        // Kept for its worker (its Copilot session can't be reopened): not to be sent twice.
-        toast(error.message, "error", null, { text: FRESH_START, onclick: () => startFresh(error.fresh) });
-        return;
-      }
-      input.value = text;
-      restoreAttachments(files);
-      autosize();
       toast(error.message, "error");
     }
   });
+  // Tell the team (teampage.js): to the parts in its To line, only on this Send; one at a time.
+  async function tellTheTeam(chat, text) {
+    if (!text) return;
+    const over = tooLong(text);
+    if (over) return toast(over, "error");
+    const plan = teamPlan();
+    if (!plan) return;
+    if (plan.busy) return toast("Still sending the last one…", "error");
+    if (plan.off.length) return toast(`${plan.off.join(", ")} can't be told now: remove ${plural(plan.off.length, "it", "them")} from To (Change ▾).`, "error");
+    if (!plan.parts.length) return toast("Choose who gets it: Change ▾.", "error");
+    const id = newId();
+    recordSend({ id, kind: "team", chat, lookup: null, words: text, to: null, agent: null, agents: [], card: null, team_to: boxOf(chat).team_to, team_sent: plan.parts, images: 0 });
+    takeBox(chat);
+    renderBox(chat);
+    let told;
+    try {
+      told = await tellTeam(plan.id, text, plan.parts, id);
+    } catch (error) {
+      if (unloading && !error.answered) return;
+      settleSend(id, refusedOrNot(error));
+      toast(error.message, "error");
+      return;
+    }
+    settleSend(id, null);
+    try {
+      await toldTeam(told, plan.parts);
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+  // A share link alone on Home: Chief of Staff opens its card itself.
+  async function openTheLink(chat, text) {
+    const id = newId();
+    recordSend({ id, kind: "link", chat, lookup: null, words: text, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [], images: 0 });
+    takeBox(chat);
+    renderBox(chat);
+    noteLink(true);
+    let opened;
+    try {
+      opened = await openLink(text);
+    } catch (error) {
+      if (unloading && !error.answered) return;
+      settleSend(id, refusedOrNot(error));
+      noteLink(true);
+      toast(error.message, "error");
+      return;
+    }
+    settleSend(id, null);
+    try {
+      showOpened(opened, (message) => appendMessages([message]));
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
   bindAttachments();
   // In a worker's chat, what is written goes with the task in view: its placeholder says which.
   $("#scroller").addEventListener("scroll", followAnchor, { passive: true });
@@ -246,10 +307,6 @@ let unloading = false;
 window.addEventListener("beforeunload", () => (unloading = true));
 window.addEventListener("pagehide", () => (unloading = true));
 window.addEventListener("pageshow", () => (unloading = false));
-// The page's own id for one send (the server knows it by it: never sent twice).
-function newClientId() {
-  return [...window.crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 // What a send looks like in its chat until it is stored, as the stored one will.
 function sendingMessage({ clientId, chat, text, to, chosen, files }) {
   const meta = {
@@ -331,6 +388,7 @@ async function boot() {
   watchFocus();
   loadModels();
   refreshUsageLink();
+  startSends();
   await select(handoff ? HOME : state.selected || HOME);
   if (handoff) {
     if (/^2\.[A-Za-z0-9_-]+$/.test(report)) confirmSave(report, (message) => appendMessages([message]));
