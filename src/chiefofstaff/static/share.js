@@ -424,6 +424,7 @@ export function sharedEntry(message, time = "") {
 // quoted as information (shares.quoted); the owner says what to do. It is kept with Home's words
 // (box.js), as their worker or agent is.
 export function startFrom(shared) {
+  if (state.selected !== HOME) return;  // (Home's card line: for Home's box only.)
   editBox(HOME, { card: { id: shared.id, title: shared.card.title || "", login: shared.login || "" } });
   showCard();
   document.querySelector('#home-tabs [data-tab="chat"]:not([aria-selected="true"])')?.click();

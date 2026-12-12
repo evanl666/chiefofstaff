@@ -103,10 +103,25 @@ export function reread(chat) {
   return boxes.get(chat);
 }
 const valueOf = (box) => (bare(box) ? null : JSON.stringify({ v: 1, ...box }));
-// The owner changed this box: kept whole, at once. Not kept (storage full), it stays in this page,
-// retried best-effort while what is kept is what it was when this failed.
+// The box of the chat on screen (none for a view without one): the only one the owner edits.
+export const onScreen = (chat) => Boolean(chat) && chat === shown.chat();
+// The box as kept, unless this page has an edit of it not kept yet (newer).
+const asKept = (chat) => (dirty.has(chat) ? boxOf(chat) : fromStore(chat));
+// The owner changed the box on screen (a key, a click, a pick): kept whole, at once. Any other
+// box is left as it is (QA HC1-1: Backspace in another chat's empty box let go of Home's pick,
+// writing this page's older copy of Home's box over a newer one).
 export function editBox(chat, change) {
-  const box = { ...boxOf(chat), ...change };
+  return onScreen(chat) ? putBox(chat, change, boxOf(chat)) : boxOf(chat);
+}
+// Changed by Chief of Staff itself, not on screen (an image read landing once its chat was left,
+// a team page's box moving with its team): onto the box as kept, never this page's older copy.
+export function keepBox(chat, change) {
+  return putBox(chat, change, asKept(chat));
+}
+// Not kept (storage full), it stays in this page, retried best-effort while what is kept is what
+// it was when this failed.
+function putBox(chat, change, from) {
+  const box = { ...from, ...change };
   boxes.set(chat, box);
   edits.set(chat, editsOf(chat) + 1);
   const value = valueOf(box);
@@ -156,14 +171,14 @@ export function moveChat(from, to) {
   if (from === to) return;
   const box = boxOf(from);
   if (!bare(box)) {
-    const there = boxOf(to);
+    const there = asKept(to);
     if (!bare(there)) {
       keepSend({
         v: 1, id: newId(), kind: "kept", chat: to, lookup: null, words: there.words, to: null, agent: null, agents: [], card: null,
         team_to: there.team_to, team_sent: [], images: 0, state: "refused", reason: "written before this team grew", page: PAGE_ID, at: Date.now(),
       });
     }
-    editBox(to, box);
+    keepBox(to, box);
     takeBox(from);
   }
   for (const record of sendsOf(from)) keepSend({ ...record, chat: to });

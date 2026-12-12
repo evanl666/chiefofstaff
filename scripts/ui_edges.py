@@ -23029,6 +23029,201 @@ async def round_box_record_view(runtime, browser, failures: list[str]):
     log("the Autopilot record shows no messages not sent; Home has them, its box as it was")
 
 
+async def backspace_in(page, box):
+    """A click in the box on screen, empty, and Backspace (where Home's pick was let go)."""
+    await box.click()
+    await box.press("Backspace")
+
+
+async def round_box_backspace_worker_chat(runtime, browser, failures: list[str]):
+    """QA HC1-1 (699b7ba5): Backspace in another chat's empty box let go of Home's pick: its key
+    took Home's box for the one on screen. Back on Home the words had no chip, and Enter sent
+    them to the Router. A key changes the box on screen, and only that one."""
+    mercury, venus, path = await box_pair(runtime, "BS1")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "BS1: deploy the fix to staging, Mercury"
+    await pick(page, "BS1 Mercury")
+    await box.fill(words)
+    await to_chat(page, venus, "BS1 Venus")
+    await backspace_in(page, box)
+    await to_home(page)
+    seen = {"Home": words_to(await box_shows(page)), "kept": (await kept_box(page, "home"))["to"]}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"))
+    want = {
+        "Home": (words, "To BS1 Mercury"),
+        "kept": {"id": mercury, "title": "BS1 Mercury"},
+        "Enter": (words, mercury),
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("Backspace in a worker's chat leaves Home's pick (QA HC1-1)")
+
+
+async def round_box_backspace_agent(runtime, browser, failures: list[str]):
+    """QA HC1-1 for an agent and a Compare: Backspace in another chat's empty box let go of
+    Home's "On Codex" or "Compare on Codex and Copilot" the same way."""
+    _, venus, path = await box_pair(runtime, "BS2")
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        await pick_agent(page, "Codex")
+        await box.fill("BS2: port the parser")
+        await to_chat(page, venus, "BS2 Venus")
+        await backspace_in(page, box)
+        await to_home(page)
+        seen = {"an agent": words_to(await box_shows(page))}
+        await box.press("End")
+        await box.press_sequentially(" @cop")
+        await page.locator("#mention-list li.agent", has_text="Copilot").first.click()
+        await to_chat(page, venus, "BS2 Venus")
+        await backspace_in(page, box)
+        await to_home(page)
+        seen["a Compare"] = words_to(await box_shows(page))
+        sent = await entered(page, path)
+        seen["Enter"] = sent.get("agents")
+        want = {
+            "an agent": ("BS2: port the parser", "On Codex"),
+            "a Compare": ("BS2: port the parser ", "Compare on Codex and Copilot"),
+            "Enter": ["codex", "copilot"],
+        }
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("Backspace in a worker's chat leaves Home's agent and Compare (QA HC1-1)")
+
+
+async def round_box_backspace_team_page(runtime, browser, failures: list[str]):
+    """QA HC1-1 on a team's page: Backspace in its empty box let go of Home's pick."""
+    mercury, _, path = await box_pair(runtime, "BS3")
+    team = await box_team(runtime, "Box: BS3 ship the files", ["BS3 Alpha", "BS3 Bravo"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "BS3: for Mercury, across a team's page"
+    await pick(page, "BS3 Mercury")
+    await box.fill(words)
+    await open_team(page, team["team"])
+    await backspace_in(page, box)
+    await to_home(page)
+    seen = {"Home": words_to(await box_shows(page))}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"))
+    want = {"Home": (words, "To BS3 Mercury"), "Enter": (words, mercury)}
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("Backspace on a team's page leaves Home's pick (QA HC1-1)")
+
+
+async def round_box_backspace_other_session(runtime, browser, failures: list[str]):
+    """QA HC1-1 in another Copilot session's view: Backspace in its empty box let go of Home's
+    pick."""
+    mercury, _, path = await box_pair(runtime, "BS4")
+    client = runtime.backend
+    client.home = runtime.store.directory / "copilot-home"
+    outside = finished(client, "Box: BS4 notes from elsewhere", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+    was = runtime.store.settings().other_sessions
+    await others_setting(runtime, True)
+    try:
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        words = "BS4: for Mercury, across another session"
+        await pick(page, "BS4 Mercury")
+        await box.fill(words)
+        if await page.locator("#external").get_attribute("open") is None:
+            await page.locator("#external > summary").click()
+        await page.locator(f'#external-list button.item[data-id="{outside}"]').click()
+        await expect(page.locator("#session-title")).to_have_text("Box: BS4 notes from elsewhere")
+        await backspace_in(page, box)
+        await to_home(page)
+        seen = {"Home": words_to(await box_shows(page))}
+        sent = await entered(page, path)
+        seen["Enter"] = (sent["text"], sent.get("to"))
+        want = {"Home": (words, "To BS4 Mercury"), "Enter": (words, mercury)}
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    finally:
+        client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+        client.in_use.pop(outside, None)
+        await others_setting(runtime, was)
+        await runtime.workers.refresh_elsewhere()
+    log("Backspace in another session's view leaves Home's pick (QA HC1-1)")
+
+
+async def round_box_backspace_two_tabs(runtime, browser, failures: list[str]):
+    """QA HC1-1 with two tabs: tab A wrote Home's box and went to Venus's chat; tab B wrote it
+    again (newer words, for Venus). A's Backspace in Venus's empty box wrote A's older copy of
+    Home's box, its pick let go, over B's: B's words and pick were lost."""
+    _, venus, path = await box_pair(runtime, "BS5")
+    context, a, errors = await box_tab(browser)
+    await pick(a, "BS5 Mercury")
+    await a.locator("#composer-input").fill("BS5: A's older words, for Mercury")
+    await to_chat(a, venus, "BS5 Venus")
+    _, b, _ = await box_tab(browser, context, errors)
+    await b.locator("#composer-to button.clear").click()
+    await b.locator("#composer-input").fill("")
+    await pick(b, "BS5 Venus")
+    await b.locator("#composer-input").fill("BS5: B's newer words, for Venus")
+    await a.bring_to_front()
+    await a.evaluate("window.dispatchEvent(new Event('focus'))")
+    await backspace_in(a, a.locator("#composer-input"))
+    _, c, _ = await box_tab(browser, context, errors)
+    seen = {"C opens Home": words_to(await box_shows(c))}
+    sent = await entered(c, path)
+    seen["Enter"] = (sent["text"], sent.get("to"))
+    newer = "BS5: B's newer words, for Venus"
+    want = {"C opens Home": (newer, "To BS5 Venus"), "Enter": (newer, venus)}
+    assert seen == want, unlike(seen, want)
+    await gone(c, sent)
+    assert not errors, errors
+    await context.close()
+    log("two tabs: a Backspace elsewhere writes no tab's older Home box (QA HC1-1)")
+
+
+async def round_box_keys_elsewhere(runtime, browser, failures: list[str]):
+    """QA HC1-1's audit of every other key and click on another view: Escape, Delete, typing @ and
+    a worker's name, Enter on an empty box, an image added and taken away again: none of them
+    writes Home's box (only Backspace did, at 699b7ba5: this round passes there too)."""
+    _, venus, _ = await box_pair(runtime, "BS6")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "BS6: for Mercury, whatever is pressed elsewhere"
+    await pick(page, "BS6 Mercury")
+    await box.fill(words)
+    kept = await kept_box(page, "home")
+    await to_chat(page, venus, "BS6 Venus")
+    await box.click()
+    for key in ("Escape", "Delete", "Enter"):
+        await box.press(key)
+    await box.press_sequentially("@BS6 Mer")
+    await box.press("Escape")
+    await box.press("Tab")
+    await box.fill("")
+    await attach(page, "elsewhere.png")
+    await page.locator("#attachments .thumb button.remove").click()
+    await expect(page.locator("#attachments")).to_be_hidden()
+    seen = {
+        "Venus's box": await kept_box(page, venus),
+        "Home's, as kept": await kept_box(page, "home"),
+    }
+    await to_home(page)
+    seen["Home"] = words_to(await box_shows(page))
+    want = {"Venus's box": None, "Home's, as kept": kept, "Home": (words, "To BS6 Mercury")}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("no other key or click elsewhere writes Home's box (QA HC1-1's audit)")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23043,6 +23238,12 @@ BOX_ROUNDS = (
     round_box_image_again,
     round_box_team_grew,
     round_box_record_view,
+    round_box_backspace_worker_chat,
+    round_box_backspace_agent,
+    round_box_backspace_team_page,
+    round_box_backspace_other_session,
+    round_box_backspace_two_tabs,
+    round_box_keys_elsewhere,
 )  # fmt: skip
 
 

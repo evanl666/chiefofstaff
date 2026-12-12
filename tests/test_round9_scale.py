@@ -273,22 +273,32 @@ def test_every_closed_worker_is_counted_and_listed(http):
 
 
 def test_unsent_composer_text_is_kept_per_chat_until_sent():
-    """What the owner writes is kept per chat, whole: the words with whom they are for (box.js).
-    Back in a fresh page (a restart signed it out), gone once sent; 0.1.70's words kept alone
-    (cos.draft.*) are read once, as words, and go once the box is written."""
+    """What the owner writes is kept per chat, whole: the words with whom they are for (box.js),
+    only the box on screen taking an edit. Back in a fresh page (a restart signed it out), gone
+    once sent; 0.1.70's words kept alone (cos.draft.*) are read once, as words, and go once the
+    box is written."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     page = """
     localStorage.setItem("cos.draft.w2", "Words 0.1.70 kept alone");
+    // Only the box of the chat on screen takes an edit (QA HC1-1).
+    let shown = "home";
+    const screen = { chat: () => shown, empty: () => false, putBack: () => false };
     const first = await import(url);
+    first.showItemsWith(screen);
     first.editBox("home", { words: "Half a question", to: { id: "w9", title: "Mercury" } });
+    shown = "w1";
     first.editBox("w1", { words: "For the worker" });
+    first.editBox("home", { to: null });  // Not on screen: nothing changes.
     // The page again (a restart signed it out): a fresh module, the same storage.
     const again = await import(url + "?again");
+    again.showItemsWith(screen);
     const home = again.boxOf("home");
+    shown = "w2";
     const legacy = again.boxOf("w2").words;
     again.editBox("w2", { words: `${legacy}!` });
+    shown = "home";
     const sent = again.takeBox("home");
     const kept = (chat) => JSON.parse(localStorage.getItem(`cos.box.${chat}`));
     return [home.words, home.to, sent.words, localStorage.getItem("cos.box.home"),

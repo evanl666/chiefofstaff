@@ -3,7 +3,7 @@
 // back with new ones: QA RC5), in this page only; a box kept with images says, back after a
 // reload, how many were not kept (they are not stored: box.js).
 import { $, el, toast } from "./dom.js";
-import { boxOf, editBox, renderItems } from "./box.js";
+import { boxOf, editBox, keepBox, onScreen, renderItems } from "./box.js";
 
 const TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_FILES = 5;
@@ -35,7 +35,8 @@ function counted(chat, items, added = false) {
   const missing = missingOf(chat);
   const before = boxOf(chat).images;
   lists.set(chat, items);
-  editBox(chat, { images: added ? Math.max(before, items.length) : missing + items.length });
+  // (Its read landing once its chat was left: kept with that chat's box all the same.)
+  (onScreen(chat) ? editBox : keepBox)(chat, { images: added ? Math.max(before, items.length) : missing + items.length });
 }
 async function digest(url) {
   try {

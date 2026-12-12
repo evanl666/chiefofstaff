@@ -184,6 +184,8 @@ export function onComposerInput() {
 
 function choose(option) {
   const input = $("#composer-input");
+  // (Home's list, for Home's box: never another view's, QA HC1-1.)
+  if (!routerSide()) return closeMentions();
   if (option.dim) {
     closeMentions();
     pickUnready(option);
@@ -348,7 +350,9 @@ export function onMentionKey(event) {
   // Keys that pick or confirm characters in an input method (Chinese, Japanese) are its own.
   if (event.isComposing || event.keyCode === 229) return false;
   if (!mention.options.length) {
-    if (event.key === "Backspace" && (mention.to || mention.agent || mention.agents.length) && !$("#composer-input").value) {
+    // Backspace in Home's empty box lets go of its pick: only Home's (QA HC1-1: in another
+    // chat's box it let go of Home's, out of sight).
+    if (event.key === "Backspace" && routerSide() && (mention.to || mention.agent || mention.agents.length) && !$("#composer-input").value) {
       if (mention.to) setRecipient(null);
       else setAgent(null);
       return true;
