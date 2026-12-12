@@ -22791,6 +22791,56 @@ async def round_box_migration(runtime, browser, failures: list[str]):
     log("0.1.70's draft and cut-off sends: read once, as words and Not confirmed messages")
 
 
+async def round_box_agent_popover(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #1 (0.1.72's first cut): every event on Home and its 30-second tick drew
+    Home's chip again while its agent popover was open; left on the chip drawn before, the
+    popover then ticked a model or an agent and the box kept the old one (Enter sent that).
+    Picked in the popover, it is the box's, events and the tick meanwhile or not."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        await context.clock.install()
+        context, page, errors = await box_tab(browser, context)
+        box = page.locator("#composer-input")
+        await pick_agent(page, "Codex")
+        chip = page.locator("#composer-to .agent-chip")
+        await chip.click()
+        pop = page.locator(".agent-popover")
+        model = pop.locator("select[aria-label=Model]")
+        await expect(model.locator("option")).to_have_text(
+            ["Default", "GPT-TEST", "GPT-MINI"], timeout=10000
+        )
+
+        async def meanwhile(title: str):
+            """A worker starts (an event Home draws), then Home's 30-second tick."""
+            worker = await fresh_started(runtime, title)
+            await expect(page.locator(f'#session-list .item[data-id="{worker}"]')).to_be_visible()
+            await page.clock.run_for(31000)
+            await page.wait_for_timeout(300)
+
+        await meanwhile("Popover event one")
+        await model.select_option("gpt-mini")
+        seen = {"a model": (await chip.text_content(), (await kept_box(page, "home"))["agent"])}
+        await meanwhile("Popover event two")
+        await pop.locator(".agent-pop-agent", has_text="Copilot").click()
+        seen["an agent"] = (await chip.text_content(), (await kept_box(page, "home"))["agent"])
+        await page.keyboard.press("Escape")
+        await expect(pop).to_have_count(0)
+        await box.fill("Popover: on the agent picked last")
+        sent = await entered(page, path)
+        seen["Enter"] = (sent.get("agent"), sent.get("agent_model"))
+        want = {
+            "a model": ("CodexGPT-MINI▾", {"name": "codex", "model": "gpt-mini", "effort": ""}),
+            "an agent": ("Copilot▾", {"name": "copilot", "model": "", "effort": ""}),
+            "Enter": ("copilot", None),
+        }
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("Home's agent popover: its pick is the box's, with an event and the 30 s tick meanwhile")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -22801,6 +22851,7 @@ BOX_ROUNDS = (
     round_box_k8_link, round_box_team_to, round_box_closed_worker, round_box_refused_closed,
     round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
     round_box_lost_agent, round_box_migration,
+    round_box_agent_popover,
 )  # fmt: skip
 
 

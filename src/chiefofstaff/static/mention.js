@@ -5,7 +5,7 @@
 // its models and effort); two picked, the task runs on each, side by side (Compare).
 import { $, api, el, toast } from "./dom.js";
 import { byId, HOME, sessions, state, workerTitle } from "./state.js";
-import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
+import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, popoverIn, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
 import { openSetup, setupKind, setupWords } from "./agentsetup.js";
 import { boxOf, editBox, editsOf } from "./box.js";
 
@@ -268,12 +268,26 @@ export const openWorker = (id) => {
   return Boolean(worker && worker.role === "worker" && !worker.closed_at);
 };
 
+// An agent's limit used up: until when (on its chip).
+const limitOf = (name) => (limited(statusOf(name)) ? limitText(statusOf(name)) : "");
+// Home's chip as drawn last: drawn again only once what it shows changes (Home's header is drawn
+// on every event: an agent popover open on the chip was left on one no longer there, its pick
+// lost: CODE-REVIEW-1 #1).
+let drawn = { key: "", first: null };
+function chipKey() {
+  const { to, agent, agents } = mention;
+  return JSON.stringify([to && [to.id, to.title, openWorker(to.id), byId(to.id)?.chat_task?.id === ""], agents, agent && [agent.name, agent.model, agent.effort, limitOf(agent.name)]]);
+}
 // Home's chip, as Home's box has it (only while Home is shown: another view's To line is its own).
 export function showChip() {
   if (!routerSide()) return;
   const chip = $("#composer-to");
   chip.hidden = !mention.to && !mention.agent && !mention.agents.length;
   chip.classList.toggle("closed", Boolean(mention.to && !openWorker(mention.to.id)));
+  const key = chipKey();
+  if (key === drawn.key && drawn.first && chip.firstChild === drawn.first) return;
+  // Changed: an agent popover open on it as it was is about what it showed, and goes with it.
+  if (popoverIn(chip)) closeAgentPopover();
   const clear = (label, onclick) => el("button", { type: "button", class: "clear", "aria-label": label, title: label, text: "×", onclick });
   // Several finished tasks, the latest one the Router gave it: what is written goes as a task of
   // its own (Runtime.chat_task), said here before it is sent (review M1).
@@ -297,13 +311,13 @@ export function showChip() {
           ? [el("span", { text: "On " }), agentChip(), clear("Let Settings choose the agent", () => setAgent(null))]
           : []),
   );
+  drawn = { key, first: chip.firstChild };
 }
 // The chosen agent as a button: its popover changes the agent, its model and its effort.
 function agentChip() {
   const chosen = mention.agent;
   // Its limit used up: until when, on the chip itself.
-  const status = statusOf(chosen.name);
-  const detail = [modelLabel(chosen.name, chosen.model), EFFORT_WORDS[chosen.effort] || chosen.effort, limited(status) ? limitText(status) : ""].filter(Boolean).join(" · ");
+  const detail = [modelLabel(chosen.name, chosen.model), EFFORT_WORDS[chosen.effort] || chosen.effort, limitOf(chosen.name)].filter(Boolean).join(" · ");
   const button = el(
     "button",
     { type: "button", class: "agent-chip", "aria-haspopup": "dialog", title: "Agent, model and effort" },
@@ -312,14 +326,20 @@ function agentChip() {
     detail ? el("span", { class: "detail", text: detail }) : "",
     el("span", { class: "caret", "aria-hidden": "true", text: "▾" }),
   );
-  button.onclick = () =>
-    agentPopover(button, { agent: mention.agent.name, model: mention.agent.model, effort: mention.agent.effort }, (picked) => {
-      // (Only while Home still shows this chip: the popover closes when another view opens.)
-      if (!routerSide() || !button.isConnected) return;
+  button.onclick = () => {
+    // Its picks are the box's while Home shows the box with the agent this popover was opened
+    // on (or last picked): another pick, x, or another tab's box read since, and it picks
+    // nothing. (Not every edit: words typed or an image read meanwhile change no agent.)
+    let shown = mention.agent;
+    agentPopover(button, { agent: shown.name, model: shown.model, effort: shown.effort }, (picked) => {
+      const now = mention.agent;
+      if (!routerSide() || !now || now.name !== shown.name || now.model !== shown.model || now.effort !== shown.effort) return;
       editBox(HOME, { agent: { name: picked.agent, model: picked.model, effort: picked.effort }, to: null, agents: [] });
-      const fresh = agentChip();
-      button.replaceChildren(...fresh.childNodes);
+      shown = mention.agent;
+      button.replaceChildren(...agentChip().childNodes);
+      drawn.key = chipKey();
     });
+  };
   return button;
 }
 
