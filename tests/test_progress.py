@@ -128,6 +128,26 @@ async def test_the_router_reaches_a_busy_worker_within_its_turn(harness):
     assert session.modes[-1] == "enqueue", "a separate task waits for the turn to end"
 
 
+async def test_a_worker_closed_since_it_was_picked_on_home_is_not_reopened_from_there(harness):
+    """QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE: Home's @ pick of a worker closed since (another
+    tab) sent Home's words to it and reopened it. Refused from Home now; its own chat, a team's
+    follow-up and the Router's message_session still reopen a closed worker on purpose."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Backend")
+    await runtime.workers.close(worker)
+    sent = len(harness.session(worker).sent)
+    with pytest.raises(ValueError, match="was closed"):
+        await runtime.owner_send_to(harness.router_id, worker, "Also check the migrations")
+    assert harness.store.session(worker)["closed_at"], "still closed"
+    assert len(harness.session(worker).sent) == sent, "nothing sent to it"
+    home = harness.store.messages(harness.router_id)
+    assert not [m for m in home if m["meta"].get("to") == worker], "no copy on Home"
+    # In its own chat, a message reopens it, as before.
+    await runtime.owner_send(worker, "Pick this up again", typed=True)
+    assert not harness.store.session(worker)["closed_at"]
+    await settle(runtime)
+
+
 async def test_the_owner_addresses_one_worker_from_the_router_chat(harness):
     runtime = await harness.connect()
     first = await spawn(runtime, harness.router_id, "Backend")

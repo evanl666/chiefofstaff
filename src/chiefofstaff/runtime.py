@@ -12661,6 +12661,10 @@ class Runtime:
         row = self.store.session(worker_id)
         if row["role"] != WORKER:
             raise ValueError("Address a worker.")
+        if row["closed_at"]:
+            # Picked on Home before it was closed (another tab, the Router): a message from Home
+            # never reopens it (QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE). Its own chat still does.
+            raise ValueError(f"\u201c{self.display_title(row)}\u201d was closed.")
         message = await self.owner_send(
             row["id"], text, attachments=attachments, from_home=True, client_id=client_id
         )
