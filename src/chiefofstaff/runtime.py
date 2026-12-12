@@ -953,6 +953,8 @@ class Runtime:
         self.plans_tried: dict[str, float] = {}  # (A process started to read them: when.)
         self.plans_unread: dict[str, str] = {}  # (Why its last read failed, as said: plan_unread.)
         self.plans_reading: dict[str, asyncio.Task] = {}
+        # Each agent's plan figures as the page was last told them (agents_status, plan_heard).
+        self.plans_told: dict[str, list[dict] | None] = {}
         # When each agent was last said to be billed by a plan and otherwise (billing_seen), and
         # its newest sign-in read (when, how: signed_in_seen), each by Claude's own clock.
         self.billing: dict[str, dict[str, float]] = {}
@@ -2241,6 +2243,9 @@ class Runtime:
             if hasattr(backend, "on_limit"):
                 # A plan's limit as a worker's stream said it (nothing about the account).
                 backend.on_limit = lambda limit: self.plan_limit_seen(agent, limit)  # type: ignore[attr-defined]
+            if hasattr(backend, "on_usage"):
+                # Its plan's figures said by one of its processes (Codex's rate limits).
+                backend.on_usage = lambda: self.plan_heard(agent)  # type: ignore[attr-defined]
             if hasattr(backend, "on_no_plan"):
                 # Billed otherwise than by a plan, as its /usage said (asked at `at`).
                 backend.on_no_plan = lambda at: self.billing_seen(agent, at, False)  # type: ignore[attr-defined]
@@ -6198,6 +6203,7 @@ class Runtime:
         if isinstance(at := limit.get("at"), int | float):
             self.billing_seen(agent, float(at), True)  # (A plan's limit said: on a plan.)
         self.near_limits_said()
+        self.plan_heard(agent)
         if agents.limit_status(limit, agent):
             self.arm_limit(agent)
             self.publish_state()
@@ -6332,9 +6338,8 @@ class Runtime:
     async def plan_read(self, agent: str, fresh: bool, start: bool) -> bool:
         """One read of an agent's plan (read_plans'): whether it happened; then a plan past the
         point said (near_limits_said), also where nothing waits for it any more, and the page
-        told where its figures changed (Settings' meter is its status's: QA's RC10-1)."""
+        told where its figures changed (plan_heard; QA's RC10-1)."""
         now = time.monotonic()
-        before = self.plan_gauges(agent)
         try:
             if agent == COPILOT_AGENT:
                 reader = getattr(self.backend, "quota", None)
@@ -6376,8 +6381,7 @@ class Runtime:
             return read
         finally:
             self.near_limits_said()
-            if self.plan_gauges(agent) != before:
-                self.publish_state()
+            self.plan_heard(agent)
 
     async def plan_read_alone(self, agent: str) -> bool:
         """Claude's plan read with none of its processes there (backend_claude.read_plan_usage),
@@ -6427,6 +6431,17 @@ class Runtime:
                 if not gauge["resets_at"] or gauge["resets_at"] > now
             ]
         self.plan_seen[name] = usage
+
+    def plan_heard(self, agent: str):
+        """An agent's plan figures heard anew (a read, a process's rate limits, a worker's
+        stream, a billing change): the page is told where what its status says of them is not
+        what it was last told (agents_status), and only then (QA's live U12: a Codex worker's
+        turn said 5%, Settings kept 4%)."""
+        shown = agents.shown_usage(self.plan_gauges(agent))
+        if agent in self.plans_told and self.plans_told[agent] == shown:
+            return
+        self.plans_told[agent] = shown
+        self.publish_state()
 
     def plan_newer(self, agent: str, usage: list[dict]) -> list[dict]:
         """A plan's readings, but those taken before the agent was last seen billed otherwise
@@ -6489,6 +6504,7 @@ class Runtime:
         if held or self.held_for_limit(agent):
             self.background(self.limit_over(agent, because))
         self.task_actions.go_on_now(agent, because)
+        self.plan_heard(agent)
 
     def billed_now(self, agent: str) -> str:
         """Why what an agent's plan limit held goes on before that limit's reset, as it says
@@ -7440,6 +7456,7 @@ class Runtime:
         if usage:
             entry["usage"] = agents.shown_usage(usage)
             self.plan_kept(name, usage)  # (Until one of its processes says it: plan_gauges.)
+            self.plan_heard(name)
         settings = self.store.settings()
         if settings.worker_sandbox and self.sandbox_host:
             # Why its workers can't start while sandboxed, said on its row (none: they can),
@@ -7715,6 +7732,8 @@ class Runtime:
         installed or on (with Copilot alone, nothing of agents is in the page)."""
         if not (self.agents_found() or agents.turned_on(self.store)):
             return []
+        for name in (COPILOT_AGENT, *agents.NAMES):  # (As the page is told them now.)
+            self.plans_told[name] = agents.shown_usage(self.plan_gauges(name))
         return [self.agent_status(name) for name in (COPILOT_AGENT, *agents.NAMES)]
 
     async def refresh_agent_status(self) -> list[dict]:

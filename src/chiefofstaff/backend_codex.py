@@ -1352,9 +1352,7 @@ class CodexBackend:
             return
         self.observe(method, params)
         if method == "account/rateLimits/updated":
-            # Sparse: what it says is merged into what it said before.
-            update = mapping(params.get("rateLimits"))
-            self.rate_limits |= {k: v for k, v in update.items() if v is not None}
+            self.limits_said(mapping(params.get("rateLimits")))
             return
         thread = params.get("threadId") or (params.get("thread") or {}).get("id") or ""
         if session := self.session_of(thread, params):
@@ -1486,9 +1484,15 @@ class CodexBackend:
             )
         except Exception:
             return False
-        update = mapping(answer.get("rateLimits"))
-        self.rate_limits |= {k: v for k, v in update.items() if v is not None}
+        self.limits_said(mapping(answer.get("rateLimits")))
         return True
+
+    def limits_said(self, update: dict):
+        """Its plan's rate limits as Codex said them (sparse: merged into what it said before),
+        its worker processes told (CodexAgent.limits_said: the page, where they changed)."""
+        self.rate_limits |= {k: v for k, v in update.items() if v is not None}
+        if self.owner is not None:
+            self.owner.limits_said()
 
     async def plan_limit(self) -> dict | None:
         """Its plan's limit as Codex says it now (Runtime.limit_reset): used up (rejected, the
@@ -2162,6 +2166,8 @@ class CodexAgent:
         self.ended: Callable[[str, str, str], None] | None = None
         self.on_start: Callable[[], None] | None = None
         self.on_update: Callable[[str, str, str], Awaitable[None]] | None = None
+        # Told when one of its processes says its plan's rate limits (Runtime.plan_heard).
+        self.on_usage: Callable[[], None] | None = None
         self.workers: dict[str, CodexBackend] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.running = False
@@ -2188,6 +2194,11 @@ class CodexAgent:
         process.needs_sign_in = self.needs_sign_in
         process.admit, process.begins = self.admit_turn, self.begins_turn
         return process
+
+    def limits_said(self):
+        if self.on_usage:
+            with suppress(Exception):
+                self.on_usage()
 
     async def admit_turn(self, session: CodexSession) -> str:
         return await self.admit(session) if self.admit else ""

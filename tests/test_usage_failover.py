@@ -819,6 +819,94 @@ async def test_settings_meter_says_a_read_made_since_the_page_had_claudes_status
         await runtime.stop()
 
 
+class Page:
+    """A page open on Chief of Staff (Settings' meters): each agent's status as its state last
+    said it, read again at each "state" event, and how many it heard."""
+
+    def __init__(self, runtime, monkeypatch):
+        self.runtime = runtime
+        self.told = 0
+        self.statuses = runtime.agents_status()  # As it opened.
+        publish = runtime.bus.publish
+
+        def heard(kind: str, data: Any = None):
+            publish(kind, data)
+            if kind == "state":
+                self.told += 1
+                self.statuses = runtime.agents_status()
+
+        monkeypatch.setattr(runtime.bus, "publish", heard)
+
+    def used(self, name: str) -> list[int]:
+        status = next(found for found in self.statuses if found["name"] == name)
+        return [gauge["used"] for gauge in status.get("usage") or []]
+
+
+def used_now(runtime, name: str) -> list[int]:
+    """An agent's plan figures as its status says them now."""
+    return [gauge["used"] for gauge in runtime.agent_status(name).get("usage") or []]
+
+
+async def test_codexs_process_saying_its_rate_limits_tells_the_page(
+    tmp_path, codex_installed, monkeypatch
+):
+    """QA's live U12 (0.1.70 RC11): a Codex worker's turn moved its 5-hour use from 4% to 5%,
+    as its process said (account/rateLimits/updated); Usage, opened, said 5%, and Settings, open,
+    4%: nothing told the page. Its status says what the process said, and the page is told
+    once it changes, only then."""
+    resets = int(time.time()) + 3 * 3600
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"used": 4, "resets_at": resets}))
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "new_workers": "codex"})
+        assert runtime.agent(await spawned(runtime, harness)) == "codex"
+        await settle(runtime)
+        await runtime.read_plans("codex", fresh=True)
+        page = Page(runtime, monkeypatch)
+        assert page.used("codex") == [4]
+        codex, _ = runtime.connection("codex")
+        process = next(found for found in codex.workers.values() if found.alive())
+        window = {"usedPercent": 5, "windowDurationMins": 300, "resetsAt": resets}
+        said = {
+            "method": "account/rateLimits/updated",
+            "params": {"rateLimits": {"primary": window}},
+        }
+        told = page.told
+        process.received(said)  # After its worker's turn.
+        assert used_now(runtime, "codex") == [5]
+        assert (page.told, page.used("codex")) == (told + 1, [5])
+        process.received(said)  # Said again: nothing changed, nothing told.
+        assert page.told == told + 1
+    finally:
+        await runtime.stop()
+
+
+async def test_claudes_stream_saying_new_figures_tells_the_page(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """QA's live U12, Claude's way: a worker's stream (rate_limit_event) said its 5-hour use
+    went from 41% to 45%; its status says so, and the page is told once, only as it changes."""
+    resets = int(time.time()) + 7200
+    info = {"status": "allowed", "utilization": 0.41, "rateLimitType": "five_hour",
+            "resetsAt": resets}  # fmt: skip
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    _, runtime, _, _ = await claude_worker(tmp_path)
+    try:
+        await settle(runtime)
+        page = Page(runtime, monkeypatch)
+        assert page.used("claude") == [41]
+        claude, _ = runtime.connection("claude")
+        told = page.told
+        claude.limit_seen(info | {"utilization": 0.45})  # A worker's stream, as Claude says it.
+        assert used_now(runtime, "claude") == [45]
+        assert (page.told, page.used("claude")) == (told + 1, [45])
+        claude.limit_seen(info | {"utilization": 0.45})  # Said again: nothing told.
+        assert page.told == told + 1
+    finally:
+        await runtime.stop()
+
+
 async def test_a_streams_reading_kept_with_no_time_is_older_than_any_read_since(
     tmp_path, claude_on_path, monkeypatch
 ):
