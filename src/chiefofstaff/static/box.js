@@ -386,43 +386,63 @@ function lockedTitle() {
   const note = $("#composer-note")?.textContent.trim();
   return note ? `Not while the box is locked: ${note}` : "Not while the box is locked";
 }
+// Each line drawn once for what it says, and again only when that changes: each is a status,
+// read out when drawn (QA HC1-5: drawn at every key, and a focused button lost its focus).
+let drawnItems = "";
+const PUT_TITLE = { refused: "Put it back in the box, to change it or send it again", unconfirmed: "A copy goes in the box: sent, it is a new message, and may arrive twice" };
+function itemLine(chat, record) {
+  const how = standing(record);
+  const words = record.words.length > 120 ? `${record.words.slice(0, 119)}…` : record.words;
+  const put = el("button", {
+    type: "button",
+    class: "link",
+    "data-act": "put",
+    text: how === "refused" ? "Put back" : "Put back a copy",
+    onclick: () => {
+      if (lockedNow() || !shown.empty(chat)) return renderItems();
+      if (!shown.putBack(chat, record)) return renderItems();
+      if (how === "refused") settleSend(record.id, null);
+      else renderItems();
+    },
+  });
+  const remove = el("button", { type: "button", class: "link", "data-act": "delete", text: "Delete", title: how === "refused" ? "Delete it" : "Delete it here (it may still arrive)", onclick: () => settleSend(record.id, null) });
+  return el(
+    "div",
+    { class: `composer-item ${how}`, "data-send": record.id, "data-how": how, role: "status" },
+    el("span", { class: "said", text: how === "refused" && record.reason ? `${SAID.refused} — ${record.reason}` : SAID[how] }),
+    el("span", { class: "words", text: words || "(images)", title: record.words }),
+    whom(record) ? el("span", { class: "whom", text: whom(record) }) : "",
+    record.earlier ? el("span", { class: "whom", text: "from an earlier chat" }) : "",
+    el("span", { class: "acts" }, put, remove),
+  );
+}
 export function renderItems() {
   const box = $("#composer-items");
   if (!box) return;
   const chat = shown.chat();
   const items = chat ? sendsOf(chat).filter((record) => standing(record) !== "sending") : [];
   box.hidden = !items.length;
-  const locked = items.length && lockedNow();
-  const empty = items.length && !locked && shown.empty(chat);
-  box.replaceChildren(
-    ...items.map((record) => {
-      const how = standing(record);
-      const words = record.words.length > 120 ? `${record.words.slice(0, 119)}…` : record.words;
-      const put = el("button", {
-        type: "button",
-        class: "link",
-        text: how === "refused" ? "Put back" : "Put back a copy",
-        title: locked ? lockedTitle() : empty ? (how === "refused" ? "Put it back in the box, to change it or send it again" : "A copy goes in the box: sent, it is a new message, and may arrive twice") : "Send or clear what's in the box first",
-        disabled: !empty,
-        onclick: () => {
-          if (lockedNow() || !shown.empty(chat)) return renderItems();
-          if (!shown.putBack(chat, record)) return renderItems();
-          if (how === "refused") settleSend(record.id, null);
-          else renderItems();
-        },
-      });
-      const remove = el("button", { type: "button", class: "link", text: "Delete", title: how === "refused" ? "Delete it" : "Delete it here (it may still arrive)", onclick: () => settleSend(record.id, null) });
-      return el(
-        "div",
-        { class: `composer-item ${how}`, "data-send": record.id, role: "status" },
-        el("span", { class: "said", text: how === "refused" && record.reason ? `${SAID.refused} — ${record.reason}` : SAID[how] }),
-        el("span", { class: "words", text: words || "(images)", title: record.words }),
-        whom(record) ? el("span", { class: "whom", text: whom(record) }) : "",
-        record.earlier ? el("span", { class: "whom", text: "from an earlier chat" }) : "",
-        el("span", { class: "acts" }, put, remove),
-      );
-    }),
-  );
+  const key = JSON.stringify([chat, items.map((record) => [record.id, standing(record), record.reason, record.words, whom(record), Boolean(record.earlier)])]);
+  if (key !== drawnItems) {
+    drawnItems = key;
+    const focused = box.contains(document.activeElement) ? document.activeElement : null;
+    const again = focused && `[data-send="${focused.closest("[data-send]")?.dataset.send}"] [data-act="${focused.dataset.act}"]`;
+    box.replaceChildren(...items.map((record) => itemLine(chat, record)));
+    if (again) box.querySelector(again)?.focus();
+  }
+  if (!items.length) return;
+  // Whether Put back may fill the box changes as the owner types: only its button says so.
+  const locked = lockedNow();
+  const empty = !locked && shown.empty(chat);
+  for (const put of box.querySelectorAll('[data-act="put"]')) {
+    const title = locked ? lockedTitle() : empty ? PUT_TITLE[put.closest("[data-how]").dataset.how] : "Send or clear what's in the box first";
+    if (put.title !== title) put.title = title;
+    if (put.disabled === Boolean(empty)) {
+      // (Focused as it goes off: the focus stays on its line, on Delete.)
+      if (!empty && document.activeElement === put) put.parentElement.querySelector('[data-act="delete"]')?.focus();
+      put.disabled = !empty;
+    }
+  }
 }
 // Every tab shows the same: what another tab kept or settled shows here (no box: those are read
 // when shown, focused or seen again).

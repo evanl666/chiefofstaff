@@ -23348,6 +23348,41 @@ async def round_box_locked_put_back(runtime, browser, failures: list[str]):
     log("Put back waits while the box is locked, and says why (QA HC1-4)")
 
 
+async def round_box_items_steady(runtime, browser, failures: list[str]):
+    """QA HC1-5 (699b7ba5, accessibility): the lines above the box, each a status read out when
+    it changes, were drawn again at every key; and a focused Delete lost focus when the box
+    changed (an image read landing). Drawn again only when what they say changes; focus kept."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("CH: refused, then the owner types")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await gate.off()
+    await page.evaluate(
+        """() => { window.added = 0; new MutationObserver((list) => { for (const change of list)
+          window.added += change.addedNodes.length; }).observe(
+          document.querySelector('#composer-items'), { childList: true, subtree: true }); }"""
+    )
+    await box.press_sequentially("abcdefghij")
+    seen = {"drawn over ten keys": await page.evaluate("window.added")}
+    delete = page.locator("#composer-items .composer-item").get_by_role("button", name="Delete")
+    await delete.focus()
+    await attach(page, "lands.png")
+    seen["focus"] = await page.evaluate(
+        "() => { const node = document.activeElement; return node?.tagName === 'BUTTON'"
+        " ? node.textContent : node?.tagName ?? null; }"
+    )
+    want = {"drawn over ten keys": 0, "focus": "Delete"}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("the lines above the box stay as drawn while typing; a focused button keeps focus (HC1-5)")
+
+
 BOX_ROUNDS = (
     round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
     round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
@@ -23371,6 +23406,7 @@ BOX_ROUNDS = (
     round_box_offer_other_tab,
     round_box_duplicate_tab,
     round_box_locked_put_back,
+    round_box_items_steady,
 )  # fmt: skip
 
 
