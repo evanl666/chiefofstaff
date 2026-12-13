@@ -11,6 +11,10 @@
   its first 12 lines, with *Show all*. If an agent can't take one that long, you see its own
   reason; nothing is cut on the way. When this browser's storage is full, the page says once that
   what you write isn't kept if you reload.
+- **Odd text no longer slows it down.** A message, a report or a Slack message with some shapes
+  of text (a link followed by thousands of marks, thousands of blank lines or spaces, a long run
+  of "of the") could keep Chief of Staff busy for seconds or more, and for a link on every
+  refresh of the page. Such text is now read in one pass.
 
 ## 0.1.71 (2026-12-12)
 

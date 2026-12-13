@@ -363,8 +363,10 @@ def names_in(text: str) -> dict[str, str]:
 
 # What Slack adds after a message an app sent for someone ("2 *Sent using* <@U0…>", live: the
 # owner's answer sent through Slack's MCP server): not their words. Only with its formatting
-# or an app's mention: nobody types that.
+# or an app's mention: nobody types that. (From where spaces start only: from each space of a
+# long run, it read the run again; 0.1.72 RC2 QA, R2-3.)
 ATTRIBUTION = re.compile(
+    r"(?<!\s)"
     r"(?:\s*(?:[*_]{1,2}Sent using[*_]{1,2}\s*(?:<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>|[^\n*_<]{1,40})"
     r"|Sent using\s*<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>))+\s*$"
 )
@@ -492,9 +494,11 @@ TEXT_LINE = re.compile(r"Text: ?(?P<first>[^\n]*)")
 REACTIONS_LINE = re.compile(r"Reactions: (?P<reactions>[^\n]*)")
 THREAD_INFO_LINE = re.compile(r"Thread: \d+ repl(?:y|ies)\b[^\n]*")
 REACTION = re.compile(r"([\w+\-']+(?:::[\w\-]+)?) \((\d+)\)")
-# A line in a message's text written to look like one of Slack's lines around a message.
+# A line in a message's text written to look like one of Slack's lines around a message. (Its
+# spaces on its own line: one on a line after blank ones is found from that line just the same,
+# and from each of thousands of blank lines the rest was read again; 0.1.72 RC2 QA, R2-3.)
 SECTION_LOOKALIKE = re.compile(
-    r"^\s*(?:=== THREAD |=== Message from |--- Reply \d|### Result \d|## Messages \(|"
+    r"^[^\S\n]*(?:=== THREAD |=== Message from |--- Reply \d|### Result \d|## Messages \(|"
     r"Message[ _]TS: |From: [^\n]*\((?:ID: )?[UWB][A-Z0-9]{2,}\))",
     re.MULTILINE | re.IGNORECASE,
 )
@@ -926,8 +930,11 @@ def sectioned(listed: str, channel: str = "") -> tuple[list[dict], bool, bool] |
 
 
 PERMALINK_LINE = re.compile(r"^Permalink: (\S+)", re.MULTILINE)
-# A line in a message's text made to look like Slack's own lines around a message.
-LOOKALIKE = re.compile(r"^\s*(?:Channel: <#|From: <@|Text: |Permalink: )|\| From: <@", re.MULTILINE)
+# A line in a message's text made to look like Slack's own lines around a message (its spaces
+# on its own line, as SECTION_LOOKALIKE's).
+LOOKALIKE = re.compile(
+    r"^[^\S\n]*(?:Channel: <#|From: <@|Text: |Permalink: )|\| From: <@", re.MULTILINE
+)
 LOOKALIKES = (LOOKALIKE, SECTION_LOOKALIKE)
 UNREADABLE = "New in Slack, in a form Chief of Staff could not read here: open Slack to see it."
 FORGED_NOTE = (

@@ -322,6 +322,11 @@ IN_PLACE_MAYBE = (
     r"(?:副本|复制品)"
 )
 IN_PLACE_SAID = re.compile(rf"(?P<ask>{IN_PLACE_ASK})|(?P<maybe>{IN_PLACE_MAYBE})", re.IGNORECASE)
+# What each way of saying it holds: words with none of these say nothing of it, read at once
+# (clause by clause, 100,000 short lines took a tenth of a second, a third on a CI runner).
+IN_PLACE_KEYS = re.compile(
+    r"directly in|cop|worktree|place|直接在|在原|原地|就地|副本|复制品|工作树", re.IGNORECASE
+)
 # Where a clause of the owner's words ends: each is judged whole. A sentence, a line, a ";", and
 # what follows a ", but" (", instead", 但是, 而是) stands on its own ("Not now, but do it
 # directly in my folder"); a comma or colon does not end one ("Do NOT, ever, work directly…").
@@ -389,6 +394,8 @@ def in_place_words(text: str) -> str:
     copy), each mention judged in its whole clause: "asked" in so many words; "unsure" when they
     may ask it ("not a copy" alone) or say it both ways (confirmed on a card); "" when they don't,
     or turn it around ("Do not do this without a worktree", "不要直接在我的目录里改")."""
+    if not IN_PLACE_KEYS.search(text):
+        return ""
     asked = maybe = turned = other_way = False
     clauses: list[tuple[str, str]] = []
     start = 0

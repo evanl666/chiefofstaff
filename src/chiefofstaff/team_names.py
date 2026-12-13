@@ -11,6 +11,7 @@ parts' titles share, else the first part's head; an ellipsis only when nothing s
 
 from __future__ import annotations
 
+import bisect
 import re
 import unicodedata
 
@@ -88,6 +89,8 @@ DANGLING = re.compile(
     re.IGNORECASE,
 )
 FROM = re.compile(r"\s+from\s+(?!.*\sfrom\s)", re.IGNORECASE)
+# Each " from " (fit reads FROM's match from them, in one spaced text).
+FROM_AT = re.compile(r"\sfrom(?=\s)", re.IGNORECASE)
 # What a Chinese part's name starts with when it says what is done ("更新过时的文档页面" keeps its
 # verb); one that does not is named by what follows its 的 ("远程请求的安全规则": 安全规则).
 DOING = re.compile(
@@ -142,24 +145,61 @@ def clusters(text: str) -> list[str]:
 
 def fit(text: str, most: int) -> str:
     """At most `most` columns without an ellipsis when it can be: whole words dropped from the
-    end, never leaving one that may not end it ("for", "the"); else ""."""
+    end, never leaving one that may not end it ("for", "the"); else "". Each shorter start of
+    the text is told by where it ends, and each word read once: each was joined and read again
+    for each shorter start, and the words that may not end one dropped again, 33 s for 3,500
+    characters of "of the" (0.1.72 RC2 QA's ask: a loop that reads again what it shortens)."""
     text = " ".join(text.split())
     if columns(text) <= most:
         return text
     bare = re.sub(r"(?<=\S) (?:the|a|an) (?=\S)", " ", text, flags=re.IGNORECASE)
     if columns(bare) <= most:
         return bare
-    words = text.split(" ")
-    while len(words) > 1:
-        dropped = words.pop()
-        shorter = TRAILING.sub("", " ".join(words))
-        while DANGLING.search(" " + shorter) and " " in shorter:
-            dropped = shorter.rsplit(" ", 1)[1]
-            shorter = TRAILING.sub("", shorter.rsplit(" ", 1)[0])
-        if dropped.casefold() in ("to", "into") and (start := FROM.search(shorter)):
-            shorter = shorter[: start.start()]  # "from Python 3.9" without "to 3.12" misleads.
-        if columns(shorter) <= most and len(shorter.split()) >= 2:
-            return shorter
+    size = len(text)
+    # Before each place: where the text ends without its trailing marks (TRAILING), its last
+    # space, and how many wide characters it has.
+    kept, space, wides = [0] * (size + 1), [-1] * (size + 1), [0] * (size + 1)
+    for at, char in enumerate(text, start=1):
+        kept[at] = kept[at - 1] if TRAILING.match(char) else at
+        space[at] = at - 1 if char == " " else space[at - 1]
+        wides[at] = wides[at - 1] + bool(WIDE.match(char))
+    froms = [found.start() for found in FROM_AT.finditer(text)]
+    ended: dict[int, tuple[int, str | None]] = {}
+
+    def last_word(at: int) -> str:
+        return text[space[at] + 1 : at]
+
+    def end(at: int) -> tuple[int, str | None]:
+        """Where a start that ends at `at` ends without the words that may not end it, and the
+        last of those dropped (None: none)."""
+        path = []
+        while at not in ended and space[at] >= 0 and DANGLING.search(" " + last_word(at)):
+            path.append(at)
+            at = kept[space[at]]
+        if at not in ended:
+            ended[at] = (at, None)
+        if not path:
+            return ended[at]
+        final, dropped = ended[at]
+        found = (final, dropped if dropped is not None else last_word(path[-1]))
+        for place in path:
+            ended[place] = found
+        return found
+
+    starts = [0] + [at + 1 for at, char in enumerate(text) if char == " "]
+    for word in range(len(starts) - 1, 0, -1):
+        last, dropped = end(kept[starts[word] - 1])
+        if dropped is None:
+            dropped = text[starts[word] : starts[word + 1] - 1 if word + 1 < len(starts) else size]
+        if dropped.casefold() in ("to", "into"):
+            # Up to FROM's match: its last " from " (with the one before it, when they share
+            # their space: " from from ").
+            whole = bisect.bisect_right(froms, last - 6) - 1
+            if whole >= 0:
+                at = froms[whole]
+                last = at - 5 if whole and froms[whole - 1] == at - 5 else at
+        if last + wides[last] <= most and space[last] >= 0:
+            return text[:last]
     return ""
 
 

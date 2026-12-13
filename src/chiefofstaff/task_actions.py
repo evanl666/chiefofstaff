@@ -223,6 +223,11 @@ async def elsewhere_now(checkout: dict, top: Path, ended: str, head: str, branch
 JUST_FINISHED_SECONDS = 60
 # The progress reports a task's card keeps: its latest, and those before it folded.
 PROGRESS_KEPT = 5
+# The links a task shows it was given (instruction_links); of each text given to tasks, the
+# links kept as read with their tickets (TaskActions.given_in: enough for those, with room for
+# its own links left out), for the latest GIVEN_KEPT texts.
+GIVEN_LINKS = 60
+GIVEN_READ, GIVEN_KEPT = 300, 1024
 
 
 def just_now(when: str | None) -> bool:
@@ -1040,6 +1045,10 @@ class TaskActions:
         self.going: dict[str, asyncio.Task] = {}
         # Each task's commands, as read for its receipts: (version, rows), see task_commands.
         self.commands_read: dict[str, tuple[int, list[dict]]] = {}
+        # The first links and the tickets of each text a task was given, by the text (given_in).
+        self.given_read: dict[
+            tuple[int, int], tuple[tuple[tuple[str, str], ...], bool, dict[str, str]]
+        ] = {}
         # The owner's Nudges whose worker is being reopened and asked now (nudge_now).
         self.nudging: dict[str, asyncio.Task] = {}
         # (task, time) whose time stalled could not read, said once each.
@@ -6170,15 +6179,32 @@ class TaskActions:
         """Links the task was given (its instructions, the owner's and the Router's messages
         about it): what it works from, not what it made. Not its own work, pasted back to it
         ("add a summary to <its doc>"). Separately, tickets explicitly linked in its own
-        instructions, with their provided names; never a link from another task of its worker."""
+        instructions, with their provided names; never a link from another task of its worker.
+        The first GIVEN_LINKS links, each once."""
         tickets = threads.assigned_tickets(task["title"])
+        given: dict[str, None] = {}
+        first: dict[str, str] = {}
 
-        def assigned(text: str) -> list[str]:
-            for issue, title in threads.assigned_tickets(text).items():
+        def take(links, at: str) -> None:
+            for url, key in links:
+                if len(given) >= GIVEN_LINKS:
+                    return
+                reported = first.get(key) if at else ""
+                if not (reported and reported <= at):
+                    given[url] = None
+
+        def assigned(text: str, at: str = "") -> None:
+            """Its tickets, and its links but those the task reported before `at` (its own)."""
+            links, more, assigns = self.given_in(text)
+            for issue, title in assigns.items():
                 tickets[issue] = title or tickets.get(issue, "")
-            return threads.links(text)
+            take(links, at)
+            if more and len(given) < GIVEN_LINKS:
+                # (So many of its own left out that its first ones were not enough: the rest.)
+                rest = threads.links(text)[GIVEN_READ:]
+                take(((url, threads.link_key(url)) for url in rest), at)
 
-        given = assigned(task["goal"] or "")
+        assigned(task["goal"] or "")
         if row:
             first = json.loads(self.store.get(f"linksat:{task['id']}") or "{}")
             for item in self.store.all(
@@ -6186,11 +6212,24 @@ class TaskActions:
                 "('router', 'owner') AND json_extract(meta, '$.task_id')=? ORDER BY id",
                 (row["id"], task["id"]),
             ):
-                for url in assigned(item["text"]):
-                    reported = first.get(threads.link_key(url))
-                    if not (reported and reported <= item["created_at"]):
-                        given.append(url)
-        return list(dict.fromkeys(given))[:60], tickets
+                assigned(item["text"], item["created_at"])
+        return list(given), tickets
+
+    def given_in(self, text: str) -> tuple[tuple[tuple[str, str], ...], bool, dict[str, str]]:
+        """A text's first GIVEN_READ links, each with its key (threads.link_key), whether it has
+        more, and the tickets it assigns: read once for each text, not again for each state of
+        the page and each publish of a task (RC2 QA, R2-2: each message of each task listed,
+        each time). The latest GIVEN_KEPT texts'."""
+        key = (len(text), hash(text))
+        found = self.given_read.pop(key, None)
+        if found is None:
+            links = threads.links(text)
+            pairs = tuple((url, threads.link_key(url)) for url in links[:GIVEN_READ])
+            found = (pairs, len(links) > GIVEN_READ, threads.assigned_tickets(text))
+        self.given_read[key] = found  # (Read last, kept longest.)
+        while len(self.given_read) > GIVEN_KEPT:
+            del self.given_read[next(iter(self.given_read))]
+        return found
 
     def active_at(self, task: dict, row: dict, working_on: str | None = None) -> str:
         """When anything last happened on this task: its own progress or messages, and its

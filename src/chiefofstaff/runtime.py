@@ -329,11 +329,13 @@ ATTACHMENT_NAME = re.compile(r"\b([0-9a-f]{32}\.(?:png|jpg|gif|webp))\b")
 # The ref of an owner's message (owner_send), as the Router may write one for them (bug bash
 # D6: "That message (the same one, ref oa9c2cd) is already handled"): in brackets, after a
 # comma, after "ref", as {owner:<ref>} (said "your message"), or alone. Only the owner's own
-# refs are taken out (plain_refs).
+# refs are taken out (plain_refs). (At most 32 spaces before a bracket or a comma, and those
+# around a ":" read one way: from each space of a long run, it was read again, and each way to
+# split it; 0.1.72 RC2 QA, R2-3.)
 REF_SAID = re.compile(
-    r"\s*[(\uff08]\s*(?:ref\s*[:=]?\s*)?(o[0-9a-f]{6})\s*[)\uff09]"
-    r"|[ \t]*[,;\uff0c][ \t]*ref[ \t]*[:=]?[ \t]*(o[0-9a-f]{6})\b"
-    r"|\bref[ \t]*[:=]?[ \t]*(o[0-9a-f]{6})\b(?:[ \t]*[,;\uff0c])?[ \t]*"
+    r"\s{0,32}[(\uff08]\s*(?:ref\s*(?:[:=]\s*)?)?(o[0-9a-f]{6})\s*[)\uff09]"
+    r"|[ \t]{0,32}[,;\uff0c][ \t]*ref[ \t]*(?:[:=][ \t]*)?(o[0-9a-f]{6})\b"
+    r"|\bref[ \t]*(?:[:=][ \t]*)?(o[0-9a-f]{6})\b(?:[ \t]*[,;\uff0c])?[ \t]*"
     r"|\{owner:[ \t]*(o[0-9a-f]{6})\}"
     r"|[ \t]?\b(o[0-9a-f]{6})\b",
     re.IGNORECASE,

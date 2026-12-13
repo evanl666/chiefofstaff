@@ -79,10 +79,18 @@ class NestedArguments(BaseModel):
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 # A model's tool call that leaked its own markup into a value: `"done</parameter>\n<parameter
-# name="summary">Ran …"` (the other parameters inside the first one's string).
-LEAKED = re.compile(r'\s*</parameter>\s*<parameter name="(\w+)">\s*')
+# name="summary">Ran …"` (the other parameters inside the first one's string). The spaces before
+# the markup go with it, taken off the value before it apart: matched with it, from each space
+# of a long run, the run was read again (0.1.72 RC2 QA, R2-3).
+LEAKED = re.compile(r'</parameter>\s*<parameter name="(\w+)">\s*')
 # The end of the call leaked into the last value: `…</parameter>`, `…</parameter>\n</invoke>`.
-LEAK_END = re.compile(r"\s*</parameter>(?:\s*</invoke>)?(?:\s*</function_calls>)?\s*$")
+LEAK_END = re.compile(r"</parameter>(?:\s*</invoke>)?(?:\s*</function_calls>)?\s*$")
+
+
+def leak_cut(text: str) -> str:
+    """A value without the end of the call that leaked into it, nor the spaces before it."""
+    found = LEAK_END.search(text)
+    return text[: found.start()].rstrip() if found else text
 
 
 def repair_leaked(
@@ -98,12 +106,14 @@ def repair_leaked(
             continue
         if LEAKED.search(value):
             parts = LEAKED.split(value)
-            fixed[key] = LEAK_END.sub("", parts[0])
+            for index in range(0, len(parts) - 1, 2):
+                parts[index] = parts[index].rstrip()  # (The spaces before the markup.)
+            fixed[key] = leak_cut(parts[0])
             for name, part in zip(parts[1::2], parts[2::2], strict=True):
                 if name in fields and name not in data:
-                    fixed[name] = LEAK_END.sub("", part)
+                    fixed[name] = leak_cut(part)
         elif LEAK_END.search(value):
-            fixed[key] = LEAK_END.sub("", value)
+            fixed[key] = leak_cut(value)
     for name in structured & fixed.keys():
         value = fixed[name]
         if isinstance(value, str) and value.strip()[:1] in {"[", "{"}:

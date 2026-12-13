@@ -17,7 +17,8 @@ PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull
 LINK = re.compile(
     "https?://[^\\s<>\\[\\]{}`'\"*|\uff0c\u3002\u3001\uff1b\uff1a\uff01\uff1f\uff08\uff09\u300c\u300d\u300e\u300f\u3010\u3011\u201c\u201d\u2018\u2019\u300a\u300b\u3008\u3009\u2026]+"
 )
-LINK_TRAIL = re.compile(r"(?:[.,;:!?'\"\]]|&quot;|&#39;)$")
+# What a link's end may hold that is the sentence's: a mark or its entity, one after another.
+LINK_MARKS = frozenset(".,;:!?'\"]")
 FENCE = re.compile(r"```[\s\S]*?(?:```|$)")
 
 
@@ -29,26 +30,43 @@ CUT = re.compile("(?:\u2026|\\.\\.\\.)")
 def links(text: str) -> list[str]:
     """The links a text gives (not those in its code, nor ones cut short with "…"), each once,
     in order."""
-    found = []
+    found, seen = [], set()
     plain = CODE_SPAN.sub(" ", FENCE.sub(" ", text or ""))
     for match in LINK.finditer(plain):
         if CUT.match(plain, match.end()) or match.group(0).endswith("..."):
             continue  # Cut short ("…" or "..."): not the whole address.
-        url = match.group(0).replace("&amp;", "&")
-        while True:
-            if mark := LINK_TRAIL.search(url):
-                url = url[: mark.start()]
-            elif url.endswith(")") and url.count(")") > url.count("("):
-                url = url[:-1]
-            else:
-                break
-        if (re.match(r"https?://[^/\s]+\.[^/\s]", url) or jira_issue(url)) and url not in found:
+        url = link_end(match.group(0).replace("&amp;", "&"))
+        if (re.match(r"https?://[^/\s]+\.[^/\s]", url) or jira_issue(url)) and url not in seen:
+            seen.add(url)
             found.append(url)
     return found
 
 
-# [the plan](https://…): what the report calls a link.
-NAMED_LINK = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s)]+)\)")
+def link_end(url: str) -> str:
+    """A link without what ends the sentence after it: its marks and their entities ("&quot;"),
+    and a ")" while the link has more of them than "(" (wiki/Foo_(bar) keeps its own). Read
+    once, from its end: it took a mark off and read the link whole again, two minutes for a link
+    before 200,000 ")", for each state of the page (0.1.72 RC2 QA, R2-1)."""
+    end = len(url)
+    opened, closed = url.count("("), url.count(")")
+    while end:
+        if url.endswith("&quot;", 0, end):
+            end -= 6
+        elif url.endswith("&#39;", 0, end):
+            end -= 5
+        elif url[end - 1] in LINK_MARKS:
+            end -= 1
+        elif url[end - 1] == ")" and closed > opened:
+            closed -= 1
+            end -= 1
+        else:
+            break
+    return url[:end]
+
+
+# [the plan](https://…): what the report calls a link. (Its address up to a "[", as a link's
+# is (LINK): from each "[" of thousands, it read the line to its end again, RC2 QA.)
+NAMED_LINK = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s)\[]+)\)")
 # A line saying it made what it links: created, wrote, opened, published, started… Whole
 # words ("product spec" is not "produced"), and not someone else's ("the doc you shared").
 MADE = re.compile(
@@ -83,11 +101,11 @@ def named_links(text: str) -> dict[str, str]:
 def made_links(text: str) -> list[str]:
     """Links a report says it made: on a line that says so ("Created [the plan](…)", "the run:
     …" after "Started a run"). Not those it only mentions or was given."""
-    found: list[str] = []
+    found: dict[str, None] = {}  # (In order, each once.)
     for line in FENCE.sub(" ", text or "").splitlines():
         if MADE.search(CODE_SPAN.sub(" ", NAMED_LINK.sub(r"\1", line))):
-            found += [url for url in links(line) if url not in found]
-    return found
+            found.update(dict.fromkeys(links(line)))
+    return list(found)
 
 
 # Also as a JSON answer escapes it ("\/archives\/C0DEPLOYS\/p…").
@@ -167,6 +185,7 @@ def assigned_tickets(text: str) -> dict[str, str]:
         line = raw.strip()
         if not line:
             references = False
+            continue
         if references or line.startswith(">"):
             continue
         if ref := TICKET_REFERENCE.search(line):
