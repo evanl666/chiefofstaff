@@ -154,9 +154,11 @@ def test_a_long_message_reaches_another_agents_worker_whole(
     framed = [found for words in given(tmp_path, agent) if (found := owner_framed(words))]
     assert framed == [[long]]
     until(app_client, lambda: runtime.store.session(worker)["status"] not in {"working", "queued"})
-    before = len(given(tmp_path, agent))
     assert sent(app_client, f"/api/sessions/{worker}/messages", later)["text"] == later
-    until(app_client, lambda: len(given(tmp_path, agent)) > before)
+    # (Until it is given, not until the stand-in is given anything: its turn ended without
+    # report(), so it is also asked once to report, which may come first on a slow machine,
+    # RC3's CI on macOS.)
+    until(app_client, lambda: any(later in words for words in given(tmp_path, agent)))
     assert sum(later in words for words in given(tmp_path, agent)) == 1
 
 

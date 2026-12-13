@@ -1426,7 +1426,9 @@ def given(tmp_path, agent: str) -> list[str]:
     """The words of each message the stand-in `agent` was given, in order (Claude's: but the
     probe a resumed process is sent first, stopped before its model sees it)."""
     log = tmp_path / f"{agent}-log.jsonl"
-    lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    # Only whole lines: one the stand-in is writing now (a long message) may be read in part.
+    written = log.read_text().split("\n")[:-1] if log.exists() else []
+    lines = [json.loads(line) for line in written]
 
     def words(content) -> str:
         if isinstance(content, str):
