@@ -1774,7 +1774,7 @@ so nothing is lost. It exits with:
 | Code | Meaning |
 | --- | --- |
 | 0 | Sent, or taken already (the same note and link again within ten minutes is taken once) |
-| 2 | Usage: nothing to send, a link that is not http or https, a note longer than 20,000 characters |
+| 2 | Usage: nothing to send, a link that is not http or https, a note longer than 20,000 characters or than one item holds (63 KB: 20,000 emoji, say) |
 | 3 | Chief of Staff isn't running, Send to Chief is off, or something other than your Chief of Staff is at its socket: nothing was sent |
 | 4 | More than 10 items in a minute or 300 in a day: not taken |
 | 5 | Chief of Staff is reconnecting to its agent: not taken, try again in a moment |
