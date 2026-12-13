@@ -22778,6 +22778,88 @@ async def round_box_storage_full(runtime, browser, failures: list[str]):
     log("storage full: words kept in the page, said once; written once there is room (RC2, S4)")
 
 
+# Full, then room for one box of these words and less than for two: fill keys let go one at a
+# time, smallest first (each under a box of 200,000 characters). Whether one fits, and two.
+ROOM_FOR_ONE = """(words) => {
+  const units = JSON.stringify({ v: 1, words, to: null, agent: null, agents: [], card: null,
+                                 team_to: null, images: 0 }).length + 64;
+  const fits = (n) => {
+    try { localStorage.setItem('room.probe', 'x'.repeat(n)); return true; }
+    catch { return false; }
+    finally { localStorage.removeItem('room.probe'); }
+  };
+  const fill = Object.keys(localStorage).filter((key) => key.startsWith('fill.'))
+    .sort((a, b) => localStorage.getItem(b).length - localStorage.getItem(a).length);
+  while (!fits(units) && fill.length) localStorage.removeItem(fill.pop());
+  return [fits(units), fits(2 * units)];
+}"""
+
+
+async def round_box_long_send_near_full(runtime, browser, failures: list[str]):
+    """0.1.73: a box holds 200,000 characters (0.1.72), about 400 KB as this browser keeps them.
+    With room for such a box but not for it twice, Enter kept the message's record while its box
+    still held the same words: the record didn't fit, so it was in the page only, and a reload
+    while it was on its way (cut off: it never arrived) lost it, the box empty and nothing said.
+    Its box is let go of first now, so the record has the room its words had: back, it waits
+    above the box, Not confirmed, and Put back a copy brings all of it back. On Home and on a
+    team's page."""
+    router = runtime.store.get("router_id")
+    team = await box_team(runtime, "Box: long words near a full storage", ["LF API", "LF UI"])
+    places = (
+        ("home", f"/api/sessions/{router}/messages", 80_000),
+        (f"team:{team['team']}", f"/api/teams/{team['team']}/tell", 90_000),
+    )
+    seen, want = {}, {}
+    for chat, path, first in places:
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        await context.grant_permissions(["clipboard-read", "clipboard-write"])
+        context, page, errors = await box_tab(browser, context)
+        box = page.locator("#composer-input")
+        if chat != "home":
+            await open_team(page, team["team"])
+        text = long_paste(200_000, first=first)
+        await page.evaluate(FILL_STORAGE)
+        room = await page.evaluate(ROOM_FOR_ONE, text)
+        await paste(page, box, text)
+        kept = await kept_box(page, chat)
+        gate = await Gate(page, f"**{path}").on()
+        await box.press("Enter")
+        await gate.arrived(1)
+        await reloaded(page)
+        await gate.off()
+        if chat != "home":
+            await open_team(page, team["team"])
+        await page.wait_for_timeout(1000)  # (Its lookup, where it has one.)
+        lines = page.locator("#composer-items .composer-item")
+        said = await lines.locator(".said").all_inner_texts()
+        put = ""
+        if said:
+            await put_back(page)
+            put = await box.input_value()
+        seen[chat] = {
+            "room for one, not two": room,
+            "its box kept": bool(kept) and kept["words"] == text,
+            "sent whole": gate.bodies[0]["text"] == text,
+            "back": said,
+            "put back whole": put == text,
+        }
+        want[chat] = {
+            "room for one, not two": [True, False],
+            "its box kept": True,
+            "sent whole": True,
+            "back": [UNCONFIRMED],
+            "put back whole": True,
+        }
+        assert not errors, errors
+        await context.close()
+    assert not [m for m in runtime.store.messages(router) if len(m["text"]) >= 200_000], (
+        "nothing arrived"
+    )
+    assert seen == want, unlike(seen, want)
+    log("a box of 200,000 characters near a full storage: its record kept as it goes; a reload "
+        "mid-send leaves it Not confirmed, put back whole (Home, a team)")  # fmt: skip
+
+
 async def round_box_lost_agent(runtime, browser, failures: list[str]):
     """QA R3-LOST-AGENT: a message On Codex refused came back without its agent. It keeps it now:
     Not sent "On Codex", and Put back brings the agent back with the words."""
@@ -23596,6 +23678,7 @@ BOX_ROUNDS = (
     round_box_image_bytes, round_box_link_addressed, round_box_k7, round_box_k8_team,
     round_box_k8_link, round_box_team_to, round_box_closed_worker, round_box_refused_closed,
     round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
+    round_box_long_send_near_full,
     round_box_lost_agent, round_box_migration,
     round_box_agent_popover,
     round_box_image_again,

@@ -121,13 +121,15 @@ function bindUi() {
       return;
     }
     const id = newId();
+    // Its box let go of first: its record then has the room its words had (200,000 characters
+    // are about 400 KB here; kept twice at once, near a full storage the record was not).
+    takeBox(chat);
     recordSend({
       id, kind: other ? "external" : "message", chat, lookup: to ? to.id : target || null,
       words: text, to: to ? { id: to.id, title: to.title } : null,
       agent: picked ? { name: picked.name, model: picked.model || "", effort: picked.effort || "" } : null,
       agents: compare, card: card.shared_card ? box.card : null, team_to: null, team_sent: [], images: files.length,
     });
-    takeBox(chat);
     holdImages(id, takeImages(chat));
     renderBox(chat);
     if (target) showSending(sendingMessage({ clientId: id, chat: target, text, to, chosen, files }), key);
@@ -190,8 +192,8 @@ function bindUi() {
     if (plan.off.length) return toast(`${plan.off.join(", ")} can't be told now: remove ${plural(plan.off.length, "it", "them")} from To (Change ▾).`, "error");
     if (!plan.parts.length) return toast("Choose who gets it: Change ▾.", "error");
     const id = newId();
-    recordSend({ id, kind: "team", chat, lookup: null, words: text, to: null, agent: null, agents: [], card: null, team_to: boxOf(chat).team_to, team_sent: plan.parts, images: 0 });
-    takeBox(chat);
+    const { team_to } = takeBox(chat);  // (First, as a message's: its record has the room.)
+    recordSend({ id, kind: "team", chat, lookup: null, words: text, to: null, agent: null, agents: [], card: null, team_to, team_sent: plan.parts, images: 0 });
     renderBox(chat);
     let told;
     try {
@@ -212,8 +214,8 @@ function bindUi() {
   // A share link alone on Home: Chief of Staff opens its card itself.
   async function openTheLink(chat, text) {
     const id = newId();
-    recordSend({ id, kind: "link", chat, lookup: null, words: text, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [], images: 0 });
     takeBox(chat);
+    recordSend({ id, kind: "link", chat, lookup: null, words: text, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [], images: 0 });
     renderBox(chat);
     noteLink(true);
     let opened;
