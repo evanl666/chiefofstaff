@@ -219,7 +219,9 @@ def section_at(text: str | None, lines: list[int], opener: re.Pattern) -> set[st
     return found
 
 
-TOML_TABLE = re.compile(r"^\s*\[+[^\]]*\]+")
+# (Possessive: from each split of a line of "[" with no "]", the rest was read again; a worker's
+# pyproject.toml line of 40,000 of them: 3 s.)
+TOML_TABLE = re.compile(r"^\s*+\[++[^\]]*+\]+")
 
 
 # The files whose content (not only their hunk) says whether a change configures tests or checks.

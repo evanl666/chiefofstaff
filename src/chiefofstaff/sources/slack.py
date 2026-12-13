@@ -317,8 +317,11 @@ NAMED = re.compile(
 MAX_NAMES = 2000
 # A person or conversation a message names ("<@U0ALICE1>", "<#C0DEPLOYS|deploys>").
 MENTIONED = re.compile(r"<([@#])([UWCDG][A-Z0-9]{2,})(?:\|([^>\n]{1,80}))?>")
-# Someone a message mentions ("<@U0ALICE1>"), and who they are by their Slack profile.
-MENTION = re.compile(r"<@([UW][A-Z0-9]{2,})(?:\|[^>\n]*)?>")
+# Someone a message mentions ("<@U0ALICE1>"), and who they are by their Slack profile. Its
+# label is a name, at most 80 characters as NAMED's: one with no ">" to close it was read to its
+# line's end again for each mention ("<@U0ALICE1|" again and again: 10 s for a reply card on
+# four such messages; 0.1.72 RC4 QA, R4-1).
+MENTION = re.compile(r"<@([UW][A-Z0-9]{2,})(?:\|[^>\n]{0,80})?>")
 PROFILE_TOOL = "slack_read_user_profile"
 PROFILE_NAME = re.compile(
     # Within its line: an empty "Display Name: " is not followed by the next line's text.
@@ -371,7 +374,8 @@ ATTRIBUTION_MARKS = "*_"
 # What a name after it can't hold.
 ATTRIBUTION_NOT_NAME = "\n*_<"
 ATTRIBUTION_NAME_MOST = 40
-APP_MENTION = re.compile(r"<@[UWB][A-Z0-9]{2,}+(?:\|[^>\n]*+)?+>")
+# An app's mention: its label is its name, at most 80 characters (as MENTION's).
+APP_MENTION = re.compile(r"<@[UWB][A-Z0-9]{2,}+(?:\|[^>\n]{0,80}+)?+>")
 SPACES = re.compile(r"\s*+")
 
 
@@ -520,7 +524,11 @@ NO_REPLIES = re.compile(r"No thread mes+ages?\.?", re.IGNORECASE)
 CHANNEL_LINE = re.compile(
     r"Channel: (?P<where>[^\n]*?) \((?:ID: )?(?P<channel>[CDG][A-Z0-9]{2,})\) ?"
 )
-CHANNEL_MESSAGE = re.compile(rf"=== Message from {PERSON} at (?P<time>[^\n]+?) === ?")
+CHANNEL_MESSAGE = re.compile(
+    # Only a line that ends as the block's does: from each "(U…) at " in it, the time was read
+    # to the line's end again ("a (U01) at " again and again: 0.4 s a line at 40,000).
+    rf"=== Message from (?=[^\n]* === ?\Z){PERSON} at (?P<time>[^\n]+?) === ?"
+)
 SEARCH_LINE = re.compile(r"# Search Results for:[^\n]*")
 SEARCH_MESSAGES = re.compile(r"## Messages \((?P<total>\d+) results?\)")
 SEARCH_SECTION = re.compile(r"## \w[\w ]* \(\d+ results?\)")
@@ -568,7 +576,11 @@ PERMALINK_FIELD = re.compile(r"Permalink: (?:\[[^\]\n]*\]\((?P<url>[^)\s]+)\)|(?
 TEXT_LINE = re.compile(r"Text: ?(?P<first>[^\n]*)")
 REACTIONS_LINE = re.compile(r"Reactions: (?P<reactions>[^\n]*)")
 THREAD_INFO_LINE = re.compile(r"Thread: \d+ repl(?:y|ies)\b[^\n]*")
-REACTION = re.compile(r"([\w+\-']+(?:::[\w\-]+)?) \((\d+)\)")
+# A reaction's name and how many reacted ("robot_face (1)", "+1 (2)"): a name starts only where
+# a run of its characters does. From each of a word's characters, one with no " (n)" after it
+# was read again to its end: anyone's message whose last line is "Reactions: " and one word of
+# 20,000 characters, 14-28 s at every poll (0.1.72 RC4 QA, R4-2).
+REACTION = re.compile(r"(?<![\w+\-'])([\w+\-']+(?:::[\w\-]+)?) \((\d+)\)")
 # A line in a message's text written to look like one of Slack's lines around a message. (Its
 # spaces on its own line: one on a line after blank ones is found from that line just the same,
 # and from each of thousands of blank lines the rest was read again; 0.1.72 RC2 QA, R2-3.)
@@ -608,8 +620,11 @@ def body_of(lines: list[str], start: int, stop: int) -> tuple[str, dict[str, int
         else:
             replied = True
         kept.pop()
-    while kept and not kept[0].strip():
-        kept.pop(0)
+    # Its blank lines before it, left out at once (one at a time from the list's start, each
+    # moved all the others: 40,000 of them before a word, 0.1 s each time its listing was read,
+    # several times a poll).
+    first = next((index for index, line in enumerate(kept) if line.strip()), len(kept))
+    kept = kept[first:]
     while kept and not kept[-1].strip():
         kept.pop()
     return "\n".join(kept), reactions, replied

@@ -56,8 +56,10 @@ logger = logging.getLogger(__name__)
 
 HEADER = "\U0001f916 Chief of Staff: "
 # The header as Slack keeps it (an emoji by its name), with or without the emoji, bold or not.
+# Each run of spaces read once: before an emoji not there, the spaces were split every way (a
+# message of yours that starts with 40,000 of them: 7 s).
 HEADED = re.compile(
-    r"^\s*(?:\U0001f916|:robot_face:)?\s*[*_]{0,2}Chief of Staff[*_]{0,2}\s*[:\uff1a]",
+    r"^\s*+(?:\U0001f916|:robot_face:)?+\s*+[*_]{0,2}+Chief of Staff[*_]{0,2}+\s*+[:\uff1a]",
     re.IGNORECASE,
 )
 # Active conversations are read this often (seconds); the others with the Slack watcher's pace.

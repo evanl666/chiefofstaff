@@ -849,7 +849,9 @@ DATA = {"true", "false", ":", "exit", "return", "echo", "printf", "test", "[", "
         "md5sum", "base64", "column", "tee", "jq"}  # fmt: skip
 # Variables whose value is a file the shell or interpreter runs first.
 RUN_VARIABLES = {"BASH_ENV", "ENV", "PYTHONSTARTUP", "ZDOTDIR"}
-IMPORTED = re.compile(r"(?:^|[;\n])\s*(?:import\s+([\w.]+)|from\s+([\w.]+)\s+import)")
+# What a line of code imports: the spaces before it are its line's (from each of a run of blank
+# lines, the rest of the run was read again).
+IMPORTED = re.compile(r"(?:^|[;\n])[^\S\n]*(?:import\s+([\w.]+)|from\s+([\w.]+)\s+import)")
 # A script a line of inline code names (ruby -e "load 'tools/s.rb'").
 NAMED_SCRIPT = re.compile(r"""["']([\w./-]+\.(?:py|rb|js|mjs|cjs|ts|pl|php|lua|sh))["']""")
 OPERATOR_CHARS = "();<>|&\n"

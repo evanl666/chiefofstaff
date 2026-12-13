@@ -861,9 +861,10 @@ def without_status(text: str, only: Callable[[str], bool]) -> str:
 
 
 # What a follow-up's report says about the result before it ("This is unchanged from before.",
-# "57c5e01 (new):"): it means nothing where that earlier result is not shown (a PR's text).
+# "57c5e01 (new):"): it means nothing where that earlier result is not shown (a PR's text). Its
+# spaces read once, from where their run starts (from each, a long run was read again).
 FOLLOW_UP_MARK = re.compile(
-    r"\s+\((?:new|newly added|unchanged|updated|changed|as before|same as before|"
+    r"(?<!\s)\s++\((?:new|newly added|unchanged|updated|changed|as before|same as before|"
     r"(?:unchanged|carried over) from (?:before|the earlier result))\)",
     re.IGNORECASE,
 )

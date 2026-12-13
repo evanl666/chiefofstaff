@@ -103,6 +103,10 @@ SAYS_TESTS_PASS = re.compile(
 )
 # Words that are not the worker's own claim: quoted, or what someone else said or reported.
 CITED = re.compile(r"“[^”\n]*”|\"[^\"\n]*\"|「[^」\n]*」|`[^`\n]*`|^\s*>.*$", re.MULTILINE)
+# Where CITED may start: a quote that opens, or a line (its spaces, then "> ").
+CITED_STARTS = re.compile(r"[“\"「`]|^", re.MULTILINE)
+CITED_CLOSES = {"“": "”", '"': '"', "「": "」", "`": "`"}
+NOT_SPACE = re.compile(r"\S")
 HEARSAY = re.compile(
     r"\b(said|says|reports?|reported|according to|claims?|claimed|wrote|mentioned)\b|说|表示|提到",
     re.IGNORECASE,
@@ -123,10 +127,47 @@ CI_CLAIM = re.compile(
 )
 
 
+def uncited(text: str) -> str:
+    """CITED.sub(" ", text), each closing quote, line end and run of spaces looked for once:
+    from each quote with none to close it on its line, CITED read the rest of the line again,
+    and from each of a run of blank lines, the rest of the run (a report of 30,000 “: 2 s)."""
+    parts: list[str] = []
+    size = len(text)
+    following: dict[str, int] = {}  # A closing quote's next place (-1: none), as last looked for.
+    line_end = -2
+    spaces_end = -1  # Where the spaces from the last line looked at end.
+    kept = at = 0
+    while at < size and (found := CITED_STARTS.search(text, at)):
+        start = end = found.start()
+        if opening := found.group(0):
+            closing = CITED_CLOSES[opening]
+            close = following.get(closing, -2)
+            if close != -1 and close <= start:
+                close = following[closing] = text.find(closing, start + 1)
+            if line_end != -1 and line_end <= start:
+                line_end = text.find("\n", start + 1)
+            if close != -1 and (line_end == -1 or close < line_end):
+                end = close + 1
+        if end == start and (start == 0 or text[start - 1] == "\n"):
+            if spaces_end <= start:
+                spaced = NOT_SPACE.search(text, start)
+                spaces_end = spaced.start() if spaced else size
+            if spaces_end < size and text[spaces_end] == ">":
+                end = text.find("\n", spaces_end)
+                end = size if end == -1 else end
+        if end > start:
+            parts += [text[kept:start], " "]
+            kept = at = end
+        else:
+            at = start + 1
+    parts.append(text[kept:])
+    return "".join(parts)
+
+
 def says_tests_pass(report: str) -> bool:
     """Whether the worker itself says its tests pass: not in a quote, not someone else's word,
     not negated, not about a PR's CI checks."""
-    text = CITED.sub(" ", report or "")
+    text = uncited(report or "")
     for sentence in re.split(r"(?<=[.!?;\u3002\uff01\uff1f\uff1b])\s+|\n", text):
         for match in SAYS_TESTS_PASS.finditer(sentence):
             claim = sentence[match.start() : match.end() + 16]

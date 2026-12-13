@@ -1323,26 +1323,30 @@ DRAFT_ID = r"d[0-9a-f]{8}"
 # A task's id, as works_with may name one (else a title).
 T_ID = re.compile(r"^(?:worker:)?(?:t[0-9a-f]{7}|[0-9a-f]{8}-[0-9a-f-]{27})$")
 # "(d4d31ea2f)", "(d4d31ea2f, d939522b7)": ids alone in brackets; "(d4d31ea2f, sent)"; one of
-# a list after a comma; "the draft d4d31ea2f" (the id after "draft").
-IDS_IN_BRACKETS = re.compile(rf"\s*\(\s*({DRAFT_ID}(?:\s*,\s*{DRAFT_ID})*)\s*\)")
+# a list after a comma; "the draft d4d31ea2f" (the id after "draft"). Each rule here that starts
+# with spaces reads a run of them once, from where it starts: from each of its spaces, a long
+# run was read again (and SLACK_FIELDS split it every way: a report with 2,000 spaces in a row
+# held the app 6 s, 3,000 21 s; 0.1.72 RC4 QA, R4-5). A match never ends in a space, so the next
+# one starts as before.
+IDS_IN_BRACKETS = re.compile(rf"(?<!\s)\s*+\(\s*+({DRAFT_ID}(?:\s*+,\s*+{DRAFT_ID})*+)\s*+\)")
 ID_FIRST = re.compile(rf"\(\s*({DRAFT_ID})\s*,\s*")
-ID_LISTED = re.compile(rf"\s*,\s*({DRAFT_ID})\b")
+ID_LISTED = re.compile(rf"(?<!\s)\s*+,\s*+({DRAFT_ID})\b")
 DRAFT_NAMED = re.compile(rf"\b(?:(\w+)\s+)?draft\s+({DRAFT_ID})\b", re.IGNORECASE)
 # "草稿 d3c7ae145": a draft named in Chinese.
 DRAFT_NAMED_ZH = re.compile(rf"(\u8349\u7a3f)\s*({DRAFT_ID})\b")
 # Where a Slack message is, as a session wrote it down for a tool: "channel_id=#deploys",
 # "thread_ts=1794189315.270463".
 SLACK_FIELDS = re.compile(
-    r"[ \t]*[,\uff0c;\uff1b]?[ \t]*\b(?:channel_id[ \t]*[=:][ \t]*#?[\w-]+|"
+    r"(?<![ \t])[ \t]*+[,\uff0c;\uff1b]?+[ \t]*+\b(?:channel_id[ \t]*[=:][ \t]*#?[\w-]+|"
     r"(?:thread_ts|message_ts)[ \t]*[=:][ \t]*\d{10}\.\d{6})\b"
     # Listed after where it is: "(DM D0ALICE01, ts 1794141072.949527)".
-    r"|[ \t]*[,\uff0c][ \t]*\bts[ \t]*[=:]?[ \t]*\d{10}\.\d{6}\b"
+    r"|(?<![ \t])[ \t]*+[,\uff0c][ \t]*+\bts[ \t]*[=:]?[ \t]*\d{10}\.\d{6}\b"
 )
 # A Slack timestamp named in text: on its own in parentheses ("(ts 1712345678.000100)", left
 # out), else in a phrase ("message ts …", "the message"). A ")" closes it only with its "(".
 TS_MENTION = re.compile(
-    r"\s*\(\s*(?:ts|thread_ts|thread)\s*[=:]?\s*\d{10}\.\d{6}\s*\)|"
-    r"\s*\b(?:message\s+)?(?:ts|thread_ts|thread)\s*[=:]?\s*\d{10}\.\d{6}\b"
+    r"(?<!\s)\s*+\(\s*+(?:ts|thread_ts|thread)\s*+[=:]?+\s*+\d{10}\.\d{6}\s*+\)|"
+    r"(?<!\s)\s*+\b(?:message\s++)?(?:ts|thread_ts|thread)\s*+[=:]?+\s*+\d{10}\.\d{6}\b"
 )
 NAMING = {"the", "a", "this", "that", "your", "my", "its", "slack", "review", "reply"}
 

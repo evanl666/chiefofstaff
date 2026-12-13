@@ -2784,6 +2784,26 @@ def test_scripts_given_to_shells_deep_in_quotes_are_read_in_linear_time(size, wo
     assert policy.written(command, str(feature))[0]
 
 
+def test_a_push_before_a_line_of_brackets_is_read_in_linear_time(work, feature):
+    """0.1.72 RC5's growth check (a worker's command): which commands run in a pipe read all
+    the brackets before each one again (in_pipes): a push before 32,000 "(" took 3.6 s."""
+    command = "git push origin " + "(" * 100_000 + "x f"
+    _, took = timed(command, feature)
+    assert linear(work, command) and took < SANITY, round(took, 3)
+
+
+def test_a_sed_script_of_blank_lines_is_read_in_linear_time(feature):
+    """0.1.72 RC5's growth check (a worker's command): where a sed script writes a file (`w
+    FILE`), read in a checkout given to read or that a worktree was made from, split each run
+    of its blank lines every way again from each of them: 2,000 took 5.6 s each time a line
+    was read."""
+    command = "sed -e '" + "\n" * 100_000 + "x' f.txt"
+    policy.reading.cache_clear()
+    started = spent()
+    assert policy.checkout_write(command, str(feature), (str(feature),)) == ""
+    assert spent() - started < SANITY
+
+
 FORK = "+refs/heads/*:refs/remotes/fork/*"
 
 

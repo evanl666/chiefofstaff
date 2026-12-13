@@ -10,6 +10,7 @@ from chiefofstaff.habits import slack_entries
 from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.sources.slack import (
     FORGED_NOTE,
+    MENTION,
     PERMALINK_CHANNEL,
     SlackError,
     SlackSource,
@@ -22,6 +23,7 @@ from chiefofstaff.sources.slack import (
     profile_name,
     readable,
     sectioned,
+    unattributed,
 )
 from chiefofstaff.store import Store
 
@@ -402,6 +404,18 @@ async def test_the_owners_own_mention_is_shown_by_name(tmp_path):
     assert runtime.snapshot()["slack_names"]["U0OWNER1"] == "you"
     runtime.slack.learn_names("From: <@U0OWNER1> (Alex Rivera) | Text: hi")
     assert runtime.snapshot()["slack_names"]["U0OWNER1"] == "Alex Rivera", "its name, once read"
+
+
+def test_a_mentions_label_is_a_name_as_slack_gives_one():
+    """0.1.72 RC4 QA, R4-1: the label of a mention no ">" closed was read to its line's end again
+    for each mention (a message of "<@U0ALICE1|" again and again: seconds at each poll, 10 s for
+    a reply card). A label is a name, at most 80 characters as Slack's are (as NAMED reads one):
+    a longer one makes no mention, of a person or of the app a message was sent with."""
+    assert MENTION.findall("cc <@U0ALICE1|" + "a" * 80 + ">") == ["U0ALICE1"]
+    assert MENTION.findall("cc <@U0ALICE1|" + "a" * 81 + ">") == []
+    sent = "Done. *Sent using* <@B0APP0001|" + "a" * 80 + ">"
+    assert unattributed(sent) == "Done."
+    assert unattributed(sent[:-1] + "a>") == sent[:-1] + "a>"
 
 
 async def test_a_dm_message_in_no_thread_is_answered_in_the_dm(source):

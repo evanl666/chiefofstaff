@@ -515,9 +515,11 @@ def runs_copilot(command: str, nested: bool = False) -> bool:
     return False
 
 
-# `cd <folder>` (or pushd) in a command, where what follows it runs.
+# `cd <folder>` (or pushd) in a command, where what follows it runs. The spaces before it are
+# those of its line (a line break before them starts one too): from each of a run of blank
+# lines, the rest of the run was read again (40,000 of them: 4 s).
 CHANGES_FOLDER = re.compile(
-    r"""(?:^|&&|\|\||[;&|(){}\n"'`]|\b(?:do|then|else)\b)\s*(?:cd|pushd)\s+(?:-[LPe@]+\s+)*"""
+    r"""(?:^|&&|\|\||[;&|(){}\n"'`]|\b(?:do|then|else)\b)[^\S\n]*(?:cd|pushd)\s+(?:-[LPe@]+\s+)*"""
     r"""(?:--\s+)?("[^"]*"|'[^']*'|(?:\\.|[^\s;&|(){}'"])+)"""
 )
 

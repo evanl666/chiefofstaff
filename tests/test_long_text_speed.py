@@ -6,7 +6,10 @@ message took as long again. RC2 QA, R2-1: so did a loop (threads.links: a link b
 ")" took two minutes, again for each state of the page, after a restart too). RC3 QA: Slack's
 attribution (a dozen "*Sent using* x" then "*": seconds, more of them minutes), the PRs a
 task acts on (200,000 unclosed quotes, a minute), work asked in place (177 s); each guess from
-a text now reads at most its start and end (limits.heuristic_view).
+a text now reads at most its start and end (limits.heuristic_view). RC4 QA: any Slack member's
+message whose last line is "Reactions: " and one word (two of 39,000 characters: 90-213 s at
+every poll), or of open labelled mentions (seconds a poll), and a worker's report with a run of
+spaces (3,000: 21 s).
 
 On each adversarial shape here, each scan of the words, and each step of a message's life
 through the app (sent each way, passed on by its ref, read back, published, the page's state, a
@@ -16,7 +19,9 @@ the CPU time (about 10 when it grows with the text, 100 with its square), whatev
 more than a ceiling a slow machine meets with room to spare, which a super-linear one passes by
 far. Every run reads a sample of the shapes at 5,000 and 50,000 characters (QUICK); every shape,
 and seeded random ones, at 20,000 and 200,000 (FULL) are read with CHIEFOFSTAFF_TEST_SLOW=1
-(CI's job "Long texts at full size")."""
+(CI's job "Long texts at full size"). So are Slack's reads of a member's message (SLACK: at
+most 40,000 characters there) and what a worker writes (WORDS: a report holds 30,000), in every
+run for the shapes of their rules, at full size for every shape."""
 
 import gc
 import json
@@ -29,19 +34,39 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 import pytest
-from conftest import FakeClient, FakeSession, FakeSlackMcp, FakeTokens, call_tool, settle
+from conftest import (
+    FakeClient,
+    FakeSession,
+    FakeSlackMcp,
+    FakeTokens,
+    Harness,
+    call_tool,
+    settle,
+    slack_tool,
+)
 from copilot.tools import ToolInvocation
 from fastapi.testclient import TestClient
+from test_round5_drafts import TS, draft, entry, slack_harness
+from test_slack_threads import OWNER, SELF_DM, make_world
 from test_web import ORIGIN, TOKEN, sign_in
 
 from chiefofstaff import (
     asks,
     catalog,
+    connector,
+    conversations,
+    drafts,
     envelope,
+    integrity,
     ledger,
     models,
     peers,
+    policy,
+    provenance,
+    receipts,
+    settings_guard,
     sharing,
+    task_actions,
     team_names,
     threads,
     tools,
@@ -167,6 +192,21 @@ SHAPES = {
     "PRs to review, as keys": lambda n: (
         "Review these PRs: " + repeated("acme/app#12 github:acme/app#3 ", n - 18)
     ),
+    # RC4 QA's (R4-1, R4-2): any Slack member's message of labelled mentions no ">" closes,
+    # alone or after "Sent using", or whose last line is "Reactions: " and one word.
+    "open labelled mentions": lambda n: repeated("<@U0ALICE1|", n),
+    "Slack's attribution, open labels": lambda n: repeated("*Sent using* <@U0BOB0001|", n),
+    "a reactions line of one word": lambda n: "See below.\nReactions: " + "a" * (n - 22),
+    "a reactions line of marks": lambda n: "See below.\nReactions: " + repeated("'-", n - 22),
+    # What else Slack's reads found (RC5): a line of Slack's channel block again and again,
+    # and a message that starts with spaces or with blank lines.
+    "a Slack block's line, again and again": lambda n: (
+        "=== Message from " + repeated("a (U01) at ", n - 17)
+    ),
+    "spaces, then a word": lambda n: " " * (n - 1) + "x",
+    "blank lines, then a word": lambda n: "\n" * (n - 1) + "x",
+    "open brackets": lambda n: "(" * n,
+    "open square brackets": lambda n: "[" * n,
 }
 # A link, then a long run of what its end drops (threads.links, the page's trimUrl): each mark,
 # each entity (RC2 QA, R2-1).
@@ -265,7 +305,10 @@ KNOWN = [
     "unclosed curly quotes", "unclosed corner brackets", "one line of PR links, a verb before",
     "PRs to review, as keys", "work it in place, one clause", "原地修改, one clause",
     "random: all of them", "random: all, one line", "random: quotes, one line",
-    "random: in place, one clause",
+    "random: in place, one clause", "open labelled mentions", "Slack's attribution, open labels",
+    "a reactions line of one word", "a reactions line of marks",
+    "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
+    "tabs",
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [
@@ -291,7 +334,11 @@ MORNING = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
 # a question or a decision in them is about, and the links and tickets they give. And those of
 # what agents and Slack write (RC2 QA, R2-3; RC3 QA, R3-1): a tool call's markup leaked into its
 # arguments, the Router's refs to the owner's messages, Slack's attribution and lines made to
-# look like its own.
+# look like its own; a Slack member's message as Slack lists it, in a thread and in a channel
+# (its lines read as Slack's own blocks where they could be, its last as Slack's reactions
+# line), the people it mentions, Chief of Staff's own header (RC4 QA, R4-1, R4-2); a worker's
+# report as the owner reads it, whether it says its tests pass, its result without what only a
+# follow-up's reader needs, and a reply it drafts that may not read like the owner (R4-5).
 SCANS = {
     "language": envelope.language,
     "wrap": lambda text: envelope.wrap("owner", "message", text, ref="o1a2b3c"),
@@ -331,7 +378,47 @@ SCANS = {
     "the Router's refs": lambda text: REF_SAID.sub("", text),
     "Slack's attribution": slack.unattributed,
     "Slack's lines": lambda text: [found.search(text) for found in slack.LOOKALIKES],
+    "a Slack thread's reply": lambda text: slack.parse(slack_listing(text, thread=True)),
+    "a Slack channel's message": lambda text: slack.parse(slack_listing(text, thread=False)),
+    "the people it mentions": slack.MENTION.findall,
+    "Chief of Staff's own header": conversations.HEADED.match,
+    "a report as the owner reads it": lambda text: tools.owner_words(text, {"d4d31ea2f"}),
+    "a report saying its tests pass": receipts.says_tests_pass,
+    "a result for a follow-up's reader": task_actions.without_follow_up,
+    "a reply that may not read like the owner": drafts.not_like_the_owner,
+    "a reply without its dashes": drafts.undashed,
+    # And its commands and files, as RC5's growth check found them read (a sed script's writes,
+    # where a command goes, what its inline code imports, a pyproject.toml line's table), and the
+    # owner's answer to a code of the messenger's (connector), which may be a Slack message.
+    "a sed script's writes": policy.SED_WRITES.search,
+    "where a command goes": lambda text: provenance.places(text, "/w"),
+    "what inline code imports": lambda text: list(settings_guard.IMPORTED.finditer(text)),
+    "an answer to a code": lambda text: connector.answer_part(f"{text} ABCDE", "ABCDE", {"ABCDE"}),
+    "the TOML table of a line": lambda text: integrity.section_at(text, [1], integrity.TOML_TABLE),
 }
+
+
+def slack_listing(text: str, thread: bool) -> str:
+    """A Slack member's message of `text` as Slack's MCP server lists it: the reply in a thread,
+    or the newest message of a channel after a blank line of its own (where Slack's blocks are
+    looked for)."""
+    if thread:
+        lines = [
+            "=== THREAD PARENT MESSAGE ===", "From: Bob Li <bob@acme.com> (U0BOB001)",
+            "Time: 2026-11-21 09:16:40 PST", "Message TS: 1795201000.100100", "Look at this", "",
+            "=== THREAD REPLIES (1 total) ===", "", "--- Reply 1 of 1 ---",
+            "From: Alice (U0ALICE1)", "Time: 2026-11-21 09:17:40 PST",
+            "Message TS: 1795201060.100100", text,
+        ]  # fmt: skip
+    else:
+        lines = [
+            "Channel: #deploys (C0DEPLOYS)", "",
+            "=== Message from Alice (U0ALICE1) at 2026-11-21 09:17:40 PST ===",
+            "Message TS: 1795201060.100100", "Look at this", "", text, "",
+            "=== Message from Bob Li (U0BOB001) at 2026-11-21 09:16:40 PST ===",
+            "Message TS: 1795201000.100100", "Older",
+        ]  # fmt: skip
+    return json.dumps({"messages": "\n".join(lines)})
 
 
 def cpu_time(run) -> float:
@@ -618,6 +705,184 @@ def test_each_step_of_a_long_messages_life_stays_linear(tmp_path, no_real_gh, sh
 def test_each_step_of_a_life_at_the_most_the_owner_may_write(tmp_path, no_real_gh, shape):
     """Each step of a message's life, at 20,000 and 200,000 characters (FULL) of every shape."""
     lives_stay_linear(tmp_path, shape, FULL)
+
+
+# Slack keeps at most 40,000 characters of a message: Slack's reads of one at a tenth of that
+# and at it. As each scan: ten times the text in at most RATIO times the CPU time past the
+# floor, and no step over a second (RC4 QA: two messages of 39,000 characters whose last line
+# was "Reactions: " and one word held every poll 90-213 s, longer than the poll's minute).
+SLACK = Tier(3_900, 39_000, 0.005, 1.0, 0.05, 1.0)
+# A worker's report holds at most 30,000 characters (tools.MAX_RESULT), a reply it drafts for
+# Slack under 39,000: what it writes at a tenth of that and at it.
+WORDS = Tier(3_000, 30_000, 0.005, 1.0, 0.05, 1.0)
+# Read in every run: the shapes of Slack's own rules and blocks, and the runs of spaces and
+# lines and the quotes that read a worker's report again from each of their characters.
+SLACK_SHAPES = [
+    "open labelled mentions", "Slack's attribution, open labels", "a reactions line of one word",
+    "a reactions line of marks", "a Slack block's line, again and again",
+    "blank lines, then a word", "spaces, then a word", "Slack's attribution, a mention each",
+]  # fmt: skip
+WORDS_SHAPES = [
+    "spaces between two words", "tabs", "blank lines", "unclosed curly quotes",
+    "spaces, then a word", "blank lines, then a word", "a link before )", "random: all of them",
+]  # fmt: skip
+
+
+class Steps:
+    """Each step's CPU seconds (what it set going included); one over the tier's ceiling fails
+    at once, by name and size."""
+
+    def __init__(self, tier: Tier, size: int):
+        self.tier, self.size, self.took = tier, size, {}
+
+    async def __call__(self, name: str, run):
+        gc.collect(0)
+        gc.disable()
+        try:
+            began = time.process_time()
+            result = await run()
+            took = time.process_time() - began
+        finally:
+            gc.enable()
+        assert took <= self.tier.step_ceiling, (name, self.size, round(took, 3))
+        self.took[name] = took
+        return result
+
+
+async def slack_life(directory, text: str, tier: Tier) -> dict[str, float]:
+    """A Slack member's message of `text` through Slack's reads: in their DM and as their
+    reply in the owner's own DM thread, read by the Web API and by Slack's MCP server, at a poll
+    and the next (nothing new; read again all the same); four of them in a conversation a reply
+    card is drafted on (whom they mention looked up: learn_mentions), as listed and as typed
+    (Slack's "&lt;"), and as a followed thread's news."""
+    step = Steps(tier, len(text))
+    for web in (True, False):
+        how = "the Web API" if web else "Slack's MCP server"
+        world = await make_world(directory / f"web-{web}", web=web)
+        await world.runtime.slack.poll_once()
+        note = world.workspace.post(SELF_DM, OWNER, "Look into the export")
+        world.workspace.post("D0ALICE01", "U0ALICE1", text)
+        world.workspace.post(SELF_DM, "U0ALICE1", text, thread_ts=note["ts"])
+
+        async def poll(world=world):
+            await world.runtime.slack.poll_once()
+            await world.round()
+
+        await step(f"a poll, by {how}", poll)
+        await step(f"the next poll, by {how}", poll)
+    stamps = [f"{float(TS) + n:.6f}" for n in range(4)]
+    for typed in (False, True):
+        said = text.replace("<", "&lt;") if typed else text
+        harness, runtime, session = await slack_harness(directory / f"card-{typed}")
+        harness.mcp.tools.append(slack_tool("slack_read_user_profile"))
+        await runtime.slack.discover()
+        harness.mcp.reads["C0DEPLOYS"] = "\n\n".join(
+            entry("C0DEPLOYS", "U0BOB0001", "Bob", stamp, said) for stamp in stamps
+        )
+        await step(
+            "a reply card" + (", typed" if typed else ""),
+            lambda runtime=runtime, harness=harness, session=session: draft(
+                runtime, harness, session, "C0DEPLOYS", TS, "Noted."
+            ),
+        )
+    harness, runtime, session = await slack_harness(directory / "followed")
+    harness.mcp.tools.append(slack_tool("slack_read_user_profile"))
+    await runtime.slack.discover()
+    runtime.follow(session, [f"slack:C0DEPLOYS:{TS}"])
+    now = time.time()
+    harness.mcp.reads["C0DEPLOYS"] = "\n\n".join(
+        [entry("C0DEPLOYS", "U0BOB0001", "Bob", TS, "When is the merge?")]
+        + [entry("C0DEPLOYS", "U0BOB0001", "Bob", f"{now + n:.6f}", text) for n in range(1, 5)]
+    )
+    await step("a followed thread's news", runtime.slack.poll_followed)
+    return step.took
+
+
+async def words_life(directory, text: str, tier: Tier) -> dict[str, float]:
+    """A worker's words of `text` through the app: its report done (its result as the owner
+    reads it, its receipts), a question in a report, each with the page's state after it, and a
+    reply it drafts for Slack."""
+    step = Steps(tier, len(text))
+    harness = Harness(directory / "data", models.Settings())
+    runtime = await harness.connect()
+    for status in ("done", "question"):
+        made = await call_tool(
+            runtime, "spawn_worker", harness.router_id, why_new="t", title="Clean the table",
+            instructions="Clean the table.",
+        )  # fmt: skip
+        worker = json.loads(made.text_result_for_llm)["session_id"]
+        await settle(runtime)
+
+        async def report(worker=worker, status=status):
+            await call_tool(runtime, "report", worker, status=status, summary=text)
+            await settle(runtime)
+            runtime.snapshot()
+
+        await step(f"a report, {status}", report)
+    harness, runtime, session = await slack_harness(directory / "drafts")
+    harness.mcp.reads["C0DEPLOYS"] = entry("C0DEPLOYS", "U0BOB0001", "Bob", TS, "When?")
+
+    async def drafted():
+        await call_tool(runtime, "draft_slack_reply", session, channel_id="C0DEPLOYS",
+                        thread_ts=TS, text=text)  # fmt: skip
+        await settle(runtime)
+        runtime.snapshot()
+
+    await step("a reply drafted", drafted)
+    return step.took
+
+
+async def grows_with_the_text(directory, shape: str, tier: Tier, life) -> None:
+    """Each step of `life` at the tier's two sizes of this shape: ten times the text in at most
+    RATIO times the CPU time past its floor, in one of up to three rounds (each step's least at
+    each size so far: one round slowed by what else this machine ran reads as no growth)."""
+    small_text, large_text = SHAPES[shape](tier.small), SHAPES[shape](tier.size)
+    small: dict[str, float] = {}
+    large: dict[str, float] = {}
+    grew = {}
+    for round_ in range(3):
+        for kept, text, size in ((small, small_text, "small"), (large, large_text, "large")):
+            took = await life(directory / f"{size}{round_}", text, tier)
+            for name, seconds in took.items():
+                kept[name] = min(kept.get(name, math.inf), seconds)
+        grew = {
+            name: (round(small[name], 4), round(took, 4))
+            for name, took in large.items()
+            if took > tier.step_floor and took > RATIO * small[name]
+        }
+        if not grew:
+            return
+    assert not grew, (shape, grew)
+
+
+@pytest.mark.parametrize("shape", SLACK_SHAPES)
+async def test_slacks_reads_of_a_members_message_grow_with_it(tmp_path, shape):
+    """RC4 QA, R4-1 and R4-2: a Slack member's message of open labelled mentions (after "Sent
+    using" too), or whose last line is "Reactions: " and one word, held each poll for seconds
+    to minutes; a reply card or a followed thread's news over four of them, 10 s. Each of
+    Slack's reads of the shapes of its own rules, at 3,900 and 39,000 characters (SLACK)."""
+    await grows_with_the_text(tmp_path, shape, SLACK, slack_life)
+
+
+@pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in SHAPES])
+async def test_slacks_reads_of_a_message_of_any_shape_grow_with_it(tmp_path, shape):
+    """Each of Slack's reads of every shape, at 3,900 and 39,000 characters (SLACK)."""
+    await grows_with_the_text(tmp_path, shape, SLACK, slack_life)
+
+
+@pytest.mark.parametrize("shape", WORDS_SHAPES)
+async def test_a_workers_words_grow_with_them(tmp_path, shape):
+    """RC4 QA, R4-5: a worker's report with a run of 2,000 spaces held the app 6.4 s (3,000:
+    21.5 s), SLACK_FIELDS splitting the run every way at each of its places; a report's quotes
+    and blank lines, its follow-up's marks and a draft's lines and dashes were read again from
+    each of theirs. At 3,000 and 30,000 characters (WORDS)."""
+    await grows_with_the_text(tmp_path, shape, WORDS, words_life)
+
+
+@pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in SHAPES])
+async def test_a_workers_words_of_any_shape_grow_with_them(tmp_path, shape):
+    """A worker's words of every shape, at 3,000 and 30,000 characters (WORDS)."""
+    await grows_with_the_text(tmp_path, shape, WORDS, words_life)
 
 
 def external():

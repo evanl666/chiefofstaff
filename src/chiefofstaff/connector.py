@@ -415,7 +415,9 @@ SLACK_LINK = re.compile(r"<(?:https?://|mailto:)[^<>|\s]*(?:\|([^<>]*))?>")
 # Separators between a code and its answer ("ABCDE: x", "ABCDE - x", "x; ABCDE"), not the
 # answer's own punctuation (".env", "Pasta please.").
 AFTER_CODE = re.compile(r"^(?:[:,;.\-\u2013\u2014]+|\s+[:,;.\-\u2013\u2014]+(?=\s|$))?\s*")
-BEFORE_CODE = re.compile(r"[\s:,;\-\u2013\u2014]+$")
+# (From where a run of them starts only: from each of its characters, a run not at the end was
+# read again; the owner's reply in Slack may be 40,000 characters.)
+BEFORE_CODE = re.compile(r"(?<![\s:,;\-\u2013\u2014])[\s:,;\-\u2013\u2014]+$")
 
 
 def holds_send(text: str) -> str:

@@ -1,4 +1,5 @@
 import json
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -198,6 +199,18 @@ def test_only_the_workers_own_word_counts_as_saying_tests_pass():
         "CI is green: all 33 checks passed.",
     ):
         assert not receipts.says_tests_pass(report), report
+
+
+def test_what_a_report_cites_is_left_out_as_its_rule_reads_it_once():
+    """0.1.72 RC5, RC4 QA's sweep: CITED read the rest of a line again from each quote no other
+    closed, and the rest of a run of blank lines from each of them (a report's 30,000 “ or blank
+    lines: seconds). uncited leaves out what CITED.sub did, each closing quote, line end and run
+    of spaces looked for once."""
+    pieces = ["“", "”", '"', "「", "」", "`", ">", "\n", " ", "\t", "x", "tests pass", "\r"]
+    rnd = random.Random(5)  # noqa: S311  (seeded: the same texts in every run)
+    for _ in range(20_000):
+        text = "".join(rnd.choice(pieces) for _ in range(rnd.randint(0, 16)))
+        assert receipts.uncited(text) == receipts.CITED.sub(" ", text), text
 
 
 async def test_a_failing_test_run_piped_into_tail_is_seen_failing(harness):

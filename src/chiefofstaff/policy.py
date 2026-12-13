@@ -1923,25 +1923,38 @@ def in_pipes(commands: list[tuple[str, list[str]]], joiners: list[str] | None) -
     marks, opened = [0] * (len(commands) + 1), []  # Each group open: where, and if piped.
     parts = [OPERATORS.findall(joiner) for joiner in joiners]
 
-    def operator(found: list[str], last: bool) -> str:
-        return next((part for part in (found[::-1] if last else found) if part not in "()"), "")
+    def operators(found: list[str]) -> tuple[list[str], list[str]]:
+        """The operator before each part and the one after it, brackets passed (and before
+        the end, and after the start), each read once: from each of thousands of "(", all
+        before it were read again (32,000 in a line: 3.6 s)."""
+        before, last = [], ""
+        for part in found:
+            before.append(last)
+            last = last if part in "()" else part
+        after, first = [""] * len(found), ""
+        for at in range(len(found) - 1, -1, -1):
+            after[at] = first
+            first = first if found[at] in "()" else found[at]
+        return [*before, last], [*after, first]
 
+    read = [operators(found) for found in parts]
     for index, (_, words) in enumerate(commands):
+        before, after = read[index]
         for at, part in enumerate(parts[index]):
             if part == "(":
-                opened.append((index, operator(parts[index][:at], True) == "|"))
+                opened.append((index, before[at] == "|"))
             elif part == ")" and opened:
                 start, piped = opened.pop()
-                if piped or operator(parts[index][at + 1 :], False) == "|":
+                if piped or after[at] == "|":
                     marks[start] += 1
                     marks[index] -= 1
         for mark in compounds(words):
             if mark == "o":
-                opened.append((index, operator(parts[index], True) == "|"))
+                opened.append((index, before[-1] == "|"))
             elif opened:
                 start, piped = opened.pop()
-                after = parts[index + 1] if index + 1 < len(commands) else []
-                if piped or operator(after, False) == "|":
+                following = read[index + 1][1][-1] if index + 1 < len(commands) else ""
+                if piped or following == "|":
                     marks[start] += 1
                     marks[index + 1] -= 1
     for start, piped in opened:  # (Open to the line's end: its last `)` is not kept.)
@@ -4676,8 +4689,10 @@ SCRIPT_RUNNERS = re.compile(
     r"bash|sh|zsh|dash|ksh|fish"
 )
 GLOB = re.compile(r"[*?\[]")
-# A sed script's `w FILE` (or `s///w FILE`): a file it writes.
-SED_WRITES = re.compile(r"(?:^|[;{}\n])\s*[0-9,$/]*\s*[wW]\s*\S|/[gpiIme0-9]*w\s*\S")
+# A sed script's `w FILE` (or `s///w FILE`): a file it writes. The spaces before it are those
+# of its line (a line break before them starts one too): from each of a run of blank lines, the
+# run was split every way again (a script of 2,000 of them: 5.6 s each time a line was read).
+SED_WRITES = re.compile(r"(?:^|[;{}\n])[^\S\n]*+[0-9,$/]*+[^\S\n]*+[wW]\s*\S|/[gpiIme0-9]*w\s*\S")
 
 
 def checkout_places(kept: tuple[str, ...]) -> tuple[str, ...]:

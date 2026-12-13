@@ -1810,6 +1810,13 @@ DRAWING_GROWTH = """
           "<https://a|": (n) => rep("<https://a|", n), "https://": (n) => rep("https://", n),
           "Slack stamps": (n) => rep(" \\t| ts ", n), "Chinese": (n) => rep("帮我看看这个日志", n),
           "emoji": (n) => rep("😀", n),
+          // RC4 QA's Slack shapes (R4-1, R4-2), and what else Slack's reads found (RC5).
+          "open labelled mentions": (n) => rep("<@U0ALICE1|", n),
+          "Slack's attribution, open labels": (n) => rep("*Sent using* <@U0BOB0001|", n),
+          "a reactions line of one word": (n) => "See below.\\nReactions: " + "a".repeat(n - 22),
+          "a Slack block's line": (n) => "=== Message from " + rep("a (U01) at ", n - 17),
+          "spaces, then a word": (n) => " ".repeat(n - 1) + "x",
+          "blank lines, then a word": (n) => "\\n".repeat(n - 1) + "x",
         };
         // A link, then a long run of what its end drops; a mark, then a long run of spaces or of
         // blank lines, then a word: rules that read the run again from each of its characters,

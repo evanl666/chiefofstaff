@@ -75,14 +75,18 @@ AI_PHRASES = re.compile(
     r"let me know if you have any (?:other |further |more )?questions|in summary|to summarize)\b",
     re.IGNORECASE,
 )
-REPORT_LAYOUT = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*\n]+\*\*)", re.MULTILINE)
-LISTED = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+\S", re.MULTILINE)
+# A line's spaces before what it starts with are its own (a run of blank lines was read again
+# from each of them).
+REPORT_LAYOUT = re.compile(r"^[^\S\n]*+(?:#{1,6}\s|\*\*[^*\n]+\*\*)", re.MULTILINE)
+LISTED = re.compile(r"^[^\S\n]*+(?:[-*\u2022]|\d+[.)])\s+\S", re.MULTILINE)
 WORKINGS = re.compile(
     r"\b(?:chief of staff|draft_slack_reply|ask_decision|ask_user|spawn_worker|"
     r"(?:task|session) [0-9a-f]{6,})\b",
     re.IGNORECASE,
 )
-DASH = re.compile(r"\s*\u2014\s*")
+# An em dash and the spaces around it, a run of them read once (from each of its spaces, a long
+# one was read again); right after the last one, a dash with spaces before it that it took.
+DASH = re.compile(r"(?<!\s)\s*+\u2014\s*+|\u2014\s*+")
 
 
 def not_like_the_owner(text: str) -> str:
