@@ -3,6 +3,7 @@
 # ruff: noqa: RUF001  (Chinese punctuation is what these tests are about)
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -1774,28 +1775,20 @@ def test_a_short_name_from_a_title_ends_on_a_whole_phrase():
     assert [short_label(title) for title in titles] == found
 
 
-@pytest.mark.parametrize(
-    "drawing",
-    ["markdown", "plainText", "gist", "inlineHtml", "slackText", "findUrls", "reportUrls",
-     "trimUrl", "firstLine"],
-)  # fmt: skip
-def test_drawing_200000_characters_of_any_shape_stays_linear(drawing):
-    """0.1.72 RC1 QA, HX-1, the page's side: what the owner writes (200,000 characters) is drawn
-    as Markdown where the Router passed it on (its card in a worker's chat) and summed up in a
-    line (a task's progress: a cancel's reason). Rules that read a long run again from each of
-    its characters took seconds (a run of "[", a link before 200,000 dots), and a table's rule,
-    from each of thousands of blank lines, never ended. On each shape, each function (one a
-    test, in a node of its own) ten times on 20,000 characters against once on 200,000 (as much
-    text each: a busy machine, or one that moves the work to a slower core, slows both alike),
-    the best of three CPU times in one thread, alternately (not this machine's speed: RC2's CI),
-    takes at most 30 times as long for ten times the text (10 to 18 here when it grows with the
-    text, the larger one out of the processor's caches; 100 with its square), past 20 ms (one
-    under it is not timed again); and never 2 s (said at once from one run on 20,000
-    characters, when ten of them would pass it)."""
-    found = run_js(
-        f"const fn = t[{json.dumps(drawing)}];\n"
-        + """
-        const SMALL = 20000, SIZE = 200000, RATIO = 30, FLOOR = 20, CEILING = 2000;
+# The page's functions that draw or sum up what the owner writes.
+DRAWINGS = [
+    "markdown", "plainText", "gist", "inlineHtml", "slackText", "findUrls", "reportUrls",
+    "trimUrl", "firstLine",
+]  # fmt: skip
+# Each function on each shape, at two sizes ten times apart (as test_long_text_speed's tiers):
+# in one thread, once on the larger, then ten times on the smaller (as much text each, one right
+# after the other: a busy machine, or one that moves the work to a slower core, slows both
+# alike), up to five rounds, at most RATIO times the CPU time for ten times the text in one of
+# them (10 to 18 here when it grows with the text, the larger one out of the processor's caches;
+# 100 with its square), past FLOOR ms (one under it is not timed again); and never CEILING ms
+# (said at once from one run on the smaller, when ten of them would pass it).
+DRAWING_GROWTH = """
+        const RATIO = 30;
         const rep = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
         const shapes = {
           "one long word": (n) => "a".repeat(n), "a.a.a.": (n) => rep("a.", n),
@@ -1836,30 +1829,65 @@ def test_drawing_200000_characters_of_any_shape_stays_linear(drawing):
         };
         const TIMES = SIZE / SMALL;
         const found = [];
-        for (const [shape, make] of Object.entries(shapes)) {
-          const small = make(SMALL), large = make(SIZE);
-          const once = cpu(() => fn(small));
-          if (once * TIMES > CEILING) {
-            found.push([shape, SMALL, Math.round(once)]);
-            continue;
-          }
-          let many = Infinity, most = Infinity, over = null;
-          // (Under FLOOR at SIZE: too fast for its growth to be read, nor timed again.)
-          for (let round = 0; round < 3 && !over && most > FLOOR; round += 1) {
-            const took = cpu(() => fn(large));
-            if (took > CEILING) over = [shape, SIZE, Math.round(took)];
-            most = Math.min(most, took);
-            if (!over && most > FLOOR) {
-              many = Math.min(many, cpu(() => { for (let i = 0; i < TIMES; i += 1) fn(small); }));
+        for (const name of NAMES) {
+          const fn = t[name];
+          for (const [shape, make] of Object.entries(shapes)) {
+            const small = make(SMALL), large = make(SIZE);
+            const once = cpu(() => fn(small));
+            if (once * TIMES > CEILING) {
+              found.push([name, shape, SMALL, Math.round(once)]);
+              continue;
             }
-          }
-          if (over) found.push(over);
-          else if (most > FLOOR && most * TIMES > RATIO * many) {
-            found.push([shape, Math.round(many / TIMES), Math.round(most)]);
+            let least = Infinity, most = Infinity, over = null;
+            // (Under FLOOR at SIZE: too fast for its growth to be read, nor timed again. Each
+            // round its growth: the larger once, then the smaller ten times, one right after
+            // the other; the least of up to five.)
+            for (let round = 0; round < 5 && !over && most > FLOOR && least > RATIO; round += 1) {
+              const took = cpu(() => fn(large));
+              if (took > CEILING) over = [name, shape, SIZE, Math.round(took)];
+              most = Math.min(most, took);
+              if (!over && most > FLOOR) {
+                const many = cpu(() => { for (let i = 0; i < TIMES; i += 1) fn(small); });
+                least = Math.min(least, (took * TIMES) / Math.max(many, 0.001));
+              }
+            }
+            if (over) found.push(over);
+            else if (most > FLOOR && least > RATIO) {
+              found.push([name, shape, Math.round(least), Math.round(most)]);
+            }
           }
         }
         return found;
-        """,
+"""
+
+
+def drawing_grows(names: list[str], small: int, size: int, floor: int, ceiling: int) -> list:
+    """What grows faster than the text (DRAWING_GROWTH) of these functions, at these sizes."""
+    return run_js(
+        f"const NAMES = {json.dumps(names)}, SMALL = {small}, SIZE = {size}, FLOOR = {floor},"
+        f" CEILING = {ceiling};\n" + DRAWING_GROWTH,
         "--single-threaded",  # (Its garbage collector's and compiler's work counted alike.)
     )
-    assert found == []
+
+
+def test_drawing_any_shape_stays_linear():
+    """0.1.72 RC1 QA, HX-1, the page's side: what the owner writes (200,000 characters) is drawn
+    as Markdown where the Router passed it on (its card in a worker's chat) and summed up in a
+    line (a task's progress: a cancel's reason). Rules that read a long run again from each of
+    its characters took seconds (a run of "[", a link before 200,000 dots), and a table's rule,
+    from each of thousands of blank lines, never ended. In every run: each function on each
+    shape at 5,000 and 50,000 characters (DRAWING_GROWTH), past 5 ms, never 500 ms; at 200,000,
+    test_drawing_200000_characters_of_any_shape_stays_linear."""
+    assert drawing_grows(DRAWINGS, 5_000, 50_000, 5, 500) == []
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    os.environ.get("CHIEFOFSTAFF_TEST_SLOW") != "1",
+    reason="At full size: set CHIEFOFSTAFF_TEST_SLOW=1 (CI's job Long texts at full size).",
+)
+@pytest.mark.parametrize("drawing", DRAWINGS)
+def test_drawing_200000_characters_of_any_shape_stays_linear(drawing):
+    """Each function (one a test, in a node of its own) on each shape at 20,000 and 200,000
+    characters (DRAWING_GROWTH), past 20 ms, never 2 s."""
+    assert drawing_grows([drawing], 20_000, 200_000, 20, 2000) == []

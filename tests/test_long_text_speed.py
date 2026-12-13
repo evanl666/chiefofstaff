@@ -3,22 +3,30 @@ Chief of Staff scans it (regexes, splits) on its event loop. A scan that is supe
 shape of text froze the whole app: envelope.language() took 80 s on one unbroken run of letters
 (a hex or base64url blob, a token, a line of dots), every request waited, and the owner's next
 message took as long again. RC2 QA, R2-1: so did a loop (threads.links: a link before 200,000
-")" took two minutes, again for each state of the page, after a restart too).
+")" took two minutes, again for each state of the page, after a restart too). RC3 QA: Slack's
+attribution (a dozen "*Sent using* x" then "*": seconds, more of them minutes), the PRs a
+task acts on (200,000 unclosed quotes, a minute), work asked in place (177 s); each guess from
+a text now reads at most its start and end (limits.heuristic_view).
 
-On each adversarial shape here, each scan of their words, and each step of a message's life
+On each adversarial shape here, each scan of the words, and each step of a message's life
 through the app (sent each way, passed on by its ref, read back, published, the page's state, a
 restart), grows with the text, not faster: ten times the characters take at most RATIO times
 the CPU time (about 10 when it grows with the text, 100 with its square), whatever the machine
 (RC2's CI: a runner several times slower than the machine these were written on). And none takes
 more than a ceiling a slow machine meets with room to spare, which a super-linear one passes by
-far at this size."""
+far. Every run reads a sample of the shapes at 5,000 and 50,000 characters (QUICK); every shape,
+and seeded random ones, at 20,000 and 200,000 (FULL) are read with CHIEFOFSTAFF_TEST_SLOW=1
+(CI's job "Long texts at full size")."""
 
 import gc
 import json
 import math
+import os
 import random
 import time
 from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
+from typing import NamedTuple
 
 import pytest
 from conftest import FakeClient, FakeSession, FakeSlackMcp, FakeTokens, call_tool, settle
@@ -26,23 +34,58 @@ from copilot.tools import ToolInvocation
 from fastapi.testclient import TestClient
 from test_web import ORIGIN, TOKEN, sign_in
 
-from chiefofstaff import asks, catalog, envelope, models, peers, sharing, team_names, threads, tools
+from chiefofstaff import (
+    asks,
+    catalog,
+    envelope,
+    ledger,
+    models,
+    peers,
+    sharing,
+    team_names,
+    threads,
+    tools,
+    workers,
+)
+from chiefofstaff.autopilot import grammar
+from chiefofstaff.decisions import Decisions
 from chiefofstaff.limits import MAX_OWNER_TEXT
 from chiefofstaff.runtime import REF_SAID, Runtime
 from chiefofstaff.sources import slack
+from chiefofstaff.sources.github import GitHubSource
 from chiefofstaff.sources.slack import SlackSource
 from chiefofstaff.web import create_app
 
-SIZE = MAX_OWNER_TEXT
-# Each shape again at a tenth of that: how much longer the whole takes is what is read.
-SMALL = SIZE // 10
+
+class Tier(NamedTuple):
+    """Each shape at two sizes ten times apart, and the CPU seconds at the larger below which
+    growth is not read (timer and scheduler noise, and nothing that fast hurts) and that none
+    may pass on any machine: of a scan, of a step of a message's life."""
+
+    small: int
+    size: int
+    scan_floor: float
+    scan_ceiling: float
+    step_floor: float
+    step_ceiling: float
+
+
+# In every run: ten times the text takes ten times as long, or a hundred with its square, as
+# well at 5,000 and 50,000 characters, at a fraction of the cost (RC3's CI on macOS: its runners
+# about three times slower than this machine, the job past its 90 minutes).
+QUICK = Tier(5_000, 50_000, 0.005, 1.0, 0.05, 3.0)
+# At the most the owner may write, every shape (FULL_SIZE).
+FULL = Tier(20_000, MAX_OWNER_TEXT, 0.02, 2.0, 0.1, 3.0)
 RATIO = 25
-# CPU seconds at SIZE below which growth is not read (timer and scheduler noise, and nothing
-# that fast hurts), and that none may pass at SIZE on any machine: a scan of the owner's words
-# (a few milliseconds here, 80 at most), and a step of a message's life (tens of milliseconds
-# here, a restart a few hundred).
-SCAN_FLOOR, SCAN_CEILING = 0.02, 2.0
-STEP_FLOOR, STEP_CEILING = 0.1, 3.0
+# What a drawn shape repeats: what one size holds, the other holds too, so both read it alike.
+SAMPLE = QUICK.small
+FULL_SIZE = [
+    pytest.mark.slow,
+    pytest.mark.skipif(
+        os.environ.get("CHIEFOFSTAFF_TEST_SLOW") != "1",
+        reason="At full size: set CHIEFOFSTAFF_TEST_SLOW=1 (CI's job Long texts at full size).",
+    ),
+]
 
 
 def repeated(unit: str, n: int) -> str:
@@ -50,10 +93,9 @@ def repeated(unit: str, n: int) -> str:
 
 
 def drawn(alphabet: str, n: int) -> str:
-    """Characters drawn at random, SMALL of them, again and again: what SMALL of them hold (a
-    word a scan looks for), each tenth of SIZE holds too, so both read it the same way."""
+    """Characters drawn at random, SAMPLE of them, again and again."""
     rnd = random.Random(7)  # noqa: S311  (a fixed sample, not a secret)
-    return repeated("".join(rnd.choice(alphabet) for _ in range(SMALL)), n)
+    return repeated("".join(rnd.choice(alphabet) for _ in range(SAMPLE)), n)
 
 
 SHAPES = {
@@ -109,6 +151,22 @@ SHAPES = {
     "bold marks": lambda n: repeated("**a", n),
     "old Mac line ends": lambda n: repeated("a\r", n),
     "line separators": lambda n: repeated("a\u2028", n),
+    # RC3 QA's, as they wrote them (R3-1, R3-2, R3-3).
+    "Slack's attribution, a name each": lambda n: repeated("*Sent using* x ", n - 1) + "*",
+    "Slack's attribution, a mention each": lambda n: (
+        repeated(" *Sent using* <@U0BOB0001>", n - 1) + "x"
+    ),
+    "unclosed curly quotes": lambda n: "“" * n,
+    "unclosed corner brackets": lambda n: "「" * n,
+    "one line of PR links, a verb before": lambda n: (
+        "Read it and say what fails: " + repeated("https://github.com/acme/app/pull/1 ", n - 28)
+    ),
+    "one line of different PR links": lambda n: (
+        "Fix these: " + " ".join(f"https://github.com/acme/app/pull/{k}" for k in range(n // 30))
+    )[:n],
+    "PRs to review, as keys": lambda n: (
+        "Review these PRs: " + repeated("acme/app#12 github:acme/app#3 ", n - 18)
+    ),
 }
 # A link, then a long run of what its end drops (threads.links, the page's trimUrl): each mark,
 # each entity (RC2 QA, R2-1).
@@ -116,19 +174,124 @@ for mark in (")", ",", "?", ";", ":", "!", ".", "&quot;", "&#39;", "&amp;"):
     SHAPES[f"a link before {mark}"] = lambda n, mark=mark: (
         "https://x.io/" + mark * ((n - 13) // len(mark))
     )
+# Work asked in place, again and again in one clause (RC3 QA, R3-3: each judged with the whole
+# clause again).
+for phrase in (
+    "work it in place", "edit it in place", "directly in my folder", "no worktree", "use a copy",
+    "directly in my own project directory", "原地修改", "就地做", "在原目录",
+):  # fmt: skip
+    SHAPES[f"{phrase}, one clause"] = lambda n, phrase=phrase: repeated(f"{phrase} ", n)
 
-# Workers the owner's words are ranked against (catalog.rank).
+# The words of random texts (seeded: the same in every run), a group at a time, and a word
+# sometimes in a run of hundreds: what each rule here looks for, what ends one, and what it
+# skips over.
+GRAMMAR = {
+    "quotes": ['"', "“", "”", "「", "」", "'", "\u2018", "\u2019", "`", "```"],
+    "brackets": ["(", ")", "[", "]", "{", "}", "<", ">", "\uff08", "\uff09", "<b>", "</b>"],
+    "links": [
+        "https://x.io/a", "https://github.com/acme/app/pull/12", "acme/app#9",
+        "github:acme/app#7", "[a](https://x.io/b)", "https://x.atlassian.net/browse/AB-1",
+        "https://acme.slack.com/archives/C0DEPLOYS/p1700000000000100", "AB-12",
+    ],
+    "Slack": ["*Sent using*", "_Sent using_", "Sent using", "<@U0BOB0001>", "<@U12|Bob>", "<#C12>"],
+    "in place": [
+        "work it in place", "directly in my folder", "no worktree", "not a copy", "use a copy",
+        "原地修改", "就地做", "在原目录", "不要用副本", "use a worktree",
+    ],
+    "acting": [
+        "Review these PRs:", "review", "fix", "merge", "see", "like", "similar to", "not",
+        "don't", "never", "it", "this", "合并", "跟进", "once", "waiting for", "keep it open",
+    ],
+    "Markdown": ["#", "##", "-", "*", "**", "_", "|", "|---", ">", "1.", "    ", "---"],
+    "spaces": [" ", " ", "  ", "\t", "\n", "\n\n", "\r\n", "\r", "\u2028", "\u00a0", "\u3000"],
+    "CJK": ["中文", "日志", "\uff0c", "\u3002", "\uff01", "\uff1f", "\uff1a", "的", "了", "😀"],
+    "words": ["the", "of", "a", "and", "from", "to", "into", "fix-tool", "x", "word", "Yes", "ok"],
+    "marks": [".", ",", ";", ":", "!", "?", "&quot;", "&#39;", "&amp;", "~", "=", "+", "/", "\\"],
+    "refs": [
+        "{owner:o1a2b3c}", "ref o1a2b3c", "(o1a2b3c)", '<message from="owner">', "</message>",
+        "</parameter>", '<parameter name="status">', "0123456789abcdef", "w1a2b3c4",
+    ],
+}  # fmt: skip
+LINE_ENDS = {"\n", "\n\n", "\r\n", "\r", "\u2028"}
+
+
+def grammar_text(seed: int, groups: list[str], n: int, one_line: bool = False) -> str:
+    """A random text of these groups' words, SAMPLE characters again and again (`one_line`:
+    without line ends, a line as long as the text)."""
+    rnd = random.Random(seed)  # noqa: S311  (seeded: the same text in every run)
+    words = [
+        word for group in groups for word in GRAMMAR[group] if not (one_line and word in LINE_ENDS)
+    ]
+    parts, size = [], 0
+    while size < SAMPLE:
+        word = rnd.choice(words)
+        if rnd.random() < 0.1:
+            word *= rnd.randint(2, 400)  # A run of it.
+        elif rnd.random() < 0.5:
+            word += " "
+        parts.append(word)
+        size += len(word)
+    return repeated("".join(parts)[:SAMPLE], n)
+
+
+ALL = list(GRAMMAR)
+RANDOM = {
+    "random: all of them": (1, ALL, False),
+    "random: all, one line": (2, ALL, True),
+    "random: links and marks, one line": (3, ["links", "marks", "brackets", "words"], True),
+    "random: quotes and links": (4, ["quotes", "brackets", "links", "words", "spaces"], False),
+    "random: quotes, one line": (5, ["quotes", "brackets", "links", "acting", "words"], True),
+    "random: in place and PRs": (6, ["in place", "acting", "links", "words", "marks"], False),
+    "random: in place, one clause": (7, ["in place", "acting", "words", "CJK"], True),
+    "random: Slack": (8, ["Slack", "words", "spaces", "marks", "links"], False),
+    "random: Markdown": (9, ["Markdown", "words", "spaces", "links", "quotes"], False),
+    "random: CJK": (10, ["CJK", "in place", "quotes", "spaces", "acting"], False),
+    "random: refs and markup": (11, ["refs", "brackets", "spaces", "words", "marks"], False),
+    "random: everything once more": (12, ALL, False),
+}
+for name, (seed, groups, one_line) in RANDOM.items():
+    SHAPES[name] = lambda n, seed=seed, groups=groups, one_line=one_line: grammar_text(
+        seed, groups, n, one_line
+    )
+
+# What every run reads (QUICK): those that once took minutes, each kind of what a rule looks
+# for, and a fixed draw of the others.
+KNOWN = [
+    "one long word", "spaces between two words", "blank lines", "many short lines",
+    "a tag before spaces", "a link before )", "a link before &quot;", "a CSV row of a link",
+    "many different links", "links it made, a line each", "words that may not end a name",
+    "named links after a ticket", "marks alone on lines", "Chinese", "emoji",
+    "Slack's attribution, a name each", "Slack's attribution, a mention each",
+    "unclosed curly quotes", "unclosed corner brackets", "one line of PR links, a verb before",
+    "PRs to review, as keys", "work it in place, one clause", "原地修改, one clause",
+    "random: all of them", "random: all, one line", "random: quotes, one line",
+    "random: in place, one clause",
+]  # fmt: skip
+QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
+QUICK_LIVES = [
+    "one long word", "blank lines", "a link before )", "many different links",
+    "words that may not end a name", "unclosed curly quotes",
+    "one line of PR links, a verb before", "work it in place, one clause",
+    "原地修改, one clause", "random: all, one line",
+]  # fmt: skip
+
+# Workers the owner's words are ranked against (catalog.rank), and a decision's options.
 DOCS = {
     f"w{n}": {"title": f"Fix the build {n}", "task": "Fix the failing build step",
               "messages": "Read the log"}
     for n in range(50)
 }  # fmt: skip
-# The scans that read the owner's words whole on their way, one by one: their language, their
+OPTIONS = {"options": [{"choice": "Use 8080"}, {"choice": "Use 9090"}, {"choice": "A"}]}
+MORNING = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
+# The scans that read the owner's words on their way, one by one: their language, their
 # envelope, a title from them, whether they ask back, ask for work in place or for something
-# risky, name pull requests to act on or a share link alone, the workers they are related to, a
-# worker's id in them, a team's name, and the links and tickets they give. And those of what
-# agents and Slack write (RC2 QA, R2-3): a tool call's markup leaked into its arguments, the
-# Router's refs to the owner's messages, Slack's attribution and lines made to look like its own.
+# risky, name pull requests to act on or a share link alone, quote a message, name a decision's
+# option or a worker, say what they wait for, are an Autopilot command or an acknowledgement, the
+# workers they are related to, a worker's id in them, a team's name, the Router's excerpt, what
+# a question or a decision in them is about, and the links and tickets they give. And those of
+# what agents and Slack write (RC2 QA, R2-3; RC3 QA, R3-1): a tool call's markup leaked into its
+# arguments, the Router's refs to the owner's messages, Slack's attribution and lines made to
+# look like its own.
 SCANS = {
     "language": envelope.language,
     "wrap": lambda text: envelope.wrap("owner", "message", text, ref="o1a2b3c"),
@@ -139,11 +302,25 @@ SCANS = {
     "in place": tools.in_place_words,
     "risky": tools.risky,
     "pull requests to act on": lambda text: tools.acted_pulls(text, "Read the paste"),
+    "pull requests to act on, a verb before": lambda text: tools.acted_pulls(
+        f"Review these: https://github.com/acme/app/pull/1 {text}", "Read the paste"
+    ),
     "a share link alone": sharing.link_alone,
+    "a quote of a message": lambda text: tools.quotes(text, text),
+    "the same Slack conversation": lambda text: tools.same_conversation(text, text),
+    "a decision's option": lambda text: Decisions.named(OPTIONS, text),
+    "a worker named": lambda text: peers.mentions(text, "Fix the build step"),
+    "a worker named as waited for": lambda text: peers.named_as(text, "Build check worker"),
+    "what it waits for": workers.waited_for,
+    "an Autopilot command": lambda text: grammar.parse(text, MORNING),
+    "an acknowledgement": tools.acknowledgement,
     "related workers": lambda text: catalog.rank(text, DOCS),
     "a worker's id": lambda text: peers.RAW_ID.sub("", text),
     "a team's name": lambda text: team_names.goal_name(text, ["Read the log", "Fix the build"]),
     "a team's name from it alone": lambda text: team_names.goal_name(text, []),
+    "the Router's excerpt": lambda text: Runtime.router_reads(text, "o1a2b3c"),
+    "what a question is about": ledger.topic,
+    "what a decision chose": ledger.value_words,
     "links": threads.links,
     "named links": threads.named_links,
     "links it made": threads.made_links,
@@ -170,37 +347,81 @@ def cpu_time(run) -> float:
         gc.enable()
 
 
-@pytest.mark.parametrize("shape", list(SHAPES))
-def test_each_scan_of_the_owners_words_stays_linear(shape):
-    """Each scan of the owner's words, ten times on SMALL characters of this shape against once
-    on SIZE (as much text each: a busy machine, or one that moves the work to a slower core,
-    slows both alike), the best of three CPU times, alternately: ten times the text in at most
-    RATIO times the time past SCAN_FLOOR, and never over SCAN_CEILING. Already over a tenth of
-    that once at SMALL, it would pass it at SIZE: said at once (a super-linear scan takes
-    minutes there)."""
-    small, large = SHAPES[shape](SMALL), SHAPES[shape](SIZE)
-    times = SIZE // SMALL
+def scans_stay_linear(shape: str, tier: Tier):
+    """Each scan, once on the tier's larger text of this shape, then ten times on its smaller (as
+    much text each, one right after the other: a busy machine, or one that moves the work to a
+    slower core, slows both alike), up to five rounds: ten times the text in at most RATIO times
+    the CPU time in one of them (the least growth read), past its floor at the larger size, and
+    never over its ceiling. Already over a tenth of that once at the smaller size, it would pass
+    it at the larger: said at once (a super-linear scan takes minutes there). One under the
+    floor at the larger size is not timed again."""
+    small, large = SHAPES[shape](tier.small), SHAPES[shape](tier.size)
+    times = tier.size // tier.small
     grew = {}
     for name, scan in SCANS.items():
         once = cpu_time(lambda scan=scan: scan(small))
-        assert once * times <= SCAN_CEILING, (shape, name, SMALL, round(once, 3))
-        many = most = math.inf
-        for _ in range(3):
+        assert once * times <= tier.scan_ceiling, (shape, name, tier.small, round(once, 3))
+        most = least = math.inf
+        for _ in range(5):
             took = cpu_time(lambda scan=scan: scan(large))
-            assert took <= SCAN_CEILING, (shape, name, SIZE, round(took, 3))
+            assert took <= tier.scan_ceiling, (shape, name, tier.size, round(took, 3))
             most = min(most, took)
-            if most <= SCAN_FLOOR:
+            if most <= tier.scan_floor:
                 break  # (Too fast for its growth to be read: nothing to judge, nor time again.)
-            many = min(many, cpu_time(lambda scan=scan: [scan(small) for _ in range(times)]))
-        if most > SCAN_FLOOR and most * times > RATIO * many:
-            grew[name] = (round(many / times, 4), round(most, 4))
+            many = cpu_time(lambda scan=scan: [scan(small) for _ in range(times)])
+            least = min(least, took * times / max(many, 1e-6))
+            if least <= RATIO:
+                break
+        if most > tier.scan_floor and least > RATIO:
+            grew[name] = (round(least, 1), round(most, 4))
     assert not grew, (shape, grew)
+
+
+def test_slacks_attribution_after_a_dozen_names_ends_at_once():
+    """RC3 QA, R3-1, as they wrote it: "*Sent using* x " again and again, then a "*" that ends
+    no attribution. 0.1.71's rule tried each way to split each name and the spaces after it: 3 s
+    for 12 of them, over 20 for 16, any Slack message read; each "Sent using" is read once now
+    (slack.unattributed), and the message is as it was."""
+    for unit in ("*Sent using* x ", "*Sent using* ab ", " *Sent using* x"):
+        text = unit * 16 + "*"
+        took = cpu_time(lambda text=text: slack.unattributed(text))
+        assert slack.unattributed(text) == text and took < 0.05, (unit, round(took, 3))
+
+
+@pytest.mark.parametrize("shape", QUICK_SCANS)
+def test_each_scan_of_the_owners_words_stays_linear(shape):
+    """Each scan, at 5,000 and 50,000 characters (QUICK) of each shape every run reads."""
+    scans_stay_linear(shape, QUICK)
+
+
+@pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in SHAPES])
+def test_each_scan_at_the_most_the_owner_may_write(shape):
+    """Each scan, at 20,000 and 200,000 characters (FULL) of every shape."""
+    scans_stay_linear(shape, FULL)
+
+
+async def no_github(*arguments, payload=None, token=""):
+    """GitHub in these tests: none (a task that follows a PR asks it; RC3 QA, R3-5)."""
+    raise RuntimeError(f"No GitHub in these tests ({' '.join(arguments)[:80]}).")
+
+
+@pytest.fixture
+def no_real_gh(tmp_path, monkeypatch):
+    """The real gh is never run: one first on the PATH notes each run of it, which fails the
+    test (RC3 QA, R3-5: a step followed a PR with the real one)."""
+    shim, called = tmp_path / "gh-shim", tmp_path / "gh-called.txt"
+    shim.mkdir()
+    (shim / "gh").write_text(f"#!/bin/sh\necho \"$*\" >> '{called}'\nexit 1\n")
+    (shim / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
+    yield
+    assert not called.exists(), f"the real gh was run: {called.read_text()}"
 
 
 @contextmanager
 def served(directory, client: FakeClient):
     """Chief of Staff on this data folder (as the page's tests have it: test_web.app_client),
-    signed in; started again on the same folder, it is a restart."""
+    with no GitHub (no_github), signed in; started again on the same folder, it is a restart."""
 
     def factory(store, bus):
         async def notifier(title, text):
@@ -208,6 +429,7 @@ def served(directory, client: FakeClient):
 
         runtime = Runtime(store, bus, backend_factory=lambda settings: client, notifier=notifier)
         runtime.slack = SlackSource(store, runtime, tokens=FakeTokens(""), mcp=FakeSlackMcp())
+        runtime.github = GitHubSource(store, runtime, gh_command=no_github)
         return runtime
 
     app = create_app(directory, TOKEN, 8765, runtime_factory=factory)
@@ -217,14 +439,15 @@ def served(directory, client: FakeClient):
         yield http
 
 
-def life(directory, text: str) -> dict[str, float]:
+def life(directory, text: str, tier: Tier) -> dict[str, float]:
     """The owner's message of `text` through the whole app, each step's CPU seconds (with what it
     set going, settled): sent on Home, in a worker's chat, to @worker, as a follow-up, changes
     asked, an answer (on its card and in the chat), a decision in the chat, Tell the team, a
     cancel's and a retry's words, a rename, a label, a session continued here; the Router handing
-    it on by its ref; the turns that read it; each chat read back, the page's state and each task
-    published (the best of three past STEP_FLOOR); Chief of Staff stopped, and started again on
-    the same data (its state rebuilt). A step over STEP_CEILING fails at once, by name and
+    it on by its ref during its turn, to a new worker and as new work for one (its PRs, work in
+    place); the turns that read it; each chat read back, the page's state and each task published
+    (the best of three past the tier's floor); Chief of Staff stopped, and started again on the
+    same data (its state rebuilt). A step over the tier's ceiling fails at once, by name and
     size."""
     client = FakeClient()
     steps: dict[str, float] = {}
@@ -246,10 +469,10 @@ def life(directory, text: str) -> dict[str, float]:
 
         took = cpu_time(once)
         for _ in range(2 if again else 0):
-            if took <= STEP_FLOOR or took > STEP_CEILING:
+            if took <= tier.step_floor or took > tier.step_ceiling:
                 break  # (Too fast for its growth to be read, or too slow: not timed again.)
             took = min(took, cpu_time(once))
-        assert took <= STEP_CEILING, (name, len(text), round(took, 3))
+        assert took <= tier.step_ceiling, (name, len(text), round(took, 3))
         steps[name] = took
         return result
 
@@ -267,23 +490,27 @@ def life(directory, text: str) -> dict[str, float]:
         assert answer.status_code == 200, (path, answer.status_code, answer.text[:300])
         return answer.json()
 
-    def tool(name, caller, **arguments):
+    def tool(name, caller, refused=False, **arguments):
+        """`refused`: it may refuse (work asked in place, or said both ways), its answer as
+        fast."""
         found = next(t for t in runtime.options(runtime.store.session(caller))["tools"]
                      if t.name == name)  # fmt: skip
         invocation = ToolInvocation(session_id=caller, tool_call_id="t1", tool_name=name,
                                     arguments=arguments)  # fmt: skip
         result = http.portal.call(lambda: found.handler(invocation))
-        assert result.result_type != "failure", (name, result.error)
+        assert refused or result.result_type != "failure", (name, result.error)
         return result
 
-    def turn(session_id):
+    def turn(session_id, ends=True, starts=True):
         """Its agent's turn on what it was sent: its start, a reply, its end."""
         session = client.sessions[runtime.store.get(f"copilot:{session_id}") or session_id]
 
         async def run():
-            session.emit("user.message", content=session.raw_sent[-1])
-            session.emit("assistant.message", content="On it.")
-            session.emit("session.idle")
+            if starts:
+                session.emit("user.message", content=session.raw_sent[-1])
+            if ends:
+                session.emit("assistant.message", content="On it.")
+                session.emit("session.idle")
             await settle(runtime)
 
         http.portal.call(run)
@@ -292,12 +519,18 @@ def life(directory, text: str) -> dict[str, float]:
         http.portal.call(lambda: call_tool(runtime, "report", worker, task_id=task, **said))
 
     ref = step("Home", lambda: post(f"/api/sessions/{router}/messages", text=text))["meta"]["ref"]
-    step("the Router's turn", lambda: turn(router))
+    # The Router's turn on it: what it hands on, during it (the owner's words it answers).
+    step("the Router's turn", lambda: turn(router, ends=False))
     made = step("handed to a worker by ref", lambda: tool(
         "spawn_worker", router, title="Read the paste", why_new="t",
         instructions=f"Read it and say what fails: {{owner:{ref}}}"))  # fmt: skip
     worker = json.loads(made.text_result_for_llm)["session_id"]
     task = runtime.tasks.for_session(worker)[-1]["id"]
+    step("new work for it by ref", lambda: tool(
+        "message_session", router, refused=True, session_id=worker[:8], task="new",
+        title="Review the pasted PRs", why_new="Another deliverable.",
+        text=f"Review these PRs and fix them: {{owner:{ref}}}"))  # fmt: skip
+    step("the Router's turn ends", lambda: turn(router, starts=False))
     step("the worker's turn", lambda: turn(worker))
     step("message_session by ref", lambda: tool(
         "message_session", router, session_id=worker[:8], text=f"Also: {{owner:{ref}}}",
@@ -346,10 +579,10 @@ def life(directory, text: str) -> dict[str, float]:
     assert len(listed) >= 2, listed
     step("each task published", lambda: [runtime.task_actions.publish(t) for t in listed], True)
     steps["a stop"] = cpu_time(stack.close)
-    assert steps["a stop"] <= STEP_CEILING, ("a stop", len(text), round(steps["a stop"], 3))
+    assert steps["a stop"] <= tier.step_ceiling, ("a stop", len(text), round(steps["a stop"], 3))
     again, started = ExitStack(), {}
     took = cpu_time(lambda: started.update(http=again.enter_context(served(directory, client))))
-    assert took <= STEP_CEILING, ("a restart", len(text), round(took, 3))
+    assert took <= tier.step_ceiling, ("a restart", len(text), round(took, 3))
     steps["a restart"] = took
     with again:
         http = started["http"]
@@ -361,25 +594,35 @@ def life(directory, text: str) -> dict[str, float]:
     return steps
 
 
-@pytest.mark.parametrize("shape", list(SHAPES))
-def test_each_step_of_a_long_messages_life_stays_linear(tmp_path, shape):
-    """Each step of the owner's message's life (see life), at SMALL and at SIZE characters of
-    this shape: ten times the text in at most RATIO times the CPU time, and none over
-    STEP_CEILING (said at once)."""
-    small = life(tmp_path / "small", SHAPES[shape](SMALL))
-    large = life(tmp_path / "large", SHAPES[shape](SIZE))
+def lives_stay_linear(directory, shape: str, tier: Tier):
+    """Each step of the owner's message's life (see life), at the tier's two sizes of this
+    shape: ten times the text in at most RATIO times the CPU time, and none over its ceiling
+    (said at once)."""
+    small = life(directory / "small", SHAPES[shape](tier.small), tier)
+    large = life(directory / "large", SHAPES[shape](tier.size), tier)
     grew = {
         name: (round(small[name], 3), round(took, 3))
         for name, took in large.items()
-        if took > STEP_FLOOR and took > RATIO * small[name]
+        if took > tier.step_floor and took > RATIO * small[name]
     }
     assert not grew, (shape, grew)
 
 
+@pytest.mark.parametrize("shape", QUICK_LIVES)
+def test_each_step_of_a_long_messages_life_stays_linear(tmp_path, no_real_gh, shape):
+    """Each step of a message's life, at 5,000 and 50,000 characters (QUICK)."""
+    lives_stay_linear(tmp_path, shape, QUICK)
+
+
+@pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in SHAPES])
+def test_each_step_of_a_life_at_the_most_the_owner_may_write(tmp_path, no_real_gh, shape):
+    """Each step of a message's life, at 20,000 and 200,000 characters (FULL) of every shape."""
+    lives_stay_linear(tmp_path, shape, FULL)
+
+
 def external():
-    from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    when = datetime(2026, 12, 1, tzinfo=UTC)
     return SimpleNamespace(session_id="ext-9", summary="Read the log", is_remote=False,
-                           modified_time=when, context=None)  # fmt: skip
+                           modified_time=datetime(2026, 12, 1, tzinfo=UTC),
+                           context=None)  # fmt: skip

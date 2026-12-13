@@ -112,6 +112,32 @@ jobs:
       - name: Tests
         run: uv run --extra dev pytest -q --timeout 120
 
+  long-texts:
+    # What the owner writes may hold 200,000 characters: each scan of it and each step of a
+    # message's life at that size, on every shape and on seeded random texts, and the page's
+    # drawing of it (the tests marked slow). Once, here: the jobs above read a sample at a
+    # quarter of the size.
+    name: Long texts at full size
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: uv sync --locked --extra dev
+      - name: Tests
+        env:
+          CHIEFOFSTAFF_TEST_SLOW: "1"
+        run: >-
+          uv run --locked --extra dev pytest -q --timeout 600 --durations=30 -m slow
+          tests/test_long_text_speed.py tests/test_ui_text.py
+
   package:
     name: Package
     runs-on: ubuntu-latest
@@ -197,7 +223,8 @@ jobs:
     # for dependency review, did not apply).
     name: CI passed
     if: always()
-    needs: [lint, test, test-windows, test-newest-sdk, package, demo-ui, secrets, dependencies]
+    needs:
+      [lint, test, test-windows, test-newest-sdk, long-texts, package, demo-ui, secrets, dependencies]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

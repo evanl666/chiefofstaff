@@ -116,6 +116,7 @@ markers = [
     "slack: reads the owner's real Slack, read-only (set CHIEFOFSTAFF_TEST_SLACK=1)",
     "titles: new tasks' titles are checked as in use (other tests name tasks tersely)",
     "own_code: Chief of Staff's own code is looked up as in use (others skip the uv cache scan)",
+    "slow: long texts at the most the owner may write, every shape (set CHIEFOFSTAFF_TEST_SLOW=1; CI runs them once, in their own job)",
 ]
 testpaths = ["tests"]
 
