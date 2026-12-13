@@ -30,6 +30,7 @@ from uuid import uuid4
 
 from . import catalog
 from .envelope import wrap
+from .limits import heuristic_view
 from .models import DraftDecision
 from .peers import clip
 from .roles import ROUTER
@@ -103,8 +104,9 @@ def stem(word: str) -> str:
 
 def topic(text: str) -> frozenset[str]:
     """What a question is about: its telling words (numbers whole: "1.11", "v0.1.58"), and
-    character pairs of Chinese and Japanese text."""
-    text = unicodedata.normalize("NFKC", text).casefold()
+    character pairs of Chinese and Japanese text; a long one's of its start and end
+    (heuristic_view: an answer in chat may be the owner's 200,000 characters)."""
+    text = unicodedata.normalize("NFKC", heuristic_view(text)).casefold()
     found = {stem(word) for word in LATIN.findall(text) if word not in STOP}
     for run in catalog.CJK.findall(text):
         pairs = [run] if len(run) == 1 else [run[i : i + 2] for i in range(len(run) - 1)]
@@ -172,7 +174,7 @@ VALUE_STOP = frozenset(
 
 
 def value_words(text: str) -> frozenset[str]:
-    text = unicodedata.normalize("NFKC", text).casefold()
+    text = unicodedata.normalize("NFKC", heuristic_view(text)).casefold()
     found = {stem(word) for word in LATIN.findall(text) if word not in VALUE_STOP}
     for run in catalog.CJK.findall(text):
         pairs = [run] if len(run) == 1 else [run[i : i + 2] for i in range(len(run) - 1)]

@@ -28,6 +28,7 @@ from . import ingress
 from .asks import asks_back, clock
 from .envelope import wrap
 from .ledger import apart, likeness, option_words, related, same_value, topic
+from .limits import heuristic_view
 from .models import DraftDecision, NestedArguments
 from .roles import ROUTER, WORKER
 from .store import hours_ago, now
@@ -821,7 +822,7 @@ class Decisions:
     def named(target: dict, text: str) -> str:
         """The option an answer picks or clearly names ("" for none, or for more than one): its
         words, words that hold one option's ("C and D, but log it"), or a part of one option
-        only ("hola" of "Spanish: hola")."""
+        only ("hola" of "Spanish: hola"). A long answer by its start and end (heuristic_view)."""
 
         def plain(value: str) -> str:
             value = QUOTES.sub(" ", value.casefold())
@@ -835,7 +836,7 @@ class Decisions:
                 return re.search(rf"{start}{re.escape(part)}(?!\w)", whole) is not None
             return part in whole  # (No word boundaries in Chinese.)
 
-        said = plain(text)
+        said = plain(heuristic_view(text))
         choices = [o["choice"] for o in target.get("options") or [] if plain(o["choice"])]
         if not said:
             return ""

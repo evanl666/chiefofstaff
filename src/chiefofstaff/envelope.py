@@ -13,6 +13,8 @@ a worker, a Slack message or a web page cannot pretend to be the owner or the Ro
 import re
 import unicodedata
 
+from .limits import heuristic_view
+
 # "<message" or "</message" anywhere in a body, however it is spaced or cased. Its spaces taken
 # once (possessive): "<" before 200,000 spaces, read again for each way to split them between the
 # two runs, took minutes (0.1.72 RC1 QA, HX-1).
@@ -85,9 +87,6 @@ def from_owner(prompt: str) -> bool:
 NOT_PROSE = re.compile(
     r"```.*?```|`[^`\n]*`|https?://[!-~]+|(?<![\w.~-])[\w.~-]*/[\w.~/-]*", re.DOTALL | re.ASCII
 )
-# How much of a long message tells its language: its start and its end, as many characters of
-# each (where its words to the reader are, around what they pasted).
-LANGUAGE_READS = 10_000
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 KANA = re.compile(r"[\u3040-\u30ff]")
 HANGUL = re.compile(r"[\uac00-\ud7af]")
@@ -108,10 +107,9 @@ def language(text: str) -> str:
     English ("" for "progress?", "LGTM" or a language it cannot tell). Chinese with English
     terms in it ("帮我 review 一下这个 PR") is Chinese; English naming a colleague ("reply to
     张伟") is English."""
-    text = text or ""
-    if len(text) > 2 * LANGUAGE_READS:
-        text = f"{text[:LANGUAGE_READS]}\n{text[-LANGUAGE_READS:]}"
-    prose = NOT_PROSE.sub(" ", text)
+    # A long one's start and end (heuristic_view): where its words to the reader are, around
+    # what they pasted.
+    prose = NOT_PROSE.sub(" ", heuristic_view(text or ""))
     words = [word.lower() for word in LATIN_WORD.findall(prose)]
     common = sum(word in ENGLISH_WORDS for word in words)
     english = common >= 2 or (common == 1 and len(words) >= 4)

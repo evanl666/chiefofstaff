@@ -289,7 +289,10 @@ doesn't repeat it.
   a longer one stays for you to shorten). In the chat, a long message of yours shows its first 12
   lines (or 1,500 characters), with *Show all*. The Router reads a message of more than 20,000
   characters as its start and end and gives it to a worker, which gets all of it: the Router's
-  later turns don't pay for it again.
+  later turns don't pay for it again. What Chief of Staff itself guesses from such a message
+  (its language, the PRs it asks to act on, whether it asks for work in your own folder, which
+  you then confirm on a card) it reads from its first and last 10,000 characters; its links are
+  found anywhere in it.
 - **Progress:** ask the Router ("how is it going?"): it answers at once from what each worker is
   doing and said last. Ask it to put a question to a worker and the answer comes to Home once, a
   line marked *Answer*; it changes nothing about the task. Routine progress reports stay on the

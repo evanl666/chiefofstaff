@@ -363,18 +363,93 @@ def names_in(text: str) -> dict[str, str]:
 
 # What Slack adds after a message an app sent for someone ("2 *Sent using* <@U0…>", live: the
 # owner's answer sent through Slack's MCP server): not their words. Only with its formatting
-# or an app's mention: nobody types that. (From where spaces start only: from each space of a
-# long run, it read the run again; 0.1.72 RC2 QA, R2-3.)
-ATTRIBUTION = re.compile(
-    r"(?<!\s)"
-    r"(?:\s*(?:[*_]{1,2}Sent using[*_]{1,2}\s*(?:<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>|[^\n*_<]{1,40})"
-    r"|Sent using\s*<@[UWB][A-Z0-9]{2,}(?:\|[^>\n]*)?>))+\s*$"
-)
+# or an app's mention: nobody types that. Its pieces, at the end of the message with only
+# spaces between and after them: "Sent using" in one or two marks (*, _) on each side, then a
+# mention or up to 40 characters of a name; or "Sent using", then a mention (unattributed).
+ATTRIBUTED_BY = "Sent using"
+ATTRIBUTION_MARKS = "*_"
+# What a name after it can't hold.
+ATTRIBUTION_NOT_NAME = "\n*_<"
+ATTRIBUTION_NAME_MOST = 40
+APP_MENTION = re.compile(r"<@[UWB][A-Z0-9]{2,}+(?:\|[^>\n]*+)?+>")
+SPACES = re.compile(r"\s*+")
+
+
+def after_spaces(text: str, at: int) -> int:
+    """Where the spaces from `at` end."""
+    found = SPACES.match(text, at)
+    return found.end() if found else at
 
 
 def unattributed(text: str) -> str:
-    """A message's words without the attribution Slack adds for an app that sent it."""
-    return ATTRIBUTION.sub("", text) if text else text
+    """A message's words without the attribution Slack adds for an app that sent it. Each
+    "Sent using" is read once, from the last: whether what follows it is pieces of an
+    attribution to the end (0.1.71's rule, one regex, tried every way to split a name and the
+    spaces after it: "*Sent using* x " twelve times then "*" took 3 s, sixteen times minutes;
+    0.1.72 RC3 QA, R3-1). The message is cut where that rule cut it: at the spaces before the
+    first piece of the attribution it ends with."""
+    if not text or ATTRIBUTED_BY not in text:
+        return text
+    size = len(text)
+    # The start of each piece that the rest of the message after it is pieces and spaces.
+    ends_it: set[int] = set()
+
+    def then_ends(at: int) -> bool:
+        """Whether text[at:] is spaces, or spaces then pieces to the end."""
+        at = after_spaces(text, at)
+        return at == size or at in ends_it
+
+    def mentioned(at: int) -> int:
+        found = APP_MENTION.match(text, at)
+        return found.end() if found else -1
+
+    def named(start: int) -> bool:
+        """Whether a mention or a name may follow from `start` (after its spaces: 1 to 40
+        characters, or some of those spaces themselves) with only pieces or spaces after it."""
+        word = after_spaces(text, start)
+        if (end := mentioned(word)) >= 0 and then_ends(end):
+            return True
+        if word - start > text.count("\n", start, word) and then_ends(word):
+            return True  # A name of the spaces themselves (not of line ends).
+        stop = word
+        while (
+            stop < min(word + ATTRIBUTION_NAME_MOST, size)
+            and text[stop] not in ATTRIBUTION_NOT_NAME
+        ):
+            stop += 1
+        if stop == word:
+            return False
+        # Each end the name may have, from the last: what follows it, once.
+        following = after_spaces(text, stop)
+        for end in range(stop, word, -1):
+            if end < size and not text[end].isspace():
+                following = end
+            if following == size or following in ends_it:
+                return True
+        return False
+
+    found = []
+    at = text.find(ATTRIBUTED_BY)
+    while at >= 0:
+        found.append(at)
+        at = text.find(ATTRIBUTED_BY, at + len(ATTRIBUTED_BY))
+    for at in reversed(found):
+        after = at + len(ATTRIBUTED_BY)
+        if (end := mentioned(after_spaces(text, after))) >= 0 and then_ends(end):
+            ends_it.add(at)
+        marks = 0
+        while marks < 3 and after + marks < size and text[after + marks] in ATTRIBUTION_MARKS:
+            marks += 1
+        if marks in (1, 2) and at and text[at - 1] in ATTRIBUTION_MARKS and named(after + marks):
+            ends_it.add(at - 1)
+            if at > 1 and text[at - 2] in ATTRIBUTION_MARKS:
+                ends_it.add(at - 2)
+    if not ends_it:
+        return text
+    cut = min(ends_it)
+    while cut and text[cut - 1].isspace():
+        cut -= 1
+    return text[:cut]
 
 
 def entities(text: str) -> str:

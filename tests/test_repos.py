@@ -7387,6 +7387,20 @@ def test_only_words_that_ask_for_work_in_the_owners_own_folder_count(words, aske
     assert asks_in_place(words) is asked
 
 
+def test_a_long_message_asks_for_work_in_the_owners_folder_only_on_a_card():
+    """0.1.72 RC3 QA, R3-3: a message over 20,000 characters is read by its first and last
+    10,000 (heuristic_view), so what it says of work in the owner's own folder there may be
+    turned around in its middle: confirmed on a card ("unsure"), never taken as asked; said
+    nowhere in its ends, nothing."""
+    from chiefofstaff.tools import in_place_words
+
+    ask, log = "Do it directly in my folder, no worktree. ", "x " * 15_000
+    assert in_place_words(ask + "x " * 5_000) == "asked"
+    assert in_place_words(ask + log) == "unsure"
+    assert in_place_words(log + ask + log) == ""
+    assert in_place_words(ask + log + "Never do it directly in my folder.") == "unsure"
+
+
 async def test_words_that_say_not_to_never_put_a_worker_in_the_owners_checkout(tmp_path, git_repo):
     """Code review of RC5 (0b9ea75e): "Fix the flaky test. Do not do this without a worktree."
     was read as an ask for work in the owner's own folder: message_session refused it to the

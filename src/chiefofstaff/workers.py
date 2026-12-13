@@ -21,6 +21,7 @@ from . import agents, caches, catalog, machine
 from .backend import COPILOT_AGENT, ProcessesUnreadError, running_detached, stop_background
 from .envelope import clean_title, owner_text, sendable, sender, short, wrap
 from .events import PLUMBING_TOOLS, describe_tool
+from .limits import heuristic_view
 from .provenance import LEFT_OUT, NEVER_OWNERS, managed, whose
 from .roles import ROUTER, WORKER
 from .settings_guard import SettingsChangedError
@@ -72,8 +73,9 @@ WAITS = re.compile(
 
 
 def waited_for(text: str) -> str:
-    """What a worker's words say it waits for: their sentences that say it waits (WAITS)."""
-    sentences = re.split(r"(?<=[.!?;\u3002\uff01\uff1f])\s*|\n+", text or "")
+    """What a worker's words say it waits for: their sentences that say it waits (WAITS); of
+    long ones, their start's and end's (heuristic_view)."""
+    sentences = re.split(r"(?<=[.!?;\u3002\uff01\uff1f])\s*|\n+", heuristic_view(text or ""))
     return " ".join(sentence for sentence in sentences if WAITS.search(sentence))
 
 
@@ -530,7 +532,7 @@ class Workers:
         # Waiting for something (an answer it asked for, a card, a thread or PR it follows):
         # its last words say what it waits for, not its result. Then it reports itself.
         waiting = bool(
-            WAITS.search(answer)
+            WAITS.search(heuristic_view(answer))
             or self.runtime.asks.open_questions(session_id)
             or self.store.follows(session_id)
             or any(d["session_id"] == session_id for d in self.store.drafts("pending"))
@@ -656,7 +658,7 @@ class Workers:
         if asked["kind"] == "router" and asked["meta"].get("task_id") in {task["id"], None}:
             given.append(asked["text"] or "")
         for text in given:
-            if WAITS.search(text) and (named := peers.waiting_on(session_id, text)):
+            if WAITS.search(heuristic_view(text)) and (named := peers.waiting_on(session_id, text)):
                 return named
         if (waits := waited_for(answer)) and (named := peers.named_partners(session_id, waits)):
             return named
@@ -669,13 +671,15 @@ class Workers:
         until…" was filed as its result). Never filed, nor asked to be."""
         if asked["kind"] != "router" or not (router_message(asked) or router_note(asked)):
             return False
-        if not KEEP_OPEN.search(asked["text"] or ""):
+        if not KEEP_OPEN.search(heuristic_view(asked["text"] or "")):
             return False
         from .tools import acknowledgement
 
         # (Not one that says what it did since: that is filed, and it is asked whether it is
         # finished.)
-        return not answer or acknowledgement(answer) or bool(KEEP_OPEN.search(answer))
+        return (
+            not answer or acknowledgement(answer) or bool(KEEP_OPEN.search(heuristic_view(answer)))
+        )
 
     async def report_chat_change(self, session_id: str):
         """Asked in chat for a change to finished work, it changed its files and ended without
@@ -1258,7 +1262,9 @@ class Workers:
         }
 
     def find(self, query: str, limit: int = 6) -> list[dict]:
-        """Workers, open or closed, whose task matches the query, best first."""
+        """Workers, open or closed, whose task matches the query (a long one by its start and
+        end: heuristic_view), best first."""
+        query = heuristic_view(query)
         helpers = self.runtime.helper_ids()
         rows = {
             row["id"]: row

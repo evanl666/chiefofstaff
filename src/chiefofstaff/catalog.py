@@ -4,6 +4,8 @@ import math
 import re
 from collections import Counter
 
+from .limits import heuristic_view
+
 LATIN = re.compile(r"[a-z0-9]+")
 CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 STOP = frozenset(
@@ -19,8 +21,9 @@ WEIGHTS = {"title": 4, "task": 3, "paths": 3, "reports": 2, "messages": 1}
 
 
 def terms(text: str) -> set[str]:
-    """Lowercase words, and character pairs for Chinese and Japanese text."""
-    text = text.lower()
+    """Lowercase words, and character pairs for Chinese and Japanese text; of a long text, its
+    start's and end's (heuristic_view)."""
+    text = heuristic_view(text).lower()
     found = {word for word in LATIN.findall(text) if word not in STOP and len(word) > 1}
     found.update(word for word in LATIN.findall(text) if word.isdigit())
     for run in CJK.findall(text):

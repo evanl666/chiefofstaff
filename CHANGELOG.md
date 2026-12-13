@@ -12,9 +12,12 @@
   reason; nothing is cut on the way. When this browser's storage is full, the page says once that
   what you write isn't kept if you reload.
 - **Odd text no longer slows it down.** A message, a report or a Slack message with some shapes
-  of text (a link followed by thousands of marks, thousands of blank lines or spaces, a long run
-  of "of the") could keep Chief of Staff busy for seconds or more, and for a link on every
-  refresh of the page. Such text is now read in one pass.
+  of text (a link followed by thousands of marks, thousands of blank lines, spaces or unclosed
+  quotes, a long run of "of the" or of "work it in place", a dozen "*Sent using*") could keep
+  Chief of Staff busy for seconds or longer, and for a link on every refresh of the page. Such
+  text is now read in one pass. What it guesses from a message over 20,000 characters (its
+  language, the PRs it asks to act on, whether it asks for work in your own folder, which you
+  then confirm on a card) it reads from the first and last 10,000; the message still goes whole.
 
 ## 0.1.71 (2026-12-12)
 

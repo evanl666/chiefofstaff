@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from .envelope import sender, short, wrap
+from .limits import heuristic_view
 from .roles import WORKER
 
 if TYPE_CHECKING:
@@ -403,10 +404,12 @@ class Peers:
 
     def waiting_on(self, session_id: str, words: str) -> list[dict]:
         """The workers still at their task that it says it waits for, by title. One it does
-        not work with yet becomes one it works with: its result then reaches this one."""
+        not work with yet becomes one it works with: its result then reaches this one. Long
+        words by their start and end (heuristic_view)."""
         row = self.store.find_session(session_id)
         if not row:
             return []
+        words = heuristic_view(words or "")
         known = set(self.of(session_id))
         named = [
             other
@@ -654,7 +657,9 @@ def mentions(text: str, title: str, by_name: bool = False, known: bool = False) 
     """Whether a text names a task by its title (whole words; a title too short to tell a task
     by never counts). `by_name`: also by the name the title starts with ("Token Scout" of
     "Token Scout: generate a token"), as a worker says whom it waits for. `known`: one it works
-    with, whose short name ("Beta", "QA") counts too, as written (bug bash RA-5)."""
+    with, whose short name ("Beta", "QA") counts too, as written (bug bash RA-5). A long text
+    by its start and end (heuristic_view)."""
+    text = heuristic_view(text or "")
     title = " ".join(title.split())
     head = re.split(r"\s*[:·|(]\s*|\s+[-\u2013\u2014]\s+", title, maxsplit=1)[0].strip()
     named = by_name and head != title and len(head.split()) >= 2 and len(head) >= 8
@@ -662,7 +667,7 @@ def mentions(text: str, title: str, by_name: bool = False, known: bool = False) 
     return any(
         re.search(
             rf"(?<!\w){re.escape(name)}(?!\w)",
-            text or "",
+            text,
             re.IGNORECASE if len(name) >= 5 else 0,
         )
         is not None
@@ -673,7 +678,9 @@ def mentions(text: str, title: str, by_name: bool = False, known: bool = False) 
 
 def named_as(words: str, name: str) -> bool:
     """Whether words name a worker as the one waited for: by its name (NAMED_AS), or as "the
-    … worker" by two words of it or more in a row, not all filler (NAMED_WORKER)."""
+    … worker" by two words of it or more in a row, not all filler (NAMED_WORKER). Long words by
+    their start and end (heuristic_view)."""
+    words = heuristic_view(words)
     name = " ".join(name.split())
     if not name:
         return False

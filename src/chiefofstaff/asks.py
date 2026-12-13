@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from . import agents
 from .envelope import sender, short, wrap
+from .limits import heuristic_view
 from .models import DraftDecision
 from .peers import clip
 from .store import now
@@ -100,8 +101,9 @@ ASKS_BACK = re.compile(r"[?\uff1f][\s\"'\u201d\u2019)\]\u3009\u300b\u300d\u300f\
 def asks_back(text: str) -> bool:
     """A question back is no answer to a decision or a question. Read from its last question
     mark, once: 0.1.71's rule, tried from each, read a run of spaces after one again for each
-    place it could split it, minutes for 200,000 characters (0.1.72 RC1 QA, HX-1)."""
-    text = text.strip()
+    place it could split it, minutes for 200,000 characters (0.1.72 RC1 QA, HX-1). A long one
+    by its start and end (heuristic_view)."""
+    text = heuristic_view(text.strip())
     at = max(text.rfind("?"), text.rfind("\uff1f"))
     return at >= 0 and ASKS_BACK.fullmatch(text, at) is not None
 

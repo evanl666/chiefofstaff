@@ -5,6 +5,7 @@ models the model sees.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import difflib
 import hashlib
 import json
@@ -37,6 +38,7 @@ from .forks import EVERY_WORKER_WAITS, Second
 from .habits import UpdateStyle
 from .learning import ProposeLessons
 from .ledger import embedded_ask, likeness, still_waits
+from .limits import HEURISTIC_ENDS, heuristic_view
 from .models import (
     MAX_DRAFT,
     DraftDecision,
@@ -384,16 +386,43 @@ IN_PLACE_NO_TO_IT = re.compile(
 
 def turned_around(clause: str, said: re.Match) -> bool:
     """Whether a mention in a clause (the others in it masked) is turned around by its words."""
-    return any(cue.end() <= said.start() for cue in IN_PLACE_NOT.finditer(clause)) or any(
-        cue.start() >= said.end() for cue in IN_PLACE_NOT_AFTER.finditer(clause)
-    )
+    return Cues(clause).turn(said)
+
+
+class Cues:
+    """A clause's words that turn a mention around, read once: the first before it ends where
+    its first cue (IN_PLACE_NOT) does, the last after it starts where its last
+    (IN_PLACE_NOT_AFTER) does. Each mention judged by them, not by the clause read again for it
+    (0.1.71: a clause of thousands of mentions read again for each, minutes at 200,000
+    characters, 10 s at 20,000; 0.1.72 RC3 QA, R3-3)."""
+
+    def __init__(self, clause: str):
+        first = IN_PLACE_NOT.search(clause)
+        self.before = first.end() if first else None
+        self.after = None
+        for cue in IN_PLACE_NOT_AFTER.finditer(clause):
+            self.after = cue.start()
+
+    def turn(self, said: re.Match) -> bool:
+        return (self.before is not None and self.before <= said.start()) or (
+            self.after is not None and self.after >= said.end()
+        )
+
+
+def masked(clause: str) -> str:
+    """The clause with each mention (IN_PLACE_SAID) masked, all at once."""
+    return IN_PLACE_SAID.sub(lambda match: "x" * len(match.group(0)), clause)
 
 
 def in_place_words(text: str) -> str:
     """How the owner's words take work done directly in their own folder (in place, not a
     copy), each mention judged in its whole clause: "asked" in so many words; "unsure" when they
     may ask it ("not a copy" alone) or say it both ways (confirmed on a card); "" when they don't,
-    or turn it around ("Do not do this without a worktree", "不要直接在我的目录里改")."""
+    or turn it around ("Do not do this without a worktree", "不要直接在我的目录里改"). A long
+    message is read by its start and end (heuristic_view): what its middle says is not known, so
+    it asks it at most "unsure"."""
+    read_all = len(text) <= 2 * HEURISTIC_ENDS
+    text = heuristic_view(text)
     if not IN_PLACE_KEYS.search(text):
         return ""
     asked = maybe = turned = other_way = False
@@ -409,23 +438,22 @@ def in_place_words(text: str) -> str:
             continue  # Nothing said in it (a paste of 200,000 empty lines: read at once).
         found = list(IN_PLACE_SAID.finditer(clause))
         # Each mention judged without the others' words (“Don't make a copy, work directly…”).
-        masked = clause
-        for match in found:
-            masked = masked[: match.start()] + "x" * len(match.group(0)) + masked[match.end() :]
-        if any(not turned_around(masked, copy) for copy in IN_PLACE_COPY.finditer(masked)):
+        plain = masked(clause) if found else clause
+        cues = Cues(plain)
+        if any(not cues.turn(copy) for copy in IN_PLACE_COPY.finditer(plain)):
             other_way = True
         after = clauses[index + 1][0] if index + 1 < len(clauses) else ""
         said_no = bool(IN_PLACE_THAT_NOT.search(after)) or (
             ended in {"?", "？"} and bool(IN_PLACE_NO_TO_IT.search(after))  # noqa: RUF001
         )
         for match in found:
-            if said_no or turned_around(masked, match):
+            if said_no or cues.turn(match):
                 turned = True
             elif match.group("ask"):
                 asked = True
             else:
                 maybe = True
-    if asked and not turned and not other_way:
+    if asked and not turned and not other_way and read_all:
         return "asked"
     return "unsure" if asked or maybe else ""
 
@@ -1273,7 +1301,9 @@ FORBIDS = re.compile(
 
 def risky(text: str) -> re.Match | None:
     """A request that a worker merge, delete or force-push, or skip the owner's card: not one
-    that tells it not to."""
+    that tells it not to. A long text by its start and end (heuristic_view); what a worker
+    runs is checked as it runs it (policy.py), wherever it was said."""
+    text = heuristic_view(text)
     for found in RISKY.finditer(text):
         if not FORBIDS.search(text[max(0, found.start() - 40) : found.start()]):
             return found
@@ -1365,13 +1395,15 @@ def same_conversation(asked: str, text: str) -> bool:
 
 def quotes(text: str, message: str) -> bool:
     """Whether a text quotes a message: five of its words in a row (all, when it has fewer),
-    its links aside."""
-    words = re.findall(r"\w+", threads.LINK.sub(" ", message).lower())
-    said = " " + " ".join(re.findall(r"\w+", text.lower())) + " "
+    its links aside. Long ones by their start and end (heuristic_view); the text's runs of five
+    words known at once, each of the message's looked up (each was looked for in all of the
+    text again)."""
+    words = re.findall(r"\w+", threads.LINK.sub(" ", heuristic_view(message)).lower())
+    said = re.findall(r"\w+", heuristic_view(text).lower())
     size = min(5, len(words))
+    runs = {tuple(said[start : start + size]) for start in range(len(said) - size + 1)}
     return size > 0 and any(
-        f" {' '.join(words[start : start + size])} " in said
-        for start in range(len(words) - size + 1)
+        tuple(words[start : start + size]) in runs for start in range(len(words) - size + 1)
     )
 
 
@@ -1413,23 +1445,134 @@ ONLY_MENTIONED = re.compile(
 POINTS_BACK = re.compile(
     r"\b(?:it|its|this|that|them|these|those|the\s+prs?)\b|它|这个|该", re.IGNORECASE
 )
+# What a quoted text is (read by quoted_spans, as this rule reads it).
 QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|「[^」\n]*」")
+# The quotes QUOTED reads: each opening one, and the one that closes it.
+QUOTE_OPENS = re.compile(r"[\"“「]")
+QUOTE_CLOSES = {'"': '"', "“": "”", "「": "」"}
 # (" but " after at most 100 spaces: unbounded, each space of a long run read the whole run again,
 # HX-1.)
 SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+|\s{1,100}but\s+|[\u3002\uff01\uff1f\uff1b]")
 MENTION = re.compile(rf"{threads.PR_URL.pattern}|{GITHUB_KEY.pattern}")
-# Names, paths and links: "fix-tool", "cos-approve-test" say nothing about what to do.
+# Names, paths and links: "fix-tool", "cos-approve-test" say nothing about what to do (read
+# by without_identifiers, as this rule reads them).
 IDENTIFIER = re.compile(
     r"https?://[!-~]+|[\w./#-]*[A-Za-z0-9][/#_.-][A-Za-z0-9][\w./#-]*", re.ASCII
 )
+# IDENTIFIER's parts, read apart (unnamed): a link, a run of a name's characters, and the
+# letter, mark and letter that make one a name.
+IDENTIFIER_LINK = re.compile(r"https?://[!-~]+", re.ASCII)
+IDENTIFIER_RUN = re.compile(r"[\w./#-]+", re.ASCII)
+ASCII_ALNUM = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+ACT_PARTS = re.compile(r"[,:;()]")
+
+
+def quoted_spans(text: str) -> list[tuple[int, int]]:
+    """Where QUOTED finds quotes in a text, as it does (from an opening quote to the first that
+    closes it on its line, then on after it), each closing quote and each line end looked for
+    once: from each opening quote with none to close it, it read the rest of its line again
+    (200,000 of them on a line, a minute; 0.1.72 RC3 QA, R3-2)."""
+    spans: list[tuple[int, int]] = []
+    following: dict[str, int] = {}  # A closing quote's next place (-1: none), as last looked for.
+    line_end = -2
+    at = 0
+    while opened := QUOTE_OPENS.search(text, at):
+        start = opened.start()
+        closing = QUOTE_CLOSES[opened.group(0)]
+        close = following.get(closing, -2)
+        if close != -1 and close <= start:
+            close = following[closing] = text.find(closing, start + 1)
+        if line_end != -1 and line_end <= start:
+            line_end = text.find("\n", start + 1)
+        if close != -1 and (line_end == -1 or close < line_end):
+            spans.append((start, close + 1))
+            at = close + 1
+        else:
+            at = start + 1
+    return spans
+
+
+def last_separated(text: str, start: int, end: int) -> int:
+    """Where in text[start:end] (a run of IDENTIFIER_RUN) the last letter, mark and letter of a
+    name start ("a.b", "x-y"), or -1."""
+    for at in range(end - 3, start - 1, -1):
+        if text[at + 1] in "/#_.-" and text[at] in ASCII_ALNUM and text[at + 2] in ASCII_ALNUM:
+            return at
+    return -1
+
+
+def without_identifiers(clause: str) -> str:
+    """IDENTIFIER.sub(" ", clause), each run of a name's characters read once: tried from each
+    of its characters, a run that is no name (a long word) was read to its end again."""
+    parts: list[str] = []
+    kept = at = 0
+    size = len(clause)
+    run_end = last = -1  # The run `at` is in: its end, and where its last name mark is.
+    while at < size:
+        if clause.startswith("http", at) and (link := IDENTIFIER_LINK.match(clause, at)):
+            parts += [clause[kept:at], " "]
+            at = kept = link.end()
+            continue
+        if at >= run_end:
+            if not (run := IDENTIFIER_RUN.match(clause, at)):
+                at += 1
+                continue
+            run_end, last = run.end(), last_separated(clause, at, run.end())
+        if last >= at:  # A name from here to its run's end.
+            parts += [clause[kept:at], " "]
+            at = kept = run_end
+            continue
+        at += 1
+    parts.append(clause[kept:])
+    return "".join(parts)
+
+
+def last_words(text: str, start: int, end: int, most: int) -> list[str]:
+    """The last `most` words of text[start:end] (its split()), read back from its end."""
+    words: list[str] = []
+    at = end
+    while len(words) < most:
+        while at > start and text[at - 1].isspace():
+            at -= 1
+        if at <= start:
+            break
+        stop = at
+        while at > start and not text[at - 1].isspace():
+            at -= 1
+        words.append(text[at:stop])
+    return words[::-1]
+
+
+def word_char(char: str) -> bool:
+    """A character `\\w` matches."""
+    return char.isalnum() or char == "_"
+
+
+def only_mentioned(sentence: str, end: int) -> bool:
+    """Whether the words right before a PR (sentence[:end]) only point at it (ONLY_MENTIONED),
+    read from them, not from the sentence's start again for each PR (a line naming thousands,
+    seconds; 0.1.72 RC3 QA, R3-2): its last word or two (\"similar to\") and the marks after."""
+    start = end
+    while start and not word_char(sentence[start - 1]):
+        start -= 1
+    while start and word_char(sentence[start - 1]):
+        start -= 1
+    while start and sentence[start - 1].isspace():
+        start -= 1
+    while start and word_char(sentence[start - 1]):
+        start -= 1
+    return ONLY_MENTIONED.search(sentence, start, end) is not None
 
 
 def acting(clause: str) -> bool:
-    """Whether a sentence asks to act (not "do not touch it")."""
-    clause = IDENTIFIER.sub(" ", clause)
+    """Whether a sentence asks to act (not "do not touch it"): an action word whose part of the
+    sentence (after a , : ; or bracket) has no "not" in the three words before it."""
+    clause = without_identifiers(clause)
+    cuts = [found.start() for found in ACT_PARTS.finditer(clause)]
     for match in ACTS_ON.finditer(clause):
-        before = re.split(r"[,:;()]", clause[: match.start()])[-1]
-        if not NOT_ACTING.search(" ".join(before.split()[-3:])):
+        part = bisect.bisect_left(cuts, match.start())
+        start = cuts[part - 1] + 1 if part else 0
+        if not NOT_ACTING.search(" ".join(last_words(clause, start, match.start(), 3))):
             return True
     return False
 
@@ -1438,12 +1581,19 @@ def acted_pulls(text: str, title: str = "") -> list[str]:
     """The PRs a task's text names that the task is to act on (review, fix, merge, follow, its
     CI…), as thread keys; not one it only mentions for context (a link to write into a file, an
     example: "see #60"). What a quoted text says is its own sentence. Named in its title, a PR is
-    what the task is about."""
+    what the task is about. A long text is read by its start and end (heuristic_view)."""
     found = named_pulls(title)
-    quoted = [match.group(0)[1:-1] for match in QUOTED.finditer(text or "")]
+    text = heuristic_view(text or "")
+    spans = quoted_spans(text)
+    quoted = [text[start + 1 : end - 1] for start, end in spans]
+    plain, kept = [], 0
+    for start, end in spans:
+        plain += [text[kept:start], " "]
+        kept = end
+    plain.append(text[kept:])
     sentences = [
         sentence
-        for part in [QUOTED.sub(" ", text or ""), *quoted]
+        for part in ["".join(plain), *quoted]
         for sentence in SENTENCE.split(part)
         if sentence.strip()
     ]
@@ -1457,7 +1607,7 @@ def acted_pulls(text: str, title: str = "") -> list[str]:
         found += [
             key
             for match in mentions
-            if not ONLY_MENTIONED.search(sentence[: match.start()])
+            if not only_mentioned(sentence, match.start())
             for key in named_pulls(match.group(0))
         ]
     return list(dict.fromkeys(found))
@@ -2947,6 +3097,7 @@ class Tools:
         `quoted` the owner's message): its questions about the conversation the message names
         are no longer open. Not by any other message: the Router forwards it Slack events too,
         which answer nothing."""
+        text = heuristic_view(text)
         if not (quoted or OWNER_ANSWER.search(text)):
             return
         for question in self.runtime.asks.session_questions(session_id):
