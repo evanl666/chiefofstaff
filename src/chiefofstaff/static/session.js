@@ -539,6 +539,16 @@ export function setLayout(home) {
   $("#timeline").hidden = false;
   if (home) showHomeTab(state.homeTab);
 }
+// The chat shown, for a reload: never in the way of showing it. This browser's storage full or
+// off (a few boxes of 200,000 characters fill it), the page threw here and neither the chat nor
+// its box showed; what the owner then typed went into no box. A reload shows the chat last kept.
+export function keepSelected(sessionId) {
+  try {
+    localStorage.setItem("cos.selected", sessionId);
+  } catch {
+    // (box.js says it of what the owner writes.)
+  }
+}
 // `task`: the conversation opens at that task's latest report (or what it was given), not at
 // its end: the worker may have gone on to other work since. `instead`: see noteView.
 export async function select(sessionId, { task = "", instead = "" } = {}) {
@@ -576,7 +586,7 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
     }
   }
   state.selected = sessionId;
-  localStorage.setItem("cos.selected", sessionId);
+  keepSelected(sessionId);
   noteView(instead);
   // The view left first (a team page clears its To line there), then this one's box: drawn the
   // other way round, a team page wiped Home's chip and its pick stayed, unseen (live 0.1.68 RC).

@@ -22860,6 +22860,49 @@ async def round_box_long_send_near_full(runtime, browser, failures: list[str]):
         "mid-send leaves it Not confirmed, put back whole (Home, a team)")  # fmt: skip
 
 
+async def round_box_full_storage_views(runtime, browser, failures: list[str]):
+    """0.1.73: a few boxes of 200,000 characters (0.1.72) fill this browser's storage, and box.js
+    keeps what the browser won't in the page, said once. Full to the brim (what the owner typed
+    filled it), a worker's chat clicked stayed unopened, Home on screen: the page threw keeping
+    which chat it shows for a reload (QuotaExceededError on cos.selected), so neither that chat
+    nor its box ever showed. It opens now, its box with it, and Home's words, kept in the page
+    only, are there whole back on Home."""
+    worker = await fresh_started(runtime, "Full storage chat")
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    await page.evaluate(FILL_STORAGE)
+    text = long_paste(200_000, first=110_000)
+    await paste(page, box, text)
+    await expect(page.locator(".toast", has_text="can't keep what you write")).to_have_count(1)
+    await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+    await page.wait_for_timeout(500)
+    seen = {"opened": await page.locator("#session-title").inner_text()}
+    await box.fill("For the worker, while full")
+    await page.locator("button.home-item").click()
+    await page.wait_for_timeout(500)
+    seen["Home again"] = await page.locator(".home-item.selected").count() == 1
+    seen["Home's words"] = await box.input_value() == text
+    await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+    await page.wait_for_timeout(500)
+    seen["the worker's words"] = await box.input_value()
+    seen["errors"] = errors
+    want = {
+        "opened": "Full storage chat",
+        "Home again": True,
+        "Home's words": True,
+        "the worker's words": "For the worker, while full",
+        "errors": [],
+    }
+    assert seen == want, unlike(seen, want)
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("storage full to the brim: a chat clicked opens, its box with it; each box's words stay in "
+        "the page (200,000 on Home)")  # fmt: skip
+
+
 async def round_box_lost_agent(runtime, browser, failures: list[str]):
     """QA R3-LOST-AGENT: a message On Codex refused came back without its agent. It keeps it now:
     Not sent "On Codex", and Put back brings the agent back with the words."""
@@ -23679,6 +23722,7 @@ BOX_ROUNDS = (
     round_box_k8_link, round_box_team_to, round_box_closed_worker, round_box_refused_closed,
     round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
     round_box_long_send_near_full,
+    round_box_full_storage_views,
     round_box_lost_agent, round_box_migration,
     round_box_agent_popover,
     round_box_image_again,

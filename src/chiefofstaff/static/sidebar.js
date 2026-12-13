@@ -4,7 +4,7 @@ import { autopilotStatus } from "./autopilot.js";
 import { $, api, el, toast, withoutBidi } from "./dom.js";
 import { ago, clock, plural, shortPath, since, span } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, forkOrigin, HOME, loadState, noteView, otherItem, othersOn, otherStatus, ownChange, routerId, sessions, state, workerTitle } from "./state.js";
-import { IN_TERMINAL, readOnlyTimeline, scrollToBottom, select, setComposer, setLayout, showDraft } from "./session.js";
+import { IN_TERMINAL, keepSelected, readOnlyTimeline, scrollToBottom, select, setComposer, setLayout, showDraft } from "./session.js";
 import { homeItem, needsCount, WORKER_STATES, workerStates } from "./inbox.js";
 import { closeMentions } from "./mention.js";
 import { openSettings, watchGaps } from "./settings.js";
@@ -480,7 +480,7 @@ export function showExternal(item) {
   closeMentions();
   state.selected = item.id;
   // With the setting on, a reload shows it again (found by its id when it is in neither list).
-  if (othersOn()) localStorage.setItem("cos.selected", item.id);
+  if (othersOn()) keepSelected(item.id);
   noteView();
   // Its box under its own id: the worker it becomes when continued here keeps it (REVIEW-2 B6).
   setLayout(false);
