@@ -21,6 +21,7 @@ from conftest import (
     call_tool,
     env,
     long_paste,
+    router_excerpt,
     said,
     settle,
 )
@@ -1048,7 +1049,7 @@ def test_200000_characters_the_owner_writes_reach_each_session_whole(app_client)
 
     text = next(pastes)
     stored = post(f"/api/sessions/{router}/messages", text=text)
-    assert stored["text"] == text and text in got(router)
+    assert stored["text"] == text and router_excerpt(text, stored["meta"]["ref"]) in got(router)
     app_client.portal.call(request)
     scout = spawn("Rotate the API token")
     worker, task = scout["session_id"], scout["task_id"]

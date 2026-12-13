@@ -192,10 +192,9 @@ Chief](docs/reference.md#sign-ins-the-page-and-send-to-chief).
 - **Who:** it opens only when the data directory and every folder above it are writable by you
   (or root) alone; each connection's user id is checked before anything is read, and the
   command checks that the process answering runs as you before it sends.
-- **What:** two routes (send, and a version check), at most about 2.4 MB a request (a note and a
-  text of 200,000 characters each), 10 items a minute and 300 a day. Nothing there reads your
-  work, answers a card, approves, merges or changes a setting: an item can at most start work, as
-  a message on Home can.
+- **What:** two routes (send, and a version check), at most 64 KB a request, 10 items a minute
+  and 300 a day. Nothing there reads your work, answers a card, approves, merges or changes a
+  setting: an item can at most start work, as a message on Home can.
 - **As what:** your note is wrapped as yours; a link, its title and text as untrusted. The
   Router treats both as delegated and confirms risky requests with you.
 - **Limits:** programs running as you (unsandboxed workers included) can use the socket, as they

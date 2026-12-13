@@ -3552,7 +3552,10 @@ class TaskActions:
                     if was
                     else f"{who} cancelled task {task_id} “{task['title']}”."
                 )
-                told += f" Reason: {reason.strip()}" if reason.strip() else ""
+                # Theirs for the Router to read (the worker is told only to stop): a long one,
+                # its start and end.
+                read = self.runtime.router_reads(reason.strip())
+                told += f" Reason: {read}" if read else ""
                 told += (
                     " Do not start that work again (in this worker or another) unless the owner "
                     "asks for it."
@@ -3608,7 +3611,8 @@ class TaskActions:
             else:
                 who = "The owner" if by == "you" else by[:1].upper() + by[1:]
                 note = f"{who} cancelled it. {told}"
-                note += f" Reason: {reason.strip()}" if reason.strip() else ""
+                read = self.runtime.router_reads(reason.strip())  # (Its start and end, long.)
+                note += f" Reason: {read}" if read else ""
                 self.delivery.hold(
                     router,
                     wrap("system", "cancelled", note, task=task["id"], title=task["title"]),

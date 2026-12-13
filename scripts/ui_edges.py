@@ -36,6 +36,7 @@ from conftest import (  # noqa: E402
     FakeTokens,
     call_tool,
     long_paste,
+    router_excerpt,
     settle,
 )
 
@@ -20771,8 +20772,9 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
 
 async def round_long_messages(runtime, browser, failures: list[str]):
     """0.1.72, the owner's (“现在home 里面的chat box 最多只能放20k个 character”): 150,000
-    characters pasted on Home and in a worker's chat go whole; each timeline draws only their
-    start, folded (Show all, Show less, by the keyboard too). The count shows only from 90% of
+    characters pasted on Home and in a worker's chat are kept whole, a worker gets them whole
+    and the Router reads only their start and end (L-2); each timeline draws only their start,
+    folded (Show all, Show less, by the keyboard too). The count shows only from 90% of
     200,000; past it, the box refuses with the limit in words and keeps the text."""
     store = runtime.store
     router = store.get("router_id")
@@ -20803,7 +20805,13 @@ async def round_long_messages(runtime, browser, failures: list[str]):
         sent = time.monotonic() - started
         stored = [m for m in store.messages(chat) if m["kind"] == "owner"][-1]
         assert stored["text"] == text, "stored whole"
-        assert text in runtime.backend.sessions[runtime.copilot_id(chat)].sent[-1], "sent whole"
+        read = runtime.backend.sessions[runtime.copilot_id(chat)].sent[-1]
+        if chat == router:
+            # The Router reads its start and end (L-2: each later turn would pay for it whole),
+            # and hands it on by its ref; a worker's chat gets it whole.
+            assert router_excerpt(text, stored["meta"]["ref"]) in read and text not in read
+        else:
+            assert text in read, "sent whole"
         shown = mine.locator(".text")
         await expect(shown).to_have_class("text folded")
         drawn = await shown.evaluate("(node) => node.textContent")
@@ -20824,9 +20832,10 @@ async def round_long_messages(runtime, browser, failures: list[str]):
         await expect(shown).to_have_class("text folded")
         assert await shown.evaluate("(node) => node.textContent") == drawn
         assert filled < 5 and sent < 10 and drawing < 3, (filled, sent, drawing)
-        log(f"150,000 characters in {'Home' if chat == router else 'a worker'}'s chat: sent "
-            f"whole in {sent:.1f} s, drawn folded ({len(drawn)} characters), whole on Show all "
-            f"in {drawing:.2f} s")  # fmt: skip
+        log(f"150,000 characters in {'Home' if chat == router else 'a worker'}'s chat: "
+            f"{'the Router read its start and end' if chat == router else 'sent whole'} in "
+            f"{sent:.1f} s, drawn folded ({len(drawn)} characters), whole on Show all in "
+            f"{drawing:.2f} s")  # fmt: skip
 
     # The count: only from 90%, a key typed there is no slower; past the limit, the box refuses
     # in words and keeps the text.

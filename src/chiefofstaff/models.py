@@ -26,7 +26,7 @@ from pydantic import (
 )
 
 from .envelope import visible
-from .limits import MAX_OWNER_TEXT
+from .limits import MAX_OWNER_TEXT, ROUTER_WHOLE
 
 # owner/repo, also from its github.com address (https://github.com/acme/app, git@github.com:…).
 GITHUB_URL = re.compile(
@@ -946,12 +946,13 @@ class SentItem(StrictModel):
     along (capture). A note or a capture is required."""
 
     item: str = Field(pattern=r"^[0-9a-f]{32}$")
-    note: str = Field(default="", max_length=MAX_OWNER_TEXT)
+    # The Router reads an item whole (no ref to pass it on by): what it reads whole, at most.
+    note: str = Field(default="", max_length=ROUTER_WHOLE)
     url: Annotated[str, AfterValidator(sent_link)] = Field(default="", max_length=2048)
     title: Annotated[str, AfterValidator(lambda title: visible(" ".join(title.split())))] = Field(
         default="", max_length=300
     )
-    text: str = Field(default="", max_length=MAX_OWNER_TEXT)
+    text: str = Field(default="", max_length=ROUTER_WHOLE)
 
     @model_validator(mode="after")
     def something(self) -> "SentItem":

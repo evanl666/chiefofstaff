@@ -123,6 +123,7 @@ from .habits import Habits
 from .handled import Handled
 from .learning import Learning
 from .ledger import Ledger
+from .limits import ROUTER_ENDS, ROUTER_WHOLE
 from .models import AS_SAVED, Attachment, SentItem, Settings
 from .notify import mac_notification
 from .others import Others
@@ -12365,7 +12366,9 @@ class Runtime:
         if row["role"] == ROUTER:
             # The Router hands this message on as {owner:<ref>} instead of copying it.
             meta["ref"] = "o" + uuid4().hex[:6]
-            prompt = wrap("owner", "message", text, ref=meta["ref"], reply_in=spoken)
+            # A long one, its start and end (the worker it goes to gets it whole by its ref).
+            read = self.router_reads(text, meta["ref"])
+            prompt = wrap("owner", "message", read, ref=meta["ref"], reply_in=spoken)
             notes += [
                 self.projects_note(),
                 self.toolset.related_hint(text),
@@ -12673,6 +12676,21 @@ class Runtime:
         if len(text) <= TOLD_ROUTER:
             return text
         return f"{text[:TOLD_ROUTER]}\n[… {len(text) - TOLD_ROUTER:,} more characters, sent whole]"
+
+    @staticmethod
+    def router_reads(text: str, ref: str = "") -> str:
+        """The owner's words the Router reads in full (a message of theirs to it, a reason they
+        gave it), as it reads them: whole up to ROUTER_WHOLE characters; past that, their first
+        and last ROUTER_ENDS, and between them how many it is not shown and, for a message
+        (`ref`), how to hand it on whole. Its later turns pay for this only (L-2)."""
+        if len(text) <= ROUTER_WHOLE:
+            return text
+        kept = f", kept whole: to act on this message, give it to a worker as {{owner:{ref}}}"
+        return (
+            f"{text[:ROUTER_ENDS]}\n[… {len(text) - 2 * ROUTER_ENDS:,} characters in the middle "
+            f"not shown to you{kept if ref else ''}; don't guess what the middle says]\n"
+            f"{text[-ROUTER_ENDS:]}"
+        )
 
     def usage(self, since: float, until: float) -> dict:
         """What was spent in a range. A worker's session by the name it has everywhere, with

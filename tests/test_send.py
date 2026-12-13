@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 
 import pytest
-from conftest import Harness, long_paste, settle
+from conftest import Harness, settle
 from pydantic import ValidationError
 from test_ui_text import run_js
 
@@ -52,7 +52,7 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # tells the Router what to do is no worker's task whole, its part written out): while Send to
 # Chief is off it must not change by a byte. (Change it here only with a deliberate change to
 # the Router's prompt.)
-ROUTER_PROMPT = (31037, "5b2f8642d4295fc595530d32f31a3a420e3415a88927af2d4a6124284c50b74c")
+ROUTER_PROMPT = (31347, "9a802df322d1f6c1f406cc7a2f783e601c1043b83a431fb61ad849b36d65e38b")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
@@ -291,8 +291,8 @@ def test_an_item_takes_a_note_or_a_capture_within_its_limits():
     assert item(note="  fix it  ").note == "fix it"
     assert item(title="Login\u200b times\nout\x07 ").title == "Login times out"
     for fields in (
-        {"note": "x" * 200_001},
-        {"text": "x" * 200_001},
+        {"note": "x" * 20001},
+        {"text": "x" * 20001},
         {"title": "x" * 301},
         {"url": "https://example.com/" + "x" * 2030},
         {},
@@ -305,7 +305,7 @@ def test_an_item_takes_a_note_or_a_capture_within_its_limits():
             SentItem.model_validate({"item": ITEM, **fields})
     with pytest.raises(ValidationError):
         SentItem.model_validate({"note": "hi"})  # Its id is the client's, always.
-    assert item(note="x" * 200_000, text="y" * 200_000, title="z" * 300)
+    assert item(note="x" * 20000, text="y" * 20000, title="z" * 300)
 
 
 def test_only_web_links_and_a_link_to_this_computer_loses_its_query_and_fragment():
@@ -835,7 +835,7 @@ async def test_a_request_with_an_origin_is_refused(chief):
     assert status(answer) == 403 and taken(chief) == []
 
 
-async def test_two_routes_one_request_of_a_bounded_size_read_within_5_s(chief, monkeypatch):
+async def test_two_routes_one_request_at_most_64_kb_read_within_5_s(chief, monkeypatch):
     path = chief.store.directory / "send" / "socket"
     body = {"item": ITEM, "note": "hi"}
 
@@ -847,7 +847,7 @@ async def test_two_routes_one_request_of_a_bounded_size_read_within_5_s(chief, m
     assert status(await ask(request(body, route="/v1/state"))) == 404
     assert status(await ask(request(body, route="/api/state", method="GET"))) == 404
     assert status(await ask(request(body, method="GET"))) == 405
-    assert status(await ask(request({**body, "text": "x" * send.MAX_REQUEST}))) == 413
+    assert status(await ask(request({**body, "text": "x" * 70000}))) == 413
     assert status(await ask(b"not http\r\n\r\n")) == 400
     assert status(await ask(request({"item": ITEM}))) == 400
     assert (
@@ -871,7 +871,7 @@ async def test_two_routes_one_request_of_a_bounded_size_read_within_5_s(chief, m
 async def test_the_command_says_what_became_of_it_and_exits_so(chief, capsys, monkeypatch):
     assert await command(chief, "fix", "the", "flaky", "login", "test") == send.SENT
     assert capsys.readouterr().out == "Sent to Chief of Staff.\n"
-    for arguments in ([], ["--url", "ftp://x"], ["--item", "nope", "hi"], ["x" * 200_001]):
+    for arguments in ([], ["--url", "ftp://x"], ["--item", "nope", "hi"], ["x" * 20001]):
         with pytest.raises(SystemExit) as exited:
             await command(chief, *arguments)
         assert exited.value.code == send.USAGE, arguments
@@ -903,35 +903,18 @@ async def test_the_command_says_what_became_of_it_and_exits_so(chief, capsys, mo
     )
 
 
-async def test_a_note_and_a_text_of_200000_characters_go_whole(chief, capsys):
-    """0.1.72: what one item holds is what Home's box holds, 200,000 characters (0.1.71: 20,000,
-    a text cut to what 64 KB held), each of them four bytes or more as the request writes it."""
-    note = long_paste()
-    assert await command(chief, note) == send.SENT
-    assert capsys.readouterr().err == ""
-    assert note in chief.store.messages(chief.router_id)[-1]["meta"]["prompt"]
-    whole = chief.store.directory.parent / "whole.txt"
-    whole.write_text("😀" * 200_000)
-    assert await command(chief, "--text-from", str(whole), "--title", "t" * 400) == send.SENT
-    assert capsys.readouterr().err == "", "nothing cut"
-    prompt_sent = chief.store.messages(chief.router_id)[-1]["meta"]["prompt"]
-    assert "😀" * 200_000 in prompt_sent and "t" * 299 + "…" in prompt_sent
-    with pytest.raises(SystemExit) as exited:
-        await command(chief, note + "!")
-    assert exited.value.code == send.USAGE
-    assert "the note is longer than 200,000 characters" in capsys.readouterr().err
-
-
 async def test_text_from_a_file_or_standard_input_cut_to_what_one_item_holds(
     chief, capsys, monkeypatch
 ):
     long = chief.store.directory.parent / "long.txt"
-    long.write_text("😀" * 200_001)
-    assert await command(chief, "--text-from", str(long)) == send.SENT
+    long.write_text("😀" * 25000)
+    assert await command(chief, "--text-from", str(long), "--title", "t" * 400) == send.SENT
     cut = capsys.readouterr().err
-    assert cut == "The text was cut to its first 200,000 characters: one item holds no more.\n"
+    assert cut.startswith("The text was cut to its first ") and "one item holds no more" in cut
+    kept = int(cut.split("first ")[1].split(" ")[0].replace(",", ""))
+    assert 15000 < kept < 20000
     prompt_sent = chief.store.messages(chief.router_id)[-1]["meta"]["prompt"]
-    assert "😀" * 200_000 in prompt_sent and "😀" * 200_001 not in prompt_sent
+    assert "😀" * kept in prompt_sent and "t" * 299 + "…" in prompt_sent
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"copied words\n")))
     assert await command(chief, "--text-from", "-") == send.SENT
     assert "copied words" in chief.store.messages(chief.router_id)[-1]["meta"]["prompt"]

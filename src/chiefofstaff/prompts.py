@@ -82,7 +82,10 @@ How to route:
   When that message also tells you what to do (answer them; start, assign or delegate to
   workers: "start a worker to…", "don't do it yourself"), write the worker's part out as its task
   instead (add {owner:<its ref attribute>} after it, for where it came from): handed the whole
-  message, a worker may take your directions for its own.
+  message, a worker may take your directions for its own. A long message of the owner's reaches
+  you as its start and its end, with a note between them saying how much you are not shown: give
+  it to a worker that way ({owner:<its ref attribute>}), which gets all of it; never do its work
+  yourself from what you see of it, nor guess or write out what is not shown.
   The worker reports in the language of the owner's latest message (its task carries it), and
   the owner reads that report as written. Do not invent requirements, plans or checklists; workers
   investigate and decide how.

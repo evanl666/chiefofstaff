@@ -70,6 +70,17 @@ def long_paste(length: int = 200_000, first: int = 0) -> str:
     return "".join(lines)[: length - 1] + "."
 
 
+def router_excerpt(text: str, ref: str = "") -> str:
+    """What the Router reads of the owner's words past 20,000 characters (L-2): their first and
+    last 2,000, between them how many it is not shown and, for a message (`ref`), how to hand it
+    on whole."""
+    kept = f", kept whole: to act on this message, give it to a worker as {{owner:{ref}}}"
+    return (
+        f"{text[:2000]}\n[… {len(text) - 4000:,} characters in the middle not shown to you"
+        f"{kept if ref else ''}; don't guess what the middle says]\n{text[-2000:]}"
+    )
+
+
 # The real-bash oracles (tests/policy_oracle.py, tests/checkout_oracle.py) run thousands of
 # command lines, SPAWN_THREADS at a time, each in bash (on macOS, in sandbox-exec), and check each
 # in Python: their time is how fast a runner starts processes that many at a time (its cores as

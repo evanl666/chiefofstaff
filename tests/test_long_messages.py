@@ -1,15 +1,16 @@
 """0.1.72, the owner's (“现在home 里面的chat box 最多只能放20k个 character”, very inflexible):
 what they write may hold 200,000 characters (limits.MAX_OWNER_TEXT). Sent from their page, it
 reaches its agent whole, to the character, also as the Router passes it on by its ref
-({owner:<ref>}) instead of copying it; an agent that can't take that much says why where the
-owner looks, and nothing is cut."""
+({owner:<ref>}) instead of copying it; the Router itself reads only the start and the end of a
+message past 20,000 characters (limits.ROUTER_WHOLE). An agent that can't take that much says
+why where the owner looks, and nothing is cut."""
 
 import asyncio
 import json
 import sys
 
 import pytest
-from conftest import call_tool, long_paste, owner_framed
+from conftest import call_tool, long_paste, owner_framed, router_excerpt
 from copilot.tools import ToolInvocation
 from test_agent_picker import given, logging_agents, started
 from test_agent_picker import until as waited
@@ -52,14 +53,17 @@ def spawned(http, **arguments) -> str:
 
 
 def test_home_passes_a_long_paste_to_its_workers_by_its_ref_whole(app_client):
-    """Home's 200,000 characters reach the Router, and each worker it hands them to by their ref
-    (a new worker's task, a message to one at work), framed as said, never retyped."""
+    """Home's 200,000 characters reach the Router as their start and end, and each worker it
+    hands them to by their ref (a new worker's task, a message to one at work) whole, framed as
+    said, never retyped."""
     sign_in(app_client)
     runtime = app_client.app.state.runtime
     router = runtime.router_id()
     long, later = long_paste(), long_paste(first=7000)
     told = sent(app_client, f"/api/sessions/{router}/messages", long)
-    assert told["text"] == long and long in app_client.fake.sessions[router].sent[-1]
+    assert told["text"] == long
+    read = app_client.fake.sessions[router].sent[-1]
+    assert router_excerpt(long, told["meta"]["ref"]) in read and long not in read
     ref = f"{{owner:{told['meta']['ref']}}}"
     worker = spawned(app_client, title="Find the failing step", instructions=f"Find it: {ref}")
     copilot = runtime.store.get(f"copilot:{worker}") or worker
@@ -70,6 +74,62 @@ def test_home_passes_a_long_paste_to_its_workers_by_its_ref_whole(app_client):
         lambda: call_tool(runtime, "message_session", router, session_id=worker, text=ref)
     )
     assert owner_framed(app_client.fake.sessions[copilot].sent[-1]) == [later]
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        (long_paste(20_000), ""),
+        (long_paste(20_001), "16,001"),
+        (("日志😀" * 6667)[:20_001], "16,001"),
+        (long_paste(), "196,000"),
+    ],
+    ids=["20000", "20001", "multibyte-20001", "200000"],
+)
+def test_the_router_reads_a_long_message_as_its_start_and_end_and_hands_it_on_whole(
+    app_client, text, hidden
+):
+    """L-2 (0.1.72's live Copilot lane): the Router read a 150,000-character paste whole, and
+    each later turn of its paid for it again once Copilot's cache had expired (~34 credits a
+    turn). It reads up to 20,000 characters of the owner's whole; past that, the first and last
+    2,000, how many it is not shown, and the ref that hands the message on whole. Characters as
+    the owner's limit counts them (Chinese, emoji); the owner's copy and the worker's are whole."""
+    sign_in(app_client)
+    runtime = app_client.app.state.runtime
+    router = runtime.router_id()
+    told = sent(app_client, f"/api/sessions/{router}/messages", text)
+    ref = told["meta"]["ref"]
+    (stored,) = [m for m in runtime.store.messages(router) if m["id"] == told["id"]]
+    assert told["text"] == stored["text"] == text, "the owner's copy, whole"
+    read = app_client.fake.sessions[router].raw_sent[-1]  # (With its envelope's ref.)
+    assert f'<message from="owner" type="message" ref="{ref}"' in read
+    if not hidden:
+        assert text in read and "not shown to you" not in read
+    else:
+        assert f"[… {hidden} characters in the middle not shown to you, kept whole" in read
+        assert router_excerpt(text, ref) in read and text not in read
+    worker = spawned(app_client, title="Read the paste", instructions=f"Read it: {{owner:{ref}}}")
+    copilot = runtime.store.get(f"copilot:{worker}") or worker
+    assert owner_framed(app_client.fake.sessions[copilot].sent[-1]) == [text], "byte-exact"
+
+
+def test_the_router_reads_a_long_reason_for_a_cancel_as_its_start_and_end(app_client):
+    """The owner's reason for cancelling a task is the Router's to read (its worker is told only
+    to stop): past 20,000 characters, as a message of theirs, its start and its end."""
+    sign_in(app_client)
+    runtime = app_client.app.state.runtime
+    router = runtime.router_id()
+    worker = spawned(app_client, title="Tidy the logs", instructions="Tidy the logs")
+    task = runtime.tasks.for_session(worker)[-1]["id"]
+    reason = long_paste(30_000)
+    answer = app_client.post(f"/api/tasks/{task}/cancel", json={"text": reason}, headers=ORIGIN)
+    assert answer.status_code == 200, answer.text[:300]
+    (note,) = [
+        prompt
+        for message in runtime.store.messages(router)
+        if 'type="cancelled"' in (prompt := message["meta"].get("prompt", ""))
+    ]
+    assert f"Reason: {router_excerpt(reason)}" in note and reason not in note
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")

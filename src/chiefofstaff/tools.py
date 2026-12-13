@@ -144,7 +144,8 @@ class SpawnWorker(BaseModel):
     instructions: str = Field(
         description="The task in the owner's words, plus the context the worker needs. "
         f"{OWNER_WORDS} stands for the owner's message with that ref attribute, exactly as "
-        "written: use it instead of copying the message (add context before or after it). When "
+        "written: use it instead of copying the message (add context before or after it); a long "
+        "one you were shown only the start and end of goes whole this way. When "
         "that message also tells you what to do (answer them, start or delegate to workers), "
         "write the worker's part out instead, with the ref after it"
     )
@@ -455,7 +456,8 @@ class MessageSession(BaseModel):
     )
     text: str = Field(
         description=f"The message for that session. {OWNER_WORDS} stands for the owner's message "
-        "with that ref attribute, exactly as written. When that message also tells you what to "
+        "with that ref attribute, exactly as written (a long one you were shown only the start "
+        "and end of goes whole this way). When that message also tells you what to "
         "do (answer them, start or delegate to workers), write a worker's part out instead, with "
         "the ref after it"
     )

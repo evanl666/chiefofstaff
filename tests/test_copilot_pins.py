@@ -328,15 +328,15 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # 0.1.69 (live 0.1.68, Codex 0.174.0): an owner's message that also tells the Router what
     # to do is no worker's task whole: its part written out.
     "router with Slack, created": (
-        33375,
-        "d9208d19d8f286af3321397d81ce5678bdaca56f45b1d6e8247f02d73b0a0a9b",
+        33688,
+        "7a1ec844edfd19b5ecf8e9976c178ac8463a5dcd605b0b0aec98555edd2c0d61",
     ),
     "router with Slack, resumed": (
-        33339,
-        "30e31e39921fee789da088f25dad4ed3a47c33ba84d3e464d02e5d866e86caef",
+        33652,
+        "cbf93abac0c62956e9fc7a2523eabe4bd77372e1fac434e5564c004d6cbba7c2",
     ),
-    "router, created": (33375, "62fa889788be998e5a57d395e6dd2e9fc71bf1a0cc82a55bb4d9018ade6c681d"),
-    "router, resumed": (33339, "b572d28dcc1f58e93d92e36c5dc270e16e93e2bf3b5e8ebe6c3fe68fc8fe074a"),
+    "router, created": (33688, "3839593ad2da2edba0d861a0c0e26d1e7963eb23d798e318f791efa8735270df"),
+    "router, resumed": (33652, "26edb3c8e283286cca58e3c1d8f3b573d7538755fc99fb6807bcca17a0204b21"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
@@ -426,7 +426,7 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "find_sessions": (700, "7818ee46d8cd971b3b7d05afe1ce7f1c53dd73444c9c421924337ab09406e8f5"),
     "follow_thread": (622, "6ff7fbb6dd8bcea55d7cd7a0b529f9ffc63659a71f2bd64809750072d192778d"),
     "list_sessions": (387, "1a7cd32acbf4370d535391cf0fcc777f7cb70dc682395dc77ff675e1e994e939"),
-    "message_session": (4842, "e128b41e71b630bb157e77fdeac3152e1f159dc2dd49e965184cb23248874c1e"),
+    "message_session": (4916, "00aef08d0df88bc964fb278275469b698f923de8d15f2327e3b4895e16369891"),
     "notify_owner": (932, "226014f3937727081727ba9cc2e3f7159b4a863bbef8e7133aabfac71e9b4801"),
     "propose_answer": (2322, "65b62b6ed4da9d400f84c4b631a2cff2875afa9111ca5e2e448e946ac2a5a406"),
     "propose_checks": (1633, "bc0fff0cc551ca97236f4c657864d62089afac9a23654017ed11cb143f2fb153"),
@@ -463,7 +463,7 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     ),
     # Its Slack ack goes out immediately only in the owner's own thread. 0.1.66 (live QA B1):
     # in_place only at the owner's word; confirm_in_place has them confirm it on a card.
-    "spawn_worker": (7684, "b0ac352b605a68b57e447fadcd0e9f18b4536b97ff8beb45e1ab22a85a0a953a"),
+    "spawn_worker": (7757, "b9fb10f0d051b2a9602a856a2840e73e5cd10a1e0eb7e5048fa8fe29f99a6eeb"),
     "split_task": (752, "6501cb51d7f895cb168b16561e04a5a95f226d8eef72f6efe38ab3113a89233d"),
     "stop_following": (1066, "dc8a7dfa8d265d7c10a47e6ccc054bb3a490074a3dcff0e3ce206c39baa51987"),
     "stop_worker": (697, "f0f6bbf65ce2804ce4434cbff704516cc9feb28227982e9289ff3afe66320d9f"),

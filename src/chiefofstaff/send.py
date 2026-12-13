@@ -21,18 +21,18 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .limits import MAX_OWNER_TEXT
+from .limits import ROUTER_WHOLE
 
 FOLDER, NAME = "send", "socket"
 # A Unix socket's path is at most 104 bytes on macOS with its closing NUL (103 without), 108 on
 # Linux.
 MAX_PATH = 103 if sys.platform == "darwin" else 108
 # An item's limits (Chief checks them too: models.SentItem), and a request's: what is sent fits
-# in it with room for its head, a note and a text of MAX_TEXT characters each whatever they are
-# (JSON writes a character as six bytes at most: a control character as \u0000).
-MAX_NOTE = MAX_TEXT = MAX_OWNER_TEXT
+# in it with room for its head. The Router reads an item whole: no more than it reads whole of
+# the owner's words (limits.ROUTER_WHOLE).
+MAX_NOTE = MAX_TEXT = ROUTER_WHOLE
 MAX_URL, MAX_TITLE = 2048, 300
-MAX_REQUEST = 6 * (MAX_NOTE + MAX_TEXT) + 64 * 1024
+MAX_REQUEST = 64 * 1024
 MAX_BODY = MAX_REQUEST - 1024
 # Its answer after the request was written, and the tries after the first that went unanswered.
 TIMEOUT = 10.0
@@ -323,8 +323,8 @@ def encoded(body: dict) -> bytes:
 
 
 def fitted(body: dict) -> dict:
-    """The item as it fits in a request: its text cut where it does not (none of MAX_TEXT
-    characters is: a guard, should the request's limit be lowered)."""
+    """The item as it fits in a request: its text cut where it does not (20,000 characters of
+    some scripts are more than a request holds)."""
     text = body.get("text", "")
     while text and (over := len(encoded(body)) - MAX_BODY) > 0:
         size = len(encoded({"text": text})) / len(text)  # Bytes a character, as encoded.
