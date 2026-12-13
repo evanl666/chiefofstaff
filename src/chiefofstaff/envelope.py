@@ -13,7 +13,7 @@ a worker, a Slack message or a web page cannot pretend to be the owner or the Ro
 import re
 import unicodedata
 
-from .limits import heuristic_view
+from .limits import HEURISTIC_SEAM, heuristic_parts
 
 # "<message" or "</message" anywhere in a body, however it is spaced or cased. Its spaces taken
 # once (possessive): "<" before 200,000 spaces, read again for each way to split them between the
@@ -107,9 +107,9 @@ def language(text: str) -> str:
     English ("" for "progress?", "LGTM" or a language it cannot tell). Chinese with English
     terms in it ("帮我 review 一下这个 PR") is Chinese; English naming a colleague ("reply to
     张伟") is English."""
-    # A long one's start and end (heuristic_view): where its words to the reader are, around
-    # what they pasted.
-    prose = NOT_PROSE.sub(" ", heuristic_view(text or ""))
+    # A long one's start and end, each on its own (heuristic_parts: a code block its start opens
+    # is not closed by its end's): where its words to the reader are, around what they pasted.
+    prose = HEURISTIC_SEAM.join(NOT_PROSE.sub(" ", part) for part in heuristic_parts(text or ""))
     words = [word.lower() for word in LATIN_WORD.findall(prose)]
     common = sum(word in ENGLISH_WORDS for word in words)
     english = common >= 2 or (common == 1 and len(words) >= 4)

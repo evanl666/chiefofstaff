@@ -21,7 +21,7 @@ from . import agents, caches, catalog, machine
 from .backend import COPILOT_AGENT, ProcessesUnreadError, running_detached, stop_background
 from .envelope import clean_title, owner_text, sendable, sender, short, wrap
 from .events import PLUMBING_TOOLS, describe_tool
-from .limits import heuristic_view
+from .limits import heuristic_parts, heuristic_view
 from .provenance import LEFT_OUT, NEVER_OWNERS, managed, whose
 from .roles import ROUTER, WORKER
 from .settings_guard import SettingsChangedError
@@ -70,6 +70,13 @@ WAITS = re.compile(
     r"|在等|等待|等着|等候|等\s*[A-Za-z“\"「(\uff08]",
     re.IGNORECASE,
 )
+
+
+def says_it_waits(text: str) -> bool:
+    """Whether a worker's words say it waits (WAITS): of long ones, their start's or end's, each
+    on its own (heuristic_parts: words between a "once" ending the start and an "is" starting the
+    end are no phrase)."""
+    return any(WAITS.search(part) for part in heuristic_parts(text or ""))
 
 
 def waited_for(text: str) -> str:
@@ -532,7 +539,7 @@ class Workers:
         # Waiting for something (an answer it asked for, a card, a thread or PR it follows):
         # its last words say what it waits for, not its result. Then it reports itself.
         waiting = bool(
-            WAITS.search(heuristic_view(answer))
+            says_it_waits(answer)
             or self.runtime.asks.open_questions(session_id)
             or self.store.follows(session_id)
             or any(d["session_id"] == session_id for d in self.store.drafts("pending"))
@@ -658,7 +665,7 @@ class Workers:
         if asked["kind"] == "router" and asked["meta"].get("task_id") in {task["id"], None}:
             given.append(asked["text"] or "")
         for text in given:
-            if WAITS.search(heuristic_view(text)) and (named := peers.waiting_on(session_id, text)):
+            if says_it_waits(text) and (named := peers.waiting_on(session_id, text)):
                 return named
         if (waits := waited_for(answer)) and (named := peers.named_partners(session_id, waits)):
             return named

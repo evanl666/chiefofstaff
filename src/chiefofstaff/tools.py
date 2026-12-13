@@ -38,7 +38,7 @@ from .forks import EVERY_WORKER_WAITS, Second
 from .habits import UpdateStyle
 from .learning import ProposeLessons
 from .ledger import embedded_ask, likeness, still_waits
-from .limits import HEURISTIC_ENDS, heuristic_view
+from .limits import HEURISTIC_ENDS, heuristic_parts, heuristic_view
 from .models import (
     MAX_DRAFT,
     DraftDecision,
@@ -1301,12 +1301,13 @@ FORBIDS = re.compile(
 
 def risky(text: str) -> re.Match | None:
     """A request that a worker merge, delete or force-push, or skip the owner's card: not one
-    that tells it not to. A long text by its start and end (heuristic_view); what a worker
-    runs is checked as it runs it (policy.py), wherever it was said."""
-    text = heuristic_view(text)
-    for found in RISKY.finditer(text):
-        if not FORBIDS.search(text[max(0, found.start() - 40) : found.start()]):
-            return found
+    that tells it not to. A long text by its start and end, each on its own (heuristic_parts:
+    a "do not" ending its start says nothing of what starts its end); what a worker runs is
+    checked as it runs it (policy.py), wherever it was said."""
+    for part in heuristic_parts(text):
+        for found in RISKY.finditer(part):
+            if not FORBIDS.search(part[max(0, found.start() - 40) : found.start()]):
+                return found
     return None
 
 
@@ -1399,15 +1400,23 @@ def same_conversation(asked: str, text: str) -> bool:
 
 def quotes(text: str, message: str) -> bool:
     """Whether a text quotes a message: five of its words in a row (all, when it has fewer),
-    its links aside. Long ones by their start and end (heuristic_view); the text's runs of five
-    words known at once, each of the message's looked up (each was looked for in all of the
-    text again)."""
-    words = re.findall(r"\w+", threads.LINK.sub(" ", heuristic_view(message)).lower())
-    said = re.findall(r"\w+", heuristic_view(text).lower())
-    size = min(5, len(words))
-    runs = {tuple(said[start : start + size]) for start in range(len(said) - size + 1)}
+    its links aside. Long ones by their start and end, each on its own (heuristic_parts: no
+    words in a row across them); the text's runs of five words known at once, each of the
+    message's looked up (each was looked for in all of the text again)."""
+    parts = [
+        re.findall(r"\w+", threads.LINK.sub(" ", part).lower()) for part in heuristic_parts(message)
+    ]
+    size = min(5, sum(map(len, parts)))
+    runs = {
+        tuple(said[start : start + size])
+        for part in heuristic_parts(text)
+        for said in [re.findall(r"\w+", part.lower())]
+        for start in range(len(said) - size + 1)
+    }
     return size > 0 and any(
-        tuple(words[start : start + size]) in runs for start in range(len(words) - size + 1)
+        tuple(words[start : start + size]) in runs
+        for words in parts
+        for start in range(len(words) - size + 1)
     )
 
 

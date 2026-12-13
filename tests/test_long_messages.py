@@ -10,7 +10,7 @@ import json
 import sys
 
 import pytest
-from conftest import FakeSession, call_tool, long_paste, owner_framed, router_excerpt
+from conftest import FakeSession, Harness, call_tool, long_paste, owner_framed, router_excerpt
 from copilot.tools import ToolInvocation
 from test_agent_picker import given, logging_agents, started
 from test_agent_picker import until as waited
@@ -19,7 +19,10 @@ from test_asks import spawn
 from test_progress import terminal_meta
 from test_web import ORIGIN, app_client, sign_in
 
-from chiefofstaff.models import DraftDecision
+from chiefofstaff import envelope, tools, workers
+from chiefofstaff.decisions import Decisions
+from chiefofstaff.limits import HEURISTIC_ENDS, MAX_OWNER_TEXT, heuristic_view
+from chiefofstaff.models import DraftDecision, Settings
 
 __all__ = ["app_client"]  # (The fixture, for these tests.)
 
@@ -306,3 +309,65 @@ async def test_a_long_message_to_a_session_continued_here_goes_to_it_whole(harne
     assert card["target"]["text"] == f"{text[:4000]}\n[… 1,000 more characters, sent whole]"
     await runtime.drafts.resolve(card["id"], DraftDecision(action="answer"))
     assert text in harness.session("old-1").sent[-1]
+
+
+FILL = "the build log line is fine here\n"
+
+
+def ends_apart(start_ends: str, end_starts: str, before: str = "", fill: str = FILL) -> str:
+    """The most the owner may write, its start (the first 10,000 characters a guess reads, with
+    `before` written first: what a message around it says) ending `start_ends` and its end (the
+    last 10,000) starting `end_starts`: words 180,000 characters apart."""
+    head = (fill * 400)[: HEURISTIC_ENDS - len(before) - len(start_ends)] + start_ends
+    head += (fill * 2)[: len(before)]
+    tail = end_starts + (fill * 400)[: HEURISTIC_ENDS - len(end_starts)]
+    return head + (fill * 7000)[: MAX_OWNER_TEXT - 2 * HEURISTIC_ENDS] + tail
+
+
+def test_no_guess_reads_a_phrase_across_a_long_texts_start_and_end():
+    """0.1.72 RC4 QA, R4-4: a guess from a text over 20,000 characters reads its first and last
+    10,000 (heuristic_view), and read them as one: "gh pr" ending the start and "merge" starting
+    the end, 180,000 characters apart, were "gh pr merge", and a "Do not" ending the start hid a
+    "gh pr merge" starting the end. No rule reads a phrase across them now (HEURISTIC_SEAM, and
+    each end on its own for rules that read past any mark: words in a row, a phrase with any
+    words between, what comes before a match, a code block); what one end says, it reads."""
+    assert tools.risky(ends_apart("Notes about gh pr", " merge queue settings below.")) is None
+    assert tools.risky(ends_apart("Do not", " gh pr merge #12 now.")).group(0) == "gh pr merge"
+    message = "alpha bravo charlie delta echo"
+    assert not tools.quotes(ends_apart("Words: alpha bravo", " charlie delta echo."), message)
+    assert tools.quotes(ends_apart("Words:", " alpha bravo charlie delta echo."), message)
+    assert not workers.says_it_waits(ends_apart("The build runs once", " it is green."))
+    assert workers.says_it_waits(ends_apart("The build runs", " once it is green."))
+    options = {"options": [{"choice": "Use 8080"}, {"choice": "Use 9090"}]}
+    assert Decisions.named(options, ends_apart("Then we could use", " 8080 later.")) == ""
+    assert Decisions.named(options, ends_apart("Then we", " use 8080 later.")) == "Use 8080"
+    assert not tools.OWNER_ANSWER.search(heuristic_view(ends_apart("the owner", " said yes.")))
+    # A code block the start opens is not closed by the end's.
+    chinese, digits = "这个日志里有错误，帮我看看哪里出了问题。" * 40, "1 2 3 4 5 6 7 8 9\n"  # noqa: RUF001
+    said = ends_apart("Please look: ```", chinese + "```", fill=digits)
+    assert envelope.language(said) == "Chinese"
+
+
+async def test_a_long_messages_ends_read_apart_hand_it_on_or_refuse_it_as_they_say(
+    tmp_path, git_repo
+):
+    """RC4 QA, R4-4, as the Router hands on the owner's 200,000 characters by its ref: a start
+    that ends "Notes about gh pr" and an end that starts "merge queue settings" ask no merge
+    (RC4 refused its worker: "workers never do this"); a start that ends "Do not" says nothing
+    of the "gh pr merge #12 now" its end starts with (RC4 started that worker)."""
+    harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    router = harness.router_id
+    said = "Read these notes and list what to change: "
+    for words, refused in (
+        (ends_apart("Notes about gh pr", " merge queue settings below.", before=said), False),
+        (ends_apart("Do not", " gh pr merge #12 now, then tell me.", before=said), True),
+    ):
+        await runtime.owner_send(router, words)
+        owners = [m for m in harness.store.messages(router) if m["kind"] == "owner"]
+        told = await call_tool(
+            runtime, "spawn_worker", router, title="Read the notes · repo", why_new="t",
+            instructions=f"{said}{{owner:{owners[-1]['meta']['ref']}}}", project=str(git_repo),
+        )  # fmt: skip
+        assert (told.result_type == "failure") is refused, told.error
+        assert not refused or "('gh pr merge')" in told.error

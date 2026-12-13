@@ -23,11 +23,25 @@ ROUTER_ENDS = 2_000
 # text itself is kept, shown, delivered and passed on by its ref whole, and its links are found
 # anywhere in it (threads.links).
 HEURISTIC_ENDS = 10_000
+# Between the start and the end a guess reads of a long text: a line of its own that no rule
+# reads across. Not a space, a letter, a digit, a quote or a bracket: a rule's run of spaces or
+# of a word stops at it, and so does one that reads to a line's end; one that reads a clause, a
+# sentence or a line reads none across it. Words 180,000 characters apart were read as one ("gh
+# pr" ending the start, "merge" starting the end: "gh pr merge", refused; 0.1.72 RC4 QA, R4-4).
+# A rule that may read past any mark (a phrase with any words between, what comes right before
+# a match, words in a row, a code block) reads each end on its own (heuristic_parts).
+HEURISTIC_SEAM = "\n\u2026\n"
+
+
+def heuristic_parts(text: str) -> tuple[str, ...]:
+    """What a guess reads of `text` (HEURISTIC_ENDS), each part on its own: all of it, or its
+    start and its end when it is longer than both."""
+    if len(text) <= 2 * HEURISTIC_ENDS:
+        return (text,)
+    return text[:HEURISTIC_ENDS], text[-HEURISTIC_ENDS:]
 
 
 def heuristic_view(text: str) -> str:
-    """What a guess reads of `text` (HEURISTIC_ENDS): its start and its end on lines of their
-    own, when it is longer than both."""
-    if len(text) <= 2 * HEURISTIC_ENDS:
-        return text
-    return f"{text[:HEURISTIC_ENDS]}\n{text[-HEURISTIC_ENDS:]}"
+    """What a guess reads of `text`: its parts (heuristic_parts), the start and the end of a
+    long one apart (HEURISTIC_SEAM)."""
+    return HEURISTIC_SEAM.join(heuristic_parts(text))
