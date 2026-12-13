@@ -3847,12 +3847,19 @@ class Tools:
                 "message_session asks them to continue it here)."
             )
         title = clean_title(params.title or params.text.splitlines()[0][:60])
+        # The card shows its first 4,000 characters and how many more there are; once the owner
+        # agrees, the session gets it whole, as the Router wrote it (`given`; 0.1.72 RC1 QA,
+        # HX-4: past 4,000, both were cut unsaid).
+        shown = params.text
+        if len(shown) > 4000:
+            shown = f"{shown[:4000]}\n[… {len(shown) - 4000:,} more characters, sent whole]"
+        whole = given or params.text
         target = {
             "session_id": item["id"],
             "title": item["summary"],
             "cwd": item["cwd"],
-            "text": params.text[:4000],
-            **({"given": given} if given and given != params.text else {}),
+            "text": shown,
+            **({"given": whole} if whole != shown else {}),
             "task_title": title,
             "agent": item.get("agent") or "copilot",  # (The card names it.)
         }
@@ -3872,7 +3879,7 @@ class Tools:
             )  # fmt: skip
             self.bus.publish("draft", replaced)
         card = self.store.create_draft(
-            self.runtime.router_id(), "adopt", target, params.text[:4000], item["summary"]
+            self.runtime.router_id(), "adopt", target, shown, item["summary"]
         )
         if request:
             # The request it was asked in: the task made once the owner agrees has it (Teams).

@@ -10,12 +10,16 @@ import json
 import sys
 
 import pytest
-from conftest import call_tool, long_paste, owner_framed, router_excerpt
+from conftest import FakeSession, call_tool, long_paste, owner_framed, router_excerpt
 from copilot.tools import ToolInvocation
 from test_agent_picker import given, logging_agents, started
 from test_agent_picker import until as waited
 from test_agents import saved, spawn_on
+from test_asks import spawn
+from test_progress import terminal_meta
 from test_web import ORIGIN, app_client, sign_in
+
+from chiefofstaff.models import DraftDecision
 
 __all__ = ["app_client"]  # (The fixture, for these tests.)
 
@@ -261,3 +265,42 @@ def test_claude_refusing_a_long_message_says_why_in_its_chat(
     until(app_client, lambda: runtime.store.messages(worker)[-1]["kind"] == "error")
     assert runtime.store.messages(worker)[-1]["text"] == "Prompt is too long"
     assert [m["text"] for m in runtime.store.messages(worker) if m["kind"] == "owner"][-1] == text
+
+
+async def test_a_long_question_or_answer_between_sessions_says_how_much_more_it_had(harness):
+    """0.1.72 RC1 QA, HX-4: what a session asks another (ask_session) or answers it
+    (answer_session), the Router's answers too, keeps 4,000 characters; past them it was cut
+    unsaid. Now it says how many more there were, where it is sent and where it shows."""
+    runtime = await harness.connect()
+    expert = await spawn(runtime, harness.router_id, "Billing research")
+    asker = await spawn(runtime, harness.router_id, "Invoice bug")
+    question = "Which table holds invoices? " + "q" * 4_972
+    asked = await call_tool(runtime, "ask_session", asker, session_id=expert, question=question)
+    question_id = asked.text_result_for_llm.split("(")[1].split(")")[0]
+    assert f"{question[:4000]}\n[… 1,000 more characters]" in harness.session(expert).sent[-1]
+    answer = "billing.invoices, " + "a" * 4_982
+    await call_tool(runtime, "answer_session", expert, question_id=question_id, answer=answer)
+    said = f"{answer[:4000]}\n[… 1,000 more characters]"
+    assert said in harness.session(asker).sent[-1]
+    shown = [
+        m["text"]
+        for m in harness.store.messages(asker)
+        if m["kind"] == "inbound" and m["meta"].get("question_id") == question_id
+    ]
+    assert shown == [said]
+
+
+async def test_a_long_message_to_a_session_continued_here_goes_to_it_whole(harness):
+    """0.1.72 RC1 QA, HX-4: the Router's message for one of the owner's own sessions, written
+    out (no {owner:<ref>}), waits on a card for their OK: past 4,000 characters, the card cut it
+    unsaid, and so did what the session got. Its card says how many more there are, and the
+    session gets it whole."""
+    runtime = await harness.connect()
+    harness.client.metas = [terminal_meta("old-1", "Old work", 1)]
+    harness.client.sessions["old-1"] = FakeSession("old-1", {})
+    text = "Rerun the old eval with these settings. " + "e" * 4_960
+    await call_tool(runtime, "message_session", harness.router_id, session_id="old-1", text=text)
+    [card] = [draft for draft in harness.store.drafts() if draft["kind"] == "adopt"]
+    assert card["target"]["text"] == f"{text[:4000]}\n[… 1,000 more characters, sent whole]"
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer"))
+    assert text in harness.session("old-1").sent[-1]

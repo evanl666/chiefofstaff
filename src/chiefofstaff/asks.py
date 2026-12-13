@@ -120,6 +120,19 @@ def question_stays(question: dict) -> str:
     )
 
 
+# What one session asks or answers another (ask_session, answer_session) goes up to this long;
+# past it, its start and how many more characters it had (0.1.72 RC1 QA, HX-4: cut unsaid).
+SAID_CHARS = 4000
+
+
+def capped(text: str) -> str:
+    """A session's question or answer for another, as it goes and shows: whole, or its first
+    SAID_CHARS characters and how many more there were."""
+    if len(text) <= SAID_CHARS:
+        return text
+    return f"{text[:SAID_CHARS]}\n[… {len(text) - SAID_CHARS:,} more characters]"
+
+
 def when(iso: str) -> str:
     """A moment on this computer, with its date ("on Dec 1 at 10:02")."""
     try:
@@ -1363,6 +1376,7 @@ class Asks:
         if len(self.open_questions(caller)) >= MAX_OPEN_QUESTIONS:
             raise ValueError("You have unanswered questions; wait for their answers first.")
         question_id = "q" + uuid4().hex[:8]
+        question = capped(params.question)
         # Which of their tasks it goes between (Teams' history), as they are now.
         stamped = (
             self.runtime.teams_lite.exchange_tasks(caller, target["id"])
@@ -1371,7 +1385,7 @@ class Asks:
         )
         self.store.execute(
             "INSERT INTO questions(id, asker, target, text, asked) VALUES (?,?,?,?,?)",
-            (question_id, caller, target["id"], params.question[:4000], time.time()),
+            (question_id, caller, target["id"], question, time.time()),
         )
         title = "the Router" if target["role"] == "router" else f"“{target['title']}”"
         try:
@@ -1382,12 +1396,12 @@ class Asks:
                 wrap(
                     sender(asker),
                     "question",
-                    params.question[:4000],
+                    question,
                     question=question_id,
                     title=asker["title"],
                 ),
                 kind="inbound",
-                display=params.question[:4000],
+                display=question,
                 meta={"asked_by": caller, "title": asker["title"], "question_id": question_id},
             )
         except Exception:
@@ -1396,7 +1410,7 @@ class Asks:
         row = self.runtime.add_message(
             caller,
             "ask",
-            params.question[:4000],
+            question,
             {"target": target["id"], "title": title, "question_id": question_id, **stamped},
         )
         if target["role"] == "worker":
@@ -1424,7 +1438,8 @@ class Asks:
             raise ValueError("No such question for you.")
         if question["status"] != "open":
             raise ValueError(f"That question is {question['status']} already.")
-        self.close_question(question, "answered", params.answer[:4000])
+        answer = capped(params.answer)
+        self.close_question(question, "answered", answer)
         asker = self.store.find_session(question["asker"])
         if not asker or asker["closed_at"]:
             return "The asker has closed; the answer was kept but not delivered."
@@ -1434,12 +1449,12 @@ class Asks:
             wrap(
                 sender(row),
                 "answer",
-                params.answer[:4000],
+                answer,
                 question=params.question_id,
                 title=row["title"],
             ),
             kind="inbound",
-            display=params.answer[:4000],
+            display=answer,
             meta={"answered_by": caller, "title": title, "question_id": params.question_id},
         )
         if row["role"] == "worker" and asker["role"] == "worker":
@@ -1448,7 +1463,7 @@ class Asks:
             self.runtime.add_message(
                 caller,
                 "reply",
-                params.answer[:4000],
+                answer,
                 {
                     "target": asker["id"],
                     "title": asker["title"],
