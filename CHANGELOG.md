@@ -17,6 +17,16 @@
   to a closed worker too. A shared card with a worker picked, or a share link with any pick, is
   refused at Enter instead of the pick being dropped. With the browser's storage full, what you
   write stays in the page, and the page says so.
+- **Claude's sign-in warning goes once Claude works again.** After a Claude turn failed for its
+  key, its sign-in or its billing, Settings said so until Chief of Staff restarted, even after
+  you signed in again. The warning now goes when a later Claude turn goes through, when you sign
+  in again from Settings (for a sign-in problem; a billing problem stays until Claude runs), or
+  when Claude is used with another kind of account; the @ list then says *Ready* too, and work
+  held for Claude's sign-in goes on. Looking at Claude's sign-in alone never clears it, and a
+  turn begun before you signed in again doesn't bring it back. Signing in again from Settings
+  now waits for you to finish Claude's login in the browser (it could say done at once and stop
+  that login); a login that fails says why and clears nothing. Quitting Chief of Staff ends a
+  sign-in's login that is still waiting.
 
 ## 0.1.72 (2026-12-12)
 
