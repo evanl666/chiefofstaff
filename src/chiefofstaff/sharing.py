@@ -574,7 +574,33 @@ CREDENTIAL_VALUE = (
     # ("token: none" at a text's end is no value).
     rf"|\"[^\"\n\u2026]+{CUT}|'[^'\n\u2026]+{CUT}|[^\s\"'`\u2026]+(?=\s*(?:\u2026|\.\.\.)))"
 )
-RULES: tuple[tuple[str, re.Pattern], ...] = (
+
+
+class FromItsRun:
+    """A rule read where it may first start in each run of the characters it starts with (a
+    host name's labels and dots, an email address's name), from where the last match ended:
+    from any later place in the run it reads the same rest of the run and what follows it, so
+    it matches there only when it does from the first, to the same end. Its matches as its own
+    finditer gives them, each run read once: from each place in a long run that nothing after
+    it ends as a match, the rule read the rest of the run again (a result of 40,000
+    characters of "a.a.a.", 10 s)."""
+
+    def __init__(self, rule: re.Pattern, run: str, first: str):
+        self.rule = rule
+        self.pattern = rule.pattern
+        self.run = re.compile(run, rule.flags)
+        self.first = re.compile(first, rule.flags)  # Where in a run the rule may start.
+
+    def finditer(self, text: str) -> Iterator[re.Match]:
+        ended = 0  # (A match may run on past its run: an address's domain, to the next "@".)
+        for run in self.run.finditer(text):
+            start = self.first.search(text, max(run.start(), ended), run.end())
+            if start and (found := self.rule.match(text, start.start())):
+                ended = found.end()
+                yield found
+
+
+RULES: tuple[tuple[str, re.Pattern | FromItsRun], ...] = (
     (
         "a private key",
         re.compile(rf"{KEY_BEGIN}(?:[\s\S]{{0,20000}}?{KEY_END}|(?:{KEY_LINE})*)"),
@@ -663,12 +689,21 @@ RULES: tuple[tuple[str, re.Pattern], ...] = (
         "an internal address",
         re.compile(r"(?i)(?<![\w:])(?:f[cd][0-9a-f]{2}|fe80):[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){1,6}"),
     ),
-    ("an internal host name", re.compile(rf"(?i)\b{INTERNAL_HOST}\b")),
+    (
+        "an internal host name",
+        FromItsRun(
+            re.compile(rf"(?i)\b{INTERNAL_HOST}\b"), r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", r"\b[a-z0-9-]"
+        ),
+    ),
     (
         "an email address",
-        re.compile(
-            r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
-            rf"|[A-Za-z0-9.-]*{CUT})"
+        FromItsRun(
+            re.compile(
+                r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
+                rf"|[A-Za-z0-9.-]*{CUT})"
+            ),
+            r"[A-Za-z0-9._%+-]+",
+            r"\b[A-Za-z0-9._%+-]",
         ),
     ),
 )

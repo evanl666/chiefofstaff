@@ -308,7 +308,7 @@ KNOWN = [
     "random: in place, one clause", "open labelled mentions", "Slack's attribution, open labels",
     "a reactions line of one word", "a reactions line of marks",
     "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
-    "tabs",
+    "tabs", "a.a.a.",
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [
@@ -395,6 +395,8 @@ SCANS = {
     "what inline code imports": lambda text: list(settings_guard.IMPORTED.finditer(text)),
     "an answer to a code": lambda text: connector.answer_part(f"{text} ABCDE", "ABCDE", {"ABCDE"}),
     "the TOML table of a line": lambda text: integrity.section_at(text, [1], integrity.TOML_TABLE),
+    # And what a task's share shows as private in its result (sharing.hits_in).
+    "a result's private values": sharing.hits_in,
 }
 
 
