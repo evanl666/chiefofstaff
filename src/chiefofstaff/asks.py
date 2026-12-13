@@ -94,12 +94,16 @@ class AnswerSession(BaseModel):
 ANSWER_HELD_MINUTES = 10
 # A message that ends asking something ("before I pick: what does B change?"), whatever closes
 # it (quotes, brackets, an emoji).
-ASKS_BACK = re.compile(r"[?\uff1f][\s\"'\u201d\u2019)\]\u3009\u300b\u300d\u300f\uff09]*\W{0,3}\s*$")
+ASKS_BACK = re.compile(r"[?\uff1f][\s\"'\u201d\u2019)\]\u3009\u300b\u300d\u300f\uff09]*+\W{0,3}\s*")
 
 
 def asks_back(text: str) -> bool:
-    """A question back is no answer to a decision or a question."""
-    return bool(ASKS_BACK.search(text.strip()))
+    """A question back is no answer to a decision or a question. Read from its last question
+    mark, once: 0.1.71's rule, tried from each, read a run of spaces after one again for each
+    place it could split it, minutes for 200,000 characters (0.1.72 RC1 QA, HX-1)."""
+    text = text.strip()
+    at = max(text.rfind("?"), text.rfind("\uff1f"))
+    return at >= 0 and ASKS_BACK.fullmatch(text, at) is not None
 
 
 def answers_question(question: dict) -> str:

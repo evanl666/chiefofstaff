@@ -36,6 +36,8 @@ GREETING = re.compile(
 )
 SENTENCE_END = re.compile(r"[。！？]|[.!?](?=\s|\Z)|\n")
 GOAL_COLUMNS = 48
+# How much of a request its name is looked for in (goal_name).
+REQUEST_READS = 4_000
 PART_COLUMNS = 24
 # Longer, a Chinese part's name is what follows its last 的 ("远程请求的安全规则": 安全规则).
 SHORT_COLUMNS = 12
@@ -74,7 +76,11 @@ PASTED = re.compile(
 )
 URL = re.compile(r"https?://\S+|www\.\S+")
 # Where a clause may be shortened, in the owner's words: at "and", "then", "、", "和"…
-SUB_CLAUSE = re.compile(r"\s+(?:and|then|so|but|while|plus)\s+|[、；;]|并且|然后|以及|同时|再|并")
+# ("and", "then"… after at most 100 spaces: unbounded, each space of a long run read the whole
+# run again, HX-1.)
+SUB_CLAUSE = re.compile(
+    r"\s{1,100}(?:and|then|so|but|while|plus)\s+|[、；;]|并且|然后|以及|同时|再|并"
+)
 # A word that may not end a name ("the", "of", "for"…).
 DANGLING = re.compile(
     r"\s(?:a|an|the|of|for|to|in|on|at|with|and|or|by|from|into|its|their|our|my|your|since|until"
@@ -245,9 +251,10 @@ def goal_name(request: str, titles: list[str]) -> str:
     without fillers, pastes and links, nor one that only says where: "In the shop repo"), or
     the words of it all its parts' titles share; when that is too long, what the titles share,
     its first part (to "and", "then"…), the first part's head, whole words of it; cut only
-    when nothing fits."""
+    when nothing fits. Only the request's start is read (REQUEST_READS): its first clauses
+    name it, and each scan of a long paste after them cost seconds (HX-1)."""
     first = ""
-    for clause in clauses(own_words(request)):
+    for clause in clauses(own_words((request or "")[:REQUEST_READS])):
         clause = unfilled(clause)
         lead = unfilled(SUB_CLAUSE.split(clause)[0])
         if columns(clause) < 4 or VAGUE.match(clause) or VAGUE.match(lead):

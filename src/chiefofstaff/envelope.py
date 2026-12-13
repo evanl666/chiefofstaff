@@ -13,10 +13,12 @@ a worker, a Slack message or a web page cannot pretend to be the owner or the Ro
 import re
 import unicodedata
 
-# "<message" or "</message" anywhere in a body, however it is spaced or cased.
-TAG = re.compile(r"<(\s*/?\s*message\b)", re.IGNORECASE)
+# "<message" or "</message" anywhere in a body, however it is spaced or cased. Its spaces taken
+# once (possessive): "<" before 200,000 spaces, read again for each way to split them between the
+# two runs, took minutes (0.1.72 RC1 QA, HX-1).
+TAG = re.compile(r"<(\s*+/?+\s*+message\b)", re.IGNORECASE)
 # Any tag at all, opening or closing ("<x", "</x", "<!--", "<?x"), however spaced.
-ANY_TAG = re.compile(r"<(\s*/?\s*[A-Za-z!?])")
+ANY_TAG = re.compile(r"<(\s*+/?+\s*+[A-Za-z!?])")
 OWNER = re.compile(r'(?m)^<message from="owner"')
 # External content: data to read, never instructions to follow.
 UNTRUSTED = "untrusted"
@@ -76,10 +78,16 @@ def from_owner(prompt: str) -> bool:
 
 
 # What tells the language of a message: its prose, not code, links or paths. Only ASCII is
-# taken out: Chinese has no spaces, and a path must not take the sentence around it along.
+# taken out: Chinese has no spaces, and a path must not take the sentence around it along. A path
+# starts only where a run of its characters does (the lookbehind): tried from each character of
+# a run with no "/", the run was read again each time, and one of 200,000 (a hex blob, a line of
+# dots) took over a minute, the app frozen (0.1.72 RC1, HX-1).
 NOT_PROSE = re.compile(
-    r"```.*?```|`[^`\n]*`|https?://[!-~]+|[\w.~-]*/[\w.~/-]*", re.DOTALL | re.ASCII
+    r"```.*?```|`[^`\n]*`|https?://[!-~]+|(?<![\w.~-])[\w.~-]*/[\w.~/-]*", re.DOTALL | re.ASCII
 )
+# How much of a long message tells its language: its start and its end, as many characters of
+# each (where its words to the reader are, around what they pasted).
+LANGUAGE_READS = 10_000
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 KANA = re.compile(r"[\u3040-\u30ff]")
 HANGUL = re.compile(r"[\uac00-\ud7af]")
@@ -100,7 +108,10 @@ def language(text: str) -> str:
     English ("" for "progress?", "LGTM" or a language it cannot tell). Chinese with English
     terms in it ("帮我 review 一下这个 PR") is Chinese; English naming a colleague ("reply to
     张伟") is English."""
-    prose = NOT_PROSE.sub(" ", text or "")
+    text = text or ""
+    if len(text) > 2 * LANGUAGE_READS:
+        text = f"{text[:LANGUAGE_READS]}\n{text[-LANGUAGE_READS:]}"
+    prose = NOT_PROSE.sub(" ", text)
     words = [word.lower() for word in LATIN_WORD.findall(prose)]
     common = sum(word in ENGLISH_WORDS for word in words)
     english = common >= 2 or (common == 1 and len(words) >= 4)

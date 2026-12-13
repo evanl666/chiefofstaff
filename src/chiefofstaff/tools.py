@@ -398,6 +398,8 @@ def in_place_words(text: str) -> str:
         start = end.end()
     clauses.append((text[start:], ""))
     for index, (clause, ended) in enumerate(clauses):
+        if not clause or clause.isspace():
+            continue  # Nothing said in it (a paste of 200,000 empty lines: read at once).
         found = list(IN_PLACE_SAID.finditer(clause))
         # Each mention judged without the others' words (“Don't make a copy, work directly…”).
         masked = clause
@@ -1405,7 +1407,9 @@ POINTS_BACK = re.compile(
     r"\b(?:it|its|this|that|them|these|those|the\s+prs?)\b|它|这个|该", re.IGNORECASE
 )
 QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|「[^」\n]*」")
-SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+|\s+but\s+|[\u3002\uff01\uff1f\uff1b]")
+# (" but " after at most 100 spaces: unbounded, each space of a long run read the whole run again,
+# HX-1.)
+SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+|\s{1,100}but\s+|[\u3002\uff01\uff1f\uff1b]")
 MENTION = re.compile(rf"{threads.PR_URL.pattern}|{GITHUB_KEY.pattern}")
 # Names, paths and links: "fix-tool", "cos-approve-test" say nothing about what to do.
 IDENTIFIER = re.compile(

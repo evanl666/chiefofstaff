@@ -1074,7 +1074,8 @@ function asShown(message) {
 // A worker's id where the owner reads (an intro note from before 0.1.64, a line that quotes
 // one, written again without its colon: bug bash WK8): gone after its name, else its name
 // (owner, 0.1.64). As the server does for tasks' words (Peers.shown).
-const RAW_ID = /\s*[(\uff08]worker[: ]([0-9a-f]{8})[)\uff09]|\bworker[: ]([0-9a-f]{8})\b/g;
+// (Its spaces from where they start only, as peers.RAW_ID: HX-1.)
+const RAW_ID = /(?<!\s)\s*[(\uff08]worker[: ]([0-9a-f]{8})[)\uff09]|\bworker[: ]([0-9a-f]{8})\b/g;
 function named(text) {
   if (typeof text !== "string" || !/\bworker[: ][0-9a-f]{8}/.test(text)) return text;
   const known = [...(state.snapshot?.sessions || []), ...closedWorkers()];

@@ -6801,7 +6801,7 @@ async def main():
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
-                          round_long_messages):  # fmt: skip
+                          round_long_messages, round_long_shapes):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -20864,6 +20864,66 @@ async def round_long_messages(runtime, browser, failures: list[str]):
     assert typed < 3, typed
     log(f"the count from 180,000 (a key typed at 179,999 counted in {typed:.2f} s); 200,001 "
         "refused in the box, with the limit in words")  # fmt: skip
+    await context.close()
+
+
+async def round_long_shapes(runtime, browser, failures: list[str]):
+    """0.1.72 RC1 QA, HX-1, the page's side: 150,000 characters of shapes that made a rule read a
+    long run again from each of its characters (a run of "[", blank lines, a link before dots,
+    Slack's stamps after spaces, short lines): pasted on Home, sent (the Router reads their start
+    and end), drawn folded, and drawn whole as Markdown in the Router's card in the chat of the
+    worker it hands them to. Each step within seconds (a quadratic rule took minutes)."""
+    store = runtime.store
+    router = store.get("router_id")
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator("#application")).to_be_visible()
+    box, timeline = page.locator("#composer-input"), page.locator("#timeline")
+    size = 150_000
+    shapes = {
+        "a run of [": "[" * size,
+        "blank lines": "x" + "\n" * (size - 2) + "x",
+        "a link before dots": "https://example.com/a" + "." * (size - 21),
+        "Slack stamps after spaces": ("ts \t| " * (size // 6 + 1))[: size - 2] + "ts",
+        "short lines": ("a\n" * (size // 2))[: size - 1] + "a",
+    }
+    for number, (shape, text) in enumerate(shapes.items()):
+        await page.locator(".home-item").click()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        took = {}
+        started = time.monotonic()
+        await paste(page, box, text)
+        took["paste"] = time.monotonic() - started
+        started = time.monotonic()
+        await box.press("Enter")
+        mine = timeline.locator(".msg.owner").last
+        await expect(mine).to_have_attribute("data-id", re.compile(r"^\d+$"), timeout=20000)
+        took["send"] = time.monotonic() - started
+        stored = [m for m in store.messages(router) if m["kind"] == "owner"][-1]
+        assert stored["text"] == text, (shape, "stored whole")
+        read = runtime.backend.sessions[runtime.copilot_id(router)].sent[-1]
+        assert router_excerpt(text, stored["meta"]["ref"]) in read, (shape, "its start and end")
+        drawn = await mine.locator(".text").evaluate("(node) => node.textContent.length")
+        assert drawn <= 1500, (shape, drawn)
+        made = await call_tool(runtime, "spawn_worker", router, title=f"Read paste {number}",
+                               instructions=f"Read it: {{owner:{stored['meta']['ref']}}}",
+                               why_new="test")  # fmt: skip
+        assert made.result_type == "success", made.text_result_for_llm
+        # At work at once, as the owner's Send now makes it, however many workers earlier rounds
+        # left at work (188 in a whole run).
+        await runtime.send_now(json.loads(made.text_result_for_llm)["session_id"])
+        await settle(runtime)
+        started = time.monotonic()
+        await page.locator("#session-list .item", has_text=f"Read paste {number}").click()
+        await expect(timeline.locator(".card.router .body").first).to_be_visible(timeout=60000)
+        took["the worker's chat"] = time.monotonic() - started
+        slow = {step: round(seconds, 2) for step, seconds in took.items() if seconds > 3}
+        assert not slow, (shape, slow)
+        log(f"{shape}: pasted, sent and drawn in "
+            + ", ".join(f"{step} {seconds:.2f} s" for step, seconds in took.items()))  # fmt: skip
     await context.close()
 
 

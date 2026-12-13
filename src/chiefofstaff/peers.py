@@ -37,7 +37,11 @@ ROUTER_COPY_CHARS = 600
 RESULT_CHARS = 3000
 # A worker's id as an agent may write it where the owner reads: its intro note's "(worker:1a2b3c4d)"
 # quoted, or written again without the colon ("(worker 1a2b3c4d)", bug bash WK8).
-RAW_ID = re.compile(r"\s*[(\uff08]worker[: ]([0-9a-f]{8})[)\uff09]|\bworker[: ]([0-9a-f]{8})\b")
+# Its spaces from where they start only (the lookbehind): tried from each space of a long run,
+# the run was read again each time (0.1.72 RC1 QA, HX-1: a reason of 200,000 spaces).
+RAW_ID = re.compile(
+    r"(?<!\s)\s*[(\uff08]worker[: ]([0-9a-f]{8})[)\uff09]|\bworker[: ]([0-9a-f]{8})\b"
+)
 # The results a worker handed to those it works with (`handed:<its id>`, their messages' ids, in
 # the others' chats): its map counts them as theirs do. The latest these many.
 HANDED_KEPT = 500

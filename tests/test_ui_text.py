@@ -1752,3 +1752,54 @@ def test_a_short_name_from_a_title_ends_on_a_whole_phrase():
               "Change h1 in site/index.html", "Log in", "Token Scout: make one",
               "Averyveryverylongwordwithoutanyspaces"]  # fmt: skip
     assert [short_label(title) for title in titles] == found
+
+
+def test_drawing_200000_characters_of_any_shape_stays_linear():
+    """0.1.72 RC1 QA, HX-1, the page's side: what the owner writes (200,000 characters) is drawn
+    as Markdown where the Router passed it on (its card in a worker's chat) and summed up in a
+    line (a task's progress: a cancel's reason). Rules that read a long run again from each of
+    its characters took seconds (a run of "[", a link before 200,000 dots), and a table's rule,
+    from each of thousands of blank lines, never ended. Each one within 250 ms here (at most
+    25 ms on the machine this was written on), on each shape."""
+    slow = run_js(
+        """
+        const n = 200000;
+        const rep = (unit) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+        const shapes = {
+          "one long word": "a".repeat(n), "a.a.a.": rep("a."), "a line of dots": ".".repeat(n),
+          "spaces": "x" + " ".repeat(n - 2) + "x", "tabs": "x" + "\\t".repeat(n - 2) + "x",
+          "blank lines": "x" + "\\n".repeat(n - 2) + "x", "Windows lines": rep("\\r\\n"),
+          "many short lines": rep("a\\n"), "one line of words": rep("word "),
+          "[": "[".repeat(n), "![": rep("!["), "*a": rep("*a"), "**a": rep("**a"),
+          "backticks": "`".repeat(n), "a fence never closed": "```" + rep("x ").slice(3),
+          "pipes": "|".repeat(n), "|-": rep("|-"), "headings": rep("# a\\n"),
+          "quotes": rep("> a\\n"), "items": rep("- a\\n"), "digits": "7".repeat(n),
+          "<https://a|": rep("<https://a|"), "https://": rep("https://"),
+          "a link before dots": "https://e.co/a" + ".".repeat(n - 14),
+          "a link before parentheses": "https://e.co/a" + ")".repeat(n - 14),
+          "Slack stamps": rep(" \\t| ts "), "Chinese": rep("帮我看看这个日志"), "emoji": rep("😀"),
+        };
+        // A mark, then a long run of spaces or of blank lines, then a word: a rule that starts
+        // on the mark and reads the run again for each way to split it.
+        for (const mark of "?:([{|*_#>-.,;!<&`~'=+/@$%^\\"\\\\") {
+          shapes[`${mark} spaces`] = "x" + mark + " ".repeat(n - 3) + "y";
+          shapes[`${mark} lines`] = "x" + mark + "\\n".repeat(n - 3) + "y";
+        }
+        const fns = {
+          markdown: t.markdown, plainText: t.plainText, gist: t.gist, inlineHtml: t.inlineHtml,
+          slackText: t.slackText, findUrls: t.findUrls, reportUrls: t.reportUrls,
+          trimUrl: t.trimUrl, firstLine: t.firstLine,
+        };
+        const slow = [];
+        for (const [shape, text] of Object.entries(shapes)) {
+          for (const [name, fn] of Object.entries(fns)) {
+            const began = performance.now();
+            fn(text);
+            const took = performance.now() - began;
+            if (took > 250) slow.push([name, shape, Math.round(took)]);
+          }
+        }
+        return slow;
+        """
+    )
+    assert slow == []

@@ -13,23 +13,27 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // the sentence's.
 const URL_CHARS = "[^\\s<>\\[\\]{}`'\"*|，。、；：！？（）「」『』【】“”‘’《》〈〉…]+";
 export const URL_RE = new RegExp(`https?:\\/\\/${URL_CHARS}`, "g");
-// Sentence punctuation after a URL (not "_" or "~": paths end with them).
-const URL_TRAIL = /(?:[.,;:!?'"\]]|&quot;|&#39;)$/;
+// Sentence punctuation after a URL (not "_" or "~": paths end with them); &quot; and &#39;
+// whole (before their ";").
+const TRAIL_MARKS = new Set([".", ",", ";", ":", "!", "?", "'", '"', "]"]);
 const count = (text, char) => text.split(char).length - 1;
-// A URL and the sentence punctuation after it: ["https://x/y", "."].
+// A URL and the sentence punctuation after it: ["https://x/y", "."]. From its end, once: taken
+// off a mark at a time, each time read whole again, a URL before 200,000 dots took minutes (HX-1).
 export function trimUrl(raw) {
-  let url = raw;
-  let trail = "";
+  let end = raw.length;
+  const opened = count(raw, "(");
+  let closed = count(raw, ")");
   for (;;) {
-    const mark = url.match(URL_TRAIL)?.[0];
-    if (mark) {
-      trail = mark + trail;
-      url = url.slice(0, -mark.length);
-    } else if (url.endsWith(")") && count(url, ")") > count(url, "(")) {
-      trail = `)${trail}`;
-      url = url.slice(0, -1);
+    const entity = raw.endsWith("&quot;", end) ? 6 : raw.endsWith("&#39;", end) ? 5 : 0;
+    if (entity) {
+      end -= entity;
+    } else if (end && TRAIL_MARKS.has(raw[end - 1])) {
+      end -= 1;
+    } else if (raw[end - 1] === ")" && closed > opened) {
+      end -= 1;
+      closed -= 1;
     } else {
-      return [url, trail];
+      return [raw.slice(0, end), raw.slice(end)];
     }
   }
 }
@@ -63,9 +67,10 @@ function inlinePattern() {
         "~~([^~\\n]+)~~",
         "(?<![\\w*])\\*([^*\\s](?:[^*\\n]*[^*\\s])?)\\*(?![\\w*])",
         // A link's address may hold one level of parentheses.
-        "\\[([^\\]\\n]+)\\]\\((https?:\\/\\/(?:[^\\s()]|\\([^\\s()]*\\))+)\\)",
+        "\\[([^[\\]\\n]+)\\]\\((https?:\\/\\/(?:[^\\s()]|\\([^\\s()]*\\))+)\\)",
         // <https://…> and Slack's <https://…|label>, escaped.
-        "&lt;(https?:\\/\\/[^\\s|]+?)(?:\\|([^\\n]+?))?&gt;",
+        // (Neither read past the next "&lt;": from each of many, the line was read to its end.)
+        "&lt;(https?:\\/\\/(?:(?!&lt;)[^\\s|])+?)(?:\\|((?:(?!&lt;)[^\\n])+?))?&gt;",
         `(https?:\\/\\/${URL_CHARS})`,
         `(${path})`,
       ].join("|"),
@@ -195,7 +200,10 @@ export function linkKey(url) {
 // The links of a report: not those in code (a block or `inline`), nor one cut short ("…" or
 // "...").
 export function reportUrls(text) {
-  return findUrls((text || "").replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]+`/g, " ").replace(/https?:\/\/\S*(?:…|\.{3})\S*/g, " "));
+  // An elided link ("https://x…", "…/y...") goes: each link taken whole, once (from each "https://"
+  // of a long one, it was read to its end again, HX-1).
+  const elided = (link) => (link.includes("…") || link.includes("...") ? " " : link);
+  return findUrls((text || "").replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]+`/g, " ").replace(/https?:\/\/\S*/g, elided));
 }
 // Words that only point at a link ("here", "this doc", "链接"): not its name.
 const GENERIC_ANCHOR = /^(?:(?:click|see|open)\s+)?(?:(?:the|this|that)\s+)?(?:here|link|doc|docs|document|source|url|page)$|^(?:点击)?(?:这里|此处|链接|这个链接|文档|这个文档)$/i;
@@ -284,7 +292,8 @@ function pathChip(path) {
 }
 function inlineEscaped(escaped) {
   // An image is a link to it (nothing loads from elsewhere by itself).
-  const images = escaped.replace(/!\[([^\]\n]*)\]\((https?:\/\/[^\s()]+)\)/g, (_, alt, href) => `[🖼 ${alt || "image"}](${href})`);
+  // (A label holds no "[": from each "[" of a long run with no "]", the run was read again.)
+  const images = escaped.replace(/!\[([^[\]\n]*)\]\((https?:\/\/[^\s()]+)\)/g, (_, alt, href) => `[🖼 ${alt || "image"}](${href})`);
   return images.replace(inlinePattern(), (match, code, bold, strike, italic, label, href, angled, angledLabel, bare, path) => {
     if (code !== undefined) return inlinePattern.path.test(code) ? pathChip(code) : `<code>${code}</code>`;
     if (bold !== undefined) return `<strong>${inlineEscaped(bold)}</strong>`;
@@ -424,6 +433,28 @@ export function markdown(text, depth = 0) {
   }
   return out.join("");
 }
+// A table's line as words: no pipe at its ends (nor the spaces by it), " · " between its cells.
+// By hand, not by a regex that reads a long run of spaces again from each of its spaces (HX-1).
+const spaced = (char) => char === " " || char === "\t";
+function cells(line) {
+  if (!line.includes("|")) return line;
+  const after = (text, from) => {
+    let at = from;
+    while (at < text.length && spaced(text[at])) at += 1;
+    return at;
+  };
+  const before = (text) => {
+    let at = text.length;
+    while (at > 0 && spaced(text[at - 1])) at -= 1;
+    return at;
+  };
+  let rest = line;
+  if (rest[after(rest, 0)] === "|") rest = rest.slice(after(rest, after(rest, 0) + 1));
+  const last = rest.lastIndexOf("|");
+  if (last >= 0 && after(rest, last + 1) === rest.length) rest = rest.slice(0, before(rest.slice(0, last)));
+  const parts = rest.split("|");
+  return parts.map((part, at) => part.slice(at ? after(part, 0) : 0, at < parts.length - 1 ? before(part) : part.length)).join(" · ");
+}
 // Markdown as plain words, for a line on a card: no marks, links as their text, code as is.
 export function plainText(text) {
   // Code as it is, and underscores as markdown() shows them: `__init__.py`, __init__.py.
@@ -431,15 +462,20 @@ export function plainText(text) {
   return (text || "")
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`)
-    .replace(/!\[([^\]\n]*)\]\((https?:[^\s)]+)\)/g, "$1")
-    .replace(/\[([^\]\n]+)\]\((https?:[^\s)]+)\)/g, "$1")
+    .replace(/!\[([^[\]\n]*)\]\((https?:[^\s)]+)\)/g, "$1")
+    .replace(/\[([^[\]\n]+)\]\((https?:[^\s)]+)\)/g, "$1")
     .replace(/(\*\*|~~)(.+?)\1/g, "$2")
     .replace(/(?<![\w*])\*([^*\s][^*\n]*?)\*(?![\w*])/g, "$1")
     .replace(/\u0000(\d+)\u0000/g, (_, index) => codes[Number(index)])
-    .replace(/^\s*(#{1,6}|>+|[-*•+]|\d+[.)])\s+/gm, "")
-    .replace(/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/gm, "")
-    .replace(/^[ \t]*\|[ \t]*|[ \t]*\|[ \t]*$/gm, "")
-    .replace(/[ \t]*\|[ \t]*/g, " · ")
+    // Each from the first line of its blank ones only (the lookbehind; a line ends at \n, \r,
+    // \u2028 or \u2029, as for ^), its spaces one way only:
+    // from each blank line of thousands, they were read again, and a table rule each way
+    // to split them (HX-1).
+    .replace(/^(?<!^[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029])\s*(#{1,6}|>+|[-*•+]|\d+[.)])\s+/gm, "")
+    .replace(/^(?<!^[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029])\s*(?:\|\s*)?:?-+:?\s*(\|\s*:?-+:?\s*)+(?:\|\s*)?$/gm, "")
+    .split(/([\n\r\u2028\u2029])/)
+    .map((line, index) => (index % 2 ? line : cells(line)))
+    .join("")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{2,}/g, "\n")
     .trim();
@@ -451,9 +487,14 @@ export function gist(text) {
   const said = lines.filter((line) => {
     const bare = line.trim();
     if (!bare || /^#{1,6}\s/.test(bare) || /^([-*_])(\s*\1){2,}$/.test(bare) || /^\|?\s*:?-{2,}/.test(bare)) return false;
-    // A label alone: "Summary:", "**结论**", "结论：".
-    const plain = plainText(bare).replace(/[:：]$/, "");
-    return !(plain.length <= 12 && plain.split(/\s+/).length <= 2 && (/[:：]$/.test(plainText(bare)) || /^\*\*.*\*\*$/.test(bare)));
+    // A label alone: "Summary:", "**结论**", "结论：". Read as plain words only when it may be one
+    // (in bold, or with a colon: plain words never gain one); each line was, twice, and 200,000
+    // characters of short lines took a tenth of a second (HX-1).
+    const bold = /^\*\*.*\*\*$/.test(bare);
+    if (!bold && !/[:：]/.test(bare)) return true;
+    const words = plainText(bare);
+    const plain = words.replace(/[:：]$/, "");
+    return !(plain.length <= 12 && plain.split(/\s+/).length <= 2 && (/[:：]$/.test(words) || bold));
   });
   // Links as what they are, short: "app#592", "docs.google.com…"; what follows a link (")", ".")
   // stays the sentence's. Paths as on a chip.
@@ -522,7 +563,8 @@ function slackName(mark, id, said = "") {
 // A Slack id written bare (by a session, from Slack's tools): a user's (U…, W…), a channel's
 // (C…, G…) or a DM's (D…), in capitals with a digit; not part of a word, a link or a path.
 const SLACK_ID = String.raw`(?<![\w/.:#@-])([UWCGD](?=[A-Z0-9]*\d)[A-Z0-9]{4,11})(?![\w/-])`;
-const SLACK_ID_IN_BRACKETS = new RegExp(String.raw`[ \t]*\(${SLACK_ID}\)`, "g");
+// (Its spaces from where they start only: from each space of a long run, the run was read again.)
+const SLACK_ID_IN_BRACKETS = new RegExp(String.raw`(?<![ \t])[ \t]*\(${SLACK_ID}\)`, "g");
 const SLACK_ID_BARE = new RegExp(String.raw`(\bDM[ \t]+)?${SLACK_ID}`, "g");
 // Slack's text as people read it: names for its ids ("<@U0BOB001> (Bob)", "<#C0ENG|eng>", a
 // thread's key, "Bob (U0BOB001)", an id with a name known), and without the message stamps
@@ -533,10 +575,12 @@ export function slackText(text) {
   const named = (dm, mark, id, said) => (dm && !id.startsWith("D") ? dm : "") + slackName(mark, id, said);
   const markOf = (id) => (/^[UW]/.test(id) ? "@" : "#");
   return withoutBidi(text || "")
-    .replace(/[ \t]*\([ \t]*ts:?[ \t]*\d{9,}\.\d+[ \t]*\)/g, "")
-    .replace(/[ \t]*[|,]?[ \t]*\bts:?[ \t]*\d{9,}\.\d+/g, "")
+    // Spaces from where they start only, and before a "|" or "," one way only: from each space of
+    // a long run, the run was read again (each way to split it, around the "|") (HX-1).
+    .replace(/(?<![ \t])[ \t]*\([ \t]*ts:?[ \t]*\d{9,}\.\d+[ \t]*\)/g, "")
+    .replace(/(?<![ \t])[ \t]*(?:[|,][ \t]*)?\bts:?[ \t]*\d{9,}\.\d+/g, "")
     .replace(/\b(thread[ \t]+)?slack:([A-Z][A-Z0-9]{2,})(?::\d{9,}\.\d+)?/g, (_, thread, id) => `${thread ? "thread in " : ""}${slackName("#", id)}`)
-    .replace(/(\bDM[ \t]+)?<([@#])([A-Z0-9]{2,})(?:\|([^>\n]+))?>(?:[ \t]*\(([^()\n]{1,60})\)(?=[ \t]*(?:\||$)))?/gm, (_, dm, mark, id, label, beside) => named(dm, mark, id, label || beside))
+    .replace(/(\bDM[ \t]+)?<([@#])([A-Z0-9]{2,})(?:\|([^<>\n]+))?>(?:[ \t]*\(([^()\n]{1,60})\)(?=[ \t]*(?:\||$)))?/gm, (_, dm, mark, id, label, beside) => named(dm, mark, id, label || beside))
     .replace(SLACK_ID_IN_BRACKETS, (whole, id, offset, all) => {
       const name = names[id];
       // A user's id after their name says nothing more; one with no name known means nothing.
