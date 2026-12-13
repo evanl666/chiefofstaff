@@ -24,8 +24,9 @@ globalThis.document = { addEventListener() {}, querySelector() { return null; },
 """
 
 
-def run_js(body: str):
-    """Run `body` (an async function body that returns a JSON-able value) against text.js."""
+def run_js(body: str, *flags: str):
+    """Run `body` (an async function body that returns a JSON-able value) against text.js, with
+    these flags of node's."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
@@ -37,7 +38,10 @@ def run_js(body: str):
         + "console.log(JSON.stringify(result)); process.exit(0);\n"
     )
     done = subprocess.run(
-        [node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60
+        [node, *flags, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -783,6 +787,22 @@ def test_a_status_in_words_has_its_tone_negations_too():
         "no errors; 3 tests failed": "bad", "Not failed yet, still running": "active",
         "didn't fail": "good", "no errors but 2 warnings": "neutral",
     }  # fmt: skip
+
+
+def test_a_line_of_marks_alone_reads_as_0_1_71_read_it():
+    """0.1.72 RC2 QA, R2-4: a line on a card kept the mark after a line of marks alone ("## \n\n#
+    Title" read "# Title"; an empty quote, an empty item), and a link's text with a "[" lost it:
+    RC2 read each line's mark once by a rule of its own, not as 0.1.71's did. Each is again as
+    0.1.71 read it, each line still read once."""
+    found = run_js(
+        """
+        return ["## \\n\\n# Title", "> \\n\\n> quoted", "1)\\n\\n\\n2) two", "[a[b](https://x)",
+                "- \\n- item", "|---|---|\\n\\n|---|---|\\nText", "#######\\n# x",
+                "| a | b |\\r\\n|---|---|\\r\\n| 1 | 2 |"].map(t.plainText);
+        """
+    )
+    assert found == ["Title", "quoted", "two", "a[b", "item", "Text", "#######\nx",
+                     "a · b\r\n1 · 2"]  # fmt: skip
 
 
 def test_lines_keep_code_and_underscores_as_the_message_shows_them():
@@ -1754,52 +1774,92 @@ def test_a_short_name_from_a_title_ends_on_a_whole_phrase():
     assert [short_label(title) for title in titles] == found
 
 
-def test_drawing_200000_characters_of_any_shape_stays_linear():
+@pytest.mark.parametrize(
+    "drawing",
+    ["markdown", "plainText", "gist", "inlineHtml", "slackText", "findUrls", "reportUrls",
+     "trimUrl", "firstLine"],
+)  # fmt: skip
+def test_drawing_200000_characters_of_any_shape_stays_linear(drawing):
     """0.1.72 RC1 QA, HX-1, the page's side: what the owner writes (200,000 characters) is drawn
     as Markdown where the Router passed it on (its card in a worker's chat) and summed up in a
     line (a task's progress: a cancel's reason). Rules that read a long run again from each of
     its characters took seconds (a run of "[", a link before 200,000 dots), and a table's rule,
-    from each of thousands of blank lines, never ended. Each one within 250 ms here (at most
-    25 ms on the machine this was written on), on each shape."""
-    slow = run_js(
-        """
-        const n = 200000;
-        const rep = (unit) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+    from each of thousands of blank lines, never ended. On each shape, each function (one a
+    test, in a node of its own) ten times on 20,000 characters against once on 200,000 (as much
+    text each: a busy machine, or one that moves the work to a slower core, slows both alike),
+    the best of three CPU times in one thread, alternately (not this machine's speed: RC2's CI),
+    takes at most 30 times as long for ten times the text (10 to 18 here when it grows with the
+    text, the larger one out of the processor's caches; 100 with its square), past 20 ms (one
+    under it is not timed again); and never 2 s (said at once from one run on 20,000
+    characters, when ten of them would pass it)."""
+    found = run_js(
+        f"const fn = t[{json.dumps(drawing)}];\n"
+        + """
+        const SMALL = 20000, SIZE = 200000, RATIO = 30, FLOOR = 20, CEILING = 2000;
+        const rep = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
         const shapes = {
-          "one long word": "a".repeat(n), "a.a.a.": rep("a."), "a line of dots": ".".repeat(n),
-          "spaces": "x" + " ".repeat(n - 2) + "x", "tabs": "x" + "\\t".repeat(n - 2) + "x",
-          "blank lines": "x" + "\\n".repeat(n - 2) + "x", "Windows lines": rep("\\r\\n"),
-          "many short lines": rep("a\\n"), "one line of words": rep("word "),
-          "[": "[".repeat(n), "![": rep("!["), "*a": rep("*a"), "**a": rep("**a"),
-          "backticks": "`".repeat(n), "a fence never closed": "```" + rep("x ").slice(3),
-          "pipes": "|".repeat(n), "|-": rep("|-"), "headings": rep("# a\\n"),
-          "quotes": rep("> a\\n"), "items": rep("- a\\n"), "digits": "7".repeat(n),
-          "<https://a|": rep("<https://a|"), "https://": rep("https://"),
-          "a link before dots": "https://e.co/a" + ".".repeat(n - 14),
-          "a link before parentheses": "https://e.co/a" + ")".repeat(n - 14),
-          "Slack stamps": rep(" \\t| ts "), "Chinese": rep("帮我看看这个日志"), "emoji": rep("😀"),
+          "one long word": (n) => "a".repeat(n), "a.a.a.": (n) => rep("a.", n),
+          "a line of dots": (n) => ".".repeat(n), "spaces": (n) => "x" + " ".repeat(n - 2) + "x",
+          "tabs": (n) => "x" + "\\t".repeat(n - 2) + "x",
+          "blank lines": (n) => "x" + "\\n".repeat(n - 2) + "x",
+          "Windows lines": (n) => rep("\\r\\n", n), "old Mac lines": (n) => rep("a\\r", n),
+          "line separators": (n) => rep("a\\u2028", n), "many short lines": (n) => rep("a\\n", n),
+          "one line of words": (n) => rep("word ", n), "[": (n) => "[".repeat(n),
+          "![": (n) => rep("![", n), "open links": (n) => rep("[a](https://", n),
+          "*a": (n) => rep("*a", n), "**a": (n) => rep("**a", n), "backticks": (n) => "`".repeat(n),
+          "a fence never closed": (n) => "```" + rep("x ", n).slice(3),
+          "pipes": (n) => "|".repeat(n), "|-": (n) => rep("|-", n),
+          "table rules": (n) => rep("|---", n),
+          "rules then a word": (n) => rep("|---|---x\\n", n), "headings": (n) => rep("# a\\n", n),
+          "marks alone on lines": (n) => rep("## \\n\\n", n), "quotes": (n) => rep("> a\\n", n),
+          "empty quotes": (n) => rep("> \\n", n), "items": (n) => rep("- a\\n", n),
+          "empty items": (n) => rep("- \\n", n), "digits": (n) => "7".repeat(n),
+          "<https://a|": (n) => rep("<https://a|", n), "https://": (n) => rep("https://", n),
+          "Slack stamps": (n) => rep(" \\t| ts ", n), "Chinese": (n) => rep("帮我看看这个日志", n),
+          "emoji": (n) => rep("😀", n),
         };
-        // A mark, then a long run of spaces or of blank lines, then a word: a rule that starts
-        // on the mark and reads the run again for each way to split it.
-        for (const mark of "?:([{|*_#>-.,;!<&`~'=+/@$%^\\"\\\\") {
-          shapes[`${mark} spaces`] = "x" + mark + " ".repeat(n - 3) + "y";
-          shapes[`${mark} lines`] = "x" + mark + "\\n".repeat(n - 3) + "y";
+        // A link, then a long run of what its end drops; a mark, then a long run of spaces or of
+        // blank lines, then a word: rules that read the run again from each of its characters,
+        // or for each way to split it.
+        for (const mark of [".", ")", ",", "?", ";", ":", "!", "&quot;", "&#39;"]) {
+          shapes[`a link before ${mark}`] = (n) => "https://e.co/a" + rep(mark, n - 14);
         }
-        const fns = {
-          markdown: t.markdown, plainText: t.plainText, gist: t.gist, inlineHtml: t.inlineHtml,
-          slackText: t.slackText, findUrls: t.findUrls, reportUrls: t.reportUrls,
-          trimUrl: t.trimUrl, firstLine: t.firstLine,
+        for (const mark of "?:([{|*_#>-.,;!<&`~'=+/@$%^\\"\\\\") {
+          shapes[`${mark} spaces`] = (n) => "x" + mark + " ".repeat(n - 3) + "y";
+          shapes[`${mark} lines`] = (n) => "x" + mark + "\\n".repeat(n - 3) + "y";
+        }
+        const cpu = (run) => {
+          const began = process.cpuUsage();
+          run();
+          const used = process.cpuUsage(began);
+          return (used.user + used.system) / 1000;
         };
-        const slow = [];
-        for (const [shape, text] of Object.entries(shapes)) {
-          for (const [name, fn] of Object.entries(fns)) {
-            const began = performance.now();
-            fn(text);
-            const took = performance.now() - began;
-            if (took > 250) slow.push([name, shape, Math.round(took)]);
+        const TIMES = SIZE / SMALL;
+        const found = [];
+        for (const [shape, make] of Object.entries(shapes)) {
+          const small = make(SMALL), large = make(SIZE);
+          const once = cpu(() => fn(small));
+          if (once * TIMES > CEILING) {
+            found.push([shape, SMALL, Math.round(once)]);
+            continue;
+          }
+          let many = Infinity, most = Infinity, over = null;
+          // (Under FLOOR at SIZE: too fast for its growth to be read, nor timed again.)
+          for (let round = 0; round < 3 && !over && most > FLOOR; round += 1) {
+            const took = cpu(() => fn(large));
+            if (took > CEILING) over = [shape, SIZE, Math.round(took)];
+            most = Math.min(most, took);
+            if (!over && most > FLOOR) {
+              many = Math.min(many, cpu(() => { for (let i = 0; i < TIMES; i += 1) fn(small); }));
+            }
+          }
+          if (over) found.push(over);
+          else if (most > FLOOR && most * TIMES > RATIO * many) {
+            found.push([shape, Math.round(many / TIMES), Math.round(most)]);
           }
         }
-        return slow;
-        """
+        return found;
+        """,
+        "--single-threaded",  # (Its garbage collector's and compiler's work counted alike.)
     )
-    assert slow == []
+    assert found == []

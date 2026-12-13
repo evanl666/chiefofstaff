@@ -455,24 +455,184 @@ function cells(line) {
   const parts = rest.split("|");
   return parts.map((part, at) => part.slice(at ? after(part, 0) : 0, at < parts.length - 1 ? before(part) : part.length)).join(" · ");
 }
+// Where the run of white space (as \s reads it) from each position ends: one pass from the end.
+const SPACE = /\s/;
+function spaceEnds(text) {
+  const ends = new Int32Array(text.length + 1);
+  ends[text.length] = text.length;
+  for (let i = text.length - 1; i >= 0; i -= 1) ends[i] = SPACE.test(text[i]) ? ends[i + 1] : i;
+  return ends;
+}
+// Where a line starts (^ with the m flag): after \n, \r, \u2028 or \u2029.
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
+const LINE_BREAKS = /[\n\r\u2028\u2029]/g;
+const lineStart = (text, at) => at === 0 || LINE_BREAK.test(text[at - 1]);
+// The start of the line after the one at `from` (-1: none).
+const nextLine = (text, from) => {
+  LINE_BREAKS.lastIndex = from;
+  const found = LINE_BREAKS.exec(text);
+  return found ? found.index + 1 : -1;
+};
+// The next 0.1.71 rules of plainText, each read once from each line (HX-1: from each of
+// thousands of blank lines, or each "[" on a line, the rest was read again; RC2's lookbehinds
+// for that left a mark after a line of marks alone, "## \n\n# Title": RC2 QA, R2-4). Each the
+// same as the rule it stands for, as `replace(rule, ...)` applies it: from a line's start, its
+// spaces may span blank lines, and where one match ends, the next may begin.
+// /^\s*(#{1,6}|>+|[-*•+]|\d+[.)])\s+/gm, replaced with "": a mark off each line.
+function marksOff(text) {
+  const n = text.length;
+  const spaces = spaceEnds(text);
+  const markEnd = (q) => {
+    let at = q;
+    const char = text[at];
+    if (char === "#") {
+      while (text[at] === "#") at += 1;
+      if (at - q > 6) return -1;
+    } else if (char === ">") {
+      while (text[at] === ">") at += 1;
+    } else if (char === "-" || char === "*" || char === "•" || char === "+") {
+      at += 1;
+    } else if (char >= "0" && char <= "9") {
+      while (text[at] >= "0" && text[at] <= "9") at += 1;
+      if (text[at] !== "." && text[at] !== ")") return -1;
+      at += 1;
+    } else {
+      return -1;
+    }
+    return at < n && spaces[at] > at ? spaces[at] : -1;
+  };
+  let out = "";
+  let kept = 0;
+  let at = 0;
+  while (at <= n) {
+    const q = spaces[at];
+    const end = markEnd(q);
+    if (end >= 0) {
+      out += text.slice(kept, at);
+      kept = end;
+      at = end;
+      if (at < n && lineStart(text, at)) continue;
+    } else {
+      at = q; // (Each line start up to q reads the same.)
+    }
+    const next = at < n ? nextLine(text, at) : -1;
+    if (next < 0) break;
+    at = next;
+  }
+  return out + text.slice(kept);
+}
+// /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/gm, replaced with "": a table's rule off.
+function rulesOff(text) {
+  const n = text.length;
+  const spaces = spaceEnds(text);
+  const cell = (from) => {
+    let at = from;
+    if (text[at] === ":") at += 1;
+    const dashes = at;
+    while (text[at] === "-") at += 1;
+    if (at === dashes) return -1;
+    return text[at] === ":" ? at + 1 : at;
+  };
+  // The last place in [from, to] where a line ends ($): before a line break, or the end.
+  const lastEnd = (from, to) => {
+    for (let at = to; at >= from; at -= 1) if (at === n || LINE_BREAK.test(text[at])) return at;
+    return -1;
+  };
+  const ruleEnd = (q) => {
+    let at = text[q] === "|" ? spaces[q + 1] : q;
+    at = cell(at);
+    if (at < 0) return -1;
+    const ends = [];
+    for (;;) {
+      const pipe = spaces[at];
+      if (text[pipe] !== "|") break;
+      const next = cell(spaces[pipe + 1]);
+      if (next < 0) break;
+      ends.push(next);
+      at = next;
+    }
+    // From the most cells back (as + gives them back): spaces, a "|" maybe, spaces, a line's end.
+    for (let k = ends.length - 1; k >= 0; k -= 1) {
+      const pipe = spaces[ends[k]];
+      if (text[pipe] === "|") {
+        const end = lastEnd(pipe + 1, spaces[pipe + 1]);
+        if (end >= 0) return end;
+      }
+      const end = lastEnd(ends[k], pipe);
+      if (end >= 0) return end;
+    }
+    return -1;
+  };
+  let out = "";
+  let kept = 0;
+  let at = 0;
+  while (at <= n) {
+    const q = spaces[at];
+    const end = q < n ? ruleEnd(q) : -1;
+    if (end >= 0) {
+      out += text.slice(kept, at);
+      kept = end;
+      at = end;
+      if (at < n && lineStart(text, at)) continue;
+    } else {
+      at = q;
+    }
+    const next = at < n ? nextLine(text, at) : -1;
+    if (next < 0) break;
+    at = next;
+  }
+  return out + text.slice(kept);
+}
+// /\[([^\]\n]+)\]\((https?:[^\s)]+)\)/g (or "![" and its label maybe empty), replaced with its
+// label: from each "[", where its label ends and its address are read once.
+function labelsOnly(text, image) {
+  const n = text.length;
+  const close = new Int32Array(n + 1);
+  const stop = new Int32Array(n + 1);
+  close[n] = n;
+  stop[n] = n;
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const char = text[i];
+    close[i] = char === "]" || char === "\n" ? i : close[i + 1];
+    stop[i] = char === ")" || SPACE.test(char) ? i : stop[i + 1];
+  }
+  const open = image ? "![" : "[";
+  let out = "";
+  let kept = 0;
+  let at = 0;
+  for (let start = text.indexOf(open, at); start >= 0; start = text.indexOf(open, at)) {
+    const label = start + open.length;
+    const end = close[label];
+    let match = text[end] === "]" && (image || end > label) && text[end + 1] === "(";
+    let from = -1;
+    if (match) from = text.startsWith("https:", end + 2) ? end + 8 : text.startsWith("http:", end + 2) ? end + 7 : -1;
+    const tail = from >= 0 ? stop[from] : -1;
+    match = from >= 0 && tail > from && text[tail] === ")";
+    if (match) {
+      out += text.slice(kept, start) + text.slice(label, end);
+      kept = tail + 1;
+      at = tail + 1;
+    } else {
+      at = start + 1;
+    }
+  }
+  return out + text.slice(kept);
+}
 // Markdown as plain words, for a line on a card: no marks, links as their text, code as is.
 export function plainText(text) {
   // Code as it is, and underscores as markdown() shows them: `__init__.py`, __init__.py.
   const codes = [];
-  return (text || "")
+  const plain = (text || "")
     .replace(/```[\s\S]*?(```|$)/g, " ")
-    .replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`)
-    .replace(/!\[([^[\]\n]*)\]\((https?:[^\s)]+)\)/g, "$1")
-    .replace(/\[([^[\]\n]+)\]\((https?:[^\s)]+)\)/g, "$1")
-    .replace(/(\*\*|~~)(.+?)\1/g, "$2")
-    .replace(/(?<![\w*])\*([^*\s][^*\n]*?)\*(?![\w*])/g, "$1")
-    .replace(/\u0000(\d+)\u0000/g, (_, index) => codes[Number(index)])
-    // Each from the first line of its blank ones only (the lookbehind; a line ends at \n, \r,
-    // \u2028 or \u2029, as for ^), its spaces one way only:
-    // from each blank line of thousands, they were read again, and a table rule each way
-    // to split them (HX-1).
-    .replace(/^(?<!^[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029])\s*(#{1,6}|>+|[-*•+]|\d+[.)])\s+/gm, "")
-    .replace(/^(?<!^[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029])\s*(?:\|\s*)?:?-+:?\s*(\|\s*:?-+:?\s*)+(?:\|\s*)?$/gm, "")
+    .replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`);
+  return rulesOff(
+    marksOff(
+      labelsOnly(labelsOnly(plain, true), false)
+        .replace(/(\*\*|~~)(.+?)\1/g, "$2")
+        .replace(/(?<![\w*])\*([^*\s][^*\n]*?)\*(?![\w*])/g, "$1")
+        .replace(/\u0000(\d+)\u0000/g, (_, index) => codes[Number(index)]),
+    ),
+  )
     .split(/([\n\r\u2028\u2029])/)
     .map((line, index) => (index % 2 ? line : cells(line)))
     .join("")
