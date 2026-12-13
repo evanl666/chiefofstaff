@@ -20984,7 +20984,7 @@ async def round_storage_full(runtime, browser, failures: list[str]):
     await context.close()
 
 
-# ---- 0.1.72: each chat's box, and each message sent from one (static/box.js) ----------------
+# ---- 0.1.73: each chat's box, and each message sent from one (static/box.js) ----------------
 # Design: rel-0171/home-composer/DESIGN.md (v3.1). Every round names the issue it closes; each
 # fails on v0.1.70 (fail-first) and passes now.
 
@@ -21000,7 +21000,7 @@ def unlike(got: dict, want: dict) -> str:
     return json.dumps(diff, ensure_ascii=False, indent=1, default=str)
 
 
-# --- The composer's boxes and sends (0.1.72, docs: static/box.js) -------------------------------
+# --- The composer's boxes and sends (0.1.73, docs: static/box.js) -------------------------------
 #
 # One round per item it closes (P3-a, K1-K8, the closed worker, REVIEW-2's cases, the 0.1.68 QA
 # findings that still apply): each fails on 0.1.70 (fail-first, UI_EDGES_KEEP_GOING=1) unless
@@ -22856,7 +22856,7 @@ async def round_box_migration(runtime, browser, failures: list[str]):
 
 
 async def round_box_agent_popover(runtime, browser, failures: list[str]):
-    """CODE-REVIEW-1 #1 (0.1.72's first cut): every event on Home and its 30-second tick drew
+    """CODE-REVIEW-1 #1 (0.1.73's first cut): every event on Home and its 30-second tick drew
     Home's chip again while its agent popover was open; left on the chip drawn before, the
     popover then ticked a model or an agent and the box kept the old one (Enter sent that).
     Picked in the popover, it is the box's, events and the tick meanwhile or not."""
@@ -22906,7 +22906,7 @@ async def round_box_agent_popover(runtime, browser, failures: list[str]):
 
 
 async def round_box_image_again(runtime, browser, failures: list[str]):
-    """CODE-REVIEW-1 #3 (0.1.72's first cut): an image added again after a reload never filled its
+    """CODE-REVIEW-1 #3 (0.1.73's first cut): an image added again after a reload never filled its
     place: "1 image wasn't kept" stayed, Enter kept refusing, and the box counted one more (two
     after the next reload). An image added takes the place of one that wasn't kept."""
     mercury, _, path = await box_pair(runtime, "IA")
@@ -22940,7 +22940,7 @@ async def round_box_image_again(runtime, browser, failures: list[str]):
 
 
 async def round_box_team_grew(runtime, browser, failures: list[str]):
-    """CODE-REVIEW-1 #5 (0.1.72's first cut): a team page whose team grew into another (a part
+    """CODE-REVIEW-1 #5 (0.1.73's first cut): a team page whose team grew into another (a part
     bridging two groups: its id is the other's now) kept showing its words over the other
     team's box, and the next key wrote them over that box's own. The page shows its box as it
     is now; the other team's words wait above it, Not sent, to put back."""
@@ -22998,7 +22998,7 @@ async def round_box_team_grew(runtime, browser, failures: list[str]):
 
 
 async def round_box_record_view(runtime, browser, failures: list[str]):
-    """CODE-REVIEW-1 #6 (0.1.72's first cut): the Autopilot record (a view with no box) kept
+    """CODE-REVIEW-1 #6 (0.1.73's first cut): the Autopilot record (a view with no box) kept
     showing the chat's messages not sent from before, and Put back there filled Home's box out
     of sight. Shown with the box only."""
     path = f"/api/sessions/{runtime.store.get('router_id')}/messages"

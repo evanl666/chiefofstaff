@@ -630,11 +630,11 @@ FIXES: list[Allow] = [
         added=r',"delivery":"[a-z]*"',
     ),
     # 0.1.58: under the box, hidden but for words back from a send a reload cut off, not stored
-    # ("Not sent — press Enter to send it"). Gone in 0.1.72 (a baseline before it has it).
+    # ("Not sent — press Enter to send it"). Gone in 0.1.73 (a baseline before it has it).
     Allow(
         "the box's line for words back unsent, hidden", element="#composer-unsent", views="^home"
     ),
-    # 0.1.72: above the box, hidden but for messages not sent or not confirmed ("Not sent —
+    # 0.1.73: above the box, hidden but for messages not sent or not confirmed ("Not sent —
     # …", Put back, Delete).
     Allow(
         "the box's lines for messages not sent, hidden", element="#composer-items", views="^home"

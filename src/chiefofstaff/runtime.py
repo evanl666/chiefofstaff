@@ -7967,7 +7967,7 @@ class Runtime:
         look was (QA's 0.1.71 RC1-1: one while the turn that ran again ran); the sign-in a turn
         lost before `since`. Never what a look found itself, nor a newer turn's. Its status is
         said again from what is left, at once, and the page told, so the @ list says what
-        Settings says (the owner's choice for 0.1.71)."""
+        Settings says (the owner's choice for 0.1.73)."""
         if self.sign_in_lost_at.get(agent, float("inf")) < since:
             self.lost_sign_in.pop(agent, None)
             self.sign_in_lost_at.pop(agent, None)
