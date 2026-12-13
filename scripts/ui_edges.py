@@ -22947,6 +22947,149 @@ async def round_box_full_storage_views(runtime, browser, failures: list[str]):
         "the page (200,000 on Home)")  # fmt: skip
 
 
+async def round_box_long_boxes(runtime, browser, failures: list[str]):
+    """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
+    (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
+    page each holding that much: each kept whole, nothing said of a full storage (Chromium holds
+    5,242,880 characters a site, about 24 such boxes), each whole again from another view and
+    after a reload. The team's page counts it as Home's box does, from 180,000; one character
+    more and Enter refuses, the limit in words, nothing sent and the text kept."""
+    worker = await fresh_started(runtime, "Three long boxes")
+    team = await box_team(runtime, "Box: three long boxes", ["LB API", "LB UI"])
+    chats = {
+        "home": long_paste(200_000, first=120_000),
+        worker: long_paste(200_000, first=130_000),
+        f"team:{team['team']}": long_paste(200_000, first=140_000),
+    }
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box, count = page.locator("#composer-input"), page.locator("#composer-count")
+
+    async def show(chat: str):
+        if chat == "home":
+            await to_home(page)
+        elif chat == worker:
+            await to_chat(page, worker, "Three long boxes")
+        else:
+            await open_team(page, team["team"])
+
+    for chat, text in chats.items():
+        await show(chat)
+        await paste(page, box, text)
+    seen = {
+        "kept whole": [
+            (await kept_box(page, chat))["words"] == text for chat, text in chats.items()
+        ],
+        "said full": await page.locator(".toast", has_text="can't keep what you write").count(),
+    }
+    back = []
+    for chat, text in chats.items():
+        await show(chat)
+        back.append(await box.input_value() == text)
+    await reloaded(page)
+    for chat, text in chats.items():
+        await show(chat)
+        back.append(await box.input_value() == text)
+    seen["back whole, then after a reload"] = back
+    # The team's page: its count, and one more character refused at Enter.
+    seen["count"] = await count.inner_text()
+    posts: list[str] = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    await box.press("End")
+    await page.keyboard.type("!")
+    seen["one more"] = await count.inner_text()
+    await box.press("Enter")
+    refused = page.locator(".toast.error", has_text="Too long: 200,001 characters, the limit is "
+                           "200,000")  # fmt: skip
+    await expect(refused).to_be_visible()
+    await page.wait_for_timeout(300)
+    seen["refused at Enter"] = (
+        await box.input_value() == chats[f"team:{team['team']}"] + "!",
+        posts,
+    )
+    want = {
+        "kept whole": [True, True, True],
+        "said full": 0,
+        "back whole, then after a reload": [True] * 6,
+        "count": "200,000 of 200,000 characters",
+        "one more": "Too long: 200,001 characters, the limit is 200,000",
+        "refused at Enter": (True, []),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    for chat in chats:
+        await show(chat)
+        await box.fill("")
+    await context.close()
+    log("200,000 characters in Home's, a worker's and a team's box: each kept whole, through "
+        "views and a reload; the team's box counts it, and refuses one more at Enter")  # fmt: skip
+
+
+async def round_box_long_not_sent(runtime, browser, failures: list[str]):
+    """0.1.73: a message of 200,000 characters (0.1.72) refused waits above its box as Not sent
+    (box.js). Its line says its start, cut at 120 characters, in one line; Put back brings all of
+    it back into the box, whose count says so; refused again, it waits again, through a reload,
+    and comes back whole from there too. Each step within seconds, in a worker's chat."""
+    worker = await fresh_started(runtime, "Long message refused")
+    path = f"/api/sessions/{worker}/messages"
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    await to_chat(page, worker, "Long message refused")
+    text = long_paste(200_000, first=150_000)
+    owners = await page.locator("#timeline .msg.owner").count()
+    lines = page.locator("#composer-items .composer-item")
+    took, seen = {}, {}
+    gate = await Gate(page, f"**{path}").on()
+    for step in ("first", "again"):
+        await paste(page, box, text)
+        started = time.monotonic()
+        await box.press("Enter")
+        await gate.arrived(1 if step == "first" else 2)
+        await gate.refuse("Not now: the worker is busy.")
+        await expect(lines).to_have_count(1)
+        took[f"refused ({step})"] = time.monotonic() - started
+        seen[f"line ({step})"] = await lines.evaluate(
+            """(line) => [line.querySelector('.said').textContent,
+                          line.querySelector('.words').textContent.length,
+                          line.querySelector('.words').getClientRects().length]"""
+        )
+        if step == "first":
+            started = time.monotonic()
+            await put_back(page)
+            await expect(box).to_have_value(text)
+            took["put back"] = time.monotonic() - started
+            seen["count"] = await page.locator("#composer-count").inner_text()
+            await box.fill("")
+    await gate.off()
+    seen["in the chat"] = await page.locator("#timeline .msg.owner").count() - owners
+    await reloaded(page)
+    await expect(lines).to_have_count(1)
+    started = time.monotonic()
+    await put_back(page)
+    await expect(box).to_have_value(text)
+    took["put back after a reload"] = time.monotonic() - started
+    seen["lines left"] = await lines.count()
+    said = "Not sent — Not now: the worker is busy."
+    want = {
+        "line (first)": [said, 120, 1],
+        "count": "200,000 of 200,000 characters",
+        "line (again)": [said, 120, 1],
+        "in the chat": 0,
+        "lines left": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert all(seconds < 3 for seconds in took.values()), took
+    assert not errors, errors
+    await box.fill("")
+    await context.close()
+    log("200,000 characters refused: Not sent, its start in one line; Put back brings all of it "
+        "back, also after a reload, in "
+        + ", ".join(f"{step} {seconds:.2f} s" for step, seconds in took.items()))  # fmt: skip
+
+
 async def round_box_lost_agent(runtime, browser, failures: list[str]):
     """QA R3-LOST-AGENT: a message On Codex refused came back without its agent. It keeps it now:
     Not sent "On Codex", and Put back brings the agent back with the words."""
@@ -23767,6 +23910,8 @@ BOX_ROUNDS = (
     round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
     round_box_long_send_near_full,
     round_box_full_storage_views,
+    round_box_long_boxes,
+    round_box_long_not_sent,
     round_box_lost_agent, round_box_migration,
     round_box_agent_popover,
     round_box_image_again,
