@@ -20956,32 +20956,76 @@ async def round_long_shapes(runtime, browser, failures: list[str]):
 
 
 async def round_storage_full(runtime, browser, failures: list[str]):
-    """0.1.72 RC1 QA, HX-2: with this browser's storage full, what the owner writes isn't kept
-    for a reload (as in 0.1.71), and nothing said so. Now the page says it, once."""
+    """0.1.72 RC1 QA, HX-2: with this browser's storage full, what the owner writes wasn't kept
+    for a reload (as in 0.1.71), and nothing said so; 0.1.72 said it once. 0.1.73 keeps each
+    chat's box with box.js, which says it once too, in its own words, and keeps what the browser
+    won't in the page: a 200,000-character paste stays whole there, through another view, and
+    goes whole at Enter; refused, Put back brings all of it back. Reloaded with the storage still
+    full, the box is as it was last kept (what the browser refused was this page's alone); with
+    room again by then, the page keeps it as it goes, and it comes back whole."""
+    router = runtime.store.get("router_id")
+    path = f"/api/sessions/{router}/messages"
+    worker = await fresh_started(runtime, "Read the long log")
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
-    page = await context.new_page()
-    page.on("pageerror", lambda error: failures.append(str(error)))
-    await page.goto(f"{BASE}/#token={TOKEN}")
-    await expect(page.locator("#application")).to_be_visible()
-    # Full: each draft written is refused, as a browser out of room refuses it.
-    await page.evaluate("""() => {
-        const write = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key, value) {
-            if (key.startsWith("cos.draft.")) throw new DOMException("full", "QuotaExceededError");
-            return write.call(this, key, value);
-        };
-    }""")
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
     box = page.locator("#composer-input")
-    notice = page.locator(".toast", has_text="This browser's storage is full: what you write "
-                          "here isn't kept if you reload.")  # fmt: skip
-    await box.press_sequentially("Check the deploy")
+    notice = page.locator(".toast", has_text="This browser can't keep what you write right now "
+                          "(its storage is full or off): it stays in this page.")  # fmt: skip
+    older = "Older words, kept before the storage was full"
+    await box.fill(older)
+    await page.evaluate(FILL_STORAGE)
+    text = long_paste(199_990, first=100_000)
+    await paste(page, box, text)
     await expect(notice).to_have_count(1)
-    await box.press_sequentially(" logs")
+    await page.keyboard.type("0123456789")  # (To the limit: 200,000.)
     await page.wait_for_timeout(300)
-    await expect(notice).to_have_count(1)
+    whole = text + "0123456789"
+    seen = {
+        "said": await notice.count(),
+        "in the box": await box.input_value() == whole,
+        "kept": (await kept_box(page, "home"))["words"],
+    }
+    await to_chat(page, worker, "Read the long log")
+    await to_home(page)
+    seen["another view and back"] = await box.input_value() == whole
+    seen["count"] = await page.locator("#composer-count").inner_text()
+    await reloaded(page)
+    seen["reloaded, still full"] = await box.input_value()
+    await paste(page, box, whole)
+    await page.evaluate(FREE_STORAGE)
+    await reloaded(page)
+    seen["reloaded, room again"] = await box.input_value() == whole
+    # Sent with the storage full: whole; refused, all of it put back.
+    await page.evaluate(FILL_STORAGE)
+    gate = await Gate(page, f"**{path}").on()
+    await box.press("Enter")
+    await gate.arrived(1)
+    seen["sent whole"] = gate.bodies[0]["text"] == whole
+    await gate.refuse("Not now: try again in a moment.", 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await put_back(page)
+    seen["put back"] = await box.input_value() == whole
+    await gate.off()
+    want = {
+        "said": 1,
+        "in the box": True,
+        "kept": older,
+        "another view and back": True,
+        "count": "200,000 of 200,000 characters",
+        "reloaded, still full": older,
+        "reloaded, room again": True,
+        "sent whole": True,
+        "put back": True,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(0)
+    await page.evaluate(FREE_STORAGE)
     await box.fill("")
-    log("storage full: the page says once that what is written isn't kept for a reload")
     await context.close()
+    log("storage full: said once; 200,000 characters stay whole in the page, go whole, come back "
+        "whole on Put back; a reload: what was kept, or all of it once there is room")  # fmt: skip
 
 
 # ---- 0.1.73: each chat's box, and each message sent from one (static/box.js) ----------------
