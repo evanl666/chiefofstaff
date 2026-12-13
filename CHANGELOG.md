@@ -9,7 +9,8 @@
   it to; the Router itself reads only its beginning and end, so its later turns stay cheap. The
   box shows its count only from 180,000 characters, and in the chat a long message of yours shows
   its first 12 lines, with *Show all*. If an agent can't take one that long, you see its own
-  reason; nothing is cut on the way.
+  reason; nothing is cut on the way. When this browser's storage is full, the page says once that
+  what you write isn't kept if you reload.
 
 ## 0.1.71 (2026-12-12)
 

@@ -752,12 +752,18 @@ function prependMessages(messages) {
 const DRAFT = "cos.draft.";
 let drafted = null;  // The chat whose text the composer holds.
 // This origin's storage written, or not when it is full (a few long pastes): what it keeps is
-// for after a reload, and neither the words in the box nor their send ever wait on it.
+// for after a reload, and neither the words in the box nor their send ever wait on it. Full, it is
+// said once a page (QA 0.1.72 RC1, HX-2: a long draft was dropped, and nothing said so).
+let fullSaid = false;
 function stored(key, text) {
   try {
     localStorage.setItem(key, text);
     return true;
   } catch {
+    if (!fullSaid) {
+      fullSaid = true;
+      toast("This browser's storage is full: what you write here isn't kept if you reload.", "attention");
+    }
     return false;
   }
 }

@@ -6801,7 +6801,8 @@ async def main():
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
-                          round_long_messages, round_long_shapes):  # fmt: skip
+                          round_long_messages, round_long_shapes,
+                          round_storage_full):  # fmt: skip
                 if not only or check.__name__ in only:
                     await check(runtime, browser, failures)
             await browser.close()
@@ -20924,6 +20925,35 @@ async def round_long_shapes(runtime, browser, failures: list[str]):
         assert not slow, (shape, slow)
         log(f"{shape}: pasted, sent and drawn in "
             + ", ".join(f"{step} {seconds:.2f} s" for step, seconds in took.items()))  # fmt: skip
+    await context.close()
+
+
+async def round_storage_full(runtime, browser, failures: list[str]):
+    """0.1.72 RC1 QA, HX-2: with this browser's storage full, what the owner writes isn't kept
+    for a reload (as in 0.1.71), and nothing said so. Now the page says it, once."""
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator("#application")).to_be_visible()
+    # Full: each draft written is refused, as a browser out of room refuses it.
+    await page.evaluate("""() => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            if (key.startsWith("cos.draft.")) throw new DOMException("full", "QuotaExceededError");
+            return write.call(this, key, value);
+        };
+    }""")
+    box = page.locator("#composer-input")
+    notice = page.locator(".toast", has_text="This browser's storage is full: what you write "
+                          "here isn't kept if you reload.")  # fmt: skip
+    await box.press_sequentially("Check the deploy")
+    await expect(notice).to_have_count(1)
+    await box.press_sequentially(" logs")
+    await page.wait_for_timeout(300)
+    await expect(notice).to_have_count(1)
+    await box.fill("")
+    log("storage full: the page says once that what is written isn't kept for a reload")
     await context.close()
 
 
