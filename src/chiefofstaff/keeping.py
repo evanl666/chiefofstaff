@@ -476,6 +476,10 @@ class Keeping:
             view["rank"] = 1
             return view
         stopped = json.loads(self.store.get(f"stopped:{target}") or "null")
+        # Why its last attempt couldn't run, or didn't go out, is said only while what it was for
+        # still holds as its PR was last read: not once CI passed on that commit, the PR moved
+        # past it or its threads were resolved (owner report 0.1.72: "Couldn't start preparing
+        # it…" on a PR whose CI had passed since).
         if step:
             view["step"] = self.step_view(step)
             view.update(self.step_words(step, label))
@@ -483,7 +487,7 @@ class Keeping:
             view["line"] = sentence(stopped["why"])  # Its status says Stopped.
             view["action"] = {"kind": "look", "label": "Look"}
             view["rank"] = 1
-        elif last and last["state"] == "refused":
+        elif last and last["state"] == "refused" and still_current(last, details):
             view["line"] = f"Can't prepare fixes here: {last['why']}"
             view["refused"] = True
             view["rank"] = 2
@@ -493,7 +497,7 @@ class Keeping:
             if last["state"] == "partly":
                 view["action"] = {"kind": "look", "label": "Look"}
                 view["rank"] = 1
-        elif last and last["state"] == "failed":
+        elif last and last["state"] == "failed" and still_current(last, details):
             failed = [a for a in self.control.actions(last["id"]) if a["state"] != "sent"]
             if failed:
                 # The owner approved it, and it did not go out: theirs to look at.
@@ -664,6 +668,23 @@ def paused_words(reason: str, head: str) -> str:
     if reason == "its worker was reopened":
         return "its worker was closed, then reopened"
     return reason.strip().rstrip(".")
+
+
+def still_current(step: dict, details: dict) -> bool:
+    """Whether what an attempt was for still holds in its PR as last read (`details`): the commit
+    it was made for is still its head, and a check it was to fix still fails there, or a review
+    thread it answers is still open. What wasn't read says nothing otherwise: it holds."""
+    from .shepherd import failing
+
+    if details.get("head") and step["h0"] and details["head"] != step["h0"]:
+        return False
+    signal = step.get("signal") or {}
+    if step["kind"] == "fix-ci" and signal.get("checks") and details.get("checks"):
+        return bool(set(signal["checks"]) & {check["name"] for check in failing(details)})
+    if step["kind"] == "address-review" and signal.get("threads") and details.get("threads"):
+        resolved = {thread["id"] for thread in details["threads"] if thread["resolved"]}
+        return any(ask["thread"] not in resolved for ask in signal["threads"])
+    return True
 
 
 def claim_over(claim: dict) -> str:

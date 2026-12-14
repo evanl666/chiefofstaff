@@ -37,6 +37,11 @@
   Staff heard of before then says *merged* there too. A PR a report links to that couldn't be
   read when it came in (no GitHub sign-in, say) is tried again every few minutes, a few at a
   time, as any task's PRs are.
+- **A PR's line keeps up with it.** A task's card kept saying an attempt to fix its PR's failing CI
+  couldn't start after that CI had passed when run again. Why an attempt couldn't start, couldn't
+  run here or didn't go out now shows only while what it was for still holds: not once CI passes
+  on that commit, the PR moves past it, or the review comments it answered are resolved. CI that
+  passes on a PR Chief of Staff keeps moving is read at once.
 - **What you opened stays open.** A long result, news or update you opened with Show more on a
   task's card folded again by itself, back at its start: within a minute on a card that follows
   a PR or whose worker was at work, and at any change of its worker or its task. It now stays

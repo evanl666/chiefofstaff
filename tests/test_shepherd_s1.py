@@ -1682,3 +1682,124 @@ async def test_what_an_approval_too_old_left_unsent_is_offered_again(world, monk
     assert shepherd.control.step(again["id"])["state"] == "published"
     assert world.github.head() == sha
     assert [write[0] for write in world.github.writes] == ["reply", "reply", "request-review"]
+
+
+# Its row says how its PR stands now: not what an attempt met once what it was for is gone
+# (owner report 0.1.72).
+
+
+def own_clone_behind(world, runtime):
+    """Its worker works in a clone of its own, a commit past the PR's head (the owner's case):
+    an attempt at a fix there can't start."""
+    workspace = world.root / "work" / "fix-login"
+    run("git", "worktree", "remove", "--force", str(workspace / "api"), cwd=world.clone)
+    runtime.store.update_session(world.worker, repos="[]")
+    clone = workspace / "own"
+    run("git", "clone", "-q", "-b", BRANCH, str(world.remote), str(clone), cwd=world.root)
+    run("git", "remote", "set-url", "origin", f"https://github.com/{REPO}.git", cwd=clone)
+    run("git", "commit", "-q", "--allow-empty", "-m", "More", cwd=clone)
+
+
+async def couldnt_start(world):
+    """Its failing CI read, and the attempt at a fix the shepherd queued for it by itself, which
+    couldn't start."""
+    runtime = await claimed(world, budget=RESERVE)
+    own_clone_behind(world, runtime)
+    await runtime.shepherd.read(TARGET)
+    await runtime.shepherd.pump()
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert step["state"] == "failed" and not step["clicked"], step
+    return runtime
+
+
+def row(runtime, world) -> dict:
+    """What its task's card says of its PR."""
+    return runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]
+
+
+def passes(world, head: str):
+    """CI at that commit, run again: it passes."""
+    world.github.checks[head] = [{**world.github.default_checks[0], "conclusion": "SUCCESS"}]
+
+
+@pytest.mark.parametrize("learned", ["its read", "the PR's news"])
+async def test_an_attempt_that_couldnt_start_is_not_said_once_ci_passed_on_its_commit(
+    world, learned
+):
+    """Owner report 0.1.72: an attempt at a fix for a PR's failing CI couldn't start (its
+    worker's own clone wasn't at the PR's head); CI then passed when run again on that commit,
+    and its row went on saying the attempt couldn't start until the PR merged. Said while CI
+    fails there (read again, it was tried already on that commit); once Chief of Staff reads
+    that it passed, by its own read or at once on the PR's news, its row says what is true:
+    nothing to fix."""
+    runtime = await couldnt_start(world)
+    couldnt = (
+        f"Couldn't start preparing it: its worker's own clone of {REPO} isn't at the PR's latest "
+        f"commit ({world.h0[:7]}), with nothing uncommitted."
+    )
+    assert row(runtime, world)["line"] == couldnt
+    await runtime.shepherd.read(TARGET)
+    assert len(runtime.shepherd.control.steps(TARGET)) == 1
+    assert row(runtime, world)["line"] == couldnt
+    passes(world, world.h0)
+    if learned == "its read":
+        await runtime.shepherd.read(TARGET)
+    else:
+        assert await runtime.github.read_followed(TARGET, 0)
+        await settle(runtime)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == ("", None), kept
+
+
+async def test_an_attempt_that_couldnt_start_is_not_said_once_the_pr_moved_on(world):
+    """Nor once the PR moved past the commit it was for, though CI fails the same way on the
+    new one: its task back at work on it (no attempt while it is: the PR is its worker's), a
+    commit pushed, and the PR resumed from it."""
+    runtime = await couldnt_start(world)
+    runtime.tasks.move(world.task, "running")
+    head = teammate_pushes(world)
+    await runtime.shepherd.read(TARGET)
+    assert row(runtime, world)["action"] == {"kind": "resume", "label": "Resume"}
+    await runtime.shepherd.resume(TARGET)
+    await settle(runtime)
+    assert runtime.shepherd.control.claim(TARGET)["head"] == head
+    assert len(runtime.shepherd.control.steps(TARGET)) == 1
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == ("", None), kept
+
+
+async def test_a_refusal_is_not_said_once_ci_passed_on_its_commit(world, monkeypatch):
+    """The same of an attempt that couldn't run here (its worker on Codex): said while CI fails
+    on its commit, not once CI passed there."""
+    runtime = await claimed(world)
+    monkeypatch.setattr(runtime, "agent", lambda session_id: "codex")
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert step["state"] == "refused", step
+    refused = "Can't prepare fixes here: its worker runs on Codex, not Copilot."
+    assert row(runtime, world)["line"] == refused
+    passes(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept.get("refused")) == ("", None), kept
+
+
+async def test_a_refusal_on_review_comments_is_not_said_once_they_were_resolved(world, monkeypatch):
+    """And of one on review comments: said while they are open, not once they were resolved."""
+    runtime = await world.start()
+    comments(world)
+    await runtime.shepherd.tick()
+    monkeypatch.setattr(runtime, "agent", lambda session_id: "codex")
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert (step["kind"], step["state"]) == ("address-review", "refused"), step
+    refused = "Can't prepare fixes here: its worker runs on Codex, not Copilot."
+    assert row(runtime, world)["line"] == refused
+    for thread in world.github.threads:
+        thread["isResolved"] = True
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept.get("refused")) == ("", None), kept

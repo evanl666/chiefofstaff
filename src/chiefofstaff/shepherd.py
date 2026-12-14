@@ -998,6 +998,14 @@ class Shepherd(Keeping, Steps):
             self.runtime.task_actions.publish(task)
         return self.control.claim(target)
 
+    def read_now(self, target: str):
+        """Read a kept PR at once, not at the next round (CI on it ended, its worker merged it):
+        its row says how it stands now. Read again at the next round should this read fail."""
+        claim = self.control.claim(target) if self.active() else None
+        if claim and claim["state"] not in {CLAIM_ENDED, HANDING}:
+            self.read_at[target] = 0
+            self.runtime.background(self.read(target))
+
     def learn_flaky(self, target: str, details: dict):
         """A check that failed at a head (an attempt or a rerun was made for it, with the
         failure's fingerprint) and passes now at that same head is known flaky in its
@@ -1176,6 +1184,11 @@ class Shepherd(Keeping, Steps):
         if any(key.startswith(("github:head:", "github:state:")) for key in keys):
             self.read_at[thread] = 0  # Read at the next round: who moved the head.
         ci = [key for key in keys if re.search(r"^github:ci:.*:failed-", key)]
+        if not ci and any(key.startswith("github:ci:") for key in keys):
+            # CI ended on it with no failure (passed, maybe when run again on the same commit):
+            # read now, so its row no longer says what an attempt at a failure met (owner report
+            # 0.1.72).
+            self.read_now(thread)
         reviews = [
             key for key in keys if key.startswith(("github:review:", "github:reviewcomment:"))
         ]
