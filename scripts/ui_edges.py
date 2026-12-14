@@ -6814,7 +6814,8 @@ async def main():
                           round_usage_calendar_days, round_credit_help_focus,
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
-                          round_storage_full, *BOX_ROUNDS, *FOLD_ROUNDS,
+                          round_storage_full, round_blocked_replies,
+                          *BOX_ROUNDS, *FOLD_ROUNDS,
                           round_report_open_waits,
                           round_report_open_waits_drawn_again):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -8748,6 +8749,70 @@ def answer_label_done(runtime, seeded: dict):
     for _session, task in seeded.values():
         runtime.tasks.move(task, "done")
     runtime.bus.publish("state")
+
+
+BLOCKED_REF = "c28b0b85-63e6-48cb-8b17-c4acc20c0f5a"
+BLOCKED_AGAIN = "e62f6eb7-6680-4819-a3f4-b32bd7e0f08f"
+
+
+async def round_blocked_replies(runtime, browser, failures: list[str]):
+    """0.1.73 (blocked turn): a reply its model's provider blocked is one line in its chat, never
+    an answer: on Home (the Router's) and in a worker's chat, with Copy ref (the reference that
+    provider's support asks for) and Switch model, which opens that chat's ⋯ on its Model.
+    Blocked again with nothing written to it since, the same line counts it, in place."""
+    store = runtime.store
+    router = store.get("router_id")
+    found = {"model": "claude-opus-5.5", "name": "Claude Opus 5.5", "ref": BLOCKED_REF,
+             "call": "", "why": "content filter"}  # fmt: skip
+    store.create_session("wblocked", "worker", "Audit the login flow", "idle", cwd=str(Path.home()))
+    task = runtime.tasks.create("wblocked", "Audit the login flow", "Audit it.", status="running")
+    runtime.bus.publish("state")
+    runtime.blocked_reply(store.session(router), found)
+    runtime.blocked_reply(store.session("wblocked"), found)
+    first = "Claude Opus 5.5 blocked its reply (content filter) · ref c28b0b85…"
+    context = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=chat]").click()
+    said = page.locator(".what", has_text="blocked its reply")
+    line = page.locator("#timeline .event.waiting").filter(has=said)
+    await expect(line).to_have_count(1, timeout=15000)
+    await expect(line.locator(".what")).to_have_text(first)
+    await line.get_by_role("button", name="Copy ref").click()
+    assert await page.evaluate("navigator.clipboard.readText()") == BLOCKED_REF
+    runtime.blocked_reply(store.session(router), {**found, "ref": BLOCKED_AGAIN})
+    again = "Claude Opus 5.5 blocked its reply again (content filter) · 2 times · ref e62f6eb7…"
+    await expect(line.locator(".what")).to_have_text(again)
+    await expect(line).to_have_count(1)
+    shots = Path(os.environ.get("BLOCKED_SHOTS", SHOTS / "blocked"))
+    shots.mkdir(parents=True, exist_ok=True)
+    await page.mouse.move(0, 0)
+    await line.screenshot(path=shots / "home-line.png")
+    await line.get_by_role("button", name="Switch model").click()
+    await expect(page.locator("#session-more")).to_be_visible()
+    await expect(page.locator("#session-model")).to_be_focused()
+    await page.keyboard.press("Escape")
+    # A worker's: a line of its chat, the same actions; its task's status says it too.
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", "wblocked")
+    notice = page.locator("#timeline .line.notice.blocked")
+    await expect(notice).to_have_count(1, timeout=10000)
+    await expect(notice.locator("span")).to_have_text(first)
+    await expect(notice.get_by_role("button", name="Copy ref")).to_have_count(1)
+    await notice.screenshot(path=shots / "worker-line.png")
+    await notice.get_by_role("button", name="Switch model").click()
+    await expect(page.locator("#session-more")).to_be_visible()
+    await expect(page.locator("#session-model")).to_be_focused()
+    await page.keyboard.press("Escape")
+    assert store.session("wblocked")["activity"] == first
+    assert not errors, errors
+    await context.close()
+    runtime.tasks.move(task["id"], "done")
+    runtime.bus.publish("state")
+    log("blocked replies: one line with Copy ref and Switch model, counted in place")
 
 
 def usage_seeded(runtime) -> dict:
