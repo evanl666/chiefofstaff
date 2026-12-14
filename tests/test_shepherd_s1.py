@@ -2011,3 +2011,17 @@ async def test_a_stop_for_the_same_failure_after_its_fix_is_not_said_once_ci_pas
     await runtime.shepherd.read(TARGET)
     kept = row(runtime, world)
     assert (kept["line"], kept["action"]) == (f"Pushed a fix for the failing CI ({sha[:7]}).", None)
+
+
+async def test_of_a_tasks_prs_its_card_shows_the_one_with_something_to_say(world):
+    """A task keeping two PRs alike (neither paused nor at work on): its card showed the first
+    one kept, with nothing to say, over the other's "Merges when ready: …". It shows the one
+    whose line says something."""
+    runtime = await claimed(world)
+    other = "github:acme/api#31"
+    runtime.shepherd.control.give(other, world.task, "a" * 40)
+    runtime.shepherd.control.update_claim(other, merge_when_ready=1)
+    runtime.store.set(f"mergewhy:{other}", "waiting for an approval of this commit")
+    kept = row(runtime, world)
+    waits = "Merges when ready: waiting for an approval of this commit."
+    assert (kept["target"], kept["line"]) == (other, waits), kept

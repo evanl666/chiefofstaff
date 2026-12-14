@@ -415,9 +415,10 @@ class Keeping:
     # What a task's card shows.
 
     def task_view(self: Shepherd, task: dict) -> dict | None:  # type: ignore[misc]
-        """A task's kept PR (the most pressing, when it holds several): where the shepherd
-        stands, in a line, and the row's one action. Once its PR merged, that, as a trace (it
-        leaves Needs you saying so). None for a task with none."""
+        """A task's kept PR (the most pressing, when it holds several; of those alike, one whose
+        line says something): where the shepherd stands, in a line, and the row's one action.
+        Once its PR merged, that, as a trace (it leaves Needs you saying so). None for a task with
+        none."""
         if not self.on() or not self.control.exists():
             return None
         held = self.control.held_by(task["id"])
@@ -427,7 +428,8 @@ class Keeping:
         if not claims:
             return None
         views = [self.claim_view(claim, task) for claim in claims]
-        views.sort(key=lambda view: view["rank"])
+        # A PR alike with nothing to say never hides another's line ("Merges when ready: …").
+        views.sort(key=lambda view: (view["rank"], not view["line"]))
         return views[0]
 
     def over(self: Shepherd, target: str) -> str:  # type: ignore[misc]
