@@ -6813,7 +6813,8 @@ async def main():
                           round_usage_calendar_days, round_credit_help_focus,
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
-                          round_storage_full, *BOX_ROUNDS, *FOLD_ROUNDS):  # fmt: skip
+                          round_storage_full, *BOX_ROUNDS, *FOLD_ROUNDS,
+                          round_report_open_waits):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -19604,6 +19605,144 @@ async def round_note_goes_with_its_card(runtime, browser, failures: list[str]):
                 runtime.tasks.move(task["id"], "cancelled")
     runtime.publish_state()
     log("a Router note saying a worker's question again goes with its answer on the card")
+
+
+async def round_report_open_waits(runtime, browser, failures: list[str]):
+    """0.1.73, the owner's report: a report accepted for them once read (E123, one with no code
+    or PR) moved to Recently finished ten minutes after they opened it, still reading. The page
+    tells the server which reports are open in front of the owner while they are: Home's row
+    unfolded, its report in its worker's chat in sight, in a tab they can see. None is accepted
+    meanwhile; one is the settle time after it was folded, its tab hidden or closed (here 3 s,
+    READ_SETTLE_MINUTES; the page tells every second). Two tabs: the one it is open in counts."""
+    from chiefofstaff import task_actions as settling
+
+    actions = runtime.task_actions
+    was, awake = settling.READ_SETTLE_MINUTES, runtime.awake_since
+    settling.READ_SETTLE_MINUTES, runtime.awake_since = 0.05, 0.0
+
+    async def reported(title: str, days: float = 0) -> tuple[str, str]:
+        worker = await fresh_started(runtime, title)
+        await call_tool(runtime, "report", worker, status="done", summary=f"{title}: done.")
+        await settle(runtime)
+        task = runtime.tasks.current(worker)["id"]
+        for _ in range(600):  # Its checkouts read (in the background; slow on a loaded machine).
+            if actions.informational(runtime.tasks.get(task)):
+                break
+            await asyncio.sleep(0.1)
+        if days:
+            past = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+            runtime.store.execute("UPDATE runs SET ended_at=? WHERE task_id=?", (past, task))
+            runtime.store.set(f"resultat:{task}", past)
+        assert actions.view(runtime.tasks.get(task))["report_only"], task
+        return worker, task
+
+    async def held(task: str, seconds: float = 5):
+        """The settle round every half second, `seconds` long: never accepted meanwhile."""
+        for _ in range(int(seconds * 2)):
+            assert task not in actions.settle_reports(), f"{task} accepted while open"
+            await asyncio.sleep(0.5)
+        assert runtime.tasks.get(task)["status"] == "review"
+
+    async def settles(task: str, after: float) -> str:
+        """Accepted once the settle time passed since `after` (its last look), not before."""
+        for _ in range(60):
+            if task in actions.settle_reports():
+                assert time.monotonic() - after > 2.5, "before the settle time"
+                return next(e["text"] for e in runtime.handled.view() if e["ref"] == task)
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"{task} not accepted once left")
+
+    def told(page) -> list[list[str]]:
+        said: list[list[str]] = []
+        page.on(
+            "request",
+            lambda request: (
+                said.append(request.post_data_json["ids"])
+                if request.url.endswith("/api/tasks/viewing")
+                else None
+            ),
+        )
+        return said
+
+    def row(page, title: str):
+        return page.locator("#needs .card.task", has_text=title)
+
+    async def unfold(page, title: str, task: str):
+        async with page.expect_request(f"**/api/tasks/{task}/read"):
+            await row(page, title).locator(":scope > .head .title").click()
+        await expect(row(page, title)).to_have_class(re.compile(r"\bunfolded\b"))
+
+    try:
+        # Unfolded on Home: told every second, never accepted; folded, accepted 3 s later.
+        title = "Open: compare the two queues"
+        _, task = await reported(title)
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        await unfold(page, title, task)
+        await held(task)
+        assert sum(task in ids for ids in said) >= 3, said
+        await row(page, title).locator(":scope > .head .fold").click()
+        left = time.monotonic()
+        await expect(row(page, title)).not_to_have_class(re.compile(r"\bunfolded\b"))
+        assert "after you read it" in await settles(task, left)
+        await expect(page.locator("#tasks-recent .card.task", has_text=title)).to_be_visible(
+            timeout=10000
+        )
+        log("a report unfolded on Home: not accepted while open; 3 s after it was folded")
+
+        # Its tab hidden: done reading.
+        title = "Open: summarize the outage"
+        _, task = await reported(title)
+        await unfold(page, title, task)
+        await held(task, 3)
+        await page.evaluate(
+            "() => { Object.defineProperty(document, 'visibilityState', { configurable: true,"
+            " get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); }"
+        )
+        left = time.monotonic()
+        await settles(task, left)
+        assert not errors, errors
+        await context.close()
+        log("a report open in a tab hidden since: accepted 3 s later")
+
+        # Two tabs, open in one: held while it is; that tab closed, accepted 3 s later.
+        title = "Open: list the flaky tests"
+        _, task = await reported(title)
+        context, first, errors = await fresh_home(browser)
+        _, second, more = await fresh_home(browser)
+        await unfold(first, title, task)
+        await expect(row(second, title)).to_be_visible()
+        await held(task)
+        await context.close()
+        left = time.monotonic()
+        await settles(task, left)
+        assert not errors and not more, errors + more
+        await second.context.close()
+        log("two tabs, the report open in one: held while it is; that tab closed, accepted")
+
+        # In its worker's chat, in sight (a day old, never opened): held while it is; then Home.
+        title = "Open: read the incident notes"
+        worker, task = await reported(title, days=1.1)
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+        report = page.locator(f'#timeline [data-kind="report"][data-task="{task}"]')
+        await expect(report).to_be_visible(timeout=10000)
+        for _ in range(50):  # Told as the chat shows it (a quarter second on).
+            if any(task in ids for ids in said):
+                break
+            await page.wait_for_timeout(100)
+        await held(task, 4)
+        assert sum(task in ids for ids in said) >= 3, said
+        await page.locator("#back-home").click()
+        left = time.monotonic()
+        assert "a day after it finished" in await settles(task, left)
+        assert not runtime.store.get(f"read:{task}"), "never opened: not read"
+        assert not errors, errors
+        await context.close()
+        log("a day-old report in sight in its worker's chat: held while it is, then accepted")
+    finally:
+        settling.READ_SETTLE_MINUTES, runtime.awake_since = was, awake
 
 
 async def round_accept_undo(runtime, browser, failures: list[str]):
