@@ -781,6 +781,30 @@ async def test_a_question_gone_on_without_ends_with_its_task(harness, monkeypatc
     assert runtime.snapshot()["questions"] == []
 
 
+async def test_a_result_whose_question_is_open_is_not_accepted_for_the_owner(harness, monkeypatch):
+    """Accepted for the owner (a report only, read, or a day on: settle_reports), its task took
+    the question its worker went on without with it: unanswered, never said to them. A report
+    that still asks them something is not a report only: theirs to accept, or the question
+    theirs to answer or dismiss first."""
+    from datetime import UTC, datetime, timedelta
+
+    monkeypatch.setattr(asks, "REQUEST_TIMEOUT", 0.05)
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Pick a port")
+    task = runtime.tasks.current(worker)
+    await went_on(runtime, worker)
+    await call_tool(runtime, "report", worker, status="done", summary="Port 8080 is set.")
+    await settle(runtime)
+    runtime.task_actions.mark_read(task["id"])
+    days = datetime.now(UTC) + timedelta(days=2)
+    assert runtime.task_actions.settle_reports(days) == []
+    [question] = runtime.snapshot()["questions"]
+    assert runtime.tasks.get(task["id"])["status"] == "review"
+    assert not runtime.task_actions.view(runtime.tasks.get(task["id"]))["report_only"]
+    runtime.asks.dismiss(question["id"])
+    assert runtime.task_actions.settle_reports(days) == [task["id"]]
+
+
 async def test_a_question_gone_on_without_follows_its_work(harness, monkeypatch):
     """Its task done instead by another (replaced, or superseded by a new task of its worker):
     the question goes there, and the answer to that task's worker. Its worker closed: it

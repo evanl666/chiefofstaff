@@ -84,7 +84,9 @@
   month?") lost its card as soon as the result was accepted: it closed by itself, unanswered,
   and nothing said so. Accepting a result doesn't answer what its worker asks: the card stays
   under *Needs you* until you answer or dismiss it, and the worker hears your answer. A card
-  whose task is cancelled or fails still closes, its worker told.
+  whose task is cancelled or fails still closes, its worker told. A result whose worker's
+  question is still open (one it went on without, say, which ends with an accepted result) is no
+  longer accepted for you: it waits for your answer, or your *Accept*.
 
 ## 0.1.72 (2026-12-12)
 

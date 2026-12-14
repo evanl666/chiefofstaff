@@ -4526,8 +4526,10 @@ class TaskActions:
         (no files, uncommitted changes or commits), opened or updated no PR, nothing it checked
         or claimed fails (no flag, criteria not failed), no one asked to see it, its worker
         reported it (not its words filed without report(): E139), no card of its worker's
-        waits (a reply or review it drafted is settled there), its worker is not at it again,
-        and the owner did not undo its acceptance. `found`: its receipts, read already."""
+        waits (a reply or review it drafted is settled there), no question its worker asked on
+        it is open (accepted, one it went on without would end with it, never answered: owner
+        data, 0.1.73), its worker is not at it again, and the owner did not undo its acceptance.
+        `found`: its receipts, read already."""
         if (
             task["status"] != "review"
             or self.store.get(f"reviewreq:{task['id']}")
@@ -4563,6 +4565,11 @@ class TaskActions:
             (task["session_id"],),
         ):
             return False
+        if any(
+            question.get("task_id") == task["id"]
+            for question in self.runtime.asks.session_questions(task["session_id"])
+        ):
+            return False  # It asks the owner something: theirs to answer or dismiss first.
         row = self.store.find_session(task["session_id"])
         return not (row and self.runtime.working_on(row["id"]) == task["id"])
 

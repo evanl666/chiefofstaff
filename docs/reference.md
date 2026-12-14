@@ -90,9 +90,9 @@ interrupted, and failed or blocked tasks.
 - **A worker's question** (or the Slack session's) stays until you answer or dismiss it, also when
   its task was cancelled or finished meanwhile: answering means you want the work, and the task goes
   on with your answer. One a worker went on without (no answer in time) says so and leaves when its
-  task ends (see [When a session needs you](#when-a-session-needs-you)). One the Router answers for
-  you, from what you said before, leaves and its task goes on. Each of the Slack session's questions
-  has its own card.
+  task ends (see [When a session needs you](#when-a-session-needs-you)); a result whose question is
+  open is never accepted for you. One the Router answers for you, from what you said before, leaves
+  and its task goes on. Each of the Slack session's questions has its own card.
 - **A note of the Router's that needs you** (*The Router*, marked *Urgent* when it can't wait)
   stays until *Got it*, *Open* or your next message to the Router.
 - **Your OK** gathers the approvals that only need your OK (habits, checks, a changed decision, a
