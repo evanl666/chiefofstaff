@@ -560,6 +560,13 @@ def asked_in_place(runtime: Runtime, words: str = "Do it directly in my folder, 
     runtime.add_message(runtime.router_id(), "owner", words)
 
 
+# What a worker's subagent (a helper it started) is told when it reports: the worker reports.
+HELPER_REFUSED = (
+    "You're a helper inside a worker: give your result to the worker that started you; only it "
+    "reports to Chief of Staff."
+)
+
+
 # The owner's messages given to a worker by their refs ({owner:<ref>}), as its prompt frames
 # them (tools.OWNER_FRAME): said to the Router, each whole inside.
 OWNER_FRAMED = re.compile(

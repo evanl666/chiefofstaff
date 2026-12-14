@@ -16,8 +16,10 @@ cannot tell the difference:
 - Items are events with Copilot's names: a `userMessage` is the message's acknowledgement
   (user.message), commands are `bash` with their exact exit codes, each changed file an edit,
   Chief of Staff's own tools (`dynamicTools`) and MCP calls tool calls. A child thread (a
-  subagent) shows as one `task` call of its worker, its calls to Chief of Staff's tools are its
-  worker's, and its usage is its worker's.
+  subagent) shows as one `task` call of its worker, and its usage is its worker's; its calls to
+  Chief of Staff's tools are its worker's, marked as the child's own (`agent_id`, its thread):
+  only those that look something up answer it (roles.SUBAGENT_LOOKUPS), and it never asks the
+  owner (ask_user).
 - A command the turn left running is a background terminal: the turn's end is held
   (assistant.idle) until it ends, which settles its receipt (system.notification).
 - Messages sent while a turn runs steer into it (`turn/steer`) or wait in the adapter's queue;
@@ -78,6 +80,7 @@ from .envelope import inert, wrap
 from .machine import kill_process_tree
 from .policy import GITHUB_MCP, github_server
 from .processes import kill_now
+from .roles import subagent_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -3707,8 +3710,15 @@ class CodexSession:
     async def tool_call(self, params: dict) -> dict:
         name = params.get("tool") or ""
         tool = self.tools.get(name)
+        # A child thread's call (a subagent's): its worker's, marked as that child's own, so
+        # that what acts for the worker refuses it (Tools.handler); asking the owner too.
+        thread = str(params.get("threadId") or "")
+        child = thread if thread and thread != self.session_id else None
         if name == ASK_USER["name"] and not tool:
-            text, ok = await self.ask_user(params.get("arguments")), True
+            if child:
+                text, ok = subagent_refusal(name), False
+            else:
+                text, ok = await self.ask_user(params.get("arguments")), True
         elif not tool or not tool.handler:
             text, ok = f"Tool {name} is not available.", False
         else:
@@ -3717,6 +3727,7 @@ class CodexSession:
                 tool_call_id=params.get("callId") or "",
                 tool_name=name,
                 arguments=params.get("arguments"),
+                agent_id=child,
             )
             try:
                 result = tool.handler(invocation)

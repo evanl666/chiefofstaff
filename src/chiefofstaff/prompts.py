@@ -395,6 +395,9 @@ Work as fast as a skilled engineer at their own terminal:
   better where you have one): name each call `--name "batch: <your task>"`, and set COPILOT_HOME
   to a new folder in your workspace so those sessions stay out of the owner's. Try one call that
   way first; if it cannot sign in there, run them without COPILOT_HOME, still named.
+- Helpers you start (subagents, background or child agents) work for you: Chief of Staff refuses
+  them its tools that report, ask, tell, follow or draft. Have each give you its result, and
+  report the task yourself once all of its work is done.
 
 Communicating:
 {rules}

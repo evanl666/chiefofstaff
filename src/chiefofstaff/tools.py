@@ -50,7 +50,7 @@ from .models import (
 from .peers import TellSession, clip
 from .policy import within
 from .pr_edits import PRUpdate
-from .roles import ROUTER, SLACK, WATCHDOG, WORKER
+from .roles import ROUTER, SLACK, WATCHDOG, WORKER, subagent_refusal
 from .sources.github import NO_ACCESS, diff_lines, snippet
 from .sources.slack import unread_line
 from .store import RECORD_KINDS, ago_minutes, now
@@ -2286,6 +2286,14 @@ class Tools:
     def handler(self, handler):
         async def run(params, invocation):
             caller = self.runtime.row_id(invocation.session_id)
+            tool = getattr(invocation, "tool_name", "") or ""
+            if (agent := getattr(invocation, "agent_id", None)) and (
+                refused := subagent_refusal(tool)
+            ):
+                # A subagent of the session (a helper it started) called it: what acts for the
+                # worker is the worker's alone (roles.SUBAGENT_LOOKUPS), its report above all.
+                logger.info("A subagent (%s) of %s called %s: refused.", agent, caller, tool)
+                return ToolResult(text_result_for_llm=refused, result_type="failure", error=refused)
             asked = self.states[caller].turn_request if caller == self.runtime.router_id() else ""
             mark, calling = TURN_REQUEST.set(asked), TOOL_CALLER.set(caller)
             try:
@@ -2340,6 +2348,12 @@ class Tools:
         if row["role"] not in roles:
             raise ValueError(f"This tool is not available to the {row['role']} session.")
         return row
+
+    def subagent_refusal(self, tool: str) -> str:
+        """Why a subagent of a session may not call one of its tools of Chief of Staff's ("" when
+        it may), before the call runs (Claude's PreToolUse): what handler refuses it, never
+        Slack's read tools (only lookups, not through handler)."""
+        return "" if tool in self.runtime.slack.read_specs else subagent_refusal(tool)
 
     async def start_special(
         self, special: str, title: str, instructions: str, slack: bool = False

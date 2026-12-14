@@ -18,7 +18,14 @@ from types import SimpleNamespace
 
 import codex_schema
 import pytest
-from conftest import Harness, call_tool, cwd_of, fake_codex, shadowing_repository
+from conftest import (
+    HELPER_REFUSED,
+    Harness,
+    call_tool,
+    cwd_of,
+    fake_codex,
+    shadowing_repository,
+)
 from copilot import Tool, define_tool
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from pydantic import BaseModel
@@ -3252,6 +3259,45 @@ async def test_a_codex_worker_reaches_its_own_children_also_from_a_new_process(
         await until(lambda: "waited" in str(harness.kinds(worker)), 30)
         assert harness.store.session(worker)["status"] != "failed"
         assert child in runtime.states.handle(worker).tree
+    finally:
+        await runtime.stop()
+
+
+async def test_a_codex_workers_child_agent_cannot_report_its_task(tmp_path, monkeypatch):
+    """As the owner's Copilot worker's helper did (0.1.71): a child agent (a subagent thread)
+    calls report(done) with its own result while its worker works on. Its call names its own
+    thread, not its worker's: refused, with what to do instead, and the task runs on, for the
+    worker to report."""
+    log = tmp_path / "codex-log.jsonl"
+    harness, runtime = await brief(tmp_path, monkeypatch, FAKE_CODEX_LOG=str(log))
+    try:
+        said = {"status": "done", "summary": "All 10 bugs are fixed on branch fix-games-a"}
+        worker = await spawn(
+            runtime,
+            harness,
+            f"Have a child agent call the report tool with arguments {json.dumps(said)}. "
+            "Wait 3 s. Reply with just: merging",
+        )
+        task = runtime.tasks.current(worker)
+
+        def answers() -> list[dict]:
+            """What Chief of Staff answered Codex's calls of its tools in the worker's turn."""
+            lines = log.read_text().splitlines() if log.exists() else []
+            entries = [json.loads(line) for line in lines]
+            start = next(
+                (i for i, e in enumerate(entries) if "child agent" in json.dumps(e.get("params"))),
+                len(entries),
+            )
+            found = [entry.get("answer") for entry in entries[start:]]
+            return [answer for answer in found if isinstance(answer, dict) and "success" in answer]
+
+        await until(answers, 30)
+        (answer,) = answers()
+        assert answer["contentItems"] == [{"type": "inputText", "text": HELPER_REFUSED}]
+        assert answer["success"] is False
+        assert runtime.tasks.get(task["id"])["status"] == "running", "its task runs on"
+        assert harness.store.session(worker)["status"] == "working"
+        assert not [m for m in harness.store.messages(worker) if m["kind"] == "report"]
     finally:
         await runtime.stop()
 

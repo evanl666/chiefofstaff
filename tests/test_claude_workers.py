@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from agent_paths import without_agents
 from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_once, seen_by_hand
-from conftest import Harness, asked_in_place, call_tool, settle
+from conftest import HELPER_REFUSED, Harness, asked_in_place, call_tool, settle
 from copilot.tools import ToolInvocation
 from test_floor_branches import remote_branches, teammate_repo
 
@@ -159,6 +159,42 @@ async def test_a_task_runs_on_claude_when_the_owner_names_it(tmp_path, claude_on
             (await call_tool(runtime, "list_sessions", harness.router_id)).text_result_for_llm
         )
         assert listed["agents"]["models"] == {"claude": ["default", "sonnet", "haiku"]}
+    finally:
+        await runtime.stop()
+
+
+async def test_a_claude_workers_subagent_cannot_report_its_task(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """As the owner's Copilot worker's helper did (0.1.71): a subagent of a Claude worker calls
+    report(done) with its own result while its worker works on. Claude names the subagent that
+    makes a call (its hook's agent_id, its messages' parent call): refused before it runs, with
+    what to do instead, and the task runs on, for the worker to report."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        result = await spawn_on(
+            harness,
+            runtime,
+            title="Fix it",
+            instructions="Have a subagent report done with 'All 10 bugs are fixed on branch "
+            "fix-games-a'. Run the shell command `sleep 3`.",
+            agent="claude",
+        )
+        worker, task = result["session_id"], result["task_id"]
+
+        def answered() -> str:
+            """What the subagent's report was answered, as Claude was told it."""
+            said = log.read_text() if log.exists() else ""
+            return next((t for t in (HELPER_REFUSED, "Reported to the Router") if t in said), "")
+
+        await until(answered, 30)
+        assert answered() == HELPER_REFUSED
+        assert runtime.tasks.get(task)["status"] == "running", "its task runs on"
+        assert harness.store.session(worker)["status"] == "working"
+        assert not [m for m in harness.store.messages(worker) if m["kind"] == "report"]
     finally:
         await runtime.stop()
 

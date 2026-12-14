@@ -96,7 +96,8 @@ class Background:
 @dataclass
 class Child:
     """A child agent of the session (a subagent, a child thread) taking these steps: its events
-    are its parent call's, and its calls to Chief of Staff's tools are its session's."""
+    are its parent call's, and its calls to Chief of Staff's tools are its session's, marked as
+    the child's (agent_id)."""
 
     steps: list[Any] = field(default_factory=list)
 
@@ -133,6 +134,8 @@ class ScriptedSession:
         self.turn: asyncio.Task | None = None
         self.closed = False
         self.calls = itertools.count(1)
+        # The child agent whose steps it takes now (AgentLikeSession.child): its own id.
+        self.child_agent = ""
 
     @property
     def system_prompt(self) -> str:
@@ -294,6 +297,9 @@ class ScriptedSession:
             tool_call_id=call_id,
             tool_name=step.name,
             arguments=step.arguments,
+            # A child agent's call: its session's, marked as the child's (as Copilot's SDK
+            # marks a sub-agent's).
+            agent_id=self.child_agent or None,
         )
         result = tool.handler(invocation)
         if inspect.isawaitable(result):
@@ -670,12 +676,12 @@ class AgentLikeSession(ScriptedSession):
 
     async def child(self, step: Child) -> None:
         call_id = self.start_tool("task", {"description": "a child agent"})
-        self.child_of = call_id
+        self.child_of, self.child_agent = call_id, f"agent-{uuid4()}"
         try:
             for inner in step.steps:
                 await self.do(inner)
         finally:
-            self.child_of = ""
+            self.child_of = self.child_agent = ""
         self.end_tool(call_id, "The child agent finished.", True)
 
     async def running_background(self) -> int:

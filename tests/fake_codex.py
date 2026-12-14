@@ -769,6 +769,16 @@ class Server:
             await self.dynamic(thread_id, turn_id, match.group(1), {"text": match.group(2)})
         for match in re.finditer(r"Call the (\w+) tool with arguments (\{[^\n]*\})", prompt):
             await self.dynamic(thread_id, turn_id, match.group(1), json.loads(match.group(2)))
+        child = re.search(
+            r"Have a child agent call the (\w+) tool with arguments (\{.*?\})\.", prompt
+        )
+        if child:
+            # Before its own steps and report, as a helper reports while its worker works on.
+            if subagents_off(thread.get("config") or {}):
+                await self.say(thread_id, turn_id, "No subagents here.")
+            else:
+                arguments = json.loads(child.group(2))
+                await self.child(thread_id, turn_id, child.group(1), arguments, prompt)
         for match in re.finditer(r"Run the shell command `([^`]+)`", prompt):
             if shell_off(thread.get("config") or {}):
                 await self.say(thread_id, turn_id, "No shell here.")  # Not offered (Codex).
@@ -1138,9 +1148,10 @@ class Server:
         self.item("item/completed", thread_id, turn_id, item)
 
     async def child(self, thread_id, turn_id, tool, words, prompt, how=""):
-        """A child thread at work for this one. "quiet": its start is not said (it is known only
-        by the turn that led to it); "detached": its parent's turn does not wait for it; "v2":
-        as multi-agent v2 says it, by its activity alone (no spawnAgent call names it)."""
+        """A child thread at work for this one, calling `tool` with `words` as its text (or
+        with those arguments, a dict). "quiet": its start is not said (it is known only by the
+        turn that led to it); "detached": its parent's turn does not wait for it; "v2": as
+        multi-agent v2 says it, by its activity alone (no spawnAgent call names it)."""
         child = str(uuid.uuid4())
         activity = {
             "type": "subAgentActivity",
@@ -1170,7 +1181,8 @@ class Server:
         async def work():
             if how == "detached":
                 await asyncio.sleep(1)
-            await self.dynamic(child, child_turn, tool, {"text": words}, parent=thread_id)
+            arguments = words if isinstance(words, dict) else {"text": words}
+            await self.dynamic(child, child_turn, tool, arguments, parent=thread_id)
             if found := re.search(r"and run `([^`]+)`", prompt):
                 await self.shell(child, child_turn, found.group(1))
 

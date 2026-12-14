@@ -19,8 +19,11 @@ Claude is on: claude_setup.py), shown to the runtime as Copilot shows itself
   once admitted), a background command's end wakes the worker only once admitted
   (Runtime.admit_turn), anything else is blocked, at no cost.
 - Chief of Staff's own tools are an in-process MCP server (`chief`, loaded upfront), its calls
-  the worker's. Commands are `bash` with their exit codes where Claude says them; one run in the
-  background holds the turn's end (assistant.idle) until it ends (system.notification).
+  the worker's; a subagent's are marked as its own, and those that act for the worker (a report,
+  a question to the owner) are refused before they run, as are Claude's own that reach the owner
+  or another session (roles.py). Commands are `bash` with their exit codes where Claude says
+  them; one run in the background holds the turn's end (assistant.idle) until it ends
+  (system.notification).
 - Usage is counted response by response during a turn and reconciled with Claude's totals at its
   result (`agent.usage`, cumulative, with this process as its epoch and what a resumed session
   restored, read before its first turn), then `agent.settled`.
@@ -100,6 +103,7 @@ from .claude_tools import (
 from .machine import kill_process_tree
 from .policy import GITHUB_MCP, private_denial, reads_only
 from .processes import kill_now
+from .roles import subagent_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +267,9 @@ FREE_TOOLS |= {
     "Artifact",
 }
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+# Claude's own tools that reach the owner or another session through Chief of Staff (a card, a
+# notification, a file, a message): the worker's alone, never a subagent's (roles.py).
+FOR_THE_WORKER = frozenset({"AskUserQuestion", "PushNotification", "SendUserFile", "SendMessage"})
 # Claude's own agents (2.1.322's; the check of each version lists its own): defined by no file.
 BUILTIN_AGENTS = frozenset({"claude", "Explore", "general-purpose", "Plan", "statusline-setup"})
 # Its tools that report what they made (PostToolUse): worktrees, schedules, a plan, a page.
@@ -1400,9 +1407,11 @@ class ClaudeWorker:
         self.written: dict[str, Sent] = {}
         self.at_gate: list[Sent] = []
         # Tool calls started and not ended: id -> (Claude's name, the subagent call it is in);
-        # those of its own loop still running (steering goes in only while one runs).
+        # those of its own loop still running (steering goes in only while one runs); the
+        # arguments of its calls of Chief of Staff's tools not run yet (tool_call).
         self.calls: dict[str, tuple[str, str]] = {}
         self.running_calls: set[str] = set()
+        self.chief_inputs: dict[str, dict] = {}
         # The CLI's tasks seen started (a background command's end may wake the worker), those
         # running, and the commands its turns left running: task id -> the call that started it.
         self.known_tasks: set[str] = set()
@@ -2135,6 +2144,7 @@ class ClaudeWorker:
         self.written.clear()
         self.at_gate.clear()
         self.calls.clear()
+        self.chief_inputs.clear()
         self.running_calls.clear()
         self.running_tasks.clear()
         self.background.clear()
@@ -2621,6 +2631,8 @@ class ClaudeWorker:
         call_id, name = str(block.get("id") or ""), str(block.get("name") or "")
         shown, arguments = event_tool(name, block.get("input"))
         self.calls[call_id] = (name, parent)
+        if name.startswith("mcp__chief__"):
+            self.chief_inputs[call_id] = mapping(block.get("input"))
         if not parent:
             self.running_calls.add(call_id)
         server, _, tool = name[5:].partition("__") if name.startswith("mcp__") else ("", "", "")
@@ -3222,6 +3234,10 @@ class ClaudeWorker:
         subagent = self.subagents.get(str(hook.get("agent_id") or ""), {})
         if why := subagent.get("refused"):
             return why
+        if (str(hook.get("agent_id") or "") or self.calls.get(call, ("", ""))[1]) and (
+            why := self.subagent_refusal(name)
+        ):
+            return why  # A subagent's call that acts for the worker: refused before it runs.
         if why := self.private_refusal(name, arguments, cwd):
             return why
         if (
@@ -3266,6 +3282,16 @@ class ClaudeWorker:
                 return LEFT_TO_CLAUDE
             return self.unknown_tool(name)
         return await self.permitted(request)
+
+    def subagent_refusal(self, name: str) -> str:
+        """Why a subagent of the worker may not make this call ("" when it may): one of Chief of
+        Staff's own tools that acts for the worker (as the runtime says: its options'
+        subagent_refusal; any other is answered as its call says), or one of Claude's own that
+        reaches the owner or another session through Chief of Staff (FOR_THE_WORKER)."""
+        if name.startswith("mcp__chief__"):
+            check = self.options.get("subagent_refusal")
+            return str(check(name.removeprefix("mcp__chief__")) or "") if callable(check) else ""
+        return subagent_refusal(name) if name in FOR_THE_WORKER else ""
 
     def unknown_tool(self, name: str) -> str:
         """Why a worker that asks first may not use a tool Chief of Staff does not know yet; the
@@ -3788,17 +3814,40 @@ class ClaudeWorker:
 
         return handler
 
+    def chief_call(self, name: str, arguments: dict) -> str:
+        """The call of Claude's that an MCP request of one of Chief of Staff's tools runs (the
+        request names none): of that tool's calls not run yet, and not refused before they ran
+        (PreToolUse: a subagent's that acts for the worker), the first with these arguments,
+        else the latest; each once."""
+        named = [
+            call
+            for call, (tool, _) in self.calls.items()
+            if tool == f"mcp__chief__{name}" and call in self.chief_inputs
+            and not self.allowed.get(call)
+        ]  # fmt: skip
+        found = next(
+            (c for c in named if self.chief_inputs[c] == arguments), named[-1] if named else ""
+        )
+        self.chief_inputs.pop(found, None)
+        return found
+
     async def tool_call(self, name: str, arguments: dict) -> tuple[str, bool]:
         tool = self.tools.get(name)
         if not tool or not tool.handler:
             return f"Tool {name} is not available.", False
         if self.turn is None and not self.checking:
             return "Chief of Staff did not start this turn.", False
-        call = next(
-            (c for c, (n, _) in reversed(self.calls.items()) if n == f"mcp__chief__{name}"), ""
-        )
+        call = self.chief_call(name, arguments)
+        # A subagent's call: its worker's, marked as the subagent's own (its task's id, else the
+        # call that started it), so that what acts for the worker refuses it (Tools.handler).
+        parent = self.calls.get(call, ("", ""))[1]
+        agent = next((task for task, by in self.agent_tasks.items() if by == parent), parent)
         invocation = ToolInvocation(
-            session_id=self.session_id, tool_call_id=call, tool_name=name, arguments=arguments
+            session_id=self.session_id,
+            tool_call_id=call,
+            tool_name=name,
+            arguments=arguments,
+            agent_id=(agent or None) if parent else None,
         )
         try:
             result = tool.handler(invocation)

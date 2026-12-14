@@ -964,6 +964,17 @@ class Fake:
             call(f"mcp__chief__{woke[0]}", {"text": woke[1]})
         for found in re.finditer(r"Call the (\w+) tool with arguments (\{[^\n]*\})", text):
             call(f"mcp__chief__{found.group(1)}", json.loads(found.group(2)))
+        if found := re.search(r"Have a (background )?subagent report done with '([^']*)'", text):
+            # Before its own steps and report, as a helper reports while its worker works on.
+            call(
+                "Agent",
+                {
+                    "description": "a helper",
+                    "prompt": f"Report done: {found.group(2)}",
+                    "subagent_type": "general-purpose",
+                    "run_in_background": bool(found.group(1)),
+                },
+            )
         if found := re.search(r"Run the shell command `([^`]+)`", text):
             call("Bash", {"command": found.group(1), "description": "a command"})
         if found := re.search(r"Leave the command `([^`]+)` running for ([\d.]+) s", text):

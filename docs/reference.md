@@ -340,6 +340,13 @@ A task that needs another's result starts once that one reports done; one that m
 work you have checked (an API others code against) waits for your *Accept* instead (*waiting for
 your review of …*).
 
+A worker's **helpers** (the subagents it starts: Copilot's background or task agents, Claude
+Code's subagents, Codex's child agents) work for it: each gives its result to the worker, and the
+worker reports the task once all of it is done. Chief of Staff refuses a helper what acts for its
+worker: a report (it would end the worker's task), a question or a message to you, the Router or
+another worker, a follow, a check-back, a draft, a decision, a repository added. A helper can
+still look things up (other workers, PRs).
+
 ### Workers that work together
 
 Tasks that run at the same time and need each other (two sides of one change, a value one finds

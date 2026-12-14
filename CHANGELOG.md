@@ -87,6 +87,15 @@
   whose task is cancelled or fails still closes, its worker told. A result whose worker's
   question is still open (one it went on without, say, which ends with an accepted result) is no
   longer accepted for you: it waits for your answer, or your *Accept*.
+- **A worker's helper can't end its task.** A helper a worker started (a Copilot background or
+  task agent, a Claude Code subagent, a Codex child agent) could report the whole task done with
+  its own part of the work: the task went to you for review, and could be accepted, while the
+  worker was still merging its helpers' work. A helper's report is now refused, and it is told to
+  give its result to the worker that started it; the worker reports once all of the task is done.
+  So is everything else a helper could do for the worker: ask or tell you, the Router or other
+  workers, follow a thread, set a check-back, draft in your voice, record a decision or add a
+  repository. Looking things up (workers, PRs) still works. Workers are told so, and Claude's
+  subagents as they start.
 
 ## 0.1.72 (2026-12-12)
 

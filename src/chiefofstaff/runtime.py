@@ -5833,6 +5833,9 @@ class Runtime:
                 # Before a subagent starts (Claude loads its definition then): its folder's
                 # settings looked at, and a server off for it not started (as Events.pre_tool).
                 "on_subagent": lambda tool, arguments: self.agent_subagent(sid, tool, arguments),
+                # A subagent's call of Chief of Staff's own tools: refused before it runs where
+                # it acts for the worker (Tools.handler refuses it all the same).
+                "subagent_refusal": self.toolset.subagent_refusal,
             }
         return options
 

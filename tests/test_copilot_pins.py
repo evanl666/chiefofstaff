@@ -311,8 +311,9 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
         3472,
         "5ce38a4066ce41a1a832dc820096ae02af4f5852bfae1fc3c23e375521ecd9d8",
     ),
-    "distill, created": (19883, "d3151c67459dc2c51d97db6c1b9e4e95a33a1426e5a453245d6bbd3e28fdffff"),
-    "distill, resumed": (19846, "a0beb8927c35d939e179a59d28cd453338f2546b7308fad554d8c77df7a1d8e9"),
+    # 0.1.73 (each worker's prompt): its helpers give it their results; it reports.
+    "distill, created": (20133, "fd271210f915a39e46b72e2adb11b785c2f39d0cadd673e97f9abfc479dce38e"),
+    "distill, resumed": (20096, "af350e6e0f72e6d99c06fbc5592d6154c8d6e242772573ee1a2e27b42664632b"),
     "learner, created": (743, "c8c7011e0f947dbb621bede81229c7741b269a4c37fa0b4bac17554a39a14942"),
     "learner, resumed": (708, "233136f29a15280fd994348d0ed269f8bfe808ea696d2f4f5380009c5f99e499"),
     "messenger, created": (
@@ -346,39 +347,39 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     "watchdog, created": (3394, "ad51e26759a6cd9c032d0796f27f9362eac3f70229460d796dfefb59a39ea9b6"),
     "watchdog, resumed": (3356, "974bb9283d6789ec129405c0cbe99963017200b522ec142cfcdb65a58c5f1463"),
     "worker asking first, sandboxed, created": (
-        22836,
-        "87d080171008705592b77bfc2d7762153c993f11b639b60dbc22fc03202c98a7",
+        23086,
+        "8af746b200e7fb9748fb8a87e936dfafb533c2360b2296b0eda42127bf9c945b",
     ),
     "worker asking first, sandboxed, resumed": (
-        22791,
-        "b09f6c90c5b43c5f35cfc73daab7271bcc86ae452efc2f0bb6b5aa8040ac2d9c",
+        23041,
+        "a537c19f42c8749f53b23c976326f8f6ff1b64e972e2c2c4c3bad587536f8742",
     ),
     "worker in a trusted worktree, created": (
-        20451,
-        "fe9b21053be19c40c36c2e04b347f0322616ad59259cec95eb7b49f23b395c0d",
+        20701,
+        "1e1cdbdbfb7488de72d18a1a0fb843e1dd9d9c1b42ac00913f6459efcb2ceb75",
     ),
     "worker in a trusted worktree, resumed": (
-        20375,
-        "5021182b07f969e96c46f316eff645f5f54d35d664ba4a1cb1b191bc4a6909b4",
+        20625,
+        "d253c049ee8db3eab728ec683b3592d6051c031418a969afd2c3e15767375092",
     ),
     "worker that reads Slack, created": (
-        22632,
-        "fb22a26577c8446e387c30ae7eb930aa04da1e21964bca3575f01f49d5829e1b",
+        22882,
+        "72d49df1741e1cbde2a617b10af200a33e48a39ffba6d674e16101ed1ef796f5",
     ),
     "worker that reads Slack, resumed": (
-        22585,
-        "34927228655c3d907ab8d1cc59b69eb00c122ad8548734868df5369fd41eb7e9",
+        22835,
+        "e6724e57fa37e6df2f03c07d152b0c2b4f66bc20c20769819eed7b51a823bc8c",
     ),
     "worker with its model, created": (
-        19985,
-        "8d093ce1b625e05d20591ffaeb9afd64bec737766fbb6ea44a02d73c79f2d894",
+        20235,
+        "6be8db11cb35fa690bac16fe211be3f7c8f88ea4ad41763f2b056497151d7aab",
     ),
     "worker with its model, resumed": (
-        19938,
-        "63e7758f5701c48f58460f332d01ca8f95ddc90d0cf733fd52405e752a3589eb",
+        20188,
+        "434b556b60c895fae0a35ca34e6c89b771dbc9565886311f88fdeea89c07fc2d",
     ),
-    "worker, created": (19935, "3a6af9e49725c6b2ba4a7029c252287a1f6f6fbcfecb516c413574ea05d693a2"),
-    "worker, resumed": (19887, "dc9705443071243c8ffd039dd00b0ceb7453f24b09793b90f469e38cac84eb43"),
+    "worker, created": (20185, "510cbda8fa930244b9ddffeb69f26e1f361bc795e1024858c576c32a9fc4047f"),
+    "worker, resumed": (20137, "5b26e069cb198e016d295ca7c656f6e7dc82b64f72e7897fc7a10a4188ad7173"),
 }
 
 

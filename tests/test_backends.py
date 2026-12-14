@@ -12,7 +12,7 @@ import shutil
 import sys
 
 import pytest
-from conftest import Harness, call_tool, settle
+from conftest import HELPER_REFUSED, Harness, call_tool, settle
 from test_runtime import at
 
 from chiefofstaff import delivery, events
@@ -88,6 +88,11 @@ async def brain(session, prompt):
         yield Shell("pytest -q", output="3 passed in 0.1s")
         yield Child([Shell("ruff check .", output="All checks passed!")])
         yield CallTool("report", {"status": "done", "summary": "Fixed."})
+    elif said == "Fix the game bugs":
+        # A helper reports its half as done while the worker goes on (the owner's, 0.1.71).
+        yield Child([CallTool("report", {"status": "done", "summary": "Games 1-8 fixed."})])
+        yield Wait(0.3)
+        yield CallTool("report", {"status": "done", "summary": "Merged both halves."})
     elif said.startswith("Preview the site"):
         yield Background("npm run dev", seconds=session.backend.serve, exit_code=3)
         if said.endswith("slowly"):
@@ -321,6 +326,30 @@ async def test_a_worker_on_another_agent_goes_through_the_same_paths(harness, na
     assert not harness.store.all("SELECT id FROM usage WHERE session_id=?", (worker,))
     assert harness.store.get("copilot_default_model") is None
     assert not [m for m in harness.store.messages(worker) if m["kind"] == "error"]
+
+
+@pytest.mark.parametrize("name", PROFILES)
+async def test_a_child_agent_of_a_worker_cannot_report_its_task(harness, name):
+    """A worker's child agent (Codex's child thread, Claude's subagent, as their adapters show
+    them) reports its own part as done while its worker goes on, as the owner's Copilot worker's
+    helper did (0.1.71): refused, with what to do instead; its task runs on, and the worker's
+    own report is its result, reported once."""
+    runtime = await harness.connect()
+    on(harness, name)
+    worker = await spawn(runtime, harness, "Fix the game bugs")
+    task = runtime.tasks.current(worker)
+
+    def told() -> list[str]:
+        session = live(runtime, worker)
+        return [text for who, text in session.history if who == "tool"] if session else []
+
+    await until(lambda: "The child agent finished." in told())
+    assert told()[0] == HELPER_REFUSED, "its child is told to give its result to its worker"
+    assert runtime.tasks.get(task["id"])["status"] == "running", "its task runs on"
+    await until(lambda: harness.store.session(worker)["status"] == "done")
+    assert runtime.tasks.get(task["id"])["result"] == "Merged both halves."
+    reports = [m["text"] for m in harness.store.messages(worker) if m["kind"] == "report"]
+    assert reports == ["Merged both halves."]
 
 
 async def test_a_session_another_agent_made_is_resumed_never_made_again(harness, monkeypatch):
