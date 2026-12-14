@@ -85,7 +85,8 @@ from chiefofstaff.web import create_app
 class Tier(NamedTuple):
     """Each shape at two sizes ten times apart, and the CPU seconds at the larger below which
     growth is not read (timer and scheduler noise, and nothing that fast hurts) and that none
-    may pass on any machine: of a scan, of a step of a message's life."""
+    may pass on any machine: of a scan, of a step of a message's life (Slack's reads and a
+    worker's words: in the step's fastest round, grows_with_the_text)."""
 
     small: int
     size: int
@@ -711,12 +712,19 @@ def test_each_step_of_a_life_at_the_most_the_owner_may_write(tmp_path, no_real_g
 
 # Slack keeps at most 40,000 characters of a message: Slack's reads of one at a tenth of that
 # and at it. As each scan: ten times the text in at most RATIO times the CPU time past the
-# floor, and no step over a second (RC4 QA: two messages of 39,000 characters whose last line
-# was "Reactions: " and one word held every poll 90-213 s, longer than the poll's minute).
-SLACK = Tier(3_900, 39_000, 0.005, 1.0, 0.05, 1.0)
+# floor; and no step's fastest round over the quick tier's 3 s (RC4 QA: two messages of 39,000
+# characters whose last line was "Reactions: " and one word held every poll 90-213 s, longer
+# than the poll's minute). A second was too tight under coverage: there, CI's runner took
+# 1.18 s for a poll by Slack's MCP server, about 0.47 s on this machine (CI of 93959f50).
+SLACK = Tier(3_900, 39_000, 0.005, 1.0, 0.05, 3.0)
 # A worker's report holds at most 30,000 characters (tools.MAX_RESULT), a reply it drafts for
 # Slack under 39,000: what it writes at a tenth of that and at it.
-WORDS = Tier(3_000, 30_000, 0.005, 1.0, 0.05, 1.0)
+WORDS = Tier(3_000, 30_000, 0.005, 1.0, 0.05, 3.0)
+# A single round of a step this many times over its tier's ceiling fails at once, at the larger
+# size or as ten times its time at the smaller (were it only linear, the larger's): no runner
+# is that much slower (CI's, under coverage, was about 2.5 times this machine), and RC4's holds,
+# a minute and more per poll, would otherwise run past the test's timeout before they are said.
+ONE_ROUND = 3
 # Read in every run: the shapes of Slack's own rules and blocks, and the runs of spaces and
 # lines and the quotes that read a worker's report again from each of their characters.
 SLACK_SHAPES = [
@@ -731,8 +739,9 @@ WORDS_SHAPES = [
 
 
 class Steps:
-    """Each step's CPU seconds (what it set going included); one over the tier's ceiling fails
-    at once, by name and size."""
+    """Each step's CPU seconds (what it set going included). Its fastest round is held to the
+    tier's ceiling (grows_with_the_text); one round ONE_ROUND times over it (at the smaller size,
+    ten times its time) fails at once, by name and size."""
 
     def __init__(self, tier: Tier, size: int):
         self.tier, self.size, self.took = tier, size, {}
@@ -746,7 +755,10 @@ class Steps:
             took = time.process_time() - began
         finally:
             gc.enable()
-        assert took <= self.tier.step_ceiling, (name, self.size, round(took, 3))
+        # (At the smaller size, as the larger's would be at the least: ten times as long.)
+        assert took * self.tier.size / self.size <= ONE_ROUND * self.tier.step_ceiling, (
+            name, self.size, round(took, 3)
+        )  # fmt: skip
         self.took[name] = took
         return result
 
@@ -836,12 +848,13 @@ async def words_life(directory, text: str, tier: Tier) -> dict[str, float]:
 
 async def grows_with_the_text(directory, shape: str, tier: Tier, life) -> None:
     """Each step of `life` at the tier's two sizes of this shape: ten times the text in at most
-    RATIO times the CPU time past its floor, in one of up to three rounds (each step's least at
-    each size so far: one round slowed by what else this machine ran reads as no growth)."""
+    RATIO times the CPU time past its floor, and within the tier's ceiling at each size, in one
+    of up to three rounds (each step's least at each size so far: one round slowed by what else
+    this machine ran reads as no growth, and as no step over the ceiling)."""
     small_text, large_text = SHAPES[shape](tier.small), SHAPES[shape](tier.size)
     small: dict[str, float] = {}
     large: dict[str, float] = {}
-    grew = {}
+    grew = over = {}
     for round_ in range(3):
         for kept, text, size in ((small, small_text, "small"), (large, large_text, "large")):
             took = await life(directory / f"{size}{round_}", text, tier)
@@ -852,8 +865,15 @@ async def grows_with_the_text(directory, shape: str, tier: Tier, life) -> None:
             for name, took in large.items()
             if took > tier.step_floor and took > RATIO * small[name]
         }
-        if not grew:
+        over = {
+            (name, size): round(took, 3)
+            for size, kept in ((tier.small, small), (tier.size, large))
+            for name, took in kept.items()
+            if took > tier.step_ceiling
+        }
+        if not grew and not over:
             return
+    assert not over, (shape, over)
     assert not grew, (shape, grew)
 
 
