@@ -552,10 +552,13 @@ you first (*N more*). A row whose status can't be told looks as before and says 
 sidebar, show where my other sessions stand* (Settings → General → More).
 
 **Continue one here** by sending it a message: it becomes a worker with its conversation so far,
-working in its own folder (nothing moved or copied). *Copy resume command* gives `copilot
---resume <id>` to continue in a terminal instead. The Router knows these sessions too and can read
-one open in a terminal, but never types into it; to continue one that isn't open anywhere, it asks
-you first (*Continue a session here?*).
+working in its own folder (nothing moved or copied), checked as every worker is. One you started
+with `--yolo` or `/allow-all` keeps that mode in its log, and Copilot restores it whenever the
+session is reopened: Chief of Staff puts it back to asking before each command (*Checks restored
+for …*, said once). *Copy resume command* gives `copilot --resume <id>` to continue in a terminal
+instead. The Router knows these sessions too and can read one open in a terminal, but never types
+into it; to continue one that isn't open anywhere, it asks you first (*Continue a session
+here?*).
 
 **Open in a terminal.** Chief of Staff never writes to a session another window has open (two
 writers would mix up its history). Such a session, or a worker you opened in a terminal, is shown
@@ -2459,6 +2462,13 @@ the model.
 
 ### The floor and Ask first
 
+- **Copilot asks first, every session.** The checks run when Copilot asks Chief of Staff before
+  a tool. Each time Chief of Staff opens a Copilot session, and whenever Copilot says its mode
+  changed, it reads the session's permission mode and puts anything but *manual* back: allow-all
+  (kept in the log of a session started with `--yolo` or `/allow-all`, and restored by Copilot at
+  every resume) or assisted, which approve commands without asking. A worker whose mode Copilot
+  won't confirm doesn't open. Copilot still runs its own read-only commands unasked; one of those
+  that the floor or the private-files check refuses stops the worker's turn, saying so.
 - **The floor** is a check on each command and MCP call of every worker, before its mode is
   looked at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are
   read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off

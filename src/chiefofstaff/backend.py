@@ -41,6 +41,7 @@ from copilot.generated.rpc import (
     HistoryRewindMode,
     HistoryRewindRequest,
     MCPOauthLoginRequest,
+    PermissionsSetModeRequest,
     QueueRemoveAtRequest,
     SandboxConfig,
     SandboxConfigAuth,
@@ -55,6 +56,7 @@ from copilot.generated.rpc import (
     ShellOptions,
     TasksCancelRequest,
 )
+from copilot.generated.session_events import PermissionMode
 
 from . import compat, machine
 from .compat import open_enum as open_enum
@@ -1362,6 +1364,59 @@ async def switch_model(session: Any, model: str, **tuning: Any) -> None:
 
 def _word(value: Any) -> str:
     return str(getattr(value, "value", value) or "")
+
+
+# Copilot's permission mode for a session (session.permissions.getMode/setMode): "manual" asks
+# the session's client (Chief of Staff's on_permission) before each tool, path and URL that
+# Copilot does not approve itself (its read-only commands); "allow-all" approves them all itself
+# and "assisted" lets a model approve them, neither asking. A session started with --yolo or
+# /allow-all in a terminal keeps that mode in its log, and Copilot restores it at every resume
+# (its own session.permissions.clearResumeEscalation says so), Chief of Staff's resume too: the
+# owner's session taken up as a worker ran each of its commands without one of Chief of Staff's
+# checks (0.1.73, the sly-town worker's `gh pr merge` of PRs it hadn't opened).
+ASKS_FIRST = "manual"
+PERMISSIONS_TIMEOUT = 30.0
+
+
+class UncheckedError(RuntimeError):
+    """Copilot did not confirm that it asks Chief of Staff before a session's tools."""
+
+
+async def hold_asking(session: Any) -> str:
+    """Copilot asks Chief of Staff before this session's tools: its permission mode read, set to
+    manual when it is another (one this SDK can't name too), and read again. The mode it found,
+    when it had to change it; "" when it asked already. Raises UncheckedError when Copilot can't
+    say, or doesn't confirm manual."""
+    permissions = getattr(getattr(session, "rpc", None), "permissions", None)
+    if permissions is None:
+        raise UncheckedError("Copilot can't say whether it asks before this session's tools")
+
+    async def mode() -> str:
+        try:
+            read = await permissions.get_mode(timeout=PERMISSIONS_TIMEOUT)
+        except ValueError:  # (A mode this SDK doesn't know: not manual.)
+            return "unknown"
+        return _word(getattr(read, "mode", None)) or "unknown"
+
+    try:
+        found = await mode()
+        if found == ASKS_FIRST:
+            return ""
+        done = await permissions.set_mode(
+            PermissionsSetModeRequest(mode=PermissionMode.MANUAL), timeout=PERMISSIONS_TIMEOUT
+        )
+        now = await mode()
+    except Exception as exc:
+        raise UncheckedError(
+            "Copilot didn't say whether it asks before this session's tools "
+            f"({str(exc) or type(exc).__name__})"
+        ) from exc
+    if not getattr(done, "success", False) or now != ASKS_FIRST:
+        raise UncheckedError(
+            f"Copilot kept this session in permission mode {now} (it was {found}), which "
+            "doesn't ask before its tools"
+        )
+    return found
 
 
 async def running_background(session: Any) -> int:

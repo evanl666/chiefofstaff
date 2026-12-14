@@ -124,6 +124,15 @@
   leave it out, or it answers. After two blocked Router replies in a row, updates wait
   ("Holding 4 updates until you switch model or write"); your own messages always go, and the
   held ones follow in order.
+- **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
+  `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
+  Staff's checks: Copilot keeps that mode in the session and restores it each time the session is
+  reopened, so it approved every command itself and never asked. It could merge PRs as you, and
+  none of the other checks ran either (your read-only checkouts, Chief of Staff's private files,
+  your folder's settings). Now each time Chief of Staff opens a Copilot session it makes Copilot
+  ask before each command, and tells you once (*Checks restored for …*); a worker whose session
+  can't be made to ask doesn't open. A command Chief of Staff would refuse that still runs without
+  Copilot asking stops the worker's turn.
 
 ## 0.1.72 (2026-12-12)
 

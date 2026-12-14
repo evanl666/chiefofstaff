@@ -14,22 +14,26 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from . import agents, prompts, receipts, settings_guard, threads
 from .autopilot.origin import CARRIED
-from .backend import COPILOT_AGENT, running_background, stop_background
+from .backend import ASKS_FIRST, COPILOT_AGENT, running_background, stop_background
 from .blocked import CALLS_KEPT, filtered_call
 from .control import CLAIM_ENDED
 from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
+    NOT_CHECKED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
     SLACK_POST,
+    TOO_COMPLEX,
+    TOO_LONG,
     floor_denial,
     floor_needs_git,
     owners_checkout,
@@ -199,6 +203,9 @@ OWNERS_TREE = OWNERS_CHECKOUT_TREE.split("{", 1)[0]
 # background holds it (see Events.held_idle).
 HELD_AFTER_IDLE = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_IDLE", "2"))
 HELD_AFTER_TURN = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_TURN", "8"))
+# What the floor says of a line it could not read: refused before it runs, but no sign, after it
+# ran unasked, that a worker's checks don't hold (Events.unasked).
+UNREAD_REASONS = (TOO_LONG, TOO_COMPLEX, NOT_CHECKED)
 # A shell command that opens a PR (its URL is in the output).
 OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bhub\s+pull-request\b")
 # A tool that opens one (a GitHub MCP server's).
@@ -392,6 +399,7 @@ class Events:
             "agent.child": lambda row, event: self.runtime.agent_child(row, event.data.thread_id),
             # Another agent's model refused or blocked a reply (blocked.py).
             "agent.blocked": self.agent_blocked,
+            "session.permissions_changed": self.permissions_changed,
             "session.mcp_server_status_changed": self.mcp_status,
             "session.mcp_server_tools_loaded": self.mcp_status,
             "session.usage_checkpoint": self.checkpoint,
@@ -466,8 +474,10 @@ class Events:
             )
             if ran["kind"] == "pr" or OPENS_PR.search(ran["command"]):
                 self.store.delete(f"create-refs:{ran['id']}")
+            self.states[session_id].asked.discard(call_id)
             self.command_changed(ran)
             return
+        self.unasked(session_id, ran)
         if shell := receipts.running_shell(output):
             # Still running past Copilot's wait, or in the background: its exit code comes
             # when the worker reads its shell or Copilot says it ended.
@@ -491,6 +501,29 @@ class Events:
             # command without one has none: unknown stays unknown.
             code = receipts.exit_code(output, getattr(data, "success", None))
         self.settle_command(session_id, ran, code, output)
+
+    def unasked(self, session_id: str, ran: dict):
+        """A Copilot worker's command ran: one Copilot didn't ask Chief of Staff about (it
+        approves read-only ones itself) is checked now as on_permission would have, by the
+        checks that hold whatever its mode (the floor, Chief of Staff's private files). One they
+        refuse shows its checks don't hold (allow-all, or a rule of Copilot's own): its turn is
+        stopped (Runtime.ran_unchecked)."""
+        asked = self.states[session_id].asked
+        if ran["call_id"] in asked or not self.runtime.on_copilot(session_id):
+            asked.discard(ran["call_id"])
+            return
+        self.runtime.background(self.check_unasked(session_id, ran["command"]))
+
+    async def check_unasked(self, session_id: str, command: str):
+        row = self.store.find_session(session_id)
+        if not row or row["closed_at"] or row["role"] != WORKER:
+            return
+        request = SimpleNamespace(kind="shell", full_command_text=command)
+        reason = private_denial(request, self.runtime.private_folders()) or await self.floor(
+            row, request
+        )
+        if reason and not any(unread in reason for unread in UNREAD_REASONS):
+            await self.runtime.ran_unchecked(session_id, command, reason)
 
     def settle_command(self, session_id: str, ran: dict, code: int | None, output: str):
         """A command ended: its kind (a test run may show only by its output), and for test
@@ -1676,6 +1709,17 @@ class Events:
         if row["role"] == WORKER:
             self.runtime.worker_failed(row, message)
 
+    def permissions_changed(self, row: dict, event: Any):
+        """Copilot's permission mode for a session Chief of Staff has open changed: to anything
+        but manual (allow-all, assisted), Copilot would approve its tools itself and none of
+        Chief of Staff's checks would run: held to manual again at once (Runtime.hold_checks).
+        Copilot 1.0.112 said no mode here: read again."""
+        mode = getattr(event.data, "mode", None)
+        if str(getattr(mode, "value", mode) or "") == ASKS_FIRST:
+            return
+        if self.runtime.on_copilot(row["id"]):
+            self.runtime.background(self.runtime.recheck_asking(row["id"]))
+
     def hook_failed(self, row: dict, message: str):
         """Said once a day per plugin, as a note: the work itself goes on. The same hook fails
         in every session alike (a plugin's problem, or this machine's), so once is enough."""
@@ -1792,6 +1836,9 @@ class Events:
         row = self.store.find_session(self.runtime.row_id(invocation.get("session_id", "")))
         if not row:
             return PermissionDecisionReject(feedback="Unknown session.")
+        call = str(getattr(request, "tool_call_id", "") or "")
+        if call and getattr(request, "kind", "") == "shell":
+            self.states[row["id"]].asked.add(call)  # (Asked: not checked again, unasked.)
         stepping = row["role"] == WORKER and self.runtime.shepherd.marked(row["id"])
         if (
             (reason := private_denial(request, self.runtime.private_folders()))

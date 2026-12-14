@@ -303,6 +303,21 @@ class FakeSession:
                 error=None if done else "the boundary is gone",
             )
 
+        # Copilot's permission mode (session.permissions): kept across resumes, as Copilot
+        # restores it from the session's log (FakeClient.resume_session).
+        self.permission_mode = "manual"
+
+        async def get_mode(**_options):
+            return SimpleNamespace(mode=SimpleNamespace(value=self.permission_mode))
+
+        async def set_mode(request, **_options):
+            before = self.permission_mode
+            self.permission_mode = getattr(request.mode, "value", request.mode)
+            self.emit(
+                "session.permissions_changed", previous_mode=before, mode=self.permission_mode
+            )
+            return SimpleNamespace(success=True, mode=SimpleNamespace(value=self.permission_mode))
+
         self.rpc = SimpleNamespace(
             options=SimpleNamespace(update=update_options),
             mcp=SimpleNamespace(oauth=SimpleNamespace(login=login)),
@@ -310,6 +325,7 @@ class FakeSession:
             queue=SimpleNamespace(pending_items=pending_items, remove_at=remove_at),
             tools=SimpleNamespace(execute=execute),
             history=SimpleNamespace(rewind=rewind),
+            permissions=SimpleNamespace(get_mode=get_mode, set_mode=set_mode),
         )
 
     async def set_model(self, model, **tuning):
@@ -440,6 +456,7 @@ class FakeClient:
         session = FakeSession(session_id, options)
         session.sent = self.sessions[session_id].sent
         session.raw_sent = self.sessions[session_id].raw_sent
+        session.permission_mode = self.sessions[session_id].permission_mode
         self.sessions[session_id] = session
         self.resumed.append(session_id)
         return session
@@ -451,6 +468,7 @@ class FakeClient:
         source = self.sessions[session_id]
         forked = FakeSession(str(uuid4()), {})
         forked.sent, forked.raw_sent = list(source.sent), list(source.raw_sent)
+        forked.permission_mode = source.permission_mode  # (Its log's, copied.)
         if session_id in self.logs:  # Its log, copied with the events' own ids and times.
             self.logs[forked.session_id] = list(self.logs[session_id])
         self.sessions[forked.session_id] = forked

@@ -79,6 +79,7 @@ from .backend import (
     ProcessesUnreadError,
     SandboxPolicy,
     UnavailableError,
+    UncheckedError,
     big_log,
     copilot_backend,
     copilot_home,
@@ -88,6 +89,7 @@ from .backend import (
     copilot_tree,
     copilot_trusts,
     end_processes,
+    hold_asking,
     newer_protocol,
     older,
     owner_tool_search,
@@ -1074,6 +1076,8 @@ class Runtime:
         self.settings_held: set[str] = set()
         self.settings_reasons: dict[str, str] = {}
         self.settings_orphans_closing: set[str] = set()
+        # Workers being stopped for a command that ran without Copilot asking (ran_unchecked).
+        self.unchecked_stops: set[str] = set()
         # Settings first seen in an untracked folder found not to be the owner's as they are
         # (settings_proven): {where: their digest then}.
         self.settings_tried: dict[str, str] = {}
@@ -8933,6 +8937,18 @@ class Runtime:
             if agent == COPILOT_AGENT:
                 raise RuntimeError("Copilot reconnected meanwhile; try again.")
             raise RuntimeError(f"{agents.display(agent)} started again meanwhile; try again.")
+        if agent == COPILOT_AGENT:
+            # Copilot asks before each of its tools, whatever mode its log restored: before
+            # anything is sent to it (a worker Copilot won't hold to that is not opened).
+            try:
+                await self.hold_checks(row, session)
+            except UncheckedError as exc:
+                with suppress(Exception):
+                    await session.disconnect()
+                raise UncheckedError(
+                    f"“{row['title']}” wasn't opened, so that none of its commands runs without "
+                    f"Chief of Staff's checks: {exc}"
+                ) from exc
         if agent == COPILOT_AGENT and row["role"] == WORKER and "sandbox_config" in options:
             # (A worker's sandbox, or its shepherd step's.)
             await self.apply_cache_env(row, session)
@@ -8965,6 +8981,100 @@ class Runtime:
             await self.workers.import_history(row, session)
         self.publish_session(self.store.session(session_id))
         return session
+
+    async def hold_checks(self, row: dict, session: Any, live: bool = False):
+        """Copilot asks Chief of Staff before each of this session's tools, so that every
+        check of on_permission holds (the floor, its private files, its folder's settings, Ask
+        first): a mode its log restored (allow-all, kept from a session started with --yolo in a
+        terminal, then taken up as a worker), or one set since, is put back to manual
+        (backend.hold_asking), and the owner told once. A worker whose mode Copilot doesn't
+        confirm raises UncheckedError: it is not opened. Another role's tools are Chief of
+        Staff's own only (available_tools): logged."""
+        try:
+            found = await hold_asking(session)
+        except UncheckedError as exc:
+            if row["role"] != WORKER:
+                logger.warning("%s's checks could not be confirmed: %s.", row["id"], exc)
+                return
+            raise
+        if found:
+            self.checks_restored(row, found, live)
+
+    def checks_restored(self, row: dict, found: str, live: bool):
+        """Copilot had a session in a mode that asks nothing (`found`; `live`: changed while it
+        was open, else kept from where it started), now manual: the owner is told once, with
+        the worker it was; logged each time."""
+        logger.warning(
+            "Copilot had %s in %s mode, asking nothing: set to manual.", row["id"], found
+        )
+        key = f"checksrestored:{row['id']}"
+        if self.store.get(key):
+            return
+        self.store.set(key, now())
+        how = (
+            "changed while it was open"
+            if live
+            else "kept from where it was started, such as `copilot --yolo` in a terminal"
+        )
+        self.add_message(
+            self.router_id(),
+            "notice",
+            f"Checks restored for “{row['title']}”: its Copilot session was set to approve its "
+            f"commands itself ({found} mode, {how}), which skips Chief of Staff's checks. Copilot "
+            "now asks before each of them again, as for every worker.",
+            {"session_id": row["id"]},
+        )
+
+    async def recheck_asking(self, session_id: str):
+        """A live session's permission mode changed to one that asks nothing: held to manual
+        at once (hold_checks). A worker Copilot won't hold to that is stopped and let go of: it
+        opens checked, or not at all."""
+        row = self.store.find_session(session_id)
+        session = self.states.handle(session_id)
+        if not row or row["closed_at"] or session is None:
+            return
+        try:
+            await self.hold_checks(row, session, live=True)
+        except UncheckedError as exc:
+            logger.warning("%s: %s", session_id, exc)
+            await self.workers.interrupt(
+                session_id, by="Chief of Staff", notice=f"Stopped and let go of: {exc}."
+            )
+            await self.detach(session_id)
+
+    async def ran_unchecked(self, session_id: str, command: str, reason: str):
+        """A worker's command that Chief of Staff's checks refuse ran without Copilot asking
+        (Events.unasked): its checks don't hold. Its turn stops there, and its mode is held to
+        manual again (hold_checks: a worker Copilot won't hold to that is let go of)."""
+        row = self.store.find_session(session_id)
+        logger.warning("%s ran a command without Copilot asking: %s (%s)", session_id,
+                       command[:300], reason[:300])  # fmt: skip
+        if not row or row["closed_at"] or session_id in self.unchecked_stops:
+            return  # (Another of its turn's commands stops it already.)
+        self.unchecked_stops.add(session_id)
+        try:
+            await self.stop_unchecked(row, command, reason)
+        finally:
+            self.unchecked_stops.discard(session_id)
+
+    async def stop_unchecked(self, row: dict, command: str, reason: str):
+        session_id = row["id"]
+        shown = " ".join(command.split())
+        shown = shown if len(shown) <= 120 else shown[:119] + "…"
+        await self.workers.interrupt(
+            session_id,
+            by="Chief of Staff",
+            notice=f"Stopped: Copilot ran `{shown}` without asking Chief of Staff, whose checks "
+            "refuse it.",
+            full=reason[:600],
+        )
+        session = self.states.handle(session_id)
+        if session is not None:
+            try:
+                await self.hold_checks(row, session, live=True)
+            except UncheckedError as exc:
+                logger.warning("%s: %s", session_id, exc)
+                await self.detach(session_id)
 
     def given_afresh(self, session_id: str, born: int):
         """A worker's agent never kept its conversation (its process ended while starting,

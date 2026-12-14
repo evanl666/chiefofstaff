@@ -203,6 +203,9 @@ class SessionState:
     # Calls of a tool that opens a PR (a GitHub MCP server's create_pull_request): its result
     # names the PR, which is then the task's own.
     pr_calls: set[str] = field(default_factory=set)
+    # Its calls Copilot asked Chief of Staff about (on_permission), until each one's command
+    # ends: one that ran unasked is checked after the fact (Events.unasked).
+    asked: set[str] = field(default_factory=set)
     lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Serializes add_repo for one worker.
