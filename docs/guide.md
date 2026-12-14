@@ -113,8 +113,9 @@ The right side of Home holds everything:
 Each card has one main action (*Answer*, *Send*, *Accept*…); the rest is behind **⋯**.
 Approvals that only need your OK (a habit, a check, a PR ready to merge, a sign-in) are lines in
 one card, **Your OK**; what was settled for you is one quiet line, **Handled for you**, with
-*Undo*. A result that changed no code and opened no PR is accepted for you a little after you
-read it; everything else waits for *Accept*. More: [Reference → Home](reference.md#home),
+*Undo*. A result that changed no code and opened no PR is accepted for you a little after you're
+done reading it (never while it's open in front of you); everything else waits for *Accept*.
+More: [Reference → Home](reference.md#home),
 [Your OK and Handled for you](reference.md#your-ok-and-handled-for-you).
 
 ### Teams
