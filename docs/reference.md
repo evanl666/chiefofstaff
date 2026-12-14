@@ -1968,7 +1968,8 @@ once the same instructions reach 45 minutes.
 **Ordinary GitHub work runs at once**, as you:
 
 - PRs: open (from any branch), edit, comment, review with comments or *request changes*, mark ready
-  or draft, close, reopen; merge one its tasks opened (below);
+  or draft, close, reopen, bring up to date with its base; merge one its tasks opened, or close
+  it deleting its branch, or rebase it (`gh pr update-branch --rebase`) (below);
 - issues and labels: open, edit, comment, label, close, reopen;
 - repositories: create a private one, push to it, fork, edit a description or topics;
 - Actions: `gh workflow run`, `gh run rerun`, `gh run cancel`; releases in a private repository;
@@ -2005,19 +2006,26 @@ hour. This tier is:
   of its own is known;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once);
-- what deletes or rewrites: a repository, a release, a tag, an issue, a branch that isn't its own
-  (force-push, `--delete`, `:branch`, `--prune`, `--mirror`, push options), a push to the default
-  branch of a repository its tasks didn't create (`main`/`master`), a transfer or an archive;
+- what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
+  GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
+  `:branch`, `--prune`, `--mirror`, push options), another's PR's branch (`gh pr close
+  --delete-branch`, `gh pr update-branch --rebase`, GraphQL's `updatePullRequestBranch` with
+  `REBASE`), a push to the default branch of a repository its tasks didn't create
+  (`main`/`master`), a transfer or an archive;
 - account and security settings: collaborators and permissions, secrets and variables, branch
   protection and rulesets, webhooks, deploy keys, SSH and GPG keys, gh's own sign-in and settings,
   extensions and aliases; any other write gh or its API can make that isn't listed above.
 
 **Never, whoever says so:** printing or handing on your credentials: `gh auth token` (but as
-below), `gh auth status --show-token`, `git credential fill` and git's credential helpers, the
-keychain's GitHub passwords. A token can't be taken back once it is in a conversation, so no card
-or yes lifts this. For your other GitHub account, a worker's gh gets that account's token the way
-Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands
-only, and for git only in a repository the same line clones.
+below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git credential helper
+(`gh auth git-credential`, whatever it is asked), `git credential` and git's credential helpers
+run themselves, the keychain's GitHub passwords, and the files that keep credentials as text
+(`.git-credentials`, `.netrc`, gh's `hosts.yml` and its folder), whatever reads them. Such a part
+in a line makes the whole line never run, with no card. A token can't be taken back once it is in
+a conversation, so no card or yes lifts this. For your other GitHub account, a worker's gh gets
+that account's token the way Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user
+<account>) gh …`), for gh's own commands only, and for git only in a repository the same line
+clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a merge that doesn't name its PR, a command name the shell makes as it runs,
@@ -2039,7 +2047,8 @@ The record takes a PR only from a real `gh pr create`, read by the same shell re
 of the floor: the last command of its line (joined to what runs before it by `;`, `&&` or a new
 line, its output not redirected or piped), and the one PR URL the whole line printed (gh prints its
 own, so a second makes it unclear and nothing is recorded). An `echo` of a URL, a comment, `||`, a
-`gh pr view` after the create, a trap or a background job records nothing; a repository's record
+`gh pr view` after the create, a trap, a background job, or a create that makes nothing
+(`--web`, `--help`, `--dry-run`) records nothing; a repository's record
 follows the same rule for `gh repo create`. What an earlier command of the worker's shell left (a
 function or alias named `gh`, another `gh` first on its `PATH`) can make anything print as gh, so a
 recorded repository counts only once GitHub says it was created while that create ran (from its

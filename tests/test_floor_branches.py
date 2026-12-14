@@ -320,7 +320,8 @@ def test_ordinary_work_through_gh_runs_at_once_however_it_is_run(tmp_path, comma
         "brew upgrade gh",
         "echo gh repo delete is a write",
         "git log --oneline | grep gh",
-        "cat ~/.config/gh/hosts.yml",
+        # (Not its hosts.yml, which may keep the token as text: never, 0.1.73 RC2-2.)
+        "cat ~/.config/gh/config.yml",
         "git commit -m 'gh repo delete is not for workers'",
         "git commit -am 'gh repo delete is not for workers'",
         "git log --grep='gh repo delete'",

@@ -151,6 +151,14 @@ RECORDS = [
     (f"gh() {{ echo {OTHER}; }}; gh pr create --fill", OTHER, None),
     ("./gh pr create --fill", OTHER, None),
     ("gh pr create --dry-run --fill", f"Would have created\n{MINE}", None),
+    # (RC2-4: forms that create nothing print no URL of their own: an echo's would be the one.)
+    (f"echo {OTHER}; gh pr create --web",
+     f"{OTHER}\nOpening github.com/o/api/compare in your browser.", None),
+    (f"echo {OTHER}; gh pr create --help", f"{OTHER}\nCreate a pull request on GitHub.", None),
+    (f"echo {OTHER}; gh pr create -dw", OTHER, None),
+    (f"echo {OTHER}; gh pr create -h", OTHER, None),
+    ("gh pr create -twip -f", MINE, "o/api#40"),  # (-t takes "wip": no -w in it.)
+    ("gh pr create -t '-w is a title' -f", MINE, "o/api#40"),
     (f"trap 'echo {OTHER}' EXIT; gh pr create --fill", f"{MINE}\n{OTHER}", None),
     (f"gh pr create --fill --body \"$(gh pr view {OTHER})\"", MINE, None),
     ("if true; then gh pr create --fill; fi", MINE, None),
@@ -279,6 +287,8 @@ REPOS = [
     ("gh repo create x --private; echo https://github.com/acme/x",
      "https://github.com/evanl666/x\nhttps://github.com/acme/x", None),
     ("echo gh repo create evanl666/x", "gh repo create evanl666/x", None),
+    ("echo https://github.com/evanl666/x; gh repo create x --private --help",
+     "https://github.com/evanl666/x\nCreate a new GitHub repository.", None),
     ("gh api user/repos -f name=x -F private=true", '{"full_name": "evanl666/x"}', None),
 ]  # fmt: skip
 

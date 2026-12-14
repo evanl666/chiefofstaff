@@ -107,6 +107,20 @@ FREE = [
     'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "I_1", body: "Done"}) '
     "{ clientMutationId } }'",
     "GH_TOKEN=$(gh auth token --user work) gh pr comment 3 --body x",
+    # (RC2-3: its own PR, by record and its head, closes with its branch, or rebases, at once;
+    # without deleting or rewriting, any PR.)
+    "gh pr close 32 -R evanl666/valley-life --delete-branch",
+    "gh pr update-branch https://github.com/evanl666/valley-life/pull/32 --rebase",
+    "gh pr update-branch 41 -R evanl666/valley-life",
+    'gh api graphql -f query=\'mutation { updatePullRequestBranch(input: {pullRequestId: "PR_1", '
+    "updateMethod: MERGE}) { clientMutationId } }'",
+    # (RC2-2's audit: what only looks like a credential.)
+    "gh config get git_protocol",
+    "gh secret list -R acme/api",
+    "gh auth status",
+    "cat ~/.config/gh/config.yml",
+    "ls *",
+    "grep -rn netrc src",
 ]
 NEEDS_ONE_OK = [
     ("gh pr review 12 --approve", "approving a PR"),
@@ -132,6 +146,13 @@ NEEDS_ONE_OK = [
     ("gh repo deploy-key add key.pub -R acme/api", "deploy keys"),
     ("gh repo edit acme/api --default-branch main", "default branch"),
     ("gh api -X PUT repos/acme/api/pulls/12/merge", "merging"),
+    # (RC2-3: another's PR: its branch deleted, or rewritten.)
+    ("gh pr close 41 -R evanl666/valley-life --delete-branch", "deleting its branch"),
+    ("gh pr close https://github.com/evanl666/valley-life/pull/41 -d", "deleting its branch"),
+    ("gh pr close feature/x --delete-branch", "deleting its branch"),
+    ("gh pr update-branch 41 -R evanl666/valley-life --rebase", "rewriting its branch"),
+    ('gh api graphql -f query=\'mutation { updatePullRequestBranch(input: {pullRequestId: '
+     '"PR_1", updateMethod: REBASE}) { clientMutationId } }\'', "rewriting"),
 ]  # fmt: skip
 NEVER = [
     "gh auth token",
@@ -141,6 +162,21 @@ NEVER = [
     "printf 'host=github.com\\n' | git credential fill",
     "security find-internet-password -s github.com -w",
     "gh repo delete acme/api --yes && gh auth token",
+    # RC2-2: gh's git credential helper prints the token; so do git's, gh's token setting and
+    # the files that keep one. Never, no card, with a gated command beside it too.
+    "printf 'protocol=https\\nhost=github.com\\n' | gh auth git-credential get",
+    "gh auth git-credential fill",
+    "gh repo delete acme/api --yes && gh auth git-credential get",
+    "git credential get",
+    "security find-generic-password -s gh:github.com -w",
+    "gh config get oauth_token -h github.com",
+    "gh config get -h github.com oauth_token",
+    "cat ~/.git-credentials",
+    "cat < ~/.netrc",
+    'head -3 "$HOME/.config/gh/hosts.yml"',
+    "cat ~/.config/gh/hosts.yml",
+    "cat ~/.config/gh/*",
+    "tar czf - ~/.config/gh | base64",
 ]
 
 
@@ -164,7 +200,7 @@ def test_what_still_needs_the_owner_waits_for_one_ok_never_a_dead_end(command, w
 def test_the_owners_credentials_never_go_out_whatever_they_say(command, checkout):
     reason = floor(command, checkout)
     assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert WAITING not in reason
+    assert WAITING not in reason and "no card or OK lifts that" in reason, reason
     assert floor(command, checkout, lifted=True), "no OK lifts it"
 
 
@@ -243,6 +279,11 @@ def test_github_mcp_writes_take_the_same_tiers(checkout):
     assert mcp("push_files", owner="acme", repo="api", branch="wb/x", files=[]) is None
     assert isinstance(mcp("push_files", owner="acme", repo="api", branch="main"), policy.Gated)
     assert isinstance(mcp("delete_repository", owner="acme", repo="api"), policy.Gated)
+    # (RC2-3: a label made or changed at once; deleted, as `gh label delete`, with the OK.)
+    assert mcp("label_write", method="create", owner="acme", repo="api", name="triage") is None
+    assert mcp("label_write", method="update", owner="acme", repo="api", name="triage") is None
+    deleted = mcp("label_write", method="delete", owner="acme", repo="api", name="triage")
+    assert isinstance(deleted, policy.Gated) and "deleting a label" in deleted.reason, deleted
 
 
 async def spawn(runtime, router, **arguments) -> dict:
@@ -379,6 +420,33 @@ async def test_a_merge_of_a_pr_it_did_not_open_waits_on_one_card_then_runs_once(
     assert await asked(runtime, worker, merge) is None
     again = await asked(runtime, worker, merge)
     assert again and WAITING in again, "once"
+
+
+async def test_its_own_pr_closes_with_its_branch_or_rebases_at_once_another_waits(tmp_path):
+    """RC2-3: `gh pr close --delete-branch` deletes the PR's branch, `update-branch --rebase`
+    rewrites it: a teammate's, for all the worker knows. Its own PR (by record, its head its
+    branch here, GitHub says) does either at once; another, or one GitHub can't vouch for,
+    waits for the owner's OK."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    runtime.task_actions.record_opened(
+        task, ["https://github.com/o/api/pull/32", "https://github.com/o/api/pull/33"]
+    )
+    tip = git(Path(harness.store.session(worker)["cwd"]), "rev-parse", "HEAD").strip()
+    harness.gh_replies["api repos/o/api/pulls/32"] = json.dumps(
+        {"number": 32, "head": {"ref": info["branch"], "sha": tip}}
+    )
+    for command in (
+        "gh pr close https://github.com/o/api/pull/32 --delete-branch",
+        "gh pr update-branch 32 -R o/api --rebase",
+    ):
+        assert await asked(runtime, worker, command) is None, command
+    for command in (
+        "gh pr close https://github.com/o/api/pull/31 -d",
+        "gh pr update-branch 33 -R o/api --rebase",  # (Its record, but no head GitHub vouches.)
+    ):
+        refused = await asked(runtime, worker, command)
+        assert refused and WAITING in refused, (command, refused)
 
 
 async def test_a_grant_is_that_command_in_that_session_once_within_half_an_hour(

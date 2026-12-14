@@ -139,7 +139,8 @@
   first push), forks, Actions runs, releases in a private repository, and `gh api` writes of those
   kinds. What still needs you (approving a PR, merging one it didn't open or with `--admin`,
   pushing to `main` of another repository, force-pushing or deleting someone else's branch,
-  deleting a repository or release, going public, security settings) puts a card under *Needs
+  closing another's PR with its branch or rebasing it, deleting a repository, release or label,
+  going public, security settings) puts a card under *Needs
   you* and in the worker's chat at once: the exact command (what draws nothing or turns text
   around shown as an escape, such as `\u202E`), what it does, **Allow once** and **Don't
   allow**. A bare yes in its chat counts too (the whole message 允许, 可以, 同意, 好的, 行, yes,
@@ -149,8 +150,11 @@
   and the chat says so. Allowed, that exact command runs once within half an hour, the card
   closes as allowed, the chat says *You allowed once: …*, and the worker is told to run it now;
   *Don't allow* on a closed worker's card tells it with its next message, without reopening
-  it. Your credentials (`gh auth token`) never go out, whoever asks. With *Ask before
-  changing things*, more waits for you, on the same card.
+  it. Your credentials never go out, whoever asks, and no card is offered for them: `gh auth
+  token`, gh's git credential helper (`gh auth git-credential get` printed your token after one
+  click in this release's first candidates), `git credential`, `gh config get oauth_token`, the
+  keychain, and the files that keep them (`.git-credentials`, `.netrc`, gh's `hosts.yml`). With
+  *Ask before changing things*, more waits for you, on the same card.
 - **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
   refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
   to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by

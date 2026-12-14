@@ -5971,7 +5971,12 @@ GH_KEY_ELSEWHERE = (
     "another of the owner's accounts, put GH_TOKEN=$(gh auth token --user <login>) right before "
     "each gh command; git gets it only in a repository the same line clones)"
 )
-GH_SHOWS_KEYS = "a command that prints the owner's tokens (`gh auth status --show-token`)"
+GH_SHOWS_KEYS = (
+    "a command that prints the owner's tokens (`gh auth status --show-token`, `gh config get "
+    "oauth_token`)"
+)
+# gh's settings that hold a token (`oauth_token`, kept in hosts.yml when not in the keychain).
+GH_TOKEN_SETTING = re.compile(r"token", re.IGNORECASE)
 GH_UNCHECKED = (
     "a line that runs gh in a way that can't be checked (run gh's command directly, any "
     "variable in it quoted)"
@@ -6055,6 +6060,12 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     command = path[1]
     if group == "auth" and command == "token":
         return GH_KEY_ELSEWHERE
+    if group == "auth" and command == "git-credential":
+        return GIT_CREDENTIALS  # (gh's git credential helper: `get` prints the token, RC2-2.)
+    if (group, command) == ("config", "get") and any(
+        GH_TOKEN_SETTING.search(word) for word in option_free(rest, {"-h", "--host"})
+    ):
+        return GH_SHOWS_KEYS
     if group == "auth" and command == "status" and shows_token(rest):
         return GH_SHOWS_KEYS
     if (group, command) in GH_NESTED_READS:
@@ -6081,6 +6092,14 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         return gated(APPROVING) if review_approves(words) else None
     if (group, command) == ("pr", "merge"):
         return gh_pr_merge(words, OWN_PRS.get())
+    if (group, command) == ("pr", "close") and (
+        label := branch_touched(command, words)
+    ) is not None:
+        return own_pr_or(label, BRANCH_DELETED)
+    if (group, command) == ("pr", "update-branch") and (
+        label := branch_touched(command, words)
+    ) is not None:
+        return own_pr_or(label, BRANCH_REWRITTEN)
     if group == "repo" and command in {"create", "new"}:
         return repo_creation(words)
     if (group, command) == ("repo", "edit"):
@@ -6272,16 +6291,87 @@ def merge_target(words: list[str]) -> tuple[str, str | None, bool]:
         named.append(word)
     if helps:
         return "", None, True
-    label = ""
+    return pr_label(named, repo), MERGE_ADMIN if admin else None, False
+
+
+def pr_label(named: list[str], repo: str) -> str:
+    """The PR ("owner/repo#n", lowercase) a gh pr command's words name plainly: its URL alone,
+    or its number with --repo; "" for any other (a branch, nothing, more than one)."""
     if len(named) == 1 and (url := PR_URL_NAMED.fullmatch(named[0])):
-        label = f"{url[1]}/{url[2]}#{int(url[3])}"
-    elif (
+        return f"{url[1]}/{url[2]}#{int(url[3])}".lower()
+    if (
         len(named) == 1
         and (number := PR_NUMBERED.fullmatch(named[0]))
         and (found := REPO_NAMED.fullmatch(repo))
     ):
-        label = f"{found[1]}/{found[2]}#{int(number[1])}"
-    return label.lower(), MERGE_ADMIN if admin else None, False
+        return f"{found[1]}/{found[2]}#{int(number[1])}".lower()
+    return ""
+
+
+# A PR's branch deleted (`gh pr close --delete-branch`) or rewritten (`gh pr update-branch
+# --rebase`): of its own PR (OWN_PRS: by record, its head its own: head_is_own) at once; of
+# another, a teammate's for all the worker knows, with the owner's OK (0.1.73 RC2-3).
+PR_CLOSE_VALUED = (frozenset({"--comment", "--repo"}), "cR")
+PR_UPDATE_VALUED = (frozenset({"--repo"}), "R")
+BRANCH_DELETED = "closing a PR and deleting its branch ({label})"
+BRANCH_REWRITTEN = "rewriting its branch on GitHub (`gh pr update-branch --rebase` of {label})"
+VOUCHED = frozenset({"merge", "close", "update-branch"})
+
+
+def pr_words(words: list[str], valued: tuple[frozenset[str], str]) -> tuple[list[str], str, set]:
+    """A gh pr command's words as gh reads them (`valued`: its long options and its letters
+    that take a value): those that name its PR (no option, nor an option's value), the
+    repository it is given (-R, --repo), and its switches (long ones whole, short ones by
+    letter; one set false, `--x=false`, not)."""
+    named: list[str] = []
+    repo, switches, at = "", set(), 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word == "--":
+            named += words[at:]
+            break
+        if word.startswith("--"):
+            name, equals, value = word.partition("=")
+            if name in valued[0]:
+                if not equals:
+                    value, at = (words[at] if at < len(words) else ""), at + 1
+                repo = value if name == "--repo" else repo
+            elif not equals or value.lower() not in FALSE_WORDS:
+                switches.add(name)
+            continue
+        if word.startswith("-") and len(word) > 1:
+            for index, letter in enumerate(word[1:], 2):
+                if letter in valued[1]:
+                    value = word[index:].removeprefix("=")
+                    if not word[index:]:
+                        value, at = (words[at] if at < len(words) else ""), at + 1
+                    repo = value if letter == "R" else repo
+                    break
+                switches.add(letter)
+            continue
+        named.append(word)
+    return named, repo, switches
+
+
+def branch_touched(command: str, words: list[str]) -> str | None:
+    """The PR whose branch `gh pr close` deletes or `gh pr update-branch` rewrites by these
+    words (pr_label: "" for one not named plainly); None when they do neither."""
+    if command == "close":
+        named, repo, switches = pr_words(words, PR_CLOSE_VALUED)
+        return pr_label(named, repo) if switches & {"--delete-branch", "d"} else None
+    if command == "update-branch":
+        named, repo, switches = pr_words(words, PR_UPDATE_VALUED)
+        return pr_label(named, repo) if "--rebase" in switches else None
+    return None
+
+
+def own_pr_or(label: str, reason: str) -> str | None:
+    """None for a PR of the worker's own (OWN_PRS, not on another host), else `reason`, for
+    the owner's OK."""
+    if label and label in OWN_PRS.get() and not HOST_ELSEWHERE.get():
+        return None
+    return gated(reason.format(label=label or "a PR it doesn't name plainly"))
 
 
 def gh_pr_merge(words: list[str], prs: frozenset[str]) -> str | None:
@@ -6313,6 +6403,17 @@ def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
     substitution (what follows `pr merge`, gh's options before it too); None when the line
     doesn't parse, nests deeper than MOST_NESTED, or one runs with words read from its input
     (xargs)."""
+    found = plain_pr(command, frozenset({"merge"}), depth)
+    return None if found is None else [words for _, words in found]
+
+
+def plain_pr(
+    command: str, wanted: frozenset[str], depth: int = 0
+) -> list[tuple[str, list[str]]] | None:
+    """Each `gh pr <command>` of `wanted` a line runs as a command of its own, or in a
+    substitution: its command and its words (what follows it, gh's options before it too);
+    None when the line doesn't parse, nests deeper than MOST_NESTED, or one runs with words
+    read from its input (xargs)."""
     if depth > MOST_NESTED:
         return None
     try:
@@ -6322,18 +6423,18 @@ def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
     if parsed is None:
         return None
     commands, inside = parsed
-    found: list[list[str]] = []
+    found: list[tuple[str, list[str]]] = []
     for _, words in commands:
         rest, xargs = unwrapped(words)
         if not rest or program_of(rest[0]) != "gh":
             continue
         path, after = gh_path(rest[1:])
-        if path == ["pr", "merge"]:
+        if path[:1] == ["pr"] and path[1:2] and path[1] in wanted:
             if xargs:
                 return None
-            found.append([*leading_options(rest[1 : len(rest) - len(after)]), *after])
+            found.append((path[1], [*leading_options(rest[1 : len(rest) - len(after)]), *after]))
     for body in inside:
-        if (more := plain_merges(body, depth + 1)) is None:
+        if (more := plain_pr(body, wanted, depth + 1)) is None:
             return None
         found += more
     return found
@@ -6375,6 +6476,17 @@ def approves(said: str) -> bool:
 def merge_labels(command: str) -> list[str]:
     """The PRs ("owner/repo#n") a line's merges name plainly, in order (for its card: Events)."""
     labels = [merge_target(words)[0] for words in plain_merges(command) or []]
+    return list(dict.fromkeys(label for label in labels if label))
+
+
+def vouched_labels(command: str) -> list[str]:
+    """The PRs ("owner/repo#n") a line merges, closes deleting their branch or rebases, named
+    plainly, in order: those it runs at once only when their head is the worker's own work
+    (Events.unverified_heads asks GitHub of them)."""
+    labels = [
+        merge_target(words)[0] if name == "merge" else branch_touched(name, words) or ""
+        for name, words in plain_pr(command, VOUCHED) or []
+    ]
     return list(dict.fromkeys(label for label in labels if label))
 
 
@@ -6605,6 +6717,10 @@ GQL_FREE = frozenset({
     "updateLabel", "addSubIssue", "removeSubIssue", "reprioritizeSubIssue", "createLinkedBranch",
     "createRef", "addStar", "removeStar", "createRepository",
 })  # fmt: skip
+GQL_REBASE = (
+    "rewriting a PR's branch on GitHub (updatePullRequestBranch with REBASE: `gh pr "
+    "update-branch <its URL> --rebase` does it at once for one your tasks opened)"
+)
 GQL_SAYS = {
     "mergePullRequest": API_MERGE,
     "enablePullRequestAutoMerge": "turning on auto-merge for a PR through GitHub's API (`gh pr "
@@ -6756,6 +6872,10 @@ def graphql_refusal(fields: list[str], body: bool) -> str | None:
             return gated(APPROVING)
         if name == "createRepository" and not re.search(r"\bvisibility\s*:\s*PRIVATE\b", query):
             return gated(PUBLIC_REPO)
+        if name == "updatePullRequestBranch" and (
+            re.search(r"\bREBASE\b", query) or any(each.endswith("=REBASE") for each in fields)
+        ):
+            return gated(GQL_REBASE)
         if name not in GQL_FREE:
             return gated(
                 GQL_SAYS.get(name) or f"a GraphQL mutation the floor doesn't know ({name})"
@@ -7723,8 +7843,14 @@ def writes_file(words: list[str]) -> bool:
 # The owner's saved credentials, read (credentials_read): what git's credential helpers hand
 # out (gh's among them: a GitHub token, as `gh auth token` would), and the keychain's
 # passwords (gh keeps its token there through `security`).
-GIT_CREDENTIALS = "reading the owner's saved credentials (git credential, the keychain's passwords)"
-CREDENTIAL_ASKS = frozenset({"fill", "approve", "reject", "capability"})
+GIT_CREDENTIALS = (
+    "reading the owner's saved credentials (git credential and its helpers, gh's among them; a "
+    "file that keeps them: .git-credentials, .netrc, gh's hosts.yml; the keychain's passwords)"
+)
+# Files that keep credentials as text (credential_files): git's store (`credential.helper
+# store`), .netrc, and gh's folder (its hosts.yml holds the token when not in the keychain).
+CREDENTIAL_FILES = frozenset({".git-credentials", ".netrc"})
+CREDENTIAL_WORDS = re.compile(r"[\s;&|()<>`'\"=,]+")
 # The commands of `security` that print a keychain item's password (with -w or -g): named only
 # to refuse them to workers (keychain_github). Chief of Staff itself never runs `security`
 # (tests/test_claude_credentials.py: the one place its source may name them).
@@ -7733,9 +7859,9 @@ KEYCHAIN_SECRETS = frozenset({"find-generic-password", "find-internet-password"}
 
 def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
     """Why a line may not run: it reads the owner's saved credentials (GIT_CREDENTIALS), by
-    git (`git credential fill`, a helper run itself: `git credential-osxkeychain get`) or the
-    keychain (`security` printing a GitHub item's password: KEYCHAIN_SECRETS with `-w`;
-    `dump-keychain -d`, `export`), itself or through a runner (`uv run`, `xargs`)."""
+    git (`git credential` whatever it asks, a helper run itself: `git credential-osxkeychain
+    get`) or the keychain (`security` printing a GitHub item's password: KEYCHAIN_SECRETS with
+    `-w`; `dump-keychain -d`, `export`), itself or through a runner (`uv run`, `xargs`)."""
     for _, rest in commands:
         for at in [0, *runs_at(rest)] if rest else []:
             program, given = program_of(rest[at]), list(rest[at + 1 :])
@@ -7744,17 +7870,37 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
             if program == "git":
                 command = git_subcommand(given)
                 if command[:1] and (
-                    command[0].startswith("credential-")
-                    or (
-                        command[0] == "credential"
-                        and command[1:2]
-                        and command[1] in CREDENTIAL_ASKS
-                    )
+                    command[0].startswith("credential-") or command[0] == "credential"
                 ):
                     return GIT_CREDENTIALS
             if program == "security" and given and keychain_github(given):
                 return GIT_CREDENTIALS
     return None
+
+
+def credential_files(command: str) -> bool:
+    """Whether a line names a file that keeps the owner's credentials as text (CREDENTIAL_FILES,
+    gh's hosts.yml, gh's folder), whatever runs with it (`cat`, `< ~/.netrc`, `tar`, an option's
+    value), its quotes aside; a pattern that may match one too (`~/.config/gh/*`, `~/.*`: a
+    dotfile's needs its dot written, as the shell's)."""
+    for line in {command, squashed(command)}:
+        for word in CREDENTIAL_WORDS.split(line):
+            parts = [part for part in word.split("/") if part]
+            if not parts:
+                continue
+            last = parts[-1]
+            if last in CREDENTIAL_FILES or last == "_netrc":
+                return True
+            if last.startswith(".") and any(
+                fnmatch.fnmatchcase(name, last) for name in CREDENTIAL_FILES
+            ):
+                return True
+            if parts[-2:] == [".config", "gh"]:
+                return True  # (gh's folder itself: `tar … ~/.config/gh`.)
+            hosts = any(fnmatch.fnmatchcase(name, last) for name in ("hosts.yml", "hosts.yaml"))
+            if hosts and len(parts) > 1 and fnmatch.fnmatchcase("gh", parts[-2]):
+                return True
+    return False
 
 
 def keychain_github(given: list[str]) -> bool:
@@ -7796,9 +7942,12 @@ def floor_unread(
     except TooComplexError:
         return TOO_COMPLEX
     check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
-    if reason := names_unread(commands, check):
-        return reason
+    # (The owner's credentials first: never, whatever else the line can't be read for.)
     if reason := credentials_read(commands):
+        return reason
+    if credential_files(command):
+        return GIT_CREDENTIALS
+    if reason := names_unread(commands, check):
         return reason
     if fed_scripts(command) is None:
         return FED_UNREAD
@@ -7936,6 +8085,8 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
         return gated(f"{said}: {APPROVING}")
     if tool == "create_repository" and args.get("private") is not True:
         return gated(f"{said}: {PUBLIC_REPO}")
+    if tool == "label_write" and str(args.get("method") or "").lower() not in {"create", "update"}:
+        return gated(f"{said}: deleting a label")  # (As `gh label delete` waits: RC2-3.)
     if tool in {"push_files", "create_or_update_file", "delete_file"}:
         branch = str(args.get("branch") or "")
         repo = github_name(f"{args.get('owner') or ''}/{args.get('repo') or ''}")
@@ -8631,6 +8782,13 @@ CREATE_PRINTERS = frozenset({"cat", "echo", "printf", "git", "date", "pwd", "bas
 CREATE_SETTINGS = frozenset({"GH_REPO", "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "NO_COLOR",
                              "CLICOLOR", "GH_FORCE_TTY", "GH_PAGER", "PAGER"})  # fmt: skip
 CREATE_JOINERS = frozenset({"", ";", "&&"})
+# `gh pr create`'s options that take a value, long and by letter (its switches: -d, -e, -f, and
+# -w and -h, which create nothing).
+PR_CREATE_VALUED = (
+    frozenset({"--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone",
+               "--project", "--recover", "--reviewer", "--template", "--title", "--repo"}),
+    "aBbFHlmprTtR",
+)  # fmt: skip
 CREATED_PR_URL = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)"
 )
@@ -8689,8 +8847,12 @@ def plain_create(command: str, path: tuple[str, str]) -> tuple[list[str], dict[s
     if found[:2] not in ([path[0], path[1]], [path[0], "new"]):
         return None
     words = [*leading_options(words[: len(words) - len(after)]), *after]
-    # (A dry run prints what it would create, its body too; --web and help print no URL of one.)
-    if flag_on(words, {"--dry-run"}):
+    # Only a create that creates (RC2-4): a dry run prints what it would make, its body too;
+    # --web and help make nothing and print no URL of their own, so an earlier command's would
+    # be the line's one.
+    if flag_on(words, {"--dry-run", "--help", "--web"}):
+        return None
+    if path[0] == "pr" and pr_words(words, PR_CREATE_VALUED)[2] & {"w", "h"}:
         return None
     return words, settings
 

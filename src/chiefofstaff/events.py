@@ -53,6 +53,7 @@ from .policy import (
     repo_create_target,
     repo_new,
     settings_write,
+    vouched_labels,
     written_file,
 )
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
@@ -226,8 +227,10 @@ OPENS_REPO = re.compile(r"\bgh\s+repo\s+(?:create|new)\b")
 # waited for so long at most.
 FACTS_SECONDS = 60.0
 FACTS_WAIT = 15.0
-# The heads of so many PRs a line merges, at most, asked of GitHub (Events.unverified_heads).
+# The heads of so many PRs a line merges, at most, asked of GitHub (Events.unverified_heads); a
+# line that may merge, close a PR deleting its branch or rebase one (policy.vouched_labels).
 MOST_HEADS = 3
+VOUCHING = re.compile(r"\b(?:merge|close|update-branch)\b")
 # A repository a worker's task claims it created is confirmed by GitHub's word that it was
 # created while that create ran (from its start to when its line was seen to end), give or take
 # so many seconds of the clocks' skew (Events.confirm_claims).
@@ -1869,13 +1872,19 @@ class Events:
             # An earlier line of its shell that sent gh to another host (a shell keeps what it
             # exported): GitHub's word here is not that host's.
             elsewhere = self.host_elsewhere(row["id"])
-            # The PRs its tasks opened, which it may merge when their head is its own work (read
-            # only for a line that may merge; asked of GitHub only for those it merges, unless
-            # the owner allowed this very line).
-            prs = self.runtime.task_actions.worker_prs(row["id"]) if "merge" in command else set()
+            # The PRs its tasks opened, which it may merge, close deleting their branch or rebase
+            # when their head is its own work (read only for a line that may; asked of GitHub
+            # only for those it does so to, unless the owner allowed this very line).
+            prs = (
+                self.runtime.task_actions.worker_prs(row["id"])
+                if VOUCHING.search(command)
+                else set()
+            )
             unverified: set[str] = set()
             named = (
-                set(merge_labels(command)) & prs if prs and not lifted and not elsewhere else set()
+                set(vouched_labels(command)) & prs
+                if prs and not lifted and not elsewhere
+                else set()
             )
             if named:
                 unverified = await self.unverified_heads(named, own, folders)
