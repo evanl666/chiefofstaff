@@ -25,6 +25,7 @@ from test_round10_lifecycle import spawn
 from test_round12_checkbacks import turn
 
 from chiefofstaff import digest
+from chiefofstaff.workers import terminal_timeline
 
 FALLBACK = "The model returned no content because the response was blocked by content filtering."
 REF = "c28b0b85-63e6-48cb-8b17-c4acc20c0f5a"
@@ -349,7 +350,7 @@ async def test_a_stand_in_shown_before_its_calls_usage_is_taken_back(harness):
 # The owner's decisions (0.1.73): a Router blocked twice in a row holds what it is told until
 # they switch its model or write; Leave it out, on their word, takes the blocked exchange out of
 # the conversation by each agent's own means; a worker whose reply was blocked is theirs to
-# decide (Needs you) until that is resolved.
+# decide (Needs you) until that is resolved; the terminal's mirror shows no stand-in.
 
 HOLDING = "Holding {}until you switch model or write"
 READ, FOUND, FIXED, PASS = (
@@ -562,3 +563,35 @@ async def test_a_worker_whose_reply_was_blocked_needs_the_owner_until_that_is_re
     assert await runtime.leave_out(worker) == {"left_out": True}
     assert attention()[0] != "reply-blocked", "left out"
 
+
+def test_the_terminal_mirror_shows_a_blocked_reply_as_such_never_copilots_stand_in():
+    """A session open in a terminal (others.py, Workers.show) is shown from its log: a call the
+    filter blocked (its usage record) is said in its line, not as the stand-in reply."""
+    at = "2026-11-16T23:01:00.000Z"
+    usage_record = {
+        "model": "claude-opus-5.5",
+        "finishReason": "content_filter",
+        "contentFilterTriggered": True,
+        "outputTokens": 0,
+        "serviceRequestId": REF,
+        "apiCallId": "msg_1",
+    }
+    events = [
+        {"type": "user.message", "data": {"content": "Audit the login flow"}, "timestamp": at},
+        {"type": "session.usage_record", "data": {"usage": usage_record}, "timestamp": at},
+        {
+            "type": "assistant.message",
+            "data": {"content": FALLBACK, "apiCallId": "msg_1"},
+            "timestamp": at,
+        },
+        {
+            "type": "assistant.message",
+            "data": {"content": FALLBACK, "apiCallId": "msg_2"},
+            "timestamp": at,
+        },
+    ]
+    assert terminal_timeline(events) == [
+        ("owner", "Audit the login flow", at),
+        ("notice", "claude-opus-5.5 blocked its reply (content filter) · ref c28b0b85…", at),
+        ("assistant", FALLBACK, at),  # Not a blocked call's: as ever.
+    ]
