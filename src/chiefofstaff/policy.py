@@ -7891,16 +7891,27 @@ def credential_files(command: str) -> bool:
             last = parts[-1]
             if last in CREDENTIAL_FILES or last == "_netrc":
                 return True
-            if last.startswith(".") and any(
-                fnmatch.fnmatchcase(name, last) for name in CREDENTIAL_FILES
-            ):
+            if last.startswith(".") and matches_one(CREDENTIAL_FILES, last):
                 return True
             if parts[-2:] == [".config", "gh"]:
                 return True  # (gh's folder itself: `tar … ~/.config/gh`.)
-            hosts = any(fnmatch.fnmatchcase(name, last) for name in ("hosts.yml", "hosts.yaml"))
-            if hosts and len(parts) > 1 and fnmatch.fnmatchcase("gh", parts[-2]):
+            hosts = matches_one(("hosts.yml", "hosts.yaml"), last)
+            if hosts and len(parts) > 1 and matches_one(("gh",), parts[-2]):
                 return True
     return False
+
+
+def matches_one(names: Iterable[str], pattern: str) -> bool:
+    """Whether a word, read as the shell's pattern, matches one of these names, none of which
+    holds a "[" (credential_files), as fnmatch reads it, in time however long the word: one
+    with no "*", "?" or "[" is only itself (fnmatch made a regex of it first, as long as the
+    word); one with a "[" that no "]" follows matches none, as that "[" stands for itself
+    (fnmatch reads each such "[" to the word's end: 20,000 of them, 3.5 s on the app's loop)."""
+    if "*" not in pattern and "?" not in pattern and "[" not in pattern:
+        return pattern in names
+    if "[" in pattern[pattern.rfind("]") + 1 :]:
+        return False
+    return any(fnmatch.fnmatchcase(name, pattern) for name in names)
 
 
 def keychain_github(given: list[str]) -> bool:

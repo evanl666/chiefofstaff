@@ -394,10 +394,12 @@ SCANS = {
     "a reply that may not read like the owner": drafts.not_like_the_owner,
     "a reply without its dashes": drafts.undashed,
     # And its commands and files, as RC5's growth check found them read (a sed script's writes,
-    # where a command goes, what its inline code imports, a pyproject.toml line's table), and the
-    # owner's answer to a code of the messenger's (connector), which may be a Slack message.
+    # where a command goes, what its inline code imports, a pyproject.toml line's table; 0.1.73: a
+    # file it names that keeps credentials), and the owner's answer to a code of the messenger's
+    # (connector), which may be a Slack message.
     "a sed script's writes": policy.SED_WRITES.search,
     "where a command goes": lambda text: provenance.places(text, "/w"),
+    "a file that keeps credentials": policy.credential_files,
     "what inline code imports": lambda text: list(settings_guard.IMPORTED.finditer(text)),
     "an answer to a code": lambda text: connector.answer_part(f"{text} ABCDE", "ABCDE", {"ABCDE"}),
     "the TOML table of a line": lambda text: integrity.section_at(text, [1], integrity.TOML_TABLE),
