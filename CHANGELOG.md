@@ -20,12 +20,13 @@
 - **Claude's sign-in warning goes once Claude works again.** After a Claude turn failed for its
   key, its sign-in or its billing, Settings said so until Chief of Staff restarted, even after
   you signed in again. The warning now goes when a later Claude turn goes through, when you sign
-  in again from Settings (for a sign-in problem; a billing problem stays until Claude runs), or
-  when Claude is used with another kind of account; the @ list then says *Ready* too, and work
-  held for Claude's sign-in goes on. Looking at Claude's sign-in alone never clears it, and a
-  turn begun before you signed in again doesn't bring it back. Signing in again from Settings
-  now waits for you to finish Claude's login in the browser (it could say done at once and stop
-  that login); a login that fails says why and clears nothing. Quitting Chief of Staff ends a
+  in again from Settings (for a sign-in problem, unless `ANTHROPIC_API_KEY` is set for Chief of
+  Staff, whose workers then use that key; a billing problem stays until Claude runs), or when
+  Claude is used with another kind of account; the @ list then says *Ready* too, and work held
+  for Claude's sign-in goes on. Looking at Claude's sign-in alone never clears it, and a turn
+  begun before you signed in again doesn't bring it back. Signing in again from Settings now
+  waits for you to finish Claude's login in the browser (it could say done at once and stop that
+  login); a login that fails says why and clears nothing. Quitting Chief of Staff ends a
   sign-in's login that is still waiting.
 - **A PR a worker opens after its report shows how it stands.** Two PRs a worker opened in its
   chat on a task it had finished, after its report, showed *Unknown* under *Artifacts*, though
