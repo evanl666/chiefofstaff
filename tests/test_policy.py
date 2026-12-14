@@ -2981,20 +2981,13 @@ def test_what_the_checkout_check_lets_through_writes_nothing_there_in_real_bash(
     assert sum(o.changed for o in outcomes) > 50, "the vocabulary writes there often enough"
 
 
-# The floor (0.1.57): what no worker does as the owner on its own, yolo or not. Its own branch
-# here is wb/x (the `feature` checkout's).
+# The floor (0.1.57; in tiers since 0.1.73): what no worker does as the owner on its own, yolo or
+# not, without their OK. Its own branch here is wb/x (the `feature` checkout's).
 FLOOR_REFUSED = [
     "gh pr merge 12 --squash",
     "gh pr review 12 --approve",
-    "gh pr comment 12 --body 'Looks good'",
-    "gh pr close 12",
-    "gh issue create --title Bug --body x",
-    "gh issue edit 3 --add-label bug",
-    "gh issue comment 3 --body 'Fixed'",
-    "gh issue close 3",
-    "gh api repos/o/r/issues/3/comments -f body=hi",
     "gh api -X POST repos/o/r/pulls/12/reviews --input review.json",
-    "gh api --method PATCH repos/o/r/pulls/12 -F state=closed",
+    "gh repo delete o/r --yes",
     "git push origin main",
     "git push origin HEAD:main",
     "git push --force origin feature/x",
@@ -3017,6 +3010,15 @@ FLOOR_ALLOWED = [
     "git push -f origin HEAD",
     "git status && git commit -am wip",
     "make test",
+    # Ordinary work as the owner (0.1.73, the owner's call).
+    "gh pr comment 12 --body 'Looks good'",
+    "gh pr close 12",
+    "gh issue create --title Bug --body x",
+    "gh issue edit 3 --add-label bug",
+    "gh issue comment 3 --body 'Fixed'",
+    "gh issue close 3",
+    "gh api repos/o/r/issues/3/comments -f body=hi",
+    "gh api --method PATCH repos/o/r/pulls/12 -F state=closed",
 ]
 
 
@@ -3030,12 +3032,13 @@ def floor(command: str, cwd, own=("wb/x",), prs=()) -> str | None:
 
 
 @pytest.mark.parametrize("command", FLOOR_REFUSED)
-def test_the_floor_refuses_speaking_on_github_and_pushing_elsewhere(command, feature):
-    """Yolo or not, no worker comments, reviews, merges or closes as the owner, changes issues,
-    writes through gh api, force-pushes a branch not its own or pushes to main: the worker is
-    told to ask the owner, or hand them a draft (and, for a write it can make another way, how)."""
+def test_the_floor_holds_approvals_deletions_and_pushes_elsewhere_for_the_owner(command, feature):
+    """Yolo or not, no worker approves a PR, deletes a repository, force-pushes a branch not its
+    own or pushes to main without the owner's OK: it waits on a card for it (0.1.73); a merge
+    not named plainly is named first."""
     reason = floor(command, feature)
-    assert reason and reason.startswith("Denied: ") and policy.FLOOR_WHY in reason, command
+    assert reason and reason.startswith("Denied: "), command
+    assert isinstance(reason, policy.Gated) or "doesn't name its PR plainly" in reason, reason
 
 
 @pytest.mark.parametrize("command", FLOOR_ALLOWED)
@@ -3084,15 +3087,14 @@ def test_a_worker_merges_a_pr_it_opened_itself(command, feature):
 
 @pytest.mark.parametrize(("command", "why"), MERGES_REFUSED)
 def test_a_merge_runs_only_of_its_own_pr_named_plainly_never_with_admin(command, why, feature):
-    """A PR it did not open the owner merges, from its Ready to merge card: the worker is told
-    to say so in its report, never to ask in chat (0.1.73: asked, the owner's answer could not
-    unlock the merge). One it opened, named so the floor can't tell it is that one, is named for
-    it."""
+    """A PR it did not open, or --admin, waits for the owner's OK on a card (0.1.73: asked in
+    chat, the owner's answer could not unlock the merge); the worker is never sent to ask in
+    chat. One it opened, named so the floor can't tell it is that one, is named for it."""
     reason = floor(command, feature, prs=OPENED)
     assert reason and reason.startswith("Denied: ") and why in reason, reason
     assert 'report(status="question")' not in reason
-    if "did not open" in why:
-        assert "Ready to merge card" in reason
+    if "did not open" in why or "--admin" in why:
+        assert isinstance(reason, policy.Gated) and "Waiting for the owner's OK" in reason
     if "doesn't name" in why:
         assert "https://github.com/evanl666/valley-life/pull/32" in reason, "its own, named"
 
@@ -3125,9 +3127,9 @@ def test_the_floor_reads_merges_and_approvals_of_any_length_at_once(command, fea
         "gh api -X POST repos/evanl666/valley-life/pulls/32/reviews -f event=APPROVE",
     ],
 )
-def test_no_worker_approves_a_pr_not_even_its_own(command, feature):
+def test_an_approval_waits_for_the_owners_ok_even_of_its_own_pr(command, feature):
     reason = floor(command, feature, prs=OPENED)
-    assert reason and "approving a PR" in reason and "draft_github_review" in reason, reason
+    assert isinstance(reason, policy.Gated) and "approving a PR" in reason.reason, reason
 
 
 @pytest.mark.parametrize(
@@ -3136,34 +3138,39 @@ def test_no_worker_approves_a_pr_not_even_its_own(command, feature):
         "gh api -X POST repos/o/r/pulls -f title=Fix -f head=fix-login -f base=main",
         "gh api -X PUT repos/o/r/contents/app.py -f message=Fix -f content=eA== -f branch=fix",
         "gh api repos/o/r/git/refs -f ref=refs/heads/fix -f sha=5182335",
-        "git push origin main",
     ],
 )
-def test_a_refused_api_write_or_push_to_main_says_how_to_open_the_pr_itself(command, feature):
+def test_a_branch_a_file_and_a_pr_through_the_api_run_at_once(command, feature):
     """Live, 0.1.57: refused `gh api` POSTs that would make a branch, a file and a PR, a yolo
-    worker was told only to ask the owner, and gave up. A change and its PR are its own to make:
-    the refusal says how (a branch of its own, pushed, then gh pr create)."""
-    reason = floor(command, feature)
-    assert reason and reason.startswith("Denied: "), command
+    worker was told only to ask the owner, and gave up. Ordinary work as the owner (0.1.73)."""
+    assert floor(command, feature) is None, command
+
+
+def test_a_push_to_main_says_how_to_open_the_pr_itself(feature):
+    """Its push to main waits for the owner's OK, and says how a change goes without it."""
+    reason = floor("git push origin main", feature)
+    assert isinstance(reason, policy.Gated) and "Waiting for the owner's OK" in reason, reason
     assert "branch of your own" in reason and "`git push -u origin <branch>`" in reason, reason
-    assert "`gh pr create`" in reason and "propose_pr_update" in reason, reason
+    assert "`gh pr create`" in reason, reason
 
 
-def test_a_refused_github_mcp_write_says_how_to_open_the_pr_itself(feature):
+def test_github_mcp_writes_of_ordinary_work_run_and_the_rest_wait(feature):
     row = {"role": "worker", "slack": 0, "cwd": str(feature)}
     request = SimpleNamespace(
         kind="mcp", server_name="github-mcp-server", tool_name="create_pull_request"
     )
+    assert policy.floor_denial(row, request) is None
+    request.tool_name = "delete_repository"
     reason = policy.floor_denial(row, request)
-    assert reason and "create_pull_request" in reason and "`gh pr create`" in reason, reason
+    assert isinstance(reason, policy.Gated) and "delete_repository" in reason, reason
 
 
-def test_what_only_the_owner_may_do_is_asked_of_them_without_a_route(feature):
-    reason = floor("gh pr comment 12 --body 'Looks good'", feature)
-    assert reason and "Ask the owner" in reason and "gh pr create" not in reason, reason
+def test_what_waits_for_the_owner_without_code_says_no_route(feature):
+    reason = floor("gh repo delete o/r --yes", feature)
+    assert reason and "Waiting for the owner's OK" in reason and "gh pr create" not in reason
 
 
-def test_the_floor_refuses_github_mcp_writes_and_only_for_workers(feature):
+def test_the_floor_holds_github_mcp_writes_and_only_for_workers(feature):
     def mcp(server, tool, read_only=False, role="worker", servers=None):
         row = {"role": role, "slack": 0, "cwd": str(feature)}
         request = SimpleNamespace(
@@ -3171,15 +3178,16 @@ def test_the_floor_refuses_github_mcp_writes_and_only_for_workers(feature):
         )
         return policy.floor_denial(row, request, (), servers)
 
-    assert "add_issue_comment" in mcp("github-mcp-server", "add_issue_comment")
+    assert mcp("github-mcp-server", "add_issue_comment") is None, "ordinary work (0.1.73)"
+    assert "delete_file" in mcp("github-mcp-server", "delete_file")
     assert mcp("github-mcp-server", "get_pull_request", read_only=True) is None
     assert mcp("notes", "write_note") is None
     work = {"work": {"url": "https://api.githubcopilot.com/mcp/"}}
     assert mcp("work", "merge_pull_request", servers=work), "a Settings server that is GitHub's"
-    assert mcp("github-mcp-server", "add_issue_comment", role="router") is None
-    assert floor("gh pr comment 1 --body hi", feature) and not policy.floor_denial(
+    assert mcp("github-mcp-server", "merge_pull_request", role="router") is None
+    assert floor("gh repo delete o/r --yes", feature) and not policy.floor_denial(
         {"role": "router", "slack": 0, "cwd": str(feature)},
-        SimpleNamespace(kind="shell", full_command_text="gh pr comment 1 --body hi"),
+        SimpleNamespace(kind="shell", full_command_text="gh repo delete o/r --yes"),
     )
 
 

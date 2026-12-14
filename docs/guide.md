@@ -502,13 +502,18 @@ variables](reference.md#settings-and-environment-variables).
 Chief of Staff runs agents on your machine with your accounts. [SECURITY.md](../SECURITY.md)
 says what keeps them in bounds and how firmly. In short:
 
-**The floor, always, on every agent.** No worker approves, reviews, comments on or closes a PR as
-you, merges one it didn't open, writes to issues, writes to GitHub through `gh` (its read commands
-run) or GitHub's MCP server, force-pushes or deletes a branch that isn't its own, or pushes to
-`main`/`master`. Chief of Staff checks every command and tool call and refuses these, and any line
-it can't read; the worker asks you or hands you a draft instead, and a PR it may not merge waits
-on its *Ready to merge* card. It pushes its own branches, opens PRs, and merges a PR it opened
-itself when its task needs that (never past your branch protection).
+**The floor, always, on every agent.** Ordinary GitHub work runs at once, as you: PRs and issues
+(open, edit, comment, review without approving, close), labels, a private repository (its `main`
+and default branch too), forks, Actions runs, releases in a private repository. What still needs
+you waits for one OK: approving a PR, merging one it didn't open (or with `--admin`), pushing to
+`main` of a repository it didn't create, force-pushing or deleting a branch that isn't its own,
+deleting a repository, release or tag, making something public, and account and security
+settings. The command is refused once and a card shows it under *Needs you* and in the worker's
+chat, with **Allow once** and **Don't allow**; your yes in that chat counts too while it is the
+only command waiting. Allowed, it runs once (within half an hour) and the worker is told to run
+it now. Nothing ever prints or hands on your credentials (`gh auth token`), and a line the check
+can't read is refused until the worker writes it plainly. A worker merges a PR it opened itself
+when its task needs that (never past your branch protection).
 
 **Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve;
 no agent is ever given your Slack token. A 🤖 reaction is your OK for that one thread (see [Slack
@@ -518,8 +523,9 @@ conversations](#slack-conversations)). Autopilot never sends anything as you.
 checkout can't write there, and runs its tests in a copy.
 
 **Workers** (Settings → General) **act on their own** by default, as your own sessions of those
-agents do. Choose **Ask before changing things** to have them ask before writes outside their
-folders, `sudo`, any force push and other risky commands. The floor holds either way, and so does
+agents do. Choose **Ask before changing things** to have them ask before any force push, `sudo`,
+GitHub writes and other risky commands (on the same card), and stay inside their folders. The
+floor holds either way, and so does
 your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
 first*). Workers that read Slack ask first unless you set otherwise for one.
 

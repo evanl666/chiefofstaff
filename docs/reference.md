@@ -72,12 +72,16 @@ into one: the Router's routing (*4 routing updates*, with each started worker's 
 more than one agent is on) and what teammates told each other (*↔ 5 team messages*).
 
 **Needs you.** Questions and forms from workers, sign-ins, decisions, a folder to pick, Slack
-replies, PR reviews and replies to approve, PRs ready to merge (yours, and one a worker tried to
-merge but may not), sends a restart interrupted, and failed or blocked tasks.
+replies, PR reviews and replies to approve, PRs ready to merge, a worker's command waiting for your
+OK (*Allow once?*), sends a restart interrupted, and failed or blocked tasks.
 
 - Each card has one main action (*Send*, *Answer*, *Accept*…); the rest is behind **⋯**. A card
   leaves as soon as you act, with a short note; if that failed, it comes back with the reason. A
   button shows a spinner at once, and what it does beside it when that takes a moment.
+- **Allow once?** shows a worker's command that needs you (see [What runs without
+  asking](#what-runs-without-asking)): the exact command, what it does, where it runs. *Allow once*
+  lets that command run once, within half an hour, and tells the worker to run it now; *Don't
+  allow* tells it not to. Its line in the worker's chat leads here.
 - **Merge** merges the PR as shown; anything pushed since stops it (the card says so and goes;
   the PR comes back once its new commits are ready). A PR in a stack on GitHub merges through
   GitHub's merge for stacks, in the background (*Merging…*); one above open PRs of its stack says
@@ -1959,14 +1963,57 @@ once the same instructions reach 45 minutes.
 
 ## What runs without asking
 
-**The floor, whatever the mode.** No worker does these as you on its own:
+**The floor, whatever the mode**, has three tiers since 0.1.73.
 
-- approve, review, comment on or close a PR (`gh pr review|comment|close`, `gh pr review
-  --approve` or GitHub's API for an approval); merge a PR it didn't open (`gh pr merge`); open,
-  change, comment on or close an issue (`gh issue create|edit|comment|close`); write through `gh
-  api`, gh's other commands or GitHub's MCP server;
-- force-push, delete or rewrite a branch that isn't its own (`--force-with-lease`, `--delete`,
-  `:branch`, `--prune`, `--mirror`, push options); push to `main`/`master`.
+**Ordinary GitHub work runs at once**, as you:
+
+- PRs: open (from any branch), edit, comment, review with comments or *request changes*, mark ready
+  or draft, close, reopen; merge one its tasks opened (below);
+- issues and labels: open, edit, comment, label, close, reopen;
+- repositories: create a private one, push to it, fork, edit a description or topics;
+- Actions: `gh workflow run`, `gh run rerun`, `gh run cancel`; releases in a private repository;
+- `gh api`: reads, and writes of the same kinds (by endpoint, or a GraphQL mutation of those
+  kinds); GitHub's MCP server's tools of the same kinds;
+- its own branches, pushed, forced or deleted as it likes (below), and **a repository its tasks
+  created**: its main, its default branch (`gh repo edit --default-branch`), anything pushed there.
+  Chief of Staff records the repositories a worker's `gh repo create` (or GitHub's API) made, as it
+  records the PRs it opened; an empty repository you made counts too once the worker's first push
+  goes in (GitHub is asked whether it has any branch but the worker's own).
+
+**What still needs you waits for one OK.** The command is refused once, and a card shows it under
+*Needs you* and in the worker's chat: the exact command, what it does in plain words, where it
+runs, **Allow once** and **Don't allow**. Your yes in chat counts too: your answer to the worker's
+question, or a short yes in its chat (允许, 可以, 同意, yes, ok, go ahead…) while exactly that one
+command waits for you; with two waiting, nothing is allowed and the chat says so. Allowed, that
+exact command may run once, in that worker's session and folder, within half an hour; the worker
+is told to run it now. *Don't allow* tells it so, and the same command doesn't ask again for half
+an hour. This tier is:
+
+- approving a PR (`gh pr review --approve`, or GitHub's API for one); `gh pr merge --admin`;
+  merging a PR its tasks didn't open; a merge through GitHub's API or MCP server (it can merge past
+  the branch's protection);
+- anything public for the first time: a public (or internal) repository, a change of visibility, a
+  release in a public repository (a draft runs at once);
+- what deletes or rewrites: a repository, a release, a tag, an issue, a branch that isn't its own
+  (force-push, `--delete`, `:branch`, `--prune`, `--mirror`, push options), a push to the default
+  branch of a repository its tasks didn't create (`main`/`master`), a transfer or an archive;
+- account and security settings: collaborators and permissions, secrets and variables, branch
+  protection and rulesets, webhooks, deploy keys, SSH and GPG keys, gh's own sign-in and settings,
+  extensions and aliases; any other write gh or its API can make that isn't listed above.
+
+**Never, whoever says so:** printing or handing on your credentials: `gh auth token` (but as
+below), `gh auth status --show-token`, `git credential fill` and git's credential helpers, the
+keychain's GitHub passwords. A token can't be taken back once it is in a conversation, so no card
+or yes lifts this. For your other GitHub account, a worker's gh gets that account's token the way
+Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands
+only, and for git only in a repository the same line clones.
+
+**A line the check can't read is refused as it is written** (a push whose branch the command
+doesn't say plainly, a merge that doesn't name its PR, a command name the shell makes as it runs,
+code piped into a shell, git configuration that runs a command, gh or git copied or renamed, a
+GraphQL query read from a file): the worker writes it plainly, and then it is read as any other.
+Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
+documentation, the agent's file edit tool in a writable checkout is used instead.
 
 **A PR it opened itself** a worker merges when its task needs that: one Chief of Staff's own
 record says one of its tasks opened (*Create PR*, `gh pr create` in its shell, a tool that opens
@@ -1974,37 +2021,21 @@ PRs), not one GitHub names it the author of (every worker's account is yours). I
 plainly, by its URL or its number with `--repo` (`gh pr merge
 https://github.com/<owner>/<repo>/pull/<n>`), as a command of its own; `--auto` and merge queues
 are fine. GitHub's protection of the branch still decides: a PR whose rules require a person's
-approval or passing checks merges once they're there. Never with `--admin`, which merges past
-that protection. A PR it didn't open, it doesn't merge: Chief of Staff puts that PR on its *Ready
-to merge* card for you (when GitHub can merge it), and the worker is told to say so in its
-report; your answer in chat can't merge it.
-
-A worker's `gh` runs only its read commands (`gh pr view|list|checks|diff`, `gh run view`, `gh repo
-view|clone`, `gh api` reads, …) and `gh pr create` from a branch of its own; any other (`gh repo
-delete|edit`, `gh release create`, `gh secret set`, `gh pr edit`, `gh auth token`, `gh auth status
---show-token`, an extension's or alias's) is refused, and the worker asks you or hands you a
-draft. Confirming a PR plan in chat authorizes that plan, **not** a blocked shell action. For
-literal examples in documentation, use the agent's file edit tool in a writable checkout;
-quoted shell words and heredocs do not exempt a command from inspection.
-Reading the credentials git or the keychain keep for GitHub (`git credential fill`) is
-refused. For your other GitHub account, a worker's gh gets that account's token the way Chief of
-Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's reads only, and for
-git only in a repository the same line clones.
+approval or passing checks merges once they're there, so protect the branches that matter.
 
 **Its own branches** it pushes to as it likes: the `chief/…` ones, one it made itself in its own
 folder and pushed, or one the same line makes (`gh repo clone … && cd repo && git checkout -b x &&
-git push -u origin x && gh pr create --head x`); never one it only checked out, made from the
-remote's branch of that name, or that you made. It opens PRs and reads anything. Refused too,
-saying so: a push whose branch the command doesn't say plainly, and a line the check can't read (a
-command name the shell makes as it runs, code piped into a shell, git configuration that runs a
-command, gh or git copied or renamed). The same on Codex (whose ChatGPT apps are off for that
-reason) and Claude Code.
+git push -u origin x`); never one it only checked out, made from the remote's branch of that
+name, or that you made. The same tiers hold on Codex (whose ChatGPT apps are off for that reason)
+and Claude Code.
 
-**With *Ask before changing things*** (*Ask first*, yolo off), Chief of Staff also refuses, and the
-worker asks you: writes outside its folders, `sudo`, any force push, system-level destructive
-commands and `gh issue delete`; and any merge, of a PR it opened too, which waits for you on the
-PR's *Ready to merge* card. Workers that read Slack can't fetch URLs, and their network
-reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully
+**With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
+card: any force push or push to the default branch, `sudo`, system-level destructive commands,
+commenting on, closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's
+MCP server; any merge, of a PR it opened too, waits for you on the PR's *Ready to merge* card.
+Writes outside its folders are refused (the worker asks you, or adds the repository). Workers that
+read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
+sandboxed. These checks read commands as text, which can't be fully
 parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
 [Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 
@@ -2015,7 +2046,8 @@ before risky commands)*). Turns Autopilot continues run the same way.
 Workers that read Slack keep the checks unless you choose yolo for them. Either way the sandbox
 applies when on, a worker stays out of a checkout given to read and out of Chief of Staff's
 private files, a *Prepared for you* step can't reach GitHub, and the Router never asks a worker to
-merge a PR it didn't open, or to force-push.
+merge a PR it didn't open, or to force-push (you can, in its chat: the command waits for your OK on
+its card).
 
 **Nothing is sent as you without your approval**: what Chief of Staff sends itself (a Slack reply,
 a PR review or reply from its card, what *Prepared for you* publishes) goes only once you approve
@@ -2486,16 +2518,29 @@ the model.
 - **The floor** is a check on each command and MCP call of every worker, before its mode is
   looked at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are
   read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off
-  and GitHub's MCP servers are made to ask. What it refuses is in [What runs without
-  asking](#what-runs-without-asking). It reads commands as text: a line it can't read is refused,
-  but it is a best effort, not a sandbox, and an agent determined to evade it can. What a command
-  does through another program (`curl` to GitHub's API with a token, a script), or a Codex rule of
-  yours that lets a command run unasked, is not read.
+  and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What runs
+  without asking](#what-runs-without-asking). It reads commands as text: a line it can't read is
+  refused as it is written, but it is a best effort, not a sandbox, and an agent determined to
+  evade it can. What a command does through another program (`curl` to GitHub's API with a token,
+  a script), or a Codex rule of yours that lets a command run unasked, is not read.
+- **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
+  next request for it: *Allow once* (or your yes in its chat while it is the only one waiting)
+  records a grant for that exact command (its spaces aside), that session and folder, used by its
+  next run or gone after half an hour; the checks that wait for an OK let that one run through and
+  every other check still reads it (a line with your OK that also reads a credential is refused).
+  A yes is read from your own words only: never from Autopilot's answers, Slack, or another
+  worker's question you answered.
+- **A repository is the worker's own** by Chief of Staff's record of what its tasks created
+  (`gh repo create`, as gh printed it), or, for one you made, by GitHub's word that it has no branch
+  but the worker's own when its push to main is checked (asked once a minute at most; when GitHub
+  can't say, the push waits for your OK). Which repository a push goes to is read from the remote's
+  URL in git's configuration (and a remote the same line adds), as git rewrites it; one it can't
+  tell waits for your OK.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
-  workers that read Slack) also refuses any force push, a recursive delete of home or root,
-  `sudo` and `curl | sh`, and file edits outside a worker's folders through its agent's edit tool
-  (Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by default since
-  0.1.18, as your own agent sessions usually run.
+  workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
+  and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a
+  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a
+  best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to merge a PR it didn't open, or

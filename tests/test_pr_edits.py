@@ -202,21 +202,31 @@ async def edit(work, **fields):
 
 
 def test_refusal_explains_the_actual_route(tmp_path):
+    """0.1.73: a PR's edit is ordinary work and runs; a push to the default branch waits for the
+    owner's OK, and says the usual way that needs none (a branch of its own, gh pr create)."""
     row = {"role": "worker", "cwd": str(tmp_path), "slack": 0}
     ask = SimpleNamespace(kind="shell", full_command_text="gh pr edit 7 --title Summary")
+    assert policy.floor_denial(row, ask, [HEAD]) is None
+    ask.full_command_text = "git push origin main"
     why = policy.floor_denial(row, ask, [HEAD])
-    assert why and "propose_pr_update" in why and "gh pr create" in why and "chat" in why
+    assert why and "Waiting for the owner's OK" in why and "gh pr create" in why, why
     ask.full_command_text = CREATE
     assert policy.floor_denial(row, ask, [HEAD]) is None
 
 
 def test_literal_document_uses_file_edit_not_a_shell_exception(tmp_path):
+    """A document that names gh's commands is text a heredoc writes, not a command (0.1.73: the
+    floor reads commands as the shell runs them); the edit tool writes it too."""
     row = {"role": "worker", "cwd": str(tmp_path), "slack": 0}
-    text = "The command gh pr comment publishes a comment."
-    # Only the policy reads this string. No command, GitHub or otherwise, is run.
-    ask = SimpleNamespace(kind="shell", full_command_text=f"cat > notes.md <<'END'\n{text}\nEND")
-    why = policy.floor_denial(row, ask)
-    assert why and "file edit" in why
+    for text in (
+        "The command gh pr comment publishes a comment.",
+        "Run gh repo delete acme/x --yes to delete it.",
+    ):
+        # Only the policy reads this string. No command, GitHub or otherwise, is run.
+        line = f"cat > notes.md <<'END'\n{text}\nEND"
+        assert (
+            policy.floor_denial(row, SimpleNamespace(kind="shell", full_command_text=line)) is None
+        )
     write = SimpleNamespace(kind="write", file_name="notes.md", content=text)
     assert policy.floor_denial(row, write) is None
     assert policy.permission_denial(row, write) is None

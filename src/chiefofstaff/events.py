@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -36,12 +36,15 @@ from .policy import (
     SLACK_POST,
     TOO_COMPLEX,
     TOO_LONG,
+    Gated,
+    created_names,
     floor_denial,
     floor_needs_git,
     merge_labels,
     owners_checkout,
     permission_denial,
     private_denial,
+    repo_new,
     settings_write,
     written_file,
 )
@@ -209,6 +212,19 @@ HELD_AFTER_TURN = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_TURN", "8"))
 # What the floor says of a line it could not read: refused before it runs, but no sign, after it
 # ran unasked, that a worker's checks don't hold (Events.unasked).
 UNREAD_REASONS = (TOO_LONG, TOO_COMPLEX, NOT_CHECKED)
+# A repository a worker's command created (`gh repo create`, GitHub's API), as gh or GitHub says
+# it in what it printed (TaskActions.record_repo).
+OPENS_REPO = re.compile(
+    r"\bgh\s+repo\s+(?:create|new)\b|\bgh\s+api\b[^\n]*\b(?:user|orgs/[\w.-]+)/repos\b"
+)
+CREATED_REPO = re.compile(
+    r"Created repository ([\w.-]+/[\w.-]+)|\"full_name\":\s*\"([\w.-]+/[\w.-]+)\"|"
+    r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=\s|$)"
+)
+# GitHub's word on a repository the floor reads a line by (Events.repo_facts): kept so long, and
+# waited for so long at most.
+FACTS_SECONDS = 60.0
+FACTS_WAIT = 15.0
 # The PR a refused merge names, as the floor says it (policy.NOT_OPENED).
 NOT_OPENED_SAID = re.compile(re.escape(NOT_OPENED).replace(r"\{label\}", r"([\w.-]+/[\w.-]+#\d+)"))
 # A shell command that opens a PR (its URL is in the output).
@@ -385,6 +401,8 @@ class Events:
         # Sessions whose turn Copilot said it would not run: their tools do not fit the model
         # (its warning compaction_static_context_blocked, before the turn's error).
         self.blocked: set[str] = set()
+        # GitHub's word on repositories the floor asked of (repo_facts): repo -> (when, facts).
+        self.facts_seen: dict[str, tuple[float, dict]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -565,6 +583,8 @@ class Events:
             # Its worker merged a PR (or had GitHub queue it), closed, reopened or readied one, in
             # a run or a chat with none: read now, not minutes later (owner report 0.1.72).
             self.changed_pr(session_id, ran["command"])
+        if code == 0 and ran["run_id"] and OPENS_REPO.search(ran["command"]):
+            self.created_repo(ran, output)
         self.command_changed({**ran, "kind": kind})
 
     def changed_pr(self, session_id: str, command: str):
@@ -595,6 +615,27 @@ class Events:
                 self.runtime.background(
                     self.runtime.task_actions.refresh_open_prs(f"{repo}#{number}")
                 )
+
+    def created_repo(self, ran: dict, output: str):
+        """A repository the worker's command created: its task's own (TaskActions.record_repo),
+        by what gh or GitHub printed of the one the command names (never another the line
+        printed: `gh repo view`); private as its command said."""
+        run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
+        command = ran["command"]
+        named = created_names(command)
+        if not run or not named:
+            return
+        for found in CREATED_REPO.finditer(output or ""):
+            repo = next(part for part in found.groups() if part).lower()
+            owner, _, name = repo.partition("/")
+            if any(name == one and (not mine or owner == mine) for mine, one in named):  # fmt: skip
+                private = bool(
+                    re.search(
+                        r"--private\b(?!=f)|\bprivate=true\b|\"private\":\s*true", command + output
+                    )
+                )
+                self.runtime.task_actions.record_repo(run["task_id"], repo, private)
+                return
 
     def opened_pr(self, session_id: str, output: str):
         """A PR a worker's tool opened: its turn's task's own work."""
@@ -1747,26 +1788,36 @@ class Events:
             f"A Copilot plugin hook failed; the session goes on. {message}{hint}",
         )
 
-    async def denial(self, row: dict, request: Any) -> str | None:
-        """Why a session may not do this (policy.permission_denial). A shell command's check
-        reads the whole line and may ask git: it runs aside, never holding up the rest (every
-        session's events, the page, Slack)."""
+    async def denial(self, row: dict, request: Any, lifted: bool = False) -> str | None:
+        """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
+        this very request). A shell command's check reads the whole line and may ask git: it
+        runs aside, never holding up the rest (every session's events, the page, Slack)."""
         writable = self.workspaces.writes(row)
         if getattr(request, "kind", "") == "shell":
-            return await asyncio.to_thread(permission_denial, row, request, writable)
-        return permission_denial(row, request, writable)
+            return await asyncio.to_thread(permission_denial, row, request, writable, lifted)
+        return permission_denial(row, request, writable, lifted)
 
-    async def floor(self, row: dict, request: Any) -> str | None:
-        """What no worker does as the owner, yolo or not (policy.floor_denial): its own branches
-        are its checkouts', and those it made itself in its own folders (its workspace, its
-        checkouts but shared ones), read when a check needs them. A check that may ask git (a
-        push's branch) runs aside, as denial's."""
+    async def floor(self, row: dict, request: Any, lifted: bool = False) -> str | None:
+        """What no worker does as the owner as it is, yolo or not (policy.floor_denial; a Gated
+        refusal waits for their OK; `lifted`: they gave it for this very request): its own
+        branches are its checkouts', and those it made itself in its own folders (its workspace,
+        its checkouts but shared ones), read when a check needs them; its own repositories,
+        those its tasks created, and the new ones GitHub says have no branch but its own (asked
+        as the floor wants to know: repo_facts). A check that may ask git (a push's branch) runs
+        aside, as denial's."""
         if row["role"] != WORKER:
             return None
         mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
         own = [checkout["branch"] for checkout in mine if checkout.get("branch")]
+        repos = self.runtime.task_actions.worker_repos(row["id"])
+        facts = {
+            repo: {"private": private} for repo, private in repos.items() if private is not None
+        }
         if getattr(request, "kind", "") == "mcp":
-            reason = floor_denial(row, request, own, self.store.settings().mcp_servers)
+            reason = floor_denial(
+                row, request, own, self.store.settings().mcp_servers, repos=repos, lifted=lifted,
+                facts=facts,
+            )  # fmt: skip
             if reason and reason.startswith(SLACK_POST):
                 if self.runtime.special(row) == "messenger":
                     # Chief of Staff's own notice to the owner, the way they said to reach them
@@ -1785,9 +1836,52 @@ class Events:
         # The PRs its tasks opened, which it may merge (read only for a line that may merge).
         merges = "merge" in (getattr(request, "full_command_text", "") or "")
         prs = self.runtime.task_actions.worker_prs(row["id"]) if merges else set()
-        if floor_needs_git(request):
-            return await asyncio.to_thread(floor_denial, row, request, own, None, folders, prs)
-        return floor_denial(row, request, own, None, folders, prs)
+
+        async def check(known: dict) -> str | None:
+            given = (row, request, own, None, folders, prs, repos, lifted, known)
+            if floor_needs_git(request):
+                return await asyncio.to_thread(floor_denial, *given)
+            return floor_denial(*given)
+
+        reason = await check(facts)
+        if isinstance(reason, Gated) and reason.wanted:
+            found = await self.repo_facts(reason.wanted)
+            if found:
+                known = {**found, **{r: {**found.get(r, {}), **f} for r, f in facts.items()}}
+                reason = await check(known)
+                if reason is None:
+                    self.new_repos(row, found, own)
+        return reason
+
+    async def repo_facts(self, repos: Iterable[str]) -> dict[str, dict]:
+        """GitHub's word on repositories the floor would read a line by (policy.Gated.wanted):
+        whether each is private, and its branches (GitHubSource.repo_facts); kept a minute. One
+        that can't be read stays unknown: the line waits for the owner's OK."""
+        found: dict[str, dict] = {}
+        for repo in sorted(repos)[:3]:
+            seen = self.facts_seen.get(repo)
+            if seen and time.monotonic() - seen[0] < FACTS_SECONDS:
+                found[repo] = seen[1]
+                continue
+            try:
+                facts = await asyncio.wait_for(self.runtime.github.repo_facts(repo), FACTS_WAIT)
+            except Exception as exc:
+                logger.info("No word from GitHub on %s: %s", repo, exc)
+                continue
+            self.facts_seen[repo] = (time.monotonic(), facts)
+            found[repo] = facts
+        return found
+
+    def new_repos(self, row: dict, facts: dict[str, dict], own: Iterable[str]):
+        """A line the floor let run as the repositories it writes to are new (no branch but the
+        worker's own, none at all for an empty one): each is its task's own from now on (its
+        main, its default branch), as one it created is."""
+        task = self.runtime.turn_task(row["id"]) or (
+            (self.tasks.current(row["id"]) or {}).get("id") or ""
+        )
+        for repo, found in facts.items():
+            if task and repo_new(found, own):
+                self.runtime.task_actions.record_repo(task, repo, found.get("private"))
 
     async def merge_card(self, row: dict, request: Any, reason: str) -> str:
         """A merge refused as a PR its worker didn't open, or as it asks first: the PR waits for
@@ -1866,14 +1960,18 @@ class Events:
         if call and getattr(request, "kind", "") == "shell":
             self.states[row["id"]].asked.add(call)  # (Asked: not checked again, unasked.)
         stepping = row["role"] == WORKER and self.runtime.shepherd.marked(row["id"])
+        # The owner allowed this very request once (approvals.py): what waits for their OK lets
+        # it through; every other check holds.
+        grant = None if stepping else self.runtime.approvals.granted(row, request)
+        lifted = grant is not None
         if (
             (reason := private_denial(request, self.runtime.private_folders()))
             or (reason := owners_checkout(row, request, self.workspaces.checkouts(row)))
             or (reason := self.runtime.forks.refused_write(row, request))
             or (reason := settings_write(row, request, self.runtime.held_run_files(row)))
             or (stepping and (reason := self.runtime.shepherd.denial(row, request)))
-            or (reason := await self.floor(row, request))
-            or (not self.runtime.yolo(row) and (reason := await self.denial(row, request)))
+            or (reason := await self.floor(row, request, lifted))
+            or (not self.runtime.yolo(row) and (reason := await self.denial(row, request, lifted)))
         ):
             if stepping and (reason in OWNERS_CHECKOUTS or reason.startswith(OWNERS_TREE)):
                 # A shepherd step: never a copy of the owner's checkout, nor its worker's
@@ -1882,13 +1980,18 @@ class Events:
             elif reason in OWNERS_CHECKOUTS and getattr(request, "kind", "") == "shell":
                 # Run in a copy of its own instead, made now (once): never stuck on it.
                 reason = await self.runtime.own_copy(row, request) or reason
+            elif isinstance(reason, Gated) and row["role"] == WORKER and not stepping:
+                # What waits for the owner's OK: on its card for them, made now (0.1.73).
+                reason = await self.runtime.approvals.ask(row, request, reason)
             elif row["role"] == WORKER and not stepping and getattr(request, "kind", "") == "shell":
-                # A merge it may not run itself: on its card for the owner.
+                # A merge it asks first: on its Ready to merge card for the owner.
                 reason = await self.merge_card(row, request, reason)
             # (Refused in a turn Autopilot continued: its record says so, `after`.)
             refused = {"refused": True} if self.runtime.autopilot.origins.of(row["id"]) else None
             self.runtime.add_message(row["id"], "notice", reason, refused)
             return PermissionDecisionReject(feedback=reason)
+        if grant:
+            self.runtime.approvals.use(row["id"], grant)
         if row["role"] == WORKER and getattr(request, "kind", "") == "write":
             self.store.record(row["id"], "files", [written_file(row["cwd"], request)])
         return PermissionDecisionApproveOnce()

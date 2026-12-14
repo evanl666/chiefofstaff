@@ -64,6 +64,7 @@ from . import processes as processes_module
 from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
+from .approvals import Approvals
 from .asks import Asks, answers_question, question_stays
 from .autopilot import Autopilot, origin, verify
 from .backend import (
@@ -1146,6 +1147,8 @@ class Runtime:
 
         self.drafts = Drafts(self)
         self.pr_edits = PREdits(self)
+        # A worker's command waiting for the owner's OK, and their OK (approvals.py).
+        self.approvals = Approvals(self)
         # What it settled for the owner instead of asking (E123).
         self.handled = Handled(self)
         self.asks = Asks(self)
@@ -12733,11 +12736,20 @@ class Runtime:
         # The task this is about: the one whose question it answers, the one the owner looks
         # at, the one it is on… (see chat_task).
         about = self.chat_task(session_id, task_id) if row["role"] == WORKER else None
+        # Their yes allows the one command of its waiting for their OK (approvals.py): what it is
+        # told with their words.
+        allowed, unclear = (
+            self.approvals.heard(row, text.strip(), answer=self.approvals.asking(session_id))
+            if row["role"] == WORKER and learn and not attachments and text.strip()
+            else ("", "")
+        )
+        if row["role"] == WORKER and learn:
+            self.approvals.spoke(session_id)  # (Their no to a command: their words now count.)
         if row["role"] == WORKER and not attachments and text.strip() and answers_card:
             # Waiting on its question card: this is the answer (sent as a message, it would only
             # be read once the card times out).
             with suppress(ValueError):
-                if card := self.asks.answer_in_chat(session_id, text.strip()):
+                if card := self.asks.answer_in_chat(session_id, text.strip(), note=allowed):
                     meta = {
                         "answered": card["id"],
                         **({"home": True} if from_home else {}),
@@ -12746,6 +12758,8 @@ class Runtime:
                     if about:
                         meta["task_id"] = about["id"]
                     message = self.add_message(session_id, "owner", text, meta)
+                    if unclear:
+                        self.add_message(session_id, "notice", unclear)
                     self.forget_go_on_at(session_id)  # Their answer, not going on by itself.
                     if tell_router:
                         self.owner_told(row, text, client_id=client_id)
@@ -12803,6 +12817,7 @@ class Runtime:
         ]
         notes += [answers_question(question) for question in answered]
         notes += [question_stays(question) for question in kept]
+        notes.append(allowed)
         if (
             row["role"] == WORKER
             and text.strip()
@@ -12907,6 +12922,8 @@ class Runtime:
             if made:
                 self.drop_chat_task(made, was)
             raise
+        if unclear:  # (After their words: why their yes allowed none of its commands.)
+            self.add_message(session_id, "notice", unclear)
         if row["role"] == WORKER and session_id in self.settings_held:
             words = " ".join(text.split())
             message = self.settings_hold_message(

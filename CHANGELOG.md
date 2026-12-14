@@ -127,16 +127,31 @@
   leave it out, or it answers. After two blocked Router replies in a row, updates wait
   ("Holding 4 updates until you switch model or write"); your own messages always go, and the
   held ones follow in order.
+- **Workers do GitHub work without asking; what still needs you is one click.** Workers were
+  refused ordinary GitHub work as you (a PR comment, an issue, a private repository of their own,
+  its `main`), and your yes in chat couldn't let them go on: a worker you told to create a private
+  repository and push was refused anyway, then pushed a branch of its own that GitHub made the
+  default, and asked you to fix that yourself. Now ordinary work runs at once: PRs (open, edit,
+  comment, review, close, reopen), issues and labels, a private repository and anything of one its
+  task created (its `main`, its default branch; an empty one you made becomes its own with its
+  first push), forks, Actions runs, releases in a private repository, and `gh api` writes of those
+  kinds. What still needs you (approving a PR, merging one it didn't open or with `--admin`,
+  pushing to `main` of another repository, force-pushing or deleting someone else's branch,
+  deleting a repository or release, going public, security settings) puts a card under *Needs
+  you* and in the worker's chat at once: the exact command, what it does, **Allow once** and
+  **Don't allow**. Your yes in its chat (允许, 可以, ok, go ahead) or your answer to its question
+  counts too while that is the only command waiting; with two waiting, nothing is allowed and the
+  chat says so. Allowed, that exact command runs once within half an hour, and the worker is told
+  to run it now. Your credentials (`gh auth token`) never go out, whoever asks. With *Ask before
+  changing things*, more waits for you, on the same card.
 - **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
   refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
   to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by
   Chief of Staff's own record, not by whose account GitHub says opened it) when its task needs
   that. Your branch protection still decides: a PR that needs a person's approval merges once
-  you've approved it on GitHub, and `--auto` waits for its checks. A worker never merges with
-  `--admin`, never approves a PR, and never merges one it didn't open: that one waits for you on
-  its Ready to merge card, which Chief of Staff now puts up as the merge is refused, and the
-  worker says so in its report instead of asking you in chat. With *Ask before changing things*,
-  every merge waits on its card.
+  you've approved it on GitHub, and `--auto` waits for its checks. Merging one it didn't open, or
+  with `--admin`, waits for your one click (above), and the worker never asks you in chat for it.
+  With *Ask before changing things*, every merge of its own waits on the PR's Ready to merge card.
 - **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
   `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
   Staff's checks: Copilot keeps that mode in the session and restores it each time the session is

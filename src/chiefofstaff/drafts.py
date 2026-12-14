@@ -146,6 +146,7 @@ CARD_WORDS = {
     "check": "check to approve",
     "profile": "profile to review",
     "adopt": "session to take over",
+    "command": "worker's command waiting for the owner's OK (Allow once)",
 }
 # Your OK (E123): the approvals on one card under Needs you, a line each, counted once there. Not
 # what speaks as the owner (Slack replies, PR reviews, replies they send), their decisions, nor
@@ -260,8 +261,20 @@ class Drafts:
             raise ValueError("This draft was already handled.")
         if draft["kind"] == "workspace":
             return await self.answer_workspace(draft, decision)
+        if draft["kind"] == "command":
+            return await self.runtime.approvals.decide(draft, decision)
         if draft["kind"] in REQUEST_KINDS:
-            return self.runtime.asks.answer_request(draft, decision)
+            # Their yes to its question allows its one command waiting for them (approvals.py).
+            note = unclear = ""
+            waiting = self.runtime.asks.requests.get(draft["id"])
+            if draft["kind"] == "question" and decision.action == "answer" and waiting:
+                row = self.store.find_session(draft["session_id"])
+                if row and not waiting.done():
+                    note, unclear = self.runtime.approvals.heard(row, decision.text, True)
+            answered = self.runtime.asks.answer_request(draft, decision, note=note)
+            if unclear:
+                self.runtime.add_message(draft["session_id"], "notice", unclear)
+            return answered
         if draft["kind"] == "connection":
             return await self.runtime.accounts.answer(draft, decision)
         if draft["kind"] == "decision":

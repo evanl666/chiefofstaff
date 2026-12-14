@@ -2519,7 +2519,8 @@ class Tools:
             raise ValueError(
                 f"Not started: workers never do this for the owner ({asked.group(0)!r}). A merge "
                 "of a PR the worker didn't open is the owner's click on the PR's Merge card on "
-                "Home: tell them where it is (a worker merges one its own task opened as that "
+                "Home, or their Allow once on the card a worker's merge makes when they ask it in "
+                "its chat: tell them where it is (a worker merges one its own task opened as that "
                 "task needs, without being told the command). For something destructive, give "
                 "the owner the exact command to run themselves."
             )
@@ -3240,10 +3241,11 @@ class Tools:
             raise ValueError(
                 f"Not sent: workers never do this for the owner ({asked.group(0)!r}). A merge of "
                 "a PR the worker didn't open is the owner's click on the PR's Merge card on Home "
-                "(it checks nothing changed since they looked): tell them where it is (a worker "
-                "merges one its own task opened as that task needs, without being told the "
-                "command). For something destructive, give the owner the exact command to run "
-                "themselves."
+                "(it checks nothing changed since they looked), or their Allow once on the card "
+                "a worker's merge makes when they ask it in its chat: tell them where it is (a "
+                "worker merges one its own task opened as that task needs, without being told "
+                "the command). For something destructive, give the owner the exact command to "
+                "run themselves."
             )
         why_new = " ".join(params.why_new.split())[:200]
         if (

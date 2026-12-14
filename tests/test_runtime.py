@@ -434,7 +434,8 @@ async def test_permission_handler_records_denials(tmp_path):
     )
     worker_id = json.loads(result.text_result_for_llm)["session_id"]
     decision = await runtime.events.on_permission(
-        request("shell", full_command_text="git push --force"), {"session_id": worker_id}
+        request("shell", full_command_text="git push --force origin teammate/x"),
+        {"session_id": worker_id},
     )
     assert decision.kind == "reject" and "force push" in decision.feedback
     assert harness.kinds(worker_id)[-1][0] == "notice"
@@ -456,7 +457,7 @@ async def test_a_slow_permission_check_does_not_hold_up_the_rest(tmp_path, monke
     )
     worker_id = json.loads(result.text_result_for_llm)["session_id"]
 
-    def slow(row, request, writable=None) -> str | None:
+    def slow(row, request, writable=None, lifted=False) -> str | None:
         time.sleep(0.5)
         return None
 

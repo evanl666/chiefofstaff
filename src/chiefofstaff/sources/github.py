@@ -626,6 +626,15 @@ def pages(text: str) -> list:
 SUBMITTED_REVIEW = {"APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"}
 
 
+# A repository's visibility and its branches, as the floor reads a worker's write (repo_facts).
+REPO_FACTS_BRANCHES = 20
+REPO_FACTS = (
+    "query RepoFacts($owner: String!, $name: String!) { repository(owner: $owner, name: $name) "
+    f'{{ isPrivate refs(refPrefix: "refs/heads/", first: {REPO_FACTS_BRANCHES}) {{ totalCount '
+    "nodes { name } } } }"
+)
+
+
 class GitHubSource:
     name = "github"
 
@@ -1581,6 +1590,22 @@ class GitHubSource:
         for name, value in variables.items():
             arguments += ["-f", f"{name}={value}"]
         return json.loads(await self.as_account(owner, remembered, remembered, arguments, None))
+
+    async def repo_facts(self, repo: str) -> dict:
+        """What the floor reads a worker's write by (0.1.73, policy.repo_is_own, repo_private):
+        whether a repository is private, and its branches (REPO_FACTS_BRANCHES of them, and how
+        many there are)."""
+        owner, _, name = repo.partition("/")
+        data = await self.graphql(repo, REPO_FACTS, owner=owner, name=name)
+        found = (data.get("data") or {}).get("repository")
+        if not isinstance(found, dict):
+            raise LookupError(f"GitHub says nothing of {repo}.")
+        refs = found.get("refs") or {}
+        return {
+            "private": bool(found.get("isPrivate")),
+            "branches": [str(node.get("name") or "") for node in refs.get("nodes") or []],
+            "count": int(refs.get("totalCount") or 0),
+        }
 
     async def merge_method(self, repo: str) -> str:
         """How the repository lets a PR merge (gh's flag): squash, else a merge commit, else

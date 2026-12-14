@@ -53,7 +53,7 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # worker's merge of a PR it didn't open, one its own task opened it merges): while Send to
 # Chief is off it must not change by a byte. (Change it here only with a deliberate change to
 # the Router's prompt.)
-ROUTER_PROMPT = (31442, "8391e048523b1a1ab8e578888acf6b569d0b5348dee922a32bbc198c1669fcb6")
+ROUTER_PROMPT = (31493, "6a1bc46d185fcf33db72dd490ed9c6d0a0452a5b6d8bbbbce03146fb9864c591")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]

@@ -3381,8 +3381,9 @@ async def test_a_codex_workers_mcp_tool_that_needs_an_account_connected_has_one_
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Codex runs commands in zsh")
 async def test_a_codex_worker_acting_on_its_own_is_held_to_the_floor(tmp_path, monkeypatch):
     """0.1.57: acting on its own (yolo), a Codex worker's `gh pr comment` and its GitHub MCP
-    server's writes went out as the owner. Refused now, as every worker's: it is told to ask;
-    its reads still run."""
+    server's writes went out as the owner, unasked. 0.1.73 (the owner's call): a comment is
+    ordinary work and runs; a merge through the MCP server waits for the owner's OK on a card,
+    as every worker's; its reads run."""
     ran = tmp_path / "gh-ran"
     stand_in = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     stand_in.parent.mkdir()
@@ -3405,12 +3406,11 @@ async def test_a_codex_worker_acting_on_its_own_is_held_to_the_floor(tmp_path, m
         await turn_over(runtime, worker)  # (Its MCP calls come after its report.)
         assert runtime.yolo(harness.store.session(worker))
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
-        ask = policy.FLOOR_ASK
-        assert any("`gh pr comment`" in text and ask in text for text in notices), notices
-        route = policy.FLOOR_ROUTE
-        assert any("merge_pull_request" in text and route in text for text in notices)
+        waits = "Waiting for the owner's OK on the card"
+        assert any("merge_pull_request" in text and waits in text for text in notices), notices
+        assert [d for d in harness.store.drafts() if d["kind"] == "command"], "its card"
         assert "get_pull_request" in str(harness.kinds(worker)), "its reads run"
-        assert ran.read_text() == "pr view 4\n", "only the read ran"
+        assert ran.read_text() == "pr comment 4 --body Done\npr view 4\n", "the comment ran"
         assert "Stopped" not in str(harness.kinds(worker))
     finally:
         await runtime.stop()
@@ -3421,8 +3421,9 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
     tmp_path, monkeypatch
 ):
     """0.1.61 (QA T1): acting on its own, a Codex worker's `git push origin --delete` of a
-    teammate's branch went through, and so did `gh repo delete`. Both refused now, as every
-    worker's: the teammate's branch stays; its gh reads still run."""
+    teammate's branch went through, and so did `gh repo delete`. Both wait for the owner's OK on
+    a card now (0.1.73), as every worker's: the teammate's branch stays; its gh reads still run;
+    allowed once, the same command runs."""
     (tmp_path / "t").mkdir()
     tree, _ = teammate_repo(tmp_path / "t")
     ran = tmp_path / "gh-ran"
@@ -3442,8 +3443,8 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
         def notices() -> list[str]:
             return [text for kind, text in harness.kinds(worker) if kind == "notice"]
 
-        ask = policy.FLOOR_ASK
-        assert any(policy.REWRITE in text and ask in text for text in notices()), notices()
+        waits = "Waiting for the owner's OK on the card"
+        assert any(policy.REWRITE in text and waits in text for text in notices()), notices()
         assert "teammate/feature" in remote_branches(tree)
         # (The Router is not let ask for it: the owner's own words.)
         await runtime.owner_send(
@@ -3455,6 +3456,19 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
         await until(lambda: ran.exists(), 30)
         await turn_over(runtime, worker)
         assert ran.read_text() == "pr view 4\n", "only the read ran"
+        # Allowed once (its card): the same command runs, once.
+        [card] = [
+            draft
+            for draft in harness.store.drafts()
+            if draft["kind"] == "command" and "gh repo delete" in draft["target"]["command"]
+        ]
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await turn_over(runtime, worker)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh repo delete acme/api --yes`. Report done: ran"
+        )
+        await until(lambda: "repo delete acme/api --yes" in ran.read_text(), 30)
+        await turn_over(runtime, worker)
     finally:
         await runtime.stop()
 

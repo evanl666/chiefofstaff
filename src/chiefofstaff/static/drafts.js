@@ -788,6 +788,7 @@ export function draftCard(draft) {
   if (draft.kind === "workspace") return workspaceCard(draft);
   if (draft.kind === "reply") return replyCard(draft);
   if (draft.kind === "merge") return mergeCard(draft);
+  if (draft.kind === "command") return commandCard(draft);
   if (draft.kind === "connection") return connectionCard(draft);
   if (REQUEST_LABELS[draft.kind]) return requestCard(draft);
   if (draft.kind === "github" && !draft.target.in_reply_to && !draft.target.reply_to_comment) return reviewCard(draft);
@@ -866,6 +867,33 @@ function mergeCard(draft) {
         ...(merging(draft) ? [] : [{ text: "Open PR", onclick: () => window.open(target.url, "_blank", "noreferrer") }]),
         { text: "Not now", onclick: () => decide({ action: "reject" }, "Not merged.") },
       ],
+    ),
+  );
+  return node;
+}
+// A worker's command that waits for the owner's OK (approvals.py, 0.1.73): the very command, what
+// it does in plain words, where it runs. Allow once lets it run once, within half an hour (the
+// worker is told to run it now); Don't allow tells it not to. Never with Approve all safe.
+function commandCard(draft) {
+  const target = draft.target || {};
+  const error = el("span", { class: "error" });
+  const node = card(
+    draft,
+    "command",
+    `Allow once? · ${target.title || "a worker"}`,
+    el("div", { class: "note strong", text: target.what || draft.note || "" }),
+    el("pre", { class: "command", text: target.command || draft.text }),
+    target.cwd ? el("div", { class: "note", text: `In ${target.cwd}`, title: target.cwd }) : null,
+    el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. Your yes in its chat counts too while this is the only one waiting." }),
+    draft.outcome ? el("div", { class: "note", text: draft.outcome }) : null,
+  );
+  const decide = decider(draft, node, error);
+  node.append(
+    actionRow(
+      error,
+      el("button", { type: "button", text: "Allow once", onclick: () => decide({ action: "send" }, "Allowed once: its worker runs it now.") }),
+      [],
+      el("button", { type: "button", class: "secondary", text: "Don't allow", onclick: () => decide({ action: "reject" }, "Not allowed: its worker is told.") }),
     ),
   );
   return node;

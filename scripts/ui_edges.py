@@ -1184,6 +1184,31 @@ async def round_three(runtime, browser, failures: list[str]):
     assert store.draft(merge["id"])["status"] == "rejected"
     log("a PR ready to merge is a line on Your OK: Merge, or not now")
 
+    # A worker's command waiting for the owner's OK (0.1.73): a card of its own under Needs you,
+    # the command as it runs, Allow once and Don't allow; its line in the worker's chat.
+    deleting = "gh repo delete acme/old-app --yes"
+    refused = await runtime.events.on_permission(
+        SimpleNamespace(kind="shell", full_command_text=deleting, possible_urls=[]),
+        {"session_id": merger},
+    )
+    assert refused.kind == "reject" and "Waiting for the owner's OK" in refused.feedback, refused
+    [command] = [draft for draft in store.drafts() if draft["kind"] == "command"]
+    assert any(
+        message["kind"] == "draft" and message["text"] == deleting
+        for message in store.messages(merger)
+    ), "its line in the worker's chat"
+    allow = needs.locator(f'.card.draft.command[data-id="{command["id"]}"]')
+    await expect(allow).to_be_visible(timeout=10000)
+    await expect(allow.locator(".head .label")).to_contain_text("Allow once?")
+    await expect(allow.locator("pre.command")).to_have_text(deleting)
+    await expect(allow).to_contain_text("deleting a repository")
+    await expect(allow.get_by_role("button", name="Don't allow")).to_be_visible()
+    await allow.get_by_role("button", name="Allow once", exact=True).click()
+    await expect(allow).to_have_count(0, timeout=10000)
+    assert store.draft(command["id"])["status"] == "answered"
+    assert runtime.approvals.grants(merger), "its one-time grant"
+    log("a worker's command waiting for the owner's OK: its card shows the command; Allow once")
+
     # The sidebar says what Home says.
     def dot(title):
         return page.locator("#session-list .item", has_text=title).locator(".dot")
@@ -17514,8 +17539,9 @@ async def settings_general(runtime, browser):
         )
         floor = page.locator("#workers-floor")
         either = (
-            "Either way, workers never post, review or approve on GitHub as you, merge a PR they "
-            "didn't open, push to main, or force-push someone else's branch."
+            "Either way, ordinary GitHub work runs at once; approving a PR, merging one they "
+            "didn't open, pushing to main, force-pushing someone else's branch, deleting, going "
+            "public and security settings wait for your OK on a card."
         )
         await expect(floor).to_have_text(either)
         await expect(choice).to_have_attribute("aria-describedby", "workers-floor")

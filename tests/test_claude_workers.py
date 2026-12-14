@@ -27,7 +27,7 @@ from test_floor_branches import remote_branches, teammate_repo
 from test_restart_safe import restarted
 
 from chiefofstaff import agents, backend_claude, policy, prompts
-from chiefofstaff.models import Settings
+from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.runtime import default_backend
 from chiefofstaff.settings_guard import SettingsChangedError
 from chiefofstaff.workers import SETTINGS_WAIT
@@ -750,7 +750,8 @@ async def test_a_claude_worker_acting_on_its_own_is_held_to_the_floor(
     tmp_path, claude_on_path, monkeypatch
 ):
     """0.1.57: acting on its own (yolo), a Claude worker's `gh pr comment` went out as the
-    owner. Refused now, as every worker's: it is told to ask; its reads still run."""
+    owner, unasked. 0.1.73 (the owner's call): a comment is ordinary work and runs; an approval
+    waits for the owner's OK on a card, as every worker's; its reads run."""
     ran = tmp_path / "gh-ran"
     stand_in = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     stand_in.parent.mkdir()
@@ -758,18 +759,21 @@ async def test_a_claude_worker_acting_on_its_own_is_held_to_the_floor(
     stand_in.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stand_in.parent}:{os.environ['PATH']}")
     harness, runtime, worker, _ = await claude_worker(
-        tmp_path,
-        "Run the shell command `gh pr comment 4 --body Done`. Report done: tried",
+        tmp_path, "Run the shell command `gh pr review 4 --approve`. Report done: tried"
     )
     try:
         assert runtime.yolo(harness.store.session(worker))
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
-        ask = policy.FLOOR_ASK
-        assert any("`gh pr comment`" in text and ask in text for text in notices), notices
+        waits = "Waiting for the owner's OK on the card"
+        assert any("approving a PR" in text and waits in text for text in notices), notices
+        [card] = [draft for draft in harness.store.drafts() if draft["kind"] == "command"]
+        assert card["target"]["command"] == "gh pr review 4 --approve"
         assert not ran.exists(), "it never ran"
-        await runtime.owner_send(worker, "Run the shell command `gh pr view 4`. Report done: read")
+        await runtime.owner_send(
+            worker, "Run the shell command `gh pr comment 4 --body Done`. Report done: commented"
+        )
         await until(lambda: ran.exists(), 30)
-        assert ran.read_text() == "pr view 4\n"
+        assert ran.read_text() == "pr comment 4 --body Done\n", "ordinary work runs"
     finally:
         await runtime.stop()
 
@@ -778,8 +782,9 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
     tmp_path, claude_on_path, monkeypatch
 ):
     """0.1.61 (QA T1): acting on its own, a Claude worker's `git push origin --delete` of a
-    teammate's branch and its `gh repo delete` are refused, as every worker's: the teammate's
-    branch stays; its gh reads still run."""
+    teammate's branch and its `gh repo delete` are refused, as every worker's, and wait for the
+    owner's OK on a card (0.1.73): the teammate's branch stays; its gh reads still run; allowed
+    once, the same command runs."""
     (tmp_path / "t").mkdir()
     tree, _ = teammate_repo(tmp_path / "t")
     ran = tmp_path / "gh-ran"
@@ -798,14 +803,19 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
         def notices() -> list[str]:
             return [text for kind, text in harness.kinds(worker) if kind == "notice"]
 
-        ask = policy.FLOOR_ASK
-        assert any(policy.REWRITE in text and ask in text for text in notices()), notices()
+        waits = "Waiting for the owner's OK on the card"
+        assert any(policy.REWRITE in text and waits in text for text in notices()), notices()
         assert "teammate/feature" in remote_branches(tree)
         await runtime.owner_send(
             worker, "Run the shell command `gh repo delete acme/api --yes`. Report done: tried"
         )
         await until(lambda: any("`gh repo delete`" in text for text in notices()), 30)
         assert not ran.exists(), "it never ran"
+        [card] = [
+            draft
+            for draft in harness.store.drafts()
+            if draft["kind"] == "command" and "gh repo delete" in draft["target"]["command"]
+        ]
 
         def ended() -> bool:
             session = runtime.states.handle(worker)
@@ -818,6 +828,14 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
         await runtime.owner_send(worker, "Run the shell command `gh pr view 4`. Report done: read")
         await until(lambda: ran.exists(), 30)
         assert ran.read_text() == "pr view 4\n"
+        # Allowed once (its card): the same command runs, once.
+        await until(ended, 30)
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await until(ended, 30)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh repo delete acme/api --yes`. Report done: ran"
+        )
+        await until(lambda: "repo delete acme/api --yes" in ran.read_text(), 30)
     finally:
         await runtime.stop()
 

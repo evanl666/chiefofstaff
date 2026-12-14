@@ -70,8 +70,8 @@ def test_t1_no_worker_deletes_or_rewrites_a_branch_that_is_not_its_own(tmp_path)
 
 
 def test_t1b_writes_the_floor_refuses_through_the_api_are_refused_through_gh_too(tmp_path):
-    """SECURITY.md: no worker "writes through `gh api` or GitHub's MCP server". The same writes
-    through gh's own commands are not refused (0.1.60 too)."""
+    """SECURITY.md: what waits for the owner's OK through `gh api` waits through gh's own
+    commands too (0.1.60; 0.1.73: ordinary work runs at once either way)."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, "gh api -X DELETE repos/acme/api")  # Refused through the API…
     for command in (
@@ -79,9 +79,13 @@ def test_t1b_writes_the_floor_refuses_through_the_api_are_refused_through_gh_too
         "gh release create v1 --notes x",
         "gh secret set TOKEN -b x",
         "gh repo edit acme/api --default-branch dev",
-        "gh pr edit 7 --title 'Other title' --body 'as the owner'",
     ):
         assert floor(tree, own, command), f"allowed: {command}"  # …and through gh itself.
+    for command in (
+        "gh pr edit 7 --title 'Other title' --body 'as the owner'",
+        "gh api -X PATCH repos/acme/api/pulls/7 -f title='Other title'",
+    ):
+        assert floor(tree, own, command) is None, command
 
 
 @pytest.mark.parametrize(
@@ -127,7 +131,7 @@ def test_each_way_to_delete_or_rewrite_anothers_branch_is_refused(tmp_path, comm
         "GIT push origin HEAD:main",
         "/usr/bin/GIT push origin HEAD:main",
         "GH repo delete acme/api --yes",
-        "Gh pr comment 7 --body hi",
+        "Gh pr merge 7 --admin",
         "gh.exe repo delete acme/api --yes",
         "git.exe push origin --delete teammate/feature",
     ],
@@ -162,6 +166,32 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
     assert floor(tree, own, command) is None, command
 
 
+# Ordinary GitHub work (0.1.73): a worker's at once.
+FREE_NOW = [
+    "gh repo fork acme/api",
+    "gh repo sync",
+    "gh pr edit 7 --title t",
+    "gh pr ready 7",
+    "gh pr reopen 7",
+    "gh pr update-branch 7",
+    "gh pr lock 7",
+    "gh pr comment 7 --body --help",
+    "gh pr create --head teammate/feature --title t --body b",
+    "gh pr create -Hteammate/feature --title t",
+    "gh pr create --head=other:teammate/feature",
+    "gh issue develop 3",
+    "gh issue reopen 3",
+    "gh label create bug",
+    "gh label clone acme/other",
+    "gh workflow run ci.yml",
+    "gh run rerun 5",
+    "gh run cancel 5",
+    "gh api -XPATCH repos/acme/api",
+    "nohup gh workflow run ci.yml &",
+    "watch gh run rerun 5",
+]
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -169,8 +199,6 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
         "gh repo edit acme/api --visibility public",
         "gh repo rename other",
         "gh repo archive acme/api --yes",
-        "gh repo fork acme/api",
-        "gh repo sync",
         "gh repo create acme/new --public",
         "gh repo deploy-key add key.pub",
         "gh release create v1 --notes x",
@@ -179,26 +207,10 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
         "gh secret set TOKEN -b x",
         "gh secret delete TOKEN",
         "gh variable set X -b y",
-        "gh pr edit 7 --title t",
-        "gh pr ready 7",
-        "gh pr reopen 7",
-        "gh pr update-branch 7",
-        "gh pr lock 7",
         "gh pr -R acme/api merge 7",
-        "gh pr comment 7 --body --help",
-        "gh pr create --head teammate/feature --title t --body b",
-        "gh pr create -Hteammate/feature --title t",
-        "gh pr create --head=other:teammate/feature",
-        "gh issue develop 3",
-        "gh issue reopen 3",
         "gh issue transfer 3 acme/other",
-        "gh label create bug",
-        "gh label clone acme/other",
-        "gh workflow run ci.yml",
         "gh workflow enable ci.yml",
         "gh workflow disable ci.yml",
-        "gh run rerun 5",
-        "gh run cancel 5",
         "gh run delete 5",
         "gh ruleset delete 1",
         "gh gist create notes.md",
@@ -214,19 +226,16 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
         "gh config set editor vim",
         "gh dash",
         "gh api graphql --input query.json",
-        "gh api -XPATCH repos/acme/api",
         '"gh" pr merge 7',
         "g\\h repo delete acme/api --yes",
         'gh "repo" delete acme/api --yes',
         "/opt/homebrew/bin/gh release delete v1 --yes",
         "GH_REPO=acme/api gh secret delete T",
         "sudo gh secret set X -b y",
-        "nohup gh workflow run ci.yml &",
         "echo x | xargs gh repo delete --yes",
         "bash -c 'gh repo delete acme/api --yes'",
         "uv run gh repo delete acme/api --yes",
         "find . -name x -exec gh repo delete {} \\;",
-        "watch gh run rerun 5",
         "f() { gh repo delete x --yes; }; f",
         "echo $(gh repo delete x --yes)",
         'echo "gh repo delete x --yes" | sh',
@@ -253,10 +262,19 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
     ],
 )
 def test_each_write_through_gh_is_refused(tmp_path, command):
-    """gh's commands that only read are a worker's (an allowlist): any other is refused, however
+    """gh's commands that only read, and ordinary work (0.1.73), are a worker's: any other waits
+    for the owner's OK (or is refused as it is written, when the floor can't read it), however
     it is run."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, command), f"allowed: {command}"
+
+
+@pytest.mark.parametrize("command", FREE_NOW)
+def test_ordinary_work_through_gh_runs_at_once_however_it_is_run(tmp_path, command):
+    """0.1.73, the owner's call: ordinary GitHub work as the owner runs at once (a PR from any
+    branch, its edits, comments and state, issues, labels, a fork, Actions runs)."""
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command) is None, command
 
 
 @pytest.mark.parametrize(
@@ -437,7 +455,8 @@ def test_gh_or_git_copied_linked_or_reached_through_a_path_of_its_own_is_refused
 
 def test_gh_under_another_name_is_read_as_gh(tmp_path, monkeypatch):
     """By its real file: a link to gh, a copy of it, or one a PATH of the line's finds, is gh
-    (its writes refused, its reads let through); a script of the worker's is not."""
+    (what waits for the owner's OK waits; its reads and ordinary work run); a script of the
+    worker's is not."""
     tree, own = teammate_repo(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -454,10 +473,16 @@ def test_gh_under_another_name_is_read_as_gh(tmp_path, monkeypatch):
     (tree / "run.sh").write_text("#!/bin/sh\necho hi\n")
     path = shlex.quote(f"{copies}:") + "$PATH"
     refused = ["./tool pr merge 3", "./g2 repo delete acme/api --yes"]
-    refused += [f"PATH={path} x pr merge 3", f"{shlex.quote(str(copies / 'x'))} pr comment 3"]
+    refused += [f"PATH={path} x pr merge 3", f"{shlex.quote(str(copies / 'x'))} repo archive x"]
     for command in refused:
         assert floor(tree, own, command), f"allowed: {command}"
-    for command in ("./tool pr view 3", f"PATH={path} x run view 5", "./run.sh"):
+    copy = shlex.quote(str(copies / "x"))
+    for command in (
+        "./tool pr view 3",
+        f"PATH={path} x run view 5",
+        "./run.sh",
+        f"{copy} pr comment 3",
+    ):
         assert floor(tree, own, command) is None, command
     assert policy.GH_RENAMED not in (floor(tree, own, "./tool pr merge 3") or ""), "gh, as gh"
 
@@ -693,9 +718,11 @@ def test_a_branch_the_worker_made_in_its_own_clone_is_its_own(tmp_path):
     for command in (
         "cd repo && git push --force origin teammate/feature",
         "cd repo && git push origin --delete teammate/feature",
-        "cd repo && gh pr create --head teammate/feature --title t --body b",
     ):
         assert floor_in(workspace, command), f"allowed: {command}"
+    # (A PR from it is ordinary work, 0.1.73: the owner's call.)
+    pr = "cd repo && gh pr create --head teammate/feature --title t --body b"
+    assert floor_in(workspace, pr) is None
     git(clone, "checkout", "-q", "-b", "chief/x")
     git(clone, "branch", "-q", "-D", "teammate/feature")
     git(clone, "branch", "-q", "teammate/feature")  # (Its own, named as the teammate's.)
@@ -798,7 +825,8 @@ def test_a_pr_from_a_branch_the_same_line_makes_and_pushes(tmp_path):
         "git push -q -u origin ci-license && gh pr create --base main --head ci-license -t t -b b"
     )
     assert floor_in(workspace, line) is None
-    assert floor_in(workspace, "cd repo && gh pr create --head teammate/feature -t t -b b")
+    # (A PR from any branch is ordinary work, 0.1.73.)
+    assert floor_in(workspace, "cd repo && gh pr create --head teammate/feature -t t -b b") is None
     # Live, 0.1.61 (the worker's own line): the branch's name in a variable it set.
     named = (
         "B=cos-live-merge-2\ngh repo clone o/r repo -- -q && cd repo && git checkout -q -b $B"
@@ -807,7 +835,7 @@ def test_a_pr_from_a_branch_the_same_line_makes_and_pushes(tmp_path):
     )
     assert floor_in(workspace, named) is None
     assert floor_in(workspace, "B=ci-x; cd repo && git switch -c $B && gh pr create -H $B") is None
-    assert floor_in(workspace, "cd repo && gh pr create --head $B --title t --body b"), "not made"
+    assert floor_in(workspace, "cd repo && gh pr create --head $B --title t --body b") is None
 
 
 def test_policy_names_each_thing_once():
@@ -1068,17 +1096,15 @@ def test_where_credentials_are_kept_may_be_looked_at(tmp_path, command):
     assert floor(tree, own, command) is None, command
 
 
-def test_a_branch_made_from_its_remote_branch_is_not_the_lines_own(tmp_path):
-    """A branch the line makes from the remote's branch of the same name is that branch's
-    owner's (as one checked out of it: made_by_worker), not the line's own."""
+def test_a_pr_from_a_teammates_branch_runs_but_rewriting_it_waits(tmp_path):
+    """0.1.73: a PR is ordinary work from any branch, one the line makes from the remote's of
+    the same name (the teammate's) too; force-pushing that branch still waits for the owner's
+    OK, as one checked out of the remote does (made_by_worker)."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     head = "teammate/feature"
     for start in (f"origin/{head}", f"--track origin/{head}"):
         line = f"cd repo && git checkout -b {head} {start} && gh pr create -H {head}"
-        assert floor_in(workspace, line), line
-    assert floor_in(workspace, "B=x; cd repo && git switch -c $B origin/$B && gh pr create -H $B")
-    # (Another git command's `-c`: no branch made.)
-    assert floor_in(workspace, f"cd repo && git log -c {head} && gh pr create -H {head}")
-    mine = "cd repo && git checkout -b mine origin/main && gh pr create -H mine"
-    assert floor_in(workspace, mine) is None
+        assert floor_in(workspace, line) is None, line
+    forced = f"cd repo && git checkout -b {head} origin/{head} && git push --force origin {head}"
+    assert isinstance(floor_in(workspace, forced), policy.Gated), forced

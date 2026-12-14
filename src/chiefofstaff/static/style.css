@@ -2487,6 +2487,9 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .card.update-card > .actions { margin-top: 8px; }
 .card.update-card.urgent { background: var(--amber-soft); border-color: transparent; }
 .card.draft.merge .note.strong { color: var(--text); font-weight: 500; }
+/* A worker's command waiting for the owner's OK: the command as it runs (approvals.py). */
+.card.draft.command .note.strong { color: var(--text); font-weight: 500; }
+.card.draft.command pre.command { max-height: 240px; overflow: auto; margin: 8px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--line); font: var(--small)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* What the away channel can do, as tried. */
 .away-can { list-style: none; margin: 4px 0 0; padding: 0; font-size: var(--small); color: var(--muted); display: grid; gap: 2px; }

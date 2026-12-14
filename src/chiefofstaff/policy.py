@@ -359,6 +359,11 @@ class Push:
     alias: str = ""
     via: "Git | None" = None
     alias_unknown: bool = False
+    # Where it goes (0.1.73, push_repo): the remote or URL its words name ("" for none: its
+    # branch's), from the folder it runs in; None when not read (another command than push's).
+    remote: str | None = None
+    folder: str = ""
+    redirected: bool = False  # Its command line sets where remotes go (`-c url.…`, `-c remote.…`).
 
     def key(self) -> tuple:
         branches = None if self.branches is None else frozenset(self.branches)
@@ -366,7 +371,8 @@ class Push:
                 self.unknown, self.made_up, self.nested, self.current, self.configured,
                 self.mapped, self.mode, self.bare_check, self.alt_new, self.alt_also,
                 self.alt_unknown, self.upstreams_set, self.anonymous, self.alias,
-                self.via.key() if self.via else None, self.alias_unknown)  # fmt: skip
+                self.via.key() if self.via else None, self.alias_unknown, self.remote,
+                self.folder, self.redirected)  # fmt: skip
 
 
 @dataclass
@@ -1519,6 +1525,10 @@ def push_of(git: Git) -> Push | None:
             continue
         positional.append(word)
     push.rewrites = push.rewrites or deleting or "push.pushoption" in git.config
+    push.remote, push.folder = (positional[0] if positional else ""), git.folder
+    push.redirected = git.elsewhere or any(
+        key.startswith(("url.", "remote.", "branch.")) for key in git.config
+    )
     refspecs, every, unknown, push.mode = git_config_pushes(git.config)
     push.unknown = unknown
     if positional and isinstance(positional[0], Splitting) and UNSETTLED.search(positional[0]):
@@ -4302,17 +4312,21 @@ def pushes_default(command: str, cwd: str = "") -> bool:
         return True  # (Too complex: refused for that, with nothing asked of git.)
     found = judged(command, cwd)
     checked = checked_branches(found)
-    for push in found:
-        if push.branches is None or push.branches & DEFAULT_BRANCHES:
+    return any(default_hit(push, checked, command, cwd) for push in found)
+
+
+def default_hit(push: Push, checked: dict[str, set[str]], command: str, cwd: str) -> bool:
+    """Whether this push of a line may update the default branch (pushes_default)."""
+    if push.branches is None or push.branches & DEFAULT_BRANCHES:
+        return True
+    if push.made_up and MADE_UP_DEFAULT.search(command):
+        return True
+    if not push.unknown:
+        branches, unknown, several = bare_reading(push, checked, command, cwd)
+        if branches is None:
             return True
-        if push.made_up and MADE_UP_DEFAULT.search(command):
+        if not unknown and not several and branches & DEFAULT_BRANCHES:
             return True
-        if not push.unknown:
-            branches, unknown, several = bare_reading(push, checked, command, cwd)
-            if branches is None:
-                return True
-            if not unknown and not several and branches & DEFAULT_BRANCHES:
-                return True
     return False
 
 
@@ -5522,8 +5536,12 @@ def checkout_of(command: str, folder: str, kept: list[dict]) -> dict | None:
     return (named or kept or [None])[0]
 
 
-def permission_denial(row: dict, request: Any, writable: list[str] | None = None) -> str | None:
-    """Why a session may not do this, or None when it is allowed."""
+def permission_denial(
+    row: dict, request: Any, writable: list[str] | None = None, lifted: bool = False
+) -> str | None:
+    """Why a session may not do this, or None when it is allowed. A worker's command or GitHub
+    write it would ask first (0.1.73) waits for the owner's OK on a card (Gated); `lifted`: they
+    gave it for this very request."""
     kind = getattr(request, "kind", "")
     role = row["role"]
     reads_slack = role == SLACK or bool(row["slack"])
@@ -5532,8 +5550,11 @@ def permission_denial(row: dict, request: Any, writable: list[str] | None = None
         read_only = getattr(request, "read_only", False)
         if server == "slack" and not read_only:
             return "Slack writes are not available. Use draft_slack_reply; the owner approves it."
+        if server == GITHUB_MCP and not read_only and role == WORKER:
+            tool = getattr(request, "tool_name", "") or "a tool"
+            return None if lifted else asked_first(f"`{tool}` of GitHub's MCP server")
         if server == GITHUB_MCP and not read_only:
-            return f"GitHub MCP writes are blocked. {FLOOR_ROUTE}"
+            return "GitHub MCP writes are blocked: a worker makes them."
         if role != WORKER and server != "slack":
             return f"The {role} session may only use Slack read tools."
         return None
@@ -5569,13 +5590,25 @@ def permission_denial(row: dict, request: Any, writable: list[str] | None = None
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
         if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
-            return f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
+            return None if lifted else f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
+        if reason in ASK_FIRST_PLAIN or (reason or "").startswith(NOT_CHECKED):
+            return f"Denied: {reason}. {FLOOR_PLAIN}"
         if reason:
-            return (
-                f"Denied: {reason}. If the task really needs it, ask the owner with "
-                'report(status="question").'
-            )
+            return None if lifted else asked_first(reason)
     return None
+
+
+# What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
+# the check can't read); the rest it asks the owner first, on a card.
+ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, UNREADABLE_PUSH, FED_SCRIPT})
+
+
+def asked_first(reason: str) -> str:
+    """A worker's request that Ask first holds for the owner's OK, said as the floor's are: a
+    card waits for it (Events), Allow once lets it run."""
+    found = Gated(f"Denied: {reason} (you ask first). {FLOOR_WAIT.format(card='')}")
+    found.reason = f"{reason} (this worker asks first)"
+    return found
 
 
 def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str | None:
@@ -5605,49 +5638,111 @@ def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str
     return None
 
 
-# The floor (0.1.57): what no worker does as the owner on its own, with yolo on or off. Nothing
-# goes out on GitHub in their name without their OK: no PR approved, reviewed, commented on or
-# closed, none merged but one the worker opened itself (0.1.73, below), no issue opened, changed,
-# commented on or closed, no write through gh api or GitHub's MCP server, no force push to a
-# branch that is not the worker's own, no push to the default branch. Its own branches it pushes
-# to as it likes; it opens PRs and reads anything.
-FLOOR_WHY = "Chief of Staff never does that as the owner unasked, whatever the worker's mode."
-FLOOR_ASK = (
-    f'{FLOOR_WHY} Ask the owner with report(status="question"), or hand them the text as a '
-    "draft to approve (draft_github_review: a review, a reply or a comment). A chat OK does "
-    "not unlock a blocked shell action. For literal documentation use the agent's file edit "
-    "tool in your writable checkout, not a shell command."
+# The floor (0.1.57; in tiers since 0.1.73, the owner's call: "relax the gh rules as much as
+# possible"), for every worker, with yolo on or off. Ordinary GitHub work as the owner runs at
+# once: PRs (opened, edited, commented on, reviewed but approved, ready, closed, reopened, merged
+# when its tasks opened them), issues and labels, a private repository (and anything of one its
+# tasks created: its default branch too), forks, Actions runs, releases in a private repository,
+# gh api writes of those kinds. What still needs the owner waits for their OK, once (Gated: a card
+# with Allow once and Don't allow, or their yes in chat: approvals.py): approving a PR, --admin,
+# merging a PR its tasks didn't open, what goes public for the first time (a public repository, a
+# visibility change, a release in a public repository), what deletes or rewrites (a repository, a
+# release, a tag, a branch not its own, a push to the default branch of a repository its tasks
+# didn't create, a force push to one, a transfer, an archive), and account and security settings
+# (collaborators, secrets, branch protection, webhooks, deploy keys, keys, gh's own setup). Never,
+# whoever says so: the owner's credentials printed or handed on; and a line the floor can't read
+# is refused as it is written (the worker writes it plainly, and it is read as any other).
+
+
+class Gated(str):
+    """A refusal the owner's one OK lifts (0.1.73): Allow once on its card, or their yes in chat,
+    for this very command (approvals.py). `reason`: what it is, in plain words; `wanted`: the
+    repositories whose facts on GitHub (private, its branches) the floor would read it by."""
+
+    reason: str = ""
+    wanted: frozenset[str] = frozenset()
+
+
+# The owner allowed this very command once (Events.on_permission): the floor's checks that wait
+# for their OK let it through; every other check still reads the whole line.
+LIFTED: contextvars.ContextVar[bool] = contextvars.ContextVar("LIFTED", default=False)
+# The repositories the worker's tasks created ("owner/repo", lowercase: TaskActions.record_repo),
+# its own as its branches are; GitHub's word on others the floor asked of (Events.repo_facts:
+# "private", their "branches" and "count"); and those it would have asked of, for this line.
+OWN_REPOS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "OWN_REPOS", default=frozenset()
 )
-# Refused a write through GitHub's API or MCP server, or a push to the default branch, a
-# worker is told what it may do itself: open a PR from a branch of its own (live, 0.1.57: told
-# only to ask, a worker refused the API gave up on a PR it could have opened).
+FACTS: contextvars.ContextVar[dict[str, dict] | None] = contextvars.ContextVar(
+    "FACTS", default=None
+)
+WANTED: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar("WANTED", default=None)
+# The line's own folder, for gh's repository there (none when the line moves: `cd`, GH_REPO), and
+# the worker's own branches (floor_shell).
+GH_HERE: contextvars.ContextVar[str] = contextvars.ContextVar("GH_HERE", default="")
+OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "OWN_BRANCHES", default=frozenset()
+)
+
+
+def gated(reason: str) -> str | None:
+    """`reason` as a refusal the owner's OK lifts; None once they gave it for this command."""
+    if LIFTED.get():
+        return None
+    found = Gated(reason)
+    found.reason = reason
+    return found
+
+
+def unlifted(check: Callable[[], str | None]) -> str | None:
+    """What a check says without the owner's OK (a program the floor can't name is refused for
+    what it would need, whatever they allowed)."""
+    token = LIFTED.set(False)
+    try:
+        return check()
+    finally:
+        LIFTED.reset(token)
+
+
+# Refused for the owner's OK: the card waits for it, made as the command is refused (Events); the
+# worker is never sent to ask in chat (live, 0.1.73: the owner's answers there could not unlock a
+# command, and nothing else could).
+FLOOR_WAIT = (
+    "Waiting for the owner's OK on the card in Chief of Staff{card}: you'll be told when it's "
+    "allowed, then run the same command again. Go on meanwhile with what doesn't need it. Don't "
+    "ask them about it in chat or in a question: the card is how they answer."
+)
+# A change of code needs no OK the usual way (live, 0.1.57: refused, a worker gave up on a PR it
+# could have opened).
 FLOOR_ROUTE = (
-    f"{FLOOR_WHY} To change code and open a PR, do it yourself: in your checkout (or a clone "
-    "of the repository in your own folder), commit on a new branch of your own, push it "
-    "(`git push -u origin <branch>`), then open the PR with `gh pr create` when asked. For "
-    "PR title, description, labels or reviewer requests, use propose_pr_update; include any "
-    "requested reply in that plan. A chat OK can confirm a plan, not unlock a blocked shell "
-    "action. Reviews and merges keep their own approval rules. For literal documentation "
-    "use the agent's file edit tool in your writable checkout."
+    "To change code without them, the usual way runs at once: commit on a branch of your own, "
+    "push it (`git push -u origin <branch>`), and open a PR with `gh pr create`."
+)
+# Never, whoever says so: what no card or answer lifts.
+FLOOR_NEVER = (
+    "Chief of Staff never lets a worker print or hand on the owner's credentials, whoever asks: "
+    "no card or OK lifts that. Use gh and git as they are signed in."
+)
+# A line the floor can't read: refused as it is written; written plainly it is read as any other.
+FLOOR_PLAIN = (
+    "Write it plainly, as commands of their own: then it is checked as any other (ordinary "
+    "GitHub work runs at once; what needs the owner waits on a card for their OK)."
 )
 GH_API_WRITE = (
-    "writing to GitHub through gh api (with -f/-F fields gh sends a POST: to read, add -X GET)"
+    "a write through gh api of a kind the floor doesn't know ({what}): it may write to GitHub as "
+    "the owner"
 )
-DEFAULT_PUSH = "a push to the default branch"
+DEFAULT_PUSH = "a push to the default branch of a repository your tasks didn't create"
 REWRITE = (
-    "deleting or rewriting a branch that is not one of yours (a deletion, `--prune`, `--mirror` "
-    "or push options)"
+    "deleting or rewriting a branch or tag that is not one of yours (a deletion, `--prune`, "
+    "`--mirror` or push options)"
 )
-GH_PR_SPEAKS = re.compile(r"\bgh\s+pr\s+(review|comment|close)\b")
-GH_ISSUE_CHANGES = re.compile(r"\bgh\s+issue\s+(create|new|edit|comment|close)\b")
-# A merge (0.1.73): a worker merges a PR it opened itself, by Chief of Staff's own record of what
-# its tasks opened (Create PR, `gh pr create` in its shell, a create-PR tool:
-# TaskActions.record_opened), never by its author on GitHub (every worker acts as the owner's
-# account); named plainly (its URL, or its number with --repo), as a command of its own. GitHub's
-# protection of the branch still decides whether it merges (the reviews and checks it requires:
-# a person approves an important PR, then the worker merges it); `--auto` and a merge queue too.
-# Never --admin, which merges past that protection; never a PR it did not open: the owner merges
-# that one from its Ready to merge card, offered as the merge is refused (Events.merge_card).
+# A merge (0.1.73): a worker merges a PR its tasks opened, by Chief of Staff's own record of what
+# they opened (Create PR, `gh pr create` in its shell, a create-PR tool: TaskActions.record_opened),
+# never by its author on GitHub (every worker acts as the owner's account); named plainly (its
+# URL, or its number with --repo), as a command of its own. GitHub's protection of the branch
+# still decides whether it merges (the reviews and checks it requires: a person approves an
+# important PR, then the worker merges it); `--auto` and a merge queue too. --admin, which merges
+# past that protection, and a PR its tasks did not open wait for the owner's OK (Gated).
 GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b")
 MERGE_VALUED = frozenset(
     {"--author-email", "--body", "--body-file", "--match-head-commit", "--subject", "--repo"}
@@ -5672,31 +5767,17 @@ MERGE_UNREAD = "a `gh pr merge` the floor can't read"
 OWN_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "OWN_PRS", default=frozenset()
 )
-# An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, never a
-# worker's, whatever it opened (approves).
+# An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, so the
+# owner's OK first, whatever the worker opened (approves).
 GH_REVIEW = re.compile(r"\bgh\s+pr\s+review\b")
 API_REVIEWS = re.compile(r"pulls/\d+/reviews|addPullRequestReview|submitPullRequestReview")
 API_APPROVE = re.compile(r"\bAPPROVE\b")
 LINE_PARTS = re.compile(r"[;&|\n]")
 APPROVING = "approving a PR as the owner"
-FLOOR_APPROVE = (
-    f"{FLOOR_WHY} An approval is a person's: the owner approves on GitHub, or from your draft "
-    "review (draft_github_review, verdict approve), which waits on its card for their OK."
-)
-FLOOR_MERGE_CARD = (
-    f"{FLOOR_WHY} A PR one of your tasks opened is yours to merge (`gh pr merge <its URL>`); "
-    "another the owner merges, from its Ready to merge card in Chief of Staff. Say in your "
-    "report that it is ready for them: don't ask them in chat to merge it or to OK your merge, "
-    "which a chat answer can't do."
-)
-FLOOR_MERGE_ADMIN = (
-    f"{FLOOR_WHY} A worker never merges past GitHub's protection: merge without --admin once its "
-    "required reviews and checks pass, or with --auto to merge when they do."
-)
 FLOOR_MERGE_NAME = (
-    f"{FLOOR_WHY} A PR one of your tasks opened you may merge, named plainly in a command of its "
-    "own: `gh pr merge https://github.com/<owner>/<repo>/pull/<number>` (or its number with "
-    "--repo <owner>/<repo>)."
+    "A PR one of your tasks opened you merge at once, named plainly in a command of its own: "
+    "`gh pr merge https://github.com/<owner>/<repo>/pull/<number>` (or its number with --repo "
+    "<owner>/<repo>); another, so named, waits for the owner's OK on a card."
 )
 # Only a line that names git or gh is read further: the rest costs one search.
 FLOOR_WORDS = re.compile(r"\b(git|gh)\b")
@@ -5734,11 +5815,14 @@ def github_server(name: str, config: Any) -> bool:
     return any(isinstance(part, str) and GITHUB_NAMED.search(part) for part in parts)
 
 
-# gh's commands a worker may run: those that only read (or work on this machine only: a clone,
-# a checkout, a download), by command group; None: any of the group's. Any other is refused, a
-# new command of gh's too, as are an extension's and an alias's (an allowlist, not a list of
-# writes). `gh pr create` opens a PR from a branch of the worker's own (gh_pr_create); `gh api`
-# reads only (gh_api_refusal).
+# gh's commands by what they do as the owner (0.1.73). Those that only read (or work on this
+# machine only: a clone, a checkout, a download), by command group (GH_READS; None: any of the
+# group's), and ordinary work (GH_FREE) run at once; some are read by their words first (a PR's
+# review and merge, a repository's creation, edit and sync, a release: gh_free_words). Any other
+# waits for the owner's OK (GH_SAYS: what it does, in plain words), a new command of gh's too, an
+# extension's and an alias's. `gh api` is read by its endpoint (gh_api_refusal). `gh auth token`
+# and `gh auth status --show-token` never run (the token given to gh's own commands does:
+# token_for_gh).
 GH_READS: dict[str, frozenset[str] | None] = {
     "search": None, "browse": None, "help": None, "completion": None, "status": frozenset(),
     "version": frozenset(),
@@ -5759,6 +5843,71 @@ GH_READS: dict[str, frozenset[str] | None] = {
     "agent-task": frozenset({"list", "view"}), "gpg-key": frozenset({"list"}),
     "ssh-key": frozenset({"list"}),
 }  # fmt: skip
+GH_FREE: dict[str, frozenset[str]] = {
+    "pr": frozenset({"create", "new", "edit", "comment", "review", "ready", "close", "reopen",
+                     "lock", "unlock", "update-branch", "revert", "merge"}),
+    "issue": frozenset({"create", "new", "edit", "comment", "close", "reopen", "lock", "unlock",
+                        "pin", "unpin", "develop"}),
+    "label": frozenset({"create", "edit", "clone"}),
+    "repo": frozenset({"create", "new", "fork", "edit", "sync"}),
+    "workflow": frozenset({"run"}),
+    "run": frozenset({"rerun", "cancel"}),
+    "release": frozenset({"create", "new", "edit", "upload"}),
+}  # fmt: skip
+# What a command that waits for the owner's OK does, by group and command (None: any of the
+# group's but its reads).
+GH_SAYS: dict[tuple[str, str | None], str] = {
+    ("issue", "delete"): "deleting an issue",
+    ("issue", "transfer"): "moving an issue to another repository",
+    ("repo", "delete"): "deleting a repository",
+    ("repo", "archive"): "archiving a repository",
+    ("repo", "unarchive"): "unarchiving a repository",
+    ("repo", "rename"): "renaming a repository",
+    ("repo", "deploy-key"): "changing a repository's deploy keys",
+    ("repo", "autolink"): "changing a repository's autolinks",
+    ("release", "delete"): "deleting a release",
+    ("release", "delete-asset"): "deleting a release's file",
+    ("run", "delete"): "deleting a workflow run",
+    ("workflow", "enable"): "turning a workflow on",
+    ("workflow", "disable"): "turning a workflow off",
+    ("label", "delete"): "deleting a label",
+    ("cache", "delete"): "deleting Actions caches",
+    ("secret", None): "changing a repository's or an organization's secrets",
+    ("variable", None): "changing Actions variables",
+    ("gist", None): "writing a gist (public, or seen by anyone with its link)",
+    ("auth", None): "changing how gh is signed in",
+    ("config", None): "changing gh's settings",
+    ("alias", None): "changing gh's aliases",
+    ("extension", None): "installing, changing or running a gh extension",
+    ("codespace", None): "changing a codespace",
+    ("project", None): "changing a project",
+    ("ssh-key", None): "changing the account's SSH keys",
+    ("gpg-key", None): "changing the account's GPG keys",
+    ("agent-task", None): "starting a Copilot agent task",
+    ("copilot", None): "running Copilot through gh",
+    ("preview", None): "running a preview command of gh's",
+}
+PUBLIC_REPO = "creating a public repository"
+INTERNAL_REPO = "creating an internal repository (seen across its organization)"
+UNSAID_REPO = "creating a repository whose visibility the command doesn't say (add --private)"
+VISIBILITY = "changing a repository's visibility"
+DEFAULT_BRANCH = "changing the default branch of a repository your tasks didn't create"
+REPO_SETTINGS = "changing a repository's settings ({flags})"
+SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
+PUBLIC_RELEASE = "a release in a public repository"
+MAYBE_PUBLIC_RELEASE = "a release in a repository that may be public"
+# `gh repo edit`'s options that run at once (their values are text), and those that take a value.
+REPO_EDIT_FREE = frozenset({
+    "-d", "--description", "-h", "--homepage", "--add-topic", "--remove-topic",
+    "--enable-issues", "--enable-wiki", "--enable-projects", "--enable-discussions",
+    "--enable-merge-commit", "--enable-squash-merge", "--enable-rebase-merge",
+    "--enable-auto-merge", "--delete-branch-on-merge", "--allow-update-branch", "--template",
+    "--squash-merge-commit-message", "--help",
+})  # fmt: skip
+REPO_EDIT_VALUED = frozenset({"-d", "--description", "-h", "--homepage", "--add-topic",
+                              "--remove-topic", "--default-branch", "--visibility",
+                              "--squash-merge-commit-message"})  # fmt: skip
+FALSE_WORDS = frozenset({"false", "0", "f", "no", "off"})
 GH_NESTED_READS = {
     ("repo", "deploy-key"): frozenset({"list"}),
     ("repo", "autolink"): frozenset({"list", "view"}),
@@ -5779,12 +5928,10 @@ GH_TEXT = frozenset({
 # them (any other does, as cobra reads them).
 GH_FLAGS = frozenset({"-h", "--help", "--version"})
 GH_HELP = frozenset({"-h", "--help"})
-GH_HEAD = frozenset({"-H", "--head"})
-GH_FOREIGN_HEAD = "a pull request from a branch that is not one of yours"
 GH_KEY_ELSEWHERE = (
-    "the owner's token (`gh auth token`) given to more than gh's reads (as another of the "
-    "owner's accounts, put GH_TOKEN=$(gh auth token --user <login>) right before each gh "
-    "command that reads; git gets it only in a repository the same line clones)"
+    "the owner's token (`gh auth token`) printed or given to more than gh's own commands (as "
+    "another of the owner's accounts, put GH_TOKEN=$(gh auth token --user <login>) right before "
+    "each gh command; git gets it only in a repository the same line clones)"
 )
 GH_SHOWS_KEYS = "a command that prints the owner's tokens (`gh auth status --show-token`)"
 GH_UNCHECKED = (
@@ -5841,7 +5988,8 @@ def gh_path(words: list[str]) -> tuple[list[str], list[str]]:
 
 
 def gh_command(words: list[str], own: frozenset[str]) -> str | None:
-    """Why a worker may not run gh with these words (what follows `gh`), None when it may."""
+    """Why a worker may not run gh with these words (what follows `gh`) as it is, None when it
+    may: a Gated reason waits for the owner's OK."""
     path, rest = gh_path(words)
     before = words[: len(words) - len(rest)]
     if any(UNSETTLED.search(word) for word in path) or any(
@@ -5855,16 +6003,18 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
         return GH_UNCHECKED  # (`gh api $A`: `-X DELETE` in it, maybe.)
     if group == "api":
         return gh_api_refusal(rest)
-    if group not in GH_READS:
-        return f"`gh {group}` is not one of gh's commands that only read"
-    reads = GH_READS[group]
+    if group not in GH_READS and group not in GH_FREE:
+        said = GH_SAYS.get((group, None))
+        return gated(
+            f"`gh {group}`: {said}"
+            if said
+            else f"`gh {group}`, which isn't one of gh's commands Chief of Staff knows (an "
+            "extension's or an alias's, maybe)"
+        )
+    reads = GH_READS.get(group, frozenset())
     if reads is None or len(path) == 1:
         return None  # (A group alone shows its help.)
     command = path[1]
-    if group == "pr" and command == "create":
-        return gh_pr_create(words, own)
-    if group == "pr" and command == "merge":
-        return gh_pr_merge([*leading_options(before), *rest], OWN_PRS.get())
     if group == "auth" and command == "token":
         return GH_KEY_ELSEWHERE
     if group == "auth" and command == "status" and shows_token(rest):
@@ -5872,12 +6022,140 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     if (group, command) in GH_NESTED_READS:
         if len(path) == 2 or path[2] in GH_NESTED_READS[(group, command)]:
             return None
-        command = f"{command} {path[2]}"
     elif command in reads:
         return None
     if rest and all(word in GH_HELP for word in rest):
         return None  # (Its help only.)
-    return f"`gh {group} {command}` may write to GitHub as the owner"
+    if command in GH_FREE.get(group, frozenset()):
+        return gh_free_words(group, command, [*leading_options(before), *rest])
+    said = GH_SAYS.get((group, command)) or GH_SAYS.get((group, None))
+    shown = " ".join(path[:3] if (group, command) in GH_NESTED_READS else path[:2])
+    return gated(
+        f"`gh {shown}`: {said}" if said else f"`gh {shown}`, which may write to GitHub as the owner"
+    )
+
+
+def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
+    """What gh's ordinary work says by its words (gh's options before its command too): an
+    approval (`gh pr review --approve`), a merge (gh_pr_merge), a repository's visibility,
+    default branch or settings, a sync of one on GitHub, a release where it may be public."""
+    if (group, command) == ("pr", "review"):
+        return gated(APPROVING) if review_approves(words) else None
+    if (group, command) == ("pr", "merge"):
+        return gh_pr_merge(words, OWN_PRS.get())
+    if group == "repo" and command in {"create", "new"}:
+        return repo_creation(words)
+    if (group, command) == ("repo", "edit"):
+        return repo_edit(words)
+    if (group, command) == ("repo", "sync"):
+        named = option_free(words, {"-b", "--branch", "-s", "--source"})
+        if not named:
+            return None  # (This machine's repository, from its remote.)
+        return None if repo_is_own(github_name(named[0])) else gated(SYNCED)
+    if group == "release":
+        return release_refusal(command, words)
+    return None
+
+
+def option_free(words: list[str], valued: Iterable[str]) -> list[str]:
+    """The words that are no option nor an option's value (`valued`: those that take the next
+    word), past `--` all of them."""
+    valued = set(valued)
+    found: list[str] = []
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word == "--":
+            return found + words[at:]
+        if word.startswith("-") and len(word) > 1:
+            if word in valued:
+                at += 1
+            continue
+        found.append(word)
+    return found
+
+
+def flag_on(words: list[str], names: Iterable[str]) -> bool | None:
+    """Whether a switch among `names` is on (`--draft`, `--draft=true`; the last counts), None
+    when none is given."""
+    found = None
+    for word in words:
+        name, given, value = word.partition("=")
+        if name in names:
+            found = not given or value.lower() not in FALSE_WORDS
+    return found
+
+
+def review_approves(words: list[str]) -> bool:
+    """Whether `gh pr review`'s words approve (`--approve`, `-a` among its letters)."""
+    return any(
+        word.partition("=")[0] == "--approve"
+        or (word[:1] == "-" and word[1:2] != "-" and "a" in word[1:].partition("=")[0])
+        for word in words
+    )
+
+
+def repo_creation(words: list[str]) -> str | None:
+    """`gh repo create`: a private repository runs at once; a public or internal one, or one
+    whose visibility it doesn't say, waits for the owner's OK."""
+    if flag_on(words, {"--private"}):
+        return None
+    if flag_on(words, {"--public"}):
+        return gated(PUBLIC_REPO)
+    if flag_on(words, {"--internal"}):
+        return gated(INTERNAL_REPO)
+    return gated(UNSAID_REPO)
+
+
+def repo_edit(words: list[str]) -> str | None:
+    """`gh repo edit`: its text, topics and features run at once; its default branch in a
+    repository its tasks created (or a new one: repo_is_own); its visibility, and any other
+    setting (who may fork it, its security features), wait for the owner's OK."""
+    named, other, default, visibility = [], [], False, False
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        name, given, _ = word.partition("=")
+        if not word.startswith("-") or word == "-":
+            named.append(word)
+            continue
+        if name in REPO_EDIT_VALUED and not given:
+            at += 1
+        if name == "--default-branch":
+            default = True
+        elif name in {"--visibility", "--accept-visibility-change-consequences"}:
+            visibility = visibility or name == "--visibility"
+        elif name not in REPO_EDIT_FREE:
+            other.append(name)
+    if visibility:
+        return gated(VISIBILITY)
+    if other:
+        return gated(REPO_SETTINGS.format(flags=", ".join(dict.fromkeys(other))))
+    if default and not repo_is_own(github_name(named[0]) if named else here_repo()):
+        return gated(DEFAULT_BRANCH)
+    return None
+
+
+def release_refusal(command: str, words: list[str]) -> str | None:
+    """`gh release create`, `edit` or `upload`: a draft runs at once, as does any of these in a
+    private repository (GitHub's word, or its record: FACTS); in a public one, or one whose
+    visibility isn't known, it waits for the owner's OK."""
+    if command in {"create", "new", "edit"} and flag_on(words, {"-d", "--draft"}):
+        return None  # (A draft: seen only by those who may push there.)
+    repo = ""
+    for at, word in enumerate(words):
+        name, given, value = word.partition("=")
+        if name in {"-R", "--repo"}:
+            repo = value if given else (words[at + 1] if at + 1 < len(words) else "")
+        elif word.startswith("-R") and len(word) > 2:
+            repo = word[2:]
+    repo = github_name(repo) if repo else here_repo()
+    private = repo_private(repo)
+    if private:
+        return None
+    return gated(PUBLIC_RELEASE if private is False else MAYBE_PUBLIC_RELEASE)
 
 
 def shows_token(words: Iterable[str]) -> bool:
@@ -5893,25 +6171,6 @@ def shows_token(words: Iterable[str]) -> bool:
                 if letter in "hq":  # (Its value follows: `-hgithub.com`.)
                     break
     return False
-
-
-def gh_pr_create(words: list[str], own: frozenset[str]) -> str | None:
-    """`gh pr create` opens a PR from the worker's current branch, or from the one `--head`
-    names: only one of its own."""
-    heads = []
-    for at, word in enumerate(words):
-        name, _, value = word.partition("=")
-        if name in GH_HEAD and value:
-            heads.append(value)
-        elif word.startswith("-H") and len(word) > 2 and not word.startswith("--"):
-            heads.append(word[2:])
-        elif word in GH_HEAD and at + 1 < len(words):
-            heads.append(words[at + 1])
-    for head in heads:
-        branch = head.rsplit(":", 1)[-1]
-        if branch not in own:  # (`$B` only as one of the line's own: branches_named.)
-            return GH_FOREIGN_HEAD
-    return None
 
 
 def leading_options(words: list[str]) -> list[str]:
@@ -5988,16 +6247,19 @@ def merge_target(words: list[str]) -> tuple[str, str | None, bool]:
 
 
 def gh_pr_merge(words: list[str], prs: frozenset[str]) -> str | None:
-    """`gh pr merge` with these words (after `pr merge`, gh's options before them too): only
-    of a PR the worker's tasks opened (`prs`), named plainly, never --admin."""
+    """`gh pr merge` with these words (after `pr merge`, gh's options before them too): of a PR
+    the worker's tasks opened (`prs`), named plainly, it runs; --admin, or a PR they didn't open,
+    waits for the owner's OK; one not named plainly is refused as it is written."""
     label, why, helps = merge_target(words)
     if helps:
         return None
+    if why == MERGE_ADMIN:
+        return gated(MERGE_ADMIN)
     if why:
         return why
     if not label:
         return MERGE_UNNAMED
-    return None if label in prs else NOT_OPENED.format(label=label)
+    return None if label in prs else gated(NOT_OPENED.format(label=label))
 
 
 def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
@@ -6086,9 +6348,10 @@ def merge_hint(command: str, prs: Iterable[str]) -> str:
 
 
 def gh_api_refusal(words: list[str]) -> str | None:
-    """`gh api` reads only: a GET (or HEAD) it is told, or one it sends of itself (no field,
-    no body); GraphQL, a query it is given in its words (no mutation, none read from a file or
-    a variable). Options as gh reads them: `-XPOST`, `-fname=x`, `-if name=x`, `--field=x`."""
+    """`gh api` by what it does: a read (a GET or HEAD it is told, or one it sends of itself: no
+    field, no body) runs; a write by its endpoint and fields (api_write_refusal); GraphQL by the
+    mutations its query names (graphql_refusal). Options as gh reads them: `-XPOST`, `-fname=x`,
+    `-if name=x`, `--field=x`."""
     method, endpoint, fields, body = "", "", [], False
     at = 0
     while at < len(words):
@@ -6117,29 +6380,349 @@ def gh_api_refusal(words: list[str]) -> str | None:
             fields.append(value)
         elif name == "--input":
             body = True
-    if method:
-        return None if method.upper() in GH_API_READS else GH_API_WRITE
-    if endpoint.strip("/") == "graphql":
-        named = any(field.partition("=")[0] == "operationName" for field in fields)
-        for field in fields:  # (The query's variables can't make it a mutation.)
-            key, given, value = field.partition("=")
-            if not given or UNSETTLED.search(key):
-                return GH_API_WRITE
-            if key == "query" and (
-                value.startswith("@")
-                or "mutation" in value.lower()
-                or (
-                    UNSETTLED.search(value)  # ($name: a GraphQL variable, or the shell's.)
-                    and (
-                        named
-                        or GH_QUERY_SUBSTITUTED.search(value)
-                        or not GH_QUERY_START.match(value)
-                    )
-                )
-            ):
-                return GH_API_WRITE
-        return GH_API_WRITE if body else None
-    return GH_API_WRITE if fields or body else None
+    if method and method.upper() in GH_API_READS:
+        return None
+    path = api_path(endpoint)
+    if path == "graphql":
+        return graphql_refusal(fields, body)
+    if not method and not fields and not body:
+        return None
+    if UNSETTLED.search(method) or UNSETTLED.search(endpoint):
+        return gated(GH_API_WRITE.format(what="its method or endpoint in a variable"))
+    return api_write_refusal((method or "POST").upper(), path, fields, body)
+
+
+# Where `gh api` sends a request: its endpoint, past GitHub's hosts and a query.
+API_HOST = re.compile(r"(?i)^(?:https?://[^/]+(?:/api/v3|/api/uploads)?)?/*")
+# GitHub's REST endpoints for ordinary work (what a worker writes at once), by method and path
+# (`{owner}/{repo}` as gh fills it in), with what their fields decide (api_kind_refusal).
+APIREPO = r"repos/[^/]+/[^/]+"
+API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
+    (frozenset(methods.split("|")), re.compile(rf"{path}"), kind)
+    for methods, path, kind in (
+        ("POST", rf"{APIREPO}/pulls", ""),
+        ("PATCH", rf"{APIREPO}/pulls/\d+", ""),
+        ("POST", rf"{APIREPO}/pulls/\d+/comments(?:/\d+/replies)?", ""),
+        ("PATCH", rf"{APIREPO}/pulls/comments/\d+", ""),
+        ("POST|PUT", rf"{APIREPO}/pulls/\d+/reviews(?:/\d+(?:/events)?)?", "review"),
+        ("POST|DELETE", rf"{APIREPO}/pulls/\d+/requested_reviewers", ""),
+        ("PUT", rf"{APIREPO}/pulls/\d+/update-branch", ""),
+        ("PUT", rf"{APIREPO}/pulls/\d+/merge", "merge"),
+        ("POST", rf"{APIREPO}/issues", ""),
+        ("PATCH", rf"{APIREPO}/issues/\d+", ""),
+        ("POST", rf"{APIREPO}/issues/\d+/comments", ""),
+        ("PATCH", rf"{APIREPO}/issues/comments/\d+", ""),
+        ("POST|PUT|DELETE", rf"{APIREPO}/issues/\d+/labels(?:/[^/]+)?", ""),
+        ("POST|DELETE", rf"{APIREPO}/issues/\d+/assignees", ""),
+        ("PUT|DELETE", rf"{APIREPO}/issues/\d+/lock", ""),
+        ("POST|DELETE", rf"{APIREPO}/issues/\d+/sub_issues?", ""),
+        ("PATCH", rf"{APIREPO}/issues/\d+/sub_issues/priority", ""),
+        ("POST", rf"{APIREPO}/(?:issues|pulls)/(?:\d+|comments/\d+)/reactions", ""),
+        ("POST", rf"{APIREPO}/issues/comments/\d+/reactions", ""),
+        ("POST|PATCH", rf"{APIREPO}/labels(?:/[^/]+)?", ""),
+        ("POST|PATCH", rf"{APIREPO}/milestones(?:/\d+)?", ""),
+        ("POST", r"user/repos|orgs/[^/]+/repos", "repo-create"),
+        ("POST", rf"{APIREPO}/generate", "repo-create"),
+        ("POST", rf"{APIREPO}/forks", ""),
+        ("PUT", rf"{APIREPO}/topics", ""),
+        ("PATCH", APIREPO, "repo-edit"),
+        ("POST", rf"{APIREPO}/git/(?:blobs|trees|commits|tags|refs)", ""),
+        ("PUT|DELETE", rf"{APIREPO}/contents/.+", "contents"),
+        ("POST", rf"{APIREPO}/merge-upstream", "sync"),
+        ("POST", rf"{APIREPO}/dispatches", ""),
+        ("POST", rf"{APIREPO}/actions/workflows/[^/]+/dispatches", ""),
+        (
+            "POST",
+            rf"{APIREPO}/actions/runs/\d+/(?:rerun|rerun-failed-jobs|cancel|force-cancel)",
+            "",
+        ),
+        ("POST", rf"{APIREPO}/actions/jobs/\d+/rerun", ""),
+        ("POST", rf"{APIREPO}/releases", "release"),
+        ("PATCH", rf"{APIREPO}/releases/\d+", "release"),
+        ("POST", rf"{APIREPO}/releases/\d+/assets", "release"),
+    )
+)
+# The rest waits for the owner's OK: what it does, in plain words ("*": any method).
+API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
+    (frozenset(methods.split("|")), re.compile(path), said)
+    for methods, path, said in (
+        ("DELETE", APIREPO, "deleting a repository"),
+        ("*", rf"{APIREPO}/transfer", "transferring a repository to another owner"),
+        ("*", rf"{APIREPO}/git/refs/.+", "moving or deleting a branch or tag"),
+        ("DELETE", rf"{APIREPO}/releases/.+", "deleting a release or its file"),
+        ("*", rf"{APIREPO}/(?:collaborators|invitations|teams)(?:/.*)?",
+         "changing a repository's collaborators and their permissions"),
+        ("*", rf"{APIREPO}/hooks(?:/.*)?", "changing a repository's webhooks"),
+        ("*", rf"{APIREPO}/keys(?:/.*)?", "changing a repository's deploy keys"),
+        ("*", rf"{APIREPO}/(?:branches/.+/protection|rulesets|rules)(?:/.*)?",
+         "changing branch protection"),
+        ("*", rf"(?:{APIREPO}/(?:environments/[^/]+/)?|orgs/[^/]+/|user/)(?:actions|dependabot|"
+         rf"codespaces)?/?secrets(?:/.*)?", "changing secrets"),
+        ("*", rf"{APIREPO}/(?:actions/variables|environments)(?:/.*)?",
+         "changing Actions variables or environments"),
+        ("*", rf"{APIREPO}/actions/(?:permissions|workflows/[^/]+/(?:enable|disable))(?:/.*)?",
+         "changing what Actions may run"),
+        ("*", rf"{APIREPO}/pages(?:/.*)?", "publishing a GitHub Pages site"),
+        ("*", rf"{APIREPO}/(?:statuses|check-runs|check-suites)(?:/.*)?",
+         "setting a commit's checks"),
+        ("DELETE", rf"{APIREPO}/(?:issues|pulls)/(?:comments/\d+|\d+/reviews/\d+)(?:/.*)?",
+         "deleting a comment or a review"),
+        ("DELETE", rf"{APIREPO}/(?:issues|labels|milestones)(?:/.*)?",
+         "deleting from a repository's issues"),
+        ("*", r"(?:user|users|orgs|teams|enterprises|admin|authorizations|applications|app|"
+         r"installation|organizations)(?:/.*)?", "changing account or organization settings"),
+        ("*", r"gists(?:/.*)?", "writing a gist (public, or seen by anyone with its link)"),
+    )
+)  # fmt: skip
+# PATCH repos/{owner}/{repo}: the fields that run at once.
+REPO_API_FREE = frozenset({
+    "description", "homepage", "has_issues", "has_projects", "has_wiki", "has_discussions",
+    "allow_squash_merge", "allow_merge_commit", "allow_rebase_merge", "allow_auto_merge",
+    "delete_branch_on_merge", "allow_update_branch", "use_squash_pr_title_as_default",
+    "squash_merge_commit_title", "squash_merge_commit_message", "merge_commit_title",
+    "merge_commit_message", "is_template", "web_commit_signoff_required",
+})  # fmt: skip
+TRUE_WORDS = frozenset({"true", "1", "t", "yes", "on"})
+API_MERGE = (
+    "merging a PR through GitHub's API, which may merge past its branch's protection (`gh pr "
+    "merge <its URL>` merges one your tasks opened at once)"
+)
+API_REVIEW_UNREAD = "a review whose body the floor can't read (it may approve)"
+API_DEFAULT_COMMIT = (
+    "a commit to the default branch of a repository your tasks didn't create (through gh api)"
+)
+GH_API_UNREAD = (
+    "a GraphQL request the floor can't read (its query from a file, a variable or `--input`): put "
+    "the query in the command itself (`-f query='…'`)"
+)
+GQL_VARIABLES = (
+    "a GraphQL mutation with variables (`$name`) in its text, which the floor can't tell from "
+    "the shell's"
+)
+# GraphQL's mutations of ordinary work (what a worker runs at once); the others wait for the
+# owner's OK, those of GQL_SAYS saying what they do.
+GQL_FREE = frozenset({
+    "createPullRequest", "updatePullRequest", "closePullRequest", "reopenPullRequest",
+    "markPullRequestReadyForReview", "convertPullRequestToDraft", "updatePullRequestBranch",
+    "requestReviews", "addPullRequestReview", "submitPullRequestReview",
+    "addPullRequestReviewComment", "addPullRequestReviewThread", "addPullRequestReviewThreadReply",
+    "updatePullRequestReview", "updatePullRequestReviewComment", "resolveReviewThread",
+    "unresolveReviewThread", "markFileAsViewed", "unmarkFileAsViewed", "addComment",
+    "updateIssueComment", "createIssue", "updateIssue", "closeIssue", "reopenIssue",
+    "addLabelsToLabelable", "removeLabelsFromLabelable", "clearLabelsFromLabelable",
+    "addAssigneesToAssignable", "removeAssigneesFromAssignable", "lockLockable",
+    "unlockLockable", "pinIssue", "unpinIssue", "addReaction", "removeReaction", "createLabel",
+    "updateLabel", "addSubIssue", "removeSubIssue", "reprioritizeSubIssue", "createLinkedBranch",
+    "createRef", "addStar", "removeStar", "createRepository",
+})  # fmt: skip
+GQL_SAYS = {
+    "mergePullRequest": API_MERGE,
+    "enablePullRequestAutoMerge": "turning on auto-merge for a PR through GitHub's API (`gh pr "
+    "merge --auto <its URL>` does it at once for one your tasks opened)",
+    "dismissPullRequestReview": "dismissing a review",
+    "deletePullRequestReview": "deleting a review",
+    "deleteIssue": "deleting an issue",
+    "deleteIssueComment": "deleting a comment",
+    "deletePullRequestReviewComment": "deleting a review comment",
+    "deleteRef": "deleting a branch or tag",
+    "updateRef": "moving a branch or tag",
+    "updateRefs": "moving branches or tags",
+    "createCommitOnBranch": "a commit on a branch through GitHub's API",
+    "updateRepository": "changing a repository's settings",
+    "archiveRepository": "archiving a repository",
+    "transferIssue": "moving an issue to another repository",
+}
+# A GraphQL document's parts, read once (mutation_fields): a block string, a string, a comment,
+# a spread, a name, any other character.
+GQL_TOKEN = re.compile(
+    r'"""(?:[^"\\]|\\.|"(?!""))*"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*|\.\.\.|[A-Za-z_]\w*|\S'
+)
+MOST_QUERY = 100_000
+
+
+def api_path(endpoint: str) -> str:
+    """A `gh api` endpoint's path (`repos/o/r/pulls`), past a host and a query."""
+    return API_HOST.sub("", endpoint.partition("?")[0].partition("#")[0]).strip("/")
+
+
+def api_fields(fields: list[str]) -> dict[str, str | None]:
+    """`gh api`'s fields by name (`names[]`'s as `names`); None for a value the floor can't read
+    (from a file, `@x`; a variable or a substitution)."""
+    found: dict[str, str | None] = {}
+    for given in fields:
+        key, _, value = given.partition("=")
+        key = key.partition("[")[0]
+        found[key] = None if value.startswith("@") or UNSETTLED.search(value) else value
+    return found
+
+
+def api_write_refusal(method: str, path: str, fields: list[str], body: bool) -> str | None:
+    """A `gh api` write by its endpoint: ordinary work (API_KINDS) runs, as its fields say
+    (api_kind_refusal); the rest waits for the owner's OK (API_SAYS, else said as it is)."""
+    for methods, pattern, kind in API_KINDS:
+        if method in methods and pattern.fullmatch(path):
+            return api_kind_refusal(kind, path, api_fields(fields), body)
+    for methods, pattern, said in API_SAYS:
+        if ("*" in methods or method in methods) and pattern.fullmatch(path):
+            return gated(said)
+    return gated(GH_API_WRITE.format(what=f"{method} {path or '/'}"))
+
+
+def api_kind_refusal(kind: str, path: str, fields: dict[str, str | None], body: bool) -> str | None:
+    """What an ordinary write's fields decide: an approval in a review, a merge, a repository's
+    visibility and settings, a commit to a default branch, a release where it may be public. A
+    body from a file (`--input`) says nothing the floor can read."""
+    repo = api_repo(path)
+    if kind == "review":
+        event = fields.get("event", "")
+        if body or event is None:
+            return gated(API_REVIEW_UNREAD)
+        return gated(APPROVING) if (event or "").upper() == "APPROVE" else None
+    if kind == "merge":
+        return gated(API_MERGE)
+    if kind == "repo-create":
+        visibility, private = fields.get("visibility", ""), fields.get("private", "")
+        if body or visibility is None or private is None:
+            return gated(UNSAID_REPO)
+        if visibility.lower() == "private" or (not visibility and private.lower() in TRUE_WORDS):
+            return None
+        return gated(INTERNAL_REPO if visibility.lower() == "internal" else PUBLIC_REPO)
+    if kind == "repo-edit":
+        if body:
+            return gated(REPO_SETTINGS.format(flags="from its body"))
+        for key in fields:
+            if key in {"private", "visibility"}:
+                return gated(VISIBILITY)
+            if key == "archived":
+                return gated("archiving a repository")
+            if key == "name":
+                return gated("renaming a repository")
+            if key == "default_branch" and not repo_is_own(repo):
+                return gated(DEFAULT_BRANCH)
+            if key not in REPO_API_FREE | {"default_branch"}:
+                return gated(REPO_SETTINGS.format(flags=key))
+        return None
+    if kind == "contents":
+        branch = fields.get("branch")
+        if not body and branch and branch not in DEFAULT_BRANCHES:
+            return None
+        return None if repo_is_own(repo) else gated(API_DEFAULT_COMMIT)
+    if kind == "release":
+        draft = fields.get("draft")
+        if not body and draft and draft.lower() in TRUE_WORDS:
+            return None
+        private = repo_private(repo)
+        return (
+            None if private else gated(PUBLIC_RELEASE if private is False else MAYBE_PUBLIC_RELEASE)
+        )
+    if kind == "sync":
+        return None if repo_is_own(repo) else gated(SYNCED)
+    return None
+
+
+def api_repo(path: str) -> str:
+    """The repository a REST path is about ("owner/repo", lowercase; `{owner}/{repo}` as gh
+    fills it in, the folder's); "" for none."""
+    parts = path.split("/")
+    if parts[:1] != ["repos"] or len(parts) < 3:
+        return ""
+    if parts[1] in {"{owner}", ":owner"} or parts[2] in {"{repo}", ":repo"}:
+        return here_repo()
+    return github_name(f"{parts[1]}/{parts[2]}")
+
+
+def graphql_refusal(fields: list[str], body: bool) -> str | None:
+    """`gh api graphql`: a query runs (one read plainly: no mutation, none read from a file or a
+    variable); a mutation of ordinary work too (GQL_FREE: not an approval, a private
+    repository); any other waits for the owner's OK; one the floor can't read is refused as it
+    is written."""
+    if body:
+        return GH_API_UNREAD
+    named = any(field.partition("=")[0] == "operationName" for field in fields)
+    query = None
+    for each in fields:  # (The query's variables can't make it a mutation.)
+        key, given, value = each.partition("=")
+        if not given or UNSETTLED.search(key):
+            return GH_API_UNREAD
+        if key == "query":
+            if value.startswith("@") or GH_QUERY_SUBSTITUTED.search(value):
+                return GH_API_UNREAD
+            query = value
+    if query is None:
+        return None  # (GitHub answers with an error: nothing written.)
+    found = mutation_fields(query)
+    if found is None:
+        return GH_API_UNREAD
+    if not found:
+        if UNSETTLED.search(query) and (named or not GH_QUERY_START.match(query)):
+            return GH_API_UNREAD  # ($name: a GraphQL variable, or the shell's.)
+        return None
+    if UNSETTLED.search(query):
+        return gated(GQL_VARIABLES)
+    for name in found:
+        if name in {"addPullRequestReview", "submitPullRequestReview"} and (
+            API_APPROVE.search(query) or any(each.partition("=")[2] == "APPROVE" for each in fields)
+        ):
+            return gated(APPROVING)
+        if name == "createRepository" and not re.search(r"\bvisibility\s*:\s*PRIVATE\b", query):
+            return gated(PUBLIC_REPO)
+        if name not in GQL_FREE:
+            return gated(
+                GQL_SAYS.get(name) or f"a GraphQL mutation the floor doesn't know ({name})"
+            )
+    return None
+
+
+def mutation_fields(query: str) -> list[str] | None:
+    """The fields a GraphQL document's mutations select at their top (an alias's field as its
+    own), read in one pass; [] for a document with no mutation; None for one that can't be read
+    (unbalanced, a fragment spread where a mutation's fields are, too long)."""
+    if len(query) > MOST_QUERY:
+        return None
+    fields: list[str] = []
+    depth = parens = 0
+    mutation = selecting = alias = directive = False
+    for found in GQL_TOKEN.finditer(query):
+        part = found.group()
+        if part[0] in '"#':
+            continue
+        if part in "()":
+            parens += 1 if part == "(" else -1
+            if parens < 0:
+                return None
+            continue
+        if parens:
+            continue
+        if part == "{":
+            selecting = selecting or (depth == 0 and mutation)
+            depth += 1
+            continue
+        if part == "}":
+            depth -= 1
+            if depth < 0:
+                return None
+            if depth == 0:
+                mutation = selecting = False
+            continue
+        if depth == 0:
+            mutation = mutation or part == "mutation"
+            continue
+        if depth != 1 or not selecting:
+            continue
+        if part == "...":
+            return None  # (A fragment's fields: not read here.)
+        if part == "@":
+            directive = True
+        elif part == ":":
+            alias = True
+        elif part[0].isalpha() or part[0] == "_":
+            if directive:
+                directive = False
+            elif alias and fields:
+                fields[-1], alias = part, False
+            else:
+                fields.append(part)
+    return fields if depth == 0 and parens == 0 else None
 
 
 def gh_inside(words: list[str], own: frozenset[str]) -> str | None:
@@ -6332,7 +6915,6 @@ GH_WRITES = {
                 "field-create", "field-delete"},
     "ssh-key": {"add", "delete"}, "gpg-key": {"add", "delete"}, "agent-task": {"create"},
 }  # fmt: skip
-GH_WRITE_SAID = "`gh {command}` may write to GitHub as the owner"
 # A git configuration key given with `-c` (`core.pager=…`).
 GIT_KEY = re.compile(r"[A-Za-z][\w-]*(?:\.[^=\s]+)+")
 # Options of git or gh that take the word after them (skipped to find their command).
@@ -6563,8 +7145,8 @@ def runs_at(rest: tuple[str, ...]) -> list[int]:
 
 def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str | None:
     """Why a program that may be git or gh (its name a variable's, or found on a PATH the line
-    makes that can't be read) may not run with these words: gh's command that writes
-    (GH_WRITES, or `api`'s), or git's push, a setting that runs a command (`-c`), or
+    makes that can't be read) may not run with these words: gh's command that writes and would
+    not run at once (GH_WRITES, or `api`'s), or git's push, a setting that runs a command (`-c`), or
     `config` that sets one; None for other words (`$P -m pip`, `$E --version`). `split`: the
     name may be several words: its next is any group's command that writes too. `named`: the
     program is a command's name (not a word of another's): a command word it can't read
@@ -6595,11 +7177,17 @@ def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str
     if command == "config":
         return git_config_sets(list(rest))
     if command == "api":
-        return gh_api_refusal(list(rest))
+        return MAYBE_TOOL if unlifted(lambda: gh_api_refusal(list(rest))) else None
     writes = GH_WRITES.get(command)
     following = next((word for word in rest if word[:1] != "-"), None)
     if writes and following in writes:
-        return GH_WRITE_SAID.format(command=f"{command} {following}")
+        # (gh's command that runs at once may run so; one that waits for the owner's OK, or never
+        # runs, is refused: its program may not be gh, and no OK is for a name not read.)
+        return (
+            MAYBE_TOOL
+            if unlifted(lambda: gh_command([command, *rest], OWN_BRANCHES.get()))
+            else None
+        )
     if split and any(command in group for group in GH_WRITES.values()):
         return MAYBE_TOOL
     return None
@@ -7138,57 +7726,124 @@ def floor_denial(
     servers: dict | None = None,
     folders: Iterable[str] = (),
     prs: Iterable[str] = (),
+    repos: Iterable[str] = (),
+    lifted: bool = False,
+    facts: dict[str, dict] | None = None,
 ) -> str | None:
-    """Why no worker may do this as the owner, whatever its mode (the floor above); None when
-    it may. `own`: the branches that are the worker's own (its checkouts'); `servers`: the MCP
-    servers of Settings (a GitHub one under another name is GitHub's too); `folders`: the
-    worker's own folders (its workspace, its checkouts but shared ones), where a branch it
-    made itself is its own too (branches_made); `prs`: the PRs its tasks opened ("owner/repo#n",
-    lowercase), which it may merge."""
+    """Why no worker may do this as the owner as it is, whatever its mode (the floor above);
+    None when it may. A Gated refusal waits for the owner's OK (Events makes its card); `lifted`:
+    they gave it for this very request. `own`: the branches that are the worker's own (its
+    checkouts'); `servers`: the MCP servers of Settings (a GitHub one under another name is
+    GitHub's too); `folders`: the worker's own folders (its workspace, its checkouts but shared
+    ones), where a branch it made itself is its own too (branches_made); `prs`: the PRs its
+    tasks opened ("owner/repo#n", lowercase), which it may merge; `repos`: the repositories they
+    created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted)."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
-    if kind == "mcp":
-        server = str(getattr(request, "server_name", "") or "")
-        if github_server(server, (servers or {}).get(server)) and not getattr(
-            request, "read_only", False
-        ):
-            tool = getattr(request, "tool_name", "") or "a tool"
-            return f"Denied: writing to GitHub as the owner ({tool}). {FLOOR_ROUTE}"
-        tool = str(getattr(request, "tool_name", "") or "")
-        # Slack's by its server, or by a tool that names Slack (on a server of the agent's own
-        # config, which Settings doesn't list).
-        slacks = slack_server(server, (servers or {}).get(server)) or SLACK_NAMED.search(tool)
-        if slacks and not getattr(request, "read_only", False):
-            return f"{SLACK_POST} ({tool or 'a tool'}). {SLACK_ROUTE}"
+    if kind not in {"mcp", "shell"}:
         return None
-    if kind != "shell":
-        return None
-    command = getattr(request, "full_command_text", "") or ""
-    opened = OWN_PRS.set(frozenset(label.lower() for label in prs))
+    command = (getattr(request, "full_command_text", "") or "") if kind == "shell" else ""
+    wanted: set[str] = set()
+    tokens = (
+        (OWN_PRS, OWN_PRS.set(frozenset(label.lower() for label in prs))),
+        (OWN_REPOS, OWN_REPOS.set(frozenset(repo.lower() for repo in repos))),
+        (FACTS, FACTS.set({name.lower(): found for name, found in (facts or {}).items()})),
+        (LIFTED, LIFTED.set(lifted)),
+        (WANTED, WANTED.set(wanted)),
+        (OWN_BRANCHES, OWN_BRANCHES.set(frozenset(own))),
+    )
     try:
+        if kind == "mcp":
+            return mcp_floor(request, servers)
         reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
+        if isinstance(reason, Gated) and not lifted:
+            # What else the line holds: one that never runs, an OK would not let run (no card).
+            LIFTED.set(True)
+            reason = (
+                floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders) or reason
+            )
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
     finally:
-        OWN_PRS.reset(opened)
-    if not reason:
-        return None
-    route = reason.startswith("`gh pr edit`") or reason in {
-        GH_API_WRITE,
-        DEFAULT_PUSH,
-        GH_FOREIGN_HEAD,
-    }
-    tail = FLOOR_ROUTE if route else FLOOR_ASK
-    if reason == APPROVING:
-        tail = FLOOR_APPROVE
-    elif reason == MERGE_ADMIN:
-        tail = FLOOR_MERGE_ADMIN
-    elif reason in {MERGE_UNNAMED, MERGE_UNREAD}:
-        tail = FLOOR_MERGE_NAME + merge_hint(command, prs)
-    elif reason.startswith(NOT_OPENED.split("{", 1)[0]):
-        tail = FLOOR_MERGE_CARD
-    return f"Denied: {reason}. {tail}"
+        for var, token in reversed(tokens):
+            var.reset(token)  # type: ignore[attr-defined]
+    return floor_said(reason, command, prs, wanted) if reason else None
+
+
+def floor_said(reason: str, command: str, prs: Iterable[str], wanted: Iterable[str]) -> str:
+    """What a worker is told of the floor's refusal: what waits for the owner's OK, and how (a
+    Gated text, its reason and the repositories it would be read by kept on it); what never
+    runs; what to write plainly."""
+    if isinstance(reason, Gated):
+        tail = FLOOR_WAIT.format(card="")
+        if reason.reason == DEFAULT_PUSH:
+            tail += f" {FLOOR_ROUTE}"
+        said = Gated(f"Denied: {reason}. {tail}")
+        said.reason, said.wanted = reason.reason, frozenset(wanted)
+        return said
+    if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS}:
+        return f"Denied: {reason}. {FLOOR_NEVER}"
+    if reason in {MERGE_UNNAMED, MERGE_UNREAD}:
+        return f"Denied: {reason}. {FLOOR_MERGE_NAME}{merge_hint(command, prs)}"
+    return f"Denied: {reason}. {FLOOR_PLAIN}"
+
+
+# GitHub's MCP server's tools (0.1.73), as the floor's tiers have their gh commands: those of
+# ordinary work run at once; a review that approves, a merge (its API may merge past the
+# branch's protection), a public repository, a commit to a default branch not the worker's own,
+# and any other write wait for the owner's OK.
+GITHUB_TOOLS_FREE = frozenset({
+    "create_pull_request", "update_pull_request", "add_issue_comment",
+    "add_comment_to_pending_review", "create_pending_pull_request_review",
+    "add_pull_request_review_comment_to_pending_review", "request_copilot_review",
+    "update_pull_request_branch", "add_reply_to_pull_request_comment", "create_issue",
+    "update_issue", "issue_write", "add_sub_issue", "remove_sub_issue", "reprioritize_sub_issue",
+    "sub_issue_write", "assign_copilot_to_issue", "fork_repository", "create_branch",
+    "run_workflow", "rerun_workflow_run", "rerun_failed_jobs", "cancel_workflow_run",
+    "create_and_submit_pull_request_review", "submit_pending_pull_request_review",
+    "pull_request_review_write", "create_repository", "push_files", "create_or_update_file",
+    "delete_file", "label_write",
+})  # fmt: skip
+
+
+def mcp_floor(request: Any, servers: dict | None) -> str | None:
+    """The floor on an MCP call: GitHub's writes by their tool (github_tool_refusal), Slack's
+    never (a card the owner sends instead)."""
+    server = str(getattr(request, "server_name", "") or "")
+    tool = str(getattr(request, "tool_name", "") or "")
+    read_only = getattr(request, "read_only", False)
+    if github_server(server, (servers or {}).get(server)) and not read_only:
+        args = getattr(request, "args", None)
+        reason = github_tool_refusal(tool or "a tool", args if isinstance(args, dict) else {})
+        return floor_said(reason, "", (), WANTED.get() or ()) if reason else None
+    # Slack's by its server, or by a tool that names Slack (on a server of the agent's own
+    # config, which Settings doesn't list).
+    slacks = slack_server(server, (servers or {}).get(server)) or SLACK_NAMED.search(tool)
+    if slacks and not read_only:
+        return f"{SLACK_POST} ({tool or 'a tool'}). {SLACK_ROUTE}"
+    return None
+
+
+def github_tool_refusal(tool: str, args: dict) -> str | None:
+    """A GitHub MCP tool's write, by its name and arguments (GITHUB_TOOLS_FREE)."""
+    said = f"`{tool}` of GitHub's MCP server"
+    if tool not in GITHUB_TOOLS_FREE:
+        if tool == "merge_pull_request":
+            return gated(f"{said}: {API_MERGE}")
+        return gated(f"{said}, a write the floor doesn't know: it may write to GitHub as the owner")
+    reviews = {"create_and_submit_pull_request_review", "submit_pending_pull_request_review",
+               "pull_request_review_write"}  # fmt: skip
+    if tool in reviews and str(args.get("event") or "").upper() == "APPROVE":
+        return gated(f"{said}: {APPROVING}")
+    if tool == "create_repository" and args.get("private") is not True:
+        return gated(f"{said}: {PUBLIC_REPO}")
+    if tool in {"push_files", "create_or_update_file", "delete_file"}:
+        branch = str(args.get("branch") or "")
+        repo = github_name(f"{args.get('owner') or ''}/{args.get('repo') or ''}")
+        if (not branch or branch in DEFAULT_BRANCHES) and not repo_is_own(repo):
+            return gated(f"{said}: {API_DEFAULT_COMMIT.replace(' (through gh api)', '')}")
+    return None
 
 
 # gh as another of the owner's accounts, as Chief of Staff's own instructions say
@@ -7535,82 +8190,15 @@ def floor_line(
     # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
     named = FLOOR_WORDS.search(command) or FLOOR_WORDS.search(squashed(command))
     if named and (reason := floor_shell(command, cwd, own, request)):
-        if reason in {FORCE_ELSEWHERE, REWRITE, GH_FOREIGN_HEAD} and folders:
-            made, pushed = branches_made(command, cwd, folders)
+        if reason in {FORCE_ELSEWHERE, REWRITE} and folders:
+            _, pushed = branches_made(command, cwd, folders)
             reason = floor_shell(command, cwd, own | pushed, request)
-            if reason == GH_FOREIGN_HEAD:  # (A PR: from a branch it made, or makes in the line.)
-                made |= branches_named(command)
-                reason = floor_shell(command, cwd, own | made | pushed, request)
         if reason:
             return reason
     for script in fed_scripts(command) or []:
         if reason := floor_line(script, cwd, own, request, depth + 1, folders):
             return reason
     return None
-
-
-def branches_named(command: str) -> frozenset[str]:
-    """The branches a line makes (`git checkout -b X`, `git switch -c X`, `git branch X`,
-    `git worktree add -b X`, a plain push's `HEAD:refs/heads/X`): not one made from the
-    remote's branch of the same name (`checkout -b X origin/X`, `--track`), which is that
-    branch's owner's."""
-    named: set[str] = set()
-    known: dict[str, str] = {}
-    try:
-        commands = line_commands(command)
-    except TooComplexError:
-        return frozenset()
-    for words, rest in commands:
-        if not rest:
-            known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
-            continue
-        if program_of(rest[0]) != "git":
-            continue
-        given = git_subcommand(list(rest[1:]))
-        if given[:1] == ["push"]:
-            for word in given[1:]:
-                source, colon, target = word.partition(":")
-                if colon and source and word[:1] != "+" and target.startswith("refs/heads/"):
-                    named.add(target.removeprefix("refs/heads/"))
-            continue
-        if "--track" in given or "-t" in given:
-            continue
-        positional = [w for w in given[1:] if w[:1] != "-"]
-        for at, word in enumerate(
-            given[1:] if given[:1] in (["checkout"], ["switch"], ["worktree"]) else [], 1
-        ):
-            name = branch_made(word, given[at + 1] if at + 1 < len(given) else "")
-            if name and name[:1] != "-":
-                after = positional[positional.index(name) + 1 :] if name in positional else []
-                if not from_its_remote(name, after[:1], known):
-                    named.add(name)  # (`$B` too: as a head, the same word.)
-        if (
-            given[:1] == ["branch"]
-            and len(given) > 1
-            and given[1][:1] != "-"
-            and not from_its_remote(given[1], given[2:3], known)
-        ):
-            named.add(given[1])
-    return frozenset(named | set(settled(list(named), known)))
-
-
-def branch_made(word: str, after: str) -> str:
-    """The branch an option of `git checkout`/`switch`/`worktree add` makes, given the word
-    after it: `-b X`, `-B X`, `-c X`, `-C X`, past switches (`-qb X`, `-fB X`), stuck
-    (`-bX`), `--orphan X`; "" for none."""
-    if word == "--orphan":
-        return after
-    made = BRANCH_MAKES.fullmatch(word)
-    return (made[2] or after) if made else ""
-
-
-def from_its_remote(name: str, start: list[str], known: dict[str, str]) -> bool:
-    """Whether a branch is made from a remote's branch of its own name (`origin/X` for X):
-    the remote's, with the line's known values for both (`$B`, `origin/$B`)."""
-    if not start:
-        return False
-    branch, base = settled([name, start[0]], known)
-    return base != branch and base.endswith("/" + branch)
 
 
 def branches_made(command: str, cwd: str, folders: Iterable[str]) -> tuple[frozenset, frozenset]:
@@ -7715,35 +8303,336 @@ def first_reflog(log: Path) -> str:
 
 
 def floor_needs_git(request: Any) -> bool:
-    """Whether the floor's check of this request may ask git (a push's branch, an alias): such a
-    check runs aside, never holding up the rest (Events.floor)."""
+    """Whether the floor's check of this request may ask git (a push's branch, an alias, the
+    repository gh works on there): such a check runs aside, never holding up the rest
+    (Events.floor)."""
     command = getattr(request, "full_command_text", "") or ""
-    if getattr(request, "kind", "") != "shell" or not re.search(r"\bgit\b", squashed(command)):
+    if getattr(request, "kind", "") != "shell":
         return False
-    return may_push(command) or may_alias(squashed(command))
+    unquoted = squashed(command)
+    if re.search(r"\bgh\b", unquoted):
+        return True
+    if not re.search(r"\bgit\b", unquoted):
+        return False
+    return may_push(command) or may_alias(unquoted)
+
+
+# A repository on GitHub as gh names one (`owner/repo`, `HOST/owner/repo`, its URL), and as a
+# git remote's URL does (github.com's only).
+GITHUB_NAMED_REPO = re.compile(
+    r"(?i)(?:(?:https?://)?(?:www\.)?github\.com/|[\w.-]+\.[\w.-]+/)?([\w.-]+)/([\w.-]+?)"
+    r"(?:\.git)?/?"
+)
+GITHUB_REMOTE = re.compile(
+    r"(?i)(?:(?:https?|git|ssh)://(?:[^@/\s]+@)?(?:www\.)?github\.com(?::\d+)?/|"
+    r"(?:[\w.-]+@)?github\.com:/?)([\w.-]+)/([\w.-]+?)(?:\.git)?/?"
+)
+# What of git's configuration says where a push goes on GitHub (remotes_of).
+REMOTE_SETTINGS = (
+    r"^(remote\..+\.(url|pushurl|gh-resolved)|url\..+\.(insteadof|pushinsteadof)"
+    r"|remote\.pushdefault|branch\..+\.(remote|pushremote))$"
+)
+# `gh repo create`'s options that take a value.
+REPO_CREATE_VALUED = frozenset({"-d", "--description", "-h", "--homepage", "-g", "--gitignore",
+                                "-l", "--license", "-p", "--template", "-r", "--remote", "-s",
+                                "--source", "-t", "--team"})  # fmt: skip
+# What may take a line's git to another folder or repository (line_remotes).
+LINE_MOVES = re.compile(r"\b(?:cd|pushd|popd|GIT_DIR|GIT_WORK_TREE)\b|\s-C\b|--git-dir|--work-tree")
+# What may take a line's gh to another repository than its folder's.
+FLOOR_MOVES = re.compile(r"\b(?:cd|pushd|popd|GH_REPO)\b")
+REMOTES: contextvars.ContextVar[dict[str, "Remotes | None"] | None] = contextvars.ContextVar(
+    "REMOTES", default=None
+)
+
+
+def github_name(text: str) -> str:
+    """A repository as gh names it ("owner/repo", lowercase), "" for none."""
+    found = (
+        GITHUB_NAMED_REPO.fullmatch(text.strip()) if text and not UNSETTLED.search(text) else None
+    )
+    return f"{found[1]}/{found[2]}".lower() if found else ""
+
+
+def remote_repo(url: str) -> str:
+    """The GitHub repository a git URL names ("owner/repo", lowercase), "" for another's."""
+    found = GITHUB_REMOTE.fullmatch(url.strip()) if url and not UNSETTLED.search(url) else None
+    return f"{found[1]}/{found[2]}".lower() if found else ""
+
+
+@dataclass
+class Remotes:
+    """Where a folder's remotes go, as git's configuration says (remotes_of): their URLs and
+    push URLs by name, the rewrites of URLs (`insteadOf`, `pushInsteadOf`: prefix and base), the
+    remote a bare push goes to (`remote.pushDefault`, the branches' remotes), and gh's choice."""
+
+    urls: dict[str, list[str]] = field(default_factory=dict)
+    pushurls: dict[str, list[str]] = field(default_factory=dict)
+    insteadof: list[tuple[str, str]] = field(default_factory=list)
+    pushinsteadof: list[tuple[str, str]] = field(default_factory=list)
+    pushdefault: str = ""
+    branch_remotes: set[str] = field(default_factory=set)
+    resolved: list[str] = field(default_factory=list)
+
+    def push_urls(self, name: str) -> list[str]:
+        """Where a push to this remote (or URL) goes, as git rewrites it."""
+        if name in self.pushurls:
+            return [rewritten(url, self.insteadof) for url in self.pushurls[name]]
+        urls = self.urls.get(name) or ([name] if "/" in name or ":" in name else [])
+        return [rewritten(url, self.pushinsteadof or self.insteadof) for url in urls]
+
+    def bare(self) -> set[str]:
+        """The remotes a push that names none may go to: the branches' own, remote.pushDefault,
+        else origin."""
+        return (self.branch_remotes | {self.pushdefault or "origin"}) if self.urls else set()
+
+
+def rewritten(url: str, rules: list[tuple[str, str]]) -> str:
+    """A URL as git rewrites it: the longest prefix a rule names, put in its base's place."""
+    best = max((rule for rule in rules if url.startswith(rule[0])), key=lambda r: len(r[0]),
+               default=None)  # fmt: skip
+    return best[1] + url[len(best[0]) :] if best else url
+
+
+def remotes_of(folder: str) -> "Remotes | None":
+    """Remotes of a folder's configuration, asked of git once a folder during a check; None
+    when git can't say."""
+    cache = REMOTES.get()
+    if cache is not None and folder in cache:
+        return cache[folder]
+    found = None
+    if folder and not UNSETTLED.search(folder):
+        found = git_output(
+            ["-C", folder, "config", "--null", "--get-regexp", REMOTE_SETTINGS], MOST_SETTINGS
+        )
+    seen: Remotes | None = None
+    if found is not None and (found[0] == 0 or (found[0] == 1 and not found[1])):
+        seen = Remotes()
+        for entry in found[1].split(b"\0")[:-1]:
+            key, _, value = entry.decode(errors="surrogateescape").partition("\n")
+            lower = key.lower()
+            if lower.startswith("remote.") and lower.endswith(".pushurl"):
+                seen.pushurls.setdefault(key[7:-8], []).append(value)
+            elif lower.startswith("remote.") and lower.endswith(".url"):
+                seen.urls.setdefault(key[7:-4], []).append(value)
+            elif lower.startswith("remote.") and lower.endswith(".gh-resolved"):
+                seen.resolved += [key[7:-12]] if value == "base" else []
+            elif lower == "remote.pushdefault":
+                seen.pushdefault = value
+            elif lower.startswith("url.") and lower.endswith(".pushinsteadof"):
+                seen.pushinsteadof.append((value, key[4:-14]))
+            elif lower.startswith("url.") and lower.endswith(".insteadof"):
+                seen.insteadof.append((value, key[4:-10]))
+            elif lower.startswith("branch."):
+                seen.branch_remotes.add(value)
+    if cache is not None:
+        cache[folder] = seen
+    return seen
+
+
+def line_remotes(command: str) -> dict[str, tuple[str, str]]:
+    """The remotes a line adds or points elsewhere in its own folder (`git remote add <name>
+    <url>`, `git remote set-url <name> <url>`, `gh repo create <owner/repo> --source . --remote
+    <name>`): by name, how ("add": only where there is none of that name yet; "set") and the URL
+    ("" for one changed in a way not read here). None read for a line that may work elsewhere
+    (`cd`, `-C`, `--git-dir`, GIT_DIR, another source folder): its pushes are judged as the
+    folder's configuration has them."""
+    if LINE_MOVES.search(command) or LINE_MOVES.search(squashed(command)):
+        return {}
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return {}
+    added: dict[str, tuple[str, str]] = {}
+
+    def put(name: str, how: str, url: str):
+        known = added.get(name)
+        added[name] = (how, url) if known is None or known == (how, url) else ("set", "")
+
+    for _, rest in commands:
+        if not rest:
+            continue
+        program = program_of(rest[0])
+        if program == "git":
+            given = git_subcommand(list(rest[1:]))
+            if given[:1] != ["remote"] or len(given) < 2:
+                continue
+            named = option_free(given[2:], {"-t", "-m", "--track", "--master"})
+            if given[1] in {"add", "set-url"} and len(named) >= 2 and "--delete" not in given:
+                put(named[0], "add" if given[1] == "add" else "set", named[1])
+            for name in named[:2] if given[1] not in {"add", "set-url"} else ():
+                put(name, "set", "")  # (Renamed, removed: not read here.)
+        elif program == "gh":
+            path, after = gh_path(list(rest[1:]))
+            words = [*leading_options(list(rest[1 : len(rest) - len(after)])), *after]
+            source = remote = ""
+            for at, word in enumerate(words):
+                name, given_value, value = word.partition("=")
+                value = value if given_value else (words[at + 1] if at + 1 < len(words) else "")
+                if name in {"-s", "--source"}:
+                    source = value
+                elif name in {"-r", "--remote"}:
+                    remote = value
+            if path[:2] in (["repo", "create"], ["repo", "new"]) and source:
+                named = option_free(words, REPO_CREATE_VALUED)
+                repo = github_name(named[0]) if named and "/" in named[0] else ""
+                if source.rstrip("/") not in {".", "./"}:
+                    repo = ""  # (Another folder's remote.)
+                put(remote or "origin", "add", f"https://github.com/{repo}.git" if repo else "")
+    return added
+
+
+# GitHub's API's endpoints that create a repository.
+CREATES_REPO = re.compile(r"\b(?:user|orgs/[\w.-]+)/repos\b")
+
+
+def created_names(command: str) -> list[tuple[str, str]]:
+    """The repositories a line's `gh repo create` (or GitHub's API's) names: (owner, name), in
+    lower case, the owner "" when it names none (the account's own)."""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return []
+    found: list[tuple[str, str]] = []
+    for _, rest in commands:
+        if not rest or program_of(rest[0]) != "gh":
+            continue
+        path, after = gh_path(list(rest[1:]))
+        words = [*leading_options(list(rest[1 : len(rest) - len(after)])), *after]
+        if path[:2] in (["repo", "create"], ["repo", "new"]):
+            named = option_free(words, REPO_CREATE_VALUED)
+            owner, _, name = named[0].rpartition("/") if named else ("", "", "")
+            if name and not UNSETTLED.search(named[0]):
+                found.append((owner.rpartition("/")[2].lower(), name.lower()))
+        elif path[:1] == ["api"] and CREATES_REPO.search(" ".join(after)):
+            given = api_fields([word for word in words if "=" in word and word[:1] != "-"])
+            if name := given.get("name"):
+                found.append(("", name.lower()))
+    return found
+
+
+def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
+    """The GitHub repository a push goes to ("owner/repo", lowercase), as its words and its
+    folder's configuration say (a remote the same line adds counts: `added`); "" when that can't
+    be told (one of several, a URL git may rewrite otherwise, another repository's folder)."""
+    if push.remote is None or push.redirected or push.alias or push.anonymous:
+        return ""
+    if UNSETTLED.search(push.remote) or UNSETTLED.search(push.folder or "$"):
+        return ""
+    seen = remotes_of(push.folder)
+    if seen is None:
+        return ""
+    names = {push.remote} if push.remote else seen.bare()
+    repos = set()
+    for name in names or {""}:
+        how, url = added.get(name, ("", ""))
+        if how == "set" or (how == "add" and name not in seen.urls):
+            urls = [rewritten(url, seen.pushinsteadof or seen.insteadof)] if url else []
+        else:
+            urls = seen.push_urls(name)  # (Added where one is already: git refuses the add.)
+        repos |= {remote_repo(url) for url in urls} or {""}
+    return repos.pop() if len(repos) == 1 else ""
+
+
+def here_repo() -> str:
+    """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it: the one
+    `gh repo set-default` chose, else upstream, github or origin, else its one remote; "" when
+    not known."""
+    folder = GH_HERE.get()
+    seen = remotes_of(folder) if folder else None
+    if seen is None:
+        return ""
+    for name in [*seen.resolved, "upstream", "github", "origin"]:
+        if name in seen.urls:
+            return remote_repo(seen.urls[name][0])
+    return remote_repo(next(iter(seen.urls.values()))[0]) if len(seen.urls) == 1 else ""
+
+
+def want(repo: str):
+    """A repository whose facts on GitHub the floor would read this line by (Events asks)."""
+    if repo and (wanted := WANTED.get()) is not None:
+        wanted.add(repo)
+
+
+def repo_is_own(repo: str) -> bool:
+    """Whether a repository is the worker's own: one its tasks created (OWN_REPOS), or a new one
+    whose only branches are its own (GitHub's word: FACTS, asked for when not known)."""
+    if not repo:
+        return False
+    if repo in OWN_REPOS.get():
+        return True
+    facts = (FACTS.get() or {}).get(repo)
+    if facts is None or facts.get("branches") is None:
+        want(repo)
+        return False
+    return repo_new(facts, OWN_BRANCHES.get())
+
+
+def repo_new(facts: dict, own: Iterable[str]) -> bool:
+    """Whether GitHub's word on a repository says it is new: none of its branches but the
+    worker's own (`own`), none at all for an empty one."""
+    branches = facts.get("branches")
+    if not isinstance(branches, list) or int(facts.get("count", len(branches))) > len(branches):
+        return False
+    return set(branches) <= set(own)
+
+
+def repo_private(repo: str) -> bool | None:
+    """Whether a repository is private (GitHub's word, or the record of one its tasks created:
+    FACTS); None when not known (asked for)."""
+    facts = (FACTS.get() or {}).get(repo) if repo else None
+    if facts is None or facts.get("private") is None:
+        want(repo)
+        return None
+    return bool(facts["private"])
+
+
+def default_push_refusal(command: str, cwd: str) -> str | None:
+    """A push that may update the default branch (pushes_default) of a repository the worker's
+    tasks created, or of a new one (repo_is_own), runs; any other waits for the owner's OK."""
+    if not pushes_default(command, cwd):
+        return None
+    if LIFTED.get():
+        return None
+    found = judged(command, cwd)
+    checked = checked_branches(found)
+    added = line_remotes(command)
+    repos = {push_repo(push, added) for push in found if default_hit(push, checked, command, cwd)}
+    owned = [repo_is_own(repo) for repo in repos]  # (Each asked of: GitHub's word on all.)
+    if repos and "" not in repos and all(owned):
+        return None
+    return gated(DEFAULT_PUSH)
 
 
 def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> str | None:
-    """The floor's reading of a command line (floor_denial)."""
+    """The floor's reading of a command line (floor_denial): what it refuses as it is, and what
+    waits for the owner's OK (Gated)."""
     if len(command) > MOST_LINE:
         return TOO_LONG
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
-    if GH_WORD.search(command) or GH_WORD.search(unquoted):
-        if approves(said):
-            return APPROVING
-        if found := GH_PR_SPEAKS.search(said):
-            return f"`gh pr {found.group(1)}` speaks as the owner on GitHub"
-        if found := GH_ISSUE_CHANGES.search(said):
-            return f"`gh issue {found.group(1)}` speaks as the owner on GitHub"
-        if gh_api_writes(said):
-            return GH_API_WRITE
-        if reason := merge_refusal(command, said):
-            return reason
-        if reason := gh_refusal(command, own):
-            return reason
-    if not re.search(r"\bgit\b", command) and not re.search(r"\bgit\b", unquoted):
-        return None
+    branches = OWN_BRANCHES.set(own)
+    here = GH_HERE.set("" if FLOOR_MOVES.search(unquoted) else cwd)
+    remotes = REMOTES.set({})
+    try:
+        if GH_WORD.search(command) or GH_WORD.search(unquoted):
+            if approves(said) and (reason := gated(APPROVING)):
+                return reason
+            if reason := merge_refusal(command, said):
+                return reason
+            if reason := gh_refusal(command, own):
+                return reason
+        if not re.search(r"\bgit\b", command) and not re.search(r"\bgit\b", unquoted):
+            return None
+        return floor_git(command, cwd, own, request, said)
+    finally:
+        REMOTES.reset(remotes)
+        GH_HERE.reset(here)
+        OWN_BRANCHES.reset(branches)
+
+
+def floor_git(command: str, cwd: str, own: frozenset[str], request: Any, said: str) -> str | None:
+    """The floor's reading of a line's git: what it can't read, a push to the default branch, a
+    force push or a deletion of a branch not the worker's own."""
     answers, settings, checked = ANSWERS.set({}), SETTINGS.set({}), CHECKED.set({})
     shell = SHELL.set(str(getattr(request, "shell", "") or ""))
     try:
@@ -7751,14 +8640,17 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
             return TOO_COMPLEX
         if fed_script(command, cwd):
             return FED_SCRIPT
-        if pushes_default(command, cwd):
-            return DEFAULT_PUSH
+        if reason := default_push_refusal(command, cwd):
+            return reason
         found = judged(command, cwd)
-        if forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found):
-            return FORCE_ELSEWHERE
+        forced = forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found)
+        if forced and (reason := gated(FORCE_ELSEWHERE)):
+            return reason
         rewrites, rewrite_said = (lambda push: push.rewrites), (lambda _: floor_rewrite(said))
-        if forced_elsewhere(command, cwd, own, rewrites, rewrite_said, found):
-            return REWRITE
+        if forced_elsewhere(command, cwd, own, rewrites, rewrite_said, found) and (
+            reason := gated(REWRITE)
+        ):
+            return reason
         if pushes_unknown(command, cwd):
             return UNREADABLE_PUSH
     finally:

@@ -2986,6 +2986,23 @@ class TaskActions:
         opened = json.loads(self.store.get(f"prs:{task_id}") or "[]")
         return {key.removeprefix("github:") for key in threads.pull_requests(" ".join(opened))}
 
+    def record_repo(self, task_id: str, repo: str, private: bool | None = None):
+        """A repository this task's worker created (`gh repo create`, GitHub's API), or the new
+        one its first pushes made its own (Events.floor): its worker's own, its default branch
+        too (policy.repo_is_own). Whether it is private, as it was created."""
+        known = json.loads(self.store.get(f"repos:{task_id}") or "{}")
+        known[repo.lower()] = known.get(repo.lower()) if private is None else private
+        self.store.set(f"repos:{task_id}", json.dumps(known))
+
+    def worker_repos(self, session_id: str) -> dict[str, bool | None]:
+        """The repositories a worker's tasks created ("owner/repo", lowercase), by record, and
+        whether each is private (None: not known)."""
+        found: dict[str, bool | None] = {}
+        for task in self.tasks.for_session(session_id):
+            for repo, private in json.loads(self.store.get(f"repos:{task['id']}") or "{}").items():
+                found[repo] = private if found.get(repo) is None else found[repo]
+        return found
+
     def worker_prs(self, session_id: str) -> set[str]:
         """The PRs a worker's tasks opened by record ("owner/repo#n", lowercase): the ones it
         may merge itself (policy.floor_denial), whatever GitHub says of their author (every
