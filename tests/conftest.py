@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import codex_schema
+import fake_gh
 import pytest
 from agent_paths import without_agents
 from copilot.tools import ToolInvocation
@@ -837,14 +838,52 @@ CODEX_COMMAND = shutil.which("codex") or "codex"
 
 
 @pytest.fixture(scope="session")
-def path_without_claude(tmp_path_factory) -> str:
-    """The PATH, each of its folders that has a `claude` or a `codex` mirrored without them."""
+def path_without_claude(tmp_path_factory, gh_stand_in) -> str:
+    """The PATH (the tests' gh first: gh_stand_in), each of its folders that has a `claude` or a
+    `codex` mirrored without them."""
     return without_agents(os.environ.get("PATH", ""), tmp_path_factory.mktemp("path"))
 
 
 @pytest.fixture(autouse=True)
 def owners_claude_hidden(monkeypatch, path_without_claude):
     monkeypatch.setenv("PATH", path_without_claude)
+
+
+# What chooses a GitHub sign-in for gh, an account's token or a folder of gh's settings: none of
+# the owner's is left for a gh a test finds some other way.
+GH_SIGN_IN = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+              "GH_CONFIG_DIR")  # fmt: skip
+
+
+@pytest.fixture(scope="session", autouse=True)
+def gh_stand_in(tmp_path_factory):
+    """The owner's own gh, signed in to their GitHub on their computer, never runs in a test
+    (0.1.72 QA R4-3: a full run ran it about 100 times, setting up apps with GitHub's real
+    source). For the whole run, between tests too and for what one left running, the tests' gh
+    is first on the PATH (tests/fake_gh.py, strict: as gh with no account signed in), and no
+    sign-in is in the environment. Its folder, and where it notes its runs."""
+    folder = tmp_path_factory.mktemp("gh")
+    log = folder / "runs.jsonl"
+    stand_in = fake_gh.install(folder / "bin", log, strict=True)
+    kept = {name: os.environ.pop(name) for name in GH_SIGN_IN if name in os.environ}
+    path = os.environ["PATH"]
+    os.environ["PATH"] = f"{stand_in}{os.pathsep}{path}"
+    yield stand_in, log
+    os.environ["PATH"] = path
+    os.environ.update(kept)
+
+
+@pytest.fixture(autouse=True)
+def owners_gh_never_run(gh_stand_in):
+    """A test that ran a gh command its stand-in refused (anything but whether an account is
+    signed in, and its token) fails: one that reads GitHub brings its own (the harness's
+    gh_replies, GitHubSource(gh_command=…), or a gh of its own first on the PATH)."""
+    _, log = gh_stand_in
+    start = log.stat().st_size if log.exists() else 0
+    yield
+    if refused := [run for run in fake_gh.runs(log, start) if run["how"] == "refused"]:
+        said = "; ".join(f"gh {shlex.join(run['words'])}" for run in refused)
+        pytest.fail(f"gh run in a test, refused by its stand-in (fake_gh): {said}", pytrace=False)
 
 
 # Where installers and version managers put agents (agentsetup.known_dirs: Homebrew's, nvm's,

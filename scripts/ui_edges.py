@@ -30,6 +30,7 @@ from playwright.async_api import async_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
+import fake_gh  # noqa: E402
 from agent_paths import found_only_on_the_path, without_agents  # noqa: E402
 from conftest import (  # noqa: E402
     FakeClient,
@@ -6419,6 +6420,13 @@ async def main():
         # and nothing is looked for where installers put agents (Homebrew's: this computer's own).
         os.environ["PATH"] = without_agents(os.environ["PATH"], Path(temporary) / "bin")
         found_only_on_the_path()
+        # Nor the owner's own gh, signed in to their GitHub: a stand-in first on the PATH answers
+        # every gh command as gh with no account signed in does, which is what these rounds were
+        # made with (their HOME is the tests' own), the reads of the PRs and follows they seed
+        # too. How often it ran, and for what, is said at the end.
+        gh_runs = Path(temporary) / "gh-runs.jsonl"
+        stand_in = fake_gh.install(Path(temporary) / "gh", gh_runs, strict=False)
+        os.environ["PATH"] = f"{stand_in}{os.pathsep}{os.environ['PATH']}"
         # Nor this machine's free disk space (low, it would be a card under Needs you): room
         # enough, but where the Storage round reads its own.
         from chiefofstaff import machine
@@ -6823,6 +6831,7 @@ async def main():
             await browser.close()
         server.should_exit = True
         await serving
+        print(fake_gh.summary(gh_runs), flush=True)
         if failures:
             raise AssertionError(f"browser errors: {failures}")
     print("UI EDGE CASES PASSED")

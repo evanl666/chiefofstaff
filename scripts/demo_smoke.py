@@ -22,6 +22,9 @@ from pathlib import Path
 from playwright.async_api import async_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+import fake_gh  # noqa: E402
+
 SHOTS = ROOT / "browser-shots"
 PORT = int(os.environ.get("DEMO_SMOKE_PORT", "8797"))
 # Where the owner's other Copilot sessions stand (the sidebar): on by default; "off" runs the
@@ -39,10 +42,14 @@ async def start() -> tuple[subprocess.Popen, str]:
     # Its data folder has a space in its path, as macOS's has ("Application Support").
     root = Path(tempfile.mkdtemp(prefix="cos-demo-"))
     data = root / "Application Support" / "data"
+    # The demo reads GitHub through a scripted one of its own; anything else that runs `gh` runs
+    # a stand-in first on its PATH, as gh with no account signed in: never the owner's own.
+    stand_in = fake_gh.install(root / "gh", root / "gh-runs.jsonl", strict=False)
     process = subprocess.Popen(
         [sys.executable, "-m", "chiefofstaff", "--demo", "--no-browser", "--port", str(PORT),
          "--data-dir", str(data)],
         cwd=ROOT,
+        env={**os.environ, "PATH": f"{stand_in}{os.pathsep}{os.environ['PATH']}"},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -463,6 +470,7 @@ async def run(scheme: str):
     finally:
         process.terminate()
         process.wait(timeout=30)
+        log(fake_gh.summary(process.root / "gh-runs.jsonl"))  # type: ignore[attr-defined]
         shutil.rmtree(process.root, ignore_errors=True)  # type: ignore[attr-defined]
 
 
