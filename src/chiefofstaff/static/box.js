@@ -194,6 +194,9 @@ export function moveChat(from, to) {
 const flying = new Set();
 // Sends this page could not keep in storage (full): here until settled.
 const unkept = new Map();
+// Of those, 0.1.70's (or 0.1.72's) cut-off sends there was no room to keep anew (migrate): still
+// in their old list, which the next start reads again.
+const oldOnly = new Set();
 export const flyingNow = (id) => flying.has(id);
 function sendRecords() {
   const found = new Map();
@@ -223,6 +226,7 @@ function drop(id) {
   write(HIDDEN + id, null);
   unkept.delete(id);
   images.delete(id);
+  if (oldOnly.delete(id)) forgetOld(id);
   // Its room free: an edit the browser could not keep may fit now. (Put back near a full
   // storage wrote the box while its record held the same words, then let the record go: the
   // words were in this page only until the next key, QA's HC4-2.)
@@ -401,9 +405,22 @@ export function migrate() {
       state: "unconfirmed", reason: "", page: "", at: Number(item.at) || Date.now(),
       earlier: home && !item.to && item.chat !== routerId(),
     };
-    if (!write(SEND + record.id, JSON.stringify(record))) all = false;
+    if (!write(SEND + record.id, JSON.stringify(record))) {
+      // No room to keep it anew: shown all the same, from this page (QA's HC4-5: nothing showed
+      // until there was room), and kept anew at a start with room.
+      all = false;
+      unkept.set(record.id, record);
+      oldOnly.add(record.id);
+    }
   }
   if (all) write(OLD_UNSENT, null);
+}
+// One of those settled or deleted here: out of the old list too, or the next start brings it back.
+function forgetOld(id) {
+  const list = parsed(read(OLD_UNSENT));
+  if (!Array.isArray(list)) return;
+  const rest = list.filter((item) => item?.id !== id);
+  if (rest.length < list.length) write(OLD_UNSENT, rest.length ? JSON.stringify(rest) : null);
 }
 export function start() {
   migrate();

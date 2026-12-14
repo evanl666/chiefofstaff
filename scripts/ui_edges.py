@@ -23073,6 +23073,86 @@ async def round_box_team_grew_near_full(runtime, browser, failures: list[str]):
         "under the new id")  # fmt: skip
 
 
+# Exactly `target` characters of room left (QA HC4's way): the fill let go of, the room there is
+# found, and filled but for `target`. Whether 64 fewer and 64 more fit.
+LEAVE_ROOM = """(target) => {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('fill.')) localStorage.removeItem(key);
+  }
+  const fits = (n) => {
+    try { localStorage.setItem('room.probe', 'x'.repeat(n)); return true; }
+    catch { return false; }
+    finally { localStorage.removeItem('room.probe'); }
+  };
+  let low = 0, high = 1 << 23;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (fits(mid)) low = mid;
+    else high = mid - 1;
+  }
+  const fill = low + 'room.probe'.length - 'fill.0'.length - target;
+  if (fill > 0) localStorage.setItem('fill.0', 'x'.repeat(fill));
+  return [fits(target - 64), fits(target + 64)];
+}"""
+# 0.1.72's own records, as it kept them: Home's words alone, and one send a reload cut off.
+OLD_RECORDS = """([router, draft, unsent, id]) => {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('cos.box.') || key.startsWith('cos.send.')) localStorage.removeItem(key);
+  }
+  localStorage.setItem('cos.draft.home', draft);
+  localStorage.setItem('cos.unsent', JSON.stringify([
+    { id, chat: router, text: unsent, to: null, images: 0, at: Date.now() - 60000 }]));
+}"""
+
+
+async def round_box_migration_near_full(runtime, browser, failures: list[str]):
+    """QA's HC4-5: 0.1.72's own records at 200,000 characters (its draft, cos.draft.home; a send a
+    reload cut off, in cos.unsent), with less room than one such record: 0.1.73's first start
+    couldn't keep the send anew, and showed nothing of it (it waited in cos.unsent for room). It
+    shows now, Not confirmed, kept in this page (and anew once there is room); Put back a copy
+    brings all of it back; deleted, it is gone for good, not back at the next start."""
+    router = runtime.store.get("router_id")
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    context, page, errors = await box_tab(browser, context)
+    box, lines = page.locator("#composer-input"), page.locator("#composer-items .composer-item")
+    draft = long_paste(200_000, first=210_000)
+    unsent = long_paste(200_000, first=220_000)
+    await page.evaluate(OLD_RECORDS, [router, draft, unsent, "c0ffee00" * 4])
+    room = await page.evaluate(LEAVE_ROOM, 100_000)
+    await reloaded(page)
+    await page.wait_for_timeout(1000)
+    seen = {
+        "room for 100,000": room,
+        "its draft": await box.input_value() == draft,
+        "its send": await lines.locator(".said").all_inner_texts(),
+    }
+    if seen["its send"]:
+        await box.fill("")
+        await put_back(page)
+        seen["put back a copy"] = await box.input_value() == unsent
+        await box.fill("")
+        await lines.get_by_role("button", name="Delete").click()
+        await expect(lines).to_have_count(0)
+        seen["0.1.72's list"] = await page.evaluate("() => localStorage.getItem('cos.unsent')")
+        await reloaded(page)
+        await page.wait_for_timeout(1000)
+        seen["after a reload"] = await lines.count()
+    want = {
+        "room for 100,000": [True, False],
+        "its draft": True,
+        "its send": [UNCONFIRMED],
+        "put back a copy": True,
+        "0.1.72's list": None,
+        "after a reload": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_STORAGE)
+    await context.close()
+    log("0.1.72's cut-off send at 200,000 characters with no room to keep it anew: Not confirmed "
+        "in the page, Put back a copy whole; deleted, gone for good")  # fmt: skip
+
+
 async def round_box_long_boxes(runtime, browser, failures: list[str]):
     """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
     (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
@@ -24038,6 +24118,7 @@ BOX_ROUNDS = (
     round_box_full_storage_views,
     round_box_put_back_near_full,
     round_box_team_grew_near_full,
+    round_box_migration_near_full,
     round_box_long_boxes,
     round_box_long_not_sent,
     round_box_lost_agent, round_box_migration,
