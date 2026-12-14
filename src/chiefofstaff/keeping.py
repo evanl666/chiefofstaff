@@ -22,6 +22,8 @@ from .control import (
     PREPARED,
     QUEUED,
     RUNNING,
+    TODAYS_ATTEMPTS,
+    today,
 )
 from .integrity import short_test
 from .steps import stamp
@@ -479,10 +481,12 @@ class Keeping:
             view["rank"] = 1
             return view
         stopped = json.loads(self.store.get(f"stopped:{target}") or "null")
-        # Why its last attempt couldn't run or didn't go out, or why it stopped trying, is said
-        # only while what it was for still holds as its PR was last read: not once CI passed on
-        # that commit, the PR moved past it or its threads were resolved (owner report 0.1.72:
-        # "Couldn't start preparing it…" on a PR whose CI had passed since).
+        held = json.loads(self.store.get(f"capped:{target}") or "null")
+        # Why its last attempt couldn't run or didn't go out, why it stopped trying, or that a new
+        # one waits for tomorrow, is said only while what it was for still holds as its PR was
+        # last read: not once CI passed on that commit, the PR moved past it or its threads were
+        # resolved (owner report 0.1.72: "Couldn't start preparing it…" on a PR whose CI had
+        # passed since).
         if step:
             view["step"] = self.step_view(step)
             view.update(self.step_words(step, label))
@@ -490,6 +494,11 @@ class Keeping:
             view["line"] = sentence(stopped["why"])  # Its status says Stopped.
             view["action"] = {"kind": "look", "label": "Look"}
             view["rank"] = 1
+        elif held and held_today(held, details):
+            what = "CI failing" if held["kind"] == "fix-ci" else "Review comments"
+            view["line"] = f"{what} on {label}; {held['why']}, it tries again tomorrow"
+            view["rank"] = 2
+            view["waits"] = True
         elif last and last["state"] == "refused" and still_current(last, details):
             view["line"] = f"Can't prepare fixes here: {last['why']}"
             view["refused"] = True
@@ -693,13 +702,23 @@ def still_current(step: dict, details: dict) -> bool:
 
 
 def as_step(kept: dict) -> dict:
-    """A stop kept for a PR (`stopped:`), as still_current reads an attempt: one kept without
-    its commit (before 0.1.73) says nothing otherwise, and holds."""
+    """A stop or a hold kept for a PR (`stopped:`, `capped:`), as still_current reads an attempt:
+    one kept without its commit (before 0.1.73) says nothing otherwise, and holds."""
     return {
         "kind": kept.get("kind") or "",
         "h0": kept.get("head") or "",
         "signal": kept.get("signal") or {},
     }
+
+
+def held_today(held: dict, details: dict) -> bool:
+    """A new attempt held only by the day's count (its PR had its attempts today), that day,
+    while what it was for still holds: it tries again tomorrow."""
+    return (
+        held.get("why") == TODAYS_ATTEMPTS
+        and held.get("day") == today()
+        and still_current(as_step(held), details)
+    )
 
 
 def rerun_words(step: dict, details: dict) -> str:

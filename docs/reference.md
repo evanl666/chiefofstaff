@@ -1591,9 +1591,11 @@ ready. While **Update and restart** waits for turns to end, no attempt starts.
 adds *Stop looking after this PR*, *Merge when ready*, *Accept this commit…* and *What it did*.
 Why an attempt couldn't start, couldn't run here or didn't go out, or why it stopped, shows only
 while what it was for still holds: not once CI passed on that commit, the PR moved past it, or its
-comments were resolved; *CI is running again* only while it runs. A task keeping several PRs shows
-the most pressing one with something to say. CI that passes is read at once, and so is a merge its
-worker makes with `gh pr merge`. Once the PR merges or closes, the row moves to *Recently finished*.
+comments were resolved; *CI is running again* only while it runs. A PR that had its 3 attempts today
+says so while CI fails (*CI failing on api#12; 3 attempts today, it tries again tomorrow.*). A task
+keeping several PRs shows the most pressing one with something to say. CI that passes is read at
+once, and so is a merge its worker makes with `gh pr merge`. Once the PR merges or closes, the row
+moves to *Recently finished*.
 
 **Sending.** Each part is checked again just before it goes: turned off, paused, *Stop looking
 after this PR*, or the PR changing hands withdraws what hasn't gone out yet, and nothing you

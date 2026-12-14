@@ -2025,3 +2025,38 @@ async def test_of_a_tasks_prs_its_card_shows_the_one_with_something_to_say(world
     kept = row(runtime, world)
     waits = "Merges when ready: waiting for an approval of this commit."
     assert (kept["target"], kept["line"]) == (other, waits), kept
+
+
+@pytest.mark.parametrize("before", ["pushed", "no progress"])
+async def test_an_attempt_held_for_the_day_is_said_while_ci_fails(world, before):
+    """A PR that had its 3 attempts today got none for a new failure, and its row said nothing
+    of it but what was done before. It says so while CI fails there, and that it tries again
+    tomorrow; not on another day, nor once CI passed. Where it would stop once it may try (its
+    last two attempts made no progress), it says it stopped, never that it tries again."""
+    runtime = await claimed(world)
+    control = runtime.shepherd.control
+    claim = control.claim(TARGET)
+    ends = ["published"] + ["published" if before == "pushed" else "nothing"] * 2
+    for index, state in enumerate(ends):  # Three attempts today, on commits before this one.
+        control.add_step(
+            TARGET, "fix-ci", "prepare", state=state, holder=claim["holder"],
+            generation=claim["generation"], task_id=world.task, h0=f"{index}" * 40,
+            fingerprint=f"f{index}", plan={"kind": "fix", "h1": f"{index + 1}" * 40},
+            started_at=now(), ended_at=now(),
+        )  # fmt: skip
+    await runtime.shepherd.read(TARGET)
+    assert len(control.steps(TARGET)) == 3, "no attempt for this failure"
+    if before == "no progress":
+        kept = row(runtime, world)
+        assert kept["line"] == "Two attempts in a row made no progress.", kept
+        assert not runtime.store.get(f"capped:{TARGET}")
+        return
+    held = "CI failing on api#12; 3 attempts today, it tries again tomorrow."
+    assert row(runtime, world)["line"] == held
+    kept = json.loads(runtime.store.get(f"capped:{TARGET}"))
+    runtime.store.set(f"capped:{TARGET}", json.dumps({**kept, "day": "2026-01-01"}))
+    assert row(runtime, world)["line"] == "Pushed a fix for the failing CI (3333333)."
+    runtime.store.set(f"capped:{TARGET}", json.dumps(kept))
+    passes(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    assert row(runtime, world)["line"] == "Pushed a fix for the failing CI (3333333)."

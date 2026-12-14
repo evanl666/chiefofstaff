@@ -62,6 +62,7 @@ from .control import (
     QUEUED,
     RUNNING,
     STEPPING,
+    TODAYS_ATTEMPTS,
     Control,
     today,
 )
@@ -1290,14 +1291,21 @@ class Shepherd(Keeping, Steps):
             said = [ask["last"] for ask in asks]
         if why := self.control.cap_reached(target, kind, print_, head, threads_asked,
                                            clicked=clicked, said=said):  # fmt: skip
+            if why == TODAYS_ATTEMPTS and self.loop_stop(target, kind, print_, signal):
+                # Held for today, it would stop once it may try: stopped now, so that its row
+                # never says it tries again tomorrow when it won't.
+                return None
             logger.info("No attempt on %s (%s): %s.", target, kind, why)
-            self.store.set(f"capped:{target}", json.dumps({"kind": kind, "why": why, "head": head}))
+            # Kept with the day and what it was for: its row says it, while that holds.
+            held = {"kind": kind, "why": why, "day": today(), **signal_kept(signal)}
+            self.store.set(f"capped:{target}", json.dumps(held))
             self.runtime.task_actions.publish(task)
             return None
         if self.loop_stop(target, kind, print_, signal):
             return None
         if open_step and open_step["state"] in {QUEUED, PREPARED}:
             self.stale_plans(target, "A newer signal came.")
+        self.store.delete(f"capped:{target}")  # An attempt for it: none is held now.
         return self.control.add_step(
             target, kind, level, session_id=task["session_id"], task_id=task["id"],
             holder=claim["holder"], generation=claim["generation"],
@@ -1375,6 +1383,7 @@ class Shepherd(Keeping, Steps):
         }
         if not plan["runs"]:
             return None
+        self.store.delete(f"capped:{target}")
         step = self.control.add_step(
             target, "fix-ci", "prepare", state=PREPARED, session_id=task["session_id"],
             task_id=task["id"], holder=claim["holder"], generation=claim["generation"],
@@ -1389,8 +1398,8 @@ class Shepherd(Keeping, Steps):
 
 
 def signal_kept(signal: dict) -> dict:
-    """What a signal was, kept with what was decided of it (a stop): its commit, and its checks
-    or the threads it asks of (not its news, nor what was said there)."""
+    """What a signal was, kept with what was decided of it (a stop, a hold): its commit, and its
+    checks or the threads it asks of (not its news, nor what was said there)."""
     return {
         "head": signal.get("head") or "",
         "signal": {

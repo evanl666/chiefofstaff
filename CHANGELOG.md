@@ -42,7 +42,8 @@
   worker made only at its next look at the PR, minutes later. Why an attempt couldn't start,
   couldn't run here or didn't go out, or why Chief of Staff stopped trying, now shows only while
   what it was for still holds: not once CI passes on that commit, the PR moves past it, or the
-  review comments it answered are resolved; *CI is running again* only while it runs. A task keeping
+  review comments it answered are resolved; *CI is running again* only while it runs. A PR that had
+  its 3 attempts today says so while its CI fails, and that it tries again tomorrow; a task keeping
   several PRs shows one with something to say. CI that passes on a PR Chief of Staff keeps moving is
   read at once, and so is a PR a worker merges itself with `gh pr merge`, in its task or in a chat:
   its card says it's merged, or, when GitHub only queued the merge (`--auto`, a merge queue), how it

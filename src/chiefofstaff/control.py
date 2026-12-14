@@ -92,6 +92,8 @@ IDLE, STEPPING, HANDING, PAUSED, CLAIM_ENDED = "idle", "stepping", "handing-over
 PER_DAY = 3
 PER_FINGERPRINT = 1
 PER_THREAD = 2
+# Why an attempt waits for tomorrow, and for nothing else (cap_reached): its PR's row says so.
+TODAYS_ATTEMPTS = f"{PER_DAY} attempts today"
 
 
 def today(moment: float | None = None) -> str:
@@ -519,12 +521,13 @@ class Control:
         at Suggest, is not a fix); two per review thread; none for review comments (`said`,
         each thread's last) that a plan the owner decided on had already, unless they click. An
         attempt stopped for the owner's work (`again` in its evidence) counts for the day only,
-        and not at all if no model call of it was reported yet ("unstarted")."""
+        and not at all if no model call of it was reported yet ("unstarted"). The day's count
+        is the reason only when nothing else holds it (TODAYS_ATTEMPTS: it tries again
+        tomorrow)."""
         tried = [step for step in self.steps(target) if step["started_at"] and step["kind"] == kind]
         # One stopped for the owner's work before its first model call never ran: no attempt.
         tried = [step for step in tried if (step["evidence"] or {}).get("again") != "unstarted"]
-        if sum(1 for step in tried if step["day"] == today()) >= PER_DAY:
-            return f"{PER_DAY} attempts today"
+        day = sum(1 for step in tried if step["day"] == today())
         # One stopped for the owner's work tried no fix and no round: the day's count only.
         tried = [step for step in tried if not (step["evidence"] or {}).get("again")]
         if (
@@ -558,7 +561,7 @@ class Control:
             }
             if asked <= decided:
                 return "you decided on these comments already"
-        return ""
+        return TODAYS_ATTEMPTS if day >= PER_DAY else ""
 
     # The journal: what Chief of Staff publishes, each operation with a stable id, written
     # before it is sent.
