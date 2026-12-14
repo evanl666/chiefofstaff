@@ -24,6 +24,7 @@ from .control import (
     RUNNING,
 )
 from .integrity import short_test
+from .steps import stamp
 
 if TYPE_CHECKING:
     from .shepherd import Shepherd
@@ -492,7 +493,7 @@ class Keeping:
             view["refused"] = True
             view["rank"] = 2
         elif last and last["state"] in {"published", "partly"} and last["kind"] != "merge":
-            view["line"] = self.published_words(last)
+            view["line"] = self.published_words(last, details)
             view["rank"] = 3
             if last["state"] == "partly":
                 view["action"] = {"kind": "look", "label": "Look"}
@@ -583,10 +584,12 @@ class Keeping:
         return {"line": line, "rank": 0,
                 "action": {"kind": "review", "label": words, "step": step["id"]}}  # fmt: skip
 
-    def published_words(self: Shepherd, step: dict) -> str:  # type: ignore[misc]
+    def published_words(self: Shepherd, step: dict, details: dict) -> str:  # type: ignore[misc]
         plan = step["plan"] or {}
         if plan.get("kind") == "rerun":
-            return "CI is running again"
+            if step["state"] == "partly":
+                return "CI ran again in part"  # Not all of it went out: Look says what did.
+            return rerun_words(step, details)
         if plan.get("h1") and not plan.get("pushed"):
             part = " (partly published)" if step["state"] == "partly" else ""
             what = "the failing CI" if step["kind"] == "fix-ci" else "the review"
@@ -685,6 +688,28 @@ def still_current(step: dict, details: dict) -> bool:
         resolved = {thread["id"] for thread in details["threads"] if thread["resolved"]}
         return any(ask["thread"] not in resolved for ask in signal["threads"])
     return True
+
+
+def rerun_words(step: dict, details: dict) -> str:
+    """A rerun of CI it sent, as its PR was last read: running until each check it ran again
+    ended after it went out (GitHub shows the run before until then), then that it failed again;
+    nothing once it passed, or once the PR moved past that commit (owner report 0.1.72: "CI is
+    running again" stayed after that CI ended)."""
+    from .shepherd import failing
+
+    if details.get("head") and details["head"] != step["h0"]:
+        return ""
+    names = set((step["plan"] or {}).get("checks") or [])
+    ran = [check for check in details.get("checks") or [] if check["name"] in names]
+    failed = {check["name"] for check in failing(details)} & names
+    went = stamp(step["ended_at"])
+    if not ran or any(
+        check.get("status") != "COMPLETED"
+        or (check["name"] in failed and stamp(check.get("completed_at") or "") <= went)
+        for check in ran
+    ):
+        return "CI is running again"
+    return "CI failed again after it was run again" if failed else ""
 
 
 def claim_over(claim: dict) -> str:

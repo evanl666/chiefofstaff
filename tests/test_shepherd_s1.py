@@ -1915,3 +1915,63 @@ def test_the_prs_a_merge_names(line, named):
     from chiefofstaff.events import merge_refs
 
     assert merge_refs(line) == named
+
+
+@pytest.mark.parametrize("then", ["passed", "failed again"])
+async def test_ci_running_again_is_said_only_while_it_runs(world, then):
+    """A rerun of CI it sent (its runner was lost) went on saying "CI is running again" after
+    that CI had finished, until another attempt. Said while it runs, and while GitHub still
+    shows the run before it; once it ended: nothing when it passed, and that it failed again
+    when it did (no second rerun on that commit)."""
+    from chiefofstaff.sources.github import github_time
+
+    runtime = await world.start()
+    world.github.log = "The runner has received a shutdown signal.\n"
+    await runtime.shepherd.tick()
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert step["plan"]["kind"] == "rerun", step
+    await approve(runtime.shepherd, step["id"], {})
+    await settle(runtime)
+    assert row(runtime, world)["line"] == "CI is running again."
+    check = world.github.default_checks[0]
+    world.github.checks[world.h0] = [{**check, "status": "IN_PROGRESS", "conclusion": ""}]
+    await runtime.shepherd.read(TARGET)
+    assert row(runtime, world)["line"] == "CI is running again."
+    conclusion = "SUCCESS" if then == "passed" else "FAILURE"
+    ended = github_time(time.time() + 60)
+    world.github.checks[world.h0] = [{**check, "conclusion": conclusion, "completed_at": ended}]
+    await runtime.shepherd.read(TARGET)
+    assert len(runtime.shepherd.control.steps(TARGET)) == 1
+    said = "" if then == "passed" else "CI failed again after it was run again."
+    assert row(runtime, world)["line"] == said
+
+
+async def test_a_rerun_only_part_of_which_went_out_says_so(world):
+    """One of the rerun's runs couldn't be run again: what went out is said, in the past, not a
+    run it can't tell is still going on."""
+    runtime = await world.start()
+    world.github.log = "The runner has received a shutdown signal.\n"
+    world.github.failed_runs.append({**world.github.failed_runs[0], "id": 502})
+    real = runtime.github.raw
+
+    async def gh(*arguments, payload=None, token=""):
+        said = " ".join(arguments)
+        if said.startswith("run rerun 502"):
+            raise RuntimeError("GitHub request failed: HTTP 403: this run cannot be rerun")
+        if said.startswith(f"api repos/{REPO}/actions/runs/502"):
+            return json.dumps({"run_attempt": 1})  # Not run again.
+        return await real(*arguments, payload=payload, token=token)
+
+    runtime.github.raw = gh
+    await runtime.shepherd.tick()
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    await approve(runtime.shepherd, step["id"], {})
+    await settle(runtime)
+    assert runtime.shepherd.control.step(step["id"])["state"] == "partly"
+    kept = row(runtime, world)
+    look = {"kind": "look", "label": "Look"}
+    assert (kept["line"], kept["action"]) == ("CI ran again in part.", look), kept

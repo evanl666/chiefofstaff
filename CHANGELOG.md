@@ -41,10 +41,11 @@
   couldn't start after that CI had passed when run again, and learned of a merge the task's own
   worker made only at its next look at the PR, minutes later. Why an attempt couldn't start,
   couldn't run here or didn't go out now shows only while what it was for still holds: not once CI
-  passes on that commit, the PR moves past it, or the review comments it answered are resolved.
-  CI that passes on a PR Chief of Staff keeps moving is read at once, and so is a PR a worker
-  merges itself with `gh pr merge`, in its task or in a chat: its card says it's merged, or, when
-  GitHub only queued the merge (`--auto`, a merge queue), how it stands.
+  passes on that commit, the PR moves past it, or the review comments it answered are resolved;
+  *CI is running again* only while it runs. CI that passes on a PR Chief of Staff keeps moving is
+  read at once, and so is a PR a worker merges itself with `gh pr merge`, in its task or in a chat:
+  its card says it's merged, or, when GitHub only queued the merge (`--auto`, a merge queue), how it
+  stands.
 - **What you opened stays open.** A long result, news or update you opened with Show more on a
   task's card folded again by itself, back at its start: within a minute on a card that follows
   a PR or whose worker was at work, and at any change of its worker or its task. It now stays

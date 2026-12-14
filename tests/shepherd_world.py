@@ -151,6 +151,7 @@ class FakeGitHub:
                     "databaseId": check.get("id"),
                     "isRequired": check.get("required", True),
                     "checkSuite": {"workflowRun": {"databaseId": check.get("run")}},
+                    "completedAt": check.get("completed_at"),
                 }
             )
         return {
