@@ -23153,6 +23153,128 @@ async def round_box_migration_near_full(runtime, browser, failures: list[str]):
         "in the page, Put back a copy whole; deleted, gone for good")  # fmt: skip
 
 
+# To the brim: FILL_STORAGE leaves up to about 20 characters, which keys of one character (from
+# the private use area) with no value take, one each.
+FILL_BRIM = """() => {
+  let taken = 0;
+  for (; taken < 64; taken += 1) {
+    try { localStorage.setItem(String.fromCharCode(0xe000 + taken), ''); } catch { break; }
+  }
+  return taken;
+}"""
+FREE_BRIM = """() => Object.keys(localStorage)
+  .filter((key) => key.length === 1 && key.charCodeAt(0) >= 0xe000 && key.charCodeAt(0) < 0xe040)
+  .forEach((key) => localStorage.removeItem(key))"""
+
+
+async def round_full_storage_choices(runtime, browser, failures: list[str]):
+    """QA's PE-1 (as old as these choices; a few 200,000-character boxes make a full storage near
+    now): with this browser's storage full, each choice the page keeps for next time threw as it
+    kept it, and some went undone. Settings stayed on its tab, Home's "Not now" left its card
+    and a worker map's fold stayed as it was; each fold, the panel's width and the conversation's
+    width raised a page error. Each is done now, and holds while the page is open; only keeping
+    it for next time is left out."""
+    import teams_scene
+
+    await box_team(runtime, "Box: choices with a full storage", ["FS API", "FS UI"])
+    # A worker waiting on another's task: a map at the top of its chat.
+    _, first = await teams_scene.spawned(runtime, "FS map: the endpoints")
+    waiting, _ = await teams_scene.spawned(runtime, "FS map: the pages", after=[first])
+    before = runtime.store.settings()
+    runtime.store.save_settings(before.model_copy(update={"projects": [], "code_folder": ""}))
+    await others_setting(runtime, True)
+    runtime.publish_state()
+    try:
+        context, page, errors = await box_tab(browser)
+        setup = page.locator("#home-setup")
+        await expect(setup).to_be_visible(timeout=15000)
+        # (Each fold kept as it was first drawn: folded for the first time, a new key.)
+        await page.evaluate("""() => ['tasks-recent', 'tasks-teams', 'external']
+          .forEach((part) => localStorage.removeItem(`cos.section.${part}`))""")
+        await page.evaluate(FILL_STORAGE)
+        await page.evaluate(FILL_BRIM)
+        seen = {}
+        await setup.get_by_role("button", name="Not now").click()
+        await page.wait_for_timeout(300)
+        seen["Not now"] = await setup.count()
+        for part in ("tasks-recent", "tasks-teams", "external"):
+            node = page.locator(f"#{part}")
+            was = await node.get_attribute("open")
+            await node.locator(":scope > summary").click()
+            await page.wait_for_timeout(200)
+            seen[f"{part} folded"] = await node.get_attribute("open") != was
+        panel, handle = page.locator("#panel"), page.locator("#panel-resizer")
+        width = (await panel.bounding_box())["width"]
+        await handle.focus()
+        await page.keyboard.press("ArrowLeft")
+        await page.wait_for_timeout(200)
+        wider = (await panel.bounding_box())["width"]
+        seen["panel wider, said"] = (wider > width, await handle.get_attribute("aria-valuenow"))
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await expect(dialog).to_be_visible()
+        tabs = []
+        for name in ("you", "connections"):
+            tab = dialog.locator(f"#settings-tabs [data-tab={name}]")
+            await tab.click()
+            await page.wait_for_timeout(200)
+            tabs.append(await tab.get_attribute("aria-selected"))
+        seen["Settings' tabs"] = tabs
+        await page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
+        # Held in this page: drawn again, Home has no card; opened again, Settings is where it was.
+        runtime.publish_state()
+        await page.wait_for_timeout(500)
+        seen["Not now, drawn again"] = await setup.count()
+        await page.locator("#settings-button").click()
+        await expect(dialog).to_be_visible()
+        seen["Settings again"] = await dialog.locator(
+            "#settings-tabs [data-tab=connections]"
+        ).get_attribute("aria-selected")
+        await page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
+        await to_chat(page, waiting, "FS map: the pages")
+        toggle = page.locator("#worker-map .wmap-toggle")
+        expanded = await toggle.get_attribute("aria-expanded")
+        await toggle.click()
+        await page.wait_for_timeout(300)
+        seen["worker map folded"] = await toggle.get_attribute("aria-expanded") != expanded
+        runtime.publish_state()
+        await page.wait_for_timeout(500)
+        seen["worker map, drawn again"] = await toggle.get_attribute("aria-expanded") != expanded
+        await page.locator("#session-more-button").click()
+        await page.locator("#conversation-width").select_option("wide")
+        seen["conversation width"] = await page.locator("#conversation").get_attribute("data-width")
+        await page.keyboard.press("Escape")
+        seen["errors"] = errors
+        want = {
+            "Not now": 0,
+            "tasks-recent folded": True,
+            "tasks-teams folded": True,
+            "external folded": True,
+            "panel wider, said": (True, str(round(wider))),
+            "Settings' tabs": ["true", "true"],
+            "Not now, drawn again": 0,
+            "Settings again": "true",
+            "worker map folded": True,
+            "worker map, drawn again": True,
+            "conversation width": "wide",
+            "errors": [],
+        }
+        assert seen == want, unlike(seen, want)
+        await page.evaluate(FREE_BRIM)
+        await page.evaluate(FREE_STORAGE)
+        await context.close()
+    finally:
+        runtime.store.save_settings(runtime.store.settings().model_copy(
+            update={"projects": before.projects, "code_folder": before.code_folder}
+        ))  # fmt: skip
+        await others_setting(runtime, before.other_sessions)
+        runtime.publish_state()
+    log("storage full: Not now, the folds, the panel's and the conversation's width, Settings' "
+        "tabs and a worker map's fold each done, only not kept for next time")  # fmt: skip
+
+
 async def round_box_long_boxes(runtime, browser, failures: list[str]):
     """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
     (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
@@ -24119,6 +24241,7 @@ BOX_ROUNDS = (
     round_box_put_back_near_full,
     round_box_team_grew_near_full,
     round_box_migration_near_full,
+    round_full_storage_choices,
     round_box_long_boxes,
     round_box_long_not_sent,
     round_box_lost_agent, round_box_migration,

@@ -1,7 +1,7 @@
 // The settings and usage dialogs.
 
 import { autopilot, autopilotRun, showRecord, untilWords } from "./autopilot.js";
-import { $, api, el, submits, toast } from "./dom.js";
+import { $, api, choiceOf, el, keepChoice, submits, toast } from "./dom.js";
 import { lines, plural, since } from "./text.js";
 import { resetTime } from "./board.js";
 import { closedWorkers, followOthers, HOME, loadState, readNow, readOlder, sessions, state } from "./state.js";
@@ -40,7 +40,7 @@ export function showSettingsTab(name, { focus = false } = {}) {
   const place = settingsPlace(name);
   const tabs = [...document.querySelectorAll("#settings-pane > .tab")];
   const shown = tabs.find((section) => section.dataset.tab === place.tab) || tabs[0];
-  localStorage.setItem(TAB, shown.dataset.tab);
+  keepChoice(TAB, shown.dataset.tab);
   for (const section of tabs) section.hidden = section !== shown;
   for (const button of document.querySelectorAll("#settings-tabs [role=tab]")) {
     const on = button.dataset.tab === shown.dataset.tab;
@@ -100,7 +100,7 @@ export function openSettings(where = "") {
     settingsError(`Part of Settings could not be shown: ${error.message}`);
   }
   tabsOrientation();
-  showSettingsTab(where || localStorage.getItem(TAB) || "general", { focus: true });
+  showSettingsTab(where || choiceOf(TAB) || "general", { focus: true });
   // The owner's share links, at the end of You: nothing is drawn without one.
   renderSharedLinks();
   // Feedback, the owner's words and checks come in all the time; what was learned is read fresh

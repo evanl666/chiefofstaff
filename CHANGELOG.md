@@ -16,7 +16,7 @@
   closed since you picked it shows *closed*, and Enter refuses; the API now refuses Home's message
   to a closed worker too. A shared card with a worker picked, or a share link with any pick, is
   refused at Enter instead of the pick being dropped. With the browser's storage full, what you
-  write stays in the page, and the page says so.
+  write stays in the page, the page says so, and everything else on it still works.
 - **Claude's sign-in warning goes once Claude works again.** After a Claude turn failed for its
   key, its sign-in or its billing, Settings said so until Chief of Staff restarted, even after
   you signed in again. The warning now goes when a later Claude turn goes through, when you sign

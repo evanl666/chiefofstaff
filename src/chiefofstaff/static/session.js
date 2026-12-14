@@ -1,7 +1,7 @@
 // The main pane: Home or one session, with its header, model settings and timeline.
 
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
-import { $, api, blobLive, blobUrl, el, freshButton, toast, whenNearScreen } from "./dom.js";
+import { $, api, blobLive, blobUrl, el, freshButton, keepChoice, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
 import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
@@ -543,11 +543,7 @@ export function setLayout(home) {
 // off (a few boxes of 200,000 characters fill it), the page threw here and neither the chat nor
 // its box showed; what the owner then typed went into no box. A reload shows the chat last kept.
 export function keepSelected(sessionId) {
-  try {
-    localStorage.setItem("cos.selected", sessionId);
-  } catch {
-    // (box.js says it of what the owner writes.)
-  }
+  keepChoice("cos.selected", sessionId);
 }
 // `task`: the conversation opens at that task's latest report (or what it was given), not at
 // its end: the worker may have gone on to other work since. `instead`: see noteView.

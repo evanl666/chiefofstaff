@@ -5,7 +5,7 @@
 // card per held question; a team's page is teampage.js; never the sidebar, which lists workers
 // only. A worker's face (avatar) is one character in its color, the same everywhere.
 
-import { api, el, reconcile, toast } from "./dom.js";
+import { api, choiceOf, el, keepChoice, reconcile, toast } from "./dom.js";
 import { firstLine } from "./text.js";
 import { byId, closedWorkers, keepOverRead, loadState, state } from "./state.js";
 import { select } from "./session.js";
@@ -351,7 +351,7 @@ export function teamsSection(items, editing) {
   if (!shown.length && !count) return null;
   let node = document.getElementById("tasks-teams");
   if (!node) {
-    const saved = localStorage.getItem("cos.section.tasks-teams");
+    const saved = choiceOf("cos.section.tasks-teams");
     node = el(
       "details",
       { id: "tasks-teams", class: "panel-section area", open: saved !== "0" },
@@ -359,7 +359,7 @@ export function teamsSection(items, editing) {
       el("div", { class: "items" }),
       el("details", { class: "past-teams" }, el("summary")),
     );
-    node.addEventListener("toggle", (event) => event.target === node && localStorage.setItem("cos.section.tasks-teams", node.open ? "1" : "0"));
+    node.addEventListener("toggle", (event) => event.target === node && keepChoice("cos.section.tasks-teams", node.open ? "1" : "0"));
     const fold = node.querySelector(".past-teams");
     fold.addEventListener("toggle", (event) => {
       event.stopPropagation();

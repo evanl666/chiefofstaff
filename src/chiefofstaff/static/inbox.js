@@ -1,7 +1,7 @@
 // Home: the conversation with the Router, and beside it what needs the owner and every task.
 
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
-import { $, api, checkTip, el, foldable, freshButton, keepingFocus, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
+import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
@@ -226,12 +226,12 @@ function openForms() {
 // it says when it holds nothing is said inside it: every part is always there, in its place.
 const EARLIER_KEYS = { "tasks-artifacts": "cos.artifactsOpen", "tasks-recent": "cos.recentOpen" };
 function fold(id, title, { help = "", empty = "" } = {}) {
-  const saved = localStorage.getItem(`cos.section.${id}`) ?? localStorage.getItem(EARLIER_KEYS[id]);
+  const saved = choiceOf(`cos.section.${id}`) ?? localStorage.getItem(EARLIER_KEYS[id]);
   // A click in its list (Show more, Accept…) redraws it at once, even with the mouse over it.
   const items = el("div", { class: "items" });
   items.addEventListener("click", () => (items.dataset.clicked = String(Date.now())), true);
   const node = el("details", { id, class: "panel-section area", open: saved !== "0" }, el("summary", { "data-tip": help || undefined }, el("h2", { class: "title", text: title }), el("span", { class: "count" })), items, el("p", { class: "empty-hint", text: empty }));
-  node.addEventListener("toggle", () => localStorage.setItem(`cos.section.${id}`, node.open ? "1" : "0"));
+  node.addEventListener("toggle", () => keepChoice(`cos.section.${id}`, node.open ? "1" : "0"));
   return node;
 }
 function section(parent, id, title, options = {}) {
@@ -939,7 +939,7 @@ function setupCard() {
           inTerminalFold(["copilot"]),
           el("div", { class: "actions" }, el("span", { class: "muted", text: "Or look around first: chiefofstaff --demo" }), retry),
         );
-  } else if (snap.runtime.state === "ready" && !snap.demo && (!snap.settings.projects.length || snap.code_folder_offer) && !snap.settings.code_folder && localStorage.getItem(NO_PROJECTS) !== "1") {
+  } else if (snap.runtime.state === "ready" && !snap.demo && (!snap.settings.projects.length || snap.code_folder_offer) && !snap.settings.code_folder && choiceOf(NO_PROJECTS) !== "1") {
     // One repository given (here, or for a task): the folder it is in, offered to fill in.
     const offer = snap.code_folder_offer ? shortPath(snap.code_folder_offer) : "";
     const input = el("input", { placeholder: "~/workspace", value: offer, autocomplete: "off", "aria-label": "Code folder" });
@@ -971,7 +971,7 @@ function setupCard() {
         input,
         error,
         el("button", { type: "button", class: "text", text: "Not now", onclick: () => {
-          localStorage.setItem(NO_PROJECTS, "1");
+          keepChoice(NO_PROJECTS, "1");
           node.remove();
           renderNotices();
           toast("Set your code folder any time in Settings.");

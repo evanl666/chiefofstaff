@@ -1,7 +1,7 @@
 // The border between Home's chat and its panel (Needs you, Tasks): dragged, or moved with the
 // arrow keys, it sets the panel's width, kept for next time. A double click sets it back.
 
-import { $ } from "./dom.js";
+import { $, keepChoice } from "./dom.js";
 
 const KEY = "cos.panelWidth";
 const MIN = 280;
@@ -18,7 +18,7 @@ export function bindConversationWidth() {
   select.addEventListener("change", () => {
     applyWidth();
     if (select.value === "reading") localStorage.removeItem(key);
-    else localStorage.setItem(key, select.value);
+    else keepChoice(key, select.value);
   });
 }
 
@@ -38,7 +38,7 @@ function apply(width, save = true) {
     localStorage.removeItem(KEY);
   } else {
     panel.style.width = `${clamp(width)}px`;
-    if (save) localStorage.setItem(KEY, String(clamp(width)));
+    if (save) keepChoice(KEY, String(clamp(width)));
   }
   const [low, high] = limits();
   handle.setAttribute("aria-valuemin", String(low));

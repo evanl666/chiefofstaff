@@ -6,7 +6,7 @@
 // waits on Checkout API"); open by default while something is held up (folded on a narrow
 // window), then as the owner left it, per worker. It scrolls with the chat; nothing in it moves.
 
-import { $, api, el } from "./dom.js";
+import { $, api, choiceOf, el, keepChoice } from "./dom.js";
 import { byId, closedWorkers, current, sessions, tasks } from "./state.js";
 import { select, showMessageInTimeline } from "./session.js";
 import { avatar, labelOf, showTeam, teamOfWorker } from "./team.js";
@@ -20,7 +20,7 @@ const view = { key: "", all: false, session: "", observer: null };
 // message, not only those its chat has loaded.
 const known = { session: "", peers: [], upto: 0, asked: null, again: 0 };
 const workerOf = (id) => byId(id) || closedWorkers().find((item) => item.id === id);
-const remembered = (id) => localStorage.getItem(`cos.workerMap.${id}`);
+const remembered = (id) => choiceOf(`cos.workerMap.${id}`);
 const narrowWindow = () => window.matchMedia("(max-width: 760px)").matches;
 
 export async function loadPeers(sessionId) {
@@ -214,7 +214,7 @@ export function renderWorkerMap(session, team = null) {
   const toggle = el(
     "button",
     { type: "button", class: "wmap-toggle", "aria-expanded": String(open), "aria-controls": "worker-map-body", onclick: () => {
-      localStorage.setItem(`cos.workerMap.${session.id}`, open ? "0" : "1");
+      keepChoice(`cos.workerMap.${session.id}`, open ? "0" : "1");
       view.key = "";
       renderWorkerMap(session, team);
     } },

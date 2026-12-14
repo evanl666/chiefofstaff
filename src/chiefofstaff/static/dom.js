@@ -55,6 +55,23 @@ function tooLongText({ input, ctx }) {
   const limit = Number(ctx.max_length).toLocaleString("en-US");
   return count ? `Too long: ${count.toLocaleString("en-US")} characters, the limit is ${limit}` : `Too long: the limit is ${limit} characters`;
 }
+// A choice of the page's kept for next time (a fold, a tab, a width, the chat shown): never in the
+// way of the choice. With this browser's storage full (a few boxes of 200,000 characters fill it)
+// or off, keeping it threw and what the owner chose went undone: Settings stayed on its tab, "Not
+// now" left its card, a worker map's fold stayed as it was (QA's PE-1). Done all the same now:
+// this page holds it while it is open (choiceOf), and the next page opens as before. (The owner's
+// words are box.js's to keep, and to say so of.)
+const unkeptChoices = new Map();
+export function keepChoice(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    unkeptChoices.delete(key);
+  } catch {
+    unkeptChoices.set(key, value);
+  }
+}
+// A choice as kept, or as this page made it when the storage couldn't keep it.
+export const choiceOf = (key) => (unkeptChoices.has(key) ? unkeptChoices.get(key) : localStorage.getItem(key));
 // The launch token, kept in this origin's storage (a cookie would reach every local server).
 const KEY = "cos.key";
 export const launchKey = () => localStorage.getItem(KEY) || "";

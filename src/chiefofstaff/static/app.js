@@ -1,6 +1,6 @@
 // Chief of Staff's web UI: starts the page and wires its controls.
 
-import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, rememberKey, startFresh, submits, toast } from "./dom.js";
+import { $, api, closeMenus, closeOnBackdrop, el, FRESH_START, keepChoice, rememberKey, startFresh, submits, toast } from "./dom.js";
 import { byId, connectEvents, current, HOME, loadModels, loadState, markRead, othersOn, routerId, state, viewedId } from "./state.js";
 import { externalItem, bindSidebarToggle, loadExternal } from "./sidebar.js";
 import { agentModels, answerSending, appendMessages, chatAnchor, draftedChat, dropSending, followAnchor, renderBox, renderHeader, repeatSending, scrolledByOwner, scrollToBottom, select, showSending } from "./session.js";
@@ -292,7 +292,7 @@ function bindUi() {
   $("#external").addEventListener("toggle", (event) => {
     if (event.target.open) loadExternal(true);
     // With the setting on, folded or not is the owner's choice, kept.
-    if (othersOn()) localStorage.setItem(FOLD, event.target.open ? "1" : "0");
+    if (othersOn()) keepChoice(FOLD, event.target.open ? "1" : "0");
   });
   window.addEventListener("focus", () => {
     const session = byId(viewedId());
