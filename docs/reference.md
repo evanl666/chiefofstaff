@@ -122,7 +122,9 @@ tasks. Hover anything for more (its id, worker, credits).
   next); tasks stopped, failed or blocked; news on finished work (*Update*); a PR of yours to fix
   (*CI failing*, *changes requested*, *merge conflicts*). A report that changed no code, opened no
   PR and has nothing failing is accepted for you a few minutes after you read it, or a day after
-  it finished, and listed under *Handled for you* with *Undo*. Nothing else is accepted for you:
+  it finished, and listed under *Handled for you* with *Undo*. A read counts for the result as it
+  was when you opened it: one back for review after a follow-up, amended, or with news since
+  waits for you to open it again. Nothing else is accepted for you:
   not by time, by its worker moving on, nor by its PR being merged. Your own *Accept* can be taken
   back too: *Undo* on its toast, or *Reopen* in the done card's **⋯** (not once a task that
   waited for its acceptance has started on it). Taken back, it no longer counts for the task's

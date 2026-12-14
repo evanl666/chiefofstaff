@@ -4369,10 +4369,12 @@ class TaskActions:
 
     def settle_reports(self, moment: datetime | None = None) -> list[str]:
         """A report only (informational: no code, no PR, nothing failing) is accepted for the
-        owner once they read it (READ_SETTLE_MINUTES after they opened it: not under their eyes),
-        or a day after it finished unread (E123); each is under Handled for you, with Undo. A
-        result with code or a PR keeps its Accept. Every minute and at each start, for results
-        of before too. The ids accepted."""
+        owner once they read it (READ_SETTLE_MINUTES after they opened it as it is now: not
+        under their eyes), or a day after it finished unread (E123); each is under Handled for
+        you, with Undo. A read mark of an earlier result (one it had before it came back for
+        review, or was amended) is no read of this one (read_at). A result with code or a PR
+        keeps its Accept. Every minute and at each start, for results of before too. The ids
+        accepted."""
         moment = moment or datetime.now(UTC)
         read_by = (moment - timedelta(minutes=READ_SETTLE_MINUTES)).isoformat()
         old_by = (moment - timedelta(hours=REPORT_SETTLE_HOURS)).isoformat()
@@ -4380,7 +4382,7 @@ class TaskActions:
         accepted = []
         for task in self.store.all("SELECT * FROM tasks WHERE status='review'"):
             ended = self.finished_at(task)
-            read = self.store.get(f"read:{task['id']}") or ""
+            read = self.read_at(task)
             if read and read <= read_by:
                 why = "after you read it"
             elif ended <= old_by:
@@ -4472,6 +4474,26 @@ class TaskActions:
             or task.get("ended_at")
             or task["updated_at"]
         )
+
+    def review_since(self, task: dict) -> str:
+        """Since when its result is to review as it stands now: its latest run's end (back for
+        review after a follow-up too, its result said again or the work split off), the last
+        change of its words (amended in place, an earlier result put back), the news on it. The
+        owner's read of it counts from then (read_at)."""
+        news = json.loads(self.store.get(f"news:{task['id']}") or "null") or {}
+        return max(
+            self.finished_at(task),
+            self.store.get(f"resultat:{task['id']}") or "",
+            str(news.get("at") or ""),
+        )
+
+    def read_at(self, task: dict) -> str:
+        """When the owner opened its result as it stands now; "" when they have not since it
+        came for review: a read mark it kept from an earlier result (or from before it came back
+        for review, the "not New" of a follow-up: owner report 0.1.58) is not a read of this
+        one, never one it is accepted for them on (owner data, 0.1.73)."""
+        read = self.store.get(f"read:{task['id']}") or ""
+        return read if read and read >= self.review_since(task) else ""
 
     def informational(self, task: dict, found: dict | None = None) -> bool:
         """A result that is a report only (E123): its checkouts read, it changed no code there
@@ -6064,9 +6086,10 @@ class TaskActions:
         return None
 
     def mark_read(self, task_id: str) -> dict:
-        """The owner read its result (opened its report)."""
+        """The owner read its result (opened its report): as it stands now, also when a read
+        mark of an earlier result was left on it (read_at)."""
         task = self.tasks.get(task_id)
-        if not self.store.get(f"read:{task_id}"):
+        if not self.read_at(task):
             self.store.set(f"read:{task_id}", now())
             self.publish(task)
         return self.view(task)

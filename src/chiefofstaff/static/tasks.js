@@ -329,19 +329,22 @@ export function unfoldTask(node, open = !node.classList.contains("unfolded"), se
   if (node.dataset.task) unfolded[open ? "add" : "delete"](node.dataset.task);
   if (open && seen) readTask(node.dataset.task);
 }
-// A result the owner opened is read: its "New" goes (asked once per task here).
+// A result the owner opened is read: its "New" goes. Said at each opening (one at a time): the
+// server keeps a read for the result as it is then, and one of an earlier result (or of this one
+// before it came back for review) is no read of it now.
 const reading = new Set();
 function readTask(taskId) {
   const task = tasks().find((item) => item.id === taskId);
-  if (!task || task.read || task.status !== "review" || reading.has(taskId)) return;
+  if (!task || task.status !== "review" || reading.has(taskId)) return;
   reading.add(taskId);
   // Only that it is read: the rest of the answer may be older than what came since.
   api(`/api/tasks/${taskId}/read`, { method: "POST", body: {} })
     .then((view) => {
       const now = tasks().find((item) => item.id === taskId);
-      if (now && view?.read !== false) upsertTask({ ...now, read: true });
+      if (now && !now.read && view?.read !== false) upsertTask({ ...now, read: true });
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => reading.delete(taskId));
 }
 // What the owner sent a task's worker from its row (Go on, an answer, a follow-up, changes to
 // make), by task: its row says whether it got there (sent, received, sent again, not

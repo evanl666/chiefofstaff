@@ -67,6 +67,13 @@
   the Router, Slack, the Watchdog and the helpers, from 0.05 credits; past four, the first three
   and *and N more*. A click on a line, or Enter, closes Usage and opens its chat, a closed
   worker's too, as a task's line does (the Router's is Home). A task's line opens by key too.
+- **A newer result waits for you to open it.** A report Chief of Staff accepts for you once
+  you've read it (one with no code or PR) was accepted within a minute of a newer result of a
+  task you had read before, unopened: after a follow-up (its work said again, or split off as a
+  task of its own), news on it (*Update*), its worker's fuller answer added to it, or *Split*
+  putting its earlier result back. A read now counts only for the result as it was when you
+  opened it: a result back for review waits for you to open it again, or a day. *New* shows as
+  before.
 
 ## 0.1.72 (2026-12-12)
 
