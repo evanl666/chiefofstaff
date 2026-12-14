@@ -2794,11 +2794,21 @@ class TaskActions:
         if not run:
             return False
         evidence = json.loads(run["evidence"])
-        if not evidence.get("prs"):
+        task = self.tasks.get(task_id)
+        # Its receipts may have none and still a PR to read: one it opened after its report.
+        if not evidence.get("prs") and not self.unread_prs(task, []):
             return False
         read = now()
-        prs = await self.read_prs(self.tasks.get(task_id), again=True, first=first)
+        prs = await self.read_prs(task, again=True, first=first)
         if not prs:
+            # None could be read (no GitHub sign-in, GitHub not answering): tried all the same,
+            # so the next try waits its turn (refresh_open_prs' pace), not the next pass.
+            there = self.store.value("SELECT evidence FROM runs WHERE id=?", (run["id"],))
+            if there:
+                tried = json.loads(there) | {"prs_at": time.time()}
+                self.store.execute(
+                    "UPDATE runs SET evidence=? WHERE id=?", (json.dumps(tried), run["id"])
+                )
             return False
         task = self.tasks.get(task_id)
         await self.offer_merge(task, prs, since=read)
@@ -2822,9 +2832,9 @@ class TaskActions:
     async def refresh_open_prs(self, pull: str = "", every: float = PR_REFRESH):
         """Every few minutes (and at once for `pull`, "owner/repo#n", when something happened
         on it): the PRs of recent tasks that are not merged yet, and those not read yet (more
-        than a pass reads, see read_prs), however its others stand. Those all closed (not
-        merged) less often, and at once when something happened on one: it may have been
-        reopened."""
+        than a pass reads, see read_prs; one opened after its report), however its others
+        stand. Those all closed (not merged) less often, and at once when something happened
+        on one: it may have been reopened."""
         for task in self.tasks.listed(include_ended_since=hours_ago(PR_HOURS)):
             run = self.store.one(
                 """SELECT evidence FROM runs WHERE task_id=? AND evidence!=''
@@ -2835,7 +2845,10 @@ class TaskActions:
             # What it made, changed or reviewed, or is about (the PR its checks are on): a PR it
             # only mentions (an example, for context) is not followed up.
             prs = [pr for pr in evidence.get("prs") or [] if followed_up(pr)]
-            unread = self.unread_prs(task, evidence["prs"]) if evidence.get("prs") else set()
+            # Those not read yet, also when its receipts have none: a PR its worker opened after
+            # its report, in a chat on the finished task, said Unknown on Artifacts though it
+            # was merged (owner report 0.1.72).
+            unread = self.unread_prs(task, evidence.get("prs") or []) if run else set()
             states = {pr.get("state") for pr in prs}
             if not unread and (not prs or states == {"MERGED"}):
                 continue
@@ -5926,7 +5939,12 @@ class TaskActions:
                     **self.runtime.github.artifact_fields(pr["label"], pr.get("author") or ""),
                 }
             )
-        for label in sorted(self.opened_prs(task["id"]) - labels):
+        opened = sorted(self.opened_prs(task["id"]) - labels)
+        # The news of its merge came before GitHub was read for it (note_merged): merged here
+        # too, as on its card (shown_result). Noted as named, whatever its case.
+        noted = json.loads(self.store.get(f"mergedprs:{task['id']}") or "[]") if opened else []
+        merged = {label.lower() for label in noted}
+        for label in opened:
             # Opened by it, not read from GitHub yet.
             repo, number = label.rsplit("#", 1)
             short = f"{repo.split('/', 1)[-1]}#{number}"
@@ -5937,7 +5955,7 @@ class TaskActions:
                     "url": f"https://github.com/{repo}/pull/{number}",
                     "title": f"{short} · {title}" if title else short,
                     "role": "created",
-                    "status": "",
+                    "status": "merged" if label in merged else "",
                     **self.runtime.github.artifact_fields(label),
                 }
             )

@@ -3,6 +3,7 @@ Request changes); what is still followed up for an accepted task is its monitori
 delivered is one list; a worker's question keeps why it asks, its choices and what comes next."""
 
 import json
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,9 @@ import pytest
 from conftest import call_tool, settle
 
 from chiefofstaff.digest import needs, needs_you
+from chiefofstaff.sources.github import MISSING_TRIES
 from chiefofstaff.store import Store, hours_ago
+from chiefofstaff.task_actions import CLOSED_PR_PACE, PR_READS, PR_REFRESH
 
 
 async def spawn(runtime, router, title, **extra):
@@ -464,6 +467,219 @@ async def test_prs_a_task_opened_after_its_read_ones_were_all_merged_are_read(ha
     assert pr_statuses(runtime, task["id"]) == {
         f"app#{n}": "merged" if n < 21 else "awaiting approval" for n in range(12, 23)
     }, "not one it only mentions"
+
+
+@pytest.fixture
+def no_real_gh(tmp_path, monkeypatch):
+    """The real gh is never run (GitHub here is the harness's, gh_replies): one first on the
+    PATH notes each run of it, which fails the test."""
+    shim, called = tmp_path / "gh-shim", tmp_path / "gh-called.txt"
+    shim.mkdir()
+    (shim / "gh").write_text(f"#!/bin/sh\necho \"$*\" >> '{called}'\nexit 1\n")
+    (shim / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
+    yield
+    assert not called.exists(), f"the real gh was run: {called.read_text()}"
+
+
+def receipts_of(harness, task_id) -> dict:
+    """Its latest receipts as kept (those its card and Artifacts show)."""
+    found = harness.store.value(
+        "SELECT evidence FROM runs WHERE task_id=? AND evidence!='' ORDER BY started_at DESC",
+        (task_id,),
+    )
+    return json.loads(found) if found else {}
+
+
+def read_ago(harness, task_id, seconds):
+    """Its PRs as last read `seconds` ago."""
+    run = harness.store.one(
+        "SELECT id, evidence FROM runs WHERE task_id=? AND evidence!='' "
+        "ORDER BY started_at DESC LIMIT 1",
+        (task_id,),
+    )
+    evidence = json.loads(run["evidence"]) | {"prs_at": time.time() - seconds}
+    harness.store.execute(
+        "UPDATE runs SET evidence=? WHERE id=?", (json.dumps(evidence), run["id"])
+    )
+
+
+async def finished_without_prs(harness, runtime, title="Suggest a name", summary="Three names."):
+    """A task reported and accepted, whose receipts read no PR."""
+    worker, task = await spawn(runtime, harness.router_id, title)
+    await call_tool(runtime, "report", worker, status="done", summary=summary)
+    await settle(runtime)
+    runtime.task_actions.accept(task["id"])
+    assert receipts_of(harness, task["id"])["prs"] == []
+    return worker, runtime.tasks.get(task["id"])
+
+
+async def test_a_pr_its_worker_opened_after_its_report_is_read_merged_or_open(harness, no_real_gh):
+    """The owner's report: two PRs a worker opened in its chat on a finished task, after its
+    report (whose receipts read no PR), were merged on GitHub and said Unknown on Artifacts: a
+    task whose receipts had no PR was never read again. Each it opens is read now, merged or
+    open, at the pace of any task's PRs, and at once when something happened on it."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    rounds(harness, (19, 20, 21))
+    _worker, task = await finished_without_prs(harness, runtime)
+    read_ago(harness, task["id"], PR_REFRESH + 1)
+    actions.record_opened(task["id"], [app_pr(19)])
+    assert pr_statuses(runtime, task["id"]) == {"app#19": ""}, "not read yet"
+
+    harness.gh_calls.clear()
+    await actions.refresh_open_prs()
+    assert pr_reads(harness) == [19]
+    assert pr_statuses(runtime, task["id"]) == {"app#19": "merged"}
+    # News on the next one (merged, say): read at once, though its others were just read.
+    actions.record_opened(task["id"], [app_pr(20)])
+    harness.gh_calls.clear()
+    await actions.refresh_open_prs("acme/app#20")
+    assert pr_reads(harness) == [20]
+    actions.record_opened(task["id"], [app_pr(21)])
+    harness.gh_calls.clear()
+    await actions.refresh_open_prs()
+    assert pr_reads(harness) == [], "its PRs were read a moment ago"
+    read_ago(harness, task["id"], PR_REFRESH + 1)
+    await actions.refresh_open_prs()
+    assert pr_reads(harness) == [21]
+    assert [(pr["label"], pr["state"], pr["role"]) for pr in actions.previous_prs(task["id"])] == [
+        ("acme/app#19", "MERGED", "created"),
+        ("acme/app#20", "MERGED", "created"),
+        ("acme/app#21", "OPEN", "created"),
+    ]
+    assert pr_statuses(runtime, task["id"]) == {
+        "app#19": "merged", "app#20": "merged", "app#21": "awaiting approval"
+    }  # fmt: skip
+
+
+async def test_a_pr_it_opened_says_merged_once_its_merge_is_noted_before_it_is_read(
+    harness, no_real_gh
+):
+    """Its card said the PR it opened was merged (news of the merge, note_merged) while
+    Artifacts said Unknown: a PR not read from GitHub yet took no word of its merge. Merged
+    is final: it says so until GitHub is read."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    worker, task = await finished_without_prs(harness, runtime)
+    actions.record_opened(task["id"], [app_pr(19), "https://github.com/Acme/App/pull/20"])
+    actions.record_opened(task["id"], [app_pr(21)])
+    actions.pr_merged(worker, "github:acme/app#19")
+    # As named, whatever its case: what it opened is read lowercase.
+    actions.note_merged(runtime.tasks.get(task["id"]), "Acme/App#20")
+    assert "acme/app#19 is merged." in view(runtime, task["id"])["result"]
+    assert pr_statuses(runtime, task["id"]) == {
+        "app#19": "merged", "app#20": "merged", "app#21": ""
+    }  # fmt: skip
+
+
+async def test_prs_a_report_cites_that_cannot_be_read_are_tried_at_the_pace(harness, no_real_gh):
+    """Without a GitHub sign-in no PR can be read: a task whose report cites PRs has them
+    tried again a few at a time, at the pace of any task's PRs, not at each pass (a try that
+    read none counts as one). Once GitHub answers, one it only cites is read once: another's,
+    neither followed nor what it delivered."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    numbers = range(30, 31 + PR_READS)  # One more than a pass reads.
+    signed_out = RuntimeError(
+        "GitHub request failed: To get started with GitHub CLI, please run:  gh auth login"
+    )
+    for number in numbers:
+        harness.gh_replies[f"pr view {app_pr(number)}"] = signed_out
+    summary = "Others did it so: " + ", ".join(app_pr(n) for n in numbers)
+    _worker, task = await finished_without_prs(harness, runtime, summary=summary)
+    for _ in range(2):
+        read_ago(harness, task["id"], PR_REFRESH + 1)
+        harness.gh_calls.clear()
+        for _ in range(3):  # Passes a minute apart, say.
+            await actions.refresh_open_prs()
+        assert pr_reads(harness) == list(numbers)[1:], "the newest few, once in a while"
+    assert actions.unread_prs(task, []) == {f"acme/app#{n}" for n in numbers}
+
+    for number in numbers:
+        harness.gh_replies[f"pr view {app_pr(number)}"] = pr_view(
+            number=number, url=app_pr(number), author={"login": "bob"},
+            createdAt="2020-01-01T00:00:00Z", headRefName=f"bob-{number}",
+        )  # fmt: skip
+    harness.gh_calls.clear()
+    for _ in range(3):
+        read_ago(harness, task["id"], PR_REFRESH + 1)
+        await actions.refresh_open_prs()
+    assert pr_reads(harness) == list(numbers), "each once"
+    prs = actions.previous_prs(task["id"])
+    assert {pr["role"] for pr in prs} == {"referenced"} and len(prs) == len(numbers)
+    assert pr_statuses(runtime, task["id"]) == {}
+
+
+async def test_a_task_with_no_pr_to_read_is_not_read(harness, no_real_gh):
+    """No PR, or only one GitHub said several times does not exist: nothing is read for it,
+    and its receipts stay as they were."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    _worker, plain = await finished_without_prs(harness, runtime)
+    _other, gone = await finished_without_prs(harness, runtime, title="Fix the typo")
+    actions.record_opened(gone["id"], [app_pr(404)])
+    harness.store.set("prmissing:acme/app#404", str(MISSING_TRIES))
+    tasks = [plain, gone]
+    for task in tasks:
+        read_ago(harness, task["id"], 3600)
+    before = [receipts_of(harness, task["id"]) for task in tasks]
+    harness.gh_calls.clear()
+    await actions.refresh_open_prs(every=0)
+    await actions.refresh_open_prs("acme/app#404", every=0)
+    assert [await actions.refresh_prs(task["id"]) for task in tasks] == [False, False]
+    assert pr_reads(harness) == []
+    assert [receipts_of(harness, task["id"]) for task in tasks] == before
+
+
+async def test_prs_read_before_keep_their_pace_and_one_it_only_cites_is_not_its_own(
+    harness, no_real_gh
+):
+    """PRs its receipts have are read as before: one merged not again, an open one at the
+    pace, those all merged or closed less often, all merged never; one its report only cites
+    (another's) neither again nor as what it delivered."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    rounds(harness, (7, 8), open_from=7)
+    harness.gh_replies[f"pr view {app_pr(8)}"] = pr_view(
+        number=8, url=app_pr(8), state="MERGED", headRefName="round-8"
+    )
+    harness.gh_replies[f"pr view {app_pr(5)}"] = pr_view(
+        number=5, url=app_pr(5), author={"login": "bob"}, createdAt="2020-01-01T00:00:00Z",
+        headRefName="bob-fix",
+    )  # fmt: skip
+    worker, task = await spawn(runtime, harness.router_id, "Fix the login redirect")
+    actions.record_opened(task["id"], [app_pr(7), app_pr(8)])
+    summary = f"Opened {app_pr(7)} and {app_pr(8)}.\n\nSee also {app_pr(5)}, Bob's."
+    await call_tool(runtime, "report", worker, status="done", summary=summary)
+    await settle(runtime)
+    actions.accept(task["id"])
+    roles = {pr["label"]: pr["role"] for pr in actions.previous_prs(task["id"])}
+    assert roles == {"acme/app#7": "created", "acme/app#8": "created", "acme/app#5": "referenced"}
+
+    harness.gh_calls.clear()
+    await actions.refresh_open_prs()
+    assert pr_reads(harness) == [], "all read a moment ago"
+    await actions.refresh_open_prs(every=0)
+    assert pr_reads(harness) == [7], "its open one only"
+    harness.gh_replies[f"pr view {app_pr(7)}"] = pr_view(
+        number=7, url=app_pr(7), state="CLOSED", headRefName="round-7"
+    )
+    await actions.refresh_open_prs(every=0)
+    harness.gh_calls.clear()
+    read_ago(harness, task["id"], 120)
+    await actions.refresh_open_prs(every=60)
+    assert pr_reads(harness) == [], "merged or closed: less often"
+    read_ago(harness, task["id"], 60 * CLOSED_PR_PACE + 1)
+    harness.gh_replies[f"pr view {app_pr(7)}"] = pr_view(
+        number=7, url=app_pr(7), state="MERGED", headRefName="round-7"
+    )
+    await actions.refresh_open_prs(every=60)
+    assert pr_reads(harness) == [7]
+    harness.gh_calls.clear()
+    await actions.refresh_open_prs(every=0)
+    assert pr_reads(harness) == [], "all merged"
+    assert pr_statuses(runtime, task["id"]) == {"app#7": "merged", "app#8": "merged"}
 
 
 async def test_the_titles_of_the_newer_prs_a_report_names_are_learned(harness):

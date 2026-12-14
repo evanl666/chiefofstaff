@@ -27,6 +27,15 @@
   now waits for you to finish Claude's login in the browser (it could say done at once and stop
   that login); a login that fails says why and clears nothing. Quitting Chief of Staff ends a
   sign-in's login that is still waiting.
+- **A PR a worker opens after its report shows how it stands.** Two PRs a worker opened in its
+  chat on a task it had finished, after its report, showed *Unknown* under *Artifacts*, though
+  GitHub had them merged and the task's card said they were: once a task's report came with no
+  PR, none of its PRs was read from GitHub again. A PR a worker opens is now read, before or
+  after its report, within a few minutes and at once when something happens on it: merged,
+  closed, or open with its checks, under *Artifacts* and on its card. One whose merge Chief of
+  Staff heard of before then says *merged* there too. A PR a report links to that couldn't be
+  read when it came in (no GitHub sign-in, say) is tried again every few minutes, a few at a
+  time, as any task's PRs are.
 
 ## 0.1.72 (2026-12-12)
 
