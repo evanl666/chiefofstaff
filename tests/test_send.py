@@ -50,10 +50,11 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # workers check back at a set time; the busy-worker rule is always present; 0.1.66: in_place
 # only at the owner's word, confirm_in_place otherwise; 0.1.69: an owner's message that also
 # tells the Router what to do is no worker's task whole, its part written out; 0.1.73: never a
-# worker's merge of a PR it didn't open, one its own task opened it merges): while Send to
+# worker's merge of a PR it didn't open, one its own task opened it merges; only a bare yes in
+# its chat allows a command of its waiting, never an answer to its question): while Send to
 # Chief is off it must not change by a byte. (Change it here only with a deliberate change to
 # the Router's prompt.)
-ROUTER_PROMPT = (31493, "6a1bc46d185fcf33db72dd490ed9c6d0a0452a5b6d8bbbbce03146fb9864c591")
+ROUTER_PROMPT = (31571, "7bfd2cffd62f81334b624c22062b10077c57d2c916a146cd3350838b9e260e1f")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
