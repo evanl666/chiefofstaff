@@ -2060,3 +2060,20 @@ async def test_an_attempt_held_for_the_day_is_said_while_ci_fails(world, before)
     passes(world, world.h0)
     await runtime.shepherd.read(TARGET)
     assert row(runtime, world)["line"] == "Pushed a fix for the failing CI (3333333)."
+
+
+async def test_a_merge_the_shepherds_read_finds_is_said_in_its_tasks_result(world):
+    """The shepherd's own read found its PR merged (no news of the merge came, and its task's
+    receipts had no PR): the claim ended and the row said so, but the task's result never said
+    the PR was merged. It is noted for the task that keeps the PR, as news of a merge is."""
+    runtime = await claimed(world)
+    run_id = runtime.store.value("SELECT id FROM runs WHERE task_id=?", (world.task,))
+    runtime.store.execute(
+        "UPDATE runs SET evidence=? WHERE id=?", (json.dumps({"checkouts": [], "prs": []}), run_id)
+    )
+    world.github.merged, world.github.state = True, "MERGED"
+    await runtime.shepherd.read(TARGET)
+    assert runtime.shepherd.control.claim(TARGET)["state"] == "ended"
+    assert json.loads(runtime.store.get(f"mergedprs:{world.task}") or "[]") == [f"{REPO}#12"]
+    result = runtime.task_actions.view(runtime.tasks.get(world.task))["result"]
+    assert result.startswith(f"{REPO}#12 is merged."), result

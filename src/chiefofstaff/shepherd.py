@@ -1058,6 +1058,11 @@ class Shepherd(Keeping, Steps):
         self.drop_step_logs(claim["target"])
         for prefix in TARGET_KEYS:
             self.store.delete(f"{prefix}:{claim['target']}")
+        keeping = self.runtime.tasks.find(claim["holder"] or claim["origin_task"] or "")
+        if how == "merged" and keeping:
+            # Its task's result says so, as the PR's news of its merge has it say: that news may
+            # never come (owner report 0.1.72: none came of a PR its worker merged itself).
+            self.runtime.task_actions.note_merged(keeping, claim["target"].removeprefix("github:"))
         self.over_lately(claim)
 
     def drop_step_logs(self, target: str):

@@ -46,8 +46,8 @@
   its 3 attempts today says so while its CI fails, and that it tries again tomorrow; a task keeping
   several PRs shows one with something to say. CI that passes on a PR Chief of Staff keeps moving is
   read at once, and so is a PR a worker merges itself with `gh pr merge`, in its task or in a chat:
-  its card says it's merged, or, when GitHub only queued the merge (`--auto`, a merge queue), how it
-  stands.
+  its card and its result say it's merged, or, when GitHub only queued the merge (`--auto`, a merge
+  queue), how it stands.
 - **What you opened stays open.** A long result, news or update you opened with Show more on a
   task's card folded again by itself, back at its start: within a minute on a card that follows
   a PR or whose worker was at work, and at any change of its worker or its task. It now stays
