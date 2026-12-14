@@ -1975,3 +1975,39 @@ async def test_a_rerun_only_part_of_which_went_out_says_so(world):
     kept = row(runtime, world)
     look = {"kind": "look", "label": "Look"}
     assert (kept["line"], kept["action"]) == ("CI ran again in part.", look), kept
+
+
+async def test_a_stop_after_two_attempts_with_no_progress_is_not_said_once_ci_passed(world):
+    """Its row said "Two attempts in a row made no progress." (Look, under Needs you) after CI
+    passed on the commit they were for. Said while CI fails there, not once it passed."""
+    runtime = await couldnt_start(world)
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    assert [step["state"] for step in runtime.shepherd.control.steps(TARGET)] == ["failed"] * 2
+    with pytest.raises(ValueError, match="Nothing to fix"):
+        await runtime.shepherd.fix_it(TARGET)
+    kept = row(runtime, world)
+    look = {"kind": "look", "label": "Look"}
+    assert (kept["line"], kept["action"]) == ("Two attempts in a row made no progress.", look)
+    passes(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == ("", None), kept
+
+
+async def test_a_stop_for_the_same_failure_after_its_fix_is_not_said_once_ci_passed(world):
+    """Nor "The same failure came back after its fix." once CI passed on the commit it came
+    back on: its row says what was done last."""
+    runtime = await claimed(world)
+    step, sha = await fixed(world, runtime)
+    await approve(runtime.shepherd, step["id"], {})
+    await settle(runtime)
+    await settle(runtime)
+    claim = runtime.shepherd.control.claim(TARGET)
+    details = await runtime.github.pr_details(REPO, 12)
+    assert await runtime.shepherd.signals(claim, runtime.tasks.get(world.task), details) == []
+    assert row(runtime, world)["line"] == "The same failure came back after its fix."
+    passes(world, sha)
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == (f"Pushed a fix for the failing CI ({sha[:7]}).", None)

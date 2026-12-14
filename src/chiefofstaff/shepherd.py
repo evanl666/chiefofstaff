@@ -1294,7 +1294,7 @@ class Shepherd(Keeping, Steps):
             self.store.set(f"capped:{target}", json.dumps({"kind": kind, "why": why, "head": head}))
             self.runtime.task_actions.publish(task)
             return None
-        if self.loop_stop(target, kind, print_):
+        if self.loop_stop(target, kind, print_, signal):
             return None
         if open_step and open_step["state"] in {QUEUED, PREPARED}:
             self.stale_plans(target, "A newer signal came.")
@@ -1320,7 +1320,7 @@ class Shepherd(Keeping, Steps):
                 return f"{name} is known to fail this way and pass when run again"
         return ""
 
-    def loop_stop(self, target: str, kind: str, print_: str) -> bool:
+    def loop_stop(self, target: str, kind: str, print_: str, signal: dict) -> bool:
         """The shepherd stops and hands the PR to the owner: a failure back after its own fix,
         or two attempts in a row with no progress."""
         tried = [
@@ -1331,19 +1331,22 @@ class Shepherd(Keeping, Steps):
         if print_ and any(
             step["fingerprint"] == print_ and step["state"] == "published" for step in tried
         ):
-            self.loop_stopped(target, kind, "the same failure came back after its fix")
+            self.loop_stopped(target, kind, "the same failure came back after its fix", signal)
             return True
         last = tried[-2:]
         if len(last) == 2 and all(
             step["state"] in {"nothing", "failed", "diagnosis"} and step["level"] == "prepare"
             for step in last
         ):
-            self.loop_stopped(target, kind, "two attempts in a row made no progress")
+            self.loop_stopped(target, kind, "two attempts in a row made no progress", signal)
             return True
         return False
 
-    def loop_stopped(self, target: str, kind: str, why: str):
-        self.store.set(f"stopped:{target}", json.dumps({"kind": kind, "why": why, "at": now()}))
+    def loop_stopped(self, target: str, kind: str, why: str, signal: dict):
+        # With what it stopped for (its commit, its checks or threads): its row says it stopped
+        # only while that holds (keeping.still_current).
+        stopped = {"kind": kind, "why": why, "at": now(), **signal_kept(signal)}
+        self.store.set(f"stopped:{target}", json.dumps(stopped))
 
     def rerun_plan(self, claim: dict, task: dict, signal: dict, details: dict, runs: list[dict],
                    why: str, print_: str) -> dict | None:  # fmt: skip
@@ -1383,6 +1386,18 @@ class Shepherd(Keeping, Steps):
 
             self.runtime.background(on_its_own(self, step["id"]))  # Run again, by itself.
         return step
+
+
+def signal_kept(signal: dict) -> dict:
+    """What a signal was, kept with what was decided of it (a stop): its commit, and its checks
+    or the threads it asks of (not its news, nor what was said there)."""
+    return {
+        "head": signal.get("head") or "",
+        "signal": {
+            "checks": signal.get("checks") or [],
+            "threads": [{"thread": ask["thread"]} for ask in signal.get("threads") or []],
+        },
+    }
 
 
 def _hours_ago(hours: float) -> str:

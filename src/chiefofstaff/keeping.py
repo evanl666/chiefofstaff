@@ -477,14 +477,14 @@ class Keeping:
             view["rank"] = 1
             return view
         stopped = json.loads(self.store.get(f"stopped:{target}") or "null")
-        # Why its last attempt couldn't run, or didn't go out, is said only while what it was for
-        # still holds as its PR was last read: not once CI passed on that commit, the PR moved
-        # past it or its threads were resolved (owner report 0.1.72: "Couldn't start preparing
-        # it…" on a PR whose CI had passed since).
+        # Why its last attempt couldn't run or didn't go out, or why it stopped trying, is said
+        # only while what it was for still holds as its PR was last read: not once CI passed on
+        # that commit, the PR moved past it or its threads were resolved (owner report 0.1.72:
+        # "Couldn't start preparing it…" on a PR whose CI had passed since).
         if step:
             view["step"] = self.step_view(step)
             view.update(self.step_words(step, label))
-        elif stopped:
+        elif stopped and still_current(as_step(stopped), details):
             view["line"] = sentence(stopped["why"])  # Its status says Stopped.
             view["action"] = {"kind": "look", "label": "Look"}
             view["rank"] = 1
@@ -688,6 +688,16 @@ def still_current(step: dict, details: dict) -> bool:
         resolved = {thread["id"] for thread in details["threads"] if thread["resolved"]}
         return any(ask["thread"] not in resolved for ask in signal["threads"])
     return True
+
+
+def as_step(kept: dict) -> dict:
+    """A stop kept for a PR (`stopped:`), as still_current reads an attempt: one kept without
+    its commit (before 0.1.73) says nothing otherwise, and holds."""
+    return {
+        "kind": kept.get("kind") or "",
+        "h0": kept.get("head") or "",
+        "signal": kept.get("signal") or {},
+    }
 
 
 def rerun_words(step: dict, details: dict) -> str:
