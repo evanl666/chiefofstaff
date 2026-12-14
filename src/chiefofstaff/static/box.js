@@ -173,14 +173,16 @@ export function moveChat(from, to) {
   const box = boxOf(from);
   if (!bare(box)) {
     const there = asKept(to);
+    // Its old place let go of first: under its new id it has the room it had (a box of 200,000
+    // characters near a full storage was kept in neither: QA's HC4-2).
+    takeBox(from);
+    keepBox(to, box);
     if (!bare(there)) {
       keepSend({
         v: 1, id: newId(), kind: "kept", chat: to, lookup: null, words: there.words, to: null, agent: null, agents: [], card: null,
         team_to: there.team_to, team_sent: [], images: 0, state: "refused", reason: "written before this team grew", page: PAGE_ID, at: Date.now(),
       });
     }
-    keepBox(to, box);
-    takeBox(from);
   }
   for (const record of sendsOf(from)) keepSend({ ...record, chat: to });
   renderItems();
@@ -221,6 +223,10 @@ function drop(id) {
   write(HIDDEN + id, null);
   unkept.delete(id);
   images.delete(id);
+  // Its room free: an edit the browser could not keep may fit now. (Put back near a full
+  // storage wrote the box while its record held the same words, then let the record go: the
+  // words were in this page only until the next key, QA's HC4-2.)
+  for (const chat of [...dirty.keys()]) retryUnsaved(chat);
 }
 // Its answer lost for good (its page left, its request cut off): not confirmed, in every tab; or
 // gone, deleted by the owner while it might still have gone.

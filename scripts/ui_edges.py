@@ -22947,6 +22947,132 @@ async def round_box_full_storage_views(runtime, browser, failures: list[str]):
         "the page (200,000 on Home)")  # fmt: skip
 
 
+async def round_box_put_back_near_full(runtime, browser, failures: list[str]):
+    """QA's HC4-2: a 200,000-character message refused in a worker's chat waits as Not sent; the
+    storage then full to the brim. Put back wrote the box while the refused record still held the
+    same words, so the box didn't fit, and only then let the record go: the words were in the page
+    only until the next key, another chat or a reload (a tab that crashed or was discarded lost
+    them; another tab saw neither line nor words). With the record gone its room is the box's,
+    and the box is kept at once, as Delete's freed room keeps words typed meanwhile."""
+    title = "Put back near a full storage"
+    worker = await fresh_started(runtime, title)
+    path = f"/api/sessions/{worker}/messages"
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    _, other, _ = await box_tab(browser, context, errors)
+    box, lines = page.locator("#composer-input"), page.locator("#composer-items .composer-item")
+    await to_chat(page, worker, title)
+    gate = await Gate(page, f"**{path}").on()
+    texts = [long_paste(200_000, first=180_000), long_paste(199_968, first=190_000)]
+    for number, text in enumerate(texts):
+        await paste(page, box, text)
+        await box.press("Enter")
+        await gate.arrived(number + 1)
+        await gate.refuse("Not now: the worker is busy.")
+        await expect(lines).to_have_count(number + 1)
+    await gate.off()
+    await page.evaluate(FILL_STORAGE)
+    await put_back(page, 1)
+    await expect(box).to_have_value(texts[1])
+    await page.wait_for_timeout(300)
+    seen = {"put back, kept": ((await kept_box(page, worker)) or {}).get("words") == texts[1]}
+    await to_chat(other, worker, title)
+    seen["another tab"] = await other.locator("#composer-input").input_value() == texts[1]
+    # Full to the brim again, 32 more characters typed (to 200,000: not kept, said once a
+    # page); then the other Not sent line deleted: its room keeps the box as it is now.
+    await page.evaluate(FILL_STORAGE)
+    await box.press("End")
+    await page.keyboard.type("0123456789abcdef0123456789abcdef")
+    await page.wait_for_timeout(300)
+    typed = texts[1] + "0123456789abcdef0123456789abcdef"
+    seen["typed, kept"] = ((await kept_box(page, worker)) or {}).get("words") == typed
+    await lines.first.get_by_role("button", name="Delete").click()
+    await expect(lines).to_have_count(0)
+    seen["a line deleted, kept"] = ((await kept_box(page, worker)) or {}).get("words") == typed
+    want = {
+        "put back, kept": True,
+        "another tab": True,
+        "typed, kept": False,
+        "a line deleted, kept": True,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("near a full storage: Put back's words kept once its record goes, in another tab too; a "
+        "line deleted keeps what was typed meanwhile")  # fmt: skip
+
+
+async def round_box_team_grew_near_full(runtime, browser, failures: list[str]):
+    """QA's HC4-2, moveChat: a team page's box of 200,000 characters, with room for it and not
+    twice, when its team grew into another (its id is the other's now). The box was kept under
+    the new id while the old one still held the same words: not kept, in the page only until
+    the next key. Its old place is let go of first now: kept at once under the new id."""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    request = teams_scene.owner_request(runtime, "Box: T6 join the two exports", minutes_ago=5)
+    _, alpha = await teams_scene.spawned(runtime, "T6 Alpha")
+    _, bravo = await teams_scene.spawned(runtime, "T6 Bravo", works_with=[alpha])
+    _, charlie = await teams_scene.spawned(runtime, "T6 Charlie")
+    _, delta = await teams_scene.spawned(runtime, "T6 Delta", works_with=[charlie])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+
+    def team_of(task: str) -> str:
+        return next(
+            t["id"]
+            for t in runtime.snapshot()["teams"]
+            if any(task in member["tasks"] for member in t["members"])
+        )
+
+    first, second = team_of(alpha), team_of(charlie)
+    assert first != second, (first, second)
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    await open_team(page, second)
+    text = long_paste(200_000, first=200_000)
+    await page.evaluate(FILL_STORAGE)
+    room = await page.evaluate(ROOM_FOR_ONE, text)
+    await paste(page, box, text)
+    kept = ((await kept_box(page, f"team:{second}")) or {}).get("words") == text
+    runtime.states[router].turn_request = request
+    await teams_scene.spawned(runtime, "T6 Echo", works_with=[bravo, delta])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    assert team_of(charlie) == first, (team_of(charlie), first)
+    await expect(page.locator("#composer-to")).to_contain_text("T6 Echo", timeout=15000)
+    await page.wait_for_timeout(300)
+    seen = {
+        "room for one, not two": room,
+        "its box kept": kept,
+        "shown": await box.input_value() == text,
+        "kept under the new id": ((await kept_box(page, f"team:{first}")) or {}).get("words")
+        == text,
+        "the old id let go": await kept_box(page, f"team:{second}"),
+        "lines": await page.locator("#composer-items .composer-item").count(),
+    }
+    want = {
+        "room for one, not two": [True, False],
+        "its box kept": True,
+        "shown": True,
+        "kept under the new id": True,
+        "the old id let go": None,
+        "lines": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("a team grown into another near a full storage: its 200,000-character box kept at once "
+        "under the new id")  # fmt: skip
+
+
 async def round_box_long_boxes(runtime, browser, failures: list[str]):
     """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
     (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
@@ -23910,6 +24036,8 @@ BOX_ROUNDS = (
     round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
     round_box_long_send_near_full,
     round_box_full_storage_views,
+    round_box_put_back_near_full,
+    round_box_team_grew_near_full,
     round_box_long_boxes,
     round_box_long_not_sent,
     round_box_lost_agent, round_box_migration,
