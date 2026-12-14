@@ -169,6 +169,9 @@ class SessionState:
     # Its latest reply shown, by the call that wrote it (its id, its message's id and its words):
     # one that call's usage then says was blocked is taken back (Runtime.retract_reply).
     replied: dict | None = None
+    # The user.message that began its current turn (its event's id): where Copilot's rewind
+    # starts, should the owner leave a blocked turn out (Runtime.leave_out).
+    turn_event: str = ""
     # Its failed turn is sent again shortly (not a turn that ended without a report).
     retrying: bool = False
     # The owner asked to send what waits for it now (Runtime.send_now): it takes a slot over

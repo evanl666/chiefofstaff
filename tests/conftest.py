@@ -286,12 +286,30 @@ class FakeSession:
             return {"textResultForLlm": text, "resultType": "success",
                     "toolTelemetry": {"properties": {"sandboxApplied": "true"}}}  # fmt: skip
 
+        # Its conversation rewound (session.history.rewind): from which user.message, how; and
+        # what Copilot answers (an outcome as HistoryRewindOutcome says it, or an exception).
+        self.rewinds: list[tuple[str, str]] = []
+        self.rewind_outcome: str | Exception = "success"
+
+        async def rewind(request, **_options):
+            await asyncio.sleep(0)
+            self.rewinds.append((request.event_id, request.mode.value))
+            if isinstance(self.rewind_outcome, Exception):
+                raise self.rewind_outcome
+            done = self.rewind_outcome == "success"
+            return SimpleNamespace(
+                outcome=SimpleNamespace(value=self.rewind_outcome),
+                events_removed=7 if done else None,
+                error=None if done else "the boundary is gone",
+            )
+
         self.rpc = SimpleNamespace(
             options=SimpleNamespace(update=update_options),
             mcp=SimpleNamespace(oauth=SimpleNamespace(login=login)),
             tasks=SimpleNamespace(list=listed, cancel=cancel),
             queue=SimpleNamespace(pending_items=pending_items, remove_at=remove_at),
             tools=SimpleNamespace(execute=execute),
+            history=SimpleNamespace(rewind=rewind),
         )
 
     async def set_model(self, model, **tuning):

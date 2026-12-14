@@ -4,6 +4,12 @@ from it, no report is asked for after it, nothing of it is passed on (Events), a
 what happened in one line with the call's reference for that provider's support, counted while
 it repeats (Runtime.blocked_reply). A worker's task stays as it was, that line its status.
 
+The owner decides what comes of it (each settles the line, and a worker's place under Needs you,
+as does a turn that answers): another model (Switch model), or Leave it out, which takes the
+blocked exchange out of that conversation by its agent's own means (Runtime.leave_out), their
+message kept in the chat, marked so. A Router blocked twice in a row is told nothing more until
+then (Delivery.send_pending): each update would only be blocked again; their own messages go.
+
 Each is told from the call's outcome, never from its words:
 - Copilot: the call's usage (assistant.usage as it runs; session.usage_record in its log, which
   the SDK has no type for) says finish_reason "content_filter" or content_filter_triggered, with
@@ -31,6 +37,8 @@ CODEX_POLICIES = {
 }
 # How many of a session's filtered calls are remembered, to know their stand-in replies.
 CALLS_KEPT = 50
+# A Router's blocked turns in a row from which it holds what it is told (owner, 0.1.73).
+HOLD_AFTER = 2
 
 
 def said(usage: Any, name: str, logged: str) -> Any:
@@ -79,3 +87,15 @@ def blocked_line(name: str, why: str, ref: str, count: int = 1, helper: bool = F
     else:
         text = f"{name} blocked its reply ({why})"
     return f"{text} · ref {short_ref(ref)}" if ref else text
+
+
+def holding_words(count: int) -> str:
+    """What a blocked Router's line says while it holds what it is told (Delivery.send_pending)."""
+    if count <= 0:
+        return "Holding updates until you switch model or write"
+    return f"Holding {count} update{'' if count == 1 else 's'} until you switch model or write"
+
+
+def cant_words(agent: str, why: str) -> str:
+    """Why Leave it out could not take a message out of a conversation, and what goes instead."""
+    return f"{agent} couldn't take it out of this conversation ({why}). Switch model to go on."

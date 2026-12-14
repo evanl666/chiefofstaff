@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 # Why a task is under Needs you, in Home's words (board.js MARKERS).
 NEEDS_WORDS = {
+    "reply-blocked": "its reply blocked by its model: switch model or leave it out",
     "blocked": "blocked",
     "stopped": "stopped: waits for Go on or Cancel",
     "question": "question",
@@ -315,12 +316,13 @@ def waiting_parts(found: Needs) -> list[str]:
     review, update = found.tasks("review"), found.tasks("update")
     stopped, blocked = found.tasks("stopped"), found.tasks("blocked")
     stalled_, unchecked = found.tasks("stalled"), found.tasks("check-failed")
-    unknown = found.tasks("runs-unknown")
+    unknown, refused = found.tasks("runs-unknown"), found.tasks("reply-blocked")
     sends, notes, held = found.of("send"), found.of("note"), found.of("team")
     parts = [
         (review, plural(len(review), "result") + " to review"),
         (update, plural(len(update), "update") + " on finished work"),
         (asking, f"{names(asking)} asked a question"),
+        (refused, f"{names(refused)} had a reply blocked (switch model or leave it out)"),
         (stopped, f"{names(stopped)} stopped (Go on or Cancel)"),
         (blocked, f"{names(blocked)} blocked (a task it needs did not finish)"),
         (stalled_, f"{names(stalled_)} made no progress"),

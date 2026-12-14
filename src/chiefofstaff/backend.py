@@ -38,6 +38,8 @@ from copilot._jsonrpc import JsonRpcClient
 from copilot.client import SessionMetadata
 from copilot.generated.rpc import (
     AccountGetQuotaRequest,
+    HistoryRewindMode,
+    HistoryRewindRequest,
     MCPOauthLoginRequest,
     QueueRemoveAtRequest,
     SandboxConfig,
@@ -1485,6 +1487,35 @@ async def stop_background(session: Any) -> int:
             if (await tasks.cancel(TasksCancelRequest(id=task.id))).cancelled:
                 cancelled += 1
     return cancelled
+
+
+# How long a rewind of a session's conversation may take (seconds): said as failed then.
+REWIND_TIMEOUT = 60.0
+
+
+async def leave_out(session: Any, point: dict) -> str:
+    """A blocked exchange taken out of a session's conversation, from where its agent's `point`
+    says (Runtime.leave_out): "" once it is, else why not, in a few words. Another agent's
+    adapter does it itself (its session's leave_out); Copilot's is its own rewind of the
+    conversation only (session.history.rewind, not its files), from the user.message that began
+    the first blocked turn (`event`): checked on runtime 1.0.112, the next request has none of
+    it, resumed or not."""
+    if own := getattr(session, "leave_out", None):
+        return await own(point)
+    event = str(point.get("event") or "")
+    history = getattr(getattr(session, "rpc", None), "history", None)
+    if not event or history is None:
+        return "it keeps no point to go back to"
+    try:
+        done = await history.rewind(
+            HistoryRewindRequest(event_id=event, mode=HistoryRewindMode.CONVERSATION),
+            timeout=REWIND_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.info("Copilot could not rewind %s: %s", getattr(session, "session_id", ""), exc)
+        return "its version can't rewind a conversation"
+    outcome = str(getattr(getattr(done, "outcome", None), "value", "") or "")
+    return "" if outcome == "success" else (outcome.replace("-", " ") or "no answer")
 
 
 # How long Copilot's quota read may take (seconds): the reading before stands then.

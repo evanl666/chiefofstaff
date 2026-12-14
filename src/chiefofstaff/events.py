@@ -44,6 +44,7 @@ from .store import now
 
 if TYPE_CHECKING:
     from .runtime import Runtime
+    from .state import SessionState
 
 logger = logging.getLogger(__name__)
 
@@ -728,6 +729,7 @@ class Events:
         if not joined:
             state.run_ids = list(taken) if taken is not None else None
             state.blocked = state.replied = None  # A turn of its own: nothing of it blocked yet.
+            state.turn_event = str(getattr(event, "id", "") or "")
         elif state.run_ids is not None:
             state.run_ids = [*state.run_ids, *taken] if taken is not None else None
         # Another agent's adapter says "stopped" of a message its turn took up as Chief of Staff
@@ -1159,11 +1161,25 @@ class Events:
             "ref": str(getattr(data, "ref", "") or ""),
             "call": "",
             "why": str(getattr(data, "why", "") or ""),
+            # Where its agent goes back to, should the owner leave it out (Runtime.leave_out).
+            "point": getattr(data, "point", None),
         }
         if getattr(data, "parent_tool_call_id", None):
             self.runtime.blocked_reply(row, found, helper=True)
         else:
             self.states[row["id"]].blocked = found
+
+    @staticmethod
+    def blocked_turn(state: SessionState) -> dict | None:
+        """Its turn's blocked reply, as it ends (blocked.py), with where its agent goes back to
+        should the owner leave it out (another agent's adapter says it; Copilot's is the
+        user.message that began the turn) and the messages the turn took up."""
+        if not state.blocked:
+            return None
+        point = state.blocked.get("point") or (
+            {"event": state.turn_event} if state.turn_event else None
+        )
+        return {**state.blocked, "point": point, "taken": list(state.run_ids or [])}
 
     def stand_in(self, row: dict, event: Any) -> bool:
         """Whether a message is Copilot's stand-in reply for a call its content filter blocked:
@@ -1321,7 +1337,7 @@ class Events:
         state.busy = False
         # Its own reply blocked by its model's provider (blocked.py): said below; never an
         # answer to file, ask a report after or pass on.
-        blocked, state.blocked, state.replied = state.blocked, None, None
+        blocked, state.blocked, state.replied = self.blocked_turn(state), None, None
         if row["role"] == ROUTER:
             self.unreplied(row)
         self.delivery.handled(session_id)
@@ -1477,7 +1493,8 @@ class Events:
         self.states[session_id].busy = False
         self.states[session_id].retuned = False
         self.states[session_id].awaiting = None  # Copilot said what went wrong.
-        blocked, self.states[session_id].blocked = self.states[session_id].blocked, None
+        blocked = self.blocked_turn(self.states[session_id])
+        self.states[session_id].blocked = None
         self.states[session_id].steps.clear()
         if blocked:
             # Its turn's last call was blocked (blocked.py) and its agent then failed the turn

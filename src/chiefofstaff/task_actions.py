@@ -5460,6 +5460,12 @@ class TaskActions:
             "execution": self.execution(task),
             "attention": attention,
             "attention_why": why,
+            # Its worker's reply blocked (blocked.py): its model, as Leave it out asks of it.
+            **(
+                {"blocked_name": self.runtime.blocked_streak(task["session_id"]).get("name", "")}
+                if attention == "reply-blocked"
+                else {}
+            ),
             # Waiting for the owner's word on its folder's settings: what Use these settings
             # sends (as its worker's timeline line does).
             "settings": self.runtime.settings_card(task["session_id"])
@@ -5570,7 +5576,8 @@ class TaskActions:
         self, task: dict, prs: list[dict] | None = None, watched: list[dict] | None = None
     ) -> tuple[str, str]:
         """What the owner has to do about a task now, and why in their words: "settings" (its
-        worker waits for their word on its folder's settings), "blocked",
+        worker waits for their word on its folder's settings), "reply-blocked" (its worker's
+        last turn on it was blocked by its model's provider: blocked.py), "blocked",
         "stopped", "question", "failed", "check-failed", "acceptance" (a result to accept),
         "update" (news on finished work), "pr-changes" / "pr-conflicts" / "pr-failing" (its own
         PR to fix, accepted or not), "runs-unknown" (accepted, and all it is monitored for is
@@ -5581,6 +5588,8 @@ class TaskActions:
         status, task_id = task["status"], task["id"]
         if why := self.runtime.settings_waiting(task):
             return "settings", why
+        if why := self.runtime.reply_blocked(task):
+            return "reply-blocked", why
         if status == "queued":
             broken = self.tasks.broken(task)
             return (

@@ -16,10 +16,15 @@ becomes its worker's answer. Detected from the call's outcome, never from those 
 
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
+import pytest
 from conftest import call_tool, settle
+from test_restart_safe import restarted
 from test_round10_lifecycle import spawn
 from test_round12_checkbacks import turn
+
+from chiefofstaff import digest
 
 FALLBACK = "The model returned no content because the response was blocked by content filtering."
 REF = "c28b0b85-63e6-48cb-8b17-c4acc20c0f5a"
@@ -31,11 +36,14 @@ DONE_LIKE = (
 )
 
 
-def emit(session, kind: str, agent_id: str | None = None, **data):
+def emit(session, kind: str, agent_id: str | None = None, event_id: str = "", **data):
     """An event as the SDK gives it: a sub-agent's has its agent's id (Copilot 1.0.125 also
-    says data.parentToolCallId, which the SDK marks deprecated)."""
+    says data.parentToolCallId, which the SDK marks deprecated); each its own id."""
     event = SimpleNamespace(
-        type=SimpleNamespace(value=kind), data=SimpleNamespace(**data), agent_id=agent_id
+        type=SimpleNamespace(value=kind),
+        data=SimpleNamespace(**data),
+        agent_id=agent_id,
+        id=event_id or str(uuid4()),
     )
     for handler in session.handlers:
         handler(event)
@@ -336,3 +344,221 @@ async def test_a_stand_in_shown_before_its_calls_usage_is_taken_back(harness):
         "Claude Opus 5.5 blocked its reply again (content filter) · 3 times · ref e62f6eb7…"
     )
     assert FALLBACK not in " ".join(answers(harness, harness.router_id))
+
+
+# The owner's decisions (0.1.73): a Router blocked twice in a row holds what it is told until
+# they switch its model or write; Leave it out, on their word, takes the blocked exchange out of
+# the conversation by each agent's own means; a worker whose reply was blocked is theirs to
+# decide (Needs you) until that is resolved.
+
+HOLDING = "Holding {}until you switch model or write"
+READ, FOUND, FIXED, PASS = (
+    "Read the login code.",
+    "Found the cookie flag.",
+    "Fixed it.",
+    "Tests pass.",
+)
+
+
+def given(session, text: str) -> int:
+    """How many sends to a session carried these words."""
+    return sum(text in sent for sent in session.sent)
+
+
+def said_by(session, words: list[str]) -> list[int]:
+    """Where each of these words is in the last send to a session (-1: not there)."""
+    return [session.sent[-1].find(word) for word in words]
+
+
+async def blocked_turn(runtime, session, event_id: str, ref: str = REF, call: str = ""):
+    """A turn on what it was sent last (its user.message with that id), its reply blocked."""
+    emit(session, "user.message", event_id=event_id, content=session.sent[-1])
+    await settle(runtime)
+    filtered(session, ref, call or f"msg_{event_id}")
+    await ended(runtime, session)
+
+
+async def test_a_router_blocked_twice_holds_what_it_is_told_until_the_owner_writes(harness):
+    """Each turn on a worker's report would only be blocked again: after two blocked turns in a
+    row they wait, said on its line, counted. The owner's own message always goes, and with it,
+    in order and once each, what was held."""
+    runtime = await harness.connect()
+    router_id = harness.router_id
+    router = harness.session(router_id)
+    worker, task = await spawn(runtime, router_id, "Audit the login flow")
+    row = harness.store.session(worker)
+    await runtime.owner_send(router_id, "How safe is our login flow?")
+    await blocked_turn(runtime, router, "ev-1")
+    await runtime.tell_router(row, "progress", READ, task)
+    await settle(runtime)
+    assert given(router, READ) == 1, "blocked once: what it is told goes on to it, as ever"
+    await blocked_turn(runtime, router, "ev-2", LATER)
+    [line] = lines(harness, router_id)
+    assert line["meta"]["blocked"]["holding"] == HOLDING.format("updates ")
+    before = len(router.sent)
+    for said in (FOUND, FIXED, PASS):
+        await runtime.tell_router(row, "progress", said, task)
+        await settle(runtime)
+    assert len(router.sent) == before, "held"
+    [line] = lines(harness, router_id)
+    assert line["meta"]["blocked"]["holding"] == HOLDING.format("3 updates ")
+    assert line["text"] == (
+        "Claude Opus 5.5 blocked its reply again (content filter) · 2 times · ref e62f6eb7…"
+    )
+
+    await runtime.owner_send(router_id, "Any news?")
+    await settle(runtime)
+    assert len(router.sent) == before + 1, "theirs goes, with what was held"
+    where = said_by(router, [FOUND, FIXED, PASS, "Any news?"])
+    assert -1 not in where and where == sorted(where), "in order"
+    assert [given(router, said) for said in (READ, FOUND, FIXED, PASS)] == [1, 1, 1, 1]
+    assert "holding" not in lines(harness, router_id)[0]["meta"]["blocked"]
+
+
+async def test_what_a_blocked_router_holds_outlasts_a_restart_and_goes_once_it_is_switched(
+    harness,
+):
+    runtime = await harness.connect()
+    router_id = harness.router_id
+    router = harness.session(router_id)
+    worker, task = await spawn(runtime, router_id, "Audit the login flow")
+    row = harness.store.session(worker)
+    for number, text in enumerate(("How safe is our login flow?", "Any news?")):
+        await runtime.owner_send(router_id, text)
+        await blocked_turn(runtime, router, f"ev-{number}")
+    for said in (FOUND, FIXED):
+        await runtime.tell_router(row, "progress", said, task)
+        await settle(runtime)
+    assert not given(router, FOUND) and not given(router, FIXED)
+    await runtime.stop()
+    again = await restarted(harness)
+    runtime = again.runtime
+    await settle(runtime)
+    router = harness.session(router_id)
+    assert not given(router, FOUND) and not given(router, FIXED), "still held"
+    line = lines(harness, router_id)[-1]
+    assert line["meta"]["blocked"]["holding"] == HOLDING.format("2 updates ")
+
+    await runtime.set_session_model(router_id, "fast-model")
+    await settle(runtime)
+    router = harness.session(router_id)
+    assert [given(router, FOUND), given(router, FIXED)] == [1, 1]
+    where = said_by(router, [FOUND, FIXED])
+    assert -1 not in where and where == sorted(where)
+    line = lines(harness, router_id)[-1]
+    assert line["meta"]["blocked"]["resolved"] == "switched"
+    assert "holding" not in line["meta"]["blocked"]
+    assert not harness.store.get(f"blocked:{router_id}")
+
+
+async def test_leave_it_out_rewinds_the_routers_conversation_to_before_the_blocked_turn(harness):
+    """Copilot's own rewind (session.history.rewind, conversation only) from the user.message
+    that began the first blocked turn of the run. The owner's messages in it stay in the chat,
+    marked left out; what else those turns had been given (a worker's report) goes to it again,
+    with what was held, in order; its line is settled and its hold over."""
+    runtime = await harness.connect()
+    router_id = harness.router_id
+    router = harness.session(router_id)
+    worker, task = await spawn(runtime, router_id, "Audit the login flow")
+    row = harness.store.session(worker)
+    await runtime.owner_send(router_id, "How safe is our login flow?")
+    await blocked_turn(runtime, router, "ev-first")
+    await runtime.tell_router(row, "progress", READ, task)
+    await settle(runtime)
+    await blocked_turn(runtime, router, "ev-second", LATER)
+    await runtime.tell_router(row, "progress", FOUND, task)
+    await settle(runtime)
+    assert not given(router, FOUND), "held"
+
+    assert await runtime.leave_out(router_id) == {"left_out": True}
+    await settle(runtime)
+    router = harness.session(router_id)
+    assert router.rewinds == [("ev-first", "conversation")]
+    [owners] = [m for m in harness.store.messages(router_id) if m["kind"] == "owner"]
+    assert (owners["text"], owners["meta"].get("left_out")) == (
+        "How safe is our login flow?",
+        True,
+    )
+    assert [given(router, READ), given(router, FOUND)] == [2, 1], "its report given again"
+    where = said_by(router, [READ, FOUND])
+    assert -1 not in where and where == sorted(where)
+    assert "How safe is our login flow?" not in router.sent[-1], "never theirs again"
+    line = lines(harness, router_id)[-1]
+    assert line["meta"]["blocked"]["resolved"] == "left out"
+    assert not harness.store.get(f"blocked:{router_id}")
+    assert not harness.store.get(f"blockhold:{router_id}")
+
+    # Its next turn is its own again, on the same model.
+    await runtime.owner_send(router_id, "How do sessions expire?")
+    await turn(runtime, router)
+    router.emit("assistant.message", content="After an hour idle.")
+    await ended(runtime, router)
+    assert answers(harness, router_id)[-1] == "After an hour idle."
+    assert lines(harness, router_id)[-1]["id"] == line["id"]
+
+
+async def test_leave_it_out_says_why_not_where_copilot_cannot_and_the_block_stays(harness):
+    runtime = await harness.connect()
+    worker, task = await spawn(runtime, harness.router_id, "Audit the login flow")
+    session = harness.session(worker)
+    with pytest.raises(ValueError, match=r"^Nothing was blocked in this chat\.$"):
+        await runtime.leave_out(worker)
+    await blocked_turn(runtime, session, "ev-1")
+    session.rewind_outcome = "truncation-failed"
+    said = await runtime.leave_out(worker)
+    assert said == {
+        "left_out": False,
+        "why": "Copilot couldn't take it out of this conversation (truncation failed). "
+        "Switch model to go on.",
+    }
+    [line] = lines(harness, worker)
+    assert line["meta"]["blocked"]["cant"] == said["why"]
+    assert "resolved" not in line["meta"]["blocked"]
+    assert harness.store.get(f"blocked:{worker}"), "still blocked"
+    assert not [m for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+    assert runtime.task_actions.attention(runtime.tasks.get(task["id"]))[0] == "reply-blocked"
+
+
+async def test_a_worker_whose_reply_was_blocked_needs_the_owner_until_that_is_resolved(harness):
+    """Under Needs you with its line (Switch model, Leave it out) until the owner switches its
+    model, leaves it out, or a turn of it answers."""
+    runtime = await harness.connect()
+    worker, task = await spawn(runtime, harness.router_id, "Audit the login flow")
+    session = harness.session(worker)
+
+    def attention():
+        return runtime.task_actions.attention(runtime.tasks.get(task["id"]))
+
+    await turn(runtime, session)
+    filtered(session)
+    await ended(runtime, session)
+    assert attention() == ("reply-blocked", LINE)
+    assert digest.needs(runtime).markers[task["id"]] == "reply-blocked"
+    assert runtime.task_actions.view(runtime.tasks.get(task["id"]))["attention"] == "reply-blocked"
+
+    await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
+                    task="continue", task_id=task["id"], text="Go on.")  # fmt: skip
+    await turn(runtime, session)
+    session.emit("assistant.message", content="Went on: the cookie flag is set now.")
+    await ended(runtime, session)
+    assert attention()[0] != "reply-blocked", "a turn of it answered"
+    assert lines(harness, worker)[0]["meta"]["blocked"]["resolved"] == "answered"
+
+    await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
+                    task="continue", task_id=task["id"], text="Once more.")  # fmt: skip
+    await blocked_turn(runtime, session, "ev-3", LATER)
+    assert attention() == (
+        "reply-blocked",
+        "Claude Opus 5.5 blocked its reply (content filter) · ref e62f6eb7…",
+    )
+    await runtime.set_session_model(worker, "fast-model")
+    assert attention()[0] != "reply-blocked", "switched"
+    assert lines(harness, worker)[-1]["meta"]["blocked"]["resolved"] == "switched"
+
+    await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
+                    task="continue", task_id=task["id"], text="And again.")  # fmt: skip
+    await blocked_turn(runtime, session, "ev-4")
+    assert attention()[0] == "reply-blocked"
+    assert await runtime.leave_out(worker) == {"left_out": True}
+    assert attention()[0] != "reply-blocked", "left out"
+

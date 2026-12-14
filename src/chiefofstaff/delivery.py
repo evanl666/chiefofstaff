@@ -778,6 +778,12 @@ class Delivery:
             and (not task_id or (message["meta"].get("task_id") or "") in {task_id, ""})
         ]
 
+    def held_count(self, session_id: str) -> int:
+        """How many messages worth a turn a session has not been sent (what a blocked Router
+        holds): not a note that only rides along with the next one."""
+        mark = int(self.store.get(f"sent:{session_id}") or 0)
+        return held(self.store.prompts(session_id, after=mark))
+
     def has_unsent(self, session_id: str) -> bool:
         """Whether it has messages to receive that are worth a turn (a deferred note, such as
         a cancellation, only rides along with the next one): also what a turn of it cut short
@@ -872,6 +878,14 @@ class Delivery:
             return False
         if session_id in self.offline_held:
             return False  # Its model can't be reached: kept until the connection is back.
+        if worker["role"] == ROUTER and self.store.get(f"blockhold:{session_id}"):
+            if all(owner_pick(message) is None for message in pending):
+                # Its replies blocked twice in a row (Runtime.blocked_reply): each update would
+                # only be blocked again. Kept, its line says how many, until the owner switches
+                # its model or writes: their message goes, and these with it, in order.
+                self.runtime.holding(session_id, held(pending))
+                return False
+            self.runtime.hold_over(session_id)
         if worker["role"] == WORKER and await self.runtime.settings_refusal(worker):
             # No turn starts while its folder's agent settings are changed (see deliver).
             self.runtime.background(self.runtime.settings_stop(session_id))
@@ -1782,6 +1796,11 @@ def answered(events: list[tuple[str, Any]], index: int) -> bool:
         if final:
             return True
     return False
+
+
+def held(pending: list[dict]) -> int:
+    """How many of these messages are worth a turn (not a deferred note)."""
+    return sum(not message["meta"].get("deferred") for message in pending)
 
 
 def owner_pick(message: dict) -> tuple[str, ...] | None:

@@ -572,6 +572,12 @@ def create_app(
             session_id, payload.model, payload.effort, payload.context
         )
 
+    @app.post("/api/sessions/{session_id}/leave-out")
+    async def leave_out(session_id: str):
+        """Leave it out, on a blocked reply's line (Runtime.leave_out): whether its agent took the
+        blocked exchange out of its conversation, or why not."""
+        return await runtime.leave_out(session_id)
+
     @app.get("/api/models")
     async def models(agent: str = ""):
         if agent:  # A worker's agent, not Copilot (its ⋯ menu).

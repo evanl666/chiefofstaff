@@ -247,6 +247,7 @@ def standup_blockers(runtime: Runtime) -> list[str]:
         "stalled",
         "check-failed",
         "runs-unknown",
+        "reply-blocked",
     }
     for item in found.of("task"):
         if (marker := item["marker"]) in markers:

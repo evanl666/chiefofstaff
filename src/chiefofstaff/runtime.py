@@ -97,7 +97,7 @@ from .backend import (
     switch_model,
 )
 from .backend import COPILOT as COPILOT_CAPS
-from .blocked import blocked_line
+from .blocked import HOLD_AFTER, blocked_line, cant_words, holding_words
 from .bus import Bus
 from .checks import Checks
 from .connector import Connector
@@ -8726,6 +8726,7 @@ class Runtime:
         self.forget_fallback(session_id)
         self.unrefuse(model)
         await self.apply_model(row)
+        self.model_switched(session_id, self.effective_model(row))
         return self.view(row)
 
     async def set_agent_model(self, session_id: str, model: str, effort: str, context: str) -> dict:
@@ -8747,11 +8748,12 @@ class Runtime:
             )
         else:
             self.store.delete(f"agentmodel:{session_id}")
+        fallback = model or configured or (self.agent_model_info(agent, "") or {}).get("id", "")
         if session := self.states.handle(session_id):
             # Back to the default: the one it started with (kept_defaults), else its agent's
             # model in Settings, else that agent's own.
-            fallback = model or configured or (self.agent_model_info(agent, "") or {}).get("id", "")
             await session.set_model(fallback, reasoning_effort=effort or None)
+        self.model_switched(session_id, fallback)
         return self.view(self.store.session(session_id))
 
     def unrefuse(self, *models: str):
@@ -12170,17 +12172,19 @@ class Runtime:
         """A reply its model's provider blocked (blocked.py), said in its chat in one line with
         the call's reference for that provider's support: while it repeats and neither the owner
         nor the Router wrote to it since, that line, counted; else a line of its own, counting
-        on. Its own reply's is a worker's status too (its task as it was); a helper agent's is
-        said only. Nothing of it is filed, asked for again or passed on (Events)."""
+        on. Its own reply's is a worker's status too (its task as it was, under Needs you); a
+        helper agent's is said only. Nothing of it is filed, asked for again or passed on
+        (Events). A run of them keeps where its agent goes back to and the first message its
+        first turn took up, for Leave it out; a Router's second in a row holds what it is told
+        from then (Delivery.send_pending)."""
         session_id = row["id"]
         key = f"{'blockedhelper' if helper else 'blocked'}:{session_id}"
-        try:
-            streak = json.loads(self.store.get(key) or "{}")
-        except ValueError:
-            streak = {}
+        streak = self.blocked_streak(session_id, helper)
         count = int(streak.get("count") or 0) + 1
         name = found.get("name") or self.model_named(row, found.get("model") or "")
         text = blocked_line(name, found["why"], found["ref"], count, helper)
+        if not helper and row["role"] == ROUTER and count >= HOLD_AFTER:
+            self.store.set(f"blockhold:{session_id}", "1")
         said = {
             "model": found.get("model") or "",
             "name": name,
@@ -12188,6 +12192,11 @@ class Runtime:
             "ref": found["ref"],
             "count": count,
             **({"helper": True} if helper else {}),
+            **(
+                {"holding": holding_words(self.delivery.held_count(session_id))}
+                if not helper and self.store.get(f"blockhold:{session_id}")
+                else {}
+            ),
         }
         message = None
         if (kept := int(streak.get("message") or 0)) and not self.store.one(
@@ -12208,9 +12217,27 @@ class Runtime:
             message = self.add_message(
                 session_id, "notice", text, {"blocked": said}, unread=row["role"] == ROUTER
             )
-        self.store.set(key, json.dumps({"message": message["id"], "count": count, "text": text}))
+        record: dict[str, Any] = {"message": message["id"], "count": count, "text": text}
+        if not helper:
+            first = streak if count > 1 else found
+            record |= {
+                "model": said["model"],
+                "name": name,
+                "point": first.get("point"),
+                # The first message the run's first turn took up (else the first of its last
+                # send): from it to what was sent last, the turns Leave it out takes out.
+                "first": int(streak.get("first") or 0)
+                if count > 1
+                else min(
+                    found.get("taken") or [int(self.store.get(f"prevsent:{session_id}") or 0) + 1]
+                ),
+            }
+            if row["role"] == WORKER:
+                record["task"] = streak.get("task") or self.working_on(session_id) or row["task_id"]
+        self.store.set(key, json.dumps(record))
         if row["role"] == WORKER and not helper:
             self.update_session(session_id, activity=text)
+            self.blocked_shown(session_id, record.get("task") or "")
 
     def retract_reply(self, row: dict, replied: dict):
         """Copilot's stand-in for a reply its content filter blocked, shown as a session's reply
@@ -12237,20 +12264,139 @@ class Runtime:
                 if said.get("text") == stand_in[:1500]:
                     self.store.delete(f"said:{row['id']}")
 
-    def blocked_over(self, session_id: str):
-        """Its turn ended with no reply blocked: the next one blocked starts a line anew."""
-        for key in (f"blocked:{session_id}", f"blockedhelper:{session_id}"):
-            if self.store.get(key) is not None:
-                self.store.delete(key)
+    def blocked_streak(self, session_id: str, helper: bool = False) -> dict:
+        """Its run of blocked replies (blocked_reply): {} when its last turn was not blocked."""
+        key = f"{'blockedhelper' if helper else 'blocked'}:{session_id}"
+        try:
+            found = json.loads(self.store.get(key) or "{}")
+        except ValueError:
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def blocked_over(self, session_id: str, how: str = "answered", said: str = ""):
+        """Its blocked replies are settled: a turn of it answered (idle), the owner switched its
+        model or left the blocked exchange out (`how`, in a word on its line: `said`). Its line
+        keeps no action, what its Router held goes with its next send, and the next one
+        blocked starts a line anew."""
+        streak = self.blocked_streak(session_id)
+        if self.store.get(f"blockedhelper:{session_id}") is not None:
+            self.store.delete(f"blockedhelper:{session_id}")
+        if not streak:
+            return
+        self.store.delete(f"blocked:{session_id}")
+        self.store.delete(f"blockhold:{session_id}")
+        with suppress(LookupError, ValueError, TypeError):
+            line = self.store.message(int(streak["message"]))
+            settled = {
+                key: value
+                for key, value in (line["meta"].get("blocked") or {}).items()
+                if key not in {"holding", "cant"}
+            }
+            settled["resolved"] = how
+            if said:
+                settled["said"] = said
+            self.store.update_message_meta(line["id"], {**line["meta"], "blocked": settled})
+            self.bus.publish("message", {**self.store.message(line["id"]), "amended": True})
+        row = self.store.find_session(session_id)
+        if row and row["role"] == WORKER:
+            if row["activity"] == streak.get("text"):
+                self.update_session(session_id, activity="")
+            self.blocked_shown(session_id, str(streak.get("task") or ""))
+
+    def blocked_shown(self, session_id: str, task_id: str = ""):
+        """Its tasks' cards say now whether its blocked reply waits for the owner (Needs you):
+        its open ones', and the one its blocked turn was on."""
+        for task in self.tasks.for_session(session_id):
+            if task["status"] in OPEN or task["id"] == task_id:
+                self.task_actions.publish(task)
 
     def blocked_status(self, session_id: str) -> str:
         """The line its last blocked reply was said in ("" when none since its last turn)."""
-        try:
-            return str(
-                json.loads(self.store.get(f"blocked:{session_id}") or "{}").get("text") or ""
-            )
-        except ValueError:
+        return str(self.blocked_streak(session_id).get("text") or "")
+
+    def reply_blocked(self, task: dict) -> str:
+        """Its worker's last turn, on this task, was blocked (blocked.py): that line, for Needs
+        you, until the owner switches its model, leaves it out, or a turn of it answers; ""
+        otherwise."""
+        if task["status"] == "cancelled":
             return ""
+        streak = self.blocked_streak(task["session_id"])
+        return str(streak.get("text") or "") if streak.get("task") == task["id"] else ""
+
+    def holding(self, session_id: str, count: int):
+        """A blocked Router holds what it was told (Delivery.send_pending): its line says how
+        much, as that changes."""
+        self.blocked_said(session_id, holding=holding_words(count))
+
+    def hold_over(self, session_id: str):
+        """The owner wrote to a Router that held what it was told: their message goes, and what
+        was held with it. Its next blocked turn holds again."""
+        if self.store.get(f"blockhold:{session_id}"):
+            self.store.delete(f"blockhold:{session_id}")
+            self.blocked_said(session_id, holding=None)
+
+    def blocked_said(self, session_id: str, **said: str | None):
+        """What its open blocked line says besides its words (None: no longer), as it changes."""
+        streak = self.blocked_streak(session_id)
+        with suppress(LookupError, ValueError, TypeError):
+            line = self.store.message(int(streak["message"]))
+            before = line["meta"].get("blocked") or {}
+            shown = {key: value for key, value in {**before, **said}.items() if value is not None}
+            if shown != before:
+                self.store.update_message_meta(line["id"], {**line["meta"], "blocked": shown})
+                self.bus.publish("message", {**self.store.message(line["id"]), "amended": True})
+
+    def model_switched(self, session_id: str, model: str):
+        """The owner chose another model for a session whose reply was blocked: settled, and
+        what it held goes to it now (on the model chosen)."""
+        streak = self.blocked_streak(session_id)
+        if not streak or (model and model == streak.get("model")):
+            return
+        row = self.store.session(session_id)
+        named = self.model_named(row, model) if model else "its default model"
+        self.blocked_over(session_id, "switched", f"Switched to {named}")
+        self.background(self.delivery.resume(session_id))
+
+    async def leave_out(self, session_id: str) -> dict:
+        """The owner's Leave it out on a blocked reply's line (blocked.py): the blocked exchange,
+        from the first blocked turn of the run on, taken out of that conversation by its agent's
+        own means (backend.leave_out): Copilot's rewind, Claude's resume at the entry before it,
+        Codex's thread/revert. The messages of the owner (and the Router's) those turns took up
+        stay in the chat, marked left out; what else they took up goes to it again, and what
+        its Router held goes now. Where its agent can't, it says why: its line stays, with
+        Switch model. {"left_out": True}, or False with why."""
+        row = self.store.session(session_id)
+        streak = self.blocked_streak(session_id)
+        if not streak.get("message"):
+            raise ValueError("Nothing was blocked in this chat.")
+        if row["status"] in {"working", "starting"} or self.states[session_id].busy:
+            raise ValueError("It's working now: leave it out once it stops.")
+        point = streak.get("point")
+        why = "it keeps no point to go back to"
+        if point:
+            session = await self.session_for(session_id)
+            async with self.states[session_id].sending:
+                why = await backend_module.leave_out(session, point)
+        if why:
+            said = cant_words(agents.display(self.agent(session_id)), why)
+            self.blocked_said(session_id, cant=said)
+            return {"left_out": False, "why": said}
+        first = int(streak.get("first") or 0)
+        sent = int(self.store.get(f"sent:{session_id}") or 0)
+        again = []
+        for message in self.store.prompts(session_id, after=first - 1) if first else []:
+            if message["id"] > sent:
+                break  # Never given it (held): goes as it is.
+            if message["kind"] in {"owner", "router"}:
+                self.store.update_message_meta(message["id"], {**message["meta"], "left_out": True})
+                self.bus.publish("message", {**self.store.message(message["id"]), "amended": True})
+            else:
+                again.append(message["id"])
+        if again:
+            self.delivery.give_again(session_id, again)
+        self.blocked_over(session_id, "left out", "Left out of its conversation")
+        self.background(self.delivery.resume(session_id))
+        return {"left_out": True}
 
     def model_named(self, row: dict, model: str) -> str:
         """A model of a session's agent as that agent names it (as listed), else its id; its
