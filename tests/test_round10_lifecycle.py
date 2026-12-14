@@ -573,6 +573,29 @@ async def test_a_pr_it_opened_says_merged_once_its_merge_is_noted_before_it_is_r
     }  # fmt: skip
 
 
+async def test_a_pr_its_worker_opened_after_its_report_and_merged_itself_is_read_at_once(
+    harness, no_real_gh
+):
+    """A PR a worker opened in its chat after its report (whose receipts read no PR), then
+    merged itself there with `gh pr merge`: read at once, though its task's PRs were read a
+    moment ago, so Artifacts says merged then, not at the next pass minutes later."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    rounds(harness, (21,), open_from=22)
+    worker, task = await finished_without_prs(harness, runtime)
+    actions.record_opened(task["id"], [app_pr(21)])
+    read_ago(harness, task["id"], 0)
+    harness.gh_calls.clear()
+    ran(harness.session(worker), "m1", "gh pr merge 21 -R acme/app --squash",
+        "✓ Squashed and merged pull request acme/app#21 (Round 21)")  # fmt: skip
+    await settle(runtime)
+    assert pr_reads(harness) == [21]
+    assert [(pr["label"], pr["state"]) for pr in actions.previous_prs(task["id"])] == [
+        ("acme/app#21", "MERGED")
+    ]
+    assert pr_statuses(runtime, task["id"]) == {"app#21": "merged"}
+
+
 async def test_prs_a_report_cites_that_cannot_be_read_are_tried_at_the_pace(harness, no_real_gh):
     """Without a GitHub sign-in no PR can be read: a task whose report cites PRs has them
     tried again a few at a time, at the pace of any task's PRs, not at each pass (a try that
