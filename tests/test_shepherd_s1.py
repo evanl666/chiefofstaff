@@ -1684,8 +1684,8 @@ async def test_what_an_approval_too_old_left_unsent_is_offered_again(world, monk
     assert [write[0] for write in world.github.writes] == ["reply", "reply", "request-review"]
 
 
-# Its row says how its PR stands now: not what an attempt met once what it was for is gone
-# (owner report 0.1.72).
+# Its row says how its PR stands now: not what an attempt met once what it was for is gone, and
+# a merge its own worker made at once, not at the next round (owner report 0.1.72).
 
 
 def own_clone_behind(world, runtime):
@@ -1803,3 +1803,115 @@ async def test_a_refusal_on_review_comments_is_not_said_once_they_were_resolved(
     await runtime.shepherd.read(TARGET)
     kept = row(runtime, world)
     assert (kept["line"], kept.get("refused")) == ("", None), kept
+
+
+def merges(world, call: str, line: str, output: str):
+    """Its worker runs `gh pr merge` in its shell, and gh says it went through."""
+    session = world.session()
+    session.emit("tool.execution_start", tool_name="bash", tool_call_id=call,
+                 arguments={"command": line})  # fmt: skip
+    session.emit(
+        "tool.execution_complete", tool_call_id=call, success=True,
+        result=SimpleNamespace(content=output), shell_execution=SimpleNamespace(exit_code=0),
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("turn", ["run", "chat"])
+async def test_a_pr_its_worker_merged_is_read_at_once(world, turn):
+    """Owner report 0.1.72: a PR's worker merged it itself (`gh pr merge 21 -R owner/repo
+    --merge`), and Chief of Staff read so only at its next round, three minutes later; until
+    then its card said an attempt at its CI couldn't start. It is read at once now, whether its
+    worker merged it at work on its task (a run) or in a chat with no run, though its task's
+    receipts have no PR (it was opened after its report): its claim ends, and its row says it
+    merged."""
+    runtime = await couldnt_start(world)
+    run_id = runtime.store.value("SELECT id FROM runs WHERE task_id=?", (world.task,))
+    runtime.store.execute(
+        "UPDATE runs SET evidence=? WHERE id=?", (json.dumps({"checkouts": [], "prs": []}), run_id)
+    )
+    if turn == "run":
+        runtime.tasks.move(world.task, "running")
+        line = f"gh pr merge 12 -R {REPO} --merge"
+    else:
+        runtime.store.execute("UPDATE sessions SET task_id='' WHERE id=?", (world.worker,))
+        line = "cd /src/api && gh pr merge 12 --squash --delete-branch"
+    await runtime.session_for(world.worker)  # Its turn.
+    world.github.merged, world.github.state = True, "MERGED"
+    merges(world, "m1", line, f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")
+    await settle(runtime)
+    ran = runtime.store.one("SELECT run_id, exit_code FROM commands WHERE call_id='m1'")
+    assert (bool(ran["run_id"]), ran["exit_code"]) == (turn == "run", 0), dict(ran)
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert (claim["state"], claim["reason"]) == ("ended", "merged"), claim
+    kept = row(runtime, world)
+    assert (kept["line"], kept["ended"]) == ("api#12 merged.", "merged"), kept
+
+
+def views(world, runtime):
+    """`gh pr view` of the PR as GitHub has it now: what its task's receipts are read from."""
+    real = runtime.github.raw
+
+    async def gh(*arguments, payload=None, token=""):
+        if arguments[:2] != ("pr", "view"):
+            return await real(*arguments, payload=payload, token=token)
+        world.github.calls.append((arguments, payload, token))
+        return json.dumps({
+            "number": 12, "url": f"https://github.com/{REPO}/pull/12",
+            "state": "MERGED" if world.github.merged else world.github.state,
+            "title": "Fix the login timeout", "isDraft": False, "mergeStateStatus": "CLEAN",
+            "headRefOid": world.github.head(), "headRefName": BRANCH,
+            "createdAt": "2026-11-15T08:00:00Z", "author": {"login": "me"},
+            "reviewDecision": "", "statusCheckRollup": [], "labels": [], "latestReviews": [],
+        })  # fmt: skip
+
+    runtime.github.raw = gh
+
+
+async def test_a_pr_its_worker_merged_is_read_into_its_receipts_at_once(world):
+    """Its task's receipts, with the PR in them, are read at once too: merged, on its card and
+    under Artifacts."""
+    runtime = await claimed(world)
+    views(world, runtime)
+    await runtime.session_for(world.worker)
+    world.github.merged, world.github.state = True, "MERGED"
+    merges(world, "m1", f"gh pr merge https://github.com/{REPO}/pull/12 --merge",
+           f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
+    await settle(runtime)
+    [pr] = runtime.task_actions.previous_prs(world.task)
+    assert pr["state"] == "MERGED", pr
+    assert json.loads(runtime.store.get(f"mergedprs:{world.task}") or "[]") == [f"{REPO}#12"]
+
+
+async def test_a_merge_its_worker_only_queued_is_read_and_kept_moving(world):
+    """A merge GitHub only queued (`--auto`, or a merge queue): read at once all the same, and
+    kept moving while it is open."""
+    runtime = await claimed(world)
+    before = runtime.shepherd.control.claim(TARGET)["read_at"]
+    await runtime.session_for(world.worker)
+    merges(world, "m1", "gh pr merge 12 --auto --squash",
+           f"✓ Pull request {REPO}#12 will be automatically merged via squash when all "
+           "requirements are met")  # fmt: skip
+    await settle(runtime)
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert claim["read_at"] > before and claim["state"] == "idle", claim
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        ("gh pr merge 21 -R acme/app --merge", [("acme/app", "21")]),
+        ("cd /src/app && gh pr merge '#7' --repo=Acme/App --squash", [("acme/app", "7")]),
+        ("gh pr merge https://github.com/acme/app/pull/9 --auto", [("acme/app", "9")]),
+        ("GH_REPO=acme/app gh pr merge 6", [("acme/app", "6")]),
+        ('gh pr merge 5 --subject "Merge 42 at once" -R github.com/acme/app', [("acme/app", "5")]),
+        ('bash -lc "gh pr merge 4 -m"', [("", "4")]),
+        ("gh pr merge --merge --delete-branch", [("", "")]),
+        ('echo "gh pr merge 3" && gh pr view 3', []),
+    ],
+)
+def test_the_prs_a_merge_names(line, named):
+    """What a `gh pr merge` names, each (repository, number): "" for what it leaves to the
+    checkout it runs in (its repository; with no number, its branch's PR)."""
+    from chiefofstaff.events import merge_refs
+
+    assert merge_refs(line) == named
