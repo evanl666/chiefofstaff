@@ -51,6 +51,7 @@ from test_slack_threads import OWNER, SELF_DM, make_world
 from test_web import ORIGIN, TOKEN, sign_in
 
 from chiefofstaff import (
+    approvals,
     asks,
     catalog,
     connector,
@@ -206,6 +207,8 @@ SHAPES = {
     ),
     "spaces, then a word": lambda n: " " * (n - 1) + "x",
     "blank lines, then a word": lambda n: "\n" * (n - 1) + "x",
+    # And a message of what a yes's end may hold, then a word (0.1.73: a bare yes read whole).
+    "end marks, then a word": lambda n: repeated(". ! ~ \u2026 \u3002 \uff01 \uff5e ", n - 1) + "x",
     "open brackets": lambda n: "(" * n,
     "open square brackets": lambda n: "[" * n,
 }
@@ -309,7 +312,7 @@ KNOWN = [
     "random: in place, one clause", "open labelled mentions", "Slack's attribution, open labels",
     "a reactions line of one word", "a reactions line of marks",
     "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
-    "tabs", "a.a.a.",
+    "tabs", "a.a.a.", "end marks, then a word",
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [
@@ -330,8 +333,9 @@ MORNING = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
 # The scans that read the owner's words on their way, one by one: their language, their
 # envelope, a title from them, whether they ask back, ask for work in place or for something
 # risky, name pull requests to act on or a share link alone, quote a message, name a decision's
-# option or a worker, say what they wait for, are an Autopilot command or an acknowledgement, the
-# workers they are related to, a worker's id in them, a team's name, the Router's excerpt, what
+# option or a worker, say what they wait for, are an Autopilot command, an acknowledgement or a
+# bare yes to a command waiting for their OK (0.1.73: the whole message read), the workers they
+# are related to, a worker's id in them, a team's name, the Router's excerpt, what
 # a question or a decision in them is about, and the links and tickets they give. And those of
 # what agents and Slack write (RC2 QA, R2-3; RC3 QA, R3-1): a tool call's markup leaked into its
 # arguments, the Router's refs to the owner's messages, Slack's attribution and lines made to
@@ -362,6 +366,7 @@ SCANS = {
     "what it waits for": workers.waited_for,
     "an Autopilot command": lambda text: grammar.parse(text, MORNING),
     "an acknowledgement": tools.acknowledgement,
+    "a bare yes to a command waiting": approvals.said_yes,
     "related workers": lambda text: catalog.rank(text, DOCS),
     "a worker's id": lambda text: peers.RAW_ID.sub("", text),
     "a team's name": lambda text: team_names.goal_name(text, ["Read the log", "Fix the build"]),

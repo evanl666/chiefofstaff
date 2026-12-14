@@ -69,7 +69,8 @@ YES_SAID = frozenset({
     "允许", "可以", "同意", "好", "好的", "行", "yes", "y", "ok", "okay", "sure", "go ahead",
     "allow", "allow it", "approved",
 })  # fmt: skip
-YES_ENDS = re.compile(r"[\s.!~\u2026\u3002\uff01\uff5e]+$")
+# What may end a yes, stripped from its end (said_yes): end punctuation, and the spaces between.
+YES_ENDS = " .!~\u2026\u3002\uff01\uff5e"
 # What a card never shows as it is (HC6-I2): controls (but a line's end), format characters (bidi
 # overrides and isolates, zero-width ones, tags), private and unassigned ones, separators other
 # than a space, and letters that draw nothing; each as `\uXXXX` (`\UXXXXXXXX` past U+FFFF).
@@ -94,8 +95,11 @@ def normalised(command: str) -> str:
 
 def said_yes(text: str) -> bool:
     """Whether the owner's words are a bare yes: the whole message one of YES_SAID, any case,
-    its spaces and end punctuation aside (a question mark is no end of a yes)."""
-    said = YES_ENDS.sub("", " ".join(text.split()))
+    its spaces and end punctuation aside (a question mark is no end of a yes). Its end stripped
+    as str.rstrip does, in time as the message grows: a regex anchored at the end read a run of
+    those that didn't end it again from each of its characters (200,000 dots and a word: about
+    a minute, the whole app waiting)."""
+    said = " ".join(text.split()).rstrip(YES_ENDS)
     return said.casefold() in YES_SAID
 
 
