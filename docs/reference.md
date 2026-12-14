@@ -915,8 +915,10 @@ notification.
   one or write your own. Workers that hit the same question share the card, and one answer
   reaches all of them at once, even mid-turn. A worker that asks again in other words updates its
   card (*updated 10:42*). Answering in the worker's chat, or with *Reply* on its task, answers
-  its card too (a question back, "what does B change?", doesn't). A card whose task ends leaves,
-  and its worker is told; a closed worker leaves its card, and reopened, waits on it again.
+  its card too (a question back, "what does B change?", doesn't). A card whose task is cancelled
+  or fails leaves, and its worker is told; one asked with a result stays when you accept that
+  result, until you answer or dismiss it. A closed worker leaves its card, and reopened, waits on
+  it again.
   *Not now* leaves it undecided:
   the worker goes on with its own pick if that's easy to undo, or asks you again; *Undo* on that
   note brings the card back before the worker hears. See [Decisions](#decisions).

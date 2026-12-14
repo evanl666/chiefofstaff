@@ -12069,10 +12069,12 @@ class Runtime:
         return row
 
     def task_changed(self, task: dict, was: str | None = None):
-        """Every created or changed task: shown, and as it ends (done, failed, cancelled), a
-        decision card it waited on no longer waits for it. Not at every change of a task that
-        ended before (bug E100: finished work's own card closed at its next progress report).
-        `was`: its status before, when this change set it."""
+        """Every created or changed task: shown, and as it ends (failed, cancelled, set aside),
+        a decision card it waited on no longer waits for it. Not at every change of a task that
+        ended before (bug E100: finished work's own card closed at its next progress report),
+        nor as its result is accepted: what its worker asks with its result is not answered by
+        accepting it, and stays the owner's to answer or dismiss (owner data, 0.1.73: the card
+        closed unanswered, nothing said). `was`: its status before, when this change set it."""
         self.teams_lite.task_changed(task, was)
         self.task_actions.publish(task)
         if (
@@ -12080,7 +12082,8 @@ class Runtime:
             and was is not None
             and (was not in ENDED or (task["status"] != was and task["status"] != "done"))
         ):
-            self.decisions.drop_task(task)
+            if task["status"] != "done" or not self.store.get(f"acceptedby:{task['id']}"):
+                self.decisions.drop_task(task)
             # What its worker went on without asking the owner ends with it (or goes on with
             # the task that replaced it).
             self.asks.task_ended(task)

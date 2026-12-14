@@ -79,6 +79,12 @@
   asleep, isn't reading; after a restart or a sleep nothing is accepted until your pages have
   said again what they have open. *New*, the day rule, *Undo* and *Handled for you* are as
   before.
+- **A decision asked with a result stays until you answer it.** A worker that reported its
+  result and asked you a decision with it ("Up to 5 people at once now: upgrade to B1, $12.41 a
+  month?") lost its card as soon as the result was accepted: it closed by itself, unanswered,
+  and nothing said so. Accepting a result doesn't answer what its worker asks: the card stays
+  under *Needs you* until you answer or dismiss it, and the worker hears your answer. A card
+  whose task is cancelled or fails still closes, its worker told.
 
 ## 0.1.72 (2026-12-12)
 
