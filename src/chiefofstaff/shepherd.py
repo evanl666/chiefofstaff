@@ -999,13 +999,19 @@ class Shepherd(Keeping, Steps):
             self.runtime.task_actions.publish(task)
         return self.control.claim(target)
 
-    def read_now(self, target: str):
-        """Read a kept PR at once, not at the next round (CI on it ended, its worker merged it):
-        its row says how it stands now. Read again at the next round should this read fail."""
-        claim = self.control.claim(target) if self.active() else None
+    def read_now(self, target: str, eligible: bool = False):
+        """Read a kept PR at once, not at the next round (CI on it ended, its worker merged,
+        closed or reopened it): its row says how it stands now. Read again at the next round
+        should this read fail. `eligible`: its worker made it ready or reopened it, so one not
+        kept for being a draft or closed is looked at again at the next round, not a day later."""
+        if not self.active():
+            return
+        claim = self.control.claim(target)
         if claim and claim["state"] not in {CLAIM_ENDED, HANDING}:
             self.read_at[target] = 0
             self.runtime.background(self.read(target))
+        elif not claim and eligible:
+            self.store.delete(f"noteligible:{target}")
 
     def learn_flaky(self, target: str, details: dict):
         """A check that failed at a head (an attempt or a rerun was made for it, with the

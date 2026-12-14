@@ -1805,8 +1805,8 @@ async def test_a_refusal_on_review_comments_is_not_said_once_they_were_resolved(
     assert (kept["line"], kept.get("refused")) == ("", None), kept
 
 
-def merges(world, call: str, line: str, output: str):
-    """Its worker runs `gh pr merge` in its shell, and gh says it went through."""
+def runs_gh(world, call: str, line: str, output: str):
+    """Its worker runs a `gh pr` command in its shell, and gh says it went through."""
     session = world.session()
     session.emit("tool.execution_start", tool_name="bash", tool_call_id=call,
                  arguments={"command": line})  # fmt: skip
@@ -1837,7 +1837,7 @@ async def test_a_pr_its_worker_merged_is_read_at_once(world, turn):
         line = "cd /src/api && gh pr merge 12 --squash --delete-branch"
     await runtime.session_for(world.worker)  # Its turn.
     world.github.merged, world.github.state = True, "MERGED"
-    merges(world, "m1", line, f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")
+    runs_gh(world, "m1", line, f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")
     await settle(runtime)
     ran = runtime.store.one("SELECT run_id, exit_code FROM commands WHERE call_id='m1'")
     assert (bool(ran["run_id"]), ran["exit_code"]) == (turn == "run", 0), dict(ran)
@@ -1874,7 +1874,7 @@ async def test_a_pr_its_worker_merged_is_read_into_its_receipts_at_once(world):
     views(world, runtime)
     await runtime.session_for(world.worker)
     world.github.merged, world.github.state = True, "MERGED"
-    merges(world, "m1", f"gh pr merge https://github.com/{REPO}/pull/12 --merge",
+    runs_gh(world, "m1", f"gh pr merge https://github.com/{REPO}/pull/12 --merge",
            f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
     await settle(runtime)
     [pr] = runtime.task_actions.previous_prs(world.task)
@@ -1888,7 +1888,7 @@ async def test_a_merge_its_worker_only_queued_is_read_and_kept_moving(world):
     runtime = await claimed(world)
     before = runtime.shepherd.control.claim(TARGET)["read_at"]
     await runtime.session_for(world.worker)
-    merges(world, "m1", "gh pr merge 12 --auto --squash",
+    runs_gh(world, "m1", "gh pr merge 12 --auto --squash",
            f"✓ Pull request {REPO}#12 will be automatically merged via squash when all "
            "requirements are met")  # fmt: skip
     await settle(runtime)
@@ -1899,22 +1899,31 @@ async def test_a_merge_its_worker_only_queued_is_read_and_kept_moving(world):
 @pytest.mark.parametrize(
     ("line", "named"),
     [
-        ("gh pr merge 21 -R acme/app --merge", [("acme/app", "21")]),
-        ("cd /src/app && gh pr merge '#7' --repo=Acme/App --squash", [("acme/app", "7")]),
-        ("gh pr merge https://github.com/acme/app/pull/9 --auto", [("acme/app", "9")]),
-        ("GH_REPO=acme/app gh pr merge 6", [("acme/app", "6")]),
-        ('gh pr merge 5 --subject "Merge 42 at once" -R github.com/acme/app', [("acme/app", "5")]),
-        ('bash -lc "gh pr merge 4 -m"', [("", "4")]),
-        ("gh pr merge --merge --delete-branch", [("", "")]),
+        ("gh pr merge 21 -R acme/app --merge", [("merge", "acme/app", "21")]),
+        ("cd /src/app && gh pr merge '#7' --repo=Acme/App --squash", [("merge", "acme/app", "7")]),
+        ("gh pr merge https://github.com/acme/app/pull/9 --auto", [("merge", "acme/app", "9")]),
+        ("GH_REPO=acme/app gh pr merge 6", [("merge", "acme/app", "6")]),
+        (
+            'gh pr merge 5 --subject "Merge 42 at once" -R github.com/acme/app',
+            [("merge", "acme/app", "5")],
+        ),
+        ('bash -lc "gh pr merge 4 -m"', [("merge", "", "4")]),
+        ("gh pr merge --merge --delete-branch", [("merge", "", "")]),
+        ('gh pr close 8 -c "Superseded by #9" -R acme/app', [("close", "acme/app", "8")]),
+        (
+            "gh pr reopen https://github.com/acme/app/pull/3 && gh pr ready 3 --undo",
+            [("reopen", "acme/app", "3"), ("ready", "", "3")],
+        ),
         ('echo "gh pr merge 3" && gh pr view 3', []),
     ],
 )
-def test_the_prs_a_merge_names(line, named):
-    """What a `gh pr merge` names, each (repository, number): "" for what it leaves to the
-    checkout it runs in (its repository; with no number, its branch's PR)."""
-    from chiefofstaff.events import merge_refs
+def test_the_prs_a_gh_pr_command_names(line, named):
+    """What a `gh pr merge`, `close`, `reopen` or `ready` names, each (what it does, repository,
+    number): "" for what it leaves to the checkout it runs in (its repository; with no number,
+    its branch's PR)."""
+    from chiefofstaff.events import pr_refs
 
-    assert merge_refs(line) == named
+    assert pr_refs(line) == named
 
 
 @pytest.mark.parametrize("then", ["passed", "failed again"])
@@ -2077,3 +2086,39 @@ async def test_a_merge_the_shepherds_read_finds_is_said_in_its_tasks_result(worl
     assert json.loads(runtime.store.get(f"mergedprs:{world.task}") or "[]") == [f"{REPO}#12"]
     result = runtime.task_actions.view(runtime.tasks.get(world.task))["result"]
     assert result.startswith(f"{REPO}#12 is merged."), result
+
+
+async def test_a_pr_its_worker_closes_or_reopens_is_read_at_once(world):
+    """As a merge its worker made: a PR it closes or reopens itself (`gh pr close`, `gh pr
+    reopen`) is read at once, its row saying it is closed, then no longer."""
+    runtime = await claimed(world)
+    await runtime.session_for(world.worker)
+    world.github.state = "CLOSED"
+    runs_gh(world, "c1", f"gh pr close 12 -R {REPO} --comment 'Superseded by #13'",
+            f"✓ Closed pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
+    await settle(runtime)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["ended"]) == ("api#12 closed.", "closed"), kept
+    world.github.state = "OPEN"
+    runs_gh(world, "c2", "gh pr reopen 12",
+            f"✓ Reopened pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
+    await settle(runtime)
+    kept = row(runtime, world)
+    assert kept["ended"] == "" and "closed" not in kept["line"], kept
+
+
+async def test_a_draft_its_worker_marks_ready_is_kept_moving_at_the_next_round(world):
+    """A draft isn't kept moving, and was looked at again only a day later: once its worker
+    marks it ready (`gh pr ready`), the next round keeps it moving."""
+    world.github.draft = True
+    runtime = await world.start()
+    await runtime.shepherd.tick()
+    assert runtime.shepherd.control.claim(TARGET) is None
+    await runtime.session_for(world.worker)
+    world.github.draft = False
+    runs_gh(world, "r1", "gh pr ready 12",
+            f'✓ Pull request {REPO}#12 is marked as "ready for review"')  # fmt: skip
+    await settle(runtime)
+    await runtime.shepherd.tick()
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert claim and claim["holder"] == world.task, claim

@@ -200,11 +200,13 @@ HELD_AFTER_TURN = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_TURN", "8"))
 OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bhub\s+pull-request\b")
 # A tool that opens one (a GitHub MCP server's).
 OPENS_PR_TOOL = re.compile(r"create_pull_request|create_pr\b|pull_request_create", re.IGNORECASE)
-# A shell command that merges a PR, or has GitHub merge it once it may (--auto, a merge queue).
-MERGES_PR = re.compile(r"\bgh\s+pr\s+merge\b")
-# `gh pr merge`'s options that take the word after them.
-MERGE_VALUED = frozenset({"-A", "--author-email", "-b", "--body", "-F", "--body-file",
-                          "--match-head-commit", "-t", "--subject"})  # fmt: skip
+# A shell command that merges, closes, reopens or readies a PR (or has GitHub merge it once it
+# may: --auto, a merge queue).
+CHANGES_PR = re.compile(r"\bgh\s+pr\s+(?:merge|close|reopen|ready)\b")
+PR_CHANGES = frozenset({"merge", "close", "reopen", "ready"})
+# Their options that take the word after them.
+PR_VALUED = frozenset({"-A", "--author-email", "-b", "--body", "-c", "--comment", "-F",
+                       "--body-file", "--match-head-commit", "-t", "--subject"})  # fmt: skip
 RETRY_WINDOW = 600
 RETRY_DELAY = float(os.environ.get("CHIEFOFSTAFF_RETRY_DELAY", "8"))
 # Copilot will not run the model asked for (a model or option the company does not allow).
@@ -322,13 +324,15 @@ def tools_left_out(state: Any) -> tuple[int, set[str]] | None:
     return count, {str(tool.get("name")) for tool in sent if isinstance(tool, dict)}
 
 
-def merge_refs(command: str) -> list[tuple[str, str]]:
-    """The PRs a command line's `gh pr merge` names, each (repository, number), lowercase: by
-    its URL, or by its number and -R (or GH_REPO); "" for what it leaves to the checkout it runs
-    in (its repository; with no number, its branch's PR)."""
+def pr_refs(command: str) -> list[tuple[str, str, str]]:
+    """The PRs a command line's `gh pr merge`, `close`, `reopen` or `ready` names, each (what it
+    does, repository, number), lowercase: by its URL, or by its number and -R (or GH_REPO); ""
+    for what it leaves to the checkout it runs in (its repository; with no number, its branch's
+    PR)."""
     found = []
     for words in receipts.simple_commands(command):
-        if receipts.program(words).split(" ")[:3] != ["gh", "pr", "merge"]:
+        said = receipts.program(words).split(" ")[:3]
+        if len(said) < 3 or said[:2] != ["gh", "pr"] or said[2] not in PR_CHANGES:
             continue
         at = next((index for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), 0)
         repo = next((w.split("=", 1)[1] for w in words[:at] if w.startswith("GH_REPO=")), "")
@@ -337,18 +341,19 @@ def merge_refs(command: str) -> list[tuple[str, str]]:
             option, given, value = word.partition("=")
             if option in {"-R", "--repo"}:
                 repo = value if given else next(rest, "")
-            elif option in MERGE_VALUED:
+            elif option in PR_VALUED:
                 if not given:
                     next(rest, None)
             elif not word.startswith("-"):
                 named.append(word)
         ref = named[0] if named else ""
         if url := threads.PR_URL.match(ref):
-            found.append((url.group(1).lower(), url.group(2)))
+            found.append((said[2], url.group(1).lower(), url.group(2)))
             continue
         number = ref.removeprefix("#")
         # -R takes [HOST/]OWNER/REPO.
-        found.append(("/".join(repo.lower().split("/")[-2:]), number if number.isdigit() else ""))
+        repo = "/".join(repo.lower().split("/")[-2:])
+        found.append((said[2], repo, number if number.isdigit() else ""))
     return found
 
 
@@ -510,29 +515,37 @@ class Events:
                 )
         if kind == "pr" or OPENS_PR.search(ran["command"]):
             self.store.delete(f"create-refs:{ran['id']}")
-        if code == 0 and MERGES_PR.search(ran["command"]):
-            # Its worker merged a PR (or had GitHub queue it), in a run or a chat with none:
-            # read now, not minutes later (owner report 0.1.72).
-            self.merged_pr(session_id, ran["command"])
+        if code == 0 and CHANGES_PR.search(ran["command"]):
+            # Its worker merged a PR (or had GitHub queue it), closed, reopened or readied one, in
+            # a run or a chat with none: read now, not minutes later (owner report 0.1.72).
+            self.changed_pr(session_id, ran["command"])
         self.command_changed({**ran, "kind": kind})
 
-    def merged_pr(self, session_id: str, command: str):
-        """A worker's `gh pr merge` went through: each PR it names that its tasks keep moving or
-        it follows is read now, not at the next round: its claim (the shepherd's own read, which
-        needs no receipts of it) and its task's receipts, so that its card says how it stands.
-        Read, never taken as merged: GitHub may only have queued it (--auto, a merge queue)."""
-        refs = merge_refs(command)
+    def changed_pr(self, session_id: str, command: str):
+        """A worker's `gh pr merge`, `close`, `reopen` or `ready` went through: each PR it names
+        that its tasks keep moving or opened, or it follows, is read now, not at the next round:
+        its claim (the shepherd's own read, which needs no receipts of it) and its task's
+        receipts, so that its card says how it stands. Read, never taken as done: GitHub may
+        only have queued a merge (--auto, a merge queue). One it made ready or reopened is
+        looked at for a claim again at the next round, a draft or closed when last looked at."""
+        refs = pr_refs(command)
         shepherd = self.runtime.shepherd
         keys = set(self.store.follows(session_id))
         for task in self.tasks.for_session(session_id):
             keys |= {c["target"] for c in shepherd.control.held_by(task["id"])
                      if c["state"] != CLAIM_ENDED}  # fmt: skip
+            keys |= {
+                f"github:{label}" for label in self.runtime.task_actions.opened_prs(task["id"])
+            }
         for key in sorted(keys):
             if not (found := threads.GITHUB_PR.fullmatch(key)):
                 continue
             repo, number = found.groups()
-            if any(named in {"", repo} and said in {"", number} for named, said in refs):
-                shepherd.read_now(key)
+            did = {
+                verb for verb, named, said in refs if named in {"", repo} and said in {"", number}
+            }
+            if did:
+                shepherd.read_now(key, eligible=bool(did & {"ready", "reopen"}))
                 self.runtime.background(
                     self.runtime.task_actions.refresh_open_prs(f"{repo}#{number}")
                 )
