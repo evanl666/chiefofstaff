@@ -5,10 +5,12 @@ what happened in one line with the call's reference for that provider's support,
 it repeats (Runtime.blocked_reply). A worker's task stays as it was, that line its status.
 
 The owner decides what comes of it (each settles the line, and a worker's place under Needs you,
-as does a turn that answers): another model (Switch model), or Leave it out, which takes the
-blocked exchange out of that conversation by its agent's own means (Runtime.leave_out), their
-message kept in the chat, marked so. A Router blocked twice in a row is told nothing more until
-then (Delivery.send_pending): each update would only be blocked again; their own messages go.
+as does a turn that answers): another model (Switch model: a turn on it at once, on what was
+blocked), or Leave it out, which takes the blocked exchange out of that conversation by its
+agent's own means (Runtime.leave_out): their message that was blocked first stays out, kept in
+the chat, marked so; the rest goes to it again, and it goes on. A Router blocked twice in a row
+is told nothing more until then (Delivery.send_pending): each update would only be blocked
+again; their own messages go.
 
 Each is told from the call's outcome, never from its words:
 - Copilot: the call's usage (assistant.usage as it runs; session.usage_record in its log, which
@@ -94,6 +96,35 @@ def holding_words(count: int) -> str:
     if count <= 0:
         return "Holding updates until you switch model or write"
     return f"Holding {count} update{'' if count == 1 else 's'} until you switch model or write"
+
+
+def leave_question(name: str, left: int, again: int) -> str:
+    """What Leave it out asks, once, before it acts, as true as what it does (Runtime.leave_plan):
+    the owner's messages it leaves out (`left`), and how many others it takes out with them and
+    gives again (`again`)."""
+    talk = f"{name}'s conversation"
+    if not left:
+        if not again:
+            return f"Take the blocked reply out of {talk}?"
+        given = (
+            "The message it was given is"
+            if again == 1
+            else f"The {again} messages it was given are"
+        )
+        return f"Take the blocked reply out of {talk}? {given} sent again."
+    yours, they = (
+        ("your message", "It stays") if left == 1 else (f"your {left} messages", "They stay")
+    )
+    text = f"Leave {yours} out of {talk}? {they} here, marked left out"
+    if again:
+        with_it = "it" if left == 1 else "them"
+        others = (
+            "the 1 other message taken out with {} is"
+            if again == 1
+            else f"the {again} other messages taken out with {{}} are"
+        )
+        text += f"; {others.format(with_it)} sent again"
+    return f"{text}."
 
 
 def cant_words(agent: str, why: str) -> str:

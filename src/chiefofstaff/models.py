@@ -1126,6 +1126,11 @@ class SessionModel(StrictModel):
     context: Literal["", "long_context"] = ""
 
 
+class LeaveOut(StrictModel):
+    # The blocked reply's line it was asked on: asked again, it says what became of it.
+    line: int = Field(default=0, ge=0)
+
+
 class SetupNotes(StrictModel):
     text: str = Field(default="", max_length=30000)
     # What the owner saw when they started editing; their changes apply against it.

@@ -19,7 +19,7 @@ A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-
 401), signed out from then on. One saying "Trip the cyber policy" fails as a request its provider's
 cyber safeguards refused (codexErrorInfo cyberPolicy, never retried), as does every later turn of
 that thread on the model it was refused on while it is in the thread's history (thread/revert takes
-it out); another model answers.
+it out); another model answers, that message too.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -763,10 +763,11 @@ class Server:
         ):
             raise RuntimeError("The model is overloaded.")
         model = thread.get("model") or "gpt-test"
-        if "Trip the cyber policy" in prompt or thread.get("flagged") == model:
+        flagged = thread.get("flagged")
+        if ("Trip the cyber policy" in prompt and flagged in (None, model)) or flagged == model:
             # As 0.173.0 says a request refused for its cyber policy (an HTTP 400, code
-            # cyber_policy): its error, never retried.
-            thread["flagged"] = thread.get("flagged") or model
+            # cyber_policy): its error, never retried. Another model answers it.
+            thread["flagged"] = flagged or model
             flagged = "This request has been flagged for potentially high-risk cyber activity."
             error = {"message": flagged, "codexErrorInfo": "cyberPolicy", "additionalDetails": None}
             self.notify("error", {"error": error, "willRetry": False, "threadId": thread_id,

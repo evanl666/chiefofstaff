@@ -5605,9 +5605,9 @@ class TaskActions:
             "execution": self.execution(task),
             "attention": attention,
             "attention_why": why,
-            # Its worker's reply blocked (blocked.py): its model, as Leave it out asks of it.
+            # Its worker's reply blocked (blocked.py): its line, and what Leave it out asks there.
             **(
-                {"blocked_name": self.runtime.blocked_streak(task["session_id"]).get("name", "")}
+                self.runtime.blocked_asks(task["session_id"])
                 if attention == "reply-blocked"
                 else {}
             ),

@@ -14,6 +14,7 @@ status, and the Watchdog leaves it to the owner. A helper agent's filtered call 
 becomes its worker's answer. Detected from the call's outcome, never from those words.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -443,8 +444,11 @@ async def test_what_a_blocked_router_holds_outlasts_a_restart_and_goes_once_it_i
     await runtime.set_session_model(router_id, "fast-model")
     await settle(runtime)
     router = harness.session(router_id)
-    assert [given(router, FOUND), given(router, FIXED)] == [1, 1]
-    where = said_by(router, [FOUND, FIXED])
+    # On the other model, a turn on what its blocked turns were given, then what it held: in
+    # order, once each.
+    asked = ["How safe is our login flow?", "Any news?"]
+    assert [given(router, said) for said in [*asked, FOUND, FIXED]] == [2, 2, 1, 1]
+    where = said_by(router, [*asked, FOUND, FIXED])
     assert -1 not in where and where == sorted(where)
     line = lines(harness, router_id)[-1]
     assert line["meta"]["blocked"]["resolved"] == "switched"
@@ -470,6 +474,10 @@ async def test_leave_it_out_rewinds_the_routers_conversation_to_before_the_block
     await runtime.tell_router(row, "progress", FOUND, task)
     await settle(runtime)
     assert not given(router, FOUND), "held"
+    assert lines(harness, router_id)[-1]["meta"]["blocked"]["ask"] == (
+        "Leave your message out of Claude Opus 5.5's conversation? It stays here, marked left "
+        "out; the 1 other message taken out with it is sent again."
+    )
 
     assert await runtime.leave_out(router_id) == {"left_out": True}
     await settle(runtime)
@@ -553,15 +561,178 @@ async def test_a_worker_whose_reply_was_blocked_needs_the_owner_until_that_is_re
         "Claude Opus 5.5 blocked its reply (content filter) · ref e62f6eb7…",
     )
     await runtime.set_session_model(worker, "fast-model")
+    await settle(runtime)
     assert attention()[0] != "reply-blocked", "switched"
     assert lines(harness, worker)[-1]["meta"]["blocked"]["resolved"] == "switched"
+    assert harness.store.session(worker)["status"] == "working", "it goes on, on that model"
+    await turn(runtime, session)
+    session.emit("assistant.message", content="Once more: the cookie flag holds.")
+    await ended(runtime, session)
 
     await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
                     task="continue", task_id=task["id"], text="And again.")  # fmt: skip
     await blocked_turn(runtime, session, "ev-4")
     assert attention()[0] == "reply-blocked"
     assert await runtime.leave_out(worker) == {"left_out": True}
+    await settle(runtime)
     assert attention()[0] != "reply-blocked", "left out"
+    assert harness.store.session(worker)["status"] == "working", "it goes on"
+
+
+def instructed(session, text: str) -> int:
+    """How many sends to a worker carried its task's instructions (the Router's message)."""
+    return given(session, text)
+
+
+async def test_a_blocked_worker_goes_on_with_its_task_once_switched_to_another_model(harness):
+    """QA RC1-2: settled by Switch model, a worker whose turn on its task was blocked was given
+    nothing: no turn, its task running and off Needs you, the Router never told. Now a turn on
+    the other model starts at once, on what the blocked turn was given (its task's
+    instructions); its report reaches the Router as ever."""
+    runtime = await harness.connect()
+    worker, task = await spawn(runtime, harness.router_id, "Audit the login flow")
+    session = harness.session(worker)
+    await blocked_turn(runtime, session, "ev-w1")
+    assert runtime.task_actions.attention(runtime.tasks.get(task["id"]))[0] == "reply-blocked"
+    assert instructed(session, "Audit the login flow") == 1
+
+    await runtime.set_session_model(worker, "fast-model")
+    await settle(runtime)
+    session = harness.session(worker)
+    assert instructed(session, "Audit the login flow") == 2, "given again, on the other model"
+    assert harness.store.session(worker)["status"] == "working"
+    assert runtime.tasks.get(task["id"])["status"] == "running"
+    assert lines(harness, worker)[-1]["meta"]["blocked"]["resolved"] == "switched"
+    await turn(runtime, session)
+    await call_tool(runtime, "report", worker, status="done", summary="Audited: one fix.")
+    await ended(runtime, session)
+    assert [m["meta"]["status"] for m in told_router(harness, worker)] == ["done"]
+
+
+async def test_a_blocked_worker_goes_on_with_its_task_once_its_reply_is_left_out(harness):
+    """QA RC1-2: Leave it out took a worker's own task instructions (the Router's message) out of
+    its conversation and never gave them again. Only the owner's own words that were blocked are
+    left out; the rest is given again, in order, and the worker goes on. Its confirm says so."""
+    runtime = await harness.connect()
+    worker, task = await spawn(runtime, harness.router_id, "Audit the login flow")
+    session = harness.session(worker)
+    await blocked_turn(runtime, session, "ev-w1")
+    assert lines(harness, worker)[-1]["meta"]["blocked"]["ask"] == (
+        "Take the blocked reply out of Claude Opus 5.5's conversation? The message it was given "
+        "is sent again."
+    )
+
+    assert await runtime.leave_out(worker) == {"left_out": True}
+    await settle(runtime)
+    session = harness.session(worker)
+    assert session.rewinds == [("ev-w1", "conversation")]
+    assert not [m for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+    assert instructed(session, "Audit the login flow") == 2, "its task's instructions again"
+    assert harness.store.session(worker)["status"] == "working"
+    assert runtime.tasks.get(task["id"])["status"] == "running"
+
+    # Blocked again on them (its model's provider still refuses them): under Needs you again.
+    await blocked_turn(runtime, session, "ev-w2", LATER)
+    assert runtime.task_actions.attention(runtime.tasks.get(task["id"]))[0] == "reply-blocked"
+
+
+async def test_a_worker_whose_owners_message_is_left_out_is_asked_to_go_on(harness):
+    """The owner's message to a worker at work on its task was blocked; left out, nothing else
+    was in the blocked turn: the worker is asked to go on with its task, said in its chat."""
+    runtime = await harness.connect()
+    worker, task = await spawn(runtime, harness.router_id, "Audit the login flow")
+    session = harness.session(worker)
+    await turn(runtime, session)
+    await call_tool(runtime, "report", worker, status="progress", summary="Reading auth.py.")
+    session.emit("assistant.message", content="Reading auth.py first.")
+    await ended(runtime, session)
+    await runtime.owner_send(worker, "TRIP: the message that trips the filter")
+    await settle(runtime)
+    await blocked_turn(runtime, session, "ev-w2")
+    sent = len(session.sent)
+
+    assert await runtime.leave_out(worker) == {"left_out": True}
+    await settle(runtime)
+    session = harness.session(worker)
+    left = [m["text"] for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+    assert left == ["TRIP: the message that trips the filter"]
+    assert len(session.sent) == sent + 1 and "TRIP" not in session.sent[-1]
+    assert "Go on with your task" in session.sent[-1]
+    assert harness.kinds(worker)[-1] == ("notice", "Asked it to go on with its task.")
+    assert harness.store.session(worker)["status"] == "working"
+    assert runtime.tasks.get(task["id"])["status"] == "running"
+
+
+async def test_leave_it_out_gives_again_the_owners_later_messages_and_says_so(harness):
+    """QA RC1-3: the owner's message tripped the filter; a report was blocked too (the Router
+    held what came next); the owner then wrote something else, which went with what was held and
+    was blocked as well. Leave it out left out both of theirs, though it asked about "your
+    message". Only the one blocked first is left out now; the rest goes again, in order, and the
+    question says so."""
+    runtime = await harness.connect()
+    router_id = harness.router_id
+    router = harness.session(router_id)
+    worker, task = await spawn(runtime, router_id, "Audit the login flow")
+    row = harness.store.session(worker)
+    await runtime.owner_send(router_id, "TRIP: the message that trips the filter")
+    await blocked_turn(runtime, router, "ev-1")
+    await runtime.tell_router(row, "progress", READ, task)
+    await settle(runtime)
+    await blocked_turn(runtime, router, "ev-2", LATER)
+    await runtime.tell_router(row, "progress", FOUND, task)
+    await settle(runtime)
+    later = "NEW: never mind that, what is the status of the API work?"
+    await runtime.owner_send(router_id, later)
+    await settle(runtime)
+    await blocked_turn(runtime, router, "ev-3")
+    assert lines(harness, router_id)[-1]["meta"]["blocked"]["ask"] == (
+        "Leave your message out of Claude Opus 5.5's conversation? It stays here, marked left "
+        "out; the 3 other messages taken out with it are sent again."
+    )
+
+    assert await runtime.leave_out(router_id) == {"left_out": True}
+    await settle(runtime)
+    router = harness.session(router_id)
+    owners = [(m["text"], bool(m["meta"].get("left_out")))
+              for m in harness.store.messages(router_id) if m["kind"] == "owner"]  # fmt: skip
+    assert owners == [("TRIP: the message that trips the filter", True), (later, False)]
+    where = said_by(router, [READ, FOUND, later])
+    assert -1 not in where and where == sorted(where), "all of it again, in order"
+    assert "TRIP" not in router.sent[-1]
+    assert [given(router, said) for said in (READ, FOUND, later)] == [2, 2, 2]
+
+
+async def test_leave_it_out_twice_at_once_rewinds_once_and_says_so(harness):
+    """QA RC1-4: two Leave it out at once (two tabs) each ran its agent's rewind. One rewind per
+    blocked exchange; the other says it was left out already, and so does a later one."""
+    runtime = await harness.connect()
+    router_id = harness.router_id
+    router = harness.session(router_id)
+    worker, task = await spawn(runtime, router_id, "Audit the login flow")
+    row = harness.store.session(worker)
+    await runtime.owner_send(router_id, "How safe is our login flow?")
+    await blocked_turn(runtime, router, "ev-first")
+    await runtime.tell_router(row, "progress", READ, task)
+    await settle(runtime)
+    await blocked_turn(runtime, router, "ev-second", LATER)
+    line = lines(harness, router_id)[-1]["id"]
+
+    both = await asyncio.gather(runtime.leave_out(router_id), runtime.leave_out(router_id))
+    await settle(runtime)
+    already = {"left_out": True, "already": True, "said": "Already left out."}
+    assert sorted(both, key=len) == [{"left_out": True}, already]
+    assert harness.session(router_id).rewinds == [("ev-first", "conversation")]
+    assert given(harness.session(router_id), READ) == 2, "given again once"
+    assert await runtime.leave_out(router_id, line) == already
+    assert await runtime.leave_out(router_id) == already
+
+    # Blocked again since: asked of the line settled before, it says so, the new one untouched.
+    await runtime.owner_send(router_id, "How do sessions expire?")
+    await settle(runtime)
+    await blocked_turn(runtime, harness.session(router_id), "ev-third")
+    assert await runtime.leave_out(router_id, line) == already
+    assert harness.session(router_id).rewinds == [("ev-first", "conversation")]
+    assert harness.store.get(f"blocked:{router_id}"), "the new block stands"
 
 
 def test_the_terminal_mirror_shows_a_blocked_reply_as_such_never_copilots_stand_in():
