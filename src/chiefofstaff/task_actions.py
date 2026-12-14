@@ -126,6 +126,15 @@ def github_address(remote: str, slug: str) -> str:
     return f"git@github.com:{slug}.git"
 
 
+def repo_entry(value: Any) -> dict:
+    """A task's record of one repository it created (TaskActions.record_repo): {"private"} (its
+    worker's own by GitHub's word, or recorded before claims, 0.1.73's first candidates), and
+    for a claim, "claimed" and "until" (when the create that claims it started, and when its
+    line was seen to end) and "verified" (GitHub's verdict on it: True, False, or not there
+    yet)."""
+    return dict(value) if isinstance(value, dict) else {"private": value}
+
+
 STATUS_WORDS = {
     "queued": "Queued",
     "running": "In progress",
@@ -2986,22 +2995,95 @@ class TaskActions:
         opened = json.loads(self.store.get(f"prs:{task_id}") or "[]")
         return {key.removeprefix("github:") for key in threads.pull_requests(" ".join(opened))}
 
-    def record_repo(self, task_id: str, repo: str, private: bool | None = None):
-        """A repository this task's worker created (`gh repo create`, GitHub's API), or the new
-        one its first pushes made its own (Events.floor): its worker's own, its default branch
-        too (policy.repo_is_own). Whether it is private, as it was created."""
+    def record_repo(
+        self,
+        task_id: str,
+        repo: str,
+        private: bool | None = None,
+        claimed: tuple[float, float] | None = None,
+    ):
+        """A repository this task's worker created (`gh repo create`), or the new one its first
+        pushes made its own (Events.new_repos, by GitHub's word): its worker's own, its default
+        branch too (policy.repo_is_own). Whether it is private, as it was created. `claimed`:
+        when the worker's own command that created it started and was seen to end (a record of
+        what that command printed, which an earlier line of its shell could have made up): a
+        claim, its own once GitHub confirms it (Events.confirm_claims); GitHub's word makes it
+        its own at once."""
         known = json.loads(self.store.get(f"repos:{task_id}") or "{}")
-        known[repo.lower()] = known.get(repo.lower()) if private is None else private
+        entry = repo_entry(known.get(repo.lower()))
+        if private is not None:
+            entry["private"] = private
+        if claimed is None:
+            for key in ("claimed", "until", "verified"):
+                entry.pop(key, None)
+        elif "claimed" in entry or repo.lower() not in known:
+            entry["claimed"] = min(entry.get("claimed", claimed[0]), claimed[0])
+            entry["until"] = max(entry.get("until", claimed[1]), claimed[1])
+        known[repo.lower()] = entry
         self.store.set(f"repos:{task_id}", json.dumps(known))
+
+    def repo_records(self, session_id: str) -> dict[str, dict]:
+        """The repositories a worker's tasks created ("owner/repo", lowercase), by record, each as
+        repo_entry says, over its tasks: its own by GitHub's word if one task's is, else the
+        earliest claim and GitHub's verdict on it (True, False, None: not asked yet)."""
+        found: dict[str, dict] = {}
+        for task in self.tasks.for_session(session_id):
+            for repo, value in json.loads(self.store.get(f"repos:{task['id']}") or "{}").items():
+                entry, seen = repo_entry(value), found.get(repo)
+                if seen is None:
+                    found[repo] = entry
+                    continue
+                if seen.get("private") is None:
+                    seen["private"] = entry.get("private")
+                if "claimed" not in entry or "claimed" not in seen:
+                    for key in ("claimed", "until", "verified"):
+                        seen.pop(key, None)
+                    continue
+                seen["claimed"] = min(seen["claimed"], entry["claimed"])
+                seen["until"] = max(seen.get("until", entry.get("until", 0)), entry.get("until", 0))
+                verdicts = {seen.get("verified"), entry.get("verified")}
+                seen["verified"] = (
+                    True if True in verdicts else False if False in verdicts else None
+                )
+        return found
 
     def worker_repos(self, session_id: str) -> dict[str, bool | None]:
         """The repositories a worker's tasks created ("owner/repo", lowercase), by record, and
-        whether each is private (None: not known)."""
-        found: dict[str, bool | None] = {}
+        whether each is private (None: not known): GitHub's word, or a claim it hasn't refuted."""
+        return {
+            repo: entry.get("private")
+            for repo, entry in self.repo_records(session_id).items()
+            if entry.get("verified") is not False
+        }
+
+    def repo_claims(
+        self, session_id: str
+    ) -> tuple[dict[str, bool | None], dict[str, tuple[float, float]]]:
+        """A worker's own repositories now, and whether each is private (GitHub's word made them
+        its own, or confirmed its task's claim); and its tasks' claims GitHub hasn't been asked
+        of yet, with when the create of each started and was seen to end (none known: no end)."""
+        own: dict[str, bool | None] = {}
+        waiting: dict[str, tuple[float, float]] = {}
+        for repo, entry in self.repo_records(session_id).items():
+            if "claimed" not in entry or entry.get("verified") is True:
+                own[repo] = entry.get("private")
+            elif entry.get("verified") is None:
+                until = float(entry.get("until") or "inf")
+                waiting[repo] = (float(entry["claimed"]), until)
+        return own, waiting
+
+    def confirm_repo(self, session_id: str, repo: str, verified: bool, private: bool | None = None):
+        """GitHub's verdict on a worker's tasks' claim that they created a repository, and its
+        word on whether it is private: kept, so that it is asked once."""
         for task in self.tasks.for_session(session_id):
-            for repo, private in json.loads(self.store.get(f"repos:{task['id']}") or "{}").items():
-                found[repo] = private if found.get(repo) is None else found[repo]
-        return found
+            known = json.loads(self.store.get(f"repos:{task['id']}") or "{}")
+            entry = repo_entry(known.get(repo))
+            if repo in known and "claimed" in entry:
+                entry["verified"] = verified
+                if private is not None:
+                    entry["private"] = private
+                known[repo] = entry
+                self.store.set(f"repos:{task['id']}", json.dumps(known))
 
     def worker_prs(self, session_id: str) -> set[str]:
         """The PRs a worker's tasks opened by record ("owner/repo#n", lowercase): the ones it

@@ -5672,9 +5672,11 @@ class Gated(str):
 # The owner allowed this very command once (Events.on_permission): the floor's checks that wait
 # for their OK let it through; every other check still reads the whole line.
 LIFTED: contextvars.ContextVar[bool] = contextvars.ContextVar("LIFTED", default=False)
-# The repositories the worker's tasks created ("owner/repo", lowercase: TaskActions.record_repo),
-# its own as its branches are; GitHub's word on others the floor asked of (Events.repo_facts:
-# "private", their "branches" and "count"); and those it would have asked of, for this line.
+# The repositories the worker's tasks created ("owner/repo", lowercase: TaskActions.record_repo)
+# that GitHub confirmed (Events.confirm_claims), and the new ones its first pushes made its own
+# (GitHub's word), its own as its branches are; GitHub's word on others the floor asked of
+# (Events.repo_facts: "private", their "branches" and "count"); and those it would have asked of,
+# for this line (an unconfirmed claim among them: the floor asks of it as of any other).
 OWN_REPOS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "OWN_REPOS", default=frozenset()
 )
@@ -8618,7 +8620,10 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
 # substitutions in its words that only print (CREATE_PRINTERS). And from the one URL of its kind
 # in all the line printed: gh prints its own, so another command's makes two, wherever an agent
 # puts what a command said to its errors. An echo, a comment, `||`, a pipe, a command after it,
-# a dry run: no record.
+# a dry run: no record. What an earlier line of its shell left (a function or alias named gh, a
+# gh first on PATH) isn't seen here: a repository so recorded is a claim, its own once GitHub
+# confirms it was created while that create ran, by an account the worker acts as
+# (Events.confirm_claims); a PR, once GitHub says its head is the worker's (head_is_own).
 CREATE_BEFORE = frozenset({"cd", "pushd", "popd", "git", "gh", "mkdir", "echo", "printf", "cat",
                            "ls", "pwd", "true", ":"})  # fmt: skip
 CREATE_PRINTERS = frozenset({"cat", "echo", "printf", "git", "date", "pwd", "basename",

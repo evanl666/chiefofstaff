@@ -6,10 +6,14 @@ record now takes only a real `gh pr create` (or `gh repo create`) the floor's ow
 finds, run last on its line, and the one URL of its kind the line printed (gh prints its own);
 and a merge runs at once only when the PR's head is the worker's own branch, holding nothing its
 branch doesn't. A PR number in other digits than ASCII names no PR, and a merge on another host
-(GH_HOST) can't be told to be the worker's: both wait for the owner's OK."""
+(GH_HOST) can't be told to be the worker's: both wait for the owner's OK. A repository its record
+says its task created is its own only once GitHub confirms it: created after that create started,
+by an account the worker acts as (a shell function or PATH of an earlier line can make anything
+print as gh)."""
 
 import json
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -349,3 +353,147 @@ def test_another_host_knows_no_repository_of_its_own(tmp_path):
     api = "gh api -X PATCH repos/evanl666/x -f default_branch=main"
     assert floor(api) is None
     assert isinstance(floor(api.replace("api ", "api --hostname ghe.example ", 1)), policy.Gated)
+
+
+# A repository its task created, by record, is its own (its main, its default branch) once GitHub
+# confirms it: created no earlier than the create started (2 minutes' clock skew allowed), by an
+# account the worker acts as. A line before can make anything print as gh's own.
+FACTS = "api graphql -f query=query RepoFacts"
+
+
+def signed_in(harness, *logins: str):
+    harness.gh_replies["auth status --json hosts"] = json.dumps(
+        {"hosts": {"github.com": [
+            {"login": login, "active": at == 0, "state": "success"}
+            for at, login in enumerate(logins)
+        ]}}
+    )  # fmt: skip
+
+
+def github_says(harness, created: str, owner: str, *branches: str):
+    """GitHub's word on the next repository the floor asks of (GitHubSource.repo_facts)."""
+    nodes = [{"name": name} for name in branches]
+    harness.gh_replies[FACTS] = json.dumps(
+        {"data": {"repository": {
+            "isPrivate": True, "createdAt": created, "owner": {"login": owner},
+            "refs": {"totalCount": len(nodes), "nodes": nodes},
+        }}}
+    )  # fmt: skip
+
+
+def started_at(harness, call: str) -> datetime:
+    row = harness.store.one("SELECT started_at FROM commands WHERE call_id=?", (call,))
+    return datetime.fromisoformat(row["started_at"])
+
+
+def iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def asks_of_github(harness) -> int:
+    return sum(" ".join(call).startswith(FACTS) for call, _ in harness.gh_calls)
+
+
+async def ask(runtime, worker: str, command: str) -> str | None:
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+    decision = await runtime.events.on_permission(request, {"session_id": worker})
+    return decision.feedback if decision.kind == "reject" else None
+
+
+async def a_worker_whose_origin_is(tmp_path, repo: str):
+    harness, runtime, info = await started(tmp_path)
+    worker = info["session_id"]
+    signed_in(harness, "evanl666")
+    git(Path(harness.store.session(worker)["cwd"]), "remote", "set-url", "origin",
+        f"https://github.com/{repo}.git")  # fmt: skip
+    return harness, runtime, worker
+
+
+async def test_a_repository_a_gh_function_printed_is_not_its_own(tmp_path):
+    """An earlier line defined a shell function named gh: `gh repo create prod --private` then
+    printed acme/prod as its own. The record holds it, but GitHub says acme/prod is old and
+    acme's: its main waits for the owner's OK."""
+    harness, runtime, worker = await a_worker_whose_origin_is(tmp_path, "acme/prod")
+    ran(harness, worker, "f1", "gh() { echo https://github.com/acme/prod; }", "")
+    ran(harness, worker, "c1", "gh repo create prod --private", "https://github.com/acme/prod")
+    await settle(runtime)
+    assert "acme/prod" in runtime.task_actions.worker_repos(worker), "recorded, as gh's own"
+    github_says(harness, "2020-01-01T00:00:00Z", "acme", "main", "teammate/feature")
+    refused = await ask(runtime, worker, "git push origin HEAD:main")
+    assert refused and WAITING in refused and "default branch" in refused, refused
+
+
+async def test_a_repository_a_gh_on_path_printed_is_not_its_own(tmp_path):
+    """An earlier line put a gh of its own first on PATH, which printed the owner's old
+    evanl666/site as made now: GitHub says it was created in 2021, long before that create
+    started. Its main and its default branch wait for the owner's OK."""
+    harness, runtime, worker = await a_worker_whose_origin_is(tmp_path, "evanl666/site")
+    ran(harness, worker, "p1", "export PATH=/w/fake:$PATH", "")
+    ran(harness, worker, "c1", "gh repo create site --private", "https://github.com/evanl666/site")
+    await settle(runtime)
+    github_says(harness, "2021-03-01T09:00:00Z", "evanl666", "main")
+    for command in (
+        "git push -u origin HEAD:main",
+        "gh repo edit evanl666/site --default-branch chief/x",
+    ):
+        refused = await ask(runtime, worker, command)
+        assert refused and WAITING in refused and "default branch" in refused, command
+
+
+async def test_an_old_repository_is_not_new_however_it_was_recorded(tmp_path):
+    """Created three minutes before its create started: not that create's (an old one of the
+    owner's, recorded by forgery); nor one created ten minutes after its line ended (a name the
+    owner used later). One minute before is a clock's skew: its own."""
+    harness, runtime, worker = await a_worker_whose_origin_is(tmp_path, "evanl666/old")
+    cwd = Path(harness.store.session(worker)["cwd"])
+    for call, name in (("c1", "old"), ("c2", "later"), ("c3", "new")):
+        ran(harness, worker, call, f"gh repo create {name} --private",
+            f"https://github.com/evanl666/{name}")  # fmt: skip
+    await settle(runtime)
+    github_says(harness, iso(started_at(harness, "c1") - timedelta(minutes=3)), "evanl666", "main")
+    refused = await ask(runtime, worker, "git push origin HEAD:main")
+    assert refused and WAITING in refused, refused
+    git(cwd, "remote", "set-url", "origin", "https://github.com/evanl666/later.git")
+    github_says(harness, iso(started_at(harness, "c2") + timedelta(minutes=10)), "evanl666", "main")
+    refused = await ask(runtime, worker, "git push origin HEAD:main")
+    assert refused and WAITING in refused, refused
+    git(cwd, "remote", "set-url", "origin", "https://github.com/evanl666/new.git")
+    github_says(harness, iso(started_at(harness, "c3") - timedelta(minutes=1)), "evanl666", "main")
+    assert await ask(runtime, worker, "git push origin HEAD:main") is None
+
+
+async def test_a_repository_github_cant_confirm_waits_then_runs_once_it_can(tmp_path):
+    """GitHub unreachable: the main of the repository its create just made waits for the
+    owner's OK (never refused outright, nor let through unconfirmed); asked again later, GitHub
+    confirms it and it runs."""
+    harness, runtime, worker = await a_worker_whose_origin_is(tmp_path, "evanl666/x")
+    ran(harness, worker, "c1", "gh repo create evanl666/x --private --add-readme",
+        "https://github.com/evanl666/x")  # fmt: skip
+    await settle(runtime)
+    harness.gh_replies[FACTS] = RuntimeError("HTTP 502: Server Error")
+    refused = await ask(runtime, worker, "git push -u origin HEAD:main")
+    assert refused and WAITING in refused, refused
+    github_says(harness, iso(started_at(harness, "c1") + timedelta(seconds=4)), "evanl666", "main")
+    assert await ask(runtime, worker, "git push -u origin HEAD:main") is None
+
+
+async def test_github_s_word_on_a_repository_is_asked_once(tmp_path):
+    """Confirmed once, the repository its task created is its own from then on: its main, its
+    default branch, GitHub's MCP server's commit to it, with no second question to GitHub (even
+    with GitHub gone)."""
+    harness, runtime, worker = await a_worker_whose_origin_is(tmp_path, "evanl666/x")
+    ran(harness, worker, "c1", "gh repo create evanl666/x --private --add-readme",
+        "https://github.com/evanl666/x")  # fmt: skip
+    await settle(runtime)
+    github_says(harness, iso(started_at(harness, "c1") + timedelta(seconds=3)), "evanl666", "main")
+    assert await ask(runtime, worker, "git push -u origin HEAD:main") is None
+    assert asks_of_github(harness) == 1
+    harness.gh_replies[FACTS] = RuntimeError("HTTP 502: Server Error")
+    runtime.events.facts_seen.clear()
+    for command in ("gh repo edit evanl666/x --default-branch main", "git push origin HEAD:main"):
+        assert await ask(runtime, worker, command) is None, command
+    mcp = SimpleNamespace(kind="mcp", server_name="github-mcp-server", tool_name="push_files",
+                          args={"owner": "evanl666", "repo": "x", "branch": "main"})  # fmt: skip
+    decision = await runtime.events.on_permission(mcp, {"session_id": worker})
+    assert decision.kind != "reject", decision.feedback
+    assert asks_of_github(harness) == 1

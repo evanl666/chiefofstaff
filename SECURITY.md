@@ -319,10 +319,11 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   protection (required reviews and checks) is what stops an important PR from merging early.
 - Which PRs and repositories are a worker's own is read from one line at a time: the record takes
   only a real `gh pr create` or `gh repo create` run last on its line and the one URL the line
-  printed, and a merge needs GitHub's word that the PR's head is the worker's own branch, holding
-  only its commits. What a worker's shell kept from an earlier line (a function or an alias
-  named `gh`, a changed `PATH`) is not seen; the head check still holds for a PR, and a
-  repository recorded so would be the worker's own to push to.
+  printed. What a worker's shell kept from an earlier line (a function or an alias named `gh`, a
+  changed `PATH`) is not seen there, so GitHub has the last word: a merge needs it to say the PR's
+  head is the worker's own branch, holding only its commits, and a repository's `main` and
+  default branch need it to say the repository was created while the worker's create ran, by one
+  of your accounts. What GitHub doesn't confirm waits for your OK.
 - Unsandboxed commands can reach whatever your account can, including keychain items that don't
   ask for a password.
 - The sandbox confines an agent's built-in file edits less strictly than shell commands; *Ask

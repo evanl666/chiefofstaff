@@ -1977,8 +1977,10 @@ once the same instructions reach 45 minutes.
 - its own branches, pushed, forced or deleted as it likes (below), and **a repository its tasks
   created**: its main, its default branch (`gh repo edit --default-branch`), anything pushed there.
   Chief of Staff records the repository a worker's `gh repo create` made, as it records the PRs it
-  opened (below); an empty repository you made counts too once the worker's first push goes in
-  (GitHub is asked whether it has any branch but the worker's own).
+  opened (below), and counts it once GitHub confirms it was created while that command ran, by
+  one of your accounts (asked once, the first time it matters); an empty repository you made
+  counts too once the worker's first push goes in (GitHub is asked whether it has any branch but
+  the worker's own).
 
 **What still needs you waits for one OK.** The command is refused once, and a card shows it under
 *Needs you* and in the worker's chat: the exact command, what it does in plain words, where it
@@ -2031,11 +2033,17 @@ of the floor: the last command of its line (joined to what runs before it by `;`
 line, its output not redirected or piped), and the one PR URL the whole line printed (gh prints its
 own, so a second makes it unclear and nothing is recorded). An `echo` of a URL, a comment, `||`, a
 `gh pr view` after the create, a trap or a background job records nothing; a repository's record
-follows the same rule for `gh repo create`. A tool that opens PRs is recorded by the URL GitHub's
-answer gives the PR, never one its body names. Before a merge runs at once, GitHub is asked for the
-PR's head: it must be one of the worker's own branches (below) and hold nothing its branch here
-doesn't (a commit someone else pushed, GitHub's *Update branch*). One that isn't, or that GitHub
-doesn't answer for, waits for your OK on a card like the rest of this tier.
+follows the same rule for `gh repo create`. What an earlier command of the worker's shell left (a
+function or alias named `gh`, another `gh` first on its `PATH`) can make anything print as gh, so a
+recorded repository counts only once GitHub says it was created while that create ran (from its
+start to its end, two minutes either way for the clocks) and belongs to one of the accounts gh is
+signed in with; until then, or if GitHub doesn't answer, its `main` and default branch wait for
+your OK on a card. GitHub's answer is kept: each repository is asked of once. A tool that opens
+PRs is recorded by the URL GitHub's answer gives the PR, never one its body names. Before a merge
+runs at once, GitHub is asked for the PR's head: it must be one of the worker's own branches
+(below) and hold nothing its branch here doesn't (a commit someone else pushed, GitHub's *Update
+branch*). One that isn't, or that GitHub doesn't answer for, waits for your OK on a card like the
+rest of this tier.
 
 **Its own branches** it pushes to as it likes: the `chief/…` ones, one it made itself in its own
 folder and pushed, or one the same line makes (`gh repo clone … && cd repo && git checkout -b x &&
@@ -2548,8 +2556,10 @@ the model.
   or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
   reader, of the whole line as it starts), and the one URL of its kind the line printed; a PR's
   merge also needs GitHub's word that its head is the worker's own branch, holding only what that
-  branch holds here (`git merge-base --is-ancestor`). On another host than github.com (`GH_HOST`,
-  `gh api --hostname`) none is known.
+  branch holds here (`git merge-base --is-ancestor`), and a repository GitHub's word that it was
+  created while that create ran (`createdAt`, two minutes' skew either way) by an account gh is
+  signed in with (kept: asked once; until then its default branch waits for your OK). On another
+  host than github.com (`GH_HOST`, `gh api --hostname`) none is known.
 - **A repository is the worker's own** by that record, or, for one you made, by GitHub's word
   that it has no branch but the worker's own when its push to main is checked (asked once a minute
   at most; when GitHub can't say, the push waits for your OK). Which repository a push goes to is

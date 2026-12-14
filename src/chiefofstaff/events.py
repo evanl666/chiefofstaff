@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from contextlib import suppress
+from datetime import datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -227,6 +228,10 @@ FACTS_SECONDS = 60.0
 FACTS_WAIT = 15.0
 # The heads of so many PRs a line merges, at most, asked of GitHub (Events.unverified_heads).
 MOST_HEADS = 3
+# A repository a worker's task claims it created is confirmed by GitHub's word that it was
+# created while that create ran (from its start to when its line was seen to end), give or take
+# so many seconds of the clocks' skew (Events.confirm_claims).
+CLAIM_SKEW = 120.0
 # The PR a refused merge names, as the floor says it (policy.NOT_OPENED).
 NOT_OPENED_SAID = re.compile(re.escape(NOT_OPENED).replace(r"\{label\}", r"([\w.-]+/[\w.-]+#\d+)"))
 # A shell command that opens a PR (its URL is in the output).
@@ -654,14 +659,23 @@ class Events:
                 )
 
     def repo_made(self, ran: dict, output: str, made: list):
-        """A repository the worker's command created: its task's own (TaskActions.record_repo),
+        """A repository the worker's command created: its task's claim (TaskActions.record_repo),
         as a real `gh repo create` run last on its line (read as it started: record_command)
         printed the one it names (policy.printed_repo: never another the line printed, nor one
-        an echo said); private as its command said."""
+        an echo said); private as its command said. Its own once GitHub confirms it was created
+        after that command started, by one of the owner's accounts (confirm_claims): an earlier
+        line of its shell could have made anything print as gh."""
         run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
         owner, name, private = made
+        ended = time.time()
+        try:
+            started = datetime.fromisoformat(ran["started_at"]).timestamp()
+        except (TypeError, ValueError):
+            started = ended  # (Not kept: now, the latest it could have started.)
         if run and (repo := printed_repo(output, owner, name)):
-            self.runtime.task_actions.record_repo(run["task_id"], repo, private)
+            self.runtime.task_actions.record_repo(
+                run["task_id"], repo, private, claimed=(started, ended)
+            )
 
     def opened_pr(self, session_id: str, output: str):
         """A PR a worker's tool opened: its turn's task's own work. The one GitHub's answer says
@@ -1828,67 +1842,142 @@ class Events:
         refusal waits for their OK; `lifted`: they gave it for this very request): its own
         branches are its checkouts', and those it made itself in its own folders (its workspace,
         its checkouts but shared ones), read when a check needs them; its own repositories,
-        those its tasks created, and the new ones GitHub says have no branch but its own (asked
-        as the floor wants to know: repo_facts). A check that may ask git (a push's branch) runs
-        aside, as denial's."""
+        those its tasks created that GitHub confirmed (asked as the floor wants to know:
+        confirm_claims), and the new ones GitHub says have no branch but its own (repo_facts).
+        A check that may ask git (a push's branch) runs aside, as denial's."""
         if row["role"] != WORKER:
             return None
         mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
         own = [checkout["branch"] for checkout in mine if checkout.get("branch")]
-        repos = self.runtime.task_actions.worker_repos(row["id"])
+        repos, claims = self.runtime.task_actions.repo_claims(row["id"])
         facts = {
             repo: {"private": private} for repo, private in repos.items() if private is not None
         }
-        if getattr(request, "kind", "") == "mcp":
-            reason = floor_denial(
-                row, request, own, self.store.settings().mcp_servers, repos=repos, lifted=lifted,
-                facts=facts,
-            )  # fmt: skip
-            if reason and reason.startswith(SLACK_POST):
-                if self.runtime.special(row) == "messenger":
-                    # Chief of Staff's own notice to the owner, the way they said to reach them
-                    # (a company bot's plugin, say): not a post to anyone else.
-                    return None
-                # Never in Slack as the owner by a worker's hand: what it tried to send waits
-                # on a card for their OK instead, where it says where and what (0.1.65).
-                if draft := await self.runtime.toolset.held_slack_send(row["id"], request):
-                    reason += (
-                        f" What you tried to send waits on its card for the owner's OK now "
-                        f"(draft {draft['id']}): do not send it again."
-                    )
-            return reason
-        folders = [str(self.workspaces.workspace(row))]
-        folders += [c.get("worktree") or c.get("path") or "" for c in mine]
-        command = getattr(request, "full_command_text", "") or ""
-        # An earlier line of its shell that sent gh to another host (a shell keeps what it
-        # exported): GitHub's word here is not that host's.
-        elsewhere = self.host_elsewhere(row["id"])
-        # The PRs its tasks opened, which it may merge when their head is its own work (read
-        # only for a line that may merge; asked of GitHub only for those it merges, unless the
-        # owner allowed this very line).
-        prs = self.runtime.task_actions.worker_prs(row["id"]) if "merge" in command else set()
-        unverified: set[str] = set()
-        named = set(merge_labels(command)) & prs if prs and not lifted and not elsewhere else set()
-        if named:
-            unverified = await self.unverified_heads(named, own, folders)
-            prs -= unverified
+        mcp = getattr(request, "kind", "") == "mcp"
+        if mcp:
+            servers = self.store.settings().mcp_servers
 
-        async def check(known: dict) -> str | None:
-            given = (row, request, own, None, folders, prs, repos, lifted, known)
-            more = {"unverified": unverified, "elsewhere": elsewhere}
-            if floor_needs_git(request):
-                return await asyncio.to_thread(floor_denial, *given, **more)
-            return floor_denial(*given, **more)
+            async def check(known: dict, repos: dict) -> str | None:
+                return floor_denial(
+                    row, request, own, servers, repos=repos, lifted=lifted, facts=known
+                )
 
-        reason = await check(facts)
+        else:
+            folders = [str(self.workspaces.workspace(row))]
+            folders += [c.get("worktree") or c.get("path") or "" for c in mine]
+            command = getattr(request, "full_command_text", "") or ""
+            # An earlier line of its shell that sent gh to another host (a shell keeps what it
+            # exported): GitHub's word here is not that host's.
+            elsewhere = self.host_elsewhere(row["id"])
+            # The PRs its tasks opened, which it may merge when their head is its own work (read
+            # only for a line that may merge; asked of GitHub only for those it merges, unless
+            # the owner allowed this very line).
+            prs = self.runtime.task_actions.worker_prs(row["id"]) if "merge" in command else set()
+            unverified: set[str] = set()
+            named = (
+                set(merge_labels(command)) & prs if prs and not lifted and not elsewhere else set()
+            )
+            if named:
+                unverified = await self.unverified_heads(named, own, folders)
+                prs -= unverified
+
+            async def check(known: dict, repos: dict) -> str | None:
+                given = (row, request, own, None, folders, prs, repos, lifted, known)
+                more = {"unverified": unverified, "elsewhere": elsewhere}
+                if floor_needs_git(request):
+                    return await asyncio.to_thread(floor_denial, *given, **more)
+                return floor_denial(*given, **more)
+
+        reason = await check(facts, repos)
         if isinstance(reason, Gated) and reason.wanted:
-            found = await self.repo_facts(reason.wanted)
-            if found:
+            found, confirmed = await self.wanted_facts(row, reason.wanted, claims)
+            if found or confirmed:
+                repos = {**repos, **confirmed}
                 known = {**found, **{r: {**found.get(r, {}), **f} for r, f in facts.items()}}
-                reason = await check(known)
+                reason = await check(known, repos)
                 if reason is None:
                     self.new_repos(row, found, own)
+        if mcp and reason and reason.startswith(SLACK_POST):
+            if self.runtime.special(row) == "messenger":
+                # Chief of Staff's own notice to the owner, the way they said to reach them (a
+                # company bot's plugin, say): not a post to anyone else.
+                return None
+            # Never in Slack as the owner by a worker's hand: what it tried to send waits on a
+            # card for their OK instead, where it says where and what (0.1.65).
+            if draft := await self.runtime.toolset.held_slack_send(row["id"], request):
+                reason += (
+                    f" What you tried to send waits on its card for the owner's OK now "
+                    f"(draft {draft['id']}): do not send it again."
+                )
         return reason
+
+    async def wanted_facts(
+        self, row: dict, wanted: Iterable[str], claims: dict[str, tuple[float, float]]
+    ) -> tuple[dict[str, dict], dict[str, bool | None]]:
+        """GitHub's word on the repositories a line would be read by (repo_facts), and of the
+        worker's tasks' claims among them, those it confirms (confirm_claims): its word kept on
+        one needs no new question."""
+        waiting = {repo: at for repo, at in claims.items() if repo in wanted}
+        verdicts = await self.confirm_claims(row["id"], waiting, {})
+        found = await self.repo_facts(
+            {repo for repo in wanted if not verdicts.get(repo, (False, None))[0]}
+        )
+        waiting = {repo: at for repo, at in waiting.items() if repo not in verdicts}
+        verdicts |= await self.confirm_claims(row["id"], waiting, found)
+        return found, {repo: private for repo, (mine, private) in verdicts.items() if mine}
+
+    async def confirm_claims(
+        self, session_id: str, claims: dict[str, tuple[float, float]], found: dict[str, dict]
+    ) -> dict[str, tuple[bool, bool | None]]:
+        """GitHub's verdict on the repositories a worker's tasks claim they created (`gh repo
+        create` in its shell, which an earlier line could have made print anything:
+        TaskActions.record_repo): its own when GitHub says it was created while the create ran
+        (no earlier than it started, no later than its line was seen to end, CLAIM_SKEW for the
+        clocks), and is an account's the worker acts as (gh's signed in). Kept on the claim, and
+        GitHub's word on each repository too (repo_born): each asked once. One GitHub hasn't
+        answered of, or while gh's accounts can't be told, stays a claim, asked again. The
+        verdicts, with whether each is private (GitHub's word)."""
+        verdicts: dict[str, tuple[bool, bool | None]] = {}
+        logins: set[str] | None = None
+        for repo, (claimed, until) in claims.items():
+            born = self.repo_born(repo, found.get(repo))
+            if born is None:
+                continue
+            if logins is None:
+                try:
+                    logins = await asyncio.wait_for(self.runtime.github.logins(), FACTS_WAIT)
+                except Exception as exc:
+                    logger.info("No word from gh on its accounts: %s", exc)
+                    logins = set()
+            if not logins:
+                continue
+            created, owner, private = born
+            ran = claimed - CLAIM_SKEW <= created <= until + CLAIM_SKEW
+            verified = ran and owner.lower() in logins
+            self.runtime.task_actions.confirm_repo(session_id, repo, verified, private)
+            verdicts[repo] = (verified, private)
+            if not verified:
+                logger.info("GitHub doesn't confirm %s's claim of %s.", session_id, repo)
+        return verdicts
+
+    def repo_born(self, repo: str, facts: dict | None) -> tuple[float, str, bool | None] | None:
+        """When GitHub says a repository was created, whose it is, and whether it is private:
+        from its word just read, kept (repo-born:<repo>), else as kept; None when GitHub hasn't
+        said."""
+        if facts and facts.get("created") and facts.get("owner"):
+            try:
+                created = datetime.fromisoformat(str(facts["created"])).timestamp()
+            except ValueError:
+                return None
+            private = facts.get("private")
+            kept = {"created": created, "owner": str(facts["owner"]), "private": private}
+            self.store.set(f"repo-born:{repo}", json.dumps(kept))
+            return created, kept["owner"], private
+        with suppress(ValueError, TypeError, KeyError):
+            kept = json.loads(self.store.get(f"repo-born:{repo}") or "null")
+            if isinstance(kept, dict):
+                return float(kept["created"]), str(kept["owner"]), kept.get("private")
+        return None
 
     def host_elsewhere(self, session_id: str) -> bool:
         """Whether a line of a worker's shell sent gh to another host than github.com

@@ -626,11 +626,13 @@ def pages(text: str) -> list:
 SUBMITTED_REVIEW = {"APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"}
 
 
-# A repository's visibility and its branches, as the floor reads a worker's write (repo_facts).
+# A repository's visibility, its branches, when it was created and whose it is, as the floor
+# reads a worker's write (repo_facts).
 REPO_FACTS_BRANCHES = 20
 REPO_FACTS = (
     "query RepoFacts($owner: String!, $name: String!) { repository(owner: $owner, name: $name) "
-    f'{{ isPrivate refs(refPrefix: "refs/heads/", first: {REPO_FACTS_BRANCHES}) {{ totalCount '
+    "{ isPrivate createdAt owner { login } "
+    f'refs(refPrefix: "refs/heads/", first: {REPO_FACTS_BRANCHES}) {{ totalCount '
     "nodes { name } } } }"
 )
 
@@ -1594,17 +1596,22 @@ class GitHubSource:
     async def repo_facts(self, repo: str) -> dict:
         """What the floor reads a worker's write by (0.1.73, policy.repo_is_own, repo_private):
         whether a repository is private, and its branches (REPO_FACTS_BRANCHES of them, and how
-        many there are)."""
+        many there are); when it was created and whose it is ("created", "owner": "" when GitHub
+        doesn't say), for a record that says a worker's task created it (Events.confirm_claims)."""
         owner, _, name = repo.partition("/")
         data = await self.graphql(repo, REPO_FACTS, owner=owner, name=name)
         found = (data.get("data") or {}).get("repository")
         if not isinstance(found, dict):
             raise LookupError(f"GitHub says nothing of {repo}.")
         refs = found.get("refs") or {}
+        whose = found.get("owner")
+        whose = whose if isinstance(whose, dict) else {}
         return {
             "private": bool(found.get("isPrivate")),
             "branches": [str(node.get("name") or "") for node in refs.get("nodes") or []],
             "count": int(refs.get("totalCount") or 0),
+            "created": str(found.get("createdAt") or ""),
+            "owner": str(whose.get("login") or ""),
         }
 
     async def merge_method(self, repo: str) -> str:

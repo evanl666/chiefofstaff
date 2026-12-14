@@ -159,7 +159,9 @@
   comment or another command after it named one; and before a merge runs at once, GitHub is asked
   whether the PR's head is the worker's own branch, holding nothing but its commits. One that
   isn't, a PR number in other digits than 0–9, or a merge sent to another GitHub host
-  (`GH_HOST`) waits for your one click. A repository counts as the worker's own the same way.
+  (`GH_HOST`) waits for your one click. A repository counts as the worker's own the same way,
+  and only once GitHub confirms it was created while the worker's command ran, by one of your
+  accounts (asked once); until then its `main` waits for your click.
 - **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
   `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
   Staff's checks: Copilot keeps that mode in the session and restores it each time the session is

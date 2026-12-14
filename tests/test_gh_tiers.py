@@ -10,6 +10,7 @@ out, and what the floor can't read (the worker writes it plainly instead)."""
 import importlib
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -309,7 +310,8 @@ async def test_the_owners_exact_case_a_private_repo_its_main_and_its_default(tmp
     """The owner's report (t53f2458, 09:57Z): they said "允许你建私有仓库 evanl666/america-life
     并推送"; its `gh repo create … --private` was refused all the same, its push to main too, and
     it asked them for a line to make main the default. Now: the repository runs, its task's own
-    by record; its main and its default branch are its own to set; no card, no dead end."""
+    by record once GitHub confirms it (created after the create started, by the owner's
+    account); its main and its default branch are its own to set; no card, no dead end."""
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
     await runtime.owner_send(worker, "允许你建私有仓库 evanl666/america-life 并推送")
@@ -324,6 +326,16 @@ async def test_the_owners_exact_case_a_private_repo_its_main_and_its_default(tmp
     )  # fmt: skip
     await settle(runtime)
     assert runtime.task_actions.worker_repos(worker) == {"evanl666/america-life": True}
+    # (GitHub's word on it, asked once: made just now, by the owner's account.)
+    harness.gh_replies["auth status --json hosts"] = json.dumps(
+        {"hosts": {"github.com": [{"login": "evanl666", "active": True, "state": "success"}]}}
+    )
+    made = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    harness.gh_replies["api graphql -f query=query RepoFacts"] = json.dumps(
+        {"data": {"repository": {"isPrivate": True, "createdAt": made,
+                                 "owner": {"login": "evanl666"},
+                                 "refs": {"totalCount": 1, "nodes": [{"name": info["branch"]}]}}}}
+    )  # fmt: skip
     # (What gh's --remote did: its folder's origin is the new repository.)
     git(Path(harness.store.session(worker)["cwd"]), "remote", "set-url", "origin",
         "https://github.com/evanl666/america-life.git")  # fmt: skip
