@@ -17514,8 +17514,8 @@ async def settings_general(runtime, browser):
         )
         floor = page.locator("#workers-floor")
         either = (
-            "Either way, workers never post, review or merge on GitHub as you, push to main, or "
-            "force-push someone else's branch."
+            "Either way, workers never post, review or approve on GitHub as you, merge a PR they "
+            "didn't open, push to main, or force-push someone else's branch."
         )
         await expect(floor).to_have_text(either)
         await expect(choice).to_have_attribute("aria-describedby", "workers-floor")

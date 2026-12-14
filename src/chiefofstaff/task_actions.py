@@ -262,6 +262,46 @@ def just_now(when: str | None) -> bool:
 PR_STANDING = ("state", "draft", "checks", "review", "merge_state", "awaiting", "head")
 # What a PR is to a task (see TaskActions.classify_prs): the roles that make it its own work.
 OWN_ROLES = frozenset({"created", "modified"})
+# How long a refused merge waits for its PR to be read for its card (TaskActions.merge_card):
+# its worker waits for the answer to its command.
+MERGE_CARD_READ = 20.0
+# Why GitHub can't merge a PR now, by how its checks and mergeability read (merge_blocker).
+CHECKS_BLOCK = {"failing": "its checks fail", "pending": "its checks are still running"}
+MERGE_STATES_BLOCK = {
+    "DIRTY": "it has merge conflicts with its base",
+    "BEHIND": "its branch is behind its base",
+    "BLOCKED": "the branch's rules hold it (a review or a check it requires)",
+    "UNSTABLE": "a check it needs isn't passing",
+    "UNKNOWN": "GitHub hasn't worked out yet whether it can merge",
+}
+
+
+def merge_blocker(pr: dict) -> str:
+    """Why GitHub can't merge a PR now, in words; "" when it can (as offer_merge reads it: open,
+    not a draft, no changes requested, its checks passing, none or not run, and clean)."""
+    state, checks, merge_state = pr.get("state"), pr.get("checks"), pr.get("merge_state")
+    if state == "MERGED":
+        return "it is merged already"
+    if state != "OPEN":
+        return "it is closed"
+    if pr.get("draft"):
+        return "it is a draft"
+    if pr.get("review") == "CHANGES_REQUESTED":
+        return "changes were requested on it"
+    never_ran = checks == "not_run" and (
+        merge_state == "UNSTABLE"
+        or (merge_state == "BLOCKED" and pr.get("review") != "REVIEW_REQUIRED")
+    )
+    clean = checks in {"passing", "none", "not_run"} and merge_state in {"CLEAN", "HAS_HOOKS"}
+    if (never_ran or clean) and pr.get("head"):
+        return ""
+    return (
+        CHECKS_BLOCK.get(str(checks))
+        or MERGE_STATES_BLOCK.get(str(merge_state))
+        or "GitHub doesn't say it can merge it"
+    )
+
+
 # What a follow of a PR from before follows were tied to tasks is bound to when it is no one
 # task's (several only name it, see TaskActions.legacy_follower): no task. Bound, so it is not
 # worked out again on every look.
@@ -2712,7 +2752,7 @@ class TaskActions:
                 target = card["target"]
                 if target["label"].lower() != label or target.get("task_id") != task["id"]:
                     continue  # Another task's card: only what that task reads decides it.
-                if not pr.get("own"):
+                if not pr.get("own") and not target.get("asked"):
                     # Offered on a task that only names it (another task made it).
                     self.store.delete(f"mergeoffer:{label}@{target['head']}")
                     closed = self.store.update_draft(
@@ -2945,6 +2985,94 @@ class TaskActions:
         """Those PRs, as "owner/repo#n" (lowercase)."""
         opened = json.loads(self.store.get(f"prs:{task_id}") or "[]")
         return {key.removeprefix("github:") for key in threads.pull_requests(" ".join(opened))}
+
+    def worker_prs(self, session_id: str) -> set[str]:
+        """The PRs a worker's tasks opened by record ("owner/repo#n", lowercase): the ones it
+        may merge itself (policy.floor_denial), whatever GitHub says of their author (every
+        worker's is the owner's account)."""
+        return {
+            label
+            for task in self.tasks.for_session(session_id)
+            for label in self.opened_prs(task["id"])
+        }
+
+    async def merge_card(self, row: dict, label: str) -> str:
+        """A merge its worker may not run itself (a PR it didn't open, or one while it asks
+        first): the PR ("owner/repo#n") waits on a Ready to merge card for the owner, made now as
+        offer_merge makes one when GitHub can merge it (one waiting already is it). What the
+        worker is told of it, to say in its report rather than ask in chat."""
+        waiting = next(
+            (
+                card
+                for card in self.store.drafts()
+                if card["kind"] == "merge" and card["target"]["label"].lower() == label
+            ),
+            None,
+        )
+        if waiting:
+            return (
+                f"It waits on its Ready to merge card for the owner (card {waiting['id']}): don't "
+                "run the merge again."
+            )
+        repo, number = label.rsplit("#", 1)
+        try:
+            view = await asyncio.wait_for(self.pr_view(repo, number), MERGE_CARD_READ)
+            rollup = view.get("statusCheckRollup") or []
+            await self.runtime.github.not_run(repo, rollup)
+        except Exception as exc:
+            return (
+                f"Chief of Staff couldn't read it on GitHub just now ({describe(exc)[:200]}): "
+                "the owner can merge it there."
+            )
+        pr = {
+            "label": f"{repo}#{number}",
+            "url": view.get("url") or f"https://github.com/{repo}/pull/{number}",
+            "state": view.get("state", ""),
+            "title": (view.get("title") or "")[:200],
+            "draft": bool(view.get("isDraft")),
+            "checks": receipts.checks_state(rollup),
+            "review": view.get("reviewDecision") or "",
+            "merge_state": view.get("mergeStateStatus") or "",
+            "head": view.get("headRefOid") or "",
+        }
+        if why := merge_blocker(pr):
+            return (
+                f"GitHub can't merge it now ({why}), so no Ready to merge card is offered: say in "
+                "your report what it waits for."
+            )
+        task = self.tasks.find(self.runtime.turn_task(row["id"]) or "") or self.tasks.current(
+            row["id"]
+        )
+        target = {
+            "label": pr["label"],
+            "repo": repo.lower(),
+            "number": int(number),
+            "url": pr["url"],
+            "title": pr["title"],
+            "head": pr["head"],
+            "task_id": (task or {}).get("id") or "",
+            "review": pr["review"],
+            "checks": pr["checks"],
+            "at": now(),
+            # Its worker asked to merge it (it didn't open it, or it asks first): offered as
+            # it is, whoever opened it (offer_merge keeps it for that).
+            "asked": True,
+        }
+        if pr["checks"] == "not_run":
+            not_run, why = receipts.not_run_checks(rollup)
+            target |= {"not_run": not_run[:5], "not_run_why": why,
+                       "merge_state": pr["merge_state"]}  # fmt: skip
+        self.store.set(f"mergeoffer:{label}@{pr['head']}", "1")
+        card = self.store.create_draft(row["id"], "merge", target, pr["title"])
+        self.bus.publish("draft", card)
+        self.runtime.alert(
+            f"{pr['label']} is ready to merge", session_id=row["id"], needs_action=True,
+            title="Ready to merge", draft_id=card["id"],
+        )  # fmt: skip
+        return (
+            f"It waits on its Ready to merge card for the owner now (card {card['id']}): don't "
+            "run the merge again."
+        )
 
     def owns_pr(self, task: dict, label: str) -> bool:
         """Whether a PR ("owner/repo#n") is this task's own work by what is known without

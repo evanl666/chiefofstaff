@@ -27,7 +27,9 @@ from .control import CLAIM_ENDED
 from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
+    MERGING_ASKS,
     NOT_CHECKED,
+    NOT_OPENED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
@@ -36,6 +38,7 @@ from .policy import (
     TOO_LONG,
     floor_denial,
     floor_needs_git,
+    merge_labels,
     owners_checkout,
     permission_denial,
     private_denial,
@@ -206,6 +209,8 @@ HELD_AFTER_TURN = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_TURN", "8"))
 # What the floor says of a line it could not read: refused before it runs, but no sign, after it
 # ran unasked, that a worker's checks don't hold (Events.unasked).
 UNREAD_REASONS = (TOO_LONG, TOO_COMPLEX, NOT_CHECKED)
+# The PR a refused merge names, as the floor says it (policy.NOT_OPENED).
+NOT_OPENED_SAID = re.compile(re.escape(NOT_OPENED).replace(r"\{label\}", r"([\w.-]+/[\w.-]+#\d+)"))
 # A shell command that opens a PR (its URL is in the output).
 OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bhub\s+pull-request\b")
 # A tool that opens one (a GitHub MCP server's).
@@ -1777,9 +1782,30 @@ class Events:
             return reason
         folders = [str(self.workspaces.workspace(row))]
         folders += [c.get("worktree") or c.get("path") or "" for c in mine]
+        # The PRs its tasks opened, which it may merge (read only for a line that may merge).
+        merges = "merge" in (getattr(request, "full_command_text", "") or "")
+        prs = self.runtime.task_actions.worker_prs(row["id"]) if merges else set()
         if floor_needs_git(request):
-            return await asyncio.to_thread(floor_denial, row, request, own, None, folders)
-        return floor_denial(row, request, own, None, folders)
+            return await asyncio.to_thread(floor_denial, row, request, own, None, folders, prs)
+        return floor_denial(row, request, own, None, folders, prs)
+
+    async def merge_card(self, row: dict, request: Any, reason: str) -> str:
+        """A merge refused as a PR its worker didn't open, or as it asks first: the PR waits for
+        the owner on its Ready to merge card (TaskActions.merge_card), and the refusal says so,
+        not to ask in chat."""
+        command = getattr(request, "full_command_text", "") or ""
+        if found := NOT_OPENED_SAID.search(reason):
+            label = found.group(1)
+        elif reason.startswith(f"Denied: {MERGING_ASKS}") and (named := merge_labels(command)):
+            label = named[0]
+        else:
+            return reason
+        try:
+            said = await self.runtime.task_actions.merge_card(row, label)
+        except Exception:  # (The refusal stands, whatever became of its card.)
+            logger.warning("No merge card for %s.", label, exc_info=True)
+            return reason
+        return f"{reason} {said}"
 
     async def pre_tool(self, data: dict, invocation: dict) -> dict | None:
         """Before each tool a Copilot worker runs where Runtime.pre_tool_wanted, Copilot waiting
@@ -1856,6 +1882,9 @@ class Events:
             elif reason in OWNERS_CHECKOUTS and getattr(request, "kind", "") == "shell":
                 # Run in a copy of its own instead, made now (once): never stuck on it.
                 reason = await self.runtime.own_copy(row, request) or reason
+            elif row["role"] == WORKER and not stepping and getattr(request, "kind", "") == "shell":
+                # A merge it may not run itself: on its card for the owner.
+                reason = await self.merge_card(row, request, reason)
             # (Refused in a turn Autopilot continued: its record says so, `after`.)
             refused = {"refused": True} if self.runtime.autopilot.origins.of(row["id"]) else None
             self.runtime.add_message(row["id"], "notice", reason, refused)

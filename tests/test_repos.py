@@ -38,7 +38,7 @@ from chiefofstaff import task_actions as task_actions_module
 from chiefofstaff import tasks as tasks_module
 from chiefofstaff import workers as workers_module
 from chiefofstaff import workspaces as workspaces_module
-from chiefofstaff.models import Settings
+from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.policy import REPOSITORY_SETTINGS, RUN_WRITE, settings_write
 from chiefofstaff.processes import running
 from chiefofstaff.runtime import GITHUB_HOSTS, home_shown
@@ -276,6 +276,92 @@ async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
         assert await shell(command) is None, command
     forced = await shell(f"git push --force-with-lease origin {branch}")
     assert (forced is None) is yolo, "its own branch: forced only acting on its own"
+
+
+def a_pr_github_can_merge(repo: str, number: int, head: str = "c0ffee" * 6 + "abcd") -> str:
+    """`gh pr view --json` of an open PR GitHub would merge now (no checks, clean)."""
+    return json.dumps({
+        "number": number, "url": f"https://github.com/{repo}/pull/{number}", "state": "OPEN",
+        "statusCheckRollup": [], "reviewDecision": "", "title": "Round 50", "isDraft": False,
+        "mergeStateStatus": "CLEAN", "headRefOid": head, "headRefName": "chief/round50",
+        "createdAt": "2026-12-13T05:00:00Z", "author": {"login": "evanl666"}, "labels": [],
+        "latestReviews": [],
+    })  # fmt: skip
+
+
+@pytest.mark.parametrize("yolo", [True, False])
+async def test_a_worker_merges_the_pr_it_opened_and_the_owner_the_others(tmp_path, yolo):
+    """0.1.73, the owner's report: the valley-life worker opened PR #32 itself, and its `gh pr
+    merge` was refused ("speaks as the owner"). It asked in chat; the owner's "merge #32" could
+    not unlock it, and the Ready to merge card it pointed them to didn't exist. A worker merges
+    a PR its task opened (by Chief of Staff's own record, never by its author on GitHub: every
+    worker is the owner's account), named by its URL or its number with --repo; GitHub's
+    protection still decides. A PR it didn't open waits on its Ready to merge card for the
+    owner, made then, and the worker is told to say so in its report, not to ask in chat. With
+    Ask first, its own merge goes to the card too. --admin and an approval never run."""
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=yolo))
+    runtime = await harness.connect()
+    info = await spawn(
+        runtime, harness.router_id, title="Fix", instructions="x", project=str(api), isolate=True
+    )
+    worker, task = info["session_id"], info["task_id"]
+    runtime.task_actions.record_opened(task, ["https://github.com/o/api/pull/32"])
+    harness.gh_replies["pr view https://github.com/o/api/pull/31"] = a_pr_github_can_merge(
+        "o/api", 31
+    )
+    harness.gh_replies["pr view https://github.com/o/api/pull/32"] = a_pr_github_can_merge(
+        "o/api", 32
+    )
+
+    async def shell(command: str) -> str | None:
+        request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    def cards() -> list[dict]:
+        return [draft for draft in harness.store.drafts() if draft["kind"] == "merge"]
+
+    own = "gh pr merge https://github.com/o/api/pull/32 --squash --delete-branch"
+    if yolo:
+        assert await shell(own) is None
+        assert await shell("gh pr merge 32 --repo o/api --auto --squash") is None
+        assert not cards()
+        named = await shell("gh pr merge 32 --squash")
+        assert named and "https://github.com/o/api/pull/32" in named, named
+    else:
+        mine = await shell(own)
+        assert mine and "Ready to merge card" in mine, mine
+        assert 'report(status="question")' not in mine
+        [card] = cards()
+        assert card["target"]["label"] == "o/api#32" and card["id"] in mine
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+
+    other = await shell("gh pr merge https://github.com/o/api/pull/31 --squash")
+    assert other and "did not open (o/api#31)" in other, other
+    assert "Ready to merge card" in other and 'report(status="question")' not in other
+    [card] = [card for card in cards() if card["target"]["label"] == "o/api#31"]
+    assert card["id"] in other and card["target"]["asked"], "made for the owner, at once"
+    assert card["target"]["task_id"] == task and card["session_id"] == worker
+    again = await shell("gh pr merge https://github.com/o/api/pull/31 --squash")
+    assert again and card["id"] in again and len(cards()) == 1, "the same card"
+    # The task's next read of its PRs, which finds #31 isn't its own: the card stays for the
+    # owner (one offered on a task that only names a PR goes).
+    harness.gh_replies["auth status --json hosts"] = json.dumps(
+        {"hosts": {"github.com": [{"login": "evanl666", "active": True, "state": "success"}]}}
+    )
+    read = {"label": "o/api#31", "own": False, "state": "OPEN", "draft": False,
+            "checks": "none", "merge_state": "CLEAN", "review": "", "author": "evanl666",
+            "head": card["target"]["head"], "at": card["target"]["at"],
+            "url": "https://github.com/o/api/pull/31", "title": "Round 50"}  # fmt: skip
+    await runtime.task_actions.offer_merge(runtime.tasks.get(task), [read])
+    assert harness.store.draft(card["id"])["status"] == "pending"
+
+    admin = await shell("gh pr merge https://github.com/o/api/pull/32 --admin")
+    assert admin and "--admin" in admin
+    approve = await shell("gh pr review 32 --approve")
+    assert approve and "approving a PR" in approve
+    assert await shell("gh pr comment 32 --body 'Merged'"), "speaking as the owner, as before"
 
 
 async def test_a_failed_setup_leaves_no_worktree_or_branch(tmp_path):

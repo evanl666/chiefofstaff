@@ -502,11 +502,13 @@ variables](reference.md#settings-and-environment-variables).
 Chief of Staff runs agents on your machine with your accounts. [SECURITY.md](../SECURITY.md)
 says what keeps them in bounds and how firmly. In short:
 
-**The floor, always, on every agent.** No worker comments on, reviews, merges or closes a PR as
-you, writes to issues, writes to GitHub through `gh` (its read commands run) or GitHub's MCP
-server, force-pushes or deletes a branch that isn't its own, or pushes to `main`/`master`. Chief
-of Staff checks every command and tool call and refuses these, and any line it can't read; the
-worker asks you or hands you a draft instead. It pushes its own branches and opens PRs.
+**The floor, always, on every agent.** No worker approves, reviews, comments on or closes a PR as
+you, merges one it didn't open, writes to issues, writes to GitHub through `gh` (its read commands
+run) or GitHub's MCP server, force-pushes or deletes a branch that isn't its own, or pushes to
+`main`/`master`. Chief of Staff checks every command and tool call and refuses these, and any line
+it can't read; the worker asks you or hands you a draft instead, and a PR it may not merge waits
+on its *Ready to merge* card. It pushes its own branches, opens PRs, and merges a PR it opened
+itself when its task needs that (never past your branch protection).
 
 **Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve;
 no agent is ever given your Slack token. A 🤖 reaction is your OK for that one thread (see [Slack

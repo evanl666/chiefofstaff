@@ -3020,9 +3020,12 @@ FLOOR_ALLOWED = [
 ]
 
 
-def floor(command: str, cwd, own=("wb/x",)) -> str | None:
+def floor(command: str, cwd, own=("wb/x",), prs=()) -> str | None:
+    """The floor's word on a worker's line; `prs`: the PRs its tasks opened, if any."""
     row = {"role": "worker", "slack": 0, "cwd": str(cwd)}
     request = SimpleNamespace(kind="shell", full_command_text=command)
+    if prs:
+        return policy.floor_denial(row, request, own, prs=prs)
     return policy.floor_denial(row, request, own)
 
 
@@ -3038,6 +3041,93 @@ def test_the_floor_refuses_speaking_on_github_and_pushing_elsewhere(command, fea
 @pytest.mark.parametrize("command", FLOOR_ALLOWED)
 def test_the_floor_lets_through_its_own_branches_new_prs_and_reads(command, feature):
     assert floor(command, feature) is None, command
+
+
+# A worker merges a PR it opened itself (0.1.73): one Chief of Staff's record says its tasks
+# opened, named plainly in a command of its own; never with --admin, never one it didn't open
+# (the owner merges that one from its card), never an approval.
+OPENED = frozenset({"evanl666/valley-life#32"})
+MERGES_OF_ITS_OWN = [
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash --delete-branch",
+    "gh pr merge 32 --repo evanl666/valley-life --squash",
+    "gh pr merge 32 -R evanl666/valley-life -s",
+    "gh pr merge --repo=evanl666/valley-life 32 --auto --squash",
+    "gh pr merge https://github.com/EvanL666/Valley-Life/pull/32 -sd",
+    'cd "/w/valley-life" && gh pr merge https://github.com/evanl666/valley-life/pull/32 '
+    "--squash 2>&1 | tail -2; gh pr view 32 -R evanl666/valley-life --json state",
+    "gh pr merge 32 -R github.com/evanl666/valley-life --rebase --match-head-commit 0123abc",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --merge --subject 'Round 51'",
+    "gh pr -R evanl666/valley-life merge 32 --auto",
+    "GH_REPO=a/b timeout 60 gh pr merge 32 -R evanl666/valley-life --disable-auto",
+]
+MERGES_REFUSED = [
+    ("gh pr merge https://github.com/evanl666/valley-life/pull/31 --squash",
+     "did not open (evanl666/valley-life#31)"),
+    ("gh pr merge 32 -R evanl666/other --squash", "did not open (evanl666/other#32)"),
+    ("gh pr merge https://github.com/evanl666/valley-life/pull/32 --admin", "--admin"),
+    ("gh pr merge 32 --squash", "doesn't name its PR"),
+    ("gh pr merge --squash", "doesn't name its PR"),
+    ("gh pr merge chief/round51 --squash", "doesn't name its PR"),
+    ("gh pr create --fill && gh pr merge --auto --squash", "doesn't name its PR"),
+    ('bash -c "gh pr merge https://github.com/evanl666/valley-life/pull/32"', "can't read"),
+    ("gh pr merge $PR -R evanl666/valley-life", "can't read"),
+    ("echo 32 | xargs gh pr merge -R evanl666/valley-life", "can't read"),
+    ("gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash && "
+     "gh pr merge https://github.com/evanl666/valley-life/pull/31", "did not open"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("command", MERGES_OF_ITS_OWN)
+def test_a_worker_merges_a_pr_it_opened_itself(command, feature):
+    assert floor(command, feature, prs=OPENED) is None, command
+
+
+@pytest.mark.parametrize(("command", "why"), MERGES_REFUSED)
+def test_a_merge_runs_only_of_its_own_pr_named_plainly_never_with_admin(command, why, feature):
+    """A PR it did not open the owner merges, from its Ready to merge card: the worker is told
+    to say so in its report, never to ask in chat (0.1.73: asked, the owner's answer could not
+    unlock the merge). One it opened, named so the floor can't tell it is that one, is named for
+    it."""
+    reason = floor(command, feature, prs=OPENED)
+    assert reason and reason.startswith("Denied: ") and why in reason, reason
+    assert 'report(status="question")' not in reason
+    if "did not open" in why:
+        assert "Ready to merge card" in reason
+    if "doesn't name" in why:
+        assert "https://github.com/evanl666/valley-life/pull/32" in reason, "its own, named"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge " * 20_000,
+        "gh pr merge https://github.com/evanl666/valley-life/pull/32 && " * 5_000,
+        "gh pr merge 32 -R evanl666/valley-life " * 8_000,
+        "$(gh pr merge 1 -R o/r) " * 5_000,
+        "echo merge " * 20_000 + "gh pr view 1",
+        "gh pr review -b x " * 15_000,
+        "gh api -f x pulls/1/reviews " * 10_000,
+    ],
+)
+def test_the_floor_reads_merges_and_approvals_of_any_length_at_once(command, feature):
+    """Lines of the merge and approval readers' own words, to about 300 KB: each read in one
+    pass (a sanity bound on CPU time; a quadratic reading takes minutes at these lengths)."""
+    started = spent()
+    floor(command, feature, prs=OPENED)
+    assert spent() - started < SANITY, command[:40]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr review 32 --approve",
+        "gh pr review https://github.com/evanl666/valley-life/pull/32 -a -b LGTM",
+        "gh api -X POST repos/evanl666/valley-life/pulls/32/reviews -f event=APPROVE",
+    ],
+)
+def test_no_worker_approves_a_pr_not_even_its_own(command, feature):
+    reason = floor(command, feature, prs=OPENED)
+    assert reason and "approving a PR" in reason and "draft_github_review" in reason, reason
 
 
 @pytest.mark.parametrize(

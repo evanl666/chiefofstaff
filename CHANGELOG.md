@@ -124,6 +124,16 @@
   leave it out, or it answers. After two blocked Router replies in a row, updates wait
   ("Holding 4 updates until you switch model or write"); your own messages always go, and the
   held ones follow in order.
+- **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
+  refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
+  to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by
+  Chief of Staff's own record, not by whose account GitHub says opened it) when its task needs
+  that. Your branch protection still decides: a PR that needs a person's approval merges once
+  you've approved it on GitHub, and `--auto` waits for its checks. A worker never merges with
+  `--admin`, never approves a PR, and never merges one it didn't open: that one waits for you on
+  its Ready to merge card, which Chief of Staff now puts up as the merge is refused, and the
+  worker says so in its report instead of asking you in chat. With *Ask before changing things*,
+  every merge waits on its card.
 - **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
   `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
   Staff's checks: Copilot keeps that mode in the session and restores it each time the session is

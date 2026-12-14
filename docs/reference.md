@@ -72,8 +72,8 @@ into one: the Router's routing (*4 routing updates*, with each started worker's 
 more than one agent is on) and what teammates told each other (*↔ 5 team messages*).
 
 **Needs you.** Questions and forms from workers, sign-ins, decisions, a folder to pick, Slack
-replies, PR reviews and replies to approve, PRs of yours ready to merge, sends a restart
-interrupted, and failed or blocked tasks.
+replies, PR reviews and replies to approve, PRs ready to merge (yours, and one a worker tried to
+merge but may not), sends a restart interrupted, and failed or blocked tasks.
 
 - Each card has one main action (*Send*, *Answer*, *Accept*…); the rest is behind **⋯**. A card
   leaves as soon as you act, with a short note; if that failed, it comes back with the reason. A
@@ -1228,9 +1228,10 @@ and the sidebar *Autopilot until 6:00 PM*.
   (*Why* opens its entry), never yours. While its checks run, the task shows under *Running* as
   *Autopilot is looking at this*, not under *Needs you* (its ⋯ still has *Accept*). What waited
   on it starts; a stalled worker is asked once more where it stands.
-- **Nothing goes out in your name**: no Slack reply, PR, comment or merge. What a turn it
-  continued would send (a reply you handed over, a note to another session) waits for you as a
-  card.
+- **Nothing goes out in your name**: no Slack reply, PR, comment or merge of its own (a worker
+  whose turn it continued acts as its mode lets it: it may merge a PR its task opened). What a
+  turn it continued would send (a reply you handed over, a note to another session) waits for you
+  as a card.
 
 **How workers act.** Autopilot handles things for you: every turn it continues, and every turn
 its work leads to (a message the Router sends from it, a note from another worker), runs as you
@@ -1960,11 +1961,23 @@ once the same instructions reach 45 minutes.
 
 **The floor, whatever the mode.** No worker does these as you on its own:
 
-- comment on, review, merge or close a PR (`gh pr comment|review|merge|close`); open, change,
-  comment on or close an issue (`gh issue create|edit|comment|close`); write through `gh api`,
-  gh's other commands or GitHub's MCP server;
+- approve, review, comment on or close a PR (`gh pr review|comment|close`, `gh pr review
+  --approve` or GitHub's API for an approval); merge a PR it didn't open (`gh pr merge`); open,
+  change, comment on or close an issue (`gh issue create|edit|comment|close`); write through `gh
+  api`, gh's other commands or GitHub's MCP server;
 - force-push, delete or rewrite a branch that isn't its own (`--force-with-lease`, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options); push to `main`/`master`.
+
+**A PR it opened itself** a worker merges when its task needs that: one Chief of Staff's own
+record says one of its tasks opened (*Create PR*, `gh pr create` in its shell, a tool that opens
+PRs), not one GitHub names it the author of (every worker's account is yours). It names it
+plainly, by its URL or its number with `--repo` (`gh pr merge
+https://github.com/<owner>/<repo>/pull/<n>`), as a command of its own; `--auto` and merge queues
+are fine. GitHub's protection of the branch still decides: a PR whose rules require a person's
+approval or passing checks merges once they're there. Never with `--admin`, which merges past
+that protection. A PR it didn't open, it doesn't merge: Chief of Staff puts that PR on its *Ready
+to merge* card for you (when GitHub can merge it), and the worker is told to say so in its
+report; your answer in chat can't merge it.
 
 A worker's `gh` runs only its read commands (`gh pr view|list|checks|diff`, `gh run view`, `gh repo
 view|clone`, `gh api` reads, …) and `gh pr create` from a branch of its own; any other (`gh repo
@@ -1989,7 +2002,8 @@ reason) and Claude Code.
 
 **With *Ask before changing things*** (*Ask first*, yolo off), Chief of Staff also refuses, and the
 worker asks you: writes outside its folders, `sudo`, any force push, system-level destructive
-commands and `gh issue delete`. Workers that read Slack can't fetch URLs, and their network
+commands and `gh issue delete`; and any merge, of a PR it opened too, which waits for you on the
+PR's *Ready to merge* card. Workers that read Slack can't fetch URLs, and their network
 reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully
 parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
 [Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
@@ -2001,7 +2015,7 @@ before risky commands)*). Turns Autopilot continues run the same way.
 Workers that read Slack keep the checks unless you choose yolo for them. Either way the sandbox
 applies when on, a worker stays out of a checkout given to read and out of Chief of Staff's
 private files, a *Prepared for you* step can't reach GitHub, and the Router never asks a worker to
-merge or force-push.
+merge a PR it didn't open, or to force-push.
 
 **Nothing is sent as you without your approval**: what Chief of Staff sends itself (a Slack reply,
 a PR review or reply from its card, what *Prepared for you* publishes) goes only once you approve
@@ -2484,8 +2498,9 @@ the model.
   0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
-  you* step reaches no GitHub, and the Router never asks a worker to merge or force-push. With the
-  sandbox on, a worker's `git` and `gh` still reach GitHub as you, through the sandbox's proxy.
+  you* step reaches no GitHub, and the Router never asks a worker to merge a PR it didn't open, or
+  to force-push. With the sandbox on, a worker's `git` and `gh` still reach GitHub as you, through
+  the sandbox's proxy.
 
 ### The sandbox, in detail
 

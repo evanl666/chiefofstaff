@@ -2518,8 +2518,10 @@ class Tools:
         if not special and (asked := risky(params.instructions)):
             raise ValueError(
                 f"Not started: workers never do this for the owner ({asked.group(0)!r}). A merge "
-                "is the owner's click on the PR's Merge card on Home: tell them where it is. For "
-                "something destructive, give the owner the exact command to run themselves."
+                "of a PR the worker didn't open is the owner's click on the PR's Merge card on "
+                "Home: tell them where it is (a worker merges one its own task opened as that "
+                "task needs, without being told the command). For something destructive, give "
+                "the owner the exact command to run themselves."
             )
         # Checked as a rename or split is: it says what the task delivers.
         title = deliverable_title(params.title)
@@ -3236,10 +3238,12 @@ class Tools:
             )
         if target["role"] == WORKER and (asked := risky(params.text)):
             raise ValueError(
-                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). A merge is "
-                "the owner's click on the PR's Merge card on Home (it checks nothing changed "
-                "since they looked): tell them where it is. For something destructive, give the "
-                "owner the exact command to run themselves."
+                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). A merge of "
+                "a PR the worker didn't open is the owner's click on the PR's Merge card on Home "
+                "(it checks nothing changed since they looked): tell them where it is (a worker "
+                "merges one its own task opened as that task needs, without being told the "
+                "command). For something destructive, give the owner the exact command to run "
+                "themselves."
             )
         why_new = " ".join(params.why_new.split())[:200]
         if (

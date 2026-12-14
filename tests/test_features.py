@@ -990,6 +990,6 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
         re.DOTALL,
     )
     assert found and found.group(1) == (
-        "Either way, workers never post, review or merge on GitHub as you, push to main, or "
-        "force-push someone else's branch."
+        "Either way, workers never post, review or approve on GitHub as you, merge a PR they "
+        "didn't open, push to main, or force-push someone else's branch."
     ), found and found.group(1)

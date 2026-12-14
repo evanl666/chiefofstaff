@@ -4376,6 +4376,16 @@ def matches(pattern: str) -> Callable[[str, str], bool]:
     return lambda command, cwd="": found.search(command) is not None
 
 
+PR_WRITES = "merging, closing or commenting on PRs as the owner"
+# A merge refused with Ask first, of a PR the worker opened too (as a force push of its own
+# branch is): the owner merges it from its Ready to merge card (Events.merge_card), which no
+# answer in chat stands for.
+MERGING_ASKS = "merging a PR while you ask first"
+ASK_FIRST_MERGE = (
+    "With Ask first, the owner merges it, from its Ready to merge card in Chief of Staff. Say in "
+    "your report that it is ready for them: don't ask them in chat to merge it or to OK your "
+    "merge, which a chat answer can't do."
+)
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
 # check is given the command line and the folder it runs in.
 DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
@@ -4386,10 +4396,7 @@ DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
     (pushes_default, "push to the default branch"),
     (pushes_unknown, UNREADABLE_PUSH),
     (fed_script, FED_SCRIPT),
-    (
-        matches(r"\bgh\s+pr\s+(merge|close|review|comment)\b"),
-        "merging, closing or commenting on PRs as the owner",
-    ),
+    (matches(r"\bgh\s+pr\s+(merge|close|review|comment)\b"), PR_WRITES),
     (matches(r"\bgh\s+issue\s+(close|comment|delete|edit)\b"), "changing issues as the owner"),
     (piped_download, "piping a download into a shell"),
     (matches(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b"), "system-level destructive command"),
@@ -5561,6 +5568,8 @@ def permission_denial(row: dict, request: Any, writable: list[str] | None = None
             reason = shell_denial(command, cwd, reads_slack, request)
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
+        if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
+            return f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
         if reason:
             return (
                 f"Denied: {reason}. If the task really needs it, ask the owner with "
@@ -5597,10 +5606,11 @@ def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str
 
 
 # The floor (0.1.57): what no worker does as the owner on its own, with yolo on or off. Nothing
-# goes out on GitHub in their name without their OK: no PR merged, reviewed, commented on or
-# closed, no issue opened, changed, commented on or closed, no write through gh api or GitHub's
-# MCP server, no force push to a branch that is not the worker's own, no push to the default
-# branch. Its own branches it pushes to as it likes; it opens PRs and reads anything.
+# goes out on GitHub in their name without their OK: no PR approved, reviewed, commented on or
+# closed, none merged but one the worker opened itself (0.1.73, below), no issue opened, changed,
+# commented on or closed, no write through gh api or GitHub's MCP server, no force push to a
+# branch that is not the worker's own, no push to the default branch. Its own branches it pushes
+# to as it likes; it opens PRs and reads anything.
 FLOOR_WHY = "Chief of Staff never does that as the owner unasked, whatever the worker's mode."
 FLOOR_ASK = (
     f'{FLOOR_WHY} Ask the owner with report(status="question"), or hand them the text as a '
@@ -5628,8 +5638,66 @@ REWRITE = (
     "deleting or rewriting a branch that is not one of yours (a deletion, `--prune`, `--mirror` "
     "or push options)"
 )
-GH_PR_SPEAKS = re.compile(r"\bgh\s+pr\s+(merge|review|comment|close)\b")
+GH_PR_SPEAKS = re.compile(r"\bgh\s+pr\s+(review|comment|close)\b")
 GH_ISSUE_CHANGES = re.compile(r"\bgh\s+issue\s+(create|new|edit|comment|close)\b")
+# A merge (0.1.73): a worker merges a PR it opened itself, by Chief of Staff's own record of what
+# its tasks opened (Create PR, `gh pr create` in its shell, a create-PR tool:
+# TaskActions.record_opened), never by its author on GitHub (every worker acts as the owner's
+# account); named plainly (its URL, or its number with --repo), as a command of its own. GitHub's
+# protection of the branch still decides whether it merges (the reviews and checks it requires:
+# a person approves an important PR, then the worker merges it); `--auto` and a merge queue too.
+# Never --admin, which merges past that protection; never a PR it did not open: the owner merges
+# that one from its Ready to merge card, offered as the merge is refused (Events.merge_card).
+GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b")
+MERGE_VALUED = frozenset(
+    {"--author-email", "--body", "--body-file", "--match-head-commit", "--subject", "--repo"}
+)
+MERGE_SWITCHES = frozenset({"--admin", "--auto", "--delete-branch", "--disable-auto", "--merge",
+                            "--rebase", "--squash", "--help"})  # fmt: skip
+MERGE_VALUED_LETTERS = "AbFtR"
+MERGE_SWITCH_LETTERS = "dmrsh"
+PR_URL_NAMED = re.compile(
+    r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:[/?#]\S*)?", re.IGNORECASE
+)
+REPO_NAMED = re.compile(
+    r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w.-]+)/([\w.-]+?)(?:\.git)?/?", re.IGNORECASE
+)
+PR_NUMBERED = re.compile(r"#?(\d+)")
+NOT_OPENED = "merging a PR you did not open ({label})"
+MERGE_ADMIN = "`gh pr merge --admin`, which merges past the branch's protection"
+MERGE_UNNAMED = "a merge that doesn't name its PR plainly"
+MERGE_UNREAD = "a `gh pr merge` the floor can't read"
+# The PRs the worker's tasks opened ("owner/repo#n", lowercase), for the floor's reading of a
+# line (floor_denial).
+OWN_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "OWN_PRS", default=frozenset()
+)
+# An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, never a
+# worker's, whatever it opened (approves).
+GH_REVIEW = re.compile(r"\bgh\s+pr\s+review\b")
+API_REVIEWS = re.compile(r"pulls/\d+/reviews|addPullRequestReview|submitPullRequestReview")
+API_APPROVE = re.compile(r"\bAPPROVE\b")
+LINE_PARTS = re.compile(r"[;&|\n]")
+APPROVING = "approving a PR as the owner"
+FLOOR_APPROVE = (
+    f"{FLOOR_WHY} An approval is a person's: the owner approves on GitHub, or from your draft "
+    "review (draft_github_review, verdict approve), which waits on its card for their OK."
+)
+FLOOR_MERGE_CARD = (
+    f"{FLOOR_WHY} A PR one of your tasks opened is yours to merge (`gh pr merge <its URL>`); "
+    "another the owner merges, from its Ready to merge card in Chief of Staff. Say in your "
+    "report that it is ready for them: don't ask them in chat to merge it or to OK your merge, "
+    "which a chat answer can't do."
+)
+FLOOR_MERGE_ADMIN = (
+    f"{FLOOR_WHY} A worker never merges past GitHub's protection: merge without --admin once its "
+    "required reviews and checks pass, or with --auto to merge when they do."
+)
+FLOOR_MERGE_NAME = (
+    f"{FLOOR_WHY} A PR one of your tasks opened you may merge, named plainly in a command of its "
+    "own: `gh pr merge https://github.com/<owner>/<repo>/pull/<number>` (or its number with "
+    "--repo <owner>/<repo>)."
+)
 # Only a line that names git or gh is read further: the rest costs one search.
 FLOOR_WORDS = re.compile(r"\b(git|gh)\b")
 GH_WORD = re.compile(r"\bgh\b")
@@ -5795,6 +5863,8 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     command = path[1]
     if group == "pr" and command == "create":
         return gh_pr_create(words, own)
+    if group == "pr" and command == "merge":
+        return gh_pr_merge([*leading_options(before), *rest], OWN_PRS.get())
     if group == "auth" and command == "token":
         return GH_KEY_ELSEWHERE
     if group == "auth" and command == "status" and shows_token(rest):
@@ -5842,6 +5912,177 @@ def gh_pr_create(words: list[str], own: frozenset[str]) -> str | None:
         if branch not in own:  # (`$B` only as one of the line's own: branches_named.)
             return GH_FOREIGN_HEAD
     return None
+
+
+def leading_options(words: list[str]) -> list[str]:
+    """The options among gh's words before its command ends (`gh pr -R o/r merge`), with their
+    values, as gh_path skips them."""
+    found: list[str] = []
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word.startswith("-") and len(word) > 1:
+            found.append(word)
+            if "=" not in word and word not in GH_FLAGS and at < len(words):
+                found.append(words[at])
+                at += 1
+    return found
+
+
+def merge_target(words: list[str]) -> tuple[str, str | None, bool]:
+    """What `gh pr merge` merges, by its words (its options, and the PR it names): the PR
+    ("owner/repo#n", lowercase; "" when they don't name one plainly: no URL, a number without
+    --repo, a branch, nothing), why it may not run whoever opened the PR (None: no reason), and
+    whether it only shows gh's help."""
+    named, repo, admin, helps = [], "", False, False
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if UNSETTLED.search(word) or isinstance(word, Splitting):
+            return "", MERGE_UNREAD, False  # (A variable or a substitution: not read.)
+        if word == "--":
+            named += words[at:]
+            break
+        if word.startswith("--"):
+            name, equals, value = word.partition("=")
+            if name in MERGE_VALUED:
+                if not equals:
+                    value = words[at] if at < len(words) else ""
+                    at += 1
+                repo = value if name == "--repo" else repo
+            elif name in MERGE_SWITCHES:
+                admin = admin or name == "--admin"
+                helps = helps or name == "--help"
+            else:
+                return "", MERGE_UNREAD, False  # (An option this check doesn't know.)
+            continue
+        if word.startswith("-") and len(word) > 1:
+            letters = word[1:]
+            for index, letter in enumerate(letters):
+                if letter in MERGE_VALUED_LETTERS:
+                    value = letters[index + 1 :].removeprefix("=")
+                    if not letters[index + 1 :]:
+                        value = words[at] if at < len(words) else ""
+                        at += 1
+                    repo = value if letter == "R" else repo
+                    break
+                if letter not in MERGE_SWITCH_LETTERS:
+                    return "", MERGE_UNREAD, False
+                helps = helps or letter == "h"
+            continue
+        named.append(word)
+    if helps:
+        return "", None, True
+    label = ""
+    if len(named) == 1 and (url := PR_URL_NAMED.fullmatch(named[0])):
+        label = f"{url[1]}/{url[2]}#{int(url[3])}"
+    elif (
+        len(named) == 1
+        and (number := PR_NUMBERED.fullmatch(named[0]))
+        and (found := REPO_NAMED.fullmatch(repo))
+    ):
+        label = f"{found[1]}/{found[2]}#{int(number[1])}"
+    return label.lower(), MERGE_ADMIN if admin else None, False
+
+
+def gh_pr_merge(words: list[str], prs: frozenset[str]) -> str | None:
+    """`gh pr merge` with these words (after `pr merge`, gh's options before them too): only
+    of a PR the worker's tasks opened (`prs`), named plainly, never --admin."""
+    label, why, helps = merge_target(words)
+    if helps:
+        return None
+    if why:
+        return why
+    if not label:
+        return MERGE_UNNAMED
+    return None if label in prs else NOT_OPENED.format(label=label)
+
+
+def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
+    """The words of each `gh pr merge` a line runs as a command of its own, or in a
+    substitution (what follows `pr merge`, gh's options before it too); None when the line
+    doesn't parse, nests deeper than MOST_NESTED, or one runs with words read from its input
+    (xargs)."""
+    if depth > MOST_NESTED:
+        return None
+    try:
+        parsed = shell_commands(command)
+    except TooComplexError:
+        return None
+    if parsed is None:
+        return None
+    commands, inside = parsed
+    found: list[list[str]] = []
+    for _, words in commands:
+        rest, xargs = unwrapped(words)
+        if not rest or program_of(rest[0]) != "gh":
+            continue
+        path, after = gh_path(rest[1:])
+        if path == ["pr", "merge"]:
+            if xargs:
+                return None
+            found.append([*leading_options(rest[1 : len(rest) - len(after)]), *after])
+    for body in inside:
+        if (more := plain_merges(body, depth + 1)) is None:
+            return None
+        found += more
+    return found
+
+
+def merge_refusal(command: str, said: str) -> str | None:
+    """Why a line's merges may not run (gh_pr_merge), each read where the line runs it: one its
+    words say (`said`) that it doesn't run plainly (inside another program's words, a string, a
+    script fed to a shell) is not read. A line that says no merge costs one search."""
+    if "merge" not in command and "merge" not in said:
+        return None
+    merges = plain_merges(command)
+    said_merges = len(GH_PR_MERGE.findall(said))
+    if merges is None:
+        return MERGE_UNREAD if said_merges else None  # (Else gh_refusal says why it can't read.)
+    if said_merges > len(merges):
+        return MERGE_UNREAD
+    for words in merges:
+        if reason := gh_pr_merge(words, OWN_PRS.get()):
+            return reason
+    return None
+
+
+def approves(said: str) -> bool:
+    """Whether a line's words approve a PR: `gh pr review` with --approve (or -a among its
+    letters), or GitHub's API for a review that says APPROVE; each part of the line read once."""
+    if API_APPROVE.search(said) and API_REVIEWS.search(said) and gh_api_writes(said):
+        return True
+    for part in LINE_PARTS.split(said) if GH_REVIEW.search(said) else ():
+        if (found := GH_REVIEW.search(part)) and any(
+            word.partition("=")[0] == "--approve" or (word[:2] != "--" and "a" in word[1:])
+            for word in part[found.end() :].split()
+            if word.startswith("-")
+        ):
+            return True
+    return False
+
+
+def merge_labels(command: str) -> list[str]:
+    """The PRs ("owner/repo#n") a line's merges name plainly, in order (for its card: Events)."""
+    labels = [merge_target(words)[0] for words in plain_merges(command) or []]
+    return list(dict.fromkeys(label for label in labels if label))
+
+
+def merge_hint(command: str, prs: Iterable[str]) -> str:
+    """The PRs the worker's tasks opened, for a merge that didn't name its PR plainly: those of
+    the number it gave first."""
+    mine = sorted(prs)
+    numbers = {
+        number[1]
+        for words in plain_merges(command) or []
+        for word in words
+        if (number := PR_NUMBERED.fullmatch(word))
+    }
+    named = [label for label in mine if label.rsplit("#", 1)[1] in numbers] or mine
+    urls = [f"https://github.com/{repo}/pull/{n}" for repo, n in (x.rsplit("#", 1) for x in named)]
+    return f" Yours: {', '.join(urls[:3])}." if urls else " None of your tasks opened a PR."
 
 
 def gh_api_refusal(words: list[str]) -> str | None:
@@ -6896,12 +7137,14 @@ def floor_denial(
     own: Iterable[str] = (),
     servers: dict | None = None,
     folders: Iterable[str] = (),
+    prs: Iterable[str] = (),
 ) -> str | None:
     """Why no worker may do this as the owner, whatever its mode (the floor above); None when
     it may. `own`: the branches that are the worker's own (its checkouts'); `servers`: the MCP
     servers of Settings (a GitHub one under another name is GitHub's too); `folders`: the
     worker's own folders (its workspace, its checkouts but shared ones), where a branch it
-    made itself is its own too (branches_made)."""
+    made itself is its own too (branches_made); `prs`: the PRs its tasks opened ("owner/repo#n",
+    lowercase), which it may merge."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
@@ -6922,10 +7165,13 @@ def floor_denial(
     if kind != "shell":
         return None
     command = getattr(request, "full_command_text", "") or ""
+    opened = OWN_PRS.set(frozenset(label.lower() for label in prs))
     try:
         reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
+    finally:
+        OWN_PRS.reset(opened)
     if not reason:
         return None
     route = reason.startswith("`gh pr edit`") or reason in {
@@ -6934,6 +7180,14 @@ def floor_denial(
         GH_FOREIGN_HEAD,
     }
     tail = FLOOR_ROUTE if route else FLOOR_ASK
+    if reason == APPROVING:
+        tail = FLOOR_APPROVE
+    elif reason == MERGE_ADMIN:
+        tail = FLOOR_MERGE_ADMIN
+    elif reason in {MERGE_UNNAMED, MERGE_UNREAD}:
+        tail = FLOOR_MERGE_NAME + merge_hint(command, prs)
+    elif reason.startswith(NOT_OPENED.split("{", 1)[0]):
+        tail = FLOOR_MERGE_CARD
     return f"Denied: {reason}. {tail}"
 
 
@@ -7476,12 +7730,16 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     if GH_WORD.search(command) or GH_WORD.search(unquoted):
+        if approves(said):
+            return APPROVING
         if found := GH_PR_SPEAKS.search(said):
             return f"`gh pr {found.group(1)}` speaks as the owner on GitHub"
         if found := GH_ISSUE_CHANGES.search(said):
             return f"`gh issue {found.group(1)}` speaks as the owner on GitHub"
         if gh_api_writes(said):
             return GH_API_WRITE
+        if reason := merge_refusal(command, said):
+            return reason
         if reason := gh_refusal(command, own):
             return reason
     if not re.search(r"\bgit\b", command) and not re.search(r"\bgit\b", unquoted):
