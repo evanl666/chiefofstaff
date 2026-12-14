@@ -21,6 +21,7 @@ from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecis
 from . import agents, prompts, receipts, settings_guard, threads
 from .autopilot.origin import CARRIED
 from .backend import COPILOT_AGENT, running_background, stop_background
+from .blocked import CALLS_KEPT, filtered_call
 from .control import CLAIM_ENDED
 from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
@@ -380,11 +381,16 @@ class Events:
             "subagent.started": self.subagent_started,
             "tool.execution_complete": self.tool_complete,
             "assistant.usage": self.usage,
+            # Copilot's log record of a model call, should one come as an event (the SDK has no
+            # type for it): whether its content filter blocked it.
+            "session.usage_record": self.usage_record,
             # Another agent's usage, in its own ledger (never Copilot's), and its turns' end.
             "agent.usage": lambda row, event: self.runtime.record_agent_usage(row, event.data),
             "agent.settled": lambda row, event: self.runtime.agent_settled(row),
             "agent.notice": lambda row, event: self.runtime.agent_notice(row, event.data.text),
             "agent.child": lambda row, event: self.runtime.agent_child(row, event.data.thread_id),
+            # Another agent's model refused or blocked a reply (blocked.py).
+            "agent.blocked": self.agent_blocked,
             "session.mcp_server_status_changed": self.mcp_status,
             "session.mcp_server_tools_loaded": self.mcp_status,
             "session.usage_checkpoint": self.checkpoint,
@@ -644,6 +650,9 @@ class Events:
 
     def handle_event(self, session_id: str, event: Any):
         kind = getattr(event.type, "value", str(event.type))
+        if kind == "unknown":
+            # A type the SDK does not know comes as it was sent: by its own name.
+            kind = getattr(event, "raw_type", None) or kind
         if self.at_work(session_id, kind, event):
             return
         handler = self.handlers.get(kind)
@@ -718,6 +727,7 @@ class Events:
         joined = getattr(getattr(event.data, "delivery", None), "value", "") == "steering"
         if not joined:
             state.run_ids = list(taken) if taken is not None else None
+            state.blocked = state.replied = None  # A turn of its own: nothing of it blocked yet.
         elif state.run_ids is not None:
             state.run_ids = [*state.run_ids, *taken] if taken is not None else None
         # Another agent's adapter says "stopped" of a message its turn took up as Chief of Staff
@@ -803,11 +813,16 @@ class Events:
 
     def assistant_message(self, row: dict, event: Any):
         data = event.data
+        if self.stand_in(row, event):
+            return  # Copilot's stand-in for a reply its content filter blocked: none of its own.
+        helper = getattr(data, "parent_tool_call_id", None) or getattr(event, "agent_id", None)
+        if not helper:
+            self.states[row["id"]].blocked = None  # Its turn went on after a blocked call.
         content = (getattr(data, "content", "") or "").strip()
         if row["role"] == ROUTER and content:
             self.store.delete(f"rotated:{row['id']}")  # The fresh session answers: it stays.
             content = self.runtime.plain_refs(content)
-        if not content or getattr(data, "parent_tool_call_id", None):
+        if not content or helper:
             return
         # Said on the way to its next steps: narration, shown with the steps, not as an answer.
         narration = bool(getattr(data, "tool_requests", None))
@@ -821,18 +836,22 @@ class Events:
         if row["role"] == WORKER:
             # What it said last: the latest word on its progress, shown at a glance.
             self.store.set(f"said:{row['id']}", json.dumps({"text": content[:1500], "at": now()}))
+        said = content
         if row["role"] == ROUTER and self.states[row["id"]].event_turn:
             if NOTHING_TO_SAY.match(content):
                 return  # Nothing for the owner: nothing shown.
             # Results reach the owner through notify_owner; the closing remark is a footnote.
-            self.runtime.add_message(row["id"], "assistant", content, {"internal": True})
+            shown = self.runtime.add_message(row["id"], "assistant", content, {"internal": True})
         else:
             if row["role"] == ROUTER:
                 content = self.reply_after(row["id"], content)
             meta = {"narration": True} if narration else None
-            self.runtime.add_message(
+            shown = self.runtime.add_message(
                 row["id"], "assistant", content, meta, unread=row["role"] == ROUTER
             )
+        if call := getattr(data, "api_call_id", None):
+            # Its call's outcome may come after it (Events.filtered): which message it is.
+            self.states[row["id"]].replied = {"call": call, "message": shown["id"], "said": said}
 
     def keep_on_the_way(self, session_id: str, text: str):
         """What the Router says on the way to its steps in the owner's turn: kept (once) until
@@ -885,6 +904,12 @@ class Events:
         if row["role"] == WORKER and (row["activity"] or "").startswith("waiting for “"):
             # Woken (the worker it waited for told it, or finished): it waits no more.
             self.runtime.update_session(row["id"], activity="")
+        elif (
+            row["role"] == WORKER
+            and row["activity"]
+            and (row["activity"] == self.runtime.blocked_status(row["id"]))
+        ):
+            self.runtime.update_session(row["id"], activity="")  # At work again (blocked.py).
         if row["status"] == "idle":
             self.runtime.update_session(row["id"], status="working")
         elif getattr(event.data, "woken", False) and row["status"] in {"done", "waiting"}:
@@ -1080,6 +1105,79 @@ class Events:
             # A worker Pull requests started on its own: stopped once the day's cap is spent
             # (while it works on it: not for its closing words after its report).
             self.runtime.shepherd.work_spent(session_id, run["task_id"])
+        if found := filtered_call(data):
+            self.filtered(row, event, found)
+        elif (
+            own
+            and getattr(data, "interaction_type", None) in (None, "conversation-agent")
+            and getattr(data, "initiator", None) != "sub-agent"
+        ):
+            self.states[session_id].blocked = None  # Its turn went on with another call.
+
+    def usage_record(self, row: dict, event: Any):
+        """Copilot's log record of a model call, should it come as an event (as sent: the SDK
+        has no type for it): only whether its content filter blocked the call (its spend is its
+        assistant.usage's)."""
+        raw = getattr(event.data, "raw", None)
+        if isinstance(raw, dict) and (found := filtered_call(raw.get("usage"))):
+            self.filtered(row, event, found)
+
+    def filtered(self, row: dict, event: Any, found: dict):
+        """One of its model calls whose reply Copilot's content filter blocked (blocked.py): its
+        reply is none. Its own call's is what its turn ends with unless the turn goes on
+        (assistant_message), said as it ends (idle); a helper agent's is said now, as its
+        session goes on."""
+        state = self.states[row["id"]]
+        if call := found["call"]:
+            if call in state.filtered_calls:
+                return  # Said already (as it ran, then as its log's record).
+            state.filtered_calls[call] = False  # (True once its stand-in came.)
+            while len(state.filtered_calls) > CALLS_KEPT:
+                del state.filtered_calls[next(iter(state.filtered_calls))]
+        if (
+            found["helper"]
+            or getattr(event, "agent_id", None)
+            or getattr(event.data, "parent_tool_call_id", None)
+        ):
+            self.runtime.blocked_reply(row, found, helper=True)
+            return
+        state.blocked = found
+        if (replied := state.replied) and replied["call"] == call:
+            # Its stand-in reply came before this (as Copilot's docs order them): shown as its
+            # reply already, it is taken back.
+            state.replied = None
+            self.runtime.retract_reply(row, replied)
+
+    def agent_blocked(self, row: dict, event: Any):
+        """Another agent's model refused or blocked a reply (its adapter's agent.blocked: Claude
+        Code's refusal, Codex's policies), as a Copilot call its content filter blocked: a
+        helper agent's is said now; its own is what its turn ends with."""
+        data = event.data
+        found = {
+            "model": str(getattr(data, "model", "") or ""),
+            "name": "",
+            "ref": str(getattr(data, "ref", "") or ""),
+            "call": "",
+            "why": str(getattr(data, "why", "") or ""),
+        }
+        if getattr(data, "parent_tool_call_id", None):
+            self.runtime.blocked_reply(row, found, helper=True)
+        else:
+            self.states[row["id"]].blocked = found
+
+    def stand_in(self, row: dict, event: Any) -> bool:
+        """Whether a message is Copilot's stand-in reply for a call its content filter blocked:
+        that call's first (by its id); where messages name no call, its own turn's next one
+        without steps after a call of its own that was blocked."""
+        data = event.data
+        state = self.states[row["id"]]
+        if call := getattr(data, "api_call_id", None):
+            if state.filtered_calls.get(call) is not False:
+                return False  # Not a blocked call's, or its stand-in came already.
+            state.filtered_calls[call] = True
+            return True
+        helper = getattr(data, "parent_tool_call_id", None) or getattr(event, "agent_id", None)
+        return bool(state.blocked and not helper and not getattr(data, "tool_requests", None))
 
     def call_run(self, row: dict) -> dict | None:
         """The run a worker's model call counts for: on a connection that shows what it takes
@@ -1221,6 +1319,9 @@ class Events:
             return
         state.held = held
         state.busy = False
+        # Its own reply blocked by its model's provider (blocked.py): said below; never an
+        # answer to file, ask a report after or pass on.
+        blocked, state.blocked, state.replied = state.blocked, None, None
         if row["role"] == ROUTER:
             self.unreplied(row)
         self.delivery.handled(session_id)
@@ -1260,6 +1361,10 @@ class Events:
             # task left running.
             status = "idle"
         self.runtime.update_session(session_id, status=status, activity="")
+        if blocked:
+            self.runtime.blocked_reply(row, blocked)  # Its task's status too (a worker's).
+        else:
+            self.runtime.blocked_over(session_id)
         if row["role"] == WORKER and self.runtime.shepherd.marked(session_id):
             # A shepherd step's turn: its end is the step's (a plan), never a report owed.
             self.runtime.background(self.runtime.shepherd.turn_ended(session_id))
@@ -1285,6 +1390,9 @@ class Events:
             and not aborted
             and not held
             and not again
+            # Its reply blocked: nothing is asked after it (it would only be blocked again);
+            # Chief of Staff's own helpers end their run as ever.
+            and not (blocked and not self.runtime.special(row))
         )
         if state.close_after_turn:
             self.runtime.background(self.runtime.workers.close(session_id))
@@ -1369,7 +1477,19 @@ class Events:
         self.states[session_id].busy = False
         self.states[session_id].retuned = False
         self.states[session_id].awaiting = None  # Copilot said what went wrong.
+        blocked, self.states[session_id].blocked = self.states[session_id].blocked, None
         self.states[session_id].steps.clear()
+        if blocked:
+            # Its turn's last call was blocked (blocked.py) and its agent then failed the turn
+            # for it (no reply to give): said as the block it is, never tried again nor failed
+            # (it would only be blocked again).
+            self.runtime.update_session(session_id, status="idle", activity="")
+            self.runtime.blocked_reply(row, blocked)
+            if row["role"] == WORKER:
+                self.runtime.background(self.runtime.workers.pump())
+            elif row["role"] in {ROUTER, SLACK} and self.delivery.has_unsent(session_id):
+                self.delivery.schedule_flush(session_id)
+            return
         if (
             not self.runtime.on_copilot(session_id)
             and not MCP_SAID.search(message)

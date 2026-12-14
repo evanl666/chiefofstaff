@@ -1147,6 +1147,8 @@ function homeEntry(message) {
       // A card someone shared, opened here from its link (share.js): never the Router's.
       return sharedEntry(message, time);
     case "notice": {
+      if (meta.folded) return el("div", { class: "folded", hidden: true });
+      if (meta.blocked) return blockedLine(message, time, true);
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
       if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
@@ -1411,6 +1413,9 @@ function renderOne(original) {
       return node;
     }
     case "notice": {
+      // Copilot's stand-in for a blocked reply, shown before its call said so: taken back.
+      if (meta.folded) return el("div", { class: "folded", hidden: true });
+      if (meta.blocked) return blockedLine(message, time);
       const open = meta.session_id ? () => select(meta.session_id) : undefined;
       // What Chief of Staff learned or changed on its own: where to see it in Settings.
       // Agent settings in a worker's folder that changed: the owner's to use (theirs, say).
@@ -1442,6 +1447,34 @@ function renderOne(original) {
     default:
       return el("div", { class: "line", text: message.text, title: clock(time) });
   }
+}
+// A reply its model's provider blocked (a content filter, a safety refusal: blocked.py), in one
+// line: Copy ref copies the reference that provider's support asks for, and Switch model opens
+// this chat's model choice (its ⋯), from its next message. A helper agent's only says it.
+function blockedLine(message, time, home = false) {
+  const said = message.meta.blocked;
+  const session = byId(message.session_id);
+  const copy = said.ref
+    ? el("button", { type: "button", class: "link", text: "Copy ref", title: said.ref, onclick: (event) => {
+      event.stopPropagation();
+      navigator.clipboard.writeText(said.ref).then(() => toast("Reference copied."), (error) => toast(error.message, "error"));
+    } })
+    : null;
+  const switchable = !said.helper && session && !session.closed_at && !session.elsewhere;
+  const tip = `${message.text}\nNothing was taken from that reply. Rephrase your message, or switch this chat to another model.`;
+  if (home) {
+    const node = eventLine({ mark: "⊘", kind: "waiting", text: message.text, time, view: switchable ? switchModel : null, viewText: "Switch model", share: copy });
+    node.querySelector(".what").title = tip;
+    return node;
+  }
+  const change = switchable ? el("button", { type: "button", class: "link", text: "Switch model", onclick: (event) => { event.stopPropagation(); switchModel(); } }) : null;
+  return el("div", { class: "line notice wide blocked", title: `${tip}\n${clock(time)}` }, el("span", { text: message.text }), change, copy);
+}
+// The chat's ⋯ menu (Home's: the Router's), open on its model.
+function switchModel() {
+  if ($("#session-more").hidden) $("#session-more-button").click();
+  const model = $("#session-model");
+  if (!model.closest("[hidden]")) model.focus();
 }
 // A worker the owner named an agent for that could not start on it: why, and what they can do
 // (nothing starts elsewhere unasked). Held for a sign-in or an install, it says the message is

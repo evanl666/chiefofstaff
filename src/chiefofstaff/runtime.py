@@ -97,6 +97,7 @@ from .backend import (
     switch_model,
 )
 from .backend import COPILOT as COPILOT_CAPS
+from .blocked import blocked_line
 from .bus import Bus
 from .checks import Checks
 from .connector import Connector
@@ -12164,6 +12165,105 @@ class Runtime:
             self.background(self.tell_router(row, "failed", told or message, task))
         self.background(self.workers.pump())
         return task
+
+    def blocked_reply(self, row: dict, found: dict, helper: bool = False):
+        """A reply its model's provider blocked (blocked.py), said in its chat in one line with
+        the call's reference for that provider's support: while it repeats and neither the owner
+        nor the Router wrote to it since, that line, counted; else a line of its own, counting
+        on. Its own reply's is a worker's status too (its task as it was); a helper agent's is
+        said only. Nothing of it is filed, asked for again or passed on (Events)."""
+        session_id = row["id"]
+        key = f"{'blockedhelper' if helper else 'blocked'}:{session_id}"
+        try:
+            streak = json.loads(self.store.get(key) or "{}")
+        except ValueError:
+            streak = {}
+        count = int(streak.get("count") or 0) + 1
+        name = found.get("name") or self.model_named(row, found.get("model") or "")
+        text = blocked_line(name, found["why"], found["ref"], count, helper)
+        said = {
+            "model": found.get("model") or "",
+            "name": name,
+            "why": found["why"],
+            "ref": found["ref"],
+            "count": count,
+            **({"helper": True} if helper else {}),
+        }
+        message = None
+        if (kept := int(streak.get("message") or 0)) and not self.store.one(
+            "SELECT id FROM messages WHERE session_id=? AND id>? AND kind IN ('owner', 'router') "
+            "LIMIT 1",
+            (session_id, kept),
+        ):
+            with suppress(LookupError):
+                self.store.update_message_text(kept, text)
+                self.store.update_message_meta(kept, {"blocked": said})
+                message = self.store.message(kept)
+                self.bus.publish("message", {**message, "amended": True})
+                if row["role"] == ROUTER:
+                    self.update_session(
+                        session_id, unread=self.store.session(session_id)["unread"] + 1
+                    )
+        if message is None:
+            message = self.add_message(
+                session_id, "notice", text, {"blocked": said}, unread=row["role"] == ROUTER
+            )
+        self.store.set(key, json.dumps({"message": message["id"], "count": count, "text": text}))
+        if row["role"] == WORKER and not helper:
+            self.update_session(session_id, activity=text)
+
+    def retract_reply(self, row: dict, replied: dict):
+        """Copilot's stand-in for a reply its content filter blocked, shown as a session's reply
+        before that call's outcome came (Events.filtered): taken back, its line said as any
+        blocked reply's is (blocked_reply). What the Router said on the way with it stays its
+        reply; the rest is folded away. A worker's latest word goes with it."""
+        stand_in = str(replied.get("said") or "")
+        with suppress(LookupError):
+            message = self.store.message(int(replied["message"]))
+            shown = message["text"]
+            before = (
+                shown[: -len(stand_in)].rstrip() if stand_in and shown.endswith(stand_in) else ""
+            )
+            if before:
+                message = self.store.update_message_text(message["id"], before)
+            else:
+                message = self.store.update_message(
+                    message["id"], "notice", shown, {"folded": "blocked"}
+                )
+            self.bus.publish("message", {**message, "amended": True})
+        if row["role"] == WORKER:
+            with suppress(ValueError, AttributeError):
+                said = json.loads(self.store.get(f"said:{row['id']}") or "{}")
+                if said.get("text") == stand_in[:1500]:
+                    self.store.delete(f"said:{row['id']}")
+
+    def blocked_over(self, session_id: str):
+        """Its turn ended with no reply blocked: the next one blocked starts a line anew."""
+        for key in (f"blocked:{session_id}", f"blockedhelper:{session_id}"):
+            if self.store.get(key) is not None:
+                self.store.delete(key)
+
+    def blocked_status(self, session_id: str) -> str:
+        """The line its last blocked reply was said in ("" when none since its last turn)."""
+        try:
+            return str(
+                json.loads(self.store.get(f"blocked:{session_id}") or "{}").get("text") or ""
+            )
+        except ValueError:
+            return ""
+
+    def model_named(self, row: dict, model: str) -> str:
+        """A model of a session's agent as that agent names it (as listed), else its id; its
+        agent's name for none."""
+        agent = self.agent(row["id"])
+        if not model:
+            return agents.display(agent)
+        info = (
+            self.model_info(model)
+            if agent == COPILOT_AGENT
+            else self.agent_model_info(agent, model)
+        )
+        return str((info or {}).get("name") or model)
 
     @property
     def attachments_dir(self) -> Path:

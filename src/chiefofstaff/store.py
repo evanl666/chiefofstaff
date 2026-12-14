@@ -771,6 +771,13 @@ class Store:
             (json.dumps(meta, ensure_ascii=False), message_id),
         )
 
+    def update_message(self, message_id: int, kind: str, text: str, meta: dict) -> dict:
+        self.execute(
+            "UPDATE messages SET kind=?, text=?, meta=? WHERE id=?",
+            (kind, text, json.dumps(meta, ensure_ascii=False), message_id),
+        )
+        return self.message(message_id)
+
     def messages(
         self,
         session_id: str,

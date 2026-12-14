@@ -159,6 +159,16 @@ class SessionState:
     after_abort: bool = False
     # Tools it called in its current turn: a turn that failed after acting is not sent again.
     turn_tools: int = 0
+    # Its own model call whose reply its provider blocked in its current turn (blocked.py: its
+    # model, reference and why), unless the turn went on after it: what its turn ends with,
+    # said then (Events.idle), never its answer.
+    blocked: dict | None = None
+    # Its calls (their ids) Copilot's content filter blocked, the latest CALLS_KEPT, and whether
+    # the stand-in reply Copilot writes for each came: none of its words (Events.stand_in).
+    filtered_calls: dict[str, bool] = field(default_factory=dict)
+    # Its latest reply shown, by the call that wrote it (its id, its message's id and its words):
+    # one that call's usage then says was blocked is taken back (Runtime.retract_reply).
+    replied: dict | None = None
     # Its failed turn is sent again shortly (not a turn that ended without a report).
     retrying: bool = False
     # The owner asked to send what waits for it now (Runtime.send_now): it takes a slot over
