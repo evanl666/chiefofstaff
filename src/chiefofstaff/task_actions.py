@@ -4838,7 +4838,7 @@ class TaskActions:
                     display=f"Answering: {said[:200]}",
                 )
             await self.runtime.owner_send(
-                session_id, text, clear_questions=False, tell_router=tell_router
+                session_id, text, clear_questions=False, tell_router=tell_router, approves=False
             )
             return {"session_id": session_id}
         self.runtime.asks.answer_given_on_card(question, text)

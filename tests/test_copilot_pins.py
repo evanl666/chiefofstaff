@@ -329,16 +329,18 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # 0.1.69 (live 0.1.68, Codex 0.174.0): an owner's message that also tells the Router what
     # to do is no worker's task whole: its part written out.
     # 0.1.73: never a worker's merge of a PR it didn't open (one its task opened, it merges).
+    # 0.1.73 RC2: the yes in a worker's chat that allows its command is a bare yes, never an
+    # answer to its question.
     "router with Slack, created": (
-        33835,
-        "6731a8c88a8c1562b999759971b2551a4495eb10f3cb87ee8d3677cc6e3a95dd",
+        33918,
+        "cb27350542c9d51176e24ba66883e424e8f3e1358ba91a178ecb042b99b7052c",
     ),
     "router with Slack, resumed": (
-        33799,
-        "e4b1efd5928a40b426345a5717d91ff431fba95c03e5d560ff6fd71dd2ebb3de",
+        33882,
+        "e7d7e919f176ebf71763a8f549f1f0ae981051023908988788b51a48983e2a10",
     ),
-    "router, created": (33835, "eb81e7d43a09d4565c8b6b9f2938c7a1158c1b372e9212d94bce3446726fd50a"),
-    "router, resumed": (33799, "18bfbbca48b792f5c7b563bc424ec6ecebdfebd39211030218c4371b7de9c3f1"),
+    "router, created": (33918, "9c762e1222e8bd4e13959a4913cb8d09b67d47d864a7c5fe83405de271fd7cd5"),
+    "router, resumed": (33882, "eebe87d6dedb4847ce63215deb9abd317b1b6f8eff85f62d5300dca34279027b"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (

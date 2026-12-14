@@ -2,11 +2,14 @@
 very not smooth". A worker does ordinary GitHub work as the owner at once (PRs, issues, a private
 repository of its own, Actions, releases in private repositories, gh api writes of those kinds).
 What still needs the owner waits on one card, Allow once or Don't allow, made as the command is
-refused; their yes in chat counts too (an answer to the worker's question, or a short yes while
-exactly one command waits for them). Either grants that exact command once, in that session, for
-half an hour. A few things never run, whatever they say: the owner's credentials printed or handed
-out, and what the floor can't read (the worker writes it plainly instead)."""
+refused; their yes in that worker's chat counts too: the whole message one bare yes of a short
+list, while exactly one command waits for them and the worker asks them nothing (0.1.73 RC2,
+HC6-2/3: a Yes to another question, or words that only start like a yes, were taken for it).
+Either grants that exact command once, in that session, for half an hour. A few things never
+run, whatever they say: the owner's credentials printed or handed out, and what the floor can't
+read (the worker writes it plainly instead)."""
 
+import asyncio
 import importlib
 import json
 import subprocess
@@ -400,47 +403,212 @@ async def test_a_grant_is_that_command_in_that_session_once_within_half_an_hour(
     assert await asked(runtime, one, delete), "used"
 
 
-@pytest.mark.parametrize("yes", ["可以", "允许", "ok", "Yes, go ahead"])
-async def test_the_owners_yes_in_chat_allows_the_one_command_waiting(tmp_path, yes):
+DELETE = "gh repo delete acme/api --yes"
+ALLOWED_LINE = f"You allowed once: `{DELETE}`"
+
+
+def owners_lines(harness, worker: str) -> list[str]:
+    return [text for kind, text in harness.kinds(worker) if kind == "notice"]
+
+
+async def waits_unchanged(harness, runtime, worker: str, card: dict):
+    """The command's card still waits, as it was; the command is still refused for it."""
+    now = harness.store.draft(card["id"])
+    assert (now["status"], now["outcome"]) == ("pending", card["outcome"]), now
+    assert not told(harness, worker, "The owner allowed")
+    assert not any(line.startswith("You allowed once") for line in owners_lines(harness, worker))
+    again = await asked(runtime, worker, DELETE)
+    assert again and WAITING in again and cards(harness, worker) == [now], again
+
+
+@pytest.mark.parametrize(
+    "yes",
+    ["允许", "可以", "同意", "好", "好的。", "行", "Yes", "y", "OK!", "okay", "Sure.",
+     "Go ahead", "go  ahead!", "allow", "Allow it!", "APPROVED", "  ok  "],
+)  # fmt: skip
+async def test_the_owners_bare_yes_in_chat_allows_the_one_command_waiting(tmp_path, yes):
+    """The whole message one of the short list (end punctuation and spaces aside, any case):
+    the one command waiting runs once; the card closes as Allowed, and the owner's chat says
+    what they allowed (HC6-3: a chat yes said nothing to them)."""
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
-    delete = "gh repo delete acme/api --yes"
-    assert await asked(runtime, worker, delete)
+    assert await asked(runtime, worker, DELETE)
     [card] = cards(harness, worker)
     await runtime.owner_send(worker, yes)
     await settle(runtime)
-    assert harness.store.draft(card["id"])["status"] != "pending"
-    assert told(harness, worker, f"The owner allowed: `{delete}`. Run it now.")
-    assert await asked(runtime, worker, delete) is None
+    closed = harness.store.draft(card["id"])
+    assert (closed["status"], closed["outcome"]) == ("answered", "Allowed once."), closed
+    assert ALLOWED_LINE in owners_lines(harness, worker)
+    assert told(harness, worker, f"The owner allowed: `{DELETE}`. Run it now.")
+    assert await asked(runtime, worker, DELETE) is None
 
 
-@pytest.mark.parametrize("words", ["先别删", "wait, why delete it?", "可以吗？", "No"])  # noqa: RUF001
-async def test_what_is_no_yes_allows_nothing(tmp_path, words):
+# QA's 15 that only start like a yes (HC6-3), and what round 2 counted that isn't one of the
+# list: more words, a condition, a no, a question, another word for yes.
+NOT_YES = [
+    "Go check the CI logs first", "Confirm the tests pass first",
+    "Proceed with the README, skip the release", "Allow me to explain what I need",
+    "Fine-tune the threshold to 0.8 instead", "Yes if CI is green", "OK once the tests pass",
+    "Go ahead after CI passes", "Sure, after lunch", "好的\uff0c先跑测试",
+    "OK, I'll delete it myself", "Go back to the old approach", "Do it the other way",
+    "OK so first update the README", "Approve the PR once CI is green",
+    "no", "wait", "yes?", "yes but not now", "不行", "先别删", "wait, why delete it?",
+    "可以吗\uff1f",
+    "Yes, go ahead", "ok ok", "lgtm", "👍", "go", "fine", "proceed", "confirm", "do it",
+    "好\uff0c等CI过了再合", "继续修测试",
+    "allow it?", "yes, but only acme/api", "ok\n\nbut first the tests", "好的吧", "可以的",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("words", NOT_YES)
+async def test_words_that_are_not_a_bare_yes_allow_nothing(tmp_path, words):
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
-    delete = "gh repo delete acme/api --yes"
-    assert await asked(runtime, worker, delete)
+    assert await asked(runtime, worker, DELETE)
+    [card] = cards(harness, worker)
     await runtime.owner_send(worker, words)
     await settle(runtime)
-    assert len(cards(harness, worker)) == 1
-    assert await asked(runtime, worker, delete)
+    await waits_unchanged(harness, runtime, worker, card)
 
 
-async def test_an_answer_to_its_question_allows_the_one_command_waiting(tmp_path):
-    """The worker asked anyway (report(status="question")): the owner's yes answers it, and
-    allows the command."""
+async def ask_question(runtime, harness, worker: str, question: str):
+    """The worker asks the owner a question card of its own (Asks.on_user_input), unanswered."""
+    request = {"question": question, "choices": ["Yes", "No"], "allowFreeform": True}
+    answer = asyncio.create_task(runtime.asks.on_user_input(request, {"sessionId": worker}))
+    for _ in range(100):
+        found = [d for d in harness.store.drafts() if d["kind"] == "question"]
+        if found:
+            return found[-1], answer
+        await asyncio.sleep(0.02)
+    raise AssertionError("no question card")
+
+
+async def test_a_yes_to_its_question_card_is_no_ok_of_its_command(tmp_path):
+    """HC6-2, QA's exact case: `gh repo delete` waits on its card; the worker asks "Should I also
+    update the changelog?" (Yes / No), and the owner clicks Yes. That answers the question: the
+    delete still waits, its card unchanged."""
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
-    delete = "gh repo delete acme/api --yes"
-    assert await asked(runtime, worker, delete)
+    assert await asked(runtime, worker, DELETE)
+    [card] = cards(harness, worker)
+    question, answer = await ask_question(
+        runtime, harness, worker, "Should I also update the changelog?"
+    )
+    await runtime.drafts.resolve(question["id"], DraftDecision(action="answer", text="Yes"))
+    said = await asyncio.wait_for(answer, 5)
+    assert said["answer"] == "Yes" and "allowed" not in json.dumps(said), said
+    await settle(runtime)
+    await waits_unchanged(harness, runtime, worker, card)
+
+
+@pytest.mark.parametrize("words", ["Yes, bump it", "yes", "ok"])
+async def test_a_yes_typed_while_its_question_waits_answers_the_question_only(tmp_path, words):
+    """HC6-2 in chat: "Should I bump the minor version too?" waits on its card and the owner
+    types their answer in the worker's chat: it answers the question (even a bare yes), never
+    the command waiting on its own card."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    assert await asked(runtime, worker, DELETE)
+    [card] = cards(harness, worker)
+    _, answer = await ask_question(runtime, harness, worker, "Should I bump the minor version too?")
+    await runtime.owner_send(worker, words)
+    said = await asyncio.wait_for(answer, 5)
+    assert said["answer"] == words, said
+    await settle(runtime)
+    await waits_unchanged(harness, runtime, worker, card)
+
+
+@pytest.mark.parametrize("words", ["同意，删吧", "同意", "ok"])  # noqa: RUF001
+async def test_an_answer_to_its_reported_question_is_no_ok_of_its_command(tmp_path, words):
+    """Its question kept under Needs you (report(status="question")), even one about the very
+    command ("May I delete acme/api?"): the owner's words answer it; the command waits on its
+    card, Allow once there."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    assert await asked(runtime, worker, DELETE)
+    [card] = cards(harness, worker)
     await call_tool(
         runtime, "report", worker, task_id=info["task_id"], status="question",
         summary="May I delete acme/api?",
     )  # fmt: skip
-    await runtime.owner_send(worker, "同意，删吧")  # noqa: RUF001
+    [question] = runtime.asks.session_questions(worker)
+    await runtime.owner_send(worker, words)
     await settle(runtime)
-    assert told(harness, worker, f"The owner allowed: `{delete}`. Run it now.")
-    assert await asked(runtime, worker, delete) is None
+    await waits_unchanged(harness, runtime, worker, card)
+    if not runtime.asks.session_questions(worker):  # (Answered by that message: again, so.)
+        return
+    await runtime.task_actions.answer_question(question["id"], words)
+    await settle(runtime)
+    await waits_unchanged(harness, runtime, worker, card)
+
+
+async def test_a_bare_yes_counts_from_home_for_that_worker_only(tmp_path):
+    """Home's @worker is that worker's chat: words that aren't a bare yes allow nothing there
+    either (QA: "Confirm the tests pass first" from Home); a bare one allows its one command,
+    the line in its chat. To the Router, or to another worker, a yes allows nothing of it."""
+    harness, runtime, [first, second] = await started(tmp_path, workers=2)
+    worker, other = first["session_id"], second["session_id"]
+    assert await asked(runtime, worker, DELETE)
+    [card] = cards(harness, worker)
+    await runtime.owner_send_to(harness.router_id, worker, "Confirm the tests pass first")
+    await runtime.owner_send(harness.router_id, "ok")
+    await runtime.owner_send(other, "ok")
+    await settle(runtime)
+    await waits_unchanged(harness, runtime, worker, card)
+    await runtime.owner_send_to(harness.router_id, worker, "Allow it")
+    await settle(runtime)
+    assert harness.store.draft(card["id"])["status"] == "answered"
+    assert ALLOWED_LINE in owners_lines(harness, worker)
+    assert await asked(runtime, worker, DELETE) is None
+
+
+async def test_the_card_shows_what_runs_its_invisible_characters_as_escapes(tmp_path):
+    """HC6-I2: the card left out bidi controls, so `acme/<U+202E>dorp` read `acme/dorp`: not
+    what runs. Every character that draws nothing or reorders the text (bidi controls, zero-width
+    ones, controls, tags, spaces other than a space) shows as a visible escape: on the card, its
+    line in the worker's chat, the owner's line once allowed. A no-break space is no space to the
+    shell, nor to a grant: allowing that line allows no other."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    command = "gh repo delete acme/\u202edorp\u200b --yes\u00a0\x1b[8m\U000e0041"
+    assert await asked(runtime, worker, command)
+    [card] = cards(harness, worker)
+    shown = "gh repo delete acme/\\u202Edorp\\u200B --yes\\u00A0\\u001B[8m\\U000E0041"
+    assert card["target"]["shown"] == shown and card["text"] == shown, card
+    assert card["target"]["command"] == command, "the grant is for the very command"
+    assert [text for kind, text in harness.kinds(worker) if kind == "draft"] == [shown]
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    assert f"You allowed once: `{shown}`" in owners_lines(harness, worker)
+    nbsp = "gh repo delete acme/api\u00a0--yes"
+    assert await asked(runtime, worker, nbsp)
+    [allowed] = cards(harness, worker)
+    await runtime.drafts.resolve(allowed["id"], DraftDecision(action="send"))
+    refused = await asked(runtime, worker, DELETE)
+    assert refused and WAITING in refused, "its grant is not this line's"
+    assert await asked(runtime, worker, nbsp) is None
+
+
+async def test_dont_allow_on_a_closed_workers_card_leaves_it_closed(tmp_path):
+    """HC6-I1: Don't allow on the card of a worker closed meanwhile reopened it, only to say no.
+    The answer is kept (the same command asks no more), its chat says so, and the worker hears it
+    with its next message; it stays closed till then."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    assert await asked(runtime, worker, DELETE)
+    [card] = cards(harness, worker)
+    await runtime.workers.close(worker, by="you")
+    await settle(runtime)
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+    assert harness.store.session(worker)["closed_at"], "not reopened to hear a no"
+    assert harness.store.draft(card["id"])["status"] == "rejected"
+    assert f"You didn't allow: `{DELETE}`" in owners_lines(harness, worker)
+    again = await asked(runtime, worker, DELETE)
+    assert again and "didn't allow" in again and not cards(harness, worker), again
+    await runtime.owner_send(worker, "What is left of it?")
+    await settle(runtime)
+    assert told(harness, worker, f"The owner didn't allow: `{DELETE}`")
 
 
 async def test_two_commands_waiting_a_yes_in_chat_allows_neither_and_says_so(tmp_path):

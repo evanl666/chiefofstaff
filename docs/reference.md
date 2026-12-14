@@ -1983,13 +1983,20 @@ once the same instructions reach 45 minutes.
   the worker's own).
 
 **What still needs you waits for one OK.** The command is refused once, and a card shows it under
-*Needs you* and in the worker's chat: the exact command, what it does in plain words, where it
-runs, **Allow once** and **Don't allow**. Your yes in chat counts too: your answer to the worker's
-question, or a short yes in its chat (允许, 可以, 同意, yes, ok, go ahead…) while exactly that one
-command waits for you; with two waiting, nothing is allowed and the chat says so. Allowed, that
-exact command may run once, in that worker's session and folder, within half an hour; the worker
-is told to run it now. *Don't allow* tells it so, and the same command doesn't ask again for half
-an hour. This tier is:
+*Needs you* and in the worker's chat: the exact command (a character that draws nothing or turns
+text around shows as an escape, such as `\u202E`), what it does in plain words, where it runs,
+**Allow once** and **Don't allow**. A bare yes in that worker's chat (or to it from Home's
+@worker) counts too: a message that is only 允许, 可以, 同意, 好, 好的, 行, yes, y, ok, okay,
+sure, go ahead, allow, allow it or approved (any case, end punctuation aside), while exactly that
+one command waits for you and the worker isn't waiting on a question of its own. Anything more
+("yes if CI is green", "ok, after lunch"), a question, or your answer to one of the worker's
+questions (its question card, one under *Needs you*, a decision card) is only words to the
+worker: the card stays as it is. A yes that allows closes the card as allowed and says so in the
+chat (*You allowed once: …*); with two waiting, nothing is allowed and the chat says so.
+Allowed, that exact command may run once, in that worker's session and folder, within half an
+hour; the worker is told to run it now. *Don't allow* tells it so (a closed worker hears it with
+its next message, and isn't reopened for it), and the same command doesn't ask again for half an
+hour. This tier is:
 
 - approving a PR (`gh pr review --approve`, or GitHub's API for one); `gh pr merge --admin`;
   merging a PR its tasks didn't open, or one whose head isn't its own work (below); a merge through
@@ -2546,12 +2553,13 @@ the model.
   evade it can. What a command does through another program (`curl` to GitHub's API with a token,
   a script), or a Codex rule of yours that lets a command run unasked, is not read.
 - **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
-  next request for it: *Allow once* (or your yes in its chat while it is the only one waiting)
-  records a grant for that exact command (its spaces aside), that session and folder, used by its
+  next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
+  records a grant for that exact command (runs of spaces aside; a no-break space or any other
+  character is part of it), that session and folder, used by its
   next run or gone after half an hour; the checks that wait for an OK let that one run through and
   every other check still reads it (a line with your OK that also reads a credential is refused).
-  A yes is read from your own words only: never from Autopilot's answers, Slack, or another
-  worker's question you answered.
+  A yes is read from your own words only, the whole message one bare yes: never from
+  Autopilot's answers, Slack, a team message, or your answer to a worker's question.
 - **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened
   or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
   reader, of the whole line as it starts), and the one URL of its kind the line printed; a PR's

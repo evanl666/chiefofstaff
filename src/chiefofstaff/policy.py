@@ -5661,8 +5661,8 @@ def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str
 
 
 class Gated(str):
-    """A refusal the owner's one OK lifts (0.1.73): Allow once on its card, or their yes in chat,
-    for this very command (approvals.py). `reason`: what it is, in plain words; `wanted`: the
+    """A refusal the owner's one OK lifts (0.1.73): Allow once on its card, or a bare yes in its
+    chat, for this very command (approvals.py). `reason`: what it is, in plain words; `wanted`: the
     repositories whose facts on GitHub (private, its branches) the floor would read it by."""
 
     reason: str = ""

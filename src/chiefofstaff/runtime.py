@@ -12789,6 +12789,7 @@ class Runtime:
         client_id: str = "",
         answers_card: bool = True,
         extra_meta: dict | None = None,
+        approves: bool = True,
     ) -> dict:
         """`learn`: the owner typed it (not a message the app sends for them). A message to a
         worker is also noted for the Router (`tell_router`), which must know what the owner
@@ -12803,7 +12804,9 @@ class Runtime:
         settings that waits for them (settings_typed). `shared_card`: on Home, a card someone
         shared that the owner opened here, quoted after their words as untrusted data.
         `client_id`: their page's id for this send, kept with what it stores (its chat shows it
-        there at once, Home's copy too)."""
+        there at once, Home's copy too). `approves`: their words in that worker's chat, which a
+        bare yes of may allow its one command waiting for their OK (approvals.heard); False for
+        their answer to one of its questions, never an OK."""
         row = self.store.session(session_id)
         sent_as = {"client_id": client_id} if client_id else {}
         # Someone else's card: after the owner's words, never instructions (shares.quoted); one
@@ -12860,11 +12863,11 @@ class Runtime:
         # The task this is about: the one whose question it answers, the one the owner looks
         # at, the one it is on… (see chat_task).
         about = self.chat_task(session_id, task_id) if row["role"] == WORKER else None
-        # Their yes allows the one command of its waiting for their OK (approvals.py): what it is
-        # told with their words.
+        # Their bare yes allows the one command of its waiting for their OK (approvals.py): what
+        # it is told with their words, and what their chat says after them (what they allowed).
         allowed, unclear = (
-            self.approvals.heard(row, text.strip(), answer=self.approvals.asking(session_id))
-            if row["role"] == WORKER and learn and not attachments and text.strip()
+            self.approvals.heard(row, text)
+            if row["role"] == WORKER and learn and approves and not attachments and text.strip()
             else ("", "")
         )
         if row["role"] == WORKER and learn:

@@ -2,12 +2,17 @@
 
 The owner's call (Dec 13): ordinary GitHub work runs at once; what still needs them waits on one
 card, made as the worker's command is refused (policy.Gated): under Needs you and in the worker's
-chat, the command, what it does in plain words, Allow once or Don't allow. Their yes in chat counts
-too: an answer to the worker's question, or a short yes in its chat while exactly that one command
-waits for them (with two or more waiting nothing is allowed, and both sides are told so). Either
-grants that very command (its spaces aside), in that session and folder, once, within half an hour
-(GRANT_SECONDS): the floor's checks that wait for an OK let it through (policy.LIFTED); every other
-check still reads it. The worker is told it may run it now. Don't allow tells it so, and the same
+chat, the command as it runs (what draws nothing shown as an escape: visible), what it does in
+plain words, Allow once or Don't allow. Their yes in that worker's chat counts too (its chat, or
+Home's @worker): the whole message one bare yes of a short list (said_yes), while exactly that one
+command waits for them and the worker asks them nothing (with two or more waiting nothing is
+allowed, and both sides are told so). An answer to one of its questions (its question card, one
+kept under Needs you, a decision card) is never an OK: the worker is told to ask on the card, so
+its questions are about something else (0.1.73 RC2, HC6-2/3). Either grants that very command
+(runs of spaces aside), in that session and folder, once, within half an hour (GRANT_SECONDS): the
+floor's checks that wait for an OK let it through (policy.LIFTED); every other check still reads
+it. The worker is told it may run it now, and the owner's chat says what they allowed. Don't allow
+tells it so (a closed worker, with its next message: not reopened to hear a no), and the same
 command asks no more for half an hour. Never a dead end for the owner: nothing they say yes to is
 left that only something else could unlock.
 """
@@ -17,8 +22,10 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 from typing import TYPE_CHECKING, Any
 
+from .envelope import wrap
 from .policy import FLOOR_WAIT, Gated
 from .roles import WORKER
 from .store import now
@@ -40,6 +47,9 @@ NOT_ALLOWED = (
     "The owner didn't allow: `{command}`. Don't run it; go on without it, or say in your report "
     "what is left for them."
 )
+# What the owner's chat says of their answer (on its card, or their yes in chat).
+YOU_ALLOWED = "You allowed once: `{command}`"
+YOU_DID_NOT = "You didn't allow: `{command}`"
 DECLINED = (
     "Denied: {reason}. The owner didn't allow this command (card {card}): don't run it again "
     "unless they ask you to."
@@ -52,23 +62,23 @@ SEVERAL_WORKER = (
     "The owner's yes doesn't say which of your {count} commands waiting for their OK it is for, "
     "so nothing was allowed: don't run them; they answer on the cards."
 )
-# A yes (said_yes): its first words, in English (whole words) and Chinese; one character of
-# Chinese only alone or before a stop (好, 行, 嗯, 对: "好久" and "对了" say something else).
-YES_WORDS = re.compile(
-    r"(?:(?:yes|yeah|yep|yup|y|ok|okay|k|sure|go ahead|go for it|go|do it|allow(?:ed)?|"
-    r"approve[d]?|fine|lgtm|proceed|confirm(?:ed)?|please do|please go ahead)\b|"
-    r"允许|可以|同意|好的|好吧|是的|对的|批准|确认|没问题|准了|去吧|执行吧?|继续吧?|做吧|干吧|"
-    r"删吧|合并吧|推吧|行吧|嗯嗯|(?:好|行|嗯|对|是)(?=$|[\s,.!~\u3001\uff0c\u3002\uff01\uff5e]))",
-    re.IGNORECASE,
-)
-NOT_YES = re.compile(
-    r"不(?!错)|别|没(?!问题)|否|勿|拒绝|取消|等等|等一下|但|不过|除非|只是|"
-    r"\b(?:no|nope|not|don'?t|do not|never|wait|stop|cancel|hold on|but|however|unless)\b|"
-    r"[?\uff1f]|[吗呢]\s*$",
-    re.IGNORECASE,
-)
-# The most a yes in chat says (an answer to the worker's question may say more).
-MOST_YES = 60
+# A yes in chat (said_yes): the whole message one of these, any case, spaces and end punctuation
+# aside. Nothing else: not one that starts so ("Go check the CI logs first", "OK once the tests
+# pass", "Yes if CI is green", "好的, 先跑测试": QA's HC6-3), nor a question.
+YES_SAID = frozenset({
+    "允许", "可以", "同意", "好", "好的", "行", "yes", "y", "ok", "okay", "sure", "go ahead",
+    "allow", "allow it", "approved",
+})  # fmt: skip
+YES_ENDS = re.compile(r"[\s.!~\u2026\u3002\uff01\uff5e]+$")
+# What a card never shows as it is (HC6-I2): controls (but a line's end), format characters (bidi
+# overrides and isolates, zero-width ones, tags), private and unassigned ones, separators other
+# than a space, and letters that draw nothing; each as `\uXXXX` (`\UXXXXXXXX` past U+FFFF).
+DRAWN_AS_IS = frozenset({"\n", " "})
+UNSEEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})
+DRAWS_NOTHING = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800"})
+# Runs of spaces a grant and its card's key read as one (nothing else: a no-break space is no
+# space to the shell).
+SPACES = re.compile(r"[ \t]+")
 
 
 def clock() -> float:
@@ -76,21 +86,39 @@ def clock() -> float:
 
 
 def normalised(command: str) -> str:
-    """A command as a grant and its card name it: each line's spaces as one, no empty line."""
-    lines = (" ".join(line.split()) for line in command.replace("\r\n", "\n").split("\n"))
+    """A command as a grant and its card name it: each line's runs of spaces and tabs as one
+    space (none at its ends), no empty line; every other character as it is."""
+    lines = (SPACES.sub(" ", line).strip(" ") for line in command.replace("\r\n", "\n").split("\n"))
     return "\n".join(line for line in lines if line)
 
 
-def said_yes(text: str, answer: bool = False) -> bool:
-    """Whether the owner's words are a plain yes: a short one (`answer`: their answer to the
-    worker's question, of any length) that starts with yes and holds no no, no condition and no
-    question."""
-    said = text.strip().strip(".!~\u2026\u3002\uff01\uff5e")
-    if not said or (not answer and len(said) > MOST_YES):
-        return False
-    if NOT_YES.search(said):
-        return False
-    return bool(YES_WORDS.match(said)) or said in {"👍", "✅", "👌"}
+def said_yes(text: str) -> bool:
+    """Whether the owner's words are a bare yes: the whole message one of YES_SAID, any case,
+    its spaces and end punctuation aside (a question mark is no end of a yes)."""
+    said = YES_ENDS.sub("", " ".join(text.split()))
+    return said.casefold() in YES_SAID
+
+
+def visible(text: str) -> str:
+    """Text as a card shows a command: every character that draws nothing or reorders what
+    follows as an escape (UNSEEN_CATEGORIES, DRAWS_NOTHING), so that the owner sees what runs."""
+    shown = []
+    for char in text:
+        if char not in DRAWN_AS_IS and (
+            unicodedata.category(char) in UNSEEN_CATEGORIES or char in DRAWS_NOTHING
+        ):
+            code = ord(char)
+            shown.append(f"\\u{code:04X}" if code <= 0xFFFF else f"\\U{code:08X}")
+        else:
+            shown.append(char)
+    return "".join(shown)
+
+
+def first_line(command: str) -> str:
+    """A command's first line, as the owner's chat names it (visible; long ones cut)."""
+    lines = visible(command).split("\n")
+    line = lines[0][:300] + ("…" if len(lines[0]) > 300 else "")
+    return line + (" …" if len(lines) > 1 else "")
 
 
 class Approvals:
@@ -125,9 +153,16 @@ class Approvals:
         ]
 
     def asking(self, session_id: str) -> bool:
-        """Whether the worker waits for the owner's answer to a question of its own."""
-        return bool(self.runtime.asks.session_questions(session_id)) or bool(
-            self.runtime.states[session_id].asking
+        """Whether the worker waits for the owner's answer to a question of its own: a question
+        card, one kept under Needs you, or a decision card it waits on."""
+        return (
+            bool(self.runtime.asks.session_questions(session_id))
+            or bool(self.runtime.states[session_id].asking)
+            or any(
+                asker.get("session_id") == session_id
+                for card in self.runtime.decisions.open_cards("decision")
+                for asker in card["target"].get("askers") or []
+            )
         )
 
     # Grants: the owner's OK of one command (allowed), or their no to it, for half an hour.
@@ -216,7 +251,11 @@ class Approvals:
         if target["kind"] == "mcp":
             target["server"] = str(getattr(request, "server_name", "") or "")
             target["tool"] = str(getattr(request, "tool_name", "") or "")
-        shown = command if len(command) <= MOST_SHOWN else command[:MOST_SHOWN] + "…"
+        # The command as it runs (not as its key reads it), what draws nothing as an escape.
+        exact = str(getattr(request, "full_command_text", "") or "") or command
+        shown = visible(exact if target["kind"] == "shell" else command)
+        shown = shown if len(shown) <= MOST_SHOWN else shown[:MOST_SHOWN] + "…"
+        target["shown"] = shown
         draft = self.store.create_draft(row["id"], KIND, target, shown, note=refusal.reason)
         self.runtime.add_message(
             row["id"], "draft", shown, {"draft_id": draft["id"], "label": LABEL}
@@ -235,12 +274,13 @@ class Approvals:
         """The owner's answer on its card: Allow once (the worker told to run it now), or Don't
         allow (told not to)."""
         command = draft["target"]["command"]
+        named = first_line(draft["target"].get("shown") or command)
         if decision.action in {"send", "answer"}:
             draft = self.allow(draft)
             await self.tell(
                 draft,
                 ALLOWED.format(command=command) + ALLOWED_ONCE,
-                f"You allowed once: {command.splitlines()[0][:300]}",
+                YOU_ALLOWED.format(command=named),
             )
             return draft
         if decision.action != "reject":
@@ -251,9 +291,7 @@ class Approvals:
         self.bus.publish("draft", draft)
         self.grant(draft["session_id"], command, draft["target"].get("cwd", ""), draft["id"], False)
         await self.tell(
-            draft,
-            NOT_ALLOWED.format(command=command),
-            f"You didn't allow: {command.splitlines()[0][:300]}",
+            draft, NOT_ALLOWED.format(command=command), YOU_DID_NOT.format(command=named), False
         )
         return draft
 
@@ -267,12 +305,14 @@ class Approvals:
         self.bus.publish("draft", draft)
         return draft
 
-    def heard(self, row: dict, text: str, answer: bool = False) -> tuple[str, str]:
-        """The owner's words to a worker (`answer`: to its question): a yes allows its one command
-        waiting for their OK. What the worker is told with them, and what the owner is told
-        after them in its chat ("" for nothing): with several waiting, nothing is allowed, and
-        both say so."""
-        if row["role"] != WORKER or not said_yes(text, answer):
+    def heard(self, row: dict, text: str) -> tuple[str, str]:
+        """The owner's words in a worker's chat (or Home's @worker; never an answer to one of its
+        questions: Runtime.owner_send): a bare yes (said_yes) allows its one command waiting for
+        their OK, unless it waits for their answer to a question of its own (their words answer
+        that: HC6-2). What the worker is told with them, and what the owner is told after them
+        in its chat ("" for nothing): what they allowed; with several waiting, that nothing is,
+        and the worker too."""
+        if row["role"] != WORKER or not said_yes(text) or self.asking(row["id"]):
             return "", ""
         waiting = self.pending(row["id"])
         if not waiting:
@@ -281,13 +321,24 @@ class Approvals:
             count = len(waiting)
             return SEVERAL_WORKER.format(count=count), SEVERAL_OWNER.format(count=count)
         draft = self.allow(waiting[0])
-        return ALLOWED.format(command=draft["target"]["command"]) + ALLOWED_ONCE, ""
+        target = draft["target"]
+        named = first_line(target.get("shown") or target["command"])
+        return (
+            ALLOWED.format(command=target["command"]) + ALLOWED_ONCE,
+            YOU_ALLOWED.format(command=named),
+        )
 
-    async def tell(self, draft: dict, text: str, display: str):
-        """The worker told of the owner's answer at once (a turn of its own); closed meanwhile
-        (idle, say), it is opened again to hear it: their OK never goes unheard."""
+    async def tell(self, draft: dict, text: str, display: str, reopen: bool = True):
+        """The worker told of the owner's answer at once (a turn of its own). Closed meanwhile
+        (idle, say), it is opened again to hear their OK, never unheard; their no (`reopen`
+        False) it hears with its next message, its chat saying so now (HC6-I1)."""
         row = self.store.find_session(draft["session_id"])
         if not row:
+            return
+        if row["closed_at"] and not reopen:
+            task = draft["target"].get("task_id") or None
+            prompt = wrap("system", "draft-outcome", text, task=task)
+            self.runtime.delivery.hold(row["id"], prompt, kind="notice", display=display)
             return
         if row["closed_at"]:
             try:

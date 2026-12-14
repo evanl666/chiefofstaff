@@ -73,7 +73,7 @@ No `uv`? `pipx run chiefofstaff --demo` works too. The browser opens by itself.
 6. **What needs you waits for one click.** Workers do ordinary GitHub work as you at once (PRs,
    issues, a private repository); approving a PR, merging one they didn't open, pushing to
    `main`, force-pushing or deleting someone else's work, going public and security settings
-   wait on a card for your *Allow once* (or your yes in that worker's chat). Slack replies and
+   wait on a card for your *Allow once* (or a bare yes in that worker's chat). Slack replies and
    PR reviews it drafts go out when you say so. The floor is enforced, not requested, on every
    agent, and your credentials never go out.
 7. **Share a report offline.** Review what looks private, then copy a self-contained link or
@@ -206,7 +206,7 @@ shows the Copilot credits each task used, and Usage every agent's.
 **Can it post or merge as me?** Ordinary GitHub work, yes: a worker comments on, opens and closes
 PRs and issues as you, and merges a PR it opened itself as your branch protection allows (one
 that needs your approval waits for it). Approving a PR, merging one it didn't open, deleting,
-going public or pushing to `main` waits for your *Allow once* on its card, or your yes in its
+going public or pushing to `main` waits for your *Allow once* on its card, or a bare yes in its
 chat. A Slack reply or a review it drafts goes out when you OK it on its card, and Autopilot
 never sends anything in your name. One OK you give by gesture: reacting 🤖 to a Slack message
 lets it talk with you in that thread, as you (it says it's on it, asks you there, and posts the

@@ -140,11 +140,16 @@
   kinds. What still needs you (approving a PR, merging one it didn't open or with `--admin`,
   pushing to `main` of another repository, force-pushing or deleting someone else's branch,
   deleting a repository or release, going public, security settings) puts a card under *Needs
-  you* and in the worker's chat at once: the exact command, what it does, **Allow once** and
-  **Don't allow**. Your yes in its chat (允许, 可以, ok, go ahead) or your answer to its question
-  counts too while that is the only command waiting; with two waiting, nothing is allowed and the
-  chat says so. Allowed, that exact command runs once within half an hour, and the worker is told
-  to run it now. Your credentials (`gh auth token`) never go out, whoever asks. With *Ask before
+  you* and in the worker's chat at once: the exact command (what draws nothing or turns text
+  around shown as an escape, such as `\u202E`), what it does, **Allow once** and **Don't
+  allow**. A bare yes in its chat counts too (the whole message 允许, 可以, 同意, 好的, 行, yes,
+  ok, sure, go ahead, allow it…; from Home's @worker too) while that is the only command waiting
+  and the worker asks you nothing; your answer to one of its questions, or more words than the
+  yes ("ok, after lunch", "yes if CI is green"), is no OK. With two waiting, nothing is allowed
+  and the chat says so. Allowed, that exact command runs once within half an hour, the card
+  closes as allowed, the chat says *You allowed once: …*, and the worker is told to run it now;
+  *Don't allow* on a closed worker's card tells it with its next message, without reopening
+  it. Your credentials (`gh auth token`) never go out, whoever asks. With *Ask before
   changing things*, more waits for you, on the same card.
 - **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
   refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you

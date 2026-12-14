@@ -264,17 +264,9 @@ class Drafts:
         if draft["kind"] == "command":
             return await self.runtime.approvals.decide(draft, decision)
         if draft["kind"] in REQUEST_KINDS:
-            # Their yes to its question allows its one command waiting for them (approvals.py).
-            note = unclear = ""
-            waiting = self.runtime.asks.requests.get(draft["id"])
-            if draft["kind"] == "question" and decision.action == "answer" and waiting:
-                row = self.store.find_session(draft["session_id"])
-                if row and not waiting.done():
-                    note, unclear = self.runtime.approvals.heard(row, decision.text, True)
-            answered = self.runtime.asks.answer_request(draft, decision, note=note)
-            if unclear:
-                self.runtime.add_message(draft["session_id"], "notice", unclear)
-            return answered
+            # Its answer only: a Yes to a worker's question is no OK of a command of its waiting
+            # on its own card (0.1.73 RC2, HC6-2: approvals.py).
+            return self.runtime.asks.answer_request(draft, decision)
         if draft["kind"] == "connection":
             return await self.runtime.accounts.answer(draft, decision)
         if draft["kind"] == "decision":
