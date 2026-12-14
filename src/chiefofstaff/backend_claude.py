@@ -83,6 +83,7 @@ from .backend import (
     process_table,
     resumed_elsewhere,
 )
+from .blocked import REFUSAL
 from .claude_tools import (
     SUBAGENT_RULES,
     agent_definition,
@@ -1397,6 +1398,10 @@ class ClaudeWorker:
         # trouble, kept or past.
         self.turn_began = 0.0
         self.turn_error = ""
+        # Its model's refusal in its turn (stop_reason "refusal"): the model and the request's
+        # id (model_refusal_no_fallback: no other model was tried), said as its turn ends
+        # (agent.blocked), never as an error.
+        self.model_refusal: dict | None = None
         # Each Stop (abort): a turn starting when one comes is stopped before it begins.
         self.aborts = 0
         self.unshown = ""
@@ -2496,6 +2501,19 @@ class ClaudeWorker:
             # Blocked, as a hook that fails is (the check makes one fail on purpose).
             log = logger.debug if self.checking else logger.warning
             log("A hook of Chief of Staff's failed for %s (blocked).", self.worker)
+        elif subtype == "model_refusal_no_fallback":
+            # Its model refused its turn's reply and no other model was tried (2.1.335): its
+            # turn's end says so (end_turn), with the request's id for Anthropic's support.
+            self.model_refusal = {
+                "model": str(
+                    message.get("original_model")
+                    or (self.model_refusal or {}).get("model")
+                    or self.current_model
+                ),
+                "ref": str(message.get("request_id") or ""),
+            }
+        elif subtype == "model_refusal_fallback":
+            self.model_refusal = None  # Tried again on another model: its turn goes on there.
 
     def init(self, message: dict):
         """Each turn starts with what the CLI runs it with: it must still be what Chief of
@@ -2565,7 +2583,10 @@ class ClaudeWorker:
             self.count(self.streaming, streamed.get("usage"))
             stop = mapping(streamed.get("delta")).get("stop_reason")
             if self.pending_text and self.pending_text[0] == self.streaming:
-                self.tell_text(narration=stop == "tool_use")
+                if stop == "refusal":
+                    self.pending_text = None  # Refused: what it wrote of it is no answer.
+                else:
+                    self.tell_text(narration=stop == "tool_use")
 
     def count(self, key: str, usage: Any):
         """A response's usage as it comes: what the worker spent so far."""
@@ -2593,6 +2614,11 @@ class ClaudeWorker:
         response = mapping(message.get("message"))
         key = str(response.get("id") or "")
         parent = str(message.get("parent_tool_use_id") or "")
+        if response.get("stop_reason") == "refusal":
+            self.refused(response, parent)
+            if message.get("error") and not parent:
+                self.turn_error = str(message["error"])
+            return  # Claude's words for its refusal: its turn's end says it (end_turn).
         if message.get("error"):
             if message["error"] == "rate_limit" and not parent:
                 self.rate_limited = True
@@ -2618,6 +2644,19 @@ class ClaudeWorker:
                 if not parent and self.pending_text and self.pending_text[0] == key:
                     self.tell_text(narration=True)
                 self.call_started(block, parent)
+
+    def refused(self, response: dict, parent: str):
+        """A response its model refused (stop_reason "refusal"): none of it is an answer (as
+        Anthropic says, what was streamed of it before is discarded). A helper agent's is said
+        now; its own, as its turn ends (end_turn)."""
+        model = str(response.get("model") or "")
+        model = "" if model.startswith("<") else model  # (Claude's error frame: "<synthetic>".)
+        if parent:
+            self.emit("agent.blocked", model=model, ref="", why=REFUSAL, parent_tool_call_id=parent)
+            return
+        if self.pending_text and self.pending_text[0] in {self.streaming, str(response.get("id"))}:
+            self.pending_text = None
+        self.model_refusal = self.model_refusal or {"model": model or self.current_model, "ref": ""}
 
     def tell_text(self, narration: bool):
         if not self.pending_text:
@@ -2832,11 +2871,26 @@ class ClaudeWorker:
         self.spent()
         if self.handle is None or self.handle.closed:
             self.queue.clear()  # Let go of: what it was sent is sent again (Delivery).
-        if not aborted and not message.get("is_error") and not self.checking:
+        # Its model refused its reply (the result's stop_reason; model_refusal_no_fallback says
+        # the model and the request's id): its provider took the turn; it is no error, nothing
+        # of it is given back (it would only be refused again), and it ends as any other.
+        refusal, self.model_refusal = self.model_refusal, None
+        refused = not aborted and message.get("stop_reason") == "refusal"
+        if not aborted and (refused or not message.get("is_error")) and not self.checking:
             self.agent.turn_ran(self.turn_began)  # Its provider took it (not the check's).
         if aborted:
             self.queue.clear()
             self.emit("abort", reason="user initiated")
+            self.rest()
+            return
+        if refused:
+            said = refusal or {}
+            self.emit(
+                "agent.blocked",
+                model=said.get("model") or self.current_model,
+                ref=said.get("ref") or "",
+                why=REFUSAL,
+            )
         elif message.get("is_error"):
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
             # Begun before Claude was signed in again, or seen on another kind of account, what
@@ -2854,14 +2908,14 @@ class ClaudeWorker:
             else:
                 self.emit("session.error", message=self.failure(message), **said)
             return
-        elif self.queue and self.process_effort != self.effort and not self.background:
+        if self.queue and self.process_effort != self.effort and not self.background:
             # Its next turn may start in a new process (a new effort it does not take in place),
             # which would end this task, the one that reads its messages: started from a task
             # of its own.
             self.starting = True
             self.agent.apart(self.next_turn_apart())
             return
-        elif self.queue and await self.next_turn():
+        if self.queue and await self.next_turn():
             return
         self.rest()
 
@@ -3137,6 +3191,7 @@ class ClaudeWorker:
         self.aborting = False
         self.rate_limited = False
         self.turn_began, self.turn_error = time.time(), ""
+        self.model_refusal = None
         if show:
             self.unshown = turn
             self.show_turn()

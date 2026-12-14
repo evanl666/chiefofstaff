@@ -2439,3 +2439,57 @@ async def test_a_helper_rerun_on_claude_killed_while_starting_is_given_only_this
         assert given_claude(log, "FIRST-RUN") == 1, "never its earlier run's"
     finally:
         await runtime.stop()
+
+
+async def test_a_claude_refusal_is_said_so_and_its_task_stays_open(tmp_path, claude_on_path):
+    """0.1.73 (blocked turn): Claude Code's refusal (stop_reason "refusal"; 2.1.335's
+    model_refusal_no_fallback says its request's id) failed a Claude worker with its raw words
+    ("API Error: … can't help with this. Start a new session to continue."), its task with it,
+    and the Router was told them; while that message is in its conversation, every turn on that
+    model is refused again. Now one line says so with that reference, counted while it repeats;
+    the task stays open and nothing is passed on; on another model it answers."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        said = "Trip the safety classifier. Report done: x"
+        made = await spawn_on(harness, runtime, title="Audit it", agent="claude", instructions=said)
+        worker = made["session_id"]
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        def settled() -> bool:
+            session = runtime.states.handle(worker)
+            return harness.store.session(worker)["status"] != "working" and not (
+                session and (session.worker.turn or session.worker.starting)
+            )
+
+        await until(lambda: lines() and settled(), 30)
+        [line] = lines()
+        assert line["text"] == (
+            "claude-fake-1 blocked its reply (safety refusal) · ref req_011CXq7R…"
+        )
+        assert line["meta"]["blocked"]["ref"] == "req_011CXq7RefusedByTheFake"
+        assert runtime.tasks.get(made["task_id"])["status"] == "running"
+        assert harness.store.session(worker)["status"] != "failed"
+        kinds = {m["kind"] for m in harness.store.messages(worker)}
+        assert not kinds & {"error", "report"}, kinds
+        assert not [
+            m
+            for m in harness.store.messages(harness.router_id)
+            if m["kind"] == "inbound" and m["meta"].get("from") == worker
+        ], "the Router is told nothing of it"
+
+        await runtime.owner_send(worker, "Report done: after all.")
+        await until(lambda: len(lines()) == 2 and settled(), 30)
+        assert lines()[-1]["text"] == (
+            "claude-fake-1 blocked its reply again (safety refusal) · 2 times · ref req_011CXq7R…"
+        )
+        assert runtime.tasks.get(made["task_id"])["status"] == "running"
+
+        await runtime.set_agent_model(worker, "sonnet", "", "")
+        await runtime.owner_send(worker, "Report done: on another model.")
+        await until(lambda: runtime.tasks.get(made["task_id"])["status"] in {"review", "done"}, 30)
+        assert len(lines()) == 2
+    finally:
+        await runtime.stop()

@@ -31,7 +31,9 @@ provider refuse each turn's request, as it says (its HTTP `status`, Claude's `er
 With ANTHROPIC_BASE_URL set (Chief of Staff's check), its turns come from that stand-in Messages
 API, as Claude Code's would. A prompt
 saying "Hit the usage limit" (or "rate limit") is refused as for a rate limit (a 429), as 2.1.322
-says it.
+says it. One saying "Trip the safety classifier" is refused by its model's safety classifier, as
+2.1.335 says it (stop_reason "refusal"); so is every later turn on that model while that message is
+in its conversation, as Anthropic says of its models; another model answers.
 
 `auth login [--claudeai|--console]` signs in as 2.1.322 says it (the page's URL, then "Login
 successful."), kept in its configuration folder (fake-auth.json, fake-signed-out: over SIGNED_OUT;
@@ -57,6 +59,14 @@ HOME = Path(os.environ.get("FAKE_CLAUDE_HOME") or ".")
 REMOTE = os.environ.get("ANTHROPIC_BASE_URL", "")
 # How Claude gives the model a note sent while a tool ran (2.1.322: a message of its own).
 STEERED = "The user sent a new message while you were working:"
+# What its safety classifier refuses (Fake.refuses), and the request id it says for a refusal.
+REFUSED = "Trip the safety classifier"
+REFUSAL_REQUEST = "req_011CXq7RefusedByTheFake"
+REFUSAL_NOTE = (
+    "Your response above was stopped by a safety classifier — this is not a tool or API error. "
+    "The rest of it was withheld, and tool calls in it that had not finished did not run. Do not "
+    "produce that content again, even reworded."
+)
 # Its version, or the one `claude update` updated it to (kept in its home).
 VERSION = (
     (HOME / "updated").read_text().strip()
@@ -755,6 +765,9 @@ class Fake:
                 api_error_status=429,
             )
             return
+        if self.refuses(conversation):
+            self.refusal(entry)
+            return
         spent: dict = {}
         turns = 0
         self.plan = None if REMOTE else self.brain(text)
@@ -819,6 +832,78 @@ class Fake:
                         ],
                     }
                 )
+
+    def refuses(self, conversation: list[dict]) -> bool:
+        """Its model's safety classifier refuses this turn: a message of its conversation says
+        "Trip the safety classifier", and it runs on the model that first refused it."""
+        if not any(
+            turn["role"] == "user" and REFUSED in self.text(turn["content"])
+            for turn in conversation
+        ):
+            return False
+        return self.model == self.state.setdefault("refused_on", self.model)
+
+    def refusal(self, entry: dict):
+        """As 2.1.335 says a refusal no fallback model retried (seen on the real CLI against a
+        stand-in that refuses): it tries once more with a note of its own, then says
+        model_refusal_no_fallback with the request's id, its error frame (stop_reason
+        "refusal") and a result that is an error with that stop_reason."""
+        name = "Opus 5.5" if "opus" in self.model else self.model
+        self.system(
+            "informational",
+            content=f"{name}'s safeguards stopped the response above · continuing once with "
+            "that noted",
+            level="notice",
+        )
+        self.send(
+            {
+                "type": "user",
+                "message": {"role": "user", "content": [{"type": "text", "text": REFUSAL_NOTE}]},
+                "parent_tool_use_id": None,
+                "session_id": self.session_id,
+                "uuid": str(uuid.uuid4()),
+                "isSynthetic": True,
+            }
+        )
+        self.system(
+            "model_refusal_no_fallback",
+            original_model=self.model,
+            request_id=REFUSAL_REQUEST,
+            api_refusal_category=None,
+            api_refusal_explanation=None,
+            refused_user_message_uuid=entry.get("uuid"),
+            content="",
+        )
+        said = (
+            f"API Error: {name}'s safeguards flagged this message "
+            "(https://www.anthropic.com/legal/aup). This sometimes happens with safe, normal "
+            f"conversations. Claude Code can't respond to this message with {name}.\n\nTry "
+            "rephrasing the request in a new session or change your model.\n\nLearn more: "
+            f"https://support.claude.com/en/articles/8106465\n\nRequest ID: {REFUSAL_REQUEST}"
+        )
+        self.send(
+            {
+                "type": "assistant",
+                "error": "invalid_request",
+                "message": {
+                    "id": str(uuid.uuid4()),
+                    "role": "assistant",
+                    "model": "<synthetic>",
+                    "stop_reason": "refusal",
+                    "content": [{"type": "text", "text": said}],
+                },
+                "parent_tool_use_id": None,
+                "session_id": self.session_id,
+                "uuid": str(uuid.uuid4()),
+            }
+        )
+        self.result(
+            turns=2,
+            spent=dict.fromkeys(usage(0), 0),
+            error=said,
+            reason="api_error",
+            stop_reason="refusal",
+        )
 
     async def think(self, conversation: list[dict]) -> tuple[list[dict], str, dict]:
         """The model's next response: from the stand-in Messages API this CLI was pointed at

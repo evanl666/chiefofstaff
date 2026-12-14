@@ -76,6 +76,7 @@ from .backend import (
     process_table,
     resumed_elsewhere,
 )
+from .blocked import CODEX_POLICIES
 from .envelope import inert, wrap
 from .machine import kill_process_tree
 from .policy import GITHUB_MCP, github_server
@@ -3212,6 +3213,10 @@ class CodexSession:
 
     async def child_ended(self, thread: str, turn: dict):
         await self.settle_items(turn.get("status") == "interrupted", thread)
+        info = mapping(turn.get("error")).get("codexErrorInfo")
+        if turn.get("status") == "failed" and isinstance(info, str) and info in CODEX_POLICIES:
+            # Its child agent's request refused for a safety policy: said; it goes on.
+            self.emit("agent.blocked", ref="", why=CODEX_POLICIES[info], **self.parent_call(thread))
         call = self.children.pop(thread, None)
         self.child_turns.pop(thread, None)
         if call:
@@ -3438,9 +3443,15 @@ class CodexSession:
         self.spent()
         if self.closed:
             self.queue.clear()  # Let go of: what it was sent is sent again (Delivery).
-        if status == "failed":
+        error = mapping(turn.get("error"))
+        info = error.get("codexErrorInfo")
+        if status == "failed" and isinstance(info, str) and info in CODEX_POLICIES:
+            # Its provider refused the request for a safety policy (Codex never retries one):
+            # no error; nothing of it is given back (it would only be refused again), and it
+            # ends as any other turn.
+            self.emit("agent.blocked", model=self.current_model, ref="", why=CODEX_POLICIES[info])
+        elif status == "failed":
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
-            error = mapping(turn.get("error"))
             said = str(error.get("message") or "Codex failed.")
             if (limit := limit_failure(error, self.backend.rate_limits)) is not None:
                 windows = limit_windows(self.backend.rate_limits)

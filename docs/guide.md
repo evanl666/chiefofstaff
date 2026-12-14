@@ -580,6 +580,12 @@ version it speaks, with the same sign-in, settings and sessions, and says so.
 **A worker seems stuck.** The Watchdog checks every minute. *Nudge* on its row asks it where it
 stands; *Stop* interrupts it, and *Go on* (or *Go on with a note…*) resumes it.
 
+**A chat says a model *blocked its reply*.** Its provider (Copilot's content filter, a Claude
+refusal, a Codex safety policy) stopped that reply, so nothing was taken from it: a worker's task
+stays open and the Router isn't told. Rephrase your message, or click *Switch model* to send the
+next one on another model; the same model may keep blocking replies in that conversation. *Copy
+ref* copies the reference that provider's support asks for.
+
 **A message says *Not delivered*.** It was sent twice and the session never showed it. Send it
 again, or open the worker to see where it stands.
 

@@ -16,7 +16,9 @@ takes before it answers, as Codex's start stuck on
 the network; only the first SLOW_STARTS of them, counted in FAKE_CODEX_HOME, where that is set;
 or, for a process already running, a file slow-start there: "<seconds> [<count>]").
 A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in that ended (a
-401), signed out from then on.
+401), signed out from then on. One saying "Trip the cyber policy" fails as a request its provider's
+cyber safeguards refused (codexErrorInfo cyberPolicy, never retried), as does every later turn of
+that thread on the model it was refused on; another model answers.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -53,7 +55,8 @@ UNASKED = set(filter(None, os.environ.get("FAKE_CODEX_UNASKED", "").split(",")))
 
 
 class LimitedError(Exception):
-    """A turn a limit failed: its error (message, codexErrorInfo), as Codex says it."""
+    """A turn a limit (or a safety policy) failed: its error (message, codexErrorInfo), as Codex
+    says it."""
 
 
 class Server:
@@ -733,6 +736,16 @@ class Server:
             (failing := os.environ.get("FAKE_CODEX_FAILS_ON")) and failing in prompt
         ):
             raise RuntimeError("The model is overloaded.")
+        model = thread.get("model") or "gpt-test"
+        if "Trip the cyber policy" in prompt or thread.get("flagged") == model:
+            # As 0.173.0 says a request refused for its cyber policy (an HTTP 400, code
+            # cyber_policy): its error, never retried.
+            thread["flagged"] = thread.get("flagged") or model
+            flagged = "This request has been flagged for potentially high-risk cyber activity."
+            error = {"message": flagged, "codexErrorInfo": "cyberPolicy", "additionalDetails": None}
+            self.notify("error", {"error": error, "willRetry": False, "threadId": thread_id,
+                                  "turnId": turn_id})  # fmt: skip
+            raise LimitedError(error)
         if "Hit the usage limit" in prompt:
             # As 0.167.2 says a ChatGPT plan's limit reached: its rate limits, then the error.
             resets = int(time.time()) + 5400

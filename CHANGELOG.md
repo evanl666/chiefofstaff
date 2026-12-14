@@ -103,6 +103,21 @@
   names what such a worker spends), a working row in the sidebar, a row under *Running* with its
   latest step that opens its chat, and *Stop* at the end of the chat. Its last words after a report
   don't count as more work.
+- **A reply the model's content filter blocked is said so, not taken as work.** When Copilot's
+  content filter blocked a model's reply, Copilot put its own line in its place ("The model
+  returned no content because the response was blocked by content filtering"), and Chief of
+  Staff took that line as the reply: a worker's task got it as progress, the worker was asked to
+  report, then the task went to Review with it as the result, and the Router was handed it as
+  that worker's work; on Home it showed as the Router's answer, once per blocked reply. Now the
+  chat says, in one line, which model blocked its reply, with the reference the provider's
+  support asks for (*Copy ref*) and *Switch model*, which opens that chat's model choice. While
+  replies keep being blocked, that line counts them ("blocked its reply again · 3 times") instead
+  of repeating; a message of yours in between gets a line of its own under it. A worker's task
+  stays open with that line as its status: nothing is filed, it isn't asked to report, the
+  Watchdog leaves it to you, and the Router is told nothing. A helper agent's blocked reply never
+  becomes its worker's answer. The same goes for Claude's refusals and for Codex's requests
+  refused for a safety policy, which before failed the worker and its task with the raw error.
+  Other errors (limits, sign-in, the network) are handled as before.
 
 ## 0.1.72 (2026-12-12)
 

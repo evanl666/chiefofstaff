@@ -5385,3 +5385,48 @@ async def test_what_a_codex_worker_did_in_a_terminal_shows_before_its_next_messa
         assert meanwhile < kinds.index(("owner", "Reply with just: thanks"))
     finally:
         await runtime.stop()
+
+
+async def test_a_turn_codex_refuses_for_its_policy_is_said_so_and_its_task_stays_open(
+    tmp_path, monkeypatch
+):
+    """0.1.73 (blocked turn): a turn Codex failed for its provider's safety policy (codexErrorInfo
+    cyberPolicy, bioPolicy, misalignmentPolicyViolation: never retried) failed its worker with
+    the raw error, its task with it, and the Router was told them; sent again, refused again.
+    Now one line says so, counted while it repeats; the task stays open, nothing is passed on;
+    on another model it answers."""
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    try:
+        worker = await spawn(runtime, harness, "Trip the cyber policy. Report done: x")
+        task = runtime.tasks.current(worker)
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        await until(lambda: lines(), 30)
+        await turn_over(runtime, worker)
+        [line] = lines()
+        assert re.fullmatch(r"(gpt-test|GPT-TEST) blocked its reply \(cyber policy\)", line["text"])
+        assert runtime.tasks.get(task["id"])["status"] == "running"
+        assert harness.store.session(worker)["status"] != "failed"
+        kinds = {m["kind"] for m in harness.store.messages(worker)}
+        assert not kinds & {"error", "report"}, kinds
+        assert not [
+            m
+            for m in harness.store.messages(harness.router_id)
+            if m["kind"] == "inbound" and m["meta"].get("from") == worker
+        ], "the Router is told nothing of it"
+
+        await runtime.owner_send(worker, "Report done: after all.")
+        await until(lambda: len(lines()) == 2, 30)
+        await turn_over(runtime, worker)
+        assert re.fullmatch(
+            r"(gpt-test|GPT-TEST) blocked its reply again \(cyber policy\) · 2 times",
+            lines()[-1]["text"],
+        )
+        await runtime.set_agent_model(worker, "gpt-mini", "", "")
+        await runtime.owner_send(worker, "Report done: on another model.")
+        await until(lambda: runtime.tasks.get(task["id"])["status"] in {"review", "done"}, 30)
+        assert len(lines()) == 2
+    finally:
+        await runtime.stop()
