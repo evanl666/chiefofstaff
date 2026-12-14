@@ -349,8 +349,13 @@ function handleEvent({ type, data }) {
     if (state.version && data?.version && data.version !== state.version) return location.reload();
     state.version = data?.version || state.version;
     if (state.connectedOnce) resync().catch(() => {});
-    // What changed between the first read and the stream starting is read again.
-    else if (othersOn()) syncOthers();
+    else {
+      // What went out between the first read and the stream starting is read again (a card
+      // raised meanwhile stayed unseen until a reload: 0.1.73 HC6-1); only then, so a page
+      // that missed nothing isn't drawn again under the owner's hand.
+      if (data?.published !== state.snapshot?.published) scheduleReload();
+      if (othersOn()) syncOthers();
+    }
     state.connectedOnce = true;
   } else if (type === "others") {
     heardOthers(data);

@@ -395,8 +395,13 @@ def create_app(
     @app.get("/api/state")
     async def state():
         """The page's state, as the page reads it (pagestate.py): finished tasks' long words
-        cut, and asked for once each (/api/task-texts)."""
-        found = {**page_state(runtime.snapshot()), "data_directory": str(directory)}
+        cut, and asked for once each (/api/task-texts). `published`: how many events went out
+        before it (Bus.published; its stream's hello says the same of its start)."""
+        found = {
+            "published": bus.published,
+            **page_state(runtime.snapshot()),
+            "data_directory": str(directory),
+        }
         found["home"] = str(Path.home())
         # Written out at once, as JSONResponse writes it: it is plain JSON already, and the page
         # reads it after each burst of events. (FastAPI's own conversion took longer than the
@@ -415,9 +420,13 @@ def create_app(
     @app.get("/api/events")
     async def events():
         async def stream():
+            published = bus.published  # (What went out before it heard anything.)
             async with bus.subscribe() as queue:
-                # Its version: a page of an earlier one loads again (it updated itself).
-                yield f"data: {json.dumps({'type': 'hello', 'data': {'version': installed()}})}\n\n"
+                # Its version: a page of an earlier one loads again (it updated itself). And how
+                # many events went out before it: not what the page's first read said, the page
+                # reads again (what went out between them never reached it).
+                hello = {"version": installed(), "published": published}
+                yield f"data: {json.dumps({'type': 'hello', 'data': hello})}\n\n"
                 while True:
                     try:
                         payload = await asyncio.wait_for(queue.get(), timeout=15)

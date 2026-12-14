@@ -80,7 +80,9 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     with app_client.stream("GET", f"/api/events?key={TOKEN}") as stream:
         assert stream.status_code == 200
         hello = json.loads(next(stream.iter_lines()).removeprefix("data: "))
-        assert hello == {"type": "hello", "data": {"version": installed()}}
+        # (Its version, and how many events went out before it: HC6-1, below.)
+        assert hello["type"] == "hello" and set(hello["data"]) == {"version", "published"}
+        assert hello["data"]["version"] == installed()
     sign_in(app_client)
     state = app_client.get("/api/state").json()
     assert state["runtime"]["state"] == "ready"
@@ -88,6 +90,35 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     router = state["router_id"]
     response = app_client.post(f"/api/sessions/{router}/messages", json={"text": "hi"})
     assert response.status_code == 403, "writes without a same-origin header are refused"
+
+
+def test_a_page_reads_again_as_its_stream_starts_only_when_it_may_have_missed_something(
+    app_client,
+):
+    """0.1.73 HC6-1: a card raised between a page's first read and its stream starting showed in
+    that tab only after a reload; read again at every start, a page that missed nothing was drawn
+    again under the owner's hand. The state and the stream's hello say how many events went out
+    before each: the page reads again only when they differ (state.js)."""
+    app = app_client.app
+    endpoints = {route.path: route.endpoint for route in app.routes if hasattr(route, "endpoint")}
+
+    async def read_then_hello(meanwhile: bool) -> tuple[int, int]:
+        # (On the app's loop, nothing else running between the two: neither waits.)
+        read = json.loads((await endpoints["/api/state"]()).body)
+        if meanwhile:
+            app.state.bus.publish("draft", {"id": "d1", "kind": "command", "status": "pending"})
+        stream = (await endpoints["/api/events"]()).body_iterator
+        try:
+            hello = json.loads((await anext(stream)).removeprefix("data: "))
+        finally:
+            await stream.aclose()
+        assert hello["type"] == "hello", hello
+        return read["published"], hello["data"]["published"]
+
+    read, heard = app_client.portal.call(read_then_hello, False)
+    assert heard == read, "nothing went out between them: the page doesn't read again"
+    read, heard = app_client.portal.call(read_then_hello, True)
+    assert heard == read + 1, "a card raised between them: the page reads again"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="git.exe: hidden by name here")

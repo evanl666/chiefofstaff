@@ -1209,6 +1209,46 @@ async def round_three(runtime, browser, failures: list[str]):
     assert runtime.approvals.grants(merger), "its one-time grant"
     log("a worker's command waiting for the owner's OK: its card shows the command; Allow once")
 
+    # The command as it runs, what draws nothing as an escape (0.1.73 HC6-I2: an override left out
+    # read `acme/dorp`); a card raised while a page's stream connects shows there once it is up,
+    # not at its next reload (HC6-1).
+    hidden = "gh repo delete acme/\u202edorp --yes"
+    second = await context.new_page()
+    second.on("pageerror", lambda error: failures.append(str(error)))
+    released = asyncio.Event()
+
+    async def held_stream(route):
+        await released.wait()
+        await route.continue_()
+
+    await second.route("**/api/events*", held_stream)
+    async with second.expect_response(lambda response: response.url.endswith("/api/state")):
+        await second.goto(f"{BASE}/#token={TOKEN}")
+    refused = await runtime.events.on_permission(
+        SimpleNamespace(kind="shell", full_command_text=hidden, possible_urls=[]),
+        {"session_id": merger},
+    )
+    assert refused.kind == "reject", refused
+    [late] = [draft for draft in store.drafts() if draft["kind"] == "command"]
+    raised = second.locator(f'#needs .card.draft.command[data-id="{late["id"]}"]')
+    await asyncio.sleep(1)
+    assert await raised.count() == 0, "read before its stream connected: not the case to check"
+    released.set()
+    await expect(raised).to_be_visible(timeout=10000)
+    escaped = "gh repo delete acme/\\u202Edorp --yes"
+    await expect(raised.locator("pre.command")).to_have_text(escaped)
+    await expect(
+        needs.locator(f'.card.draft.command[data-id="{late["id"]}"] pre.command')
+    ).to_have_text(escaped)
+    await raised.get_by_role("button", name="Don't allow").click()
+    await expect(raised).to_have_count(0, timeout=10000)
+    assert store.draft(late["id"])["status"] == "rejected"
+    await second.close()
+    log(
+        "a command card shows what draws nothing as an escape (\\u202E); one raised while a page "
+        "connects shows there once its stream is up"
+    )
+
     # The sidebar says what Home says.
     def dot(title):
         return page.locator("#session-list .item", has_text=title).locator(".dot")
@@ -23466,9 +23506,12 @@ async def round_box_external(runtime, browser, failures: list[str]):
         want = {"refused": kept, "reload": kept}
         assert seen == want, unlike(seen, want)
         failed: list[str] = []
+        armed: list[bool] = []
 
         async def state_once(route):
-            if failed:
+            # (Only the read its send brings: not one the page's start may still make, its
+            # stream's first hello reading again what went out before it: 0.1.73 HC6-1.)
+            if failed or not armed:
                 await route.continue_()
                 return
             failed.append(route.request.url)
@@ -23478,6 +23521,7 @@ async def round_box_external(runtime, browser, failures: list[str]):
         await page.route("**/api/state", state_once)
         await box.press("Enter")
         await gate.arrived(2)
+        armed.append(True)
         await gate.through(1)
         await expect(page.locator(".toast", has_text="Couldn't read the state.")).to_be_visible()
         await gone(page, gate.bodies[1])

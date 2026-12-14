@@ -180,6 +180,11 @@
   ask before each command, and tells you once (*Checks restored for …*); a worker whose session
   can't be made to ask doesn't open. A command Chief of Staff would refuse that still runs without
   Copilot asking stops the worker's turn.
+- **A card that comes as a page opens shows at once.** A worker's question, or a command waiting
+  for your OK, that came in the moment between a page's first read and its live updates starting
+  (a tab reloading as workers resumed after an update, say) showed in that tab only after a
+  reload, and the worker waited meanwhile. The page now reads again when anything came in
+  between, and only then, so a page that missed nothing isn't drawn again as you start using it.
 
 ## 0.1.72 (2026-12-12)
 

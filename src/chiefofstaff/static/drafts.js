@@ -871,6 +871,17 @@ function mergeCard(draft) {
   );
   return node;
 }
+// What a command card never draws as it is (approvals.visible: the server's `shown` holds these
+// already; a card made before it may not): controls but a line's end, format characters (bidi
+// overrides, zero-width ones, tags), private and unassigned ones, separators but a space, and
+// letters that draw nothing; each as \uXXXX, so that the owner sees what runs (0.1.73, HC6-I2).
+const UNSEEN = /(?![\n ])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}\u115F\u1160\u3164\uFFA0\u2800]/gu;
+const hex = (code, width) => code.toString(16).toUpperCase().padStart(width, "0");
+const visibleCommand = (text) =>
+  String(text ?? "").replace(UNSEEN, (char) => {
+    const code = char.codePointAt(0);
+    return code > 0xffff ? `\\U${hex(code, 8)}` : `\\u${hex(code, 4)}`;
+  });
 // A worker's command that waits for the owner's OK (approvals.py, 0.1.73): the very command, what
 // it does in plain words, where it runs. Allow once lets it run once, within half an hour (the
 // worker is told to run it now); Don't allow tells it not to. Never with Approve all safe.
@@ -882,9 +893,9 @@ function commandCard(draft) {
     "command",
     `Allow once? · ${target.title || "a worker"}`,
     el("div", { class: "note strong", text: target.what || draft.note || "" }),
-    el("pre", { class: "command", text: target.command || draft.text }),
+    el("pre", { class: "command", text: visibleCommand(target.shown || target.command || draft.text) }),
     target.cwd ? el("div", { class: "note", text: `In ${target.cwd}`, title: target.cwd }) : null,
-    el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. Your yes in its chat counts too while this is the only one waiting." }),
+    el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting." }),
     draft.outcome ? el("div", { class: "note", text: draft.outcome }) : null,
   );
   const decide = decider(draft, node, error);
