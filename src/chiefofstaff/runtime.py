@@ -12775,7 +12775,8 @@ class Runtime:
     def usage(self, since: float, until: float) -> dict:
         """What was spent in a range. A worker's session by the name it has everywhere, with
         the tasks its spend went to (its name is its current work's: bug E136, the whole spend
-        read as that task's); each task with its worker's name."""
+        read as that task's); each task with its worker's name; each worker that spent between
+        tasks by that name too."""
         found = self.store.usage(since, until)
         names: dict[str, str] = {}
 
@@ -12790,6 +12791,8 @@ class Runtime:
             if task["task_id"]:
                 task["worker"] = name(task["session_id"])
                 tasks.setdefault(task["session_id"], []).append(task)
+        for worker in found["spend"]["untasked"]["workers"]:
+            worker["title"] = name(worker["session_id"])
         for item in found["by_session"]:
             if item.get("role") == WORKER and (row := self.store.find_session(item["session_id"])):
                 item["title"] = name(row["id"])

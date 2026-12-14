@@ -47,6 +47,13 @@
   another line), a long habit or writing style opened in Settings → You (it folded again while
   Settings was open), and a *So far* section you folded on a team's page (it opened again as its
   parts reported).
+- **Usage says which worker spent what no task did.** The *No task* line in Usage's *Most used*
+  named only kinds of spender (*Workers between tasks, Watchdog, Learn how you work*): when one
+  worker used most of it, in its chat after its task reported, nothing said which. Under *No
+  task* each now has a line with its credits, the most first: each such worker by its name, then
+  the Router, Slack, the Watchdog and the helpers, from 0.05 credits; past four, the first three
+  and *and N more*. A click on a line, or Enter, closes Usage and opens its chat, a closed
+  worker's too, as a task's line does (the Router's is Home). A task's line opens by key too.
 
 ## 0.1.72 (2026-12-12)
 

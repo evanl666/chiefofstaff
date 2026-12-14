@@ -4,7 +4,7 @@ import { autopilot, autopilotRun, showRecord, untilWords } from "./autopilot.js"
 import { $, api, choiceOf, el, keepChoice, keepOpened, submits, toast, wasOpened } from "./dom.js";
 import { lines, plural, since } from "./text.js";
 import { resetTime } from "./board.js";
-import { closedWorkers, followOthers, HOME, loadState, readNow, readOlder, sessions, state } from "./state.js";
+import { closedWorkers, followOthers, HOME, loadState, readNow, readOlder, routerId, sessions, state } from "./state.js";
 import { renderSidebar } from "./sidebar.js";
 import { renderHeader, select } from "./session.js";
 import { agentsBody, agentsSaved, agentsShown, agentsStateChanged, modelsArrived, renderAgentsPage, setupChanged as agentSetupChanged } from "./agentspage.js";
@@ -426,25 +426,78 @@ function tokens(count) {
   return count >= 1e3 ? `${Math.round(count / 1e3)}k` : `${count}`;
 }
 const credits = (value) => `${value.toFixed(1)} credits`;
-// "Router, Watch for you, and 2 more".
-function names(list) {
-  return list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", ");
+const OPEN_WORKER = "Open its worker's chat";
+// A row that opens a page: a click anywhere on it closes Usage and opens it, as does its name,
+// a button (the keyboard's way in); what it opens is said on hover and on focus (a tip of its
+// own, with a tabindex: dom.js).
+function openRow(name, tip, sessionId, amount, kind = "") {
+  const open = () => {
+    $("#usage-dialog").close();
+    select(sessionId);
+  };
+  const button = el("button", { type: "button", tabindex: "0", text: name, "data-tip": tip, "aria-description": tip });
+  return el("tr", { class: `link ${kind}`.trim(), "data-tip": tip, onclick: open }, el("td", { class: "opens" }, button), el("td", { class: "num", text: amount }));
+}
+// Who used what no task did, from 0.05 credits, the most first: each worker that used it
+// between tasks (in its chat after a task reported, say), by its name, a click opening its chat
+// (a closed one's too, as its tasks' rows do); the Router, Slack, the Watchdog and the helpers
+// by theirs, a click opening the page Settings opens for each (the Router's chat is Home;
+// Slack's and the Watchdog's while on; a helper's latest). A server that gives no `workers`
+// says only "Workers between tasks".
+const BETWEEN_TASKS = "Workers between tasks";
+const OWN_ROLES = { Router: "router", Slack: "slack", Watchdog: "watchdog" };
+function ownPage(who) {
+  const role = OWN_ROLES[who];
+  if (role === "router") return routerId() || "";
+  if (role) return sessions().find((session) => session.role === role)?.id || "";
+  const runs = [...sessions(), ...closedWorkers()].filter((session) => session.helper && session.title === who);
+  return runs.sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.id || "";
+}
+function untaskedParts(untasked) {
+  const workers = untasked.workers;
+  const spent = "Used on no task: in its chat after a task reported, say";
+  return [
+    ...(workers || []).map((worker) => ({
+      name: worker.title || "A deleted worker",
+      credits: worker.credits,
+      opens: worker.title ? worker.session_id : "",
+      tip: `${spent}\nOpen its chat${worker.closed ? " (closed)" : ""}`,
+    })),
+    ...untasked.by
+      .filter((part) => !workers || part.who !== BETWEEN_TASKS)
+      .map((part) => ({ name: part.who, credits: part.credits, opens: ownPage(part.who), tip: part.who === "Router" ? "Open Home: the Router's chat" : "Open its chat" })),
+  ]
+    .filter((part) => part.credits >= 0.05)
+    .sort((a, b) => b.credits - a.credits);
+}
+// Under No task, a line each for the first few; more than PARTS_SHOWN, the rest in one line,
+// who they are on hover and on focus.
+const PARTS_SHOWN = 4;
+function untaskedLines(untasked) {
+  const parts = untaskedParts(untasked);
+  const shown = parts.length > PARTS_SHOWN ? parts.slice(0, PARTS_SHOWN - 1) : parts;
+  const lines = shown.map((part) =>
+    part.opens ? openRow(part.name, part.tip, part.opens, credits(part.credits), "part") : el("tr", { class: "part" }, el("td", { text: part.name }), el("td", { class: "num", text: credits(part.credits) })),
+  );
+  const rest = parts.slice(shown.length);
+  if (rest.length) {
+    const listed = rest.slice(0, 10).map((part) => `${part.name}: ${credits(part.credits)}`);
+    const who = [...listed, rest.length > listed.length ? `and ${rest.length - listed.length} more` : ""].filter(Boolean).join("\n");
+    const sum = rest.reduce((all, part) => all + part.credits, 0);
+    lines.push(el("tr", { class: "part" }, el("td", {}, el("span", { tabindex: "0", text: `and ${rest.length} more`, "data-tip": who })), el("td", { class: "num", text: credits(sum) })));
+  }
+  return lines;
 }
 // Most used: the ten tasks that used the most credits in the range, a row opening its worker;
-// last, what no task used (the Router, Watch for you…), from 0.05 credits.
+// last, what no task used, from 0.05 credits, and under it who used it.
 function mostUsed(rows, untasked) {
-  const open = (row) => {
-    $("#usage-dialog").close();
-    select(row.session_id);
-  };
   const lines = rows
     .filter((row) => row.task_id)
     .slice(0, 10)
-    .map((row) => el("tr", { class: "link", onclick: () => open(row) }, el("td", { text: row.title }), el("td", { class: "num", text: credits(row.credits) })));
+    .map((row) => openRow(row.title, [OPEN_WORKER, row.worker && row.worker !== row.title ? `Worker: “${row.worker}”` : ""].filter(Boolean).join("\n"), row.session_id, credits(row.credits)));
   const none = rows.find((row) => !row.task_id);
   if (none && none.credits >= 0.05) {
-    const who = names(untasked.by.map((part) => part.who));
-    lines.push(el("tr", {}, el("td", {}, el("span", { text: "No task" }), el("small", { class: "muted", text: who })), el("td", { class: "num", text: credits(none.credits) })));
+    lines.push(el("tr", { class: "untasked" }, el("td", { text: "No task" }), el("td", { class: "num", text: credits(none.credits) })), ...untaskedLines(untasked));
   }
   if (!lines.length) return null;
   return el("div", {}, el("h3", { text: "Most used" }), el("table", {}, ...lines));

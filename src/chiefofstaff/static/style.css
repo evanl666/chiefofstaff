@@ -1379,7 +1379,16 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 /* An amount on one line, however narrow: its task's title wraps instead. */
 .usage-tables td.num { padding-left: 12px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usage-tables tr.link { cursor: pointer; }
-.usage-tables td small.muted { margin-left: 8px; color: var(--muted); font-size: var(--small); }
+/* A row's name: a button for the keyboard (a click anywhere on its row opens it too), drawn as
+   the row's own words; its cell's padding taken in, so the row keeps its height. */
+.usage-tables td.opens { padding-block: 3px; }
+.usage-tables td.opens > button { min-height: 28px; padding: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.usage-tables td.opens > button:not(:disabled):hover { opacity: 1; }
+/* Who used what no task did: under its line, smaller, quieter and set in, one group with it
+   (no line between them). */
+.usage-tables tr.untasked:has(+ tr.part) > td, .usage-tables tr.part:has(+ tr.part) > td { border-bottom: 0; }
+.usage-tables tr.part > td { height: 28px; padding-block: 0; font-size: var(--small); color: var(--muted); }
+.usage-tables tr.part > td:first-child { padding-left: 16px; }
 /* Each agent's plan now, above the range: a line each, its limits' meters, a calm note under. */
 .usage-plans { display: grid; gap: 8px; margin: 4px 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .usage-plans h3 { margin: 0; font-size: var(--small); color: var(--muted); font-weight: 600; }

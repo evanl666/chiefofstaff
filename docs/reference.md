@@ -2011,8 +2011,14 @@ agents](#workers-on-other-coding-agents)), and its *Model* and *Effort* there.
 starts with each agent's plan now ([Usage and requirements](#usage-and-requirements)), then, for
 any date range, Copilot's credits and premium requests, a line with each other agent's tokens
 (*up to* its most where it gave a range, and for how many workers it isn't known), and *Most
-used*: the ten tasks that used the most credits (a row opens its worker) and what no task used
-(the Router, Watch for you…). Every task shows its own on Home (hover its time).
+used*: the ten tasks that used the most credits (a row opens its worker) and what no task used.
+Under *No task*, a line for each who used it, with its credits, the most first (from 0.05
+credits; past four, the first three and *and N more*): each worker that used it between tasks
+(in its chat after a task reported, say) by its name, then the Router, Slack, the Watchdog and
+the helpers (*Watch for you*, *Learn how you work*…). A click on a line, or Enter, opens its
+chat: a worker's, a closed one's too, as a task's row opens it; the Router's is Home; Slack's,
+the Watchdog's and a helper's where Settings opens them. Every task shows its own on Home (hover
+its time).
 
 - A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
   counts, and a long context or a costly model costs more (*What's a credit?* beside the range's

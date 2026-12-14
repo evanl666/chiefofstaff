@@ -6803,6 +6803,7 @@ async def main():
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
+                          round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
                           round_storage_full, *BOX_ROUNDS, *FOLD_ROUNDS):  # fmt: skip
                 if not only or check.__name__ in only:
@@ -9047,11 +9048,15 @@ async def round_usage(runtime, browser, failures: list[str]):
     spent = {row["title"]: row["credits"] for row in found["by_task"] if row["task_id"]}
     for title in seeded["tasks"]:
         named = page.locator("td", has_text=re.compile(f"^{re.escape(title)}$"))
-        await expect(tables.locator("tr", has=named).locator("td.num")).to_have_text(
+        await expect(tables.locator("tr:not(.part)", has=named).locator("td.num")).to_have_text(
             f"{spent[title]:.1f} credits"
         )
-    untasked = tables.locator("tr").last
-    await expect(untasked.locator("td").first).to_have_text(re.compile(r"^No task.*Watch for you"))
+    # What no task used, then who used it under it, each with what it used (0.1.73).
+    none = next(row["credits"] for row in found["by_task"] if not row["task_id"])
+    by = {part["who"]: part["credits"] for part in found["spend"]["untasked"]["by"]}
+    await expect(tables.locator("tr.untasked td")).to_have_text(["No task", f"{none:.1f} credits"])
+    watch = tables.locator("tr.part", has_text="Watch for you")
+    await expect(watch.locator("td.num")).to_have_text(f"{by['Watch for you']:.1f} credits")
     for words in DROPPED:
         await expect(dialog).not_to_contain_text(words, use_inner_text=True)
     # A call kept before Copilot said what started it is no premium request.
@@ -9164,9 +9169,10 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
     note, else "No usage figures yet.", and two or three limits sit one under another. For the
     range: the credits, the premium requests, Pull requests' line, and each other agent's
     tokens, one number each; then Most used: the ten tasks that used the most (a row opens its
-    worker) and what no task used, from 0.05 credits. Nothing of calls, compactions, tokens by
-    kind or context, By session, By model, By role or an agent's models; with no Copilot call,
-    one line that says so. 1280 and 1680 px, light and dark (browser-shots/usage-necessary/)."""
+    worker) and what no task used, from 0.05 credits, who used it under it with theirs (0.1.73).
+    Nothing of calls, compactions, tokens by kind or context, By session, By model, By role or an
+    agent's models; with no Copilot call, one line that says so. 1280 and 1680 px, light and
+    dark (browser-shots/usage-necessary/)."""
     shots = SHOTS / "usage-necessary"
     shots.mkdir(parents=True, exist_ok=True)
     worker = await fresh_started(runtime, "Migrate the billing exports")
@@ -9240,12 +9246,14 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
         await expect(tables.locator("h3")).to_have_text(["Most used"])
         await expect(tables.locator("table")).to_have_count(1)
         await expect(tables.locator("td:first-child")).to_have_text(
-            [*(title for title, _ in top), re.compile(r"^No task\s*Router, Watch for you$")]
+            [*(title for title, _ in top), "No task", "Router", "Watch for you"]
         )
         await expect(tables.locator("td.num")).to_have_text(
-            [*(f"{cost:.1f} credits" for _, cost in top), "0.9 credits"]
-        )
-        wanted = [f"{spent:.1f}", "7", "120k", "1", "812k", *(f"{c:.1f}" for _, c in top), "0.9"]
+            [*(f"{cost:.1f} credits" for _, cost in top), "0.9 credits", "0.6 credits",
+             "0.3 credits"]
+        )  # fmt: skip
+        wanted = [f"{spent:.1f}", "7", "120k", "1", "812k", *(f"{c:.1f}" for _, c in top), "0.9",
+                  "0.6", "0.3"]  # fmt: skip
         assert await figures_in(dialog) == sorted(wanted), (await figures_in(dialog), wanted)
         for words in DROPPED:
             await expect(dialog).not_to_contain_text(words, use_inner_text=True)
@@ -9789,6 +9797,219 @@ async def round_usage_calendar_days(runtime, browser, failures: list[str]):
         assert not errors, errors
         await context.close()
     log(f"usage: a range's days as the calendar has them, 23 and 25 hours too: {found}")
+
+
+# The owner's case (0.1.73), on two past days of their own (no other round spends there).
+UNTASKED_DAYS = ("2025-02-11", "2025-02-12")
+UNTASKED_GAME = "Design Silicon Valley Game"
+UNTASKED_OLD = "Fix the flaky checkout test"
+UNTASKED_WORKER_TIP = "Used on no task: in its chat after a task reported, say\nOpen its chat"
+
+
+def local_noon(day: str) -> float:
+    year, month, date = map(int, day.split("-"))
+    return time.mktime((year, month, date, 12, 0, 0, 0, 0, -1))
+
+
+def untasked_seeded(runtime) -> list[str]:
+    """The owner's case (0.1.73): No task's 17,015.3 credits were mostly one worker's, in its
+    chat after its task reported, and Usage named only "Workers between tasks". On the first
+    day: that worker (named by its task, as the page names it; the task's own spend on its row),
+    the Router's turns, a closed worker's, a closed helper's and a worker's too little to say;
+    on the second, eight workers between tasks. Its sessions' ids, to take away again."""
+    store = runtime.store
+    first, second = map(local_noon, UNTASKED_DAYS)
+    made = {
+        "untk-game": ("Design a game", first, 16926.0),
+        "untk-old": (UNTASKED_OLD, first, 3.4),
+        "untk-learn": ("Learn how you work", first, 2.0),
+        "untk-tiny": ("Tidy the calc module", first, 0.04),
+        **{f"untk-{name}": (f"Answer Maya about rollout {name}", second, 8.0 - i)
+           for i, name in enumerate("ABCDEFGH")},
+    }  # fmt: skip
+    for session, (title, at, spent) in made.items():
+        store.create_session(session, "worker", title, "idle", cwd="/tmp")
+        store.record_usage(session, "worker", "smart-model", spent, 1.0, 1000, 10, at=at)
+    stamp = now()
+    store.execute(
+        "INSERT INTO tasks(id, session_id, title, status, created_at, updated_at) "
+        "VALUES ('untk-task', 'untk-game', ?, 'done', ?, ?)",
+        (UNTASKED_GAME, stamp, stamp),
+    )
+    store.execute(
+        "INSERT INTO runs(id, task_id, session_id, status, started_at) "
+        "VALUES ('untk-run', 'untk-task', 'untk-game', 'done', ?)",
+        (stamp,),
+    )
+    store.record_usage("untk-game", "worker", "smart-model", 89.3, 1.0, 1000, 10, at=first,
+                       run_id="untk-run")  # fmt: skip
+    store.record_usage(store.get("router_id"), "router", "smart-model", 52.1, 1.0, 1000, 10,
+                       at=first)  # fmt: skip
+    store.set("learner:untk-learn", "1")
+    for session in ("untk-old", "untk-learn"):
+        store.execute("UPDATE sessions SET closed_at=? WHERE id=?", (stamp, session))
+    runtime.bus.publish("state")
+    return list(made)
+
+
+async def tip_said(page, node, by_key: bool = False) -> str:
+    """What `node`'s tip of our own says, shown by the mouse or (`by_key`) by its focus. A change
+    of Home's panel, behind a dialog too, takes a tip away (dom.js watchPanel), as Home settling
+    from earlier rounds may: shown again, up to ten times."""
+    tip = page.locator("#tip")
+    for _ in range(10):
+        if by_key:
+            await node.evaluate("(node) => node.blur()")
+            await node.focus()
+        else:
+            await page.mouse.move(0, 0)
+            await node.hover()
+        with contextlib.suppress(AssertionError):
+            await expect(tip).to_be_visible(timeout=1500)
+            return await tip.text_content() or ""
+    return ""
+
+
+def untasked_gone(runtime, made: list[str]):
+    """What untasked_seeded made, taken away: no other round sees its workers."""
+    store = runtime.store
+    marks = ",".join("?" * len(made))
+    days = tuple(map(local_noon, UNTASKED_DAYS))
+    spent = f"session_id IN ({marks}) OR at IN (?, ?)"
+    store.execute(f"DELETE FROM usage WHERE {spent}", (*made, *days))  # noqa: S608
+    store.execute("DELETE FROM runs WHERE id='untk-run'")
+    store.execute("DELETE FROM tasks WHERE id='untk-task'")
+    store.execute(f"DELETE FROM sessions WHERE id IN ({marks})", made)  # noqa: S608
+    store.delete("learner:untk-learn")
+    runtime.bus.publish("state")
+
+
+async def round_usage_untasked_workers(runtime, browser, failures: list[str]):
+    """The owner (0.1.73): Usage's No task said 17,015.3 credits, "Workers between tasks,
+    Watchdog, Learn how you work"; 16,926 of them were one worker's, in its chat after its task
+    reported, and the row didn't say which. Their choice: "这一行直接写出是哪个 worker 花了多少，
+    点一下能打开它". Under No task, who used it, each with its credits, the most first: each
+    worker between tasks by its name (its task's, as the page names it), a click or a key
+    closing Usage and opening its chat, a closed one's too (as a task's row opens it); the
+    Router (Home) and a helper by theirs, opening their pages; nothing under 0.05 credits; past
+    four, three and "and N more" with what they used. A task's row opens by key too; each says
+    what it opens on hover and on focus. 1280 and 390 px, light and dark
+    (browser-shots/usage-untasked/)."""  # noqa: RUF002
+    shots = SHOTS / "usage-untasked"
+    shots.mkdir(parents=True, exist_ok=True)
+    made = untasked_seeded(runtime)
+
+    async def opened(page, width: int, day: str = UNTASKED_DAYS[0], total: str = "16983.5"):
+        """Usage on that day, its figures drawn (not today's, drawn first)."""
+        dialog = await usage_opened(page, width)
+        await dialog.get_by_role("button", name="Custom…").click()
+        await dialog.locator('input[name="from"]').fill(day)
+        await dialog.locator('input[name="to"]').fill(day)
+        await dialog.locator('input[name="to"]').blur()
+        tables = dialog.locator("#usage-tables")
+        await expect(tables.locator("tr.untasked td")).to_have_text(["No task", f"{total} credits"])
+        return dialog, tables
+
+    try:
+        for width, scheme in itertools.product((1280, 390), ("light", "dark")):
+            context = await browser.new_context(
+                viewport={"width": width, "height": 900}, color_scheme=scheme
+            )
+            page = await context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible()
+            dialog, tables = await opened(page, width)
+            parts = tables.locator("tr.part")
+            # Its task's row, then No task's, then who used it: the most first, by name.
+            await expect(tables.locator("td:first-child")).to_have_text(
+                [UNTASKED_GAME, "No task", UNTASKED_GAME, "Router", UNTASKED_OLD,
+                 "Learn how you work"]
+            )  # fmt: skip
+            await expect(tables.locator("td.num")).to_have_text(
+                ["89.3 credits", "16983.5 credits", "16926.0 credits", "52.1 credits",
+                 "3.4 credits", "2.0 credits"]
+            )  # fmt: skip
+            await expect(parts.locator("button")).to_have_text(
+                [UNTASKED_GAME, "Router", UNTASKED_OLD, "Learn how you work"]
+            )
+            found = await dialog.evaluate(OVERFLOWS)
+            assert not found, (width, scheme, found)
+            await page.mouse.move(1, 1)
+            await quiet_for(page, 300)
+            await dialog.screenshot(path=shots / f"no-task-{width}-{scheme}.png")
+            assert not errors, errors
+            await context.close()
+
+        context = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        dialog, tables = await opened(page, 1280)
+        parts = tables.locator("tr.part")
+        # What a click opens, on hover: the worker's chat.
+        said = await tip_said(page, parts.first.locator("button"))
+        assert said == UNTASKED_WORKER_TIP, said
+        # A click on its line: Usage closes, its chat opens.
+        await parts.first.locator("td.num").click()
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text(UNTASKED_GAME)
+        # By key, the closed worker's: its chat opens as a task's row opens a closed worker's.
+        dialog, tables = await opened(page, 1280)
+        await parts.first.locator("button").focus()
+        await page.keyboard.press("Tab")
+        await page.keyboard.press("Tab")
+        await expect(parts.nth(2).locator("button")).to_be_focused()
+        said = await tip_said(page, parts.nth(2).locator("button"), by_key=True)
+        assert said == f"{UNTASKED_WORKER_TIP} (closed)", said
+        await page.keyboard.press("Enter")
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text(UNTASKED_OLD)
+        await expect(page.locator("#session-meta")).to_contain_text("Closed")
+        await expect(page.locator("#session-actions").get_by_role("button", name="Reopen"))\
+            .to_be_visible()  # fmt: skip
+        # The Router's: Home, its chat.
+        dialog, tables = await opened(page, 1280)
+        await parts.nth(1).click()
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        # A helper's: its page, as Settings' View last run opens it.
+        dialog, tables = await opened(page, 1280)
+        said = await tip_said(page, parts.nth(3).locator("button"), by_key=True)
+        assert said == "Open its chat", said
+        await page.keyboard.press("Space")
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text("Learn how you work")
+        # A task's row, by key too.
+        dialog, tables = await opened(page, 1280)
+        row = tables.locator("tr.link:not(.part)", has_text=UNTASKED_GAME)
+        said = await tip_said(page, row.locator("button"), by_key=True)
+        assert said == "Open its worker's chat", said
+        await page.keyboard.press("Enter")
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text(UNTASKED_GAME)
+        # Many: the first three, then the rest in one line, who they are on focus.
+        dialog, tables = await opened(page, 1280, UNTASKED_DAYS[1], "36.0")
+        await expect(parts.locator("td:first-child")).to_have_text(
+            [*(f"Answer Maya about rollout {name}" for name in "ABC"), "and 5 more"]
+        )
+        await expect(parts.locator("td.num")).to_have_text(
+            ["8.0 credits", "7.0 credits", "6.0 credits", "15.0 credits"]
+        )
+        await page.mouse.move(1, 1)
+        await dialog.screenshot(path=shots / "many-1280-light.png")
+        said = await tip_said(page, parts.last.locator("[tabindex]"), by_key=True)
+        rest = [f"Answer Maya about rollout {name}: {8.0 - i:.1f} credits"
+                for i, name in enumerate("ABCDEFGH") if i >= 3]  # fmt: skip
+        assert said == "\n".join(rest), said
+        assert not errors, errors
+        await context.close()
+    finally:
+        untasked_gone(runtime, made)
+    log("usage: No task names each worker between tasks with its credits; a click opens it")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):
