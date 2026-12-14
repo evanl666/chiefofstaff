@@ -5430,3 +5430,53 @@ async def test_a_turn_codex_refuses_for_its_policy_is_said_so_and_its_task_stays
         assert len(lines()) == 2
     finally:
         await runtime.stop()
+
+
+async def test_leave_it_out_reverts_codexs_thread_to_before_the_blocked_turn(tmp_path, monkeypatch):
+    """0.1.73 (the owner's word on a blocked reply): Leave it out reverts the worker's thread to
+    before the first blocked turn of the run (thread/revert: its history only, its files as they
+    are). The messages those turns took up stay in its chat, marked left out; its next turn, on
+    the same model, answers."""
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    try:
+        worker = await spawn(runtime, harness, "Trip the cyber policy. Report done: x")
+        task = runtime.tasks.current(worker)
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        await until(lambda: lines(), 30)
+        await turn_over(runtime, worker)
+        await runtime.owner_send(worker, "Report done: after all.")
+        await until(lambda: len(lines()) == 2, 30)
+        await turn_over(runtime, worker)
+        wire = [
+            json.loads(line) for line in (tmp_path / "fake" / "wire.jsonl").read_text().splitlines()
+        ]
+        thread = runtime.copilot_id(worker)
+        first = next(
+            entry["message"]["params"]["turn"]["id"]
+            for entry in wire
+            if entry["message"].get("method") == "turn/started"
+            and entry["message"]["params"]["threadId"] == thread
+        )
+
+        assert await runtime.leave_out(worker) == {"left_out": True}
+        wire = [
+            json.loads(line) for line in (tmp_path / "fake" / "wire.jsonl").read_text().splitlines()
+        ]
+        reverts = [
+            entry["message"]["params"]
+            for entry in wire
+            if entry["from"] == "client" and entry["message"].get("method") == "thread/revert"
+        ]
+        assert reverts == [{"threadId": thread, "beforeTurnId": first}]
+        left = [m["text"] for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+        assert "Report done: after all." in left
+        assert lines()[-1]["meta"]["blocked"]["resolved"] == "left out"
+
+        await runtime.owner_send(worker, "Report done: after leaving it out.")
+        await until(lambda: runtime.tasks.get(task["id"])["status"] in {"review", "done"}, 30)
+        assert len(lines()) == 2, "answered on the same model: no line"
+    finally:
+        await runtime.stop()

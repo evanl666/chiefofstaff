@@ -1286,6 +1286,9 @@ class ClaudeSession:
     async def queue_holds(self) -> bool:
         return self.worker.queue_holds()
 
+    async def leave_out(self, point: dict) -> str:
+        return await self.worker.leave_out(point)
+
 
 class Cleanup:
     """A turn of Chief of Staff's that deletes a worker's schedules in Claude (DELETE_SCHEDULES):
@@ -1402,6 +1405,14 @@ class ClaudeWorker:
         # id (model_refusal_no_fallback: no other model was tried), said as its turn ends
         # (agent.blocked), never as an error.
         self.model_refusal: dict | None = None
+        # The message (its uuid) that began its turn in progress, Chief of Staff's: where Leave
+        # it out goes back to (the entry before it) should that turn be refused.
+        self.turn_prompt = ""
+        # The transcript entry its session goes on from, once a message is written there (Leave
+        # it out: --resume-session-at), and whether its next turn starts in a process resumed
+        # there (a resume that writes nothing changes nothing: 2.1.335, checked).
+        self.resume_at = str(options.get("resume_at") or "")
+        self.relaunch_due = False
         # Each Stop (abort): a turn starting when one comes is stopped before it begins.
         self.aborts = 0
         self.unshown = ""
@@ -1634,6 +1645,7 @@ class ClaudeWorker:
             max_buffer_size=64 * 1024 * 1024,
             session_id=None if self.resume else self.session_id,
             resume=self.session_id if self.resume else None,
+            resume_session_at=(self.resume_at or None) if self.resume else None,
         )
 
     def on_stderr(self, line: str):
@@ -2054,7 +2066,9 @@ class ClaudeWorker:
             # A new effort: taken in its process; else in a new one, which takes it as it
             # starts (not while a command it left running would end with this one).
             retuned = self.process_effort == self.effort or await self.retune()
-            if not retuned and not self.background:
+            if (self.relaunch_due or not retuned) and not self.background:
+                # (Left out: in a process resumed at the entry before the refused message.)
+                self.relaunch_due = False
                 await self.restart()
             if self.aborts == aborts:
                 admitted = True
@@ -2251,6 +2265,24 @@ class ClaudeWorker:
                 with suppress(Exception):
                     await asyncio.wait_for(self.query.set_model(model or None), REQUEST_SECONDS)
         self.effort = effort
+
+    async def leave_out(self, point: dict) -> str:
+        """Leave it out (Runtime.leave_out): its session goes on from the transcript entry before
+        the message that began the first refused turn (that message's parent), what came after
+        it left out (--resume-session-at, 2.1.335). As a resume that writes nothing changes
+        nothing, its next turn starts in a process resumed there, and that point is kept (by
+        Chief of Staff: on_resume_at) until a message is written there. "" once set, else why
+        not."""
+        if self.turn or self.starting or self.background or self.agent_tasks:
+            return "it is still working"
+        prompt = str(point.get("prompt") or "")
+        kept = await asyncio.to_thread(entry_before, self.session_id, prompt) if prompt else ""
+        if not kept:
+            return "its conversation has nothing before that message"
+        self.resume_at, self.relaunch_due = kept, True
+        if callable(keep := self.options.get("on_resume_at")):
+            keep(kept)
+        return ""
 
     async def retune(self) -> bool:
         """Its process takes the thinking effort chosen since it started, for its next request
@@ -2511,6 +2543,7 @@ class ClaudeWorker:
                     or self.current_model
                 ),
                 "ref": str(message.get("request_id") or ""),
+                "prompt": str(message.get("refused_user_message_uuid") or ""),
             }
         elif subtype == "model_refusal_fallback":
             self.model_refusal = None  # Tried again on another model: its turn goes on there.
@@ -2698,6 +2731,11 @@ class ClaudeWorker:
             return  # Not Chief of Staff's (an interrupt's mark, a wakeup's notice): never shown.
         if sent in self.at_gate:
             self.at_gate.remove(sent)
+        if self.resume_at and not self.relaunch_due:
+            # Written where it was resumed (Leave it out): its conversation goes on from there.
+            self.resume_at = ""
+            if callable(keep := self.options.get("on_resume_at")):
+                keep("")
         self.emit("user.message", content=sent.shown, delivery=Taken(sent))
         if self.unshown:
             self.show_turn()
@@ -2885,11 +2923,15 @@ class ClaudeWorker:
             return
         if refused:
             said = refusal or {}
+            # Where Leave it out goes back to: the entry before the message that began it (one
+            # it began by itself: the message refused).
+            prompt = self.turn_prompt or said.get("prompt") or ""
             self.emit(
                 "agent.blocked",
                 model=said.get("model") or self.current_model,
                 ref=said.get("ref") or "",
                 why=REFUSAL,
+                point={"prompt": prompt} if prompt else None,
             )
         elif message.get("is_error"):
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
@@ -3192,6 +3234,7 @@ class ClaudeWorker:
         self.rate_limited = False
         self.turn_began, self.turn_error = time.time(), ""
         self.model_refusal = None
+        self.turn_prompt = turn[2:] if turn.startswith("t-") else ""
         if show:
             self.unshown = turn
             self.show_turn()
@@ -4739,6 +4782,20 @@ def live_sessions(ours: Collection[int], table: dict[int, tuple[int, str]]) -> d
 def transcript_of(session_id: str) -> Path | None:
     """Where Claude keeps a session's transcript (in its project's folder)."""
     return next((config_folder() / "projects").glob(f"*/{Path(session_id).name}.jsonl"), None)
+
+
+def entry_before(session_id: str, prompt: str) -> str:
+    """The transcript entry before a message of a session's (its parent: the last entry of the
+    turn before it), "" when there is none (its first) or the message is not there."""
+    if (path := transcript_of(session_id)) is None:
+        return ""
+    with path.open(encoding="utf-8", errors="replace") as file:
+        for line in file:
+            with suppress(ValueError, AttributeError):
+                entry = json.loads(line)
+                if entry.get("uuid") == prompt:
+                    return str(entry.get("parentUuid") or "")
+    return ""
 
 
 def stamps(path: Path) -> dict[str, str]:

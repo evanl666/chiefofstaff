@@ -24,6 +24,7 @@ from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_on
 from conftest import HELPER_REFUSED, Harness, asked_in_place, call_tool, settle
 from copilot.tools import ToolInvocation
 from test_floor_branches import remote_branches, teammate_repo
+from test_restart_safe import restarted
 
 from chiefofstaff import agents, backend_claude, policy, prompts
 from chiefofstaff.models import Settings
@@ -2491,5 +2492,67 @@ async def test_a_claude_refusal_is_said_so_and_its_task_stays_open(tmp_path, cla
         await runtime.owner_send(worker, "Report done: on another model.")
         await until(lambda: runtime.tasks.get(made["task_id"])["status"] in {"review", "done"}, 30)
         assert len(lines()) == 2
+    finally:
+        await runtime.stop()
+
+
+async def test_leave_it_out_resumes_claude_from_before_the_refused_message(
+    tmp_path, claude_on_path
+):
+    """0.1.73 (the owner's word on a blocked reply): Leave it out resumes the worker's Claude
+    session at the transcript entry before the first refused message of the run (the parent of
+    that message's entry: --resume-session-at, as 2.1.335 takes it). As 2.1.335, a resume that
+    writes nothing leaves the refused branch in place: that point is kept until a message is
+    written there, across a restart. Its next turn, on the same model, answers."""
+    _, runs = claude_on_path
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(
+            harness, runtime, title="Audit it", agent="claude", instructions="Report done: read it"
+        )
+        worker = made["session_id"]
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        def reports() -> int:
+            return len([m for m in harness.store.messages(worker) if m["kind"] == "report"])
+
+        def settled() -> bool:
+            session = runtime.states.handle(worker)
+            return harness.store.session(worker)["status"] != "working" and not (
+                session and (session.worker.turn or session.worker.starting)
+            )
+
+        await until(lambda: reports() == 1 and settled(), 30)
+        await runtime.owner_send(worker, "Trip the safety classifier.")
+        await until(lambda: lines() and settled(), 30)
+        await runtime.owner_send(worker, "Anything else?")
+        await until(lambda: lines()[-1]["meta"]["blocked"]["count"] == 2 and settled(), 30)
+        transcript = backend_claude.transcript_of(worker)
+        entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+        refused = next(
+            e for e in entries if "Trip the safety classifier" in json.dumps(e.get("message"))
+        )
+
+        assert await runtime.leave_out(worker) == {"left_out": True}
+        left = [m["text"] for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+        assert left == ["Trip the safety classifier.", "Anything else?"]
+        assert harness.store.get(f"resumeat:{worker}") == refused["parentUuid"]
+        assert lines()[-1]["meta"]["blocked"]["resolved"] == "left out"
+
+        await runtime.stop()
+        runtime = (await restarted(harness)).runtime
+        await runtime.owner_send(worker, "Report done: after leaving it out.")
+        await until(lambda: reports() == 2, 30)
+        assert len(lines()) == 2, "answered on the same model: no line"
+        resumed = [
+            argv
+            for argv in map(json.loads, runs.read_text().splitlines())
+            if f"--resume-session-at={refused['parentUuid']}" in argv
+        ]
+        assert resumed, "resumed there"
+        await until(lambda: not harness.store.get(f"resumeat:{worker}"), 30)
     finally:
         await runtime.stop()

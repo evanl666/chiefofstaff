@@ -178,6 +178,7 @@ CODEX_SENDS: dict[str, tuple[str, ...]] = {
     "thread/turns/list": ("threadId", "itemsView", "limit", "sortDirection", "cursor"),
     "thread/name/set": ("threadId", "name"),
     "thread/inject_items": ("threadId", "items"),
+    "thread/revert": ("threadId", "beforeTurnId"),
     "thread/archive": ("threadId",),
     "thread/unsubscribe": ("threadId",),
     "thread/backgroundTerminals/list": ("threadId",),
@@ -3031,6 +3032,24 @@ class CodexSession:
     async def queue_holds(self) -> bool:
         return bool(self.queue)
 
+    async def leave_out(self, point: dict) -> str:
+        """Leave it out (Runtime.leave_out): its thread's history from before the first refused
+        turn, that turn and those after it gone (thread/revert: its history only, its files as
+        they are; Codex keeps its subscription across it). "" once done, else why not (a thread
+        Codex keeps in its legacy form can't: Codex says so)."""
+        turn = str(point.get("turn") or "")
+        if not turn:
+            return "it keeps no turn to go back to"
+        if self.turn or self.starting or self.child_turns or self.left_running:
+            return "it is still working"
+        try:
+            await self.backend.request(
+                "thread/revert", {"threadId": self.session_id, "beforeTurnId": turn}
+            )
+        except CodexError as exc:
+            return str(exc).rstrip(".") or "Codex refused"
+        return ""
+
     # Events, in the order Codex sent them
 
     async def handle_events(self):
@@ -3448,8 +3467,15 @@ class CodexSession:
         if status == "failed" and isinstance(info, str) and info in CODEX_POLICIES:
             # Its provider refused the request for a safety policy (Codex never retries one):
             # no error; nothing of it is given back (it would only be refused again), and it
-            # ends as any other turn.
-            self.emit("agent.blocked", model=self.current_model, ref="", why=CODEX_POLICIES[info])
+            # ends as any other turn. Leave it out reverts its thread to before it.
+            turn_id = str(turn.get("id") or "")
+            self.emit(
+                "agent.blocked",
+                model=self.current_model,
+                ref="",
+                why=CODEX_POLICIES[info],
+                point={"turn": turn_id} if turn_id else None,
+            )
         elif status == "failed":
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
             said = str(error.get("message") or "Codex failed.")

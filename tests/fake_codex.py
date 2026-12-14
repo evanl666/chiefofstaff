@@ -18,7 +18,8 @@ or, for a process already running, a file slow-start there: "<seconds> [<count>]
 A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in that ended (a
 401), signed out from then on. One saying "Trip the cyber policy" fails as a request its provider's
 cyber safeguards refused (codexErrorInfo cyberPolicy, never retried), as does every later turn of
-that thread on the model it was refused on; another model answers.
+that thread on the model it was refused on while it is in the thread's history (thread/revert takes
+it out); another model answers.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -446,6 +447,31 @@ class Server:
         self.dropped.add(params["threadId"])
         self.save()
         return {}
+
+    async def on_thread_revert(self, params):
+        """As Codex: a thread's history from before one of its turns, that turn and all after it
+        gone (its files as they are), refused while a turn of it runs; a model's flag (its
+        policy's refusal) goes with the turns that tripped it."""
+        thread_id = params["threadId"]
+        thread = self.threads.get(thread_id)
+        if thread is None:
+            raise RuntimeError(f"thread not found: {thread_id}")
+        if (task := self.turns.get(thread_id)) and not task.done():
+            raise RuntimeError(f"thread {thread_id} has a turn in progress")
+        turns = thread["turns"]
+        kept = next((i for i, t in enumerate(turns) if t["id"] == params["beforeTurnId"]), None)
+        if kept is None:
+            raise RuntimeError(f"turn {params['beforeTurnId']} not found in thread {thread_id}")
+        thread["turns"] = turns[:kept]
+        if "Trip the cyber policy" not in json.dumps(thread["turns"]):
+            thread.pop("flagged", None)
+        self.save()
+        self.notify("thread/reverted", {"threadId": thread_id})
+        return {
+            "thread": self.view(thread_id),
+            "turnsBackwardsCursor": None,
+            "itemsBackwardsCursor": None,
+        }
 
     async def on_thread_unsubscribe(self, params):
         self.loaded.pop(params["threadId"], None)

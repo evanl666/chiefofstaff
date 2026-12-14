@@ -5715,12 +5715,27 @@ class Runtime:
             "children": [],
             "private_folders": self.private_folders(),
             "on_accounting": lambda kind, data: self.agent_accounting(row["id"], kind, data),
+            **self.resume_options(row),
         }
         if model := chosen.get("model"):
             options["model"] = model
         if effort := chosen.get("effort"):
             options["reasoning_effort"] = effort
         return options
+
+    def resume_options(self, row: dict) -> dict:
+        """Where its conversation goes on from, the owner having left a blocked message out of it
+        (leave_out: Claude's resume at the entry before it), until a message is written there:
+        kept here, for a process opened later (a restart) too."""
+        key = f"resumeat:{row['id']}"
+
+        def kept(at: str):
+            if at:
+                self.store.set(key, at)
+            elif self.store.get(key) is not None:
+                self.store.delete(key)
+
+        return {"resume_at": self.store.get(key) or "", "on_resume_at": kept}
 
     def helper_options(self, row: dict) -> dict:
         """A worker that only reads what it is given and calls its own tools."""
@@ -5789,6 +5804,7 @@ class Runtime:
             "settings_changed": lambda: self.codex_settings(self.store.session(row["id"])),
             # What its turns spend, told whatever became of its handle (agent_accounting).
             "on_accounting": lambda kind, data: self.agent_accounting(row["id"], kind, data),
+            **self.resume_options(row),
         }
         # What the owner added in Settings, as a Copilot worker has it: MCP servers and skills.
         servers = dict(self.store.settings().mcp_servers)

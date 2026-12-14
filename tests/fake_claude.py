@@ -33,7 +33,10 @@ API, as Claude Code's would. A prompt
 saying "Hit the usage limit" (or "rate limit") is refused as for a rate limit (a 429), as 2.1.322
 says it. One saying "Trip the safety classifier" is refused by its model's safety classifier, as
 2.1.335 says it (stop_reason "refusal"); so is every later turn on that model while that message is
-in its conversation, as Anthropic says of its models; another model answers.
+in its conversation, as Anthropic says of its models; another model answers. Resumed with
+--resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
+message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
+changes nothing). A message it is given is its transcript's entry under that message's own uuid.
 
 `auth login [--claudeai|--console]` signs in as 2.1.322 says it (the page's URL, then "Login
 successful."), kept in its configuration folder (fake-auth.json, fake-signed-out: over SIGNED_OUT;
@@ -254,6 +257,8 @@ class Fake:
             },
         )
         self.state = self.load() if flags.get("resume") else self.fresh()
+        # Where its conversation goes on from, once a message is written there (rewound).
+        self.resume_at = str(flags.get("resume-session-at") or "")
         self.announce()
         self.prompts: asyncio.Queue = asyncio.Queue()
         self.steering: list[dict] = []
@@ -332,9 +337,13 @@ class Fake:
                 parent = entry["uuid"]
             written(folder / f"{self.session_id}.jsonl", "\n".join(lines) + "\n")
 
-    def record(self, kind: str, content):
+    def record(self, kind: str, content, uid: str | None = None):
         self.state["transcript"].append(
-            {"type": kind, "uuid": str(uuid.uuid4()), "message": {"role": kind, "content": content}}
+            {
+                "type": kind,
+                "uuid": uid or str(uuid.uuid4()),
+                "message": {"role": kind, "content": content},
+            }
         )
         if os.environ.get("FAKE_CLAUDE_SAVES_LATE"):
             self.save()  # (As Claude: each message written as it comes.)
@@ -676,8 +685,13 @@ class Fake:
                     "session_id": self.session_id,
                 }
             )
-        self.record("user", entry["content"])
+        self.rewound()
+        self.record("user", entry["content"], entry.get("uuid"))
         conversation = self.state.setdefault("messages", [])
+        # Where each message of its transcript begins its conversation (for a resume at an entry).
+        self.state.setdefault("prompts", {})[self.state["transcript"][-1]["uuid"]] = len(
+            conversation
+        )
         conversation.append({"role": "user", "content": entry["content"]})
         await self.chief_ready()
         if limit := os.environ.get("FAKE_CLAUDE_LIMIT"):
@@ -833,6 +847,24 @@ class Fake:
                     }
                 )
 
+    def rewound(self):
+        """Resumed at an entry (--resume-session-at): from it, as a message is written there;
+        what came after it, out of its transcript and conversation."""
+        at, self.resume_at = self.resume_at, ""
+        transcript = self.state["transcript"]
+        kept = next((index for index, entry in enumerate(transcript) if entry["uuid"] == at), None)
+        if kept is None:
+            return
+        dropped = [entry["uuid"] for entry in transcript[kept + 1 :]]
+        prompts = self.state.setdefault("prompts", {})
+        cut = min((prompts[uid] for uid in dropped if uid in prompts), default=None)
+        self.state["transcript"] = transcript[: kept + 1]
+        if cut is not None:
+            self.state["messages"] = self.state.get("messages", [])[:cut]
+        for uid in dropped:
+            prompts.pop(uid, None)
+        note("FAKE_CLAUDE_REWOUND", {"at": at, "dropped": len(dropped)})
+
     def refuses(self, conversation: list[dict]) -> bool:
         """Its model's safety classifier refuses this turn: a message of its conversation says
         "Trip the safety classifier", and it runs on the model that first refused it."""
@@ -960,7 +992,7 @@ class Fake:
                         "session_id": self.session_id,
                     }
                 )
-            self.record("user", entry["content"])
+            self.record("user", entry["content"], entry.get("uuid"))
             notes.append(text)
             if found := re.search(r"reply with just: (\w+)", text, re.IGNORECASE):
                 self.final = {"type": "text", "text": found.group(1)}
