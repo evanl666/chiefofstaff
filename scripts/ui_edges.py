@@ -5325,7 +5325,7 @@ async def round_qa8_approvals(runtime, browser, failures: list[str]):
     row = page.locator("#needs .card.task", has_text="QA8 summarize the logs")
     await row.locator(":scope > .head .title").click()
     await expect(row.locator(".report .settles")).to_have_text(
-        "A report with no code or PR: accepted for you a few minutes after you've read it.",
+        "A report with no code or PR: accepted for you a few minutes after you're done reading it.",
         timeout=20000,
     )
     handled = page.locator("#needs details.handled")
@@ -19314,7 +19314,8 @@ async def round_fresh_card(runtime, browser, failures: list[str]):
     """0.1.64's final gate, round_qa8_approvals on a loaded machine: an Undo's two task events
     drawn one by one (the result to accept, then that it is the owner's to accept, the same
     update time): its card, made from the first and kept as the second came, opened as the
-    first ("accepted for you a few minutes after you've read it"), until the page was reloaded.
+    first ("accepted for you a few minutes after you're done reading it"), until the page was
+    reloaded.
     A card kept opens as its task is now."""
     task = await fresh_accepted(runtime, "Fresh compare the caches")
     context, page, errors = await fresh_home(browser)

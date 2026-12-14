@@ -20,6 +20,7 @@ import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
 import { leaveTeamPage, teamComposer } from "./teampage.js";
 import { bare, boxOf, editBox, imagesOfSend, lookUp, renderItems, reread, retryUnsaved, seen, showItemsWith, unsaved } from "./box.js";
 import { WATCH_TEMPLATES } from "./watchtemplates.js";
+import { lookAgain } from "./viewing.js";
 // A chat loads a page of its messages at a time: its latest, then earlier ones when asked.
 export const PAGE = 400;
 // The chat shown: its first message loaded, and how many come before it (null: not known).
@@ -618,6 +619,7 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   if (state.selected !== sessionId) return;
   if (task) await showTaskInTimeline(task);
   followAnchor();
+  lookAgain();
   if (viewed && byId(viewed)?.unread) markRead(viewed);
   if (!$("#composer").hidden) $("#composer-input").focus();
 }

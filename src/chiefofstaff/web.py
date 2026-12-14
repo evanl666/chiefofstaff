@@ -54,6 +54,7 @@ from .models import (
     SkillUpload,
     SlackToken,
     TaskNote,
+    TasksViewing,
     TeamNudge,
     TeamSeen,
     TeamTell,
@@ -939,6 +940,12 @@ def create_app(
     @app.post("/api/tasks/{task_id}/read")
     async def read_task(task_id: str):
         return runtime.task_actions.mark_read(task_id)
+
+    @app.post("/api/tasks/viewing")
+    async def tasks_viewing(payload: TasksViewing):
+        """The results this page has open in front of the owner now (none accepted for them
+        meanwhile): said again every `every` seconds while they are."""
+        return runtime.task_actions.viewing(payload.ids)
 
     @app.post("/api/tasks/{task_id}/news-seen")
     async def task_news_seen(task_id: str):

@@ -84,9 +84,26 @@ CHECK_BACK_RETRY_MINUTES = 5
 # Seconds past a limit's reset that a task asked to go on then does (go_on_at).
 GO_ON_MARGIN = 5
 # A report only (TaskActions.informational, E123) is accepted for the owner this long after they
-# opened it, or this long after it finished when they never did.
+# last had it open (never while it is in front of them), or this long after it finished when they
+# never opened it.
 READ_SETTLE_MINUTES = float(os.environ.get("CHIEFOFSTAFF_READ_SETTLE_MINUTES", "10"))
 REPORT_SETTLE_HOURS = 24
+# Results the page may say are open at once (TaskActions.viewing).
+VIEWING_MAX = 200
+
+
+def open_every() -> float:
+    """How often (seconds) a page says which results are open in front of the owner: a few times
+    within READ_SETTLE_MINUTES, at most every 30 s."""
+    return max(1.0, min(30.0, READ_SETTLE_MINUTES * 60 / 4))
+
+
+def settle_quiet() -> float:
+    """Seconds after a start, or a wake from sleep, in which nothing is accepted for the owner:
+    what was open in a page while Chief of Staff was off or asleep is said again first."""
+    return 3 * open_every() + 5
+
+
 # Reads of a followed thread failed in a row before it shows as failing.
 FAILING_READS = 3
 
@@ -4343,6 +4360,7 @@ class TaskActions:
 
     def news_seen(self, task_id: str) -> dict:
         self.store.delete(f"news:{task_id}")
+        self.store.set(f"viewed:{task_id}", now())  # Seen on its card, now (settle_reports).
         task = self.tasks.get(task_id)
         self.publish(task)
         return task
@@ -4369,20 +4387,28 @@ class TaskActions:
 
     def settle_reports(self, moment: datetime | None = None) -> list[str]:
         """A report only (informational: no code, no PR, nothing failing) is accepted for the
-        owner once they read it (READ_SETTLE_MINUTES after they opened it as it is now: not
-        under their eyes), or a day after it finished unread (E123); each is under Handled for
-        you, with Undo. A read mark of an earlier result (one it had before it came back for
-        review, or was amended) is no read of this one (read_at). A result with code or a PR
-        keeps its Accept. Every minute and at each start, for results of before too. The ids
-        accepted."""
+        owner once they read it and are done reading it (READ_SETTLE_MINUTES after they last had
+        it open: never while it is in front of them, see viewing), or a day after it finished
+        unread (E123); each is under Handled for you, with Undo. A read mark of an earlier
+        result (one it had before it came back for review, or was amended) is no read of this
+        one (read_at). A result with code or a PR keeps its Accept. Every minute, for results
+        of before too; none in the first moments after a start or a wake (settle_quiet), while
+        the pages say again what they have open. The ids accepted."""
         moment = moment or datetime.now(UTC)
         read_by = (moment - timedelta(minutes=READ_SETTLE_MINUTES)).isoformat()
         old_by = (moment - timedelta(hours=REPORT_SETTLE_HOURS)).isoformat()
         helpers = self.runtime.helper_ids()
         accepted = []
-        for task in self.store.all("SELECT * FROM tasks WHERE status='review'"):
+        quiet = moment.timestamp() < self.runtime.awake_since + settle_quiet()
+        for task in [] if quiet else self.store.all("SELECT * FROM tasks WHERE status='review'"):
             ended = self.finished_at(task)
             read = self.read_at(task)
+            looked = max(
+                self.store.get(f"read:{task['id']}") or "",
+                self.store.get(f"viewed:{task['id']}") or "",
+            )
+            if looked > read_by:
+                continue  # Open in front of the owner, or so a moment ago.
             if read and read <= read_by:
                 why = "after you read it"
             elif ended <= old_by:
@@ -6087,12 +6113,33 @@ class TaskActions:
 
     def mark_read(self, task_id: str) -> dict:
         """The owner read its result (opened its report): as it stands now, also when a read
-        mark of an earlier result was left on it (read_at)."""
+        mark of an earlier result was left on it (read_at). Open in front of them now (see
+        viewing)."""
         task = self.tasks.get(task_id)
+        stamp = now()
+        self.store.set(f"viewed:{task_id}", stamp)
         if not self.read_at(task):
-            self.store.set(f"read:{task_id}", now())
+            self.store.set(f"read:{task_id}", stamp)
             self.publish(task)
         return self.view(task)
+
+    def viewing(self, ids: list[str]) -> dict:
+        """The page has these results open in front of the owner now (on Home, a row unfolded or
+        its report shown; its report in a chat in sight; in a tab they can see), and says so
+        every open_every() seconds while it does, and once more as one closes. None is accepted
+        for them until READ_SETTLE_MINUTES after it last was (settle_reports): a tab hidden,
+        closed or asleep says nothing more, and so is done reading. Kept in the store, as a
+        restart finds it. One read before it came back for review is read as it is now; one
+        never opened stays unread (its New goes only once they open it)."""
+        stamp = now()
+        for task_id in dict.fromkeys(ids[:VIEWING_MAX]):
+            task = self.tasks.find(task_id)
+            if not task or task["status"] != "review":
+                continue
+            self.store.set(f"viewed:{task_id}", stamp)
+            if self.store.get(f"read:{task_id}") and not self.read_at(task):
+                self.store.set(f"read:{task_id}", stamp)
+        return {"every": open_every()}
 
     def declare_artifacts(self, task_id: str, items: list[dict]) -> list[dict]:
         """Its worker says what the task made or runs and where each stands: kept by link (or

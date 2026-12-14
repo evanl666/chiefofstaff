@@ -18,6 +18,7 @@ import { confirmSave, linkAlone, noteLink, offlineCandidate, openLink, showOpene
 import { isTeamView } from "./team.js";
 import { teamPlan, tellTeam, toldTeam } from "./teampage.js";
 import { boxOf, cutOff, holdImages, lookUp, newId, recordSend, renderItems, settleSend, start as startSends, takeBox } from "./box.js";
+import { watchViewing } from "./viewing.js";
 // Whether Other Copilot sessions are unfolded (kept with the setting on).
 const FOLD = "cos.section.external";
 function bindUi() {
@@ -387,6 +388,7 @@ async function boot() {
   bindConversationWidth();
   closeOnBackdrop();
   connectEvents();
+  watchViewing();
   watchFocus();
   loadModels();
   refreshUsageLink();

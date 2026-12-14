@@ -164,7 +164,8 @@ def opened(harness, task_id: str, minutes: float):
     """The owner opened its report `minutes` ago (it came a minute before), and has not had it
     open since."""
     came(harness, task_id, minutes + 1)
-    harness.store.set(f"read:{task_id}", ago(minutes=minutes))
+    for mark in ("read", "viewed"):
+        harness.store.set(f"{mark}:{task_id}", ago(minutes=minutes))
 
 
 async def followed_up(runtime, harness, worker, task, minutes):
@@ -288,6 +289,80 @@ async def test_news_on_a_report_waits_to_be_seen_before_it_is_accepted_for_the_o
     assert shown["report_only"] and shown["read"]
     assert runtime.task_actions.settle_reports(later(minutes=1)) == [], "its Update not seen yet"
     runtime.task_actions.mark_read(task["id"])
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+async def test_a_report_open_in_front_of_the_owner_waits_until_they_leave_it(harness):
+    """Owner data (tcda24c0): opened at 07:54:06, accepted for them at 08:04:11, ten minutes
+    after it was first opened, whether or not they were still reading it. The page says it is
+    still open (its read said again) as long as it is in sight: accepted ten minutes after it
+    last was."""
+    runtime = await harness.connect()
+    _, task = await reported(runtime, harness.router_id, "Compare vector databases")
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=15)
+    runtime.task_actions.mark_read(task["id"])  # Still open, now.
+    assert runtime.task_actions.settle_reports() == [], "not while the owner reads it"
+    assert runtime.task_actions.settle_reports(later(minutes=9)) == []
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+async def test_a_report_open_in_a_page_waits_until_the_owner_leaves_it(harness):
+    """The page says which results are open in front of the owner (Home's row unfolded, its
+    report in a chat in sight, in a visible tab), every few seconds while they are: none is
+    accepted for them meanwhile, nor in the ten minutes after the page last said so (a tab
+    closed or hidden says nothing more). One read before it came back for review is read as it
+    is now; one never opened stays New."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    _, read = await reported(runtime, harness.router_id, "Compare vector databases")
+    _, unread = await reported(runtime, harness.router_id, "Summarize the outage")
+    actions.mark_read(read["id"])
+    opened(harness, read["id"], minutes=30)
+    came(harness, unread["id"], minutes=25 * 60)  # A day old, never opened.
+    assert actions.viewing([read["id"], unread["id"], "tnope"]) == {"every": 30.0}
+    assert actions.settle_reports() == [], "open: neither, not even a day on"
+    assert actions.settle_reports(later(minutes=9)) == []
+    assert not actions.view(runtime.tasks.get(unread["id"]))["read"], "still New"
+    assert set(actions.settle_reports(later(minutes=11))) == {read["id"], unread["id"]}
+    reasons = {entry["ref"]: entry["text"] for entry in handled(runtime, "accepted")}
+    assert "after you read it" in reasons[read["id"]]
+    assert "a day after it finished" in reasons[unread["id"]]
+
+    # Back for review after a follow-up while the owner had it open: read as it is now.
+    worker, task = await reported(runtime, harness.router_id, "Keel v0.1", RESULT)
+    actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=59)
+    await followed_up(runtime, harness, worker, task, minutes=58)
+    await call_tool(runtime, "report", worker, status="done", summary=RESULT)
+    await settle(runtime)
+    assert not actions.read_at(runtime.tasks.get(task["id"]))
+    actions.viewing([task["id"]])
+    assert actions.read_at(runtime.tasks.get(task["id"]))
+    assert actions.settle_reports(later(minutes=9)) == []
+    assert actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+@pytest.mark.parametrize("how", ["started", "woke"])
+async def test_nothing_is_accepted_until_the_pages_say_again_what_they_have_open(harness, how):
+    """Started again, or awake after the computer slept (its periodic round an hour late),
+    Chief of Staff has heard nothing of the pages meanwhile: a report open in front of the owner
+    all along would be accepted for them at once. It waits until they have said it again
+    (settle_quiet)."""
+    runtime = await harness.connect()
+    _, task = await reported(runtime, harness.router_id, "Compare vector databases")
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=30)
+    runtime.slept(60, 61)
+    assert runtime.awake_since == 0.0, "a round a second late is no sleep"
+    if how == "started":
+        runtime.awake_since = datetime.now(UTC).timestamp()
+    else:
+        runtime.slept(60, 3600)
+    assert runtime.task_actions.settle_reports() == []
+    assert runtime.task_actions.settle_reports(later(seconds=90)) == []
+    runtime.task_actions.viewing([task["id"]])  # Still open: said again.
+    assert runtime.task_actions.settle_reports(later(minutes=9)) == []
     assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
 
 

@@ -369,6 +369,8 @@ TASKS_SHOWN_HOURS = 72
 OPEN_WORK = frozenset({"running", "waiting"})
 # The same message again within this long is not shown twice.
 REPEAT_SECONDS = 60
+# Seconds the periodic round may come late before the machine is taken to have slept meanwhile.
+WOKE_AFTER = 30
 # Another agent's sandbox, until its version's check showed it holding (agent_refused).
 SANDBOX_UNPROVEN = "its sandbox has not passed Chief of Staff's checks yet"
 GITHUB_HOSTS = (
@@ -908,6 +910,9 @@ class Runtime:
         self.updater: asyncio.Task | None = None
         self.restarter: Callable[[updates.Launch], None] | None = None
         self.started_at: float | None = None
+        # When it last started or woke from sleep (epoch seconds): the pages say again which
+        # reports they have open before any is accepted for the owner (settle_quiet).
+        self.awake_since = 0.0
         # Watches that Copilot's CLI still runs; reconnects after it stopped by itself, or once
         # the Router is no longer open in a terminal.
         self.process_job: asyncio.Task | None = None
@@ -1204,6 +1209,7 @@ class Runtime:
         self.loop = asyncio.get_running_loop()
         self.bus.bind(self.loop)
         self.started_at = time.time()
+        self.awake_since = self.started_at
         self.alive()  # Before its commands of before are ended (end_commands, at connect).
         self.alive_job = asyncio.create_task(self.keep_alive())
         if not getattr(self, "demo", False) and os.environ.get("CHIEFOFSTAFF_UPDATE_CHECK") != "0":
@@ -13513,7 +13519,9 @@ class Runtime:
 
     async def watch_loop(self):
         while True:
+            before = time.time()
             await asyncio.sleep(self.watch.interval)
+            self.slept(self.watch.interval, time.time() - before)
             jobs = (
                 self.watchdog.check,
                 self.task_actions.refresh_open_prs,
@@ -13550,6 +13558,14 @@ class Runtime:
                     await job()
                 except Exception:
                     logger.exception("Periodic %s failed", job.__name__)
+
+    def slept(self, asked: float, took: float):
+        """The periodic round asked to wait `asked` seconds and took `took` (wall clock): far
+        longer, the computer slept meanwhile (or it was held up). What the pages had open then,
+        none could say: nothing is accepted for the owner until they have said it again
+        (settle_quiet)."""
+        if took > asked + WOKE_AFTER:
+            self.awake_since = time.time()
 
     async def digest_once(self, moment: float | None = None) -> str | None:
         """Once a day at the configured time: one update with what happened and what waits."""

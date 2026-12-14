@@ -996,6 +996,12 @@ class TaskNote(StrictModel):
     text: str = Field(default="", max_length=MAX_OWNER_TEXT)
 
 
+class TasksViewing(StrictModel):
+    """The results a page has open in front of the owner now (TaskActions.viewing)."""
+
+    ids: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=200)
+
+
 class TeamNudge(StrictModel):
     question_id: str = Field(max_length=40)
 

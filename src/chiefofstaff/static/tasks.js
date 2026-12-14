@@ -14,6 +14,7 @@ import { showChanges } from "./diff.js";
 import { keptButton, keptLine, keptMenu, keptSays } from "./prepared.js";
 import { openShare } from "./share.js";
 import { showRecord } from "./autopilot.js";
+import { lookAgain } from "./viewing.js";
 // Chief of Staff's own helpers (learning how the owner works, checks, the profile): their
 // results come as cards to approve; the work itself is not the owner's.
 const HELPER_TITLES = new Set(["Learn how you work", "Learn checks from mistakes", "Distill owner profile"]);
@@ -311,11 +312,13 @@ function createsPr(task) {
 // `seen`: the owner opened it (it is read now).
 const openReports = new Set();
 export function expandTask(node, open = !node.classList.contains("expanded"), seen = false) {
+  const changed = node.classList.contains("expanded") !== open;
   node.classList.toggle("expanded", open);
   const toggle = node.querySelector(".expand");
   if (toggle) toggle.textContent = open ? "Hide report" : "Show report";
   if (node.dataset.task) openReports[open ? "add" : "delete"](node.dataset.task);
   if (open && seen) readTask(node.dataset.task);
+  if (changed) lookAgain();
 }
 // A row shows its whole card in place (its title whole), and stays so while redrawn.
 const unfolded = new Set();
@@ -328,6 +331,7 @@ export function unfoldTask(node, open = !node.classList.contains("unfolded"), se
   node.querySelector(":scope > .head .title")?.setAttribute("aria-expanded", String(open));
   if (node.dataset.task) unfolded[open ? "add" : "delete"](node.dataset.task);
   if (open && seen) readTask(node.dataset.task);
+  if (changed) lookAgain();
 }
 // A result the owner opened is read: its "New" goes. Said at each opening (one at a time): the
 // server keeps a read for the result as it is then, and one of an earlier result (or of this one
@@ -1583,8 +1587,9 @@ function report(task) {
   const restated = before?.criteria?.length
     ? el("div", { class: "criteria-before", "data-tip": `Earlier, not checked:\n${before.criteria.map((text) => `• ${text}`).join("\n")}` }, `Done when rewritten by its worker after ${before.why === "changes" ? "your changes" : "more was asked"} · ${before.criteria.length} earlier ${before.criteria.length === 1 ? "criterion" : "criteria"} not checked`)
     : null;
-  // A report only (no code, no PR, nothing failing): read, it is accepted for the owner (E123).
-  const settles = task.report_only ? el("div", { class: "settles", text: "A report with no code or PR: accepted for you a few minutes after you've read it." }) : null;
+  // A report only (no code, no PR, nothing failing): read, it is accepted for the owner some
+  // minutes after they last had it open (E123; viewing.js tells the server while it is).
+  const settles = task.report_only ? el("div", { class: "settles", text: "A report with no code or PR: accepted for you a few minutes after you're done reading it." }) : null;
   // A long one reads in a box of its own, Accept under it (as long text folds elsewhere), where it
   // was read while the card is drawn again.
   const body = text ? el("div", { class: "body markdown", html: markdown(text) }) : null;

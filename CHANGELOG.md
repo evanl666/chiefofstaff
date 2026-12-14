@@ -67,12 +67,17 @@
   the Router, Slack, the Watchdog and the helpers, from 0.05 credits; past four, the first three
   and *and N more*. A click on a line, or Enter, closes Usage and opens its chat, a closed
   worker's too, as a task's line does (the Router's is Home). A task's line opens by key too.
-- **A newer result waits for you to open it.** A report Chief of Staff accepts for you once
-  you've read it (one with no code or PR) was accepted within a minute of a newer result of a
-  task you had read before, unopened: after a follow-up (its work said again, or split off as a
+- **A report waits while you read it.** A report Chief of Staff accepts for you once you've
+  read it (one with no code or PR) moved to Recently finished ten minutes after you opened it,
+  even while you were still reading, and a newer result of a task you had read before was
+  accepted within a minute, unopened: after a follow-up (its work said again, or split off as a
   task of its own), news on it (*Update*), its worker's fuller answer added to it, or *Split*
-  putting its earlier result back. A read now counts only for the result as it was when you
-  opened it: a result back for review waits for you to open it again, or a day. *New* shows as
+  putting its earlier result back. Now it's accepted ten minutes after you last had it open
+  (unfolded on Home, its report shown, or in its worker's chat, in a tab you can see), never
+  while it is, and a read counts only for the result as it was when you opened it: one back for
+  review waits for you to open it again, or a day. A tab you hide or close, or a computer
+  asleep, isn't reading; after a restart or a sleep nothing is accepted until your pages have
+  said again what they have open. *New*, the day rule, *Undo* and *Handled for you* are as
   before.
 
 ## 0.1.72 (2026-12-12)

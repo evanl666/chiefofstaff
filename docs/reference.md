@@ -121,10 +121,12 @@ tasks. Hover anything for more (its id, worker, credits).
   report is a new result to accept); questions (why it asks, its choices as buttons, what it does
   next); tasks stopped, failed or blocked; news on finished work (*Update*); a PR of yours to fix
   (*CI failing*, *changes requested*, *merge conflicts*). A report that changed no code, opened no
-  PR and has nothing failing is accepted for you a few minutes after you read it, or a day after
-  it finished, and listed under *Handled for you* with *Undo*. A read counts for the result as it
-  was when you opened it: one back for review after a follow-up, amended, or with news since
-  waits for you to open it again. Nothing else is accepted for you:
+  PR and has nothing failing is accepted for you ten minutes after you last had it open, or a day
+  after it finished, and listed under *Handled for you* with *Undo*; never while it is open in
+  front of you (unfolded on Home, its report shown, or in its worker's chat, in a tab you can
+  see: the page says so every half minute). A read counts for the result as it was when you
+  opened it: one back for review after a follow-up, amended, or with news since waits for you to
+  open it again. Nothing else is accepted for you:
   not by time, by its worker moving on, nor by its PR being merged. Your own *Accept* can be taken
   back too: *Undo* on its toast, or *Reopen* in the done card's **⋯** (not once a task that
   waited for its acceptance has started on it). Taken back, it no longer counts for the task's
@@ -981,8 +983,9 @@ approved for you nor with others.
 what Chief of Staff did instead of asking, newest first, with *Undo* where it still means
 something:
 
-- a report with no code, no PR and nothing failing, accepted a few minutes after you read it, or a
-  day after it finished (*Undo* puts it back for good);
+- a report with no code, no PR and nothing failing, accepted ten minutes after you last had it
+  open (never while you do; a hidden or closed tab, or a computer asleep, isn't reading), or a day
+  after it finished (*Undo* puts it back for good);
 - a changed decision every affected worker said changes nothing for, closed;
 - a habit your own words backed three times or more, kept (*Undo* drops it; once you undid more
   than one in five, they wait on *Your OK* again);
@@ -2923,6 +2926,7 @@ Most settings are in the UI. Environment variables for tuning and tests:
 | `CHIEFOFSTAFF_ROUTER_CONTEXT` | `150000` | Router context (tokens) at which a fresh Router takes over |
 | `CHIEFOFSTAFF_QUESTION_TTL` | `7200` | Seconds before an unanswered question between sessions expires |
 | `CHIEFOFSTAFF_REQUEST_TIMEOUT` | `3600` | Seconds a session waits on a card for you (a worker's question then stays under *Needs you*) |
+| `CHIEFOFSTAFF_READ_SETTLE_MINUTES` | `10` | Minutes after you last had a report only open before it is accepted for you |
 | `CHIEFOFSTAFF_WATCHDOG_INTERVAL`, `_STALL`, `_LONG`, `_COOLDOWN` | `60`, `900`, `2700`, `600` | Watchdog timing (seconds) |
 | `CHIEFOFSTAFF_MIN_FREE_MEMORY` | `10` | New worker turns wait while less memory than this (percent) is free; `0` turns it off |
 | `CHIEFOFSTAFF_RELEASE_IDLE_MINUTES` | `10` | A quiet worker lets go of its Copilot session after this long |
