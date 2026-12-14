@@ -26,6 +26,7 @@ export const MARKERS = {
   stalled: "No progress",
   "check-failed": "Check-back failed",
   settings: "Settings changed",
+  "reply-blocked": "Reply blocked",
   following: "Following up",
   terminal: "In a terminal",
   background: "Background process",
@@ -284,6 +285,9 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
   // Its worker waits for the owner's word on its folder's settings (bug E98): nothing of it
   // runs, news for it waits too, until they say to use them.
   if (task.attention === "settings") return at("needs", "settings", task.attention_why || "Its folder's settings changed: it waits for your word");
+  // Its worker's last turn on it was blocked by its model's provider (blocked.py): the owner's
+  // to decide (Switch model, Leave it out) until that is settled or a turn of it answers.
+  if (task.attention === "reply-blocked") return at("needs", "reply-blocked", task.attention_why || "Its model blocked its reply");
   // Its token limit stopped it (another agent's worker): what it spent is unknown, or its limit used.
   // Its agent's limit paused it: when that resets first, for the owner to have it go on then
   // (it waits under Monitoring for that) or to continue it on another agent.

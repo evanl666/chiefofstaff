@@ -2594,6 +2594,18 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .delivery > .sep { flex: none; white-space: pre; }
 .delivery > button.link { flex: none; min-height: 0; padding: 0; font-size: inherit; line-height: inherit; color: var(--accent); }
 .delivery > button.link:hover { text-decoration: underline; }
+/* A message the owner left out of its session's conversation (Leave it out on a blocked reply). */
+.msg.owner > .left-out, .card.router > .left-out { margin-top: 2px; font-size: var(--small); color: var(--muted); font-style: italic; }
+.msg.owner > .left-out { text-align: right; }
+/* A blocked reply's line (blocked.py): its actions in a row; under it, what its Router holds or
+   why its agent could not leave it out; asked to Leave it out, its question in full. */
+.event .blocked-actions { display: contents; }
+.event.blocked-line.asking .what { white-space: normal; color: var(--text); }
+.line.notice.blocked.asking span { color: var(--text); }
+.blocked-says .blocked-note { font-size: var(--small); color: var(--amber); }
+.blocked-says.home .blocked-note { margin: -6px 0 4px 24px; }
+.blocked-says:not(.home) .blocked-note { text-align: center; margin: -2px 0 4px; }
+.leave-ask { font-size: var(--small); color: var(--text); }
 /* Its question: what it asks, why, the answers it offers, what it does then. */
 .card .asked { display: grid; gap: 4px; margin: 4px 0 0 16px; min-width: 0; font-size: var(--small); color: var(--soft); }
 .card.question-card .asked { margin-left: 0; }

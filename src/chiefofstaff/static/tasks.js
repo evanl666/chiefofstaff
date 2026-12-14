@@ -7,7 +7,7 @@ import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, t
 import { openFile } from "./files.js";
 import { byId, closedWorkers, DELIVERY_WORDS, forkOrigin, keepOverRead, latestDelivery, loadState, ownerQuestions, pendingDrafts, sessions, state, tasks } from "./state.js";
 import { renderSidebar } from "./sidebar.js";
-import { continueWith, refreshChips, select } from "./session.js";
+import { continueWith, leaveOutFrom, refreshChips, select, switchModelOf } from "./session.js";
 import { focusDraft, focusQuestion, scheduleHome } from "./inbox.js";
 import { agentName, agentsOn, markOf, ready, statusOf } from "./agentpick.js";
 import { showChanges } from "./diff.js";
@@ -768,7 +768,18 @@ function taskCard(task, phase = phaseOf(task)) {
     let main = null;
     let shown = [];
     let more = [];
-    if (phase.marker === "settings") {
+    if (phase.marker === "reply-blocked") {
+      // Its worker's last turn on it was blocked by its model's provider (blocked.py), its line
+      // the reason: another model for its chat (its ⋯), or its agent takes that exchange out of
+      // its conversation (asked once here), the owner's message kept in its chat.
+      main = el("button", { type: "button", text: "Switch model", "data-tip": "Its chat's model choice, from its next message", onclick: () => switchModelOf(task.session_id) });
+      shown = [quiet("Leave it out", () => {
+        actions.dataset.editing = "1";
+        leaveOutFrom(actions, task.session_id, task.blocked_name, showActions);
+        place();
+      }, "Its agent takes that exchange out of its conversation; your message stays in its chat")];
+      more = [worker, named, cancel];
+    } else if (phase.marker === "settings") {
       // Its worker waits for the owner's word on its folder's settings (bug E98): the same
       // word as its timeline's line, here; what changed is said there.
       main = task.settings ? el("button", { type: "button", text: "Use these settings", "data-tip": task.settings.changes || "", onclick: useSettings }) : null;
@@ -1391,7 +1402,7 @@ export function rowWhy(task, worker, phase) {
     // changes requested or failing CI, news on it since.
     const words = phase.marker === "question" ? "" : phase.why;
     const flagged = phase.marker === "review" && Boolean(phase.why) && !phase.why.startsWith("News: ");
-    return { text: words, help: "", warn: flagged || ["failed", "blocked", "stalled", "check-failed", ...PR_TO_FIX].includes(phase.marker) };
+    return { text: words, help: "", warn: flagged || ["failed", "blocked", "stalled", "check-failed", "reply-blocked", ...PR_TO_FIX].includes(phase.marker) };
   }
   return { text: phase.marker === "background" ? "" : phase.why, help: "" };
 }

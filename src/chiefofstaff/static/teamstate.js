@@ -23,6 +23,7 @@ const NEEDS_WORDS = {
   blocked: (name) => `${name} is blocked`,
   stalled: (name) => `${name} made no progress`,
   settings: (name) => `${name}'s settings changed`,
+  "reply-blocked": (name) => `${name}'s reply was blocked`,
   "check-failed": (name) => `${name} couldn't check back`,
   "runs-unknown": (name) => `${name}'s runs`,
   "pr-changes": (name) => `${name}'s PR`,
@@ -207,7 +208,7 @@ export function ago(at, now = Date.now()) {
 // What a need asks of the owner: an answer (its part stopped on it), a part stuck (failed,
 // stopped), a result to review, or something to look at (news, its PR, its runs).
 const ASKS = new Set(["", "question", "waiting", "settings"]);
-const STUCK = new Set(["failed", "stopped", "blocked", "stalled", "check-failed", "kept-paused", "kept-stopped"]);
+const STUCK = new Set(["failed", "stopped", "blocked", "stalled", "check-failed", "reply-blocked", "kept-paused", "kept-stopped"]);
 export function needKind(marker = "") {
   if (marker === "review") return "review";
   if (STUCK.has(marker)) return "stuck";

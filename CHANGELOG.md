@@ -117,7 +117,13 @@
   Watchdog leaves it to you, and the Router is told nothing. A helper agent's blocked reply never
   becomes its worker's answer. The same goes for Claude's refusals and for Codex's requests
   refused for a safety policy, which before failed the worker and its task with the raw error.
-  Other errors (limits, sign-in, the network) are handled as before.
+  Other errors (limits, sign-in, the network) are handled as before. The line also offers *Leave
+  it out*: once you confirm, that agent takes the blocked exchange out of its conversation and
+  the same model can go on; your message stays in the chat, marked *Left out*. Where an agent
+  can't, the line says why. Such a worker waits under Needs you until you switch its model,
+  leave it out, or it answers. After two blocked Router replies in a row, updates wait
+  ("Holding 4 updates until you switch model or write"); your own messages always go, and the
+  held ones follow in order.
 
 ## 0.1.72 (2026-12-12)
 

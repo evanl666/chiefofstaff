@@ -1346,8 +1346,11 @@ function renderOne(original) {
     case "assistant":
       if (meta.internal) return el("div", { class: "line note", text: message.text, title: clock(time) });
       return el("div", { class: "msg agent markdown", html: markdown(message.text), title: clock(time) });
-    case "router":
-      return card({ label: "From the Router", body: message.text, className: "router", time });
+    case "router": {
+      const node = card({ label: "From the Router", body: message.text, className: "router", time });
+      if (meta.left_out) node.append(leftOut());
+      return node;
+    }
     case "ask":
       return card({ label: `Asked ${meta.title}`, body: message.text, className: "ask", time, open: () => select(meta.target) });
     case "tell":
@@ -1449,32 +1452,110 @@ function renderOne(original) {
   }
 }
 // A reply its model's provider blocked (a content filter, a safety refusal: blocked.py), in one
-// line: Copy ref copies the reference that provider's support asks for, and Switch model opens
-// this chat's model choice (its ⋯), from its next message. A helper agent's only says it.
+// line: Copy ref copies the reference that provider's support asks for. While it stands, the
+// owner decides: Switch model opens this chat's model choice (its ⋯), from its next message, and
+// Leave it out (asked once, in a sentence) has its agent take that exchange out of its
+// conversation, their message kept here, marked so. Under it, what its Router holds meanwhile,
+// or why its agent could not leave it out. Settled (another model, left out, a turn that
+// answered), it keeps no action; a helper agent's only says it.
 function blockedLine(message, time, home = false) {
   const said = message.meta.blocked;
   const session = byId(message.session_id);
+  const open = !said.helper && !said.resolved && session && !session.closed_at && !session.elsewhere;
+  const button = (text, act, tip = "") => el("button", { type: "button", class: "link", text, title: tip || undefined, onclick: (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    act();
+  } });
   const copy = said.ref
-    ? el("button", { type: "button", class: "link", text: "Copy ref", title: said.ref, onclick: (event) => {
-      event.stopPropagation();
-      navigator.clipboard.writeText(said.ref).then(() => toast("Reference copied."), (error) => toast(error.message, "error"));
-    } })
+    ? button("Copy ref", () => navigator.clipboard.writeText(said.ref).then(() => toast("Reference copied."), (error) => toast(error.message, "error")), said.ref)
     : null;
-  const switchable = !said.helper && session && !session.closed_at && !session.elsewhere;
-  const tip = `${message.text}\nNothing was taken from that reply. Rephrase your message, or switch this chat to another model.`;
+  const text = said.said ? `${message.text} · ${said.said}` : message.text;
+  const tip = `${message.text}\nNothing was taken from that reply. Rephrase your message, switch this chat to another model, or leave your message out of its conversation.`;
+  let line;
+  const leave = open && !said.cant ? button("Leave it out", () => askLeaveOut(line, message, home), "Its agent takes that exchange out of its conversation; your message stays here") : null;
   if (home) {
-    const node = eventLine({ mark: "⊘", kind: "waiting", text: message.text, time, view: switchable ? switchModel : null, viewText: "Switch model", share: copy });
-    node.querySelector(".what").title = tip;
-    return node;
+    line = eventLine({ mark: "⊘", kind: open ? "waiting" : "", text, time, view: open ? switchModel : null, viewText: "Switch model", share: el("span", { class: "blocked-actions" }, leave, copy) });
+    line.querySelector(".what").title = tip;
+  } else {
+    line = el("div", { class: "line notice wide blocked", title: `${tip}\n${clock(time)}` }, el("span", { text }), open ? button("Switch model", switchModel) : null, leave, copy);
   }
-  const change = switchable ? el("button", { type: "button", class: "link", text: "Switch model", onclick: (event) => { event.stopPropagation(); switchModel(); } }) : null;
-  return el("div", { class: "line notice wide blocked", title: `${tip}\n${clock(time)}` }, el("span", { text: message.text }), change, copy);
+  line.classList.add("blocked-line");
+  const notes = open ? [said.holding, said.cant].filter(Boolean) : [];
+  if (!notes.length) return line;
+  return el("div", { class: `blocked-says${home ? " home" : ""}` }, line, ...notes.map((note) => el("div", { class: "blocked-note", text: note })));
+}
+// Leave it out, asked once in a sentence on its line: yes, its agent takes the blocked exchange
+// out of its conversation (Runtime.leave_out), and its line says what came of it (left out, or
+// why its agent could not); Cancel puts the line back as it was.
+function askLeaveOut(line, message, home) {
+  const before = [...line.childNodes];
+  const question = leaveOutQuestion(message.meta.blocked.name);
+  const restore = () => {
+    line.classList.remove("asking");
+    line.replaceChildren(...before);
+  };
+  const sure = el("button", { type: "button", class: "link", text: "Leave it out", onclick: async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    sure.disabled = true;
+    try {
+      const done = await api(`/api/sessions/${message.session_id}/leave-out`, { method: "POST" });
+      if (done.left_out) toast("Left out of its conversation.");
+      else {
+        toast(done.why, "error");
+        restore();
+      }
+    } catch (error) {
+      toast(error.message, "error");
+      restore();
+    }
+  } });
+  const cancel = el("button", { type: "button", class: "link", text: "Cancel", onclick: (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    restore();
+  } });
+  line.classList.add("asking");
+  if (home) line.replaceChildren(before[0], el("span", { class: "what", text: question, title: question }), sure, cancel);
+  else line.replaceChildren(el("span", { text: question }), sure, cancel);
+  sure.focus();
+}
+// What Leave it out asks, once, before it acts.
+function leaveOutQuestion(name) {
+  return `Leave your message out of ${name || "its model"}'s conversation? It stays here, marked left out.`;
 }
 // The chat's ⋯ menu (Home's: the Router's), open on its model.
 function switchModel() {
   if ($("#session-more").hidden) $("#session-more-button").click();
   const model = $("#session-model");
   if (!model.closest("[hidden]")) model.focus();
+}
+// A worker's model choice, from elsewhere (its row under Needs you): its chat, then its ⋯ menu.
+export async function switchModelOf(sessionId) {
+  if (viewedId() !== sessionId) await select(sessionId);
+  switchModel();
+}
+// Leave it out from elsewhere (a worker's row under Needs you), asked once in `holder` there.
+export function leaveOutFrom(holder, sessionId, name, restore) {
+  const question = leaveOutQuestion(name);
+  const sure = el("button", { type: "button", text: "Leave it out", onclick: async (event) => {
+    event.stopPropagation();
+    sure.disabled = true;
+    try {
+      const done = await api(`/api/sessions/${sessionId}/leave-out`, { method: "POST" });
+      toast(done.left_out ? "Left out of its conversation." : done.why, done.left_out ? "" : "error");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+    restore();
+  } });
+  const cancel = el("button", { type: "button", class: "text", text: "Cancel", onclick: (event) => {
+    event.stopPropagation();
+    restore();
+  } });
+  holder.replaceChildren(el("span", { class: "leave-ask", text: question }), cancel, sure);
+  sure.focus();
 }
 // A worker the owner named an agent for that could not start on it: why, and what they can do
 // (nothing starts elsewhere unasked). Held for a sign-in or an install, it says the message is
@@ -1725,7 +1806,13 @@ function ownerMessage(text, meta = {}, time = "", delivery = "", messageId = 0) 
     node.dataset.delivery = delivery;
     node.append(el("div", { class: `delivery ${tone || ""}`.trim(), text: said }));
   }
+  if (meta.left_out) node.append(leftOut());
   return node;
+}
+// A message the owner left out of its session's conversation after its reply was blocked
+// (Leave it out): here still, marked so.
+function leftOut() {
+  return el("div", { class: "left-out", text: "Left out of its conversation", title: "You left this out after its model blocked the reply: its agent no longer has it. It stays here for you." });
 }
 // Under a message waiting with its worker for the owner's word on its folder's settings: what
 // changed and the three ways on, each for the settings shown (their digest). Words such as "ok"

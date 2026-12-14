@@ -8758,8 +8758,12 @@ BLOCKED_AGAIN = "e62f6eb7-6680-4819-a3f4-b32bd7e0f08f"
 async def round_blocked_replies(runtime, browser, failures: list[str]):
     """0.1.73 (blocked turn): a reply its model's provider blocked is one line in its chat, never
     an answer: on Home (the Router's) and in a worker's chat, with Copy ref (the reference that
-    provider's support asks for) and Switch model, which opens that chat's ⋯ on its Model.
-    Blocked again with nothing written to it since, the same line counts it, in place."""
+    provider's support asks for), Switch model, which opens that chat's ⋯ on its Model, and Leave
+    it out, asked once in a sentence (Cancel puts the line back; where its agent can't, the line
+    says why). Blocked again with nothing written to it since, the same line counts it, in place;
+    the Router, blocked twice, says it holds what it is told. A blocked worker waits under Needs
+    you with both actions. Settled (left out), a line keeps no action, and the owner's message
+    left out says so."""
     store = runtime.store
     router = store.get("router_id")
     found = {"model": "claude-opus-5.5", "name": "Claude Opus 5.5", "ref": BLOCKED_REF,
@@ -8782,16 +8786,22 @@ async def round_blocked_replies(runtime, browser, failures: list[str]):
     line = page.locator("#timeline .event.waiting").filter(has=said)
     await expect(line).to_have_count(1, timeout=15000)
     await expect(line.locator(".what")).to_have_text(first)
+    await expect(line.get_by_role("button", name="Leave it out")).to_have_count(1)
     await line.get_by_role("button", name="Copy ref").click()
     assert await page.evaluate("navigator.clipboard.readText()") == BLOCKED_REF
     runtime.blocked_reply(store.session(router), {**found, "ref": BLOCKED_AGAIN})
     again = "Claude Opus 5.5 blocked its reply again (content filter) · 2 times · ref e62f6eb7…"
     await expect(line.locator(".what")).to_have_text(again)
     await expect(line).to_have_count(1)
+    # Blocked twice in a row: what it is told waits, said under its line.
+    holding = page.locator("#timeline .blocked-says .blocked-note")
+    await expect(holding).to_have_text(
+        re.compile(r"^Holding (\d+ updates? |updates )until you switch model or write$")
+    )
     shots = Path(os.environ.get("BLOCKED_SHOTS", SHOTS / "blocked"))
     shots.mkdir(parents=True, exist_ok=True)
     await page.mouse.move(0, 0)
-    await line.screenshot(path=shots / "home-line.png")
+    await page.locator("#timeline .blocked-says").screenshot(path=shots / "home-line.png")
     await line.get_by_role("button", name="Switch model").click()
     await expect(page.locator("#session-more")).to_be_visible()
     await expect(page.locator("#session-model")).to_be_focused()
@@ -8808,11 +8818,69 @@ async def round_blocked_replies(runtime, browser, failures: list[str]):
     await expect(page.locator("#session-model")).to_be_focused()
     await page.keyboard.press("Escape")
     assert store.session("wblocked")["activity"] == first
+    # Leave it out: asked once, in a sentence; Cancel puts the line back as it was.
+    question = (
+        "Leave your message out of Claude Opus 5.5's conversation? It stays here, marked left out."
+    )
+    await notice.get_by_role("button", name="Leave it out").click()
+    await expect(notice.locator("span")).to_have_text(question)
+    await notice.screenshot(path=shots / "worker-asked.png")
+    await notice.get_by_role("button", name="Cancel").click()
+    await expect(notice.locator("span")).to_have_text(first)
+    # Said yes where its agent can't (nothing to go back to here): its line says why.
+    await notice.get_by_role("button", name="Leave it out").click()
+    await notice.get_by_role("button", name="Leave it out").click()
+    cant = page.locator("#timeline .blocked-says .blocked-note")
+    await expect(cant).to_have_text(
+        "Copilot couldn't take it out of this conversation (it keeps no point to go back to). "
+        "Switch model to go on.",
+        timeout=10000,
+    )
+    await expect(notice.get_by_role("button", name="Leave it out")).to_have_count(0)
+    await expect(notice.get_by_role("button", name="Switch model")).to_have_count(1)
+    await page.locator("#timeline .blocked-says").screenshot(path=shots / "worker-cant.png")
+    # Under Needs you, with both actions, until it is settled.
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", router)
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=needs]").click()
+    row = page.locator("#needs .card.task", has_text="Audit the login flow")
+    await expect(row).to_have_count(1, timeout=10000)
+    await expect(row.locator(".head .meta")).to_contain_text("Reply blocked")
+    await expect(row.get_by_role("button", name="Switch model")).to_have_count(1)
+    await row.get_by_role("button", name="Leave it out").click()
+    await expect(row.locator(".leave-ask")).to_have_text(question)
+    await row.screenshot(path=shots / "needs-you.png")
+    await row.get_by_role("button", name="Cancel").click()
+    await expect(row.get_by_role("button", name="Leave it out")).to_have_count(1)
+    await row.get_by_role("button", name="Switch model").click()
+    await expect(page.locator("#session-more")).to_be_visible()
+    await expect(page.locator("#session-model")).to_be_focused()
+    await page.keyboard.press("Escape")
+    runtime.blocked_over("wblocked", "switched", "Switched to GPT-5.5")
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", router)
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=needs]").click()
+    await expect(row).to_have_count(0, timeout=10000)  # Settled: no longer the owner's to decide.
+    # Left out: its line keeps no action, and the owner's message says it was left out.
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=chat]").click()
+    runtime.add_message(router, "owner", "How safe is our login flow?", {"left_out": True})
+    runtime.blocked_over(router, "left out", "Left out of its conversation")
+    settled = page.locator("#timeline .event.blocked-line")
+    await expect(settled.locator(".what")).to_have_text(f"{again} · Left out of its conversation")
+    await expect(settled.get_by_role("button", name="Switch model")).to_have_count(0)
+    await expect(settled.get_by_role("button", name="Leave it out")).to_have_count(0)
+    await expect(page.locator("#timeline .blocked-note")).to_have_count(0)
+    left = page.locator("#timeline .msg.owner", has_text="How safe is our login flow?")
+    await expect(left.locator(".left-out")).to_have_text("Left out of its conversation")
+    await page.mouse.move(0, 0)
+    await left.screenshot(path=shots / "left-out.png")
+    assert not store.get(f"blockhold:{router}"), "its hold is over"
     assert not errors, errors
     await context.close()
     runtime.tasks.move(task["id"], "done")
     runtime.bus.publish("state")
-    log("blocked replies: one line with Copy ref and Switch model, counted in place")
+    log("blocked replies: one line with Copy ref, Switch model and Leave it out, counted in place")
 
 
 def usage_seeded(runtime) -> dict:
