@@ -1,7 +1,7 @@
 // Home: the conversation with the Router, and beside it what needs the owner and every task.
 
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
-import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
+import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
@@ -561,12 +561,13 @@ function placeTask(node, task, draft, inner) {
     else if (from) node.querySelector(":scope > .head").after(from);
     return node;
   }
-  // A finished task's own result, not what it was asked (the Router's instructions).
+  // A finished task's own result, not what it was asked (the Router's instructions). Its box,
+  // opened, is read where it was while the card is drawn again (its task changed).
   const ended = ["review", "done"].includes(task.status);
   const text = ended ? task.result || task.progress : task.progress || task.goal || "";
   const title = [el("span", { class: "muted", text: ended ? "Result of " : "For " }), el("strong", { text: task.title })];
   const context = text
-    ? el("details", { class: "context", open: old?.open }, el("summary", {}, ...title), el("div", { class: "markdown", html: markdown(text) }))
+    ? el("details", { class: "context", open: old?.open }, el("summary", {}, ...title), keepReading(el("div", { class: "markdown", html: markdown(text) }), `draft:${draft.id}:context`, text, Boolean(old?.open)))
     : el("div", { class: "context" }, ...title);
   if (old) old.replaceWith(context);
   // After what the card is (a review says which PR first).

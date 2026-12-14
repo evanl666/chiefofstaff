@@ -441,13 +441,18 @@ export function reconcile(container, items, editing = new Map()) {
 }
 // `nodes`, in order, as all of the container's children, moving only those not in their place:
 // a node taken out of the page, even to be put back at once, loses the press on it (no click
-// follows), its hover and its focus (round_teams_v2: a × pressed as another team left).
+// follows), its hover and its focus (round_teams_v2: a × pressed as another team left), and how
+// far its boxes were read: each box keepReading knows is read again where it was (a row of Needs
+// you moved up as the list is sorted once the mouse leaves it).
 function placeChildren(container, nodes) {
   const kept = new Set(nodes);
   for (const child of [...container.childNodes]) if (!kept.has(child)) child.remove();
   nodes.forEach((node, index) => {
     const at = container.children[index];
-    if (at !== node) container.insertBefore(node, at || null);
+    if (at === node) return;
+    const read = node.isConnected ? [...node.querySelectorAll("[data-reading]")].filter((box) => box.scrollTop).map((box) => [box, box.scrollTop]) : [];
+    container.insertBefore(node, at || null);
+    for (const [box, top] of read) box.scrollTop = top;
   });
 }
 function broken(error) {

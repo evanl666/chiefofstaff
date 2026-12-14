@@ -25667,6 +25667,352 @@ async def round_fold_autopilot_step(runtime, browser, failures: list[str]):
     log("the Autopilot record: a check's output opened stays open as another line unfolds")
 
 
+# --- The owner's two cases on 0.1.71 (2026-12-14) ------------------------------------------------
+
+
+async def row_sent(page, runtime, task: dict, words: str) -> dict:
+    """The owner sends `words` to a task's worker from its row (as Follow up… does), told by its
+    message's events as it goes: what the row's foot says of it (Sent, Received, Handled)."""
+    await page.evaluate(
+        "([id, sid]) => import('/static/tasks.js').then((m) => m.noteSent({ id, session_id: sid },"
+        " Date.now()))",
+        [task["id"], task["session_id"]],
+    )
+    return runtime.add_message(task["session_id"], "owner", words, {"task_id": task["id"]})
+
+
+def delivered(runtime, said: dict, delivery: str):
+    """Where what the owner sent stands, as its message's event says it."""
+    runtime.bus.publish("message", {**said, "meta": {}, "delivery": delivery, "amended": True})
+
+
+@without_github
+async def round_fold_worker_row(runtime, browser, failures: list[str]):
+    """The owner's report on 0.1.71 and its screenshot: "I clicked Show more, but it folds back by
+    itself before I finish reading." A second worker's finished task on Home, its row shown
+    whole: "Worker from “继续修复硅谷浮生记剧情一致性并…”", Received (what they sent it from the
+    row got there; it works on it, under Running), its long result opened with Show more, "More
+    links: 22 more made · 1 referenced" under it. The row was drawn again as what they sent was
+    handled, at each step of its worker, each minute, and as they sent more: the result folded,
+    read from its top. It stays open where it is read, and More links stays open."""
+    store = runtime.store
+    origin_title = "继续修复硅谷浮生记剧情一致性并检查每一章的人物动机"
+    origin = await fresh_started(runtime, origin_title)
+    fork = await fresh_started(runtime, "核对硅谷浮生记第三章的时间线")
+    store.set(f"forkof:{fork}", json.dumps({"id": origin, "title": origin_title}))
+    task = runtime.tasks.current(fork)
+    # What it made (22 scenes it wrote) and an issue it names, linked in its result.
+    scenes = [f"https://town.example.com/chapters/3/scene-{n}" for n in range(1, 23)]
+    result = (
+        "第三章的时间线核对完了，人物动机前后一致。\n\n"  # noqa: RUF001
+        + long_report_text()
+        + "".join(f"\nScene {n}: {url}" for n, url in enumerate(scenes, 1))
+        + "\nIts issue: https://github.com/acme/town/issues/7\n"
+    )
+    runtime.tasks.move(task["id"], "done", result=result)
+    store.set(f"madelinks:{task['id']}", json.dumps(scenes))
+    # At work on what the owner sent it from its row: its row is under Running.
+    store.set(f"followup:{task['id']}", "chat")
+    store.set(f"turntask:{fork}", task["id"])
+    runtime.update_session(origin, status="idle", activity="")
+    runtime.update_session(fork, status="working", activity="Reading chapter 3")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-running .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+    foot = card.locator(":scope > .row-foot")
+    said = await row_sent(page, runtime, task, "第三章的时间线再对一遍")
+    delivered(runtime, said, "received")
+    await expect(foot.locator(".delivery")).to_have_text("Received")
+    links = card.locator(":scope > .task-body details.more-links")
+    seen = {
+        "its foot": await foot.inner_text(),
+        "its links": await links.locator(":scope > summary").inner_text(),
+    }
+    await read_text(body, 600)
+    delivered(runtime, said, "processed")
+    seen["handled"] = await drawn_again(body)
+    await read_text(body, 900)
+    runtime.update_session(fork, status="working", activity="Reading chapter 4")
+    seen["its worker's step"] = await drawn_again(body)
+    await read_text(body, 300)
+    await page.clock.run_for(61000)
+    seen["a minute on (Handled goes)"] = await drawn_again(body)
+    await read_text(body, 500, focus=True)
+    more = await row_sent(page, runtime, task, "第四章也看一下")
+    delivered(runtime, more, "sent")
+    seen["focused, sent more"] = await drawn_again(body)
+    await links.locator(":scope > summary").click()
+    await read_text(body, 700)
+    await mark(links)
+    runtime.update_session(fork, status="working", activity="Reading chapter 5")
+    seen["More links open, its worker's step"] = [
+        await drawn_again(body),
+        await drawn_again(links, FOLD_SHOWS),
+    ]
+    want = {
+        "its foot": f"Worker\nfrom “{origin_title}”\nReceived",
+        "its links": "More links: 22 more made · 1 referenced",
+        "handled": kept_text(600),
+        "its worker's step": kept_text(900),
+        "a minute on (Handled goes)": kept_text(300),
+        "focused, sent more": kept_text(500, focused=True),
+        "More links open, its worker's step": [kept_text(700), {"open": True, "drawn": True}],
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for key in (f"followup:{task['id']}", f"turntask:{fork}", f"forkof:{fork}",
+                f"madelinks:{task['id']}"):  # fmt: skip
+        store.delete(key)
+    await fold_over(runtime, fork, origin)
+    log("a second worker's row: its result opened stays open as what was sent is handled")
+
+
+async def question_row(runtime, title: str, words: str, why: str) -> dict:
+    """A worker that asks the owner `words` (with why) on its task: a row under Needs you."""
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="question", summary=words, why=why,
+                    options=["Create main", "Keep the branch I have"])  # fmt: skip
+    await settle(runtime)
+    return runtime.tasks.current(worker)
+
+
+QUESTION_WORDS = (
+    "《美国浮生记》的仓库还没有 main 分支。我要先建 main，再把默认分支改成它。\n\n"  # noqa: RUF001
+    + "\n".join(
+        f"- 第 {n} 步：移民人生模拟的第 {n} 个系统，先做最小可玩的一版。"  # noqa: RUF001
+        for n in range(1, 31)
+    )
+)
+
+
+@without_github
+async def round_fold_question_row(runtime, browser, failures: list[str]):
+    """The owner's report on 0.1.71 and its screenshot: "I scroll down, and it scrolls back up by
+    itself." A task's question under Needs you, "设计《美国浮生记》：移民人生模拟新游戏 · Question
+    · 1m ago", its long words in a box of their own, "Why: Creating main and changing the default
+    branch write to the default branch as you…" under them. Read down, the box went back to its
+    top: each minute (its "1m ago" moves on), at its worker's step, as its task changed (it went
+    to the top of Needs you), the settle heartbeat telling the server of a report open meanwhile.
+    It stays where it is read."""  # noqa: RUF002
+    why = (
+        "Creating main and changing the default branch write to the default branch as you, so "
+        "I need your go-ahead."
+    )
+    title = "设计《美国浮生记》：移民人生模拟新游戏"  # noqa: RUF001
+    asked = await question_row(runtime, title, QUESTION_WORDS, why)
+    worker = asked["session_id"]
+    # A report open in front of the owner meanwhile: the page tells the server, every 30 s.
+    reporter = await fresh_started(runtime, "Plan the town's launch week")
+    report = runtime.tasks.current(reporter)
+    runtime.tasks.move(report["id"], "review", result=long_report_text())
+    runtime.update_session(reporter, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(report["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    told: list[str] = []
+    page.on("request", lambda sent: told.append(sent.url) if "/tasks/viewing" in sent.url else 0)
+    row = page.locator(f'#needs .card.task[data-task="{asked["id"]}"]')
+    other = page.locator(f'#needs .card.task[data-task="{report["id"]}"]')
+    await expect(row).to_be_visible(timeout=15000)
+    await other.get_by_role("button", name="View report").click()
+    await expect(other.locator(":scope > .report > .body")).to_contain_text("End of the launch")
+    text = row.locator(":scope > .asked > .q-text")
+    await expect(text).to_contain_text("第 30 步")
+    await page.mouse.move(5, 5)  # (Not over Needs you: its list is sorted as it changes.)
+    meta = row.locator(":scope > .head .meta")  # (Its time in it, hidden on a narrow row.)
+    seen = {
+        "its meta": await meta.text_content(),
+        "its why": await row.locator(":scope > .asked > .q-why").inner_text(),
+    }
+    await read_text(text, 120)
+    await page.clock.run_for(61000)
+    seen["a minute on"] = await drawn_again(text)
+    seen["its meta a minute on"] = await meta.text_content()
+    await read_text(text, 160)
+    runtime.update_session(worker, activity="Waiting for your answer on main")
+    seen["its worker's step"] = await drawn_again(text)
+    await read_text(text, 140)
+    viewing = len(told)
+    await page.clock.run_for(31000)
+    await page.wait_for_timeout(500)
+    seen["the settle heartbeat"] = {
+        "top": await text.evaluate("node => Math.round(node.scrollTop)"),
+        "told": len(told) > viewing,
+    }
+    order = "els => els.map((node) => node.dataset.task)"
+    await read_text(text, 180)
+    runtime.task_actions.publish(runtime.tasks.update(asked["id"], progress="Asked about main."))
+    seen["its task changed"] = await drawn_again(text)
+    seen["first under Needs you"] = (
+        await page.locator("#needs > .items > .card.task").evaluate_all(order)
+    )[0] == asked["id"]
+    want = {
+        "its meta": "Question · just now",
+        "its why": f"Why: {why}",
+        "a minute on": kept_text(120, toggle=""),
+        "its meta a minute on": "Question · 1m ago",
+        "its worker's step": kept_text(160, toggle=""),
+        "the settle heartbeat": {"top": 140, "told": True},
+        "its task changed": kept_text(180, toggle=""),
+        "first under Needs you": True,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker, reporter)
+    log("a question's box under Needs you stays where it is read: minute, step, heartbeat")
+
+
+@without_github
+async def round_fold_moved_card(runtime, browser, failures: list[str]):
+    """Needs you holds its rows in place while the mouse is over it, and sorts them as they are
+    once it leaves (steady): a row whose task changed meanwhile moves up then, drawn as it was.
+    Moved, its question's box went back to its top (a moved node loses its scroll), and so did
+    a result or report read in it. Moved, each stays where it is read."""
+    asked = await question_row(
+        runtime, "设计《美国浮生记》的移民关卡", QUESTION_WORDS, "It changes the default branch."
+    )
+    newer = await question_row(
+        runtime, "设计《美国浮生记》的结局", "Which ending first?", "It decides the save format."
+    )
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    row = page.locator(f'#needs .card.task[data-task="{asked["id"]}"]')
+    await expect(row).to_be_visible(timeout=15000)
+    text = row.locator(":scope > .asked > .q-text")
+    await expect(text).to_contain_text("第 30 步")
+    tasks = page.locator("#needs > .items > .card.task")
+    ids = [asked["id"], newer["id"]]
+    shown = f"els => els.map((n) => n.dataset.task).filter((id) => {json.dumps(ids)}.includes(id))"
+    assert await tasks.evaluate_all(shown) == [newer["id"], asked["id"]]
+    # Over Needs you, reading the question: its task changes (drawn again in its place).
+    await row.locator(":scope > .head").hover()
+    await mark(text)
+    runtime.task_actions.publish(runtime.tasks.update(asked["id"], progress="Asked again."))
+    await drawn_again(text)
+    await read_text(text, 150)
+    seen = {"held in its place": await tasks.evaluate_all(shown)}
+    # The mouse leaves: sorted, it moves up as it is.
+    await page.mouse.move(5, 5)
+    for _ in range(100):
+        if (await tasks.evaluate_all(shown))[0] == asked["id"]:
+            break
+        await asyncio.sleep(0.05)
+    seen["moved up"] = await tasks.evaluate_all(shown)
+    seen["its box"] = await text.evaluate(TEXT_SHOWS)
+    want = {
+        "held in its place": [newer["id"], asked["id"]],
+        "moved up": [asked["id"], newer["id"]],
+        "its box": {"open": True, "top": 150, "toggle": "", "drawn": False, "focused": False},
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, asked["session_id"], newer["session_id"])
+    log("a row moved up as Needs you is sorted again keeps where its box was read")
+
+
+# A message of the owner's in a chat: its Show all open or not, what it says of its delivery,
+# and whether it is a node drawn since it was marked (on the node itself: a message drawn again
+# takes the one before's data- attributes).
+SENT_SHOWS = """(node) => ({
+    open: node.querySelector(":scope > .more")?.getAttribute("aria-expanded") === "true",
+    delivery: node.querySelector(":scope > .delivery")?.textContent || "",
+    drawn: node.readMark !== true,
+})"""
+
+
+@without_github
+async def round_fold_sent_message(runtime, browser, failures: list[str]):
+    """A long message of the owner's shows its first lines in its chat, Show all for the rest.
+    Opened, it folded back as soon as its delivery moved on (Sent, Received, Handled: each says
+    so by an event that draws the message again), on Home and in a worker's chat. It stays open
+    while what it says of its delivery changes."""
+    router = runtime.store.get("router_id")
+    worker = await fresh_started(runtime, "Read the town's launch notes")
+    long = "\n".join(f"Launch note {n}: what the town says on its first day." for n in range(40))
+    # (Each in its chat before the page reads it.)
+    sent = {chat: runtime.add_message(chat, "owner", long) for chat in (router, worker)}
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    seen = {}
+    for where, chat in (("Home", router), ("its worker's chat", worker)):
+        if chat == worker:
+            await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+            await expect(page.locator("#session-title")).to_have_text(
+                "Read the town's launch notes"
+            )
+        said = sent[chat]
+        message = page.locator(f'#timeline .msg.owner[data-id="{said["id"]}"]')
+        await expect(message).to_be_visible(timeout=10000)
+        for delivery in ("sent", "received", "processed"):
+            if not (await message.evaluate(SENT_SHOWS))["open"]:
+                await message.get_by_role("button", name="Show all").click()
+            await message.evaluate("node => { node.readMark = true; }")
+            delivered(runtime, said, delivery)
+            seen[f"{where}: {delivery}"] = await drawn_again(message, SENT_SHOWS)
+    want = {
+        f"{where}: {delivery}": {"open": True, "delivery": words, "drawn": True}
+        for where in ("Home", "its worker's chat")
+        for delivery, words in (
+            ("sent", "Sent"),
+            ("received", "Received"),
+            ("processed", "Handled"),
+        )
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("the owner's long message opened stays open as its delivery moves on")
+
+
+@without_github
+async def round_fold_draft_context(runtime, browser, failures: list[str]):
+    """A card under Needs you about a task (a reply its worker drafted) folds what the task is
+    for under "For …"; opened, it reads in a box of its own. Read down, the box went back to its
+    top each time the card was drawn again as its task changed (it stayed open). It stays where
+    it is read while the words are the same."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "Answer Carol about the town's launch")
+    task = runtime.tasks.current(worker)
+    words = fold_lines("What Carol asked", 40)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=words))
+    draft = store.create_draft(worker, "reply", {"to": "Carol", "where": "email"}, "Friday works")
+    runtime.bus.publish("draft", draft)
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.draft[data-id="{draft["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    fold = card.locator(":scope > details.context")
+    await fold.locator(":scope > summary").click()
+    box = fold.locator(":scope > .markdown")
+    await expect(box).to_contain_text("What Carol asked 39")
+    seen = {}
+    for top, change in ((200, "its task changed"), (320, "its task changed again")):
+        await read_text(box, top)
+        runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=words))
+        shown = await drawn_again(box)
+        seen[change] = {**shown, "open": await fold.evaluate("node => node.open")}
+    want = {
+        "its task changed": kept_text(200, toggle=""),
+        "its task changed again": kept_text(320, toggle=""),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    store.update_draft(draft["id"], status="rejected", outcome="seen")
+    runtime.bus.publish("draft", store.draft(draft["id"]))
+    await fold_over(runtime, worker)
+    log("a draft card's For … box stays where it is read as its task changes")
+
+
 FOLD_ROUNDS = (
     round_fold_followed_result,
     round_fold_news,
@@ -25678,6 +26024,11 @@ FOLD_ROUNDS = (
     round_fold_settings_words,
     round_fold_team_sections,
     round_fold_autopilot_step,
+    round_fold_worker_row,
+    round_fold_question_row,
+    round_fold_moved_card,
+    round_fold_sent_message,
+    round_fold_draft_context,
 )  # fmt: skip
 
 

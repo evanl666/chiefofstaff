@@ -51,15 +51,18 @@
   queue); one made ready or reopened is kept moving from the next round.
 - **What you opened stays open.** A long result, news or update you opened with Show more on a
   task's card folded again by itself, back at its start: within a minute on a card that follows
-  a PR or whose worker was at work, and at any change of its worker or its task. It now stays
-  open where you were reading it, with the keyboard's focus if it had it, until you press Show
-  less; a newer piece of news, or an update that became an earlier one, starts folded. The same
-  went for an earlier update or report you opened, a report open on its card and a long question
-  in its box (both went back to their start), a card's *More links* and a followed PR's
-  *details* (they closed), a check's output in the Autopilot record (it closed when you unfolded
-  another line), a long habit or writing style opened in Settings → You (it folded again while
-  Settings was open), and a *So far* section you folded on a team's page (it opened again as its
-  parts reported).
+  a PR or whose worker was at work, and at any change of its worker or its task (what you sent
+  it from its row being *Received*, then *Handled*, too). It now stays open where you were
+  reading it, with the keyboard's focus if it had it, until you press Show less; a newer piece of
+  news, or an update that became an earlier one, starts folded. The same went for an earlier
+  update or report you opened, a report open on its card, a long question in its box and the
+  *For …* box of a card under Needs you (each went back to its start, also when its row moved
+  up as Needs you was sorted again once your mouse left it), a long message of yours opened with
+  *Show all* (it folded again as it went *Sent*, *Received*, *Handled*), a card's *More links*
+  and a followed PR's *details* (they closed), a check's output in the Autopilot record (it
+  closed when you unfolded another line), a long habit or writing style opened in Settings → You
+  (it folded again while Settings was open), and a *So far* section you folded on a team's page
+  (it opened again as its parts reported).
 - **Usage says which worker spent what no task did.** The *No task* line in Usage's *Most used*
   named only kinds of spender (*Workers between tasks, Watchdog, Learn how you work*): when one
   worker used most of it, in its chat after its task reported, nothing said which. Under *No

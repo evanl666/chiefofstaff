@@ -1005,10 +1005,11 @@ function card({ label, body, className = "", status, task = "", time, open, shar
   );
   if (body.length > 900 || body.split("\n").length > 14) {
     content.classList.add("folded");
-    const toggle = el("button", { type: "button", class: "more", text: "Show more" });
+    const toggle = el("button", { type: "button", class: "more", text: "Show more", "aria-expanded": "false", "data-fold": "body" });
     toggle.addEventListener("click", () => {
       const folded = content.classList.toggle("folded");
       toggle.textContent = folded ? "Show more" : "Show less";
+      toggle.setAttribute("aria-expanded", String(!folded));
     });
     node.append(toggle);
   }
@@ -1029,7 +1030,7 @@ function eventLine({ mark = "·", kind = "", text, time, view = null, viewText =
   if (content) content.hidden = true;
   else content = el("div", { class: "markdown", html: markdown(body), hidden: true });
   const node = el("div", { class: `event opens ${kind}`.trim() });
-  const toggle = el("button", { type: "button", class: "line", "aria-expanded": "false", onclick: () => {
+  const toggle = el("button", { type: "button", class: "line", "aria-expanded": "false", "data-fold": "line", onclick: () => {
     content.hidden = !content.hidden;
     node.classList.toggle("open", !content.hidden);
     toggle.setAttribute("aria-expanded", String(!content.hidden));
@@ -1762,7 +1763,7 @@ function ownerText(node, text) {
   ownerTexts += 1;
   box.id = `owner-text-${ownerTexts}`;
   box.classList.add("folded");
-  const toggle = el("button", { type: "button", class: "more", text: "Show all", "aria-expanded": "false", "aria-controls": box.id });
+  const toggle = el("button", { type: "button", class: "more", text: "Show all", "aria-expanded": "false", "aria-controls": box.id, "data-fold": "text" });
   toggle.addEventListener("click", () => {
     const open = toggle.getAttribute("aria-expanded") !== "true";
     box.textContent = open ? text : text.slice(0, cut);
@@ -1968,7 +1969,9 @@ export function readOnlyTimeline(entries, cwd) {
   return [...box.children];
 }
 
-// A report completed after it was shown (its worker wrote the answer in its chat).
+// A message drawn again in its chat: a report completed after it was shown (its worker wrote the
+// answer in its chat), the owner's as its delivery moves on (Sent, Received, Handled). What the
+// owner opened of it (Show all, Show more, a line opened in place: its `data-fold`) stays open.
 export function replaceMessage(message) {
   const old = $("#timeline").querySelector(`[data-id="${message.id}"]`);
   const node = old && renderMessage(message);
@@ -1981,6 +1984,8 @@ export function replaceMessage(message) {
     else delete node.dataset.delivery;
     keepPictures(old, node);
   }
+  const opened = new Set([...old.querySelectorAll('[data-fold][aria-expanded="true"]')].map((toggle) => toggle.dataset.fold));
+  for (const toggle of node.querySelectorAll("[data-fold]")) if (opened.has(toggle.dataset.fold) && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   old.replaceWith(node);
   showDeliveries();
 }
