@@ -6814,7 +6814,8 @@ async def main():
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
                           round_storage_full, *BOX_ROUNDS, *FOLD_ROUNDS,
-                          round_report_open_waits):  # fmt: skip
+                          round_report_open_waits,
+                          round_report_open_waits_drawn_again):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -19743,6 +19744,107 @@ async def round_report_open_waits(runtime, browser, failures: list[str]):
         log("a day-old report in sight in its worker's chat: held while it is, then accepted")
     finally:
         settling.READ_SETTLE_MINUTES, runtime.awake_since = was, awake
+
+
+async def round_report_open_waits_drawn_again(runtime, browser, failures: list[str]):
+    """0.1.73, two of its fixes together: a report accepted for the owner once read (one with no
+    code or PR), open in front of them while its card is drawn again (its worker's steps). Its
+    row unfolded stays unfolded, and a long report read down its box stays where it is read
+    (what you opened stays open); the page goes on telling the server it is open from each card
+    drawn: never accepted meanwhile; folded, or its tab closed, accepted the settle time later
+    (here 3 s; the page tells every second)."""
+    from chiefofstaff import task_actions as settling
+
+    actions = runtime.task_actions
+    was, awake = settling.READ_SETTLE_MINUTES, runtime.awake_since
+    settling.READ_SETTLE_MINUTES, runtime.awake_since = 0.05, 0.0
+    workers: list[str] = []
+
+    async def reported(title: str, summary: str) -> str:
+        worker = await fresh_started(runtime, title)
+        workers.append(worker)
+        await call_tool(runtime, "report", worker, status="done", summary=summary)
+        await settle(runtime)
+        task = runtime.tasks.current(worker)["id"]
+        for _ in range(600):  # Its checkouts read (in the background; slow on a loaded machine).
+            if actions.informational(runtime.tasks.get(task)):
+                break
+            await asyncio.sleep(0.1)
+        assert actions.view(runtime.tasks.get(task))["report_only"], task
+        return task
+
+    async def stepped(task: str, worker: str):
+        """Its worker's steps, a card drawn again each, about 4 s: never accepted meanwhile."""
+        for step in range(6):
+            runtime.update_session(worker, activity=f"Looking at part {step} of it")
+            assert task not in actions.settle_reports(), f"{task} accepted while open"
+            await asyncio.sleep(0.7)
+        assert runtime.tasks.get(task)["status"] == "review"
+
+    async def settles(task: str, after: float):
+        for _ in range(60):
+            if task in actions.settle_reports():
+                assert time.monotonic() - after > 2.5, "before the settle time"
+                return
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"{task} not accepted once left")
+
+    def told(page) -> list[list[str]]:
+        said: list[list[str]] = []
+        page.on(
+            "request",
+            lambda request: (
+                said.append(request.post_data_json["ids"])
+                if request.url.endswith("/api/tasks/viewing")
+                else None
+            ),
+        )
+        return said
+
+    try:
+        # Its row unfolded on Home: unfolded still, and told, as its card is drawn again.
+        task = await reported("Open: compare the two caches", "Both caches compared: keep the LRU.")
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        card = page.locator(f'#needs .card.task[data-task="{task}"]')
+        async with page.expect_request(f"**/api/tasks/{task}/read"):
+            await card.locator(":scope > .head .title").click()
+        await expect(card).to_have_class(re.compile(r"\bunfolded\b"))
+        await page.wait_for_timeout(300)
+        since = len(said)
+        await stepped(task, workers[-1])
+        await expect(card).to_have_class(re.compile(r"\bunfolded\b"))
+        assert sum(task in ids for ids in said[since:]) >= 3, said
+        await card.locator(":scope > .head .fold").click()
+        left = time.monotonic()
+        await settles(task, left)
+        assert not errors, errors
+        await context.close()
+        log("a report's row unfolded on Home, its card drawn again: told and held, then accepted")
+
+        # A long report read down its box on its card: kept where it is read, and told.
+        task = await reported("Open: plan the launch", long_report_text())
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        card = page.locator(f'#needs .card.task[data-task="{task}"]')
+        async with page.expect_request(f"**/api/tasks/{task}/read"):
+            await card.get_by_role("button", name="View report").click()
+        body = card.locator(":scope > .report > .body")
+        await expect(body).to_contain_text("End of the launch plan.")
+        await read_text(body, 600)
+        since = len(said)
+        await stepped(task, workers[-1])
+        seen = await drawn_again(body)
+        assert seen == kept_text(600, toggle=""), unlike(seen, kept_text(600, toggle=""))
+        assert sum(task in ids for ids in said[since:]) >= 3, said
+        assert not errors, errors
+        await context.close()
+        left = time.monotonic()
+        await settles(task, left)
+        log("a long report read on its card, drawn again: kept where read, held, then accepted")
+    finally:
+        settling.READ_SETTLE_MINUTES, runtime.awake_since = was, awake
+        await fold_over(runtime, *workers)
 
 
 async def round_accept_undo(runtime, browser, failures: list[str]):
