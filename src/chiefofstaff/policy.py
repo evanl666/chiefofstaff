@@ -963,13 +963,17 @@ def expansion_end(text: str, start: int) -> int:
     raise ValueError("No closing brace")
 
 
-def shell_commands(text: str) -> tuple[list[tuple[str, list[str]]], list[str]] | None:
+def shell_commands(
+    text: str, whole: bool = False
+) -> tuple[list[tuple[str, list[str]]], list[str]] | None:
     """A command line as the shell splits it (heredoc bodies and comments dropped, quotes and
     backslashes resolved, a backslash-newline joined, redirections dropped): its simple
     commands, each with what joined it to the one before ("&&", ";", a newline… "" for the
     first) and its words, a command substitution MADE_UP in the word it stood in; and what
     those substitutions run, and those in heredocs that expand. None when it does not parse
-    (an unclosed quote)."""
+    (an unclosed quote). `whole`: each command's redirections kept (Redirecting words, a file
+    after one that names none), and a separator that ends the line kept as a command of no
+    words."""
     unheredoc, heredocs = without_heredocs(text)
     plain, inside = without_substitutions(without_comments(unheredoc).replace("\\\n", ""))
     for body in heredocs:
@@ -1000,11 +1004,13 @@ def shell_commands(text: str) -> tuple[list[tuple[str, list[str]]], list[str]] |
             index += 1
             continue
         if current:
-            commands.append((joiner, redirection_free(current)))
+            commands.append((joiner, current if whole else redirection_free(current)))
             current, joiner = [], ""
         joiner += word
     if current:
-        commands.append((joiner, redirection_free(current)))
+        commands.append((joiner, current if whole else redirection_free(current)))
+    elif whole and joiner:
+        commands.append((joiner, []))
     return commands, inside
 
 
@@ -3833,7 +3839,7 @@ def git_output(arguments: list[str], most: int) -> tuple[int, bytes] | None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"},
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -5737,12 +5743,15 @@ REWRITE = (
     "`--mirror` or push options)"
 )
 # A merge (0.1.73): a worker merges a PR its tasks opened, by Chief of Staff's own record of what
-# they opened (Create PR, `gh pr create` in its shell, a create-PR tool: TaskActions.record_opened),
-# never by its author on GitHub (every worker acts as the owner's account); named plainly (its
-# URL, or its number with --repo), as a command of its own. GitHub's protection of the branch
-# still decides whether it merges (the reviews and checks it requires: a person approves an
-# important PR, then the worker merges it); `--auto` and a merge queue too. --admin, which merges
-# past that protection, and a PR its tasks did not open wait for the owner's OK (Gated).
+# they opened (Create PR, a real `gh pr create` in its shell, a create-PR tool:
+# TaskActions.record_opened, created_pr), never by its author on GitHub (every worker acts as the
+# owner's account), when its head is the worker's own work (its own branch, holding nothing its
+# branch here doesn't: head_is_own, asked as the line is read: Events.unverified_heads); named
+# plainly (its URL, or its number with --repo), as a command of its own. GitHub's protection of
+# the branch still decides whether it merges (the reviews and checks it requires: a person
+# approves an important PR, then the worker merges it); `--auto` and a merge queue too. --admin,
+# which merges past that protection, a PR its tasks did not open, and one whose head can't be
+# told to be its own (or on another host: GH_HOST) wait for the owner's OK (Gated).
 GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b")
 MERGE_VALUED = frozenset(
     {"--author-email", "--body", "--body-file", "--match-head-commit", "--subject", "--repo"}
@@ -5751,21 +5760,42 @@ MERGE_SWITCHES = frozenset({"--admin", "--auto", "--delete-branch", "--disable-a
                             "--rebase", "--squash", "--help"})  # fmt: skip
 MERGE_VALUED_LETTERS = "AbFtR"
 MERGE_SWITCH_LETTERS = "dmrsh"
+# (ASCII only, as gh reads a PR's number: in fullwidth digits it is a branch's name to gh, never
+# a PR's: RC1-5.)
 PR_URL_NAMED = re.compile(
-    r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:[/?#]\S*)?", re.IGNORECASE
+    r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:[/?#]\S*)?",
+    re.IGNORECASE | re.ASCII,
 )
 REPO_NAMED = re.compile(
-    r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w.-]+)/([\w.-]+?)(?:\.git)?/?", re.IGNORECASE
+    r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w.-]+)/([\w.-]+?)(?:\.git)?/?",
+    re.IGNORECASE | re.ASCII,
 )
-PR_NUMBERED = re.compile(r"#?(\d+)")
+PR_NUMBERED = re.compile(r"#?(\d+)", re.ASCII)
 NOT_OPENED = "merging a PR you did not open ({label})"
+# One its task opened, by record, whose head on GitHub Chief of Staff can't tell is the worker's
+# own work (Events.unverified_heads: policy.head_is_own), and a merge gh may send to another host
+# than github.com (GH_HOST, in its line or an earlier one: other_host): its owner's OK first.
+MERGE_UNVERIFIED = (
+    "merging a PR whose head Chief of Staff can't tell is your own work ({label}: its branch on "
+    "GitHub isn't one of yours here, holds a commit yours doesn't, or GitHub didn't say)"
+)
+MERGE_ELSEWHERE = (
+    "merging a PR on a host GH_HOST names ({label}), where Chief of Staff can't tell which PR it is"
+)
 MERGE_ADMIN = "`gh pr merge --admin`, which merges past the branch's protection"
 MERGE_UNNAMED = "a merge that doesn't name its PR plainly"
 MERGE_UNREAD = "a `gh pr merge` the floor can't read"
-# The PRs the worker's tasks opened ("owner/repo#n", lowercase), for the floor's reading of a
-# line (floor_denial).
+# The PRs the worker's tasks opened ("owner/repo#n", lowercase) whose head is its own work, for
+# the floor's reading of a line (floor_denial); those whose head it can't tell is; and whether
+# the line (or an earlier one: Events) sends gh to another host than github.com.
 OWN_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "OWN_PRS", default=frozenset()
+)
+UNVERIFIED_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "UNVERIFIED_PRS", default=frozenset()
+)
+HOST_ELSEWHERE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "HOST_ELSEWHERE", default=False
 )
 # An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, so the
 # owner's OK first, whatever the worker opened (approves).
@@ -5778,6 +5808,12 @@ FLOOR_MERGE_NAME = (
     "A PR one of your tasks opened you merge at once, named plainly in a command of its own: "
     "`gh pr merge https://github.com/<owner>/<repo>/pull/<number>` (or its number with --repo "
     "<owner>/<repo>); another, so named, waits for the owner's OK on a card."
+)
+# How a PR becomes one its task opened (created_pr_url): a worker told it didn't open one it
+# did (its create had another command after it) knows for the next.
+FLOOR_OPENED = (
+    "(A PR you open is yours to merge at once when `gh pr create` is the last command of its "
+    "line, so that the URL it prints is the line's only one.)"
 )
 # Only a line that names git or gh is read further: the rest costs one search.
 FLOOR_WORDS = re.compile(r"\b(git|gh)\b")
@@ -6051,7 +6087,7 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         named = option_free(words, {"-b", "--branch", "-s", "--source"})
         if not named:
             return None  # (This machine's repository, from its remote.)
-        return None if repo_is_own(github_name(named[0])) else gated(SYNCED)
+        return None if gh_repo_own(github_name(named[0])) else gated(SYNCED)
     if group == "release":
         return release_refusal(command, words)
     return None
@@ -6133,7 +6169,7 @@ def repo_edit(words: list[str]) -> str | None:
         return gated(VISIBILITY)
     if other:
         return gated(REPO_SETTINGS.format(flags=", ".join(dict.fromkeys(other))))
-    if default and not repo_is_own(github_name(named[0]) if named else here_repo()):
+    if default and not gh_repo_own(github_name(named[0]) if named else here_repo()):
         return gated(DEFAULT_BRANCH)
     return None
 
@@ -6152,7 +6188,7 @@ def release_refusal(command: str, words: list[str]) -> str | None:
         elif word.startswith("-R") and len(word) > 2:
             repo = word[2:]
     repo = github_name(repo) if repo else here_repo()
-    private = repo_private(repo)
+    private = gh_repo_private(repo)
     if private:
         return None
     return gated(PUBLIC_RELEASE if private is False else MAYBE_PUBLIC_RELEASE)
@@ -6248,8 +6284,10 @@ def merge_target(words: list[str]) -> tuple[str, str | None, bool]:
 
 def gh_pr_merge(words: list[str], prs: frozenset[str]) -> str | None:
     """`gh pr merge` with these words (after `pr merge`, gh's options before them too): of a PR
-    the worker's tasks opened (`prs`), named plainly, it runs; --admin, or a PR they didn't open,
-    waits for the owner's OK; one not named plainly is refused as it is written."""
+    the worker's tasks opened whose head is its own (`prs`), named plainly, it runs; --admin, a
+    PR they didn't open, one whose head can't be told to be its own (UNVERIFIED_PRS), or one on
+    another host (HOST_ELSEWHERE) waits for the owner's OK; one not named plainly is refused as
+    it is written."""
     label, why, helps = merge_target(words)
     if helps:
         return None
@@ -6259,7 +6297,13 @@ def gh_pr_merge(words: list[str], prs: frozenset[str]) -> str | None:
         return why
     if not label:
         return MERGE_UNNAMED
-    return None if label in prs else gated(NOT_OPENED.format(label=label))
+    if HOST_ELSEWHERE.get():
+        return gated(MERGE_ELSEWHERE.format(label=label))
+    if label in prs:
+        return None
+    if label in UNVERIFIED_PRS.get():
+        return gated(MERGE_UNVERIFIED.format(label=label))
+    return gated(NOT_OPENED.format(label=label))
 
 
 def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
@@ -6347,12 +6391,44 @@ def merge_hint(command: str, prs: Iterable[str]) -> str:
     return f" Yours: {', '.join(urls[:3])}." if urls else " None of your tasks opened a PR."
 
 
+# gh's host for a repository it is given by name: github.com, unless GH_HOST says another (RC1-5).
+GH_HOST_NAMED = re.compile(r"\bGH_HOST\b")
+GH_HOST_READ = re.compile(r"\$\{?GH_HOST\b[^}\s]*\}?")
+
+
+def other_host(command: str, depth: int = 0) -> bool:
+    """Whether a line may send gh to another host than github.com: GH_HOST given another value
+    (`GH_HOST=…` before a command or alone, `export`, `env`), or named any other way than read
+    (`read GH_HOST`, `declare`…); a line that names it and doesn't parse."""
+    if not GH_HOST_NAMED.search(command):
+        return False
+    if depth > MOST_NESTED:
+        return True
+    try:
+        parsed = shell_commands(command)
+    except TooComplexError:
+        return True
+    if parsed is None:
+        return True
+    for _, words in parsed[0]:
+        for word in words:
+            unread = GH_HOST_READ.sub("", word)
+            if not GH_HOST_NAMED.search(unread):
+                continue
+            name, equals, value = unread.partition("=")
+            if name != "GH_HOST" or not equals:
+                return True
+            if value and value.lower().rstrip("/") not in GITHUB_HOSTS:
+                return True
+    return any(other_host(body, depth + 1) for body in parsed[1])
+
+
 def gh_api_refusal(words: list[str]) -> str | None:
     """`gh api` by what it does: a read (a GET or HEAD it is told, or one it sends of itself: no
     field, no body) runs; a write by its endpoint and fields (api_write_refusal); GraphQL by the
     mutations its query names (graphql_refusal). Options as gh reads them: `-XPOST`, `-fname=x`,
     `-if name=x`, `--field=x`."""
-    method, endpoint, fields, body = "", "", [], False
+    method, endpoint, fields, body, host = "", "", [], False, ""
     at = 0
     while at < len(words):
         word = words[at]
@@ -6380,20 +6456,32 @@ def gh_api_refusal(words: list[str]) -> str | None:
             fields.append(value)
         elif name == "--input":
             body = True
+        elif name == "--hostname":
+            host = value
     if method and method.upper() in GH_API_READS:
         return None
     path = api_path(endpoint)
-    if path == "graphql":
-        return graphql_refusal(fields, body)
-    if not method and not fields and not body:
-        return None
-    if UNSETTLED.search(method) or UNSETTLED.search(endpoint):
-        return gated(GH_API_WRITE.format(what="its method or endpoint in a variable"))
-    return api_write_refusal((method or "POST").upper(), path, fields, body)
+    # (Another host than GitHub's, `--hostname` or its URL's: no repository there is known.)
+    if not host and (found := API_URL_HOST.match(endpoint)):
+        host = found[1]
+    elsewhere = bool(host) and host.lower() not in GITHUB_HOSTS | GITHUB_API_HOSTS
+    token = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or elsewhere)
+    try:
+        if path == "graphql":
+            return graphql_refusal(fields, body)
+        if not method and not fields and not body:
+            return None
+        if UNSETTLED.search(method) or UNSETTLED.search(endpoint):
+            return gated(GH_API_WRITE.format(what="its method or endpoint in a variable"))
+        return api_write_refusal((method or "POST").upper(), path, fields, body)
+    finally:
+        HOST_ELSEWHERE.reset(token)
 
 
 # Where `gh api` sends a request: its endpoint, past GitHub's hosts and a query.
 API_HOST = re.compile(r"(?i)^(?:https?://[^/]+(?:/api/v3|/api/uploads)?)?/*")
+API_URL_HOST = re.compile(r"(?i)https?://([^/:]+)")
+GITHUB_API_HOSTS = frozenset({"api.github.com", "uploads.github.com"})
 # GitHub's REST endpoints for ordinary work (what a worker writes at once), by method and path
 # (`{owner}/{repo}` as gh fills it in), with what their fields decide (api_kind_refusal).
 APIREPO = r"repos/[^/]+/[^/]+"
@@ -6597,7 +6685,7 @@ def api_kind_refusal(kind: str, path: str, fields: dict[str, str | None], body: 
                 return gated("archiving a repository")
             if key == "name":
                 return gated("renaming a repository")
-            if key == "default_branch" and not repo_is_own(repo):
+            if key == "default_branch" and not gh_repo_own(repo):
                 return gated(DEFAULT_BRANCH)
             if key not in REPO_API_FREE | {"default_branch"}:
                 return gated(REPO_SETTINGS.format(flags=key))
@@ -6606,17 +6694,17 @@ def api_kind_refusal(kind: str, path: str, fields: dict[str, str | None], body: 
         branch = fields.get("branch")
         if not body and branch and branch not in DEFAULT_BRANCHES:
             return None
-        return None if repo_is_own(repo) else gated(API_DEFAULT_COMMIT)
+        return None if gh_repo_own(repo) else gated(API_DEFAULT_COMMIT)
     if kind == "release":
         draft = fields.get("draft")
         if not body and draft and draft.lower() in TRUE_WORDS:
             return None
-        private = repo_private(repo)
+        private = gh_repo_private(repo)
         return (
             None if private else gated(PUBLIC_RELEASE if private is False else MAYBE_PUBLIC_RELEASE)
         )
     if kind == "sync":
-        return None if repo_is_own(repo) else gated(SYNCED)
+        return None if gh_repo_own(repo) else gated(SYNCED)
     return None
 
 
@@ -7729,6 +7817,8 @@ def floor_denial(
     repos: Iterable[str] = (),
     lifted: bool = False,
     facts: dict[str, dict] | None = None,
+    unverified: Iterable[str] = (),
+    elsewhere: bool = False,
 ) -> str | None:
     """Why no worker may do this as the owner as it is, whatever its mode (the floor above);
     None when it may. A Gated refusal waits for the owner's OK (Events makes its card); `lifted`:
@@ -7736,8 +7826,10 @@ def floor_denial(
     checkouts'); `servers`: the MCP servers of Settings (a GitHub one under another name is
     GitHub's too); `folders`: the worker's own folders (its workspace, its checkouts but shared
     ones), where a branch it made itself is its own too (branches_made); `prs`: the PRs its
-    tasks opened ("owner/repo#n", lowercase), which it may merge; `repos`: the repositories they
-    created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted)."""
+    tasks opened ("owner/repo#n", lowercase) whose head is its own work, which it may merge;
+    `unverified`: those whose head can't be told to be (head_is_own); `repos`: the repositories
+    they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
+    `elsewhere`: an earlier line of its shell sent gh to another host (other_host)."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
@@ -7747,6 +7839,8 @@ def floor_denial(
     wanted: set[str] = set()
     tokens = (
         (OWN_PRS, OWN_PRS.set(frozenset(label.lower() for label in prs))),
+        (UNVERIFIED_PRS, UNVERIFIED_PRS.set(frozenset(label.lower() for label in unverified))),
+        (HOST_ELSEWHERE, HOST_ELSEWHERE.set(elsewhere)),
         (OWN_REPOS, OWN_REPOS.set(frozenset(repo.lower() for repo in repos))),
         (FACTS, FACTS.set({name.lower(): found for name, found in (facts or {}).items()})),
         (LIFTED, LIFTED.set(lifted)),
@@ -7779,6 +7873,8 @@ def floor_said(reason: str, command: str, prs: Iterable[str], wanted: Iterable[s
         tail = FLOOR_WAIT.format(card="")
         if reason.reason == DEFAULT_PUSH:
             tail += f" {FLOOR_ROUTE}"
+        elif reason.reason.startswith(NOT_OPENED.split("{", 1)[0]):
+            tail += f" {FLOOR_OPENED}"
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted = reason.reason, frozenset(wanted)
         return said
@@ -8181,24 +8277,29 @@ def floor_line(
 ) -> str | None:
     """The floor's reading of a command line: what it can't read (floor_unread), what it says
     of git and gh (floor_shell), and the lines a heredoc feeds a shell, read as lines of their
-    own (MOST_NESTED deep)."""
+    own (MOST_NESTED deep). A line that sends gh to another host than github.com does so for
+    the lines it feeds too (other_host)."""
     if depth > MOST_NESTED:
         return TOO_COMPLEX
-    command = token_for_gh(command, cwd)
-    if reason := floor_unread(command, cwd, own, depth, folders):
-        return reason
-    # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
-    named = FLOOR_WORDS.search(command) or FLOOR_WORDS.search(squashed(command))
-    if named and (reason := floor_shell(command, cwd, own, request)):
-        if reason in {FORCE_ELSEWHERE, REWRITE} and folders:
-            _, pushed = branches_made(command, cwd, folders)
-            reason = floor_shell(command, cwd, own | pushed, request)
-        if reason:
+    elsewhere = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or other_host(command))
+    try:
+        command = token_for_gh(command, cwd)
+        if reason := floor_unread(command, cwd, own, depth, folders):
             return reason
-    for script in fed_scripts(command) or []:
-        if reason := floor_line(script, cwd, own, request, depth + 1, folders):
-            return reason
-    return None
+        # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
+        named = FLOOR_WORDS.search(command) or FLOOR_WORDS.search(squashed(command))
+        if named and (reason := floor_shell(command, cwd, own, request)):
+            if reason in {FORCE_ELSEWHERE, REWRITE} and folders:
+                _, pushed = branches_made(command, cwd, folders)
+                reason = floor_shell(command, cwd, own | pushed, request)
+            if reason:
+                return reason
+        for script in fed_scripts(command) or []:
+            if reason := floor_line(script, cwd, own, request, depth + 1, folders):
+                return reason
+        return None
+    finally:
+        HOST_ELSEWHERE.reset(elsewhere)
 
 
 def branches_made(command: str, cwd: str, folders: Iterable[str]) -> tuple[frozenset, frozenset]:
@@ -8300,6 +8401,32 @@ def first_reflog(log: Path) -> str:
     except OSError:
         return ""
     return line.partition("\t")[2].strip()
+
+
+def head_is_own(folders: Iterable[str], own: Iterable[str], branch: str, sha: str) -> bool:
+    """Whether a PR's head on GitHub (its `branch`, at commit `sha`) is the worker's own work
+    (0.1.73, RC1-1): one of its own branches (its checkouts', or one it made itself in its own
+    folders: branches_made) that holds that commit in one of them (`git merge-base
+    --is-ancestor`): nothing on GitHub's branch that its own lacks. Asked of git in at most
+    MOST_FOLDERS of them; anything it can't tell, not."""
+    if not FULL_SHA.fullmatch(sha) or not REF_NAME.fullmatch(branch):
+        return False
+    roots = list(dict.fromkeys(os.path.realpath(folder) for folder in folders if folder))
+    if not roots:
+        return False
+    if branch not in set(own) | branches_made("", roots[0], roots)[0]:
+        return False
+    places = list(roots)
+    for root in roots:  # (A clone it made in its workspace, as branches_made reads.)
+        with contextlib.suppress(OSError):
+            places += sorted(str(path) for path in Path(root).iterdir() if (path / ".git").exists())
+    for place in list(dict.fromkeys(places))[:MOST_FOLDERS]:
+        found = git_output(
+            ["-C", place, "merge-base", "--is-ancestor", sha, f"refs/heads/{branch}"], 0
+        )
+        if found is not None and found[0] == 0:
+            return True
+    return False
 
 
 def floor_needs_git(request: Any) -> bool:
@@ -8481,33 +8608,212 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
     return added
 
 
-# GitHub's API's endpoints that create a repository.
-CREATES_REPO = re.compile(r"\b(?:user|orgs/[\w.-]+)/repos\b")
+# What a worker's line made on GitHub, by Chief of Staff's record (0.1.73, RC1-1): the PR its task
+# opened, which it may merge (TaskActions.record_opened), and the repository it created, its own
+# with its main and default branch (record_repo). Taken only from a real `gh pr create` (`gh repo
+# create`) the floor's own reader finds, run last on its line, so that the line's status is its
+# own, with its output the line's (no `>`, `|`, `&`; its errors may go anywhere); after commands
+# joined by `;`, `&&` or a newline that end before it starts (CREATE_BEFORE: none that runs on
+# later, as a trap or a background job does, nor one that makes `gh` another program); with
+# substitutions in its words that only print (CREATE_PRINTERS). And from the one URL of its kind
+# in all the line printed: gh prints its own, so another command's makes two, wherever an agent
+# puts what a command said to its errors. An echo, a comment, `||`, a pipe, a command after it,
+# a dry run: no record.
+CREATE_BEFORE = frozenset({"cd", "pushd", "popd", "git", "gh", "mkdir", "echo", "printf", "cat",
+                           "ls", "pwd", "true", ":"})  # fmt: skip
+CREATE_PRINTERS = frozenset({"cat", "echo", "printf", "git", "date", "pwd", "basename",
+                             "dirname"})  # fmt: skip
+CREATE_SETTINGS = frozenset({"GH_REPO", "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "NO_COLOR",
+                             "CLICOLOR", "GH_FORCE_TTY", "GH_PAGER", "PAGER"})  # fmt: skip
+CREATE_JOINERS = frozenset({"", ";", "&&"})
+CREATED_PR_URL = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)"
+)
+CREATED_REPO_LINE = re.compile(
+    r"(?:\S+\s+)?Created repository ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+) on (?:GitHub|github\.com)"
+    r"|https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)"
+)
+TERMINAL_CODES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 
 
-def created_names(command: str) -> list[tuple[str, str]]:
-    """The repositories a line's `gh repo create` (or GitHub's API's) names: (owner, name), in
-    lower case, the owner "" when it names none (the account's own)."""
+def plain_create(command: str, path: tuple[str, str]) -> tuple[list[str], dict[str, str]] | None:
+    """The `gh <path>` (`pr create`, `repo create`; `new` for create) a line runs last, as its
+    record takes one (above): its words (gh's options before its command too, its
+    redirections out) and the settings it is given (`GH_REPO=…`); None for a line that runs no
+    such create so."""
+    if len(command) > MOST_LINE or not GH_WORD.search(command):
+        return None
     try:
-        commands = line_commands(command)
+        parsed = shell_commands(command, whole=True)
+        if parsed is None or not parsed[0] or not all(prints_only(body) for body in parsed[1]):
+            return None
     except TooComplexError:
-        return []
-    found: list[tuple[str, str]] = []
-    for _, rest in commands:
-        if not rest or program_of(rest[0]) != "gh":
+        return None
+    commands = parsed[0]
+    if not commands[-1][1]:  # (A separator ends the line: `;` or a newline only.)
+        if commands[-1][0].strip(";\n") or len(commands) < 2:
+            return None
+        commands = commands[:-1]
+    if any(joiner.replace("\n", "") not in CREATE_JOINERS for joiner, _ in commands):
+        return None
+    for _, words in commands[:-1]:
+        if not words or type(words[0]) is not str or words[0] not in CREATE_BEFORE:
+            return None
+    last, settings = commands[-1][1], {}
+    while last and isinstance(last[0], Assignment):
+        key, _, value = last[0].partition("=")
+        if key not in CREATE_SETTINGS:
+            return None
+        settings[key], last = value, last[1:]
+    if not last or type(last[0]) is not str or last[0] != "gh":
+        return None
+    words, target = [], False
+    for word in last[1:]:
+        if target:
+            target = False
             continue
-        path, after = gh_path(list(rest[1:]))
-        words = [*leading_options(list(rest[1 : len(rest) - len(after)])), *after]
-        if path[:2] in (["repo", "create"], ["repo", "new"]):
-            named = option_free(words, REPO_CREATE_VALUED)
-            owner, _, name = named[0].rpartition("/") if named else ("", "", "")
-            if name and not UNSETTLED.search(named[0]):
-                found.append((owner.rpartition("/")[2].lower(), name.lower()))
-        elif path[:1] == ["api"] and CREATES_REPO.search(" ".join(after)):
-            given = api_fields([word for word in words if "=" in word and word[:1] != "-"])
-            if name := given.get("name"):
-                found.append(("", name.lower()))
-    return found
+        if not isinstance(word, Redirecting):
+            words.append(word)
+            continue
+        number, operator = word[: word.at], word[word.at :]
+        if operator[:1] != "<" and (not number.isdigit() or number == "1"):
+            return None  # (Its output elsewhere than the line's: `>`, `1>`, `&>`, `>&2`.)
+        target = not operator.strip("<>&|-")
+    found, after = gh_path(words)
+    if found[:2] not in ([path[0], path[1]], [path[0], "new"]):
+        return None
+    words = [*leading_options(words[: len(words) - len(after)]), *after]
+    # (A dry run prints what it would create, its body too; --web and help print no URL of one.)
+    if flag_on(words, {"--dry-run"}):
+        return None
+    return words, settings
+
+
+def prints_only(body: str, depth: int = 0) -> bool:
+    """Whether what a substitution runs only prints (CREATE_PRINTERS, joined plainly): its words
+    are a create's, and nothing of it runs on after the create."""
+    if depth > MOST_NESTED:
+        return False
+    try:
+        parsed = shell_commands(body, whole=True)
+    except TooComplexError:
+        return False
+    if parsed is None:
+        return False
+    for joiner, words in parsed[0]:
+        plain = joiner.replace("\n", "")
+        if not words:
+            if plain.strip(";"):
+                return False
+            continue
+        if plain not in CREATE_JOINERS or type(words[0]) is not str:
+            return False
+        if words[0] not in CREATE_PRINTERS:
+            return False
+    return all(prints_only(inner, depth + 1) for inner in parsed[1])
+
+
+def printed_lines(output: str) -> list[str]:
+    """What a command printed, line by line, without the terminal's colours or spaces around."""
+    return [line.strip() for line in TERMINAL_CODES.sub("", output or "").splitlines()]
+
+
+def pr_create_target(command: str) -> str | None:
+    """The repository a line's `gh pr create` names, as its record takes one (plain_create):
+    "owner/repo" (lowercase) by `-R`/`--repo` or GH_REPO, "" when it names none; None for a line
+    that runs no such create, or names one the floor can't read. Read as the line starts, of all
+    of it (Events.record_command: a long PR body before the create is kept in part only)."""
+    found = plain_create(command, ("pr", "create"))
+    if found is None:
+        return None
+    words, settings = found
+    repo, at = settings.get("GH_REPO", ""), 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word == "--":
+            break
+        name, equals, value = word.partition("=")
+        if name in {"-R", "--repo"} and not equals:
+            value, at = (words[at] if at < len(words) else ""), at + 1
+        elif word.startswith("-R") and name != "-R":
+            value = word[2:].removeprefix("=")
+        elif name != "--repo":
+            continue
+        repo = value
+    return (github_name(repo) or None) if repo else ""
+
+
+def printed_pr_url(output: str, repo: str = "") -> str | None:
+    """The URL of the PR a create opened, by what its line printed: the one PR URL in all of it
+    (gh prints its own: another command's would make two), in `repo` when the create names one."""
+    printed = [said for line in printed_lines(output) if (said := CREATED_PR_URL.fullmatch(line))]
+    if len({(said[1].lower(), said[2].lower(), int(said[3])) for said in printed}) != 1:
+        return None
+    url = printed[-1]
+    if repo and repo != f"{url[1]}/{url[2]}".lower():
+        return None
+    return f"https://github.com/{url[1]}/{url[2]}/pull/{int(url[3])}"
+
+
+def created_pr_url(command: str, output: str) -> str | None:
+    """The URL of the PR a line's `gh pr create` opened, by its record (pr_create_target,
+    printed_pr_url)."""
+    repo = pr_create_target(command)
+    return None if repo is None else printed_pr_url(output, repo)
+
+
+def created_pr(command: str, output: str) -> str | None:
+    """The PR a line's `gh pr create` opened ("owner/repo#n", lowercase), by its record."""
+    url = created_pr_url(command, output)
+    found = CREATED_PR_URL.fullmatch(url) if url else None
+    return f"{found[1]}/{found[2]}#{found[3]}".lower() if found else None
+
+
+def repo_create_target(command: str) -> tuple[str, str, bool] | None:
+    """What a line's `gh repo create` names, as its record takes one (plain_create): its owner
+    ("" when it names none: the account's), its name (lowercase), and whether it makes it
+    private; None for a line that runs no such create, or names its repository unplainly. Read
+    as the line starts, of all of it (as pr_create_target)."""
+    found = plain_create(command, ("repo", "create"))
+    named = option_free(found[0], REPO_CREATE_VALUED) if found else []
+    if not found or len(named) != 1 or UNSETTLED.search(named[0]):
+        return None
+    if isinstance(named[0], Splitting):
+        return None
+    parts = named[0].lower().split("/")
+    if len(parts) == 3 and parts[0] in GITHUB_HOSTS:
+        parts = parts[1:]
+    if len(parts) > 2 or not all(parts):
+        return None
+    owner, name = (parts[0], parts[1]) if len(parts) == 2 else ("", parts[0])
+    return owner, name, bool(flag_on(found[0], {"--private"}))
+
+
+def printed_repo(output: str, owner: str, name: str) -> str | None:
+    """The repository a create made ("owner/repo", lowercase), by what its line printed: the one
+    repository in all of it (gh's URL for it, its "Created repository"), as the create names it
+    (`owner` "": its owner as gh printed it)."""
+    printed = {
+        f"{said[1] or said[3]}/{(said[2] or said[4]).removesuffix('.git')}".lower()
+        for line in printed_lines(output)
+        if (said := CREATED_REPO_LINE.fullmatch(line))
+    }
+    if len(printed) != 1:
+        return None
+    repo = printed.pop()
+    if repo.partition("/")[2] != name or (owner and repo.partition("/")[0] != owner):
+        return None
+    return repo
+
+
+def created_repo(command: str, output: str) -> tuple[str | None, bool]:
+    """The repository a line's `gh repo create` made, by its record (repo_create_target,
+    printed_repo), and whether the create made it private."""
+    target = repo_create_target(command)
+    repo = printed_repo(output, target[0], target[1]) if target else None
+    return repo, bool(repo and target and target[2])
 
 
 def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
@@ -8565,6 +8871,17 @@ def repo_is_own(repo: str) -> bool:
         want(repo)
         return False
     return repo_new(facts, OWN_BRANCHES.get())
+
+
+def gh_repo_own(repo: str) -> bool:
+    """repo_is_own, for gh: on another host than github.com (GH_HOST), where Chief of Staff knows
+    no repository, none is."""
+    return not HOST_ELSEWHERE.get() and repo_is_own(repo)
+
+
+def gh_repo_private(repo: str) -> bool | None:
+    """repo_private, for gh: not known on another host than github.com (GH_HOST)."""
+    return None if HOST_ELSEWHERE.get() else repo_private(repo)
 
 
 def repo_new(facts: dict, own: Iterable[str]) -> bool:

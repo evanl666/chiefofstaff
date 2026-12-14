@@ -49,7 +49,7 @@ git](docs/reference.md#your-checkouts-and-git).
 
 | Boundary | Enforced by | Holds when |
 |---|---|---|
-| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, Actions runs, releases in a private repository, `gh api` writes of those kinds, merging a PR its tasks opened, by Chief of Staff's record, named plainly). Approving a PR, `--admin`, merging a PR it didn't open, anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, a push to `main`/`master` of a repository it didn't create), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or your yes in that worker's chat, for that exact command once. Printing or handing on your credentials never runs; a line it can't read is refused as written | **Chief of Staff** (a check on each command and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it may run still goes through them |
+| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, Actions runs, releases in a private repository, `gh api` writes of those kinds, merging a PR its tasks opened, by Chief of Staff's record of a real `gh pr create` run last on its line, named plainly, when GitHub says its head is the worker's own branch holding only its commits). Approving a PR, `--admin`, merging a PR it didn't open, anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, a push to `main`/`master` of a repository it didn't create), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or your yes in that worker's chat, for that exact command once. Printing or handing on your credentials never runs; a line it can't read is refused as written | **Chief of Staff** (a check on each command and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it may run still goes through them |
 | A sandboxed worker's commands write only to its own folders (workspace, checkouts, temporary folders, its own package caches) and folders you add under *Also writable in the sandbox*. Toolchains and the caches builds need are read-only | **OS sandbox** | Sandbox is on. Workers on your own tasks share their package caches |
 | A worker given your own checkout to read never writes there: edits and writing commands are refused, and it runs builds and tests in a copy of its own | **Chief of Staff** (permission check, before the sandbox) | Always, as far as a command line can be read |
 | No worker command can change Chief of Staff's own code, environment or Python | **OS sandbox** | Sandbox is on |
@@ -317,6 +317,12 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 - Ordinary GitHub work runs as you at once (since 0.1.73): a worker comments, opens and closes
   PRs and issues, and merges the PRs its tasks opened, as your account. GitHub's own branch
   protection (required reviews and checks) is what stops an important PR from merging early.
+- Which PRs and repositories are a worker's own is read from one line at a time: the record takes
+  only a real `gh pr create` or `gh repo create` run last on its line and the one URL the line
+  printed, and a merge needs GitHub's word that the PR's head is the worker's own branch, holding
+  only its commits. What a worker's shell kept from an earlier line (a function or an alias
+  named `gh`, a changed `PATH`) is not seen; the head check still holds for a PR, and a
+  repository recorded so would be the worker's own to push to.
 - Unsandboxed commands can reach whatever your account can, including keychain items that don't
   ask for a password.
 - The sandbox confines an agent's built-in file edits less strictly than shell commands; *Ask

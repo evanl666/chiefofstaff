@@ -338,12 +338,17 @@ async def test_the_owners_exact_case_a_private_repo_its_main_and_its_default(tmp
 
 
 async def test_a_merge_of_a_pr_it_did_not_open_waits_on_one_card_then_runs_once(tmp_path):
-    """#32 (0.1.73's first report): its own PR it merges at once. One it didn't open waits on a
-    card showing the very command, made as it is refused (one card however often it tries);
-    Allow once tells the worker to run it now, and it runs once."""
+    """#32 (0.1.73's first report): its own PR it merges at once (its head, GitHub says, is its
+    branch here). One it didn't open waits on a card showing the very command, made as it is
+    refused (one card however often it tries); Allow once tells the worker to run it now, and it
+    runs once."""
     harness, runtime, [info] = await started(tmp_path)
     worker, task = info["session_id"], info["task_id"]
     runtime.task_actions.record_opened(task, ["https://github.com/o/api/pull/32"])
+    tip = git(Path(harness.store.session(worker)["cwd"]), "rev-parse", "HEAD").strip()
+    harness.gh_replies["api repos/o/api/pulls/32"] = json.dumps(
+        {"number": 32, "head": {"ref": info["branch"], "sha": tip}}
+    )
     assert await asked(runtime, worker, "gh pr merge https://github.com/o/api/pull/32 -s") is None
     merge = "gh pr merge https://github.com/o/api/pull/31 --squash"
     refused = await asked(runtime, worker, merge)

@@ -1976,9 +1976,9 @@ once the same instructions reach 45 minutes.
   kinds); GitHub's MCP server's tools of the same kinds;
 - its own branches, pushed, forced or deleted as it likes (below), and **a repository its tasks
   created**: its main, its default branch (`gh repo edit --default-branch`), anything pushed there.
-  Chief of Staff records the repositories a worker's `gh repo create` (or GitHub's API) made, as it
-  records the PRs it opened; an empty repository you made counts too once the worker's first push
-  goes in (GitHub is asked whether it has any branch but the worker's own).
+  Chief of Staff records the repository a worker's `gh repo create` made, as it records the PRs it
+  opened (below); an empty repository you made counts too once the worker's first push goes in
+  (GitHub is asked whether it has any branch but the worker's own).
 
 **What still needs you waits for one OK.** The command is refused once, and a card shows it under
 *Needs you* and in the worker's chat: the exact command, what it does in plain words, where it
@@ -1990,8 +1990,10 @@ is told to run it now. *Don't allow* tells it so, and the same command doesn't a
 an hour. This tier is:
 
 - approving a PR (`gh pr review --approve`, or GitHub's API for one); `gh pr merge --admin`;
-  merging a PR its tasks didn't open; a merge through GitHub's API or MCP server (it can merge past
-  the branch's protection);
+  merging a PR its tasks didn't open, or one whose head isn't its own work (below); a merge through
+  GitHub's API or MCP server (it can merge past the branch's protection); a merge on another host
+  than github.com (`GH_HOST`, in its line or exported by an earlier one), where no PR or repository
+  of its own is known;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a branch that isn't its own
@@ -2019,9 +2021,21 @@ documentation, the agent's file edit tool in a writable checkout is used instead
 record says one of its tasks opened (*Create PR*, `gh pr create` in its shell, a tool that opens
 PRs), not one GitHub names it the author of (every worker's account is yours). It names it
 plainly, by its URL or its number with `--repo` (`gh pr merge
-https://github.com/<owner>/<repo>/pull/<n>`), as a command of its own; `--auto` and merge queues
-are fine. GitHub's protection of the branch still decides: a PR whose rules require a person's
-approval or passing checks merges once they're there, so protect the branches that matter.
+https://github.com/<owner>/<repo>/pull/<n>`, ASCII digits), as a command of its own; `--auto` and
+merge queues are fine. GitHub's protection of the branch still decides: a PR whose rules require a
+person's approval or passing checks merges once they're there, so protect the branches that
+matter.
+
+The record takes a PR only from a real `gh pr create`, read by the same shell reader as the rest
+of the floor: the last command of its line (joined to what runs before it by `;`, `&&` or a new
+line, its output not redirected or piped), and the one PR URL the whole line printed (gh prints its
+own, so a second makes it unclear and nothing is recorded). An `echo` of a URL, a comment, `||`, a
+`gh pr view` after the create, a trap or a background job records nothing; a repository's record
+follows the same rule for `gh repo create`. A tool that opens PRs is recorded by the URL GitHub's
+answer gives the PR, never one its body names. Before a merge runs at once, GitHub is asked for the
+PR's head: it must be one of the worker's own branches (below) and hold nothing its branch here
+doesn't (a commit someone else pushed, GitHub's *Update branch*). One that isn't, or that GitHub
+doesn't answer for, waits for your OK on a card like the rest of this tier.
 
 **Its own branches** it pushes to as it likes: the `chief/…` ones, one it made itself in its own
 folder and pushed, or one the same line makes (`gh repo clone … && cd repo && git checkout -b x &&
@@ -2530,12 +2544,17 @@ the model.
   every other check still reads it (a line with your OK that also reads a credential is refused).
   A yes is read from your own words only: never from Autopilot's answers, Slack, or another
   worker's question you answered.
-- **A repository is the worker's own** by Chief of Staff's record of what its tasks created
-  (`gh repo create`, as gh printed it), or, for one you made, by GitHub's word that it has no branch
-  but the worker's own when its push to main is checked (asked once a minute at most; when GitHub
-  can't say, the push waits for your OK). Which repository a push goes to is read from the remote's
-  URL in git's configuration (and a remote the same line adds), as git rewrites it; one it can't
-  tell waits for your OK.
+- **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened
+  or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
+  reader, of the whole line as it starts), and the one URL of its kind the line printed; a PR's
+  merge also needs GitHub's word that its head is the worker's own branch, holding only what that
+  branch holds here (`git merge-base --is-ancestor`). On another host than github.com (`GH_HOST`,
+  `gh api --hostname`) none is known.
+- **A repository is the worker's own** by that record, or, for one you made, by GitHub's word
+  that it has no branch but the worker's own when its push to main is checked (asked once a minute
+  at most; when GitHub can't say, the push waits for your OK). Which repository a push goes to is
+  read from the remote's URL in git's configuration (and a remote the same line adds), as git
+  rewrites it; one it can't tell waits for your OK.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
   and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a

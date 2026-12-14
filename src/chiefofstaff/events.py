@@ -27,6 +27,7 @@ from .control import CLAIM_ENDED
 from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
+    CREATED_PR_URL,
     MERGING_ASKS,
     NOT_CHECKED,
     NOT_OPENED,
@@ -37,13 +38,18 @@ from .policy import (
     TOO_COMPLEX,
     TOO_LONG,
     Gated,
-    created_names,
     floor_denial,
     floor_needs_git,
+    head_is_own,
     merge_labels,
+    other_host,
     owners_checkout,
     permission_denial,
+    pr_create_target,
+    printed_pr_url,
+    printed_repo,
     private_denial,
+    repo_create_target,
     repo_new,
     settings_write,
     written_file,
@@ -212,23 +218,19 @@ HELD_AFTER_TURN = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_TURN", "8"))
 # What the floor says of a line it could not read: refused before it runs, but no sign, after it
 # ran unasked, that a worker's checks don't hold (Events.unasked).
 UNREAD_REASONS = (TOO_LONG, TOO_COMPLEX, NOT_CHECKED)
-# A repository a worker's command created (`gh repo create`, GitHub's API), as gh or GitHub says
-# it in what it printed (TaskActions.record_repo).
-OPENS_REPO = re.compile(
-    r"\bgh\s+repo\s+(?:create|new)\b|\bgh\s+api\b[^\n]*\b(?:user|orgs/[\w.-]+)/repos\b"
-)
-CREATED_REPO = re.compile(
-    r"Created repository ([\w.-]+/[\w.-]+)|\"full_name\":\s*\"([\w.-]+/[\w.-]+)\"|"
-    r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=\s|$)"
-)
+# A repository a worker's command may have created (`gh repo create`): its task's own, as its
+# record takes one (policy.created_repo; TaskActions.record_repo).
+OPENS_REPO = re.compile(r"\bgh\s+repo\s+(?:create|new)\b")
 # GitHub's word on a repository the floor reads a line by (Events.repo_facts): kept so long, and
 # waited for so long at most.
 FACTS_SECONDS = 60.0
 FACTS_WAIT = 15.0
+# The heads of so many PRs a line merges, at most, asked of GitHub (Events.unverified_heads).
+MOST_HEADS = 3
 # The PR a refused merge names, as the floor says it (policy.NOT_OPENED).
 NOT_OPENED_SAID = re.compile(re.escape(NOT_OPENED).replace(r"\{label\}", r"([\w.-]+/[\w.-]+#\d+)"))
 # A shell command that opens a PR (its URL is in the output).
-OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bhub\s+pull-request\b")
+OPENS_PR = re.compile(r"\bgh\s+pr\s+(?:create|new)\b|\bhub\s+pull-request\b")
 # A tool that opens one (a GitHub MCP server's).
 OPENS_PR_TOOL = re.compile(r"create_pull_request|create_pr\b|pull_request_create", re.IGNORECASE)
 # A shell command that merges, closes, reopens or readies a PR (or has GitHub merge it once it
@@ -388,6 +390,23 @@ def pr_refs(command: str) -> list[tuple[str, str, str]]:
     return found
 
 
+def tool_opened_pr(output: str) -> str | None:
+    """The URL of the PR a create-PR tool opened (0.1.73, RC1-1): the one GitHub's answer gives it
+    (`html_url`, else `url`, in its JSON), else the only PR URL its text holds; never one the
+    PR's body names (GitHub's full answer has the body first)."""
+    try:
+        answer = json.loads(output or "")
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict):
+        for key in ("html_url", "url"):
+            if CREATED_PR_URL.fullmatch(url := str(answer.get(key) or "")):
+                return url
+        return None
+    urls = {found.group(0) for found in CREATED_PR_URL.finditer(output or "")}
+    return urls.pop() if len(urls) == 1 else None
+
+
 class Events:
     """Turns session events into state, timeline entries, commands and usage."""
 
@@ -403,6 +422,9 @@ class Events:
         self.blocked: set[str] = set()
         # GitHub's word on repositories the floor asked of (repo_facts): repo -> (when, facts).
         self.facts_seen: dict[str, tuple[float, dict]] = {}
+        # Of each worker's commands read for GH_HOST (host_elsewhere): the last, and whether one
+        # sent gh to another host.
+        self.hosts_seen: dict[str, tuple[int, bool]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -475,6 +497,15 @@ class Events:
                 cwd = self.store.session(session_id)["cwd"] or ""
             if refs := create_refs(command, cwd):
                 self.store.set(f"create-refs:{recorded.lastrowid}", json.dumps(refs))
+        # A real create, read now of the whole line (the one kept is cut at 2000 characters: a
+        # long PR body before it): its record is what it prints (settle_command).
+        try:
+            if run and OPENS_PR.search(command) and (repo := pr_create_target(command)) is not None:
+                self.store.set(f"create-pr:{recorded.lastrowid}", json.dumps(repo))
+            if run and OPENS_REPO.search(command) and (made := repo_create_target(command)):
+                self.store.set(f"create-repo:{recorded.lastrowid}", json.dumps(made))
+        except Exception:  # (Not read: nothing is recorded of it.)
+            logger.warning("Could not read a create in %s's command.", session_id, exc_info=True)
 
     def finish_command(self, session_id: str, data: Any, output: str):
         call_id = getattr(data, "tool_call_id", "") or ""
@@ -495,8 +526,8 @@ class Events:
                 "UPDATE commands SET kind='', exit_code=NULL, output=?, ended_at=? WHERE id=?",
                 (message[-600:], now(), ran["id"]),
             )
-            if ran["kind"] == "pr" or OPENS_PR.search(ran["command"]):
-                self.store.delete(f"create-refs:{ran['id']}")
+            for key in ("create-refs", "create-pr", "create-repo"):
+                self.store.delete(f"{key}:{ran['id']}")
             self.states[session_id].asked.discard(call_id)
             self.command_changed(ran)
             return
@@ -565,26 +596,32 @@ class Events:
         if row := self.store.find_session(session_id):
             # (A branch update that failed partway: the worker is told to put its tree back.)
             self.runtime.update_failed(row, ran, code, output)
-        if code == 0 and ran["run_id"] and (kind == "pr" or OPENS_PR.search(ran["command"])):
-            # The PR it opened is its task's own work (not one its report only mentions); its
-            # kind was read from the whole command (`gh pr create` after a long PR body).
+        target = self.store.get(f"create-pr:{ran['id']}")
+        opens = target is not None or kind == "pr" or bool(OPENS_PR.search(ran["command"]))
+        if code == 0 and ran["run_id"] and opens:
+            # The PR it opened is its task's own work (not one its report only mentions): the
+            # one a real `gh pr create`, run last on its line, printed (read as it started:
+            # record_command), never a URL an echo, a comment or another command printed
+            # (0.1.73, RC1-1).
             run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
-            if run and (urls := threads.PR_URL.findall(output)):
-                self.runtime.task_actions.record_opened(
-                    run["task_id"], [f"https://github.com/{r}/pull/{n}" for r, n in urls[:3]]
-                )
+            if run and target is not None and (url := printed_pr_url(output, json.loads(target))):
+                self.runtime.task_actions.record_opened(run["task_id"], [url])
             elif run and (saved := self.store.get(f"create-refs:{ran['id']}")):
                 self.runtime.background(
                     self.runtime.pr_edits.recover(session_id, run["task_id"], json.loads(saved))
                 )
-        if kind == "pr" or OPENS_PR.search(ran["command"]):
+        if opens and code is not None:  # (Kept for an exit code that comes later.)
             self.store.delete(f"create-refs:{ran['id']}")
+            self.store.delete(f"create-pr:{ran['id']}")
         if code == 0 and CHANGES_PR.search(ran["command"]):
             # Its worker merged a PR (or had GitHub queue it), closed, reopened or readied one, in
             # a run or a chat with none: read now, not minutes later (owner report 0.1.72).
             self.changed_pr(session_id, ran["command"])
-        if code == 0 and ran["run_id"] and OPENS_REPO.search(ran["command"]):
-            self.created_repo(ran, output)
+        if made := self.store.get(f"create-repo:{ran['id']}"):
+            if code is not None:
+                self.store.delete(f"create-repo:{ran['id']}")
+            if code == 0 and ran["run_id"]:
+                self.repo_made(ran, output, json.loads(made))
         self.command_changed({**ran, "kind": kind})
 
     def changed_pr(self, session_id: str, command: str):
@@ -616,36 +653,25 @@ class Events:
                     self.runtime.task_actions.refresh_open_prs(f"{repo}#{number}")
                 )
 
-    def created_repo(self, ran: dict, output: str):
+    def repo_made(self, ran: dict, output: str, made: list):
         """A repository the worker's command created: its task's own (TaskActions.record_repo),
-        by what gh or GitHub printed of the one the command names (never another the line
-        printed: `gh repo view`); private as its command said."""
+        as a real `gh repo create` run last on its line (read as it started: record_command)
+        printed the one it names (policy.printed_repo: never another the line printed, nor one
+        an echo said); private as its command said."""
         run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
-        command = ran["command"]
-        named = created_names(command)
-        if not run or not named:
-            return
-        for found in CREATED_REPO.finditer(output or ""):
-            repo = next(part for part in found.groups() if part).lower()
-            owner, _, name = repo.partition("/")
-            if any(name == one and (not mine or owner == mine) for mine, one in named):  # fmt: skip
-                private = bool(
-                    re.search(
-                        r"--private\b(?!=f)|\bprivate=true\b|\"private\":\s*true", command + output
-                    )
-                )
-                self.runtime.task_actions.record_repo(run["task_id"], repo, private)
-                return
+        owner, name, private = made
+        if run and (repo := printed_repo(output, owner, name)):
+            self.runtime.task_actions.record_repo(run["task_id"], repo, private)
 
     def opened_pr(self, session_id: str, output: str):
-        """A PR a worker's tool opened: its turn's task's own work."""
+        """A PR a worker's tool opened: its turn's task's own work. The one GitHub's answer says
+        it is (its `html_url`, or `url`), else the only PR URL the tool's text holds: never one
+        its body names."""
         task_id = self.runtime.turn_task(session_id) or (
             (self.tasks.current(session_id) or {}).get("id") or ""
         )
-        if task_id and (urls := threads.PR_URL.findall(output or "")):
-            self.runtime.task_actions.record_opened(
-                task_id, [f"https://github.com/{r}/pull/{n}" for r, n in urls[:1]]
-            )
+        if task_id and (url := tool_opened_pr(output)):
+            self.runtime.task_actions.record_opened(task_id, [url])
 
     def command_changed(self, ran: dict):
         """A test run, push or the like started or ended: its task's card shows it now, also
@@ -1833,15 +1859,26 @@ class Events:
             return reason
         folders = [str(self.workspaces.workspace(row))]
         folders += [c.get("worktree") or c.get("path") or "" for c in mine]
-        # The PRs its tasks opened, which it may merge (read only for a line that may merge).
-        merges = "merge" in (getattr(request, "full_command_text", "") or "")
-        prs = self.runtime.task_actions.worker_prs(row["id"]) if merges else set()
+        command = getattr(request, "full_command_text", "") or ""
+        # An earlier line of its shell that sent gh to another host (a shell keeps what it
+        # exported): GitHub's word here is not that host's.
+        elsewhere = self.host_elsewhere(row["id"])
+        # The PRs its tasks opened, which it may merge when their head is its own work (read
+        # only for a line that may merge; asked of GitHub only for those it merges, unless the
+        # owner allowed this very line).
+        prs = self.runtime.task_actions.worker_prs(row["id"]) if "merge" in command else set()
+        unverified: set[str] = set()
+        named = set(merge_labels(command)) & prs if prs and not lifted and not elsewhere else set()
+        if named:
+            unverified = await self.unverified_heads(named, own, folders)
+            prs -= unverified
 
         async def check(known: dict) -> str | None:
             given = (row, request, own, None, folders, prs, repos, lifted, known)
+            more = {"unverified": unverified, "elsewhere": elsewhere}
             if floor_needs_git(request):
-                return await asyncio.to_thread(floor_denial, *given)
-            return floor_denial(*given)
+                return await asyncio.to_thread(floor_denial, *given, **more)
+            return floor_denial(*given, **more)
 
         reason = await check(facts)
         if isinstance(reason, Gated) and reason.wanted:
@@ -1852,6 +1889,55 @@ class Events:
                 if reason is None:
                     self.new_repos(row, found, own)
         return reason
+
+    def host_elsewhere(self, session_id: str) -> bool:
+        """Whether a line of a worker's shell sent gh to another host than github.com
+        (policy.other_host: `export GH_HOST=…`, which its shell keeps for the lines after it):
+        each of its commands read once, and kept."""
+        seen, elsewhere = self.hosts_seen.get(session_id, (0, False))
+        ran = self.store.all(
+            "SELECT id, CASE WHEN instr(command, 'GH_HOST') > 0 THEN command ELSE '' END AS command"
+            " FROM commands WHERE session_id=? AND id>? ORDER BY id",
+            (session_id, seen),
+        )
+        for command in ran:
+            try:
+                elsewhere = elsewhere or other_host(command["command"] or "")
+            except Exception:  # (Not read: taken to send gh elsewhere.)
+                logger.warning("Could not read GH_HOST in %s's command.", session_id, exc_info=True)
+                elsewhere = True
+        self.hosts_seen[session_id] = (ran[-1]["id"] if ran else seen, elsewhere)
+        return elsewhere
+
+    async def unverified_heads(
+        self, labels: Iterable[str], own: list[str], folders: list[str]
+    ) -> set[str]:
+        """Of the PRs a line merges that the worker's tasks opened, by record, those whose head
+        Chief of Staff can't tell is its own work (policy.head_is_own: its own branch, holding
+        nothing its branch here doesn't): GitHub's word on each one's head (its branch, its
+        commit), asked now, of MOST_HEADS at most; one GitHub doesn't answer of can't be told."""
+        found: set[str] = set()
+        for at, label in enumerate(sorted(labels)):
+            repo, _, number = label.rpartition("#")
+            head = None
+            if at < MOST_HEADS:
+                try:
+                    pull = await asyncio.wait_for(
+                        self.runtime.github.pull(repo, int(number)), FACTS_WAIT
+                    )
+                    head = pull.get("head") if isinstance(pull, dict) else None
+                except Exception as exc:
+                    logger.info("No word from GitHub on the head of %s: %s", label, exc)
+            head = head if isinstance(head, dict) else {}
+            branch, sha = str(head.get("ref") or ""), str(head.get("sha") or "")
+            try:
+                own_head = await asyncio.to_thread(head_is_own, folders, own, branch, sha)
+            except Exception:  # (Not told: it waits for the owner's OK.)
+                logger.warning("Could not check the head of %s.", label, exc_info=True)
+                own_head = False
+            if not own_head:
+                found.add(label)
+        return found
 
     async def repo_facts(self, repos: Iterable[str]) -> dict[str, dict]:
         """GitHub's word on repositories the floor would read a line by (policy.Gated.wanted):

@@ -154,6 +154,12 @@
   you've approved it on GitHub, and `--auto` waits for its checks. Merging one it didn't open, or
   with `--admin`, waits for your one click (above), and the worker never asks you in chat for it.
   With *Ask before changing things*, every merge of its own waits on the PR's Ready to merge card.
+  The record can't be fooled by what a command prints: a PR counts as the worker's only when a
+  real `gh pr create`, the last command of its line, printed its URL, not when an `echo`, a
+  comment or another command after it named one; and before a merge runs at once, GitHub is asked
+  whether the PR's head is the worker's own branch, holding nothing but its commits. One that
+  isn't, a PR number in other digits than 0–9, or a merge sent to another GitHub host
+  (`GH_HOST`) waits for your one click. A repository counts as the worker's own the same way.
 - **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
   `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
   Staff's checks: Copilot keeps that mode in the session and restores it each time the session is

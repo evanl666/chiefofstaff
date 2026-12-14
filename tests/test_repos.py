@@ -317,6 +317,11 @@ async def test_a_worker_merges_the_pr_it_opened_and_the_owner_the_others(tmp_pat
     harness.gh_replies["pr view https://github.com/o/api/pull/32"] = a_pr_github_can_merge(
         "o/api", 32
     )
+    # (GitHub's word on its head: the worker's own branch, at its commit here.)
+    tip = run("git", "rev-parse", "HEAD", cwd=harness.store.session(worker)["cwd"]).strip()
+    harness.gh_replies["api repos/o/api/pulls/32"] = json.dumps(
+        {"number": 32, "head": {"ref": info["branch"], "sha": tip}}
+    )
 
     async def shell(command: str) -> str | None:
         request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
