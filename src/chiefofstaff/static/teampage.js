@@ -9,7 +9,7 @@
 // call); every send is an owner's click through the app's API. Motion only for events, under
 // a minute old, never on a reload, none with reduced motion (teamstate.js has the words).
 
-import { $, api, el, moreMenu, once, toast } from "./dom.js";
+import { $, api, el, keepFold, moreMenu, once, toast } from "./dom.js";
 import { clock, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
 import { redraft, renderBox, select, setComposer, setLayout, showDraft } from "./session.js";
@@ -629,7 +629,8 @@ function panel(model) {
   const box = el("div", { class: "tp-sofar-panel" }, head);
   if (!groups.length) box.append(el("p", { class: "tp-empty", text: "Nothing made or decided yet: it comes here as parts report." }));
   for (const [id, words, items, count] of groups) {
-    const section = el("details", { class: `panel-section area tp-sofar-${id}`, open: true }, el("summary", {}, el("h2", { class: "title", text: words }), count ? el("span", { class: "count", text: String(count) }) : null), el("div", { class: "items" }, ...items));
+    // Folded by the owner, it stays folded while the page is drawn again (as parts report).
+    const section = keepFold(el("details", { class: `panel-section area tp-sofar-${id}`, open: true }, el("summary", {}, el("h2", { class: "title", text: words }), count ? el("span", { class: "count", text: String(count) }) : null), el("div", { class: "items" }, ...items)), `team:${model.team.id}:sofar:${id}`);
     box.append(section);
   }
   const old = node.querySelector(":scope > .tp-sofar-panel");

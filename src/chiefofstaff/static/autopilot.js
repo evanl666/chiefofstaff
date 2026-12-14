@@ -2,7 +2,7 @@
 // Stop, one card when a run ends, and one record. Nothing of it is drawn while its Settings line
 // is unticked (the snapshot has no `autopilot` then), nor the record before the first run.
 
-import { $, api, el, moreMenu, toast } from "./dom.js";
+import { $, api, el, keepFold, moreMenu, toast } from "./dom.js";
 import { clock } from "./text.js";
 import { HOME, noteView, ownChange, state } from "./state.js";
 import { select, setLayout } from "./session.js";
@@ -392,9 +392,10 @@ function entryDetail(entryId) {
     if (why.judge && !why.reason) parts.push(el("p", {}, el("strong", { text: "Its judge: " }), why.judge));
     if (why.verification) parts.push(el("p", {}, el("strong", { text: "Verified: " }), why.verification));
     const steps = entry.evidence?.steps || [];
-    for (const step of steps) {
-      parts.push(el("details", { class: "autopilot-step" }, el("summary", {}, el("code", { text: step.command }), ` · exit ${step.exit}`), el("pre", { text: String(step.output || "").slice(-20000) })));
-    }
+    // A step's output opened stays open while the record is drawn again (another line unfolded).
+    steps.forEach((step, index) => {
+      parts.push(keepFold(el("details", { class: "autopilot-step" }, el("summary", {}, el("code", { text: step.command }), ` · exit ${step.exit}`), el("pre", { text: String(step.output || "").slice(-20000) })), `autopilot:${entryId}:step:${index}`));
+    });
     // Criteria about how a result is kept (tests unchanged, committed on its branch…): read in its repository by Chief itself.
     for (const item of entry.evidence?.checked || []) parts.push(el("p", { class: "autopilot-checked" }, el("strong", { text: `${item.holds ? "✓" : "✗"} ${item.criterion}: ` }), String(item.found || "")));
     if (entry.payload?.answer) parts.push(el("p", {}, el("strong", { text: "Exactly what: " }), entry.payload.answer));

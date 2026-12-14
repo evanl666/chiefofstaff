@@ -1,7 +1,7 @@
 // The settings and usage dialogs.
 
 import { autopilot, autopilotRun, showRecord, untilWords } from "./autopilot.js";
-import { $, api, choiceOf, el, keepChoice, submits, toast } from "./dom.js";
+import { $, api, choiceOf, el, keepChoice, keepOpened, submits, toast, wasOpened } from "./dom.js";
 import { lines, plural, since } from "./text.js";
 import { resetTime } from "./board.js";
 import { closedWorkers, followOthers, HOME, loadState, readNow, readOlder, sessions, state } from "./state.js";
@@ -1329,14 +1329,18 @@ async function sendTest() {
 }
 // What sessions learned from the owner's feedback, and how often the owner now agrees.
 const SCOPE = (scope) => (!scope ? "everywhere" : scope === "slack" ? "Slack replies" : `in ${scope.replace("project:", "").split("/").pop()}`);
-// A long text shows one line, with "more" to read it all.
-function clamped(text) {
+// A long text shows one line, with "more" to read it all; opened, it stays so while its list is
+// drawn again (each time the page reads its state), by what it is (`key`).
+function clamped(text, key) {
   const node = el("span", { class: "clamp", text });
   if (text.length <= 90 && !text.includes("\n")) return node;
-  const toggle = el("button", { type: "button", class: "link more", text: "more" });
+  const open = wasOpened(key);
+  node.classList.toggle("open", open);
+  const toggle = el("button", { type: "button", class: "link more", text: open ? "less" : "more" });
   toggle.addEventListener("click", () => {
-    const open = node.classList.toggle("open");
-    toggle.textContent = open ? "less" : "more";
+    const shown = node.classList.toggle("open");
+    toggle.textContent = shown ? "less" : "more";
+    keepOpened(key, shown);
   });
   return el("span", { class: "clamped" }, node, toggle);
 }
@@ -1402,7 +1406,7 @@ export function renderLearning() {
       el(
         "li",
         {},
-        el("div", { class: "row-text inline" }, clamped(lesson.text), el("small", { text: SCOPE(lesson.scope) })),
+        el("div", { class: "row-text inline" }, clamped(lesson.text, `lesson:${lesson.id}`), el("small", { text: SCOPE(lesson.scope) })),
         el("button", { type: "button", class: "link", text: "Remove", onclick: () => memoryAction(`/api/lessons/${lesson.id}/remove`) }),
       ),
     ),
@@ -1415,7 +1419,7 @@ export function renderLearning() {
         el(
           "li",
           {},
-          el("div", { class: "row-text" }, el("span", {}, el("strong", { text: style.title }), el("small", { text: ` · v${style.version}` })), clamped(style.text)),
+          el("div", { class: "row-text" }, el("span", {}, el("strong", { text: style.title }), el("small", { text: ` · v${style.version}` })), clamped(style.text, `style:${style.section}:${style.version}`)),
           el("button", { type: "button", class: "link", text: "Undo", title: style.version > 1 ? "Back to the previous version" : "Stop using it", onclick: () => memoryAction(`/api/style/${style.section}/undo`) }),
         ),
       ),

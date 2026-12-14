@@ -1,6 +1,6 @@
 // Task cards on Home: what runs and what it does now, what waits, what is finished.
 
-import { api, boxed, el, foldable, FRESH_START, freshButton, moreMenu, once, startFresh, submits, toast } from "./dom.js";
+import { api, boxed, el, foldable, FRESH_START, freshButton, keepFold, keepReading, moreMenu, once, startFresh, submits, toast } from "./dom.js";
 import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
 import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, ownersCheckoutText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
@@ -422,7 +422,9 @@ function askedBlock(task, node, phase) {
   });
   const text = question.text || "";
   const parts = questionParts(question, answer);
-  return el("div", { class: "asked" }, text ? el("div", { class: "q-text markdown", html: markdown(text) }) : "", ...parts, error);
+  // A long one scrolls in its box: read where it was while its card is drawn again.
+  const said = text ? keepReading(el("div", { class: "q-text markdown", html: markdown(text) }), `task:${task.id}:question:${question.id}`, text) : "";
+  return el("div", { class: "asked" }, said, ...parts, error);
 }
 function taskCard(task, phase = phaseOf(task)) {
   const error = el("span", { class: "error" });
@@ -940,7 +942,7 @@ function taskBody(task, phase = {}) {
     // Over: what it came to, and what it delivered in reach (its PRs, its documents, the run
     // it made, the threads it still follows); on a row, what it reported before, folded. A row
     // is shown whole once unfolded: its result whole too (a long one folded, Show more).
-    const result = isRow(phase) ? wholeResult(task.result || "") : null;
+    const result = isRow(phase) ? wholeResult(task.result || "", task.id) : null;
     // Monitoring: what it waits on; under Needs you for its PR: what is wrong there.
     const waits = phase.section === "monitoring" || [...PR_TO_FIX, "runs-unknown"].includes(phase.marker) ? waitLine(task, worker, phase) : null;
     const found = artifacts(task, worker, { active: phase.section === "monitoring" || phase.marker === "still-following" });
@@ -963,7 +965,7 @@ function taskBody(task, phase = {}) {
   if (!text && !found && !reason) return null;
   const wrapper = el("div", { class: "task-body" });
   if (reason) wrapper.append(reason);
-  if (text) foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { chars: 360, lines: 5, label: "Update" });
+  if (text) foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { chars: 360, lines: 5, label: "Update", key: `task:${task.id}:update` });
   const earlier = earlierFold(task, progressNow(task).earlier, "updates");
   if (earlier) wrapper.append(earlier);
   if (found) wrapper.append(found);
@@ -971,10 +973,10 @@ function taskBody(task, phase = {}) {
 }
 // A finished task's whole result on its unfolded row, as its report reads (a long one folded
 // at first, Show more).
-function wholeResult(text) {
+function wholeResult(text, taskId) {
   if (!text.trim()) return null;
   const wrapper = el("div", { class: "result" });
-  foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { label: "Result" });
+  foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { label: "Result", key: `task:${taskId}:result` });
   return wrapper;
 }
 // A step as a line on a card: what it is for (a command's description, when it gave one), or
@@ -985,14 +987,17 @@ function stepText(text, cwd) {
   return compactPaths(line, cwd);
 }
 // Its latest report on this task, in its first sentences: two lines, the rest on a click; when
-// it said it, below, never cut off. Stays open across redraws; old news shows gray.
+// it said it, below, never cut off. Stays open across redraws, read where it was (the same
+// report); old news shows gray.
 const openProgress = new Set();
 function progressLine(text, at, taskId = "", stale = false) {
   const words = gist(text);
   if (!words) return null;
   const line = el("div", { class: `progress-line${openProgress.has(taskId) ? " open" : ""}`, title: "Its latest report on this task · click to read it all" }, el("span", { class: "words", text: words }));
+  if (taskId) keepReading(line, `task:${taskId}:progress`, words, openProgress.has(taskId));
   line.addEventListener("click", () => {
     line.classList.toggle("open");
+    if (!line.classList.contains("open")) line.scrollTop = 0;
     if (taskId) openProgress[line.classList.contains("open") ? "add" : "delete"](taskId);
   });
   return el("div", { class: `progress${stale ? " stale" : ""}` }, line, at ? el("div", { class: "when", text: `Reported ${since(at)}` }) : "");
@@ -1021,7 +1026,7 @@ function linkGroups(task, shown, mentioned = [], off = []) {
   const folded = [...more.made, ...more.diagnostic, ...more.reference, ...more.off];
   if (!folded.length) return null;
   const words = [more.made.length ? `${more.made.length} more made` : "", more.diagnostic.length ? `${more.diagnostic.length} for diagnosis` : "", more.reference.length ? `${more.reference.length} referenced` : "", more.off.length ? `${more.off.length} taken off` : ""].filter(Boolean).join(" · ");
-  return el("details", { class: "more-links" }, el("summary", { text: `More links: ${words}` }), el("div", { class: "receipts" }, ...folded));
+  return keepFold(el("details", { class: "more-links" }, el("summary", { text: `More links: ${words}` }), el("div", { class: "receipts" }, ...folded)), `task:${task.id}:links`);
 }
 // A link as a chip: its name (and where it stands, as its worker said); a file opens here.
 // Where a link its worker declared stands: as it said; a run of its (one on this computer,
@@ -1206,7 +1211,7 @@ function failingChip(key, task) {
       retry.disabled = false;
     } });
     const details = [help, why.step ? `Step: ${why.step}` : "", why.detail ? `GitHub said: ${why.detail}` : "", why.at ? `Last tried ${since(why.at)}` : ""].filter(Boolean).join("\n");
-    chip.append(" · ", retry, " · ", el("details", { class: "why-details" }, el("summary", { text: "details" }), el("div", { class: "detail", text: details })));
+    chip.append(" · ", retry, " · ", keepFold(el("details", { class: "why-details" }, el("summary", { text: "details" }), el("div", { class: "detail", text: details })), `task:${task.id}:why:${key}`));
   } else {
     chip.append(" · ", el("button", { type: "button", class: "link", text: "stop following", onclick: () => stopFollowing(key, label, task) }));
   }
@@ -1444,7 +1449,8 @@ export function followedOnce(keys) {
 function newsBlock(task) {
   if (!task.news || !["review", "done"].includes(task.status)) return null;
   const wrapper = el("div", { class: "news" }, el("div", { class: "news-head" }, el("span", { class: "chip progress", text: "Update" }), el("span", { class: "when", text: since(task.news.at) })));
-  foldable(wrapper, el("div", { class: "body markdown", html: markdown(task.news.text) }), task.news.text, { chars: 360, lines: 4, label: "Update" });
+  // The same news stays as it was left; newer news starts folded.
+  foldable(wrapper, el("div", { class: "body markdown", html: markdown(task.news.text) }), task.news.text, { chars: 360, lines: 4, label: "Update", key: `task:${task.id}:news:${task.news.at}` });
   return wrapper;
 }
 // Someone else's PR it reviewed: whether that review was sent, or waits on its card (rejected
@@ -1576,9 +1582,10 @@ function report(task) {
     : null;
   // A report only (no code, no PR, nothing failing): read, it is accepted for the owner (E123).
   const settles = task.report_only ? el("div", { class: "settles", text: "A report with no code or PR: accepted for you a few minutes after you've read it." }) : null;
-  // A long one reads in a box of its own, Accept under it (as long text folds elsewhere).
+  // A long one reads in a box of its own, Accept under it (as long text folds elsewhere), where it
+  // was read while the card is drawn again.
   const body = text ? el("div", { class: "body markdown", html: markdown(text) }) : null;
-  if (body && (text.length > 700 || text.split("\n").length > 10)) boxed(body, "Report");
+  if (body && (text.length > 700 || text.split("\n").length > 10)) keepReading(boxed(body, "Report"), `task:${task.id}:report`, text);
   return el("div", { class: "report" }, body, criteria, restated, more.length ? el("div", { class: "receipts" }, ...more) : null, settles, earlierFold(task, keptWords(task.progress_updates), "updates"), earlierBlock(task));
 }
 // Words of its worker's kept with a task (`progress_updates`, `earlier_results`): newest first,
@@ -1602,7 +1609,8 @@ export function progressNow(task) {
 // the server keeps them (`earlier_results`).
 export const earlierResults = (task) => keptWords(task?.earlier_results, Boolean(task?.texts_key));
 // Earlier words on a task folded under one quiet line, read as they were said; open, they stay
-// open while the card is redrawn.
+// open while the card is redrawn, and so does one of them opened with Show more (by when it was
+// said).
 const openFolds = { reports: new Set(), updates: new Set() };
 function earlierFold(task, list, kind) {
   if (!list.length) return null;
@@ -1614,7 +1622,7 @@ function earlierFold(task, list, kind) {
     el("summary", { text: `${label} (${list.length})`, "data-tip": tip }),
     ...list.filter((item) => item.text).map((item) => {
       const entry = el("div", { class: "earlier-report" }, item.at ? el("div", { class: "when", text: `Reported ${since(item.at)}`, "data-tip": new Date(item.at).toLocaleString() }) : "");
-      foldable(entry, el("div", { class: "body markdown", html: markdown(item.text) }), item.text, { chars: 360, lines: 5, label: kind === "updates" ? "Earlier update" : "Earlier report" });
+      foldable(entry, el("div", { class: "body markdown", html: markdown(item.text) }), item.text, { chars: 360, lines: 5, label: kind === "updates" ? "Earlier update" : "Earlier report", key: item.at ? `task:${task.id}:${kind}:${item.at}` : "" });
       return entry;
     }),
   );

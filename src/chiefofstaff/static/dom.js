@@ -325,18 +325,70 @@ export function watchPanel(panel) {
     for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) ownTips(node);
   }).observe(panel, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open", "style"] });
 }
+// What the owner opened (or folded) on a card or in a list that is drawn again, by what it is
+// (`key`: a task and its part, a news's or an earlier report's time with it): a card is drawn
+// again each minute while its task follows a PR or its worker is at work, and at each change of
+// its worker or its task (owner report 0.1.72: a result opened with Show more folded back by
+// itself within a minute). Only what differs from how it is drawn at first is kept, the OPENED
+// changed last.
+const OPENED = 200;
+const opened = new Map();
+export const wasOpened = (key, otherwise = false) => (key && opened.has(key) ? opened.get(key) : otherwise);
+export function keepOpened(key, open, otherwise = false) {
+  if (!key) return;
+  opened.delete(key);
+  if (open === otherwise) return;
+  opened.set(key, open);
+  if (opened.size > OPENED) opened.delete(opened.keys().next().value);
+}
+// A fold (<details>) drawn again as the owner left it: `otherwise`, until they open or fold it.
+export function keepFold(fold, key, otherwise = fold.open) {
+  fold.open = wasOpened(key, otherwise);
+  fold.addEventListener("toggle", () => keepOpened(key, fold.open, otherwise));
+  return fold;
+}
+// A text read in a box of its own (`key`: what it is), drawn again in place of the one the owner
+// reads: once in the page, read where that one was (its scroll, while its words are the same)
+// and with the keyboard's focus if that one had it. `open`: shown whole now (a folded one is
+// read from its start).
+export function keepReading(node, key, text, open = true) {
+  node.dataset.reading = key;
+  node.dataset.words = String(text.length);
+  const old = open && [...document.querySelectorAll("[data-reading]")].find((item) => item.dataset.reading === key);
+  if (!old) return node;
+  const top = old.dataset.words === node.dataset.words ? old.scrollTop : 0;
+  const focused = document.activeElement === old;
+  if (!top && !focused) return node;
+  // (Put in the page by whoever drew it, after this: as soon as it is there.)
+  const restore = (tries) => {
+    if (!node.isConnected) {
+      if (tries) requestAnimationFrame(() => restore(tries - 1));
+      return;
+    }
+    if (top) node.scrollTop = top;
+    if (focused && (!document.activeElement || document.activeElement === document.body)) node.focus({ preventScroll: true });
+  };
+  Promise.resolve().then(() => restore(3));
+  return node;
+}
 // Long text shows its start, with Show more. `wrapper` gets the content and the toggle. With a
-// `label` (on a card), open, it reads in a box of its own (`boxed`).
-export function foldable(wrapper, content, text, { chars = 700, lines = 10, label = "" } = {}) {
+// `label` (on a card), open, it reads in a box of its own (`boxed`). With a `key`, it stays as
+// the owner left it, where they read it, while its card is drawn again (Show less forgets it).
+export function foldable(wrapper, content, text, { chars = 700, lines = 10, label = "", key = "" } = {}) {
   wrapper.append(content);
   if (text.length <= chars && text.split("\n").length <= lines) return;
-  content.classList.add("folded");
-  if (label) boxed(content, label, false);
-  const toggle = el("button", { type: "button", class: "more", text: "Show more" });
+  const open = wasOpened(key);
+  if (!open) content.classList.add("folded");
+  if (label) boxed(content, label, open);
+  if (key) keepReading(content, key, text, open);
+  const toggle = el("button", { type: "button", class: "more", text: open ? "Show less" : "Show more" });
   toggle.addEventListener("click", () => {
     const folded = content.classList.toggle("folded");
     toggle.textContent = folded ? "Show more" : "Show less";
     if (label) content.tabIndex = folded ? -1 : 0;
+    // Folded, its start shows again.
+    if (folded) content.scrollTop = 0;
+    keepOpened(key, !folded);
   });
   wrapper.append(toggle);
 }

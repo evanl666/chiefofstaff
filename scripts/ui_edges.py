@@ -7,6 +7,7 @@ on a fake Copilot, so the test can create cards and events and check what the pa
 import asyncio
 import base64
 import contextlib
+import functools
 import itertools
 import json
 import os
@@ -6803,7 +6804,7 @@ async def main():
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
                           round_long_messages, round_long_shapes,
-                          round_storage_full, *BOX_ROUNDS):  # fmt: skip
+                          round_storage_full, *BOX_ROUNDS, *FOLD_ROUNDS):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -24315,6 +24316,681 @@ BOX_ROUNDS = (
     round_box_sender_frozen,
     round_box_sender_frozen_refused,
     round_box_sleep_wake,
+)  # fmt: skip
+
+
+# --- What the owner opened on a card stays open (0.1.73) -----------------------------------------
+#
+# Owner report (0.1.72): "Sometimes I click Show more and start reading; after a few tens of
+# seconds it folds back by itself." A card is drawn again whenever what it says changes: each
+# minute for a task that follows a PR or whose worker is at work ("3m ago" moves on), at each
+# step of its worker, at each change of its task. A long text opened on it came back folded, or
+# read from its top. One round per text; each fails on 1d2ff349 (fail-first,
+# UI_EDGES_KEEP_GOING=1).
+
+# A long text on a card as the page shows it: open or folded, how far down it is read, what its
+# Show more / Show less says, whether it is a node drawn since `read_text` marked it, and whether
+# it has the focus.
+TEXT_SHOWS = """(node) => ({
+    open: node.matches(".progress-line") ? node.classList.contains("open")
+        : !node.classList.contains("folded"),
+    top: Math.round(node.scrollTop),
+    toggle: node.parentElement.querySelector(":scope > .more")?.textContent || "",
+    drawn: node.dataset.read !== "marked",
+    focused: document.activeElement === node,
+})"""
+
+
+def kept_text(top: int, focused: bool = False, toggle: str = "Show less") -> dict:
+    """A text as it was read, on a card drawn again since."""
+    return {"open": True, "top": top, "toggle": toggle, "drawn": True, "focused": focused}
+
+
+# A text folded (from its start), on a card drawn again since.
+FOLDED_TEXT = {"open": False, "top": 0, "toggle": "Show more", "drawn": True, "focused": False}
+
+
+async def read_text(text, top: int, focus: bool = False):
+    """The owner reads a long text on a card: opened where it is folded (its Show more; a click
+    on a latest update), scrolled `top` down its box, focused with the keyboard when `focus`;
+    marked, to tell it drawn again."""
+    if not (await text.evaluate(TEXT_SHOWS))["open"]:
+        line = await text.evaluate("node => node.matches('.progress-line')")
+        await (text if line else text.locator("xpath=..").locator(":scope > button.more")).click()
+    await text.evaluate("(node, top) => { node.scrollTop = top; }", top)
+    await text.page.wait_for_timeout(150)  # (Its scroll told, as a wheel's is.)
+    assert await text.evaluate("node => Math.round(node.scrollTop)") == top, "not that long"
+    if focus:
+        await text.focus()
+    await mark(text)
+
+
+async def mark(node):
+    """Marked, to tell it drawn again (a node of its own) later."""
+    await node.evaluate("node => { node.dataset.read = 'marked'; }")
+
+
+# A fold (<details>) as the page shows it; a long text in a Settings list (its more / less).
+FOLD_SHOWS = "(node) => ({ open: node.open, drawn: node.dataset.read !== 'marked' })"
+CLAMP_SHOWS = """(node) => ({
+    open: node.classList.contains("open"),
+    toggle: node.parentElement.querySelector(":scope > .more")?.textContent || "",
+    drawn: node.dataset.read !== "marked",
+})"""
+
+
+async def drawn_again(node, shows: str = TEXT_SHOWS) -> dict:
+    """What the node shows (`shows`) once it was drawn again (a node of its own), or as it is when
+    it was not within a few seconds."""
+    for _ in range(100):
+        seen = await node.evaluate(shows)
+        if seen["drawn"]:
+            break
+        await asyncio.sleep(0.05)
+    return seen
+
+
+def fold_lines(what: str, count: int) -> str:
+    """A long text of `count` lines about `what`, each its own."""
+    return "\n".join(
+        f"- {what} {n}: checked against the logs, the numbers kept as they were."
+        for n in range(count)
+    )
+
+
+async def fold_page(browser, errors: list[str]):
+    """Home on its own clock (the page's minute moves on when asked), at 1280 px."""
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.clock.install()
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    return context, page
+
+
+async def fold_over(runtime, *workers: str):
+    """A round of these over: what its workers follow let go, their tasks out of the way."""
+    for worker in workers:
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] not in {"done", "cancelled"}:
+                runtime.tasks.move(task["id"], "cancelled")
+            runtime.store.delete(f"news:{task['id']}")
+        runtime.store.unfollow_session(worker)
+        await runtime.workers.close(worker)
+    runtime.publish_state()
+
+
+def without_github(check):
+    """A round of these with GitHub never reached: the PRs its tasks follow are as it seeds them,
+    and gh is not run to read them."""
+
+    @functools.wraps(check)
+    async def run(runtime, browser, failures: list[str]):
+        raw = runtime.github.raw
+
+        async def refused(*arguments, **options):
+            raise RuntimeError("GitHub is not reached in this check")
+
+        runtime.github.raw = refused
+        try:
+            await check(runtime, browser, failures)
+        finally:
+            runtime.github.raw = raw
+
+    return run
+
+
+@without_github
+async def round_fold_followed_result(runtime, browser, failures: list[str]):
+    """The owner's report and screenshot (0.1.72): a done task that follows its open PR, under
+    Monitoring (“Waiting for review on town#21”), its long result opened with Show more on its
+    row shown whole. Read a few tens of seconds, it folded back by itself: its card was drawn
+    again each minute, and at each change of its worker or its task, the result folded, read
+    from its top. Opened, it stays open where it was read (its focus kept): the minute, its
+    worker's step, its task changed. Show less folds it, and it stays folded; Show more opens it
+    at its start."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "研究心机小镇怎么做到一天上万用户")
+    task = runtime.tasks.current(worker)
+    target = "github:acme/town#21"
+    pr = {"label": "acme/town#21", "url": "https://github.com/acme/town/pull/21",
+          "title": "Deploy: restart the web workers one at a time", "state": "OPEN",
+          "checks": "passing", "review": "", "own": True, "about": True,
+          "at": datetime.now(UTC).isoformat()}  # fmt: skip
+    run = store.one("SELECT id FROM runs WHERE task_id=?", (task["id"],))
+    if run:
+        store.execute("UPDATE runs SET evidence=? WHERE id=?",
+                      (json.dumps({"checkouts": [], "prs": [pr]}), run["id"]))  # fmt: skip
+    result = (
+        "acme/town#20 is merged. acme/town#19 is merged. I've finished the quality pass on the "
+        "town's first week.\n\n" + long_report_text()
+    )
+    runtime.tasks.move(task["id"], "done", result=result)
+    runtime.follow(worker, [target], task_id=task["id"], asked=[target])
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    await expect(card.locator(":scope > .task-body > .reason")).to_contain_text("town#21")
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+    seen = {}
+    await read_text(body, 600)
+    await page.clock.run_for(61000)
+    seen["a minute on"] = await drawn_again(body)
+    await read_text(body, 900)
+    runtime.update_session(worker, activity="Reading the review on town#21")
+    seen["its worker's step"] = await drawn_again(body)
+    await read_text(body, 300)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress="Read town#21 again."))
+    seen["its task changed"] = await drawn_again(body)
+    await read_text(body, 500, focus=True)
+    runtime.update_session(worker, activity="Reading the review on town#21 again")
+    seen["focused, its worker's step"] = await drawn_again(body)
+    toggle = card.locator(":scope > .task-body > .result > button.more")
+    await read_text(body, 700)
+    await toggle.click()
+    await mark(body)
+    runtime.update_session(worker, activity="")
+    seen["Show less, then drawn again"] = await drawn_again(body)
+    await toggle.click()
+    seen["Show more after that"] = await body.evaluate(TEXT_SHOWS)
+    want = {
+        "a minute on": kept_text(600),
+        "its worker's step": kept_text(900),
+        "its task changed": kept_text(300),
+        "focused, its worker's step": kept_text(500, focused=True),
+        "Show less, then drawn again": FOLDED_TEXT,
+        "Show more after that": kept_text(0),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a followed PR's done task: its result opened stays open where it is read, minute on")
+
+
+@without_github
+async def round_fold_news(runtime, browser, failures: list[str]):
+    """News on finished work (its PR approved, then merged) under Needs you, opened with Show
+    more on its row shown whole: folded again, read from its top, at its worker's next step or
+    any change of its task. The same news stays open where it is read; a newer piece of news on
+    it starts folded."""
+    worker = await fresh_started(runtime, "Ship the town's sign-up page")
+    task = runtime.tasks.current(worker)
+    runtime.tasks.move(task["id"], "done", result="Opened acme/town#24.")
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.news(task["id"], f"acme/town#24 is approved.\n\n{fold_lines('Note', 30)}")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    news = card.locator(":scope > .news > .body")
+    await expect(news).to_contain_text("is approved")
+    seen = {}
+    await read_text(news, 200)
+    runtime.update_session(worker, activity="Reading the approval on town#24")
+    seen["its worker's step"] = await drawn_again(news)
+    await read_text(news, 350, focus=True)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress="Read it."))
+    seen["focused, its task changed"] = await drawn_again(news)
+    await read_text(news, 250)
+    runtime.task_actions.news(task["id"], f"acme/town#24 is merged.\n\n{fold_lines('Step', 30)}")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    await expect(news).to_contain_text("is merged")
+    seen["a newer piece of news"] = await news.evaluate(TEXT_SHOWS)
+    want = {
+        "its worker's step": kept_text(200),
+        "focused, its task changed": kept_text(350, focused=True),
+        "a newer piece of news": FOLDED_TEXT,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("news opened stays open where it is read; a newer piece of news starts folded")
+
+
+@without_github
+async def round_fold_running_update(runtime, browser, failures: list[str]):
+    """A running task's long latest update, opened on its card (a click on it) and read down its
+    box: drawn again each minute and at each step of its worker, it stayed open but went back to
+    its top. A long update of a task that failed mid-work, opened with Show more, folded again at
+    its worker's step. Each stays where it is read; a newer update shows from its start."""
+    running = await fresh_started(runtime, "Survey the town's guides")
+    task = runtime.tasks.current(running)
+    update = "Surveyed so far: " + " ".join(
+        f"guide {n} read, its notes kept and two gaps found;" for n in range(80)
+    )
+    runtime.add_message(running, "report", update, {"status": "progress", "task_id": task["id"]})
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=update))
+    runtime.update_session(running, status="working", activity="Reading guide 81")
+    failing = await fresh_started(runtime, "Migrate the town's guides")
+    failed = runtime.tasks.current(failing)
+    runtime.tasks.move(failed["id"], "failed")
+    long = f"Migrated so far:\n\n{fold_lines('Guide', 60)}\n\nThe last guide failed."
+    runtime.task_actions.publish(runtime.tasks.update(failed["id"], progress=long))
+    runtime.update_session(failing, status="idle", activity="")
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-running .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    line = card.locator(":scope > .task-body .progress-line")
+    await expect(line).to_contain_text("guide 79 read")
+    seen = {}
+    await read_text(line, 300)
+    await page.clock.run_for(61000)
+    seen["latest update, a minute on"] = await drawn_again(line)
+    await read_text(line, 500)
+    runtime.update_session(running, status="working", activity="Reading guide 82")
+    seen["latest update, its worker's step"] = await drawn_again(line)
+    await read_text(line, 400)
+    newer = "Surveyed so far: " + " ".join(f"guide {n} read again;" for n in range(200))
+    runtime.add_message(running, "report", newer, {"status": "progress", "task_id": task["id"]})
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=newer))
+    await expect(line).to_contain_text("guide 199 read again")
+    seen["a newer update"] = await line.evaluate(TEXT_SHOWS)
+    stopped = page.locator(f'#needs .card.task[data-task="{failed["id"]}"]')
+    await expect(stopped).to_be_visible(timeout=10000)
+    await unfold(stopped)
+    body = stopped.locator(":scope > .task-body > .body")
+    await expect(body).to_contain_text("The last guide failed.")
+    await read_text(body, 400, focus=True)
+    runtime.update_session(failing, activity="Reading the migration log")
+    seen["failed task's update, focused, its worker's step"] = await drawn_again(body)
+    want = {
+        "latest update, a minute on": kept_text(300, toggle=""),
+        "latest update, its worker's step": kept_text(500, toggle=""),
+        "a newer update": kept_text(0, toggle=""),
+        "failed task's update, focused, its worker's step": kept_text(400, focused=True),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, running, failing)
+    log("a running task's latest update and a failed one's stay where they are read")
+
+
+@without_github
+async def round_fold_earlier(runtime, browser, failures: list[str]):
+    """Earlier updates and reports on a card stay open while it is drawn again (their fold), but
+    one of them opened with Show more folded again, read from its top: each minute on a running
+    task's card (its earlier updates) and on a followed PR's done task (its earlier reports).
+    Opened, it stays where it is read; one that becomes earlier since starts folded."""
+    store = runtime.store
+    running = await fresh_started(runtime, "Count the town's visitors")
+    task = runtime.tasks.current(running)
+    for words in (f"Update one:\n\n{fold_lines('Count', 40)}",
+                  f"Update two:\n\n{fold_lines('Tally', 40)}"):  # fmt: skip
+        runtime.add_message(running, "report", words, {"status": "progress", "task_id": task["id"]})
+        runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=words))
+    runtime.update_session(running, status="working", activity="Counting the visitors")
+    delivered = await fresh_started(runtime, "Speed up the town's map")
+    shipped = runtime.tasks.current(delivered)
+    runtime.tasks.move(shipped["id"], "done", result="Opened acme/town#30.")
+    ago = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    earlier = [{"at": ago, "text": f"Report one:\n\n{fold_lines('Tile', 40)}"}]
+    store.set(f"results:{shipped['id']}", json.dumps(earlier))
+    target = "github:acme/town#30"
+    runtime.follow(delivered, [target], task_id=shipped["id"], asked=[target])
+    runtime.update_session(delivered, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(shipped["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-running .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    updates = card.locator(":scope > .task-body > details.earlier-updates")
+    await updates.locator(":scope > summary").click()
+    one = updates.locator(".earlier-report", has_text="Update one").locator(":scope > .body")
+    await expect(one).to_be_visible()
+    seen = {}
+    await read_text(one, 300)
+    await page.clock.run_for(61000)
+    seen["earlier update, a minute on"] = await drawn_again(one)
+    await read_text(one, 450, focus=True)
+    runtime.update_session(running, status="working", activity="Counting the visitors again")
+    seen["earlier update, focused, its worker's step"] = await drawn_again(one)
+    await read_text(one, 250)  # (Still focused.)
+    three = "Update three: all counted."
+    runtime.add_message(running, "report", three, {"status": "progress", "task_id": task["id"]})
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=three))
+    two = updates.locator(".earlier-report", has_text="Update two").locator(":scope > .body")
+    await expect(two).to_be_visible()
+    seen["earlier update, a newer one reported"] = await drawn_again(one)
+    seen["the one earlier since"] = await two.evaluate(TEXT_SHOWS)
+    row = page.locator(f'#tasks-monitoring .card.task[data-task="{shipped["id"]}"]')
+    await expect(row).to_be_visible(timeout=10000)
+    await unfold(row)
+    reports = row.locator(":scope > .task-body > details.earlier-reports")
+    await reports.locator(":scope > summary").click()
+    report = reports.locator(".earlier-report", has_text="Report one").locator(":scope > .body")
+    await expect(report).to_be_visible(timeout=10000)
+    await read_text(report, 350)
+    await page.clock.run_for(61000)
+    seen["earlier report, a minute on"] = await drawn_again(report)
+    want = {
+        "earlier update, a minute on": kept_text(300),
+        "earlier update, focused, its worker's step": kept_text(450, focused=True),
+        "earlier update, a newer one reported": kept_text(250, focused=True),
+        "the one earlier since": FOLDED_TEXT,
+        "earlier report, a minute on": kept_text(350),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, running, delivered)
+    log("an earlier update or report opened stays where it is read; a newer one starts folded")
+
+
+@without_github
+async def round_fold_report(runtime, browser, failures: list[str]):
+    """A result to accept, its long report open on its card (View report) and read down its box:
+    back at its top, the focus in it lost, each time its card was drawn again (its worker's
+    step; opening it, as that marks it read). It stays where it is read, focused."""
+    worker = await fresh_started(runtime, "Plan the town's launch")
+    task = runtime.tasks.current(worker)
+    runtime.tasks.move(task["id"], "review", result=long_report_text())
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await card.get_by_role("button", name="View report").click()
+    body = card.locator(":scope > .report > .body")
+    await expect(body).to_contain_text("End of the launch plan.")
+    await expect(card.locator(".new-tag")).to_have_count(0)  # (Read: drawn again for that.)
+    seen = {}
+    await read_text(body, 600)
+    runtime.update_session(worker, activity="Looking at the report")
+    seen["its worker's step"] = await drawn_again(body)
+    await read_text(body, 400, focus=True)
+    runtime.update_session(worker, activity="Looking at the report again")
+    seen["focused, its worker's step"] = await drawn_again(body)
+    want = {
+        "its worker's step": kept_text(600, toggle=""),
+        "focused, its worker's step": kept_text(400, focused=True, toggle=""),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a report opened on its card stays where it is read, its focus kept")
+
+
+@without_github
+async def round_fold_question(runtime, browser, failures: list[str]):
+    """A long question on its task's row under Needs you reads in a box of its own: read down,
+    it went back to its top each time its row was drawn again (its worker's step, its task
+    changed). It stays where it is read."""
+    worker = await fresh_started(runtime, "Choose the town's sign-up")
+    question = "Which of these should the town's sign-up use?\n\n" + "\n".join(
+        f"- Option {n}: a sign-up flow measured at length, with its trade-offs." for n in range(30)
+    )
+    await call_tool(runtime, "report", worker, status="question", summary=question)
+    await settle(runtime)
+    task = runtime.tasks.current(worker)
+    runtime.publish_state()
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    text = card.locator(":scope > .asked > .q-text")
+    await expect(text).to_contain_text("Option 29")
+    seen = {}
+    await read_text(text, 120)
+    runtime.update_session(worker, activity="Waiting for the answer")
+    seen["its worker's step"] = await drawn_again(text)
+    await read_text(text, 160)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress="Asked."))
+    seen["its task changed"] = await drawn_again(text)
+    want = {
+        "its worker's step": kept_text(120, toggle=""),
+        "its task changed": kept_text(160, toggle=""),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a long question on its row stays where it is read")
+
+
+@without_github
+async def round_fold_card_folds(runtime, browser, failures: list[str]):
+    """A card's own folds opened by the owner: More links (what else its task made or names) and
+    the details of a PR it follows that GitHub is slow to read: closed again each minute on a
+    followed PR's done task, and at its worker's step. They stay open; closed, they stay
+    closed."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "Speed up the town's search")
+    task = runtime.tasks.current(worker)
+    runtime.tasks.move(task["id"], "done", result=(
+        "Opened acme/town#40. Notes: https://docs.example.com/notes/town-40 and the design in "
+        "https://docs.example.com/design/town-40 ."))  # fmt: skip
+    slow = "github:acme/town#41"
+    for key in ("github:acme/town#40", slow):
+        runtime.follow(worker, [key], task_id=task["id"], asked=[key])
+    store.set(f"ghfail:{slow}", "3")
+    store.set(f"ghwhy:{slow}", json.dumps({"kind": "transient", "detail": "HTTP 502",
+                                            "step": "pull request",
+                                            "at": datetime.now(UTC).isoformat()}))  # fmt: skip
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    links = card.locator(":scope > .task-body details.more-links")
+    why = card.locator(":scope > .task-body .receipt.failing .why-details")
+    await expect(links.locator(":scope > summary")).to_have_text("More links: 2 referenced")
+    await expect(why).to_have_count(1)
+
+    async def both(opened: bool):
+        for fold in (links, why):
+            if await fold.evaluate("node => node.open") != opened:
+                await fold.locator(":scope > summary").click()
+            await mark(fold)
+
+    seen = {}
+    await both(True)
+    await page.clock.run_for(61000)
+    seen["a minute on"] = [await drawn_again(fold, FOLD_SHOWS) for fold in (links, why)]
+    await both(True)
+    runtime.update_session(worker, activity="Reading the notes")
+    seen["its worker's step"] = [await drawn_again(fold, FOLD_SHOWS) for fold in (links, why)]
+    await both(False)
+    runtime.update_session(worker, activity="")
+    seen["closed, its worker's step"] = [
+        await drawn_again(fold, FOLD_SHOWS) for fold in (links, why)
+    ]
+    opened, closed = {"open": True, "drawn": True}, {"open": False, "drawn": True}
+    want = {
+        "a minute on": [opened, opened],
+        "its worker's step": [opened, opened],
+        "closed, its worker's step": [closed, closed],
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for key in (f"ghfail:{slow}", f"ghwhy:{slow}"):
+        store.delete(key)
+    await fold_over(runtime, worker)
+    log("a card's More links and a PR's details stay open while it is drawn again")
+
+
+@without_github
+async def round_fold_settings_words(runtime, browser, failures: list[str]):
+    """Settings → You: a habit's or a writing style's long words opened with more folded back
+    each time the page read its state again (any change on the server while Settings is open).
+    They stay open; less folds them, and they stay folded."""
+    store = runtime.store
+    habit = "In the town's repository: lint, type-check, then the fast tests, before a commit. " * 3
+    store.execute(
+        "INSERT INTO lessons(id, text, scope, evidence, status, created_at, updated_at) "
+        "VALUES ('lfold', ?, '', '[]', 'active', 'now', 'now')",
+        (habit,),
+    )
+    style = "Opens with a verb in the present tense, then says why the change was needed. " * 4
+    store.execute(
+        "INSERT INTO style_versions(section, text, evidence, status, created_at) "
+        "VALUES ('commit', ?, '[1,2,3]', 'active', '2026-11-04T10:00:00+00:00')",
+        (style,),
+    )
+    runtime.publish_state()
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    await page.locator("#settings-button").click()
+    dialog = page.locator("#settings-dialog")
+    await dialog.locator("#settings-tabs [data-tab=you]").click()
+    await dialog.locator("#you-styles > summary").click()
+    words = [
+        dialog.locator("#lessons li", has_text="In the town's repository").locator(".clamp"),
+        dialog.locator("#styles li", has_text="Opens with a verb").locator(".clamp"),
+    ]
+
+    async def both(opened: bool):
+        for clamp in words:
+            if await clamp.evaluate("node => node.classList.contains('open')") != opened:
+                await clamp.locator("xpath=..").locator(":scope > button.more").click()
+            await mark(clamp)
+
+    seen = {}
+    await both(True)
+    runtime.publish_state()
+    seen["the state read again"] = [await drawn_again(clamp, CLAMP_SHOWS) for clamp in words]
+    await both(False)
+    runtime.publish_state()
+    seen["less, the state read again"] = [await drawn_again(clamp, CLAMP_SHOWS) for clamp in words]
+    want = {
+        "the state read again": [{"open": True, "toggle": "less", "drawn": True}] * 2,
+        "less, the state read again": [{"open": False, "toggle": "more", "drawn": True}] * 2,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    store.execute("DELETE FROM lessons WHERE id='lfold'")
+    store.execute("DELETE FROM style_versions WHERE section='commit' AND text=?", (style,))
+    runtime.publish_state()
+    log("Settings → You: long words opened stay open while the page reads its state again")
+
+
+@without_github
+async def round_fold_team_sections(runtime, browser, failures: list[str]):
+    """A team's page, wide: So far's sections (Made, Decided) beside it, one folded by the owner,
+    opened again by itself each time the page was drawn again (a part reports, its worker at
+    work). It stays folded; opened again, it stays open."""
+    import teams_scene
+
+    found = await teams_scene.refund_team(runtime)
+    errors: list[str] = []
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    await page.locator(f'#tasks-teams .team2-row[data-team="{found["team"]}"]').click()
+    made = page.locator("#panel.tp-panel .tp-sofar-made")
+    decided = page.locator("#panel.tp-panel .tp-sofar-decided")
+    await expect(made).to_have_count(1, timeout=15000)
+    at = 0
+
+    async def part_reports():
+        nonlocal at
+        at += 1
+        runtime.task_actions.publish(
+            runtime.tasks.update(found["mail_task"], progress=f"Template draft {at} is ready.")
+        )
+        runtime.update_session(found["mail"], status="working", activity=f"Template {at}")
+
+    seen = {}
+    await made.locator(":scope > summary").click()
+    for fold in (made, decided):
+        await mark(fold)
+    await part_reports()
+    seen["Made folded, a part reports"] = [
+        await drawn_again(fold, FOLD_SHOWS) for fold in (made, decided)
+    ]
+    await made.locator(":scope > summary").click()
+    await mark(made)
+    await part_reports()
+    seen["Made opened again, a part reports"] = await drawn_again(made, FOLD_SHOWS)
+    want = {
+        "Made folded, a part reports": [
+            {"open": False, "drawn": True},
+            {"open": True, "drawn": True},
+        ],
+        "Made opened again, a part reports": {"open": True, "drawn": True},
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("a team page's So far section folded by the owner stays folded as parts report")
+
+
+@without_github
+async def round_fold_autopilot_step(runtime, browser, failures: list[str]):
+    """The Autopilot record: an entry unfolded, the output of a check it ran opened, closed again
+    as soon as another line of the record was unfolded (the record is drawn again). It stays
+    open; closed, it stays closed."""
+    from autopilot_world import seed_page
+
+    seeded = await seed_page(runtime, current=False)
+    first = runtime.autopilot.book.entries(run_id=seeded["earlier"], kinds=("accepted",))[0]
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    await page.evaluate(
+        "(entry) => import('/static/autopilot.js').then((m) => m.showRecord({ entry }))",
+        first["id"],
+    )
+    entry = page.locator(f'[data-entry="{first["id"]}"]')
+    step = page.locator(".autopilot-record").locator(entry).locator("details.autopilot-step")
+    await expect(step).to_contain_text("uv run pytest -q", timeout=15000)
+    # (In its own run: an earlier round's scene has one of the same words.)
+    run = page.locator(".autopilot-record details.autopilot-run", has=entry)
+    other = run.get_by_role("button", name=re.compile("Started “Write the client”"))
+    seen = {}
+    await step.locator(":scope > summary").click()
+    await mark(step)
+    await other.click()
+    seen["another line unfolded"] = await drawn_again(step, FOLD_SHOWS)
+    await step.locator(":scope > summary").click()
+    await mark(step)
+    await other.click()
+    seen["closed, that line folded"] = await drawn_again(step, FOLD_SHOWS)
+    want = {
+        "another line unfolded": {"open": True, "drawn": True},
+        "closed, that line folded": {"open": False, "drawn": True},
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    old = runtime.store.settings()
+    new = old.model_copy(update={"autopilot": False})
+    runtime.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    log("the Autopilot record: a check's output opened stays open as another line unfolds")
+
+
+FOLD_ROUNDS = (
+    round_fold_followed_result,
+    round_fold_news,
+    round_fold_running_update,
+    round_fold_earlier,
+    round_fold_report,
+    round_fold_question,
+    round_fold_card_folds,
+    round_fold_settings_words,
+    round_fold_team_sections,
+    round_fold_autopilot_step,
 )  # fmt: skip
 
 

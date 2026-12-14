@@ -36,6 +36,17 @@
   Staff heard of before then says *merged* there too. A PR a report links to that couldn't be
   read when it came in (no GitHub sign-in, say) is tried again every few minutes, a few at a
   time, as any task's PRs are.
+- **What you opened stays open.** A long result, news or update you opened with Show more on a
+  task's card folded again by itself, back at its start: within a minute on a card that follows
+  a PR or whose worker was at work, and at any change of its worker or its task. It now stays
+  open where you were reading it, with the keyboard's focus if it had it, until you press Show
+  less; a newer piece of news, or an update that became an earlier one, starts folded. The same
+  went for an earlier update or report you opened, a report open on its card and a long question
+  in its box (both went back to their start), a card's *More links* and a followed PR's
+  *details* (they closed), a check's output in the Autopilot record (it closed when you unfolded
+  another line), a long habit or writing style opened in Settings → You (it folded again while
+  Settings was open), and a *So far* section you folded on a team's page (it opened again as its
+  parts reported).
 
 ## 0.1.72 (2026-12-12)
 
