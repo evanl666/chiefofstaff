@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.73 (unreleased)
+## 0.1.73 (2026-12-14)
 
 - **What you write stays with whom it's for, and an answer never changes it.** On Home, the
   worker, agent or shared card you picked for your words was dropped when you looked at anything
