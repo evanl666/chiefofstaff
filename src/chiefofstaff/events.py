@@ -38,6 +38,7 @@ from .policy import (
     written_file,
 )
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
+from .state import RESTING
 from .store import now
 
 if TYPE_CHECKING:
@@ -891,6 +892,10 @@ class Events:
             # at work while it is, then back where it was (as Delivery.rest_after keeps it).
             self.states[row["id"]].resting = row["status"]
             self.runtime.update_session(row["id"], status="working")
+        elif self.went_on(row):
+            # A turn Copilot started by itself after its report (a helper's or a command's end
+            # woke it): at work while it is, its row as its report left it.
+            self.runtime.publish_session(row)
         stopped = row["id"] in self.runtime.halted or state.after_abort
         if self.runtime.agents and not stopped and (why := self.runtime.agent_block(row)):
             # Another agent's worker that may not run now (a change came as its turn began);
@@ -934,6 +939,8 @@ class Events:
             # flow, often run again there) are receipts all the same, and so are its edits.
             self.edited(row, name, arguments)
             self.observe_shell(row, name, call, arguments)
+            if self.went_on(row):
+                self.runtime.publish_session(row)
             return
         if row["role"] == WORKER and self.runtime.shepherd.marked(row["id"]):
             # A shepherd step's call: its frozen runs' evidence holds only on what was asked.
@@ -951,8 +958,20 @@ class Events:
         self.runtime.add_message(row["id"], "tool", summary)
         step = describe_step(name, arguments)
         self.states[row["id"]].steps[call] = (time.time(), step, summary)
+        self.went_on(row)  # (Shown with its step.)
         self.runtime.update_session(row["id"], activity=step)
         self.observe_shell(row, name, call, arguments)
+
+    def went_on(self, row: dict) -> bool:
+        """A worker's step, or a turn it began, after its status came to rest (RESTING: its
+        report made it done, say, and its turn goes on): at work until that turn ends, wherever
+        it is shown (Runtime.view), its row's status as its report left it. Whether that is news
+        (its page is to be told)."""
+        state = self.states[row["id"]]
+        if row["role"] != WORKER or row["status"] not in RESTING or state.went_on:
+            return False
+        state.went_on = True
+        return True
 
     def edited(self, row: dict, name: str, arguments: Any):
         """Files a worker's tool call (or its sub-agent's) writes: its turn's task's changes."""

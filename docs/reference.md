@@ -132,7 +132,8 @@ tasks. Hover anything for more (its id, worker, credits).
   waited for its acceptance has started on it). Taken back, it no longer counts for the task's
   PR: *Merge when ready* turns off until you accept again.
 - **Running**: tasks being worked on now (a worker does one at a time). A result you asked more
-  about shows here as *Following up* while its worker is at it.
+  about shows here as *Following up* while its worker is at it, and so does any worker at work
+  with none of its tasks open (its task finished or accepted): it is at work, between tasks.
 - **Monitoring**: tasks nobody has to act on now that wait for something: a review, CI or the
   merge of a PR it made (also once accepted), a reply on a thread it follows, a check-back
   (`check_back`, for a long run), a run it started, a slot (*Queued*), its turn (*Up next*) or its
@@ -279,9 +280,11 @@ worker…*; on Home, the *To* line says *as a new task*).
 Claude Code on this computer). Settings and Usage are the icons at the bottom.
 
 - A worker's dot says where it stands, in Home's terms (hover, or *?* beside *Workers*): amber,
-  a task needs you; pulsing blue, at work; a blue ring, waiting on something (*↻ in 12 min*, or
-  *↻ 3:28 PM* past the hour, what it checks on hover; *waits on “…”*; else *queued*, *up next*,
-  *overdue*…); grey, nothing open (folded under *Nothing open*).
+  a task needs you; pulsing blue, at work (*between tasks* when none of its tasks is open, as its
+  chat's header says: *Working · between tasks*); a blue ring, waiting on something (*↻ in 12
+  min*, or *↻ 3:28 PM* past the hour, what it checks on hover; *waits on “…”*; else *queued*,
+  *up next*, *overdue*…); grey, nothing open (folded under *Nothing open*). A worker at work is
+  never folded: what it is doing wins over its tasks.
 - Workers are one list by where they stand (teams are on Home). A worker started from another's
   conversation has ⑂ after its name (*Started from “…” with its conversation, because … was busy*).
   A worker is named by its work (the task it is on, else its newest), its first title in the

@@ -65,6 +65,8 @@ export const WORKER_STATES = [
   ["watching", "Monitoring: waiting on CI, a review, a reply, a run, a slot or its turn (Home → Monitoring)"],
   ["idle", "Nothing open: its tasks are finished"],
 ];
+// A worker at work with none of its tasks open: Running all the same (Home → Running).
+export const BETWEEN_TASKS = "Working between tasks: at work, with none of its tasks open (Home → Running)";
 const MARKED = { queued: "queued", turn: "up next", paused: "paused", overdue: "overdue", idle: "nothing to wait on", "check-back": "checks back" };
 export function workerStates() {
   const needs = needsYou();
@@ -85,11 +87,15 @@ export function workerStates() {
     else if (asking.has(session.id)) dot = "waiting";
     else if (["working", "starting", "resuming"].includes(session.status) || section === "running") dot = "working";
     else if (section === "monitoring") dot = "watching";
+    // At work with none of its tasks open (its task finished, accepted even): at work all the
+    // same, between tasks (as Usage says what such a worker spends), never "Nothing open".
+    const between = dot === "working" && session.status === "working" && !list.some((task) => OPEN.has(task.status));
     // A marker in words, not a color of its own: queued, overdue, checks back…
     const markers = [...new Set(list.map((task) => MARKED[phases.get(task.id)?.marker]).filter(Boolean))];
     // Its soonest check-back, and the worker it waits on (the sidebar says them).
     const back = list.filter((task) => phases.get(task.id)?.marker === "check-back" && task.check_back?.at).map((task) => task.check_back).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0] || null;
-    found.set(session.id, { dot, sub: dot === "watching" ? markers[0] || "" : "", text: session.elsewhere ? DOT_HELP.open : Object.fromEntries(WORKER_STATES)[dot], back, waitsOn: waits.get(session.id) || "" });
+    const text = session.elsewhere ? DOT_HELP.open : between ? BETWEEN_TASKS : Object.fromEntries(WORKER_STATES)[dot];
+    found.set(session.id, { dot, sub: dot === "watching" ? markers[0] || "" : between ? "between tasks" : "", text, between, back, waitsOn: waits.get(session.id) || "" });
   }
   return found;
 }

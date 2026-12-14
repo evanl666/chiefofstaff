@@ -81,12 +81,14 @@ export function renderHeader() {
   } else {
     // Its state and branch; the folders it works in are in the tooltip and its ⋯ menu.
     const repos = session.checkouts?.length || 0;
-    // Where it stands, in the words of its sidebar dot and of Home.
+    // Where it stands, in the words of its sidebar dot and of Home: at work with no task open,
+    // "Working · between tasks" (its agent after it), never "Nothing open".
     const found = workerStates().get(session.id);
     const where = (found?.dot || "idle").split(" ")[0];
     // Its turn over while a command it left running goes on: said, not "Running" alone.
     const background = session.background && session.status !== "working" ? "waiting for background process" : "";
-    meta = [SHORT_STATE[where] || STATUS_TEXT[session.status], found?.sub || background, session.status === "queued" || session.status === "resuming" || session.activity === RECONNECTING ? session.activity : "", session.branch, repos > 1 ? `${repos} repos` : ""];
+    const stands = found?.between ? `Working · ${found.sub}` : SHORT_STATE[where] || STATUS_TEXT[session.status];
+    meta = [stands, found?.between ? "" : found?.sub || background, session.status === "queued" || session.status === "resuming" || session.activity === RECONNECTING ? session.activity : "", session.branch, repos > 1 ? `${repos} repos` : ""];
     if (session.elsewhere) {
       // What it does in the terminal, read from its log; Chief of Staff does not drive it now.
       const terminal = session.terminal || {};

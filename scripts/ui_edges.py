@@ -6805,6 +6805,7 @@ async def main():
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table, round_copilot_terminal,
+                          round_at_work_after_report, round_working_between_tasks,
                           round_timeline_rhythm, round_wide_column,
                           round_usage_necessary, round_credit_help,
                           round_unknown_use, round_usage_late_answer,
@@ -21269,6 +21270,87 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
     runtime.publish_state()
     log("a Copilot worker's ⋯ menu continues it in a terminal: let go of, its command copied")
     log("not offered while it is queued, starting, or a command it left running goes on")
+
+
+async def round_at_work_after_report(runtime, browser, failures: list[str]):
+    """The owner's worker (0.1.71): its helper's report made its row "done", the owner accepted
+    the task, and it went on merging: its header said "Nothing open", the sidebar folded it under
+    Nothing open, and Home's Running said "Nothing running". At work after its status came to
+    rest, it shows at work wherever it is shown: "Working · between tasks" in its header, a
+    working row in the sidebar (never folded), a row under Running with its step that opens it;
+    its turn over, Nothing open again."""
+    title = "At work: fix the sly town games"
+    worker = await fresh_started(runtime, title)
+    session = runtime.states.handle(worker)
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="All 16 games fixed.")
+    task = runtime.tasks.current(worker)
+    runtime.task_actions.accept(task["id"])
+    merge = {"command": "git merge fix-games-b"}
+    session.emit("tool.execution_start", tool_name="bash", arguments=merge, tool_call_id="c-merge")
+    await settle(runtime)
+    assert runtime.store.session(worker)["status"] == "done", "its row as the report left it"
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+    context, page, errors = await fresh_home(browser)
+    row = page.locator(f'#session-list .item[data-id="{worker}"]')
+    folded = page.locator(f'#session-list .idle-workers .item[data-id="{worker}"]')
+    await expect(row).to_have_class(re.compile(r"\bworking\b"))
+    await expect(folded).to_have_count(0)
+    await expect(row.locator(".sub")).to_have_text("between tasks")
+    await expect(row.locator(".dot")).to_have_attribute(
+        "title", re.compile(r"^Working between tasks: at work, with none of its tasks open")
+    )
+    running = page.locator(f'#tasks-running .card.followup[data-key="followup:{worker}"]')
+    await expect(running.locator(".head .title")).to_have_text(title)
+    await expect(running.locator(".row-line .latest")).to_contain_text("git merge fix-games-b")
+    await running.locator(".worker-ref").click()
+    await expect(page.locator("#session-title")).to_have_text(title)
+    meta = page.locator("#session-meta")
+    await expect(meta).to_have_text(re.compile(r"^Working · between tasks · Copilot\b"))
+    await expect(page.locator("#timeline .working-line")).to_contain_text("git merge fix-games-b")
+    await page.screenshot(path=SHOTS / "ui-edges-at-work-after-report.png", animations="disabled")
+    # Its turn over: Nothing open, folded away once not shown, out of Running.
+    session.emit("session.idle")
+    await settle(runtime)
+    await expect(meta).to_have_text(re.compile(r"^Nothing open · Copilot\b"))
+    await page.locator("#back-home").click()
+    await expect(folded).to_have_count(1)
+    await expect(running).to_have_count(0)
+    assert not errors, errors
+    await context.close()
+    await runtime.workers.close(worker)
+    log("at work after its report: Working · between tasks, a sidebar row and a Running row")
+
+
+async def round_working_between_tasks(runtime, browser, failures: list[str]):
+    """A worker at work with none of its tasks open (news on the PR of its accepted task) says
+    so in its header too: "Working · between tasks", as Usage says what such a worker spends,
+    not "Running" (on a task of its own); its sidebar row says it, and Home has its row under
+    Running."""
+    title = "Between tasks: ship the docs"
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="Docs shipped.")
+    runtime.task_actions.accept(runtime.tasks.current(worker)["id"])
+    runtime.states.handle(worker).emit("session.idle")
+    await settle(runtime)
+    runtime.update_session(worker, status="working", activity="Reading the review on #31")
+    context, page, errors = await fresh_home(browser)
+    running = page.locator(f'#tasks-running .card.followup[data-key="followup:{worker}"]')
+    await expect(running.locator(".row-line .latest")).to_have_text("Reading the review on #31")
+    row = page.locator(f'#session-list .item[data-id="{worker}"]')
+    await expect(row).to_have_class(re.compile(r"\bworking\b"))
+    await expect(row.locator(".sub")).to_have_text("between tasks")
+    await row.click()
+    await expect(page.locator("#session-title")).to_have_text(title)
+    await expect(page.locator("#session-meta")).to_have_text(
+        re.compile(r"^Working · between tasks · Copilot\b")
+    )
+    assert not errors, errors
+    await context.close()
+    runtime.update_session(worker, status="done", activity="")
+    await runtime.workers.close(worker)
+    log("at work with no task open: Working · between tasks in its header and its sidebar row")
 
 
 async def round_long_messages(runtime, browser, failures: list[str]):

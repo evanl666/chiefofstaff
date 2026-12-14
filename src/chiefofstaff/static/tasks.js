@@ -110,7 +110,7 @@ export function terminalItem(session) {
 // are running too. The row is named for that task.
 export function followUpItem(session) {
   const status = `Following up${session.step_since ? ` · ${ago(session.step_since)}` : ""}`;
-  return workerRow({ key: `followup:${session.id}`, className: "followup", dot: "working", dotTip: "Working", name: session.display_title || session.task?.title || session.title, status, statusTip: "Its task is finished; it works on what came up about it (news on its PR, a question)", line: stepText(session.step || session.activity || "Working…", session.cwd), session, taskId: session.task?.task_id || "" });
+  return workerRow({ key: `followup:${session.id}`, className: "followup", dot: "working", dotTip: "Working", name: session.display_title || session.task?.title || session.title, status, statusTip: "Working between tasks: none of its tasks is open (its task finished); it works on what came up about it (news on its PR, a question) or what is left", line: stepText(session.step || session.activity || "Working…", session.cwd), session, taskId: session.task?.task_id || "" });
 }
 // What a row calls its worker: what the worker is on now (the server's `display_title`) when
 // that is another task, else nothing (its "worker chat"). Never the task again, and never the

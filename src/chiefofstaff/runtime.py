@@ -157,7 +157,7 @@ from .shepherd import Shepherd
 from .sources import Source
 from .sources.github import GitHubSource
 from .sources.slack import SlackSource, describe
-from .state import SessionStates
+from .state import RESTING, SessionStates
 from .storage import Storage
 from .store import Store, ago_minutes, hours_ago, now
 from .task_actions import TaskActions
@@ -12065,6 +12065,10 @@ class Runtime:
         return last
 
     def update_session(self, session_id: str, **values) -> dict:
+        if "status" in values:
+            # It rests anew (a report, its turn's end) or works: at work after that only once it
+            # goes on (Events.went_on).
+            self.states[session_id].went_on = False
         row = self.store.update_session(session_id, **values)
         self.publish_session(row)
         if row["role"] == WORKER and ("status" in values or "closed_at" in values):
@@ -13598,7 +13602,8 @@ class Runtime:
     # UI snapshot
 
     def view(self, row: dict) -> dict:
-        asking = self.states[row["id"]].asking
+        state = self.states[row["id"]]
+        asking = state.asking
         if asking and not row["closed_at"]:
             text = next(iter(asking.values()))
             row = {**row, "status": "waiting", "activity": f"Waiting for you: {text[:80]}"}
@@ -13614,6 +13619,19 @@ class Runtime:
                 "activity": f"Reconnecting to {agents.display(agent)}…",
                 "retry": row["id"] in self.unresumed,
             }
+        elif (
+            row["role"] == WORKER
+            and row["status"] in RESTING
+            and state.went_on
+            and state.busy
+            and not state.held
+            and not row["closed_at"]
+        ):
+            # At work after its status came to rest (its report made it done and it went on
+            # with steps; a turn it started by itself, woken by its helper's end): working while
+            # it is, wherever it is shown, with a task open or not (the owner's worker read
+            # "Nothing open" as it merged its helpers' work).
+            row = {**row, "status": "working"}
         return {
             **row,
             "slack": bool(row["slack"]),

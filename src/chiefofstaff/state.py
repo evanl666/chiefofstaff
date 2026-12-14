@@ -21,6 +21,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+# Where a session's row rests between turns once a report or a turn's end set it: not at work.
+RESTING = frozenset({"done", "idle", "failed"})
+
 
 @dataclass
 class SessionState:
@@ -56,6 +59,10 @@ class SessionState:
     close_after_turn: bool = False
     # The status a done or waiting worker returns to after a follow-up turn without a report.
     resting: str = ""
+    # A worker at work after its status came to rest (RESTING, as its report left it): its turn
+    # went on with steps, or it started one by itself. Shown at work until that turn ends or its
+    # status changes (Events.went_on, Runtime.view).
+    went_on: bool = False
     # The Router's current turn has no message from the owner.
     event_turn: bool = False
     # The next turn resumes one the owner started (after a restart).

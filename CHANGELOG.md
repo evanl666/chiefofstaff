@@ -96,6 +96,13 @@
   workers, follow a thread, set a check-back, draft in your voice, record a decision or add a
   repository. Looking things up (workers, PRs) still works. Workers are told so, and Claude's
   subagents as they start.
+- **A worker at work shows as at work.** A worker that went on working after its task was
+  reported (and accepted) read *Nothing open* in its chat's header, was folded under *Nothing
+  open* in the sidebar, and Home said *Nothing running*. A worker at work now shows so until its
+  turn ends: *Working · between tasks* in its header when none of its tasks is open (as Usage
+  names what such a worker spends), a working row in the sidebar, a row under *Running* with its
+  latest step that opens its chat, and *Stop* at the end of the chat. Its last words after a report
+  don't count as more work.
 
 ## 0.1.72 (2026-12-12)
 
