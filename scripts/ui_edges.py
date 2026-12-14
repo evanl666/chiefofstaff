@@ -23275,6 +23275,57 @@ async def round_full_storage_choices(runtime, browser, failures: list[str]):
         "tabs and a worker map's fold each done, only not kept for next time")  # fmt: skip
 
 
+async def round_box_refused_at_the_brim(runtime, browser, failures: list[str]):
+    """QA's HC4-3: a message on its way while the storage fills to the brim, then refused. Its
+    record, longer by the refusal's reason, didn't fit: the page kept it (refused) in the page,
+    but read the stored copy first, still on its way, so the line said "Not confirmed — it may
+    have been sent" (Put back a copy) and not why it was refused; another tab said nothing, and
+    after a reload it was Not confirmed. The page's own copy is read first now: Not sent, with
+    the reason. And it is kept without the reason, the size it had on its way: another tab and
+    the page reloaded say Not sent too. Put back brings the words back."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    _, other, _ = await box_tab(browser, context, errors)
+    box, lines = page.locator("#composer-input"), page.locator("#composer-items .composer-item")
+    gate = await Gate(page, f"**{path}").on()
+    words = "HC4-3: on its way while the storage fills to the brim"
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await page.evaluate(FILL_STORAGE)
+    await page.evaluate(FILL_BRIM)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    await page.wait_for_timeout(300)
+    seen = {
+        "line": (await box_shows(page))["items"],
+        "another tab": (await box_shows(other))["items"],
+    }
+    await reloaded(page)
+    await page.wait_for_timeout(500)
+    seen["reloaded"] = (await box_shows(page))["items"]
+    if seen["reloaded"]:
+        await put_back(page)
+        seen["put back"] = await box.input_value()
+        seen["lines after"] = await lines.count()
+    want = {
+        "line": [[f"Not sent — {REFUSAL}", words]],
+        "another tab": [["Not sent", words]],
+        "reloaded": [["Not sent", words]],
+        "put back": words,
+        "lines after": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_BRIM)
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("refused at a full storage's brim: Not sent with its reason here, Not sent in another tab "
+        "and after a reload; Put back")  # fmt: skip
+
+
 async def round_box_long_boxes(runtime, browser, failures: list[str]):
     """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
     (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
@@ -24242,6 +24293,7 @@ BOX_ROUNDS = (
     round_box_team_grew_near_full,
     round_box_migration_near_full,
     round_full_storage_choices,
+    round_box_refused_at_the_brim,
     round_box_long_boxes,
     round_box_long_not_sent,
     round_box_lost_agent, round_box_migration,

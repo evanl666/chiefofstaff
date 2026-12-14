@@ -210,16 +210,26 @@ function sendRecords() {
   } catch {
     // (Storage off: what this page has.)
   }
-  for (const [id, record] of unkept) if (!found.has(id)) found.set(id, record);
+  // This page's own copy over the stored one: newer, kept here because the storage refused it
+  // (QA's HC4-3: a refusal at a full storage's brim showed the stored copy, still on its way, as
+  // Not confirmed, and not why it was refused).
+  for (const [id, record] of unkept) found.set(id, record);
   return [...found.values()];
 }
 export const sendsOf = (chat) => sendRecords().filter((record) => record.chat === chat).sort((a, b) => a.at - b.at);
 export function sendOf(id) {
-  return parsed(read(SEND + id)) || unkept.get(id) || null;
+  return unkept.get(id) || parsed(read(SEND + id)) || null;
 }
 function keepSend(record) {
-  if (write(SEND + record.id, JSON.stringify(record))) unkept.delete(record.id);
-  else unkept.set(record.id, record);
+  if (write(SEND + record.id, JSON.stringify(record))) {
+    unkept.delete(record.id);
+    return;
+  }
+  unkept.set(record.id, record);
+  // Refused, its reason doesn't fit (the storage full to the brim): kept without it, the size it
+  // had on its way, so other tabs and the next page say Not sent too, not Not confirmed (QA's
+  // HC4-3). This page says why.
+  if (record.state === "refused" && record.reason) write(SEND + record.id, JSON.stringify({ ...record, reason: "" }));
 }
 function drop(id) {
   write(SEND + id, null);
