@@ -591,11 +591,14 @@ stands; *Stop* interrupts it, and *Go on* (or *Go on with a note…*) resumes it
 **A chat says a model *blocked its reply*.** Its provider (Copilot's content filter, a Claude
 refusal, a Codex safety policy) stopped that reply, so nothing was taken from it: a worker's task
 stays open and the Router isn't told. The same model may keep blocking replies while your message
-is in its conversation: click *Switch model* to go on with another model, or *Leave it out* to
-take that exchange out of the conversation and go on with the same one (your message stays here,
-marked *Left out*). Such a worker waits under Needs you until then; a Router blocked twice in a
-row holds updates until you switch its model or write. *Copy ref* copies the reference that
-provider's support asks for.
+is in its conversation. Click *Switch model* to have another model answer what was blocked, or
+*Leave it out* to take your message that was blocked out of the conversation and go on with the
+same model: your message stays here, marked *Left out*, and anything else that was blocked with
+it (a task's instructions, a report, a later message of yours) is sent again; its question says
+what. Either way it goes on at once (a worker with nothing else to answer is asked to go on with
+its task). Such a worker waits under Needs you until then; a Router blocked twice in a row holds
+updates until you switch its model or write. *Copy ref* copies the reference that provider's
+support asks for.
 
 **A message says *Not delivered*.** It was sent twice and the session never showed it. Send it
 again, or open the worker to see where it stands.

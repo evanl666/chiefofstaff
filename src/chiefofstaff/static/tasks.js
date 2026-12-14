@@ -770,14 +770,15 @@ function taskCard(task, phase = phaseOf(task)) {
     let more = [];
     if (phase.marker === "reply-blocked") {
       // Its worker's last turn on it was blocked by its model's provider (blocked.py), its line
-      // the reason: another model for its chat (its ⋯), or its agent takes that exchange out of
-      // its conversation (asked once here), the owner's message kept in its chat.
+      // the reason: another model for its chat (its ⋯; what was blocked goes again on it), or
+      // its agent takes that exchange out of its conversation and goes on (asked once here, in
+      // the server's words), the owner's message kept in its chat.
       main = el("button", { type: "button", text: "Switch model", "data-tip": "Its chat's model choice, from its next message", onclick: () => switchModelOf(task.session_id) });
       shown = [quiet("Leave it out", () => {
         actions.dataset.editing = "1";
-        leaveOutFrom(actions, task.session_id, task.blocked_name, showActions);
+        leaveOutFrom(actions, task.session_id, { line: task.blocked_line, ask: task.blocked_ask, name: task.blocked_name }, showActions);
         place();
-      }, "Its agent takes that exchange out of its conversation; your message stays in its chat")];
+      }, "Its agent takes that exchange out of its conversation and goes on; your message stays in its chat")];
       more = [worker, named, cancel];
     } else if (phase.marker === "settings") {
       // Its worker waits for the owner's word on its folder's settings (bug E98): the same

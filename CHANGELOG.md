@@ -120,13 +120,15 @@
   Watchdog leaves it to you, and the Router is told nothing. A helper agent's blocked reply never
   becomes its worker's answer. The same goes for Claude's refusals and for Codex's requests
   refused for a safety policy, which before failed the worker and its task with the raw error.
-  Other errors (limits, sign-in, the network) are handled as before. The line also offers *Leave
-  it out*: once you confirm, that agent takes the blocked exchange out of its conversation and
-  the same model can go on; your message stays in the chat, marked *Left out*. Where an agent
-  can't, the line says why. Such a worker waits under Needs you until you switch its model,
-  leave it out, or it answers. After two blocked Router replies in a row, updates wait
-  ("Holding 4 updates until you switch model or write"); your own messages always go, and the
-  held ones follow in order.
+  Other errors (limits, sign-in, the network) are handled as before. *Switch model* has the
+  other model answer what was blocked, at once. The line also offers *Leave it out*: once you
+  confirm (its question says what it does), that agent takes your blocked message out of its
+  conversation, is given again whatever else was blocked with it (a task's instructions, a
+  report, a later message of yours), and goes on with the same model; your message stays in the
+  chat, marked *Left out*. Where an agent can't, the line says why. Such a worker waits under
+  Needs you until you switch its model, leave it out, or it answers. After two blocked Router
+  replies in a row, updates wait ("Holding 4 updates until you switch model or write"); your own
+  messages always go, and the held ones follow in order.
 - **Workers do GitHub work without asking; what still needs you is one click.** Workers were
   refused ordinary GitHub work as you (a PR comment, an issue, a private repository of their own,
   its `main`), and your yes in chat couldn't let them go on: a worker you told to create a private

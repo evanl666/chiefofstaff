@@ -2598,7 +2598,7 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .delivery > button.link { flex: none; min-height: 0; padding: 0; font-size: inherit; line-height: inherit; color: var(--accent); }
 .delivery > button.link:hover { text-decoration: underline; }
 /* A message the owner left out of its session's conversation (Leave it out on a blocked reply). */
-.msg.owner > .left-out, .card.router > .left-out { margin-top: 2px; font-size: var(--small); color: var(--muted); font-style: italic; }
+.msg.owner > .left-out { margin-top: 2px; font-size: var(--small); color: var(--muted); font-style: italic; }
 .msg.owner > .left-out { text-align: right; }
 /* A blocked reply's line (blocked.py): its actions in a row; under it, what its Router holds or
    why its agent could not leave it out; asked to Leave it out, its question in full. */

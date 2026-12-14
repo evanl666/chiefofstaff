@@ -1347,11 +1347,8 @@ function renderOne(original) {
     case "assistant":
       if (meta.internal) return el("div", { class: "line note", text: message.text, title: clock(time) });
       return el("div", { class: "msg agent markdown", html: markdown(message.text), title: clock(time) });
-    case "router": {
-      const node = card({ label: "From the Router", body: message.text, className: "router", time });
-      if (meta.left_out) node.append(leftOut());
-      return node;
-    }
+    case "router":
+      return card({ label: "From the Router", body: message.text, className: "router", time });
     case "ask":
       return card({ label: `Asked ${meta.title}`, body: message.text, className: "ask", time, open: () => select(meta.target) });
     case "tell":
@@ -1454,15 +1451,16 @@ function renderOne(original) {
 }
 // A reply its model's provider blocked (a content filter, a safety refusal: blocked.py), in one
 // line: Copy ref copies the reference that provider's support asks for. While it stands, the
-// owner decides: Switch model opens this chat's model choice (its ⋯), from its next message, and
-// Leave it out (asked once, in a sentence) has its agent take that exchange out of its
-// conversation, their message kept here, marked so. Under it, what its Router holds meanwhile,
-// or why its agent could not leave it out. Settled (another model, left out, a turn that
-// answered), it keeps no action; a helper agent's only says it.
+// owner decides: Switch model opens this chat's model choice (its ⋯; what was blocked goes again
+// on the model chosen), and Leave it out (asked once, saying what it does) has its agent take
+// that exchange out of its conversation, their message kept here, marked so, the rest given
+// again. Under it, what its Router holds meanwhile, or why its agent could not leave it out.
+// Settled (another model, left out, a turn that answered), or followed by a line of its own
+// below what was written since, it keeps no action; a helper agent's only says it.
 function blockedLine(message, time, home = false) {
   const said = message.meta.blocked;
   const session = byId(message.session_id);
-  const open = !said.helper && !said.resolved && session && !session.closed_at && !session.elsewhere;
+  const open = !said.helper && !said.resolved && !said.superseded && session && !session.closed_at && !session.elsewhere;
   const button = (text, act, tip = "") => el("button", { type: "button", class: "link", text, title: tip || undefined, onclick: (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -1486,12 +1484,13 @@ function blockedLine(message, time, home = false) {
   if (!notes.length) return line;
   return el("div", { class: `blocked-says${home ? " home" : ""}` }, line, ...notes.map((note) => el("div", { class: "blocked-note", text: note })));
 }
-// Leave it out, asked once in a sentence on its line: yes, its agent takes the blocked exchange
-// out of its conversation (Runtime.leave_out), and its line says what came of it (left out, or
-// why its agent could not); Cancel puts the line back as it was.
+// Leave it out, asked once on its line in the server's words (what it leaves out, what it sends
+// again: blocked.leave_question): yes, its agent takes the blocked exchange out of its
+// conversation (Runtime.leave_out), and its line says what came of it (left out, or why its
+// agent could not); asked again (another tab), it says so. Cancel puts the line back.
 function askLeaveOut(line, message, home) {
   const before = [...line.childNodes];
-  const question = leaveOutQuestion(message.meta.blocked.name);
+  const question = message.meta.blocked.ask || leaveOutQuestion(message.meta.blocked.name);
   const restore = () => {
     line.classList.remove("asking");
     line.replaceChildren(...before);
@@ -1501,12 +1500,8 @@ function askLeaveOut(line, message, home) {
     event.stopPropagation();
     sure.disabled = true;
     try {
-      const done = await api(`/api/sessions/${message.session_id}/leave-out`, { method: "POST" });
-      if (done.left_out) toast("Left out of its conversation.");
-      else {
-        toast(done.why, "error");
-        restore();
-      }
+      const done = await leaveOut(message.session_id, message.id);
+      if (!done.left_out || done.already) restore();
     } catch (error) {
       toast(error.message, "error");
       restore();
@@ -1522,9 +1517,17 @@ function askLeaveOut(line, message, home) {
   else line.replaceChildren(el("span", { text: question }), sure, cancel);
   sure.focus();
 }
-// What Leave it out asks, once, before it acts.
+// What Leave it out asks, once, before it acts, where the server has not said (a line from before).
 function leaveOutQuestion(name) {
   return `Leave your message out of ${name || "its model"}'s conversation? It stays here, marked left out.`;
+}
+// Leave it out, said: done, why its agent could not, or (asked again) what became of it.
+async function leaveOut(sessionId, line) {
+  const done = await api(`/api/sessions/${sessionId}/leave-out`, { method: "POST", body: { line } });
+  if (done.already) toast(done.said);
+  else if (done.left_out) toast("Left out of its conversation.");
+  else toast(done.why, "error");
+  return done;
 }
 // The chat's ⋯ menu (Home's: the Router's), open on its model.
 function switchModel() {
@@ -1537,15 +1540,15 @@ export async function switchModelOf(sessionId) {
   if (viewedId() !== sessionId) await select(sessionId);
   switchModel();
 }
-// Leave it out from elsewhere (a worker's row under Needs you), asked once in `holder` there.
-export function leaveOutFrom(holder, sessionId, name, restore) {
-  const question = leaveOutQuestion(name);
+// Leave it out from elsewhere (a worker's row under Needs you), asked once in `holder` there:
+// `blocked` its line's id, what it asks, its model's name.
+export function leaveOutFrom(holder, sessionId, blocked, restore) {
+  const question = blocked.ask || leaveOutQuestion(blocked.name);
   const sure = el("button", { type: "button", text: "Leave it out", onclick: async (event) => {
     event.stopPropagation();
     sure.disabled = true;
     try {
-      const done = await api(`/api/sessions/${sessionId}/leave-out`, { method: "POST" });
-      toast(done.left_out ? "Left out of its conversation." : done.why, done.left_out ? "" : "error");
+      await leaveOut(sessionId, blocked.line);
     } catch (error) {
       toast(error.message, "error");
     }

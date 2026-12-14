@@ -8787,14 +8787,20 @@ async def round_blocked_replies(runtime, browser, failures: list[str]):
     it out, asked once in a sentence (Cancel puts the line back; where its agent can't, the line
     says why). Blocked again with nothing written to it since, the same line counts it, in place;
     the Router, blocked twice, says it holds what it is told. A blocked worker waits under Needs
-    you with both actions. Settled (left out), a line keeps no action, and the owner's message
-    left out says so."""
+    you with both actions. Blocked again after the owner wrote, the line before keeps no action,
+    and Leave it out asks in the server's words, saying what it sends again (QA RC1-3). Settled
+    (left out), a line keeps no action, and the owner's message left out says so."""
     store = runtime.store
     router = store.get("router_id")
     found = {"model": "claude-opus-5.5", "name": "Claude Opus 5.5", "ref": BLOCKED_REF,
              "call": "", "why": "content filter"}  # fmt: skip
     store.create_session("wblocked", "worker", "Audit the login flow", "idle", cwd=str(Path.home()))
     task = runtime.tasks.create("wblocked", "Audit the login flow", "Audit it.", status="running")
+    # The owner's message its blocked turn was given (what Leave it out asks about).
+    asked = runtime.add_message(
+        "wblocked", "owner", "Is the login flow safe?", {"prompt": "Is the login flow safe?"}
+    )
+    store.set("sent:wblocked", str(asked["id"]))
     runtime.bus.publish("state")
     runtime.blocked_reply(store.session(router), found)
     runtime.blocked_reply(store.session("wblocked"), found)
@@ -8886,6 +8892,30 @@ async def round_blocked_replies(runtime, browser, failures: list[str]):
     if await page.locator("#home-tabs").is_visible():
         await page.locator("#home-tabs [data-tab=needs]").click()
     await expect(row).to_have_count(0, timeout=10000)  # Settled: no longer the owner's to decide.
+    # Blocked again after the owner wrote: a line of its own, the one before without actions, and
+    # Leave it out asks what it does in the server's words (their next message goes again).
+    store.create_session("wtwice", "worker", "Check the reset link", "idle", cwd=str(Path.home()))
+    second = runtime.tasks.create("wtwice", "Check the reset link", "Check it.", status="running")
+    for words in ("Is the reset link safe?", "And the session cookie?"):
+        said = runtime.add_message("wtwice", "owner", words, {"prompt": words})
+        store.set("sent:wtwice", str(said["id"]))
+        runtime.blocked_reply(store.session("wtwice"), found)
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", "wtwice")
+    twice = page.locator("#timeline .line.notice.blocked")
+    await expect(twice).to_have_count(2, timeout=10000)
+    await expect(twice.first.get_by_role("button")).to_have_text(["Copy ref"])
+    await twice.last.get_by_role("button", name="Leave it out").click()
+    await expect(twice.last.locator("span")).to_have_text(
+        "Leave your message out of Claude Opus 5.5's conversation? It stays here, marked left "
+        "out; the 1 other message taken out with it is sent again."
+    )
+    await twice.last.screenshot(path=shots / "worker-asked-twice.png")
+    await twice.last.get_by_role("button", name="Cancel").click()
+    runtime.blocked_over("wtwice", "switched", "Switched to GPT-5.5")
+    runtime.tasks.move(second["id"], "done")
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", router)
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=chat]").click()
     # Left out: its line keeps no action, and the owner's message says it was left out.
     if await page.locator("#home-tabs").is_visible():
         await page.locator("#home-tabs [data-tab=chat]").click()
