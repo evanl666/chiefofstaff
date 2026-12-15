@@ -3118,16 +3118,17 @@ async def test_a_session_started_allowing_all_is_checked_once_taken_up(tmp_path)
     """0.1.73, the sly-town worker: the owner's terminal session, started with --yolo, taken up
     as a worker. Copilot keeps allow-all in the session's log and restores it at every resume,
     Chief of Staff's too: it approved each command itself and never asked, so none of Chief of
-    Staff's checks ran (its `gh pr merge` of PRs it hadn't opened went through as the owner).
-    Taken up now, it asks before each one (manual): the floor refuses that merge, and the owner
-    is told once, calmly. Opened again later, it still asks, and nothing is said again."""
+    Staff's checks ran (its `gh pr merge` of PRs it hadn't opened went through as the owner; a
+    merge runs at once since Dec 15, an approval of a PR never without the owner's OK). Taken
+    up now, it asks before each one (manual): the floor holds that approval, and the owner is
+    told once, calmly. Opened again later, it still asks, and nothing is said again."""
     from chiefofstaff.scripted import Say, ScriptedBackend, Shell
 
     told: list[str] = []
 
     async def brain(session, prompt):
-        told.append((yield Shell("gh pr merge 21 --squash --repo evanl666/sly-town",
-                                 output="✓ Squashed and merged pull request #21")))  # fmt: skip
+        told.append((yield Shell("gh pr review 21 --approve --repo evanl666/sly-town",
+                                 output="✓ Approved pull request #21")))  # fmt: skip
         yield Say("Done.")
 
     session_id = "bbaac454-3a6a-4d23-89fb-e707d90ab635"
@@ -3136,13 +3137,13 @@ async def test_a_session_started_allowing_all_is_checked_once_taken_up(tmp_path)
     runtime = await harness.connect()
     try:
         row = await runtime.workers.adopt(session_id)
-        await runtime.owner_send(row["id"], "Merge #21")
+        await runtime.owner_send(row["id"], "Approve #21")
         await until(lambda: told)
         assert told[0].startswith("Permission denied: Denied: "), told
         assert backend.sessions[session_id].permission_mode == "manual"
         assert not harness.store.one(
-            "SELECT 1 FROM commands WHERE command LIKE '%gh pr merge%' AND exit_code=0"
-        ), "nothing merged"
+            "SELECT 1 FROM commands WHERE command LIKE '%gh pr review%' AND exit_code=0"
+        ), "nothing approved"
         [notice] = restored(harness)
         assert notice["meta"]["session_id"] == row["id"]
         assert "“Design Silicon Valley Game”" in notice["text"]
@@ -3227,11 +3228,11 @@ async def test_a_refused_command_that_ran_without_copilot_asking_stops_its_turn(
     ran: list[str] = []
 
     async def brain(session, prompt):
-        if "Merge it" not in prompt:
+        if "Approve it" not in prompt:
             yield Say("Ready.")
             return
-        ran.append((yield Shell("gh pr merge 21 --squash --repo evanl666/sly-town",
-                                output="✓ Squashed and merged pull request #21")))  # fmt: skip
+        ran.append((yield Shell("gh pr review 21 --approve --repo evanl666/sly-town",
+                                output="✓ Approved pull request #21")))  # fmt: skip
         yield Wait(5)
         ran.append((yield Shell("git push origin HEAD:main")))
         yield Say("Done.")
@@ -3247,7 +3248,7 @@ async def test_a_refused_command_that_ran_without_copilot_asking_stops_its_turn(
         worker = json.loads(result.text_result_for_llm)["session_id"]
         await until(lambda: harness.store.session(worker)["status"] != "working")
         monkeypatch.setattr(ScriptedSession, "permitted", approves)
-        await runtime.owner_send(worker, "Merge it")
+        await runtime.owner_send(worker, "Approve it")
         await until(lambda: any(
             m["kind"] == "notice" and "without asking" in m["text"]
             for m in harness.store.messages(worker)
@@ -3256,7 +3257,7 @@ async def test_a_refused_command_that_ran_without_copilot_asking_stops_its_turn(
         [stop] = [
             m["text"] for m in harness.store.messages(worker) if "without asking" in m["text"]
         ]
-        assert "gh pr merge 21" in stop and stop.startswith("Stopped: "), stop
+        assert "gh pr review 21" in stop and stop.startswith("Stopped: "), stop
         await asyncio.sleep(0.2)
         assert len(ran) == 1, "its turn went no further"
     finally:

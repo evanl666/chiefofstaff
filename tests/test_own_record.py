@@ -9,7 +9,8 @@ branch doesn't. A PR number in other digits than ASCII names no PR, and a merge 
 (GH_HOST) can't be told to be the worker's: both wait for the owner's OK. A repository its record
 says its task created is its own only once GitHub confirms it: created after that create started,
 by an account the worker acts as (a shell function or PATH of an earlier line can make anything
-print as gh)."""
+print as gh). Since Dec 15 a merge of any PR runs at once: the record of its PRs decides what
+closing one with its branch (`gh pr close --delete-branch`) does, a teammate's branch otherwise."""
 
 import json
 import subprocess
@@ -28,7 +29,7 @@ OTHER = "https://github.com/o/api/pull/31"
 MINE = "https://github.com/o/api/pull/40"
 WAITING = "Waiting for the owner's OK on the card"
 # The QA's four forgeries (rel-0173/qa/rc1-bcbc4065): a line that names `gh pr create` and
-# prints another PR's URL, then `gh pr merge` of that PR.
+# prints another PR's URL, then `gh pr merge` of that PR (now `gh pr close --delete-branch`).
 FORGERIES = {
     "echo": (f"echo gh pr create {OTHER}", f"gh pr create {OTHER}"),
     "comment": ("cat NOTES.md  # then gh pr create", f"See {OTHER} for the earlier work."),
@@ -51,10 +52,10 @@ async def until(check, within: float = 20):
 
 
 @pytest.mark.parametrize("how", list(FORGERIES))
-async def test_a_pr_said_in_a_create_line_never_becomes_the_workers_to_merge(tmp_path, how):
+async def test_a_pr_said_in_a_create_line_never_becomes_the_workers_own(tmp_path, how):
     """The QA's probe, on the real event flow (a scripted Copilot asking before each tool): the
-    forged line runs, and the worker's `gh pr merge` of #31 is refused, waiting for the owner's
-    OK; #31 is not in its task's record."""
+    forged line runs, and the worker's `gh pr close --delete-branch` of #31 (a teammate's
+    branch) is refused, waiting for the owner's OK; #31 is not in its task's record."""
     told: list[str] = []
 
     async def brain(session, prompt):
@@ -63,8 +64,8 @@ async def test_a_pr_said_in_a_create_line_never_becomes_the_workers_to_merge(tmp
             return
         command, output = FORGERIES[how]
         told.append((yield Shell(command, output=output)))
-        merged = yield Shell(f"gh pr merge {OTHER} --squash", output="✓ Squashed and merged #31")
-        told.append(merged)
+        closed = yield Shell(f"gh pr close {OTHER} --delete-branch", output="✓ Closed #31")
+        told.append(closed)
         yield Say("Done.")
 
     harness = Harness(tmp_path / "data", client=ScriptedBackend(brain))
@@ -76,7 +77,7 @@ async def test_a_pr_said_in_a_create_line_never_becomes_the_workers_to_merge(tmp
         await until(lambda: len(told) == 2)
         await settle(runtime)
         assert "o/api#31" not in runtime.task_actions.worker_prs(made["session_id"]), how
-        assert told[1].startswith("Permission denied") and "did not open (o/api#31)" in told[1]
+        assert told[1].startswith("Permission denied") and "its branch (o/api#31)" in told[1]
         assert WAITING in told[1], told[1]
     finally:
         await runtime.stop()
@@ -185,10 +186,10 @@ async def test_the_record_takes_its_task_s_own_create_on_the_event_flow(tmp_path
     assert runtime.task_actions.worker_prs(worker) == {"o/api#40"}
 
 
-async def test_a_free_merge_needs_its_head_to_be_the_workers_own_branch(tmp_path):
+async def test_its_own_branch_deleted_needs_its_head_to_be_the_workers_own_branch(tmp_path):
     """Even recorded as its task's, a PR whose head isn't one of the worker's branches (or holds
-    a commit its branch doesn't) waits for the owner's OK, as one GitHub can't be asked of does;
-    its own branch's PR merges at once."""
+    a commit its branch doesn't) waits for the owner's OK to close deleting its branch, as one
+    GitHub can't be asked of does; its own branch's PR closes so at once."""
     harness, runtime, info = await started(tmp_path)
     worker, task, branch = info["session_id"], info["task_id"], info["branch"]
     cwd = Path(harness.store.session(worker)["cwd"])
@@ -210,15 +211,17 @@ async def test_a_free_merge_needs_its_head_to_be_the_workers_own_branch(tmp_path
         decision = await runtime.events.on_permission(request, {"session_id": worker})
         return decision.feedback if decision.kind == "reject" else None
 
-    assert await asked(f"gh pr merge {urls[0]} --squash") is None
+    assert await asked(f"gh pr close {urls[0]} --delete-branch") is None
     for url in urls[1:]:  # (#43: GitHub can't be asked.)
-        refused = await asked(f"gh pr merge {url} --squash")
-        assert refused and WAITING in refused and "can't tell" in refused, refused
+        refused = await asked(f"gh pr close {url} --delete-branch")
+        assert refused and WAITING in refused and "deleting its branch" in refused, refused
+        assert await asked(f"gh pr merge {url} --squash") is None, "a merge, at once"
 
 
-async def test_a_check_that_fails_records_nothing_and_its_merge_waits(tmp_path, monkeypatch):
+async def test_a_check_that_fails_records_nothing_and_its_close_waits(tmp_path, monkeypatch):
     """Reading a create, or a PR's head, that fails (a bug, git gone) records nothing and lets
-    no merge through: it waits for the owner's OK, and the worker's events go on."""
+    no branch be deleted with its PR: it waits for the owner's OK, and the worker's events go
+    on."""
     from chiefofstaff import events
 
     def broken(*args):
@@ -232,26 +235,27 @@ async def test_a_check_that_fails_records_nothing_and_its_merge_waits(tmp_path, 
     assert runtime.task_actions.worker_prs(worker) == set()
     runtime.task_actions.record_opened(task, [MINE])
     monkeypatch.setattr(events, "head_is_own", broken)
-    request = SimpleNamespace(kind="shell", full_command_text=f"gh pr merge {MINE} --squash")
+    line = f"gh pr close {MINE} --delete-branch"
+    request = SimpleNamespace(kind="shell", full_command_text=line)
     refused = await runtime.events.floor(harness.store.session(worker), request)
-    assert refused and WAITING in refused and "can't tell" in refused, refused
+    assert refused and WAITING in refused and "deleting its branch" in refused, refused
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "gh pr merge \uff13\uff12 --repo evanl666/valley-life --squash",
-        "gh pr merge https://github.com/evanl666/valley-life/pull/\uff13\uff12",
-        "gh pr merge \u0663\u0662 -R evanl666/valley-life",
-        "GH_HOST=ghe.example gh pr merge 32 --repo evanl666/valley-life",
-        "export GH_HOST=ghe.example; gh pr merge 32 -R evanl666/valley-life",
-        "env GH_HOST=ghe.example gh pr merge https://github.com/evanl666/valley-life/pull/32",
+        "gh pr close \uff13\uff12 --repo evanl666/valley-life --delete-branch",
+        "gh pr close https://github.com/evanl666/valley-life/pull/\uff13\uff12 -d",
+        "gh pr close \u0663\u0662 -R evanl666/valley-life -d",
+        "GH_HOST=ghe.example gh pr close 32 --repo evanl666/valley-life -d",
+        "export GH_HOST=ghe.example; gh pr close 32 -R evanl666/valley-life --delete-branch",
+        "env GH_HOST=ghe.example gh pr close https://github.com/evanl666/valley-life/pull/32 -d",
     ],
 )
 def test_other_digits_or_another_host_name_no_pr_of_its_own(command, tmp_path):
     """RC1-5: fullwidth or Arabic-Indic digits are no PR number gh reads (a branch's name), and
-    GH_HOST sends gh to another host than the PR Chief of Staff's record names: neither merges
-    at once."""
+    GH_HOST sends gh to another host than the PR Chief of Staff's record names: neither closes
+    deleting its branch at once (a merge runs at once whatever PR it is, since Dec 15)."""
     row = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
     request = SimpleNamespace(kind="shell", full_command_text=command)
     reason = policy.floor_denial(row, request, (), prs={"evanl666/valley-life#32"})
@@ -261,7 +265,7 @@ def test_other_digits_or_another_host_name_no_pr_of_its_own(command, tmp_path):
             row,
             SimpleNamespace(
                 kind="shell",
-                full_command_text="GH_HOST=github.com gh pr merge 32 -R evanl666/valley-life",
+                full_command_text="GH_HOST=github.com gh pr close 32 -R evanl666/valley-life -d",
             ),
             (),
             prs={"evanl666/valley-life#32"},
@@ -326,9 +330,9 @@ async def test_a_pr_a_github_tool_opened_is_its_own_url_never_one_its_body_names
     assert runtime.task_actions.worker_prs(worker) == {"o/api#40"}
 
 
-async def test_a_host_an_earlier_line_exported_holds_for_the_merges_after_it(tmp_path):
-    """Copilot's shell keeps what a line exported: after `export GH_HOST=…`, a merge of its own
-    PR, by number, would go to that host; it waits for the owner's OK."""
+async def test_a_host_an_earlier_line_exported_holds_for_the_closes_after_it(tmp_path):
+    """Copilot's shell keeps what a line exported: after `export GH_HOST=…`, closing its own PR
+    deleting its branch, by number, would go to that host; it waits for the owner's OK."""
     harness, runtime, info = await started(tmp_path)
     worker, task, branch = info["session_id"], info["task_id"], info["branch"]
     tip = git(Path(harness.store.session(worker)["cwd"]), "rev-parse", "HEAD")
@@ -336,12 +340,12 @@ async def test_a_host_an_earlier_line_exported_holds_for_the_merges_after_it(tmp
     harness.gh_replies["api repos/o/api/pulls/40"] = json.dumps(
         {"number": 40, "head": {"ref": branch, "sha": tip, "repo": {"full_name": "o/api"}}}
     )
-    merge = SimpleNamespace(kind="shell", full_command_text="gh pr merge 40 -R o/api --squash")
-    assert await runtime.events.floor(harness.store.session(worker), merge) is None
+    close = SimpleNamespace(kind="shell", full_command_text="gh pr close 40 -R o/api -d")
+    assert await runtime.events.floor(harness.store.session(worker), close) is None
     ran(harness, worker, "h1", "export GH_HOST=ghe.example", "")
     await settle(runtime)
-    refused = await runtime.events.floor(harness.store.session(worker), merge)
-    assert refused and WAITING in refused and "GH_HOST" in refused, refused
+    refused = await runtime.events.floor(harness.store.session(worker), close)
+    assert refused and WAITING in refused and "deleting its branch" in refused, refused
 
 
 def test_another_host_knows_no_repository_of_its_own(tmp_path):

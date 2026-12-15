@@ -31,7 +31,6 @@ from .policy import (
     CREATED_PR_URL,
     MERGING_ASKS,
     NOT_CHECKED,
-    NOT_OPENED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
@@ -227,16 +226,14 @@ OPENS_REPO = re.compile(r"\bgh\s+repo\s+(?:create|new)\b")
 # waited for so long at most.
 FACTS_SECONDS = 60.0
 FACTS_WAIT = 15.0
-# The heads of so many PRs a line merges, at most, asked of GitHub (Events.unverified_heads); a
-# line that may merge, close a PR deleting its branch or rebase one (policy.vouched_labels).
+# The heads of so many PRs a line closes deleting their branch, at most, asked of GitHub
+# (Events.unverified_heads); a line that may (policy.vouched_labels).
 MOST_HEADS = 3
-VOUCHING = re.compile(r"\b(?:merge|close|update-branch)\b")
+VOUCHING = re.compile(r"\bclose\b")
 # A repository a worker's task claims it created is confirmed by GitHub's word that it was
 # created while that create ran (from its start to when its line was seen to end), give or take
 # so many seconds of the clocks' skew (Events.confirm_claims).
 CLAIM_SKEW = 120.0
-# The PR a refused merge names, as the floor says it (policy.NOT_OPENED).
-NOT_OPENED_SAID = re.compile(re.escape(NOT_OPENED).replace(r"\{label\}", r"([\w.-]+/[\w.-]+#\d+)"))
 # A shell command that opens a PR (its URL is in the output).
 OPENS_PR = re.compile(r"\bgh\s+pr\s+(?:create|new)\b|\bhub\s+pull-request\b")
 # A tool that opens one (a GitHub MCP server's).
@@ -1875,9 +1872,9 @@ class Events:
             # An earlier line of its shell that sent gh to another host (a shell keeps what it
             # exported): GitHub's word here is not that host's.
             elsewhere = self.host_elsewhere(row["id"])
-            # The PRs its tasks opened, which it may merge, close deleting their branch or rebase
-            # when their head is its own work (read only for a line that may; asked of GitHub
-            # only for those it does so to, unless the owner allowed this very line).
+            # The PRs its tasks opened, which it may close deleting their branch when their head
+            # is its own work (read only for a line that may; asked of GitHub only for those it
+            # does so to, unless the owner allowed this very line). A merge needs none (Dec 15).
             prs = (
                 self.runtime.task_actions.worker_prs(row["id"])
                 if VOUCHING.search(command)
@@ -2013,10 +2010,11 @@ class Events:
     async def unverified_heads(
         self, labels: Iterable[str], own: list[str], folders: list[str]
     ) -> set[str]:
-        """Of the PRs a line merges that the worker's tasks opened, by record, those whose head
-        Chief of Staff can't tell is its own work (policy.head_is_own: its own branch, holding
-        nothing its branch here doesn't): GitHub's word on each one's head (its branch, its
-        commit), asked now, of MOST_HEADS at most; one GitHub doesn't answer of can't be told."""
+        """Of the PRs a line closes deleting their branch that the worker's tasks opened, by
+        record, those whose head Chief of Staff can't tell is its own work (policy.head_is_own:
+        its own branch, holding nothing its branch here doesn't): GitHub's word on each one's
+        head (its branch, its commit), asked now, of MOST_HEADS at most; one GitHub doesn't
+        answer of can't be told."""
         found: set[str] = set()
         for at, label in enumerate(sorted(labels)):
             repo, _, number = label.rpartition("#")
@@ -2071,13 +2069,11 @@ class Events:
                 self.runtime.task_actions.record_repo(task, repo, found.get("private"))
 
     async def merge_card(self, row: dict, request: Any, reason: str) -> str:
-        """A merge refused as a PR its worker didn't open, or as it asks first: the PR waits for
-        the owner on its Ready to merge card (TaskActions.merge_card), and the refusal says so,
-        not to ask in chat."""
+        """A merge refused as its worker asks first (a merge of any PR runs at once acting on its
+        own: Dec 15): the PR waits for the owner on its Ready to merge card
+        (TaskActions.merge_card), and the refusal says so, not to ask in chat."""
         command = getattr(request, "full_command_text", "") or ""
-        if found := NOT_OPENED_SAID.search(reason):
-            label = found.group(1)
-        elif reason.startswith(f"Denied: {MERGING_ASKS}") and (named := merge_labels(command)):
+        if reason.startswith(f"Denied: {MERGING_ASKS}") and (named := merge_labels(command)):
             label = named[0]
         else:
             return reason

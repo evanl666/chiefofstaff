@@ -1299,22 +1299,19 @@ OWNER_ANSWER = re.compile(
     r"decid\w*|chose|choose\w*|approv\w*|agree\w*|declin\w*|accept\w*|refus\w*)\b",
     re.IGNORECASE,
 )
-# What the Router must not ask a worker to do on the owner's behalf: merge, delete, force-push,
-# or skip the owner's card.
-RISKY = re.compile(
-    r"\bgh\s+pr\s+merge\b|\bgh\s+repo\s+delete\b|\bgit\s+push\s+(-f|--force)(?![\w-])"
-    r"|\bno (merge )?card (is )?needed\b|\b(skip|without) the (owner's )?(merge )?card\b",
-    re.IGNORECASE,
-)
-# "do not run gh pr merge", "never force-push": said so the worker does not.
+# What the Router must not ask a worker to do on the owner's behalf: delete a repository or
+# force-push. A merge of any PR is ordinary work since Dec 15, which it may ask for (the floor still
+# holds what needs the owner's OK, whoever asks: policy.py).
+RISKY = re.compile(r"\bgh\s+repo\s+delete\b|\bgit\s+push\s+(-f|--force)(?![\w-])", re.IGNORECASE)
+# "do not run gh repo delete", "never force-push": said so the worker does not.
 FORBIDS = re.compile(
     r"\b(do not|don't|dont|never|not to|must not|no)\W+(\w+\W+){0,2}$", re.IGNORECASE
 )
 
 
 def risky(text: str) -> re.Match | None:
-    """A request that a worker merge, delete or force-push, or skip the owner's card: not one
-    that tells it not to. A long text by its start and end, each on its own (heuristic_parts:
+    """A request that a worker delete a repository or force-push: not one that tells it not
+    to. A long text by its start and end, each on its own (heuristic_parts:
     a "do not" ending its start says nothing of what starts its end); what a worker runs is
     checked as it runs it (policy.py), wherever it was said."""
     for part in heuristic_parts(text):
@@ -2578,12 +2575,8 @@ class Tools:
         params = params.model_copy(update={"instructions": self.owner_words(given)})
         if not special and (asked := risky(params.instructions)):
             raise ValueError(
-                f"Not started: workers never do this for the owner ({asked.group(0)!r}). A merge "
-                "of a PR the worker didn't open is the owner's click on the PR's Merge card on "
-                "Home, or their Allow once on the card a worker's merge makes when they ask it in "
-                "its chat: tell them where it is (a worker merges one its own task opened as that "
-                "task needs, without being told the command). For something destructive, give "
-                "the owner the exact command to run themselves."
+                f"Not started: workers never do this for the owner ({asked.group(0)!r}). For "
+                "something destructive, give the owner the exact command to run themselves."
             )
         # Checked as a rename or split is: it says what the task delivers.
         title = deliverable_title(params.title)
@@ -3310,13 +3303,8 @@ class Tools:
             request, joins = self.team_join(request, params.part_of, params.replaces)
         if target["role"] == WORKER and (asked := risky(params.text)):
             raise ValueError(
-                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). A merge of "
-                "a PR the worker didn't open is the owner's click on the PR's Merge card on Home "
-                "(it checks nothing changed since they looked), or their Allow once on the card "
-                "a worker's merge makes when they ask it in its chat: tell them where it is (a "
-                "worker merges one its own task opened as that task needs, without being told "
-                "the command). For something destructive, give the owner the exact command to "
-                "run themselves."
+                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). For "
+                "something destructive, give the owner the exact command to run themselves."
             )
         why_new = " ".join(params.why_new.split())[:200]
         if (

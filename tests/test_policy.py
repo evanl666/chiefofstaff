@@ -2984,8 +2984,10 @@ def test_what_the_checkout_check_lets_through_writes_nothing_there_in_real_bash(
 # The floor (0.1.57; in tiers since 0.1.73): what no worker does as the owner on its own, yolo or
 # not, without their OK. Its own branch here is wb/x (the `feature` checkout's).
 FLOOR_REFUSED = [
-    "gh pr merge 12 --squash",
     "gh pr review 12 --approve",
+    "gh pr comment 12 --body 'Looks good'",
+    "gh issue comment 3 --body 'Fixed'",
+    "gh api repos/o/r/issues/3/comments -f body=hi",
     "gh api -X POST repos/o/r/pulls/12/reviews --input review.json",
     "gh repo delete o/r --yes",
     "git push origin main",
@@ -3010,14 +3012,12 @@ FLOOR_ALLOWED = [
     "git push -f origin HEAD",
     "git status && git commit -am wip",
     "make test",
-    # Ordinary work as the owner (0.1.73, the owner's call).
-    "gh pr comment 12 --body 'Looks good'",
+    # Ordinary work as the owner (0.1.73, the owner's call; a merge of any PR since Dec 15).
+    "gh pr merge 12 --squash",
     "gh pr close 12",
     "gh issue create --title Bug --body x",
     "gh issue edit 3 --add-label bug",
-    "gh issue comment 3 --body 'Fixed'",
     "gh issue close 3",
-    "gh api repos/o/r/issues/3/comments -f body=hi",
     "gh api --method PATCH repos/o/r/pulls/12 -F state=closed",
 ]
 
@@ -3033,12 +3033,12 @@ def floor(command: str, cwd, own=("wb/x",), prs=()) -> str | None:
 
 @pytest.mark.parametrize("command", FLOOR_REFUSED)
 def test_the_floor_holds_approvals_deletions_and_pushes_elsewhere_for_the_owner(command, feature):
-    """Yolo or not, no worker approves a PR, deletes a repository, force-pushes a branch not its
-    own or pushes to main without the owner's OK: it waits on a card for it (0.1.73); a merge
-    not named plainly is named first."""
+    """Yolo or not, no worker approves a PR, comments as the owner, deletes a repository,
+    force-pushes a branch not its own or pushes to main without the owner's OK: it waits on a
+    card for it (0.1.73; a comment since Dec 15)."""
     reason = floor(command, feature)
     assert reason and reason.startswith("Denied: "), command
-    assert isinstance(reason, policy.Gated) or "doesn't name its PR plainly" in reason, reason
+    assert isinstance(reason, policy.Gated), reason
 
 
 @pytest.mark.parametrize("command", FLOOR_ALLOWED)
@@ -3046,11 +3046,11 @@ def test_the_floor_lets_through_its_own_branches_new_prs_and_reads(command, feat
     assert floor(command, feature) is None, command
 
 
-# A worker merges a PR it opened itself (0.1.73): one Chief of Staff's record says its tasks
-# opened, named plainly in a command of its own; never with --admin, never one it didn't open
-# (the owner merges that one from its card), never an approval.
+# A worker merges any PR (Dec 15, the owner's call: "I don't want Chief of Staff to block PR
+# operations"): its tasks' own or another's, named any way, --admin and --auto too; GitHub's
+# branch protection decides whether it merges. Never an approval (below).
 OPENED = frozenset({"evanl666/valley-life#32"})
-MERGES_OF_ITS_OWN = [
+MERGES = [
     "gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash --delete-branch",
     "gh pr merge 32 --repo evanl666/valley-life --squash",
     "gh pr merge 32 -R evanl666/valley-life -s",
@@ -3062,41 +3062,26 @@ MERGES_OF_ITS_OWN = [
     "gh pr merge https://github.com/evanl666/valley-life/pull/32 --merge --subject 'Round 51'",
     "gh pr -R evanl666/valley-life merge 32 --auto",
     "GH_REPO=a/b timeout 60 gh pr merge 32 -R evanl666/valley-life --disable-auto",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/31 --squash",
+    "gh pr merge 32 -R evanl666/other --squash",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --admin",
+    "gh pr merge 32 --squash",
+    "gh pr merge --squash",
+    "gh pr merge chief/round51 --squash",
+    "gh pr create --fill && gh pr merge --auto --squash",
+    'bash -c "gh pr merge https://github.com/evanl666/valley-life/pull/32"',
+    "gh pr merge $PR -R evanl666/valley-life",
+    "echo 32 | xargs gh pr merge -R evanl666/valley-life",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash && "
+    "gh pr merge https://github.com/evanl666/valley-life/pull/31",
+    "GH_HOST=ghe.example gh pr merge 32 --repo evanl666/valley-life",
 ]
-MERGES_REFUSED = [
-    ("gh pr merge https://github.com/evanl666/valley-life/pull/31 --squash",
-     "did not open (evanl666/valley-life#31)"),
-    ("gh pr merge 32 -R evanl666/other --squash", "did not open (evanl666/other#32)"),
-    ("gh pr merge https://github.com/evanl666/valley-life/pull/32 --admin", "--admin"),
-    ("gh pr merge 32 --squash", "doesn't name its PR"),
-    ("gh pr merge --squash", "doesn't name its PR"),
-    ("gh pr merge chief/round51 --squash", "doesn't name its PR"),
-    ("gh pr create --fill && gh pr merge --auto --squash", "doesn't name its PR"),
-    ('bash -c "gh pr merge https://github.com/evanl666/valley-life/pull/32"', "can't read"),
-    ("gh pr merge $PR -R evanl666/valley-life", "can't read"),
-    ("echo 32 | xargs gh pr merge -R evanl666/valley-life", "can't read"),
-    ("gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash && "
-     "gh pr merge https://github.com/evanl666/valley-life/pull/31", "did not open"),
-]  # fmt: skip
 
 
-@pytest.mark.parametrize("command", MERGES_OF_ITS_OWN)
-def test_a_worker_merges_a_pr_it_opened_itself(command, feature):
+@pytest.mark.parametrize("command", MERGES)
+def test_a_worker_merges_any_pr_at_once(command, feature):
     assert floor(command, feature, prs=OPENED) is None, command
-
-
-@pytest.mark.parametrize(("command", "why"), MERGES_REFUSED)
-def test_a_merge_runs_only_of_its_own_pr_named_plainly_never_with_admin(command, why, feature):
-    """A PR it did not open, or --admin, waits for the owner's OK on a card (0.1.73: asked in
-    chat, the owner's answer could not unlock the merge); the worker is never sent to ask in
-    chat. One it opened, named so the floor can't tell it is that one, is named for it."""
-    reason = floor(command, feature, prs=OPENED)
-    assert reason and reason.startswith("Denied: ") and why in reason, reason
-    assert 'report(status="question")' not in reason
-    if "did not open" in why or "--admin" in why:
-        assert isinstance(reason, policy.Gated) and "Waiting for the owner's OK" in reason
-    if "doesn't name" in why:
-        assert "https://github.com/evanl666/valley-life/pull/32" in reason, "its own, named"
+    assert floor(command, feature) is None, command
 
 
 @pytest.mark.parametrize(
@@ -3178,13 +3163,14 @@ def test_the_floor_holds_github_mcp_writes_and_only_for_workers(feature):
         )
         return policy.floor_denial(row, request, (), servers)
 
-    assert mcp("github-mcp-server", "add_issue_comment") is None, "ordinary work (0.1.73)"
+    assert mcp("github-mcp-server", "merge_pull_request") is None, "ordinary work (Dec 15)"
+    assert mcp("github-mcp-server", "add_issue_comment"), "a comment as the owner (Dec 15)"
     assert "delete_file" in mcp("github-mcp-server", "delete_file")
     assert mcp("github-mcp-server", "get_pull_request", read_only=True) is None
     assert mcp("notes", "write_note") is None
     work = {"work": {"url": "https://api.githubcopilot.com/mcp/"}}
-    assert mcp("work", "merge_pull_request", servers=work), "a Settings server that is GitHub's"
-    assert mcp("github-mcp-server", "merge_pull_request", role="router") is None
+    assert mcp("work", "add_issue_comment", servers=work), "a Settings server that is GitHub's"
+    assert mcp("github-mcp-server", "add_issue_comment", role="router") is None
     assert floor("gh repo delete o/r --yes", feature) and not policy.floor_denial(
         {"role": "router", "slack": 0, "cwd": str(feature)},
         SimpleNamespace(kind="shell", full_command_text="gh repo delete o/r --yes"),

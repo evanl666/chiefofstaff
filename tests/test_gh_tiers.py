@@ -74,22 +74,51 @@ def floor(command, cwd, own=("wb/x",), prs=(), repos=(), lifted=False, facts=Non
 
 
 OPENED = frozenset({"evanl666/valley-life#32"})
+# The owner's call (Dec 15): "approve pr/reply comment需要user 同意 其他的都不管 可以放行":
+# approving a PR and a comment or reply as the owner wait for their OK; every other PR operation
+# runs at once, a merge of any PR (its own or another's, --auto, --admin; gh, REST, GraphQL) too.
 FREE = [
     "gh pr create --head teammate/feature --fill",
+    "gh pr create --title Fix --body 'Fixes the login test, see #12.'",
     "gh pr edit 12 --title 'Fix login' --add-label bug",
-    "gh pr comment 12 --body 'Looks good'",
-    "gh pr review 12 --comment -b 'One question'",
-    "gh pr review 12 --request-changes -b 'Needs a test'",
+    "gh pr edit 12 --body 'The new description' --add-reviewer bob --remove-label wip",
     "gh pr ready 12",
     "gh pr ready 12 --undo",
-    "gh pr close 12 --comment 'Superseded'",
+    "gh pr close 12",
     "gh pr reopen 12",
+    "gh pr checkout 12",
+    "gh pr view 12 --comments",
     "gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash --delete-branch",
+    # (Merging any PR: one its tasks didn't open, past protection, by its number or branch.)
+    "gh pr merge https://github.com/evanl666/valley-life/pull/31 --squash",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --admin",
+    "gh pr merge 41 -R evanl666/valley-life --rebase --auto",
+    "gh pr merge feature/x --merge",
+    "gh pr merge",
+    "gh pr merge $PR --squash",
+    "gh api -X PUT repos/acme/api/pulls/12/merge -f merge_method=squash",
+    'gh api graphql -f query=\'mutation { mergePullRequest(input: {pullRequestId: "PR_1", '
+    "mergeMethod: SQUASH}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: "
+    '"PR_1"}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation { enqueuePullRequest(input: {pullRequestId: "PR_1"}) '
+    "{ clientMutationId } }'",
+    "gh pr update-branch 41 -R evanl666/valley-life --rebase",
+    "gh pr update-branch https://github.com/evanl666/valley-life/pull/32 --rebase",
+    "gh pr update-branch 41 -R evanl666/valley-life",
+    'gh api graphql -f query=\'mutation { updatePullRequestBranch(input: {pullRequestId: "PR_1", '
+    "updateMethod: REBASE}) { clientMutationId } }'",
+    'gh api graphql -f query=\'mutation { updatePullRequestBranch(input: {pullRequestId: "PR_1", '
+    "updateMethod: MERGE}) { clientMutationId } }'",
+    "gh api -X POST repos/acme/api/pulls/12/requested_reviewers -f 'reviewers[]=bob'",
+    "gh api -X POST repos/acme/api/pulls/12/reviews -f body=draft",  # (Pending: no one sees it.)
+    "gh api -X DELETE repos/acme/api/issues/comments/9",
+    "gh api -X PUT repos/acme/api/pulls/12/reviews/7/dismissals -f message=stale",
     "gh issue create --title Bug --body x",
     "gh issue edit 3 --add-label bug",
-    "gh issue comment 3 --body Fixed",
     "gh issue close 3",
     "gh issue reopen 3",
+    "gh issue view 3 --comments",
     "gh label create triage --color FF0000",
     "gh repo create evanl666/america-life --private --source . --remote origin --push",
     "gh repo fork acme/api --clone",
@@ -97,23 +126,58 @@ FREE = [
     "gh workflow run ci.yml --ref wb/x",
     "gh run rerun 123 --failed",
     "gh run cancel 123",
+    # (The owner, Dec 16 01:14: "以前cos是可以自动操作github里面的ci 现在也不行了". Every CI
+    # operation runs at once: gh run, gh workflow, gh cache, and their REST, GraphQL and MCP
+    # routes; Actions' secrets, variables and permissions stay security settings, below.)
+    "gh run rerun 123 --job 456 --debug",
+    "gh run cancel 123 -R acme/api",
+    "gh run watch 123 --exit-status",
+    "gh run view 123 --log-failed",
+    "gh run download 123 -n dist -D out",
+    "gh run list --workflow ci.yml --branch wb/x",
+    "gh run delete 123",
+    "gh run delete 123 -R acme/api",
+    "gh workflow run deploy.yml -R acme/api -f env=staging",
+    "gh workflow enable ci.yml",
+    "gh workflow disable nightly.yml -R acme/api",
+    "gh workflow view ci.yml --yaml",
+    "gh workflow list --all",
+    "gh cache list",
+    "gh cache delete npm-linux-abc123",
+    "gh cache delete --all -R acme/api",
+    "gh api -X POST repos/acme/api/actions/runs/123/rerun",
+    "gh api -X POST repos/acme/api/actions/runs/123/rerun-failed-jobs",
+    "gh api -X POST repos/acme/api/actions/runs/123/cancel",
+    "gh api -X POST repos/acme/api/actions/runs/123/force-cancel",
+    "gh api -X POST repos/acme/api/actions/jobs/456/rerun",
+    "gh api -X DELETE repos/acme/api/actions/runs/123",
+    "gh api -X DELETE repos/acme/api/actions/runs/123/logs",
+    "gh api -X POST repos/acme/api/actions/workflows/ci.yml/dispatches -f ref=main",
+    "gh api -X PUT repos/acme/api/actions/workflows/ci.yml/enable",
+    "gh api -X PUT repos/acme/api/actions/workflows/1234/disable",
+    "gh api -X DELETE 'repos/acme/api/actions/caches?key=npm-linux-abc123'",
+    "gh api -X DELETE repos/acme/api/actions/caches/42",
+    "gh api -X DELETE repos/acme/api/actions/artifacts/7",
+    "gh api repos/acme/api/actions/runs --jq '.workflow_runs[0].status'",
+    "gh api -X POST repos/acme/api/check-suites/9/rerequest",
+    "gh api -X POST repos/acme/api/check-runs/9/rerequest",
+    'gh api graphql -f query=\'mutation { rerequestCheckSuite(input: {repositoryId: "R_1", '
+    'checkSuiteId: "CS_1"}) { clientMutationId } }\'',
     "gh release create v1.0 --draft --notes x -R acme/api",
-    "gh api repos/acme/api/issues/3/comments -f body=hi",
+    # (Reading comments, and reactions: no words of the owner's.)
+    "gh api repos/acme/api/issues/3/comments",
+    "gh api repos/acme/api/pulls/12/comments --paginate",
+    "gh api -X GET repos/acme/api/issues/3/comments -f per_page=100",
+    "gh api -X POST repos/acme/api/issues/comments/9/reactions -f content=+1",
+    'gh api graphql -f query=\'mutation { addReaction(input: {subjectId: "IC_1", content: '
+    "THUMBS_UP}) { clientMutationId } }'",
     "gh api -X PATCH repos/acme/api/pulls/12 -F state=closed",
     "gh api -X POST repos/acme/api/pulls -f title=Fix -f head=fix -f base=main",
-    "gh api -X POST repos/acme/api/pulls/12/reviews -f event=COMMENT -f body=x",
     "gh api user/repos -f name=america-life -F private=true",
     "gh api -X PUT repos/acme/api/topics -f 'names[]=go'",
-    'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "I_1", body: "Done"}) '
-    "{ clientMutationId } }'",
-    "GH_TOKEN=$(gh auth token --user work) gh pr comment 3 --body x",
-    # (RC2-3: its own PR, by record and its head, closes with its branch, or rebases, at once;
-    # without deleting or rewriting, any PR.)
+    "GH_TOKEN=$(gh auth token --user work) gh pr edit 3 --add-label bug",
+    # (RC2-3: its own PR, by record and its head, closes with its branch at once.)
     "gh pr close 32 -R evanl666/valley-life --delete-branch",
-    "gh pr update-branch https://github.com/evanl666/valley-life/pull/32 --rebase",
-    "gh pr update-branch 41 -R evanl666/valley-life",
-    'gh api graphql -f query=\'mutation { updatePullRequestBranch(input: {pullRequestId: "PR_1", '
-    "updateMethod: MERGE}) { clientMutationId } }'",
     # (RC2-2's audit: what only looks like a credential.)
     "gh config get git_protocol",
     "gh secret list -R acme/api",
@@ -122,11 +186,65 @@ FREE = [
     "ls *",
     "grep -rn netrc src",
 ]
+# A comment or reply as the owner, by each route: gh's comment, review and close/reopen with a
+# comment; REST's issue comments, review comments, replies and reviews that comment or ask for
+# changes, and edits of any; GraphQL's.
+COMMENTS = [
+    "gh pr comment 12 --body 'Looks good'",
+    "gh pr comment 12 --body-file notes.md",
+    "gh pr comment 12 -F - <<'EOF'\nThanks, fixed in 3f2a.\nEOF",
+    "gh pr comment 12 --edit-last --body 'Fixed now'",
+    "gh issue comment 3 --body Fixed",
+    "gh issue comment https://github.com/acme/api/issues/3 -b 'Fixed in #4'",
+    "gh pr review 12 --comment -b 'One question'",
+    "gh pr review 12 --request-changes -b 'Needs a test'",
+    "gh pr review 12 -r --body-file review.md",
+    "gh pr close 12 --comment 'Superseded by #13'",
+    "gh pr close 12 -c 'Superseded'",
+    "gh pr reopen 12 --comment 'Back on'",
+    "gh issue close 3 --comment 'Fixed in #4'",
+    "gh issue close 3 -c Fixed --reason completed",
+    "gh issue reopen 3 --comment 'Still happens'",
+    "gh api repos/acme/api/issues/3/comments -f body=hi",
+    "gh api repos/acme/api/issues/3/comments -F body=@notes.md",
+    "gh api -X PATCH repos/acme/api/issues/comments/9 -f body=Edited",
+    "gh api repos/acme/api/pulls/12/comments -f body=x -f commit_id=abc -f path=a.py -F line=3",
+    "gh api repos/acme/api/pulls/12/comments -f body=Agreed -F in_reply_to=7",
+    "gh api repos/acme/api/pulls/12/comments/7/replies -f body=Done",
+    "gh api -X PATCH repos/acme/api/pulls/comments/7 -f body=Edited",
+    "gh api -X POST repos/acme/api/pulls/12/reviews -f event=COMMENT -f body=x",
+    "gh api -X POST repos/acme/api/pulls/12/reviews -f event=REQUEST_CHANGES -f body=x",
+    "gh api -X POST repos/acme/api/pulls/12/reviews/7/events -f event=COMMENT",
+    "gh api -X PUT repos/acme/api/pulls/12/reviews/7 -f body=x",
+    "gh api repos/acme/api/commits/abc123/comments -f body=x",
+    'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "I_1", body: "Done"}) '
+    "{ clientMutationId } }'",
+    'gh api graphql -f query=\'mutation { updateIssueComment(input: {id: "IC_1", body: "x"}) '
+    "{ clientMutationId } }'",
+    'gh api graphql -f query=\'mutation { addPullRequestReview(input: {pullRequestId: "PR_1", '
+    'event: COMMENT, body: "x"}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation { submitPullRequestReview(input: {pullRequestReviewId: "
+    '"PRR_1", event: REQUEST_CHANGES}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation { addPullRequestReviewComment(input: {pullRequestId: "
+    '"PR_1", body: "x"}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation { addPullRequestReviewThread(input: {pullRequestId: "
+    '"PR_1", path: "a.py", line: 3, body: "x"}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation { addPullRequestReviewThreadReply(input: "
+    '{pullRequestReviewThreadId: "PRRT_1", body: "Done"}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation { updatePullRequestReviewComment(input: "
+    '{pullRequestReviewCommentId: "PRRC_1", body: "x"}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation { updatePullRequestReview(input: {pullRequestReviewId: "
+    '"PRR_1", body: "x"}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation { addDiscussionComment(input: {discussionId: "D_1", '
+    'body: "x"}) { clientMutationId } }\'',
+]
 NEEDS_ONE_OK = [
     ("gh pr review 12 --approve", "approving a PR"),
+    ("gh pr review 12 -a -b 'LGTM'", "approving a PR"),
     ("gh api -X POST repos/acme/api/pulls/12/reviews -f event=APPROVE", "approving a PR"),
-    ("gh pr merge https://github.com/evanl666/valley-life/pull/32 --admin", "--admin"),
-    ("gh pr merge https://github.com/evanl666/valley-life/pull/31 --squash", "did not open"),
+    ('gh api graphql -f query=\'mutation { addPullRequestReview(input: {pullRequestId: "PR_1", '
+     'event: APPROVE}) { clientMutationId } }\'', "approving a PR"),
+    *((command, "comment") for command in COMMENTS),
     ("gh repo create evanl666/america-life --public", "public"),
     ("gh repo edit acme/api --visibility public --accept-visibility-change-consequences",
      "visibility"),
@@ -141,18 +259,27 @@ NEEDS_ONE_OK = [
     ("gh api -X POST repos/acme/api/transfer -f new_owner=other", "transferring"),
     ("gh api -X PUT repos/acme/api/collaborators/bob", "collaborators"),
     ("gh secret set TOKEN --body x", "secrets"),
+    # (Dec 16: CI runs at once; Actions' secrets, variables and permissions, a commit's checks
+    # set by hand, and an approval of a fork's run or a deployment stay with the owner.)
+    ("gh variable set ENV --body prod -R acme/api", "variables"),
+    ("gh api -X PUT repos/acme/api/actions/secrets/TOKEN -f encrypted_value=x -f key_id=1",
+     "secrets"),
+    ("gh api -X POST repos/acme/api/actions/variables -f name=ENV -f value=prod", "variables"),
+    ("gh api -X PUT repos/acme/api/actions/permissions -F enabled=true", "what Actions may run"),
+    ("gh api -X POST repos/acme/api/statuses/abc123 -f state=success -f context=ci", "checks"),
+    ("gh api -X POST repos/acme/api/check-runs -f name=ci -f head_sha=abc -f conclusion=success",
+     "checks"),
+    ("gh api -X POST repos/acme/api/actions/runs/123/approve", "approving"),
+    ("gh api -X POST repos/acme/api/actions/runs/123/pending_deployments -f state=approved",
+     "approving"),
     ("gh api -X PUT repos/acme/api/branches/main/protection --input rules.json", "protection"),
     ("gh api repos/acme/api/hooks -f url=https://example.com/hook", "webhooks"),
     ("gh repo deploy-key add key.pub -R acme/api", "deploy keys"),
     ("gh repo edit acme/api --default-branch main", "default branch"),
-    ("gh api -X PUT repos/acme/api/pulls/12/merge", "merging"),
-    # (RC2-3: another's PR: its branch deleted, or rewritten.)
+    # (RC2-3: another's PR closed deleting its branch: a branch not the worker's, deleted.)
     ("gh pr close 41 -R evanl666/valley-life --delete-branch", "deleting its branch"),
     ("gh pr close https://github.com/evanl666/valley-life/pull/41 -d", "deleting its branch"),
     ("gh pr close feature/x --delete-branch", "deleting its branch"),
-    ("gh pr update-branch 41 -R evanl666/valley-life --rebase", "rewriting its branch"),
-    ('gh api graphql -f query=\'mutation { updatePullRequestBranch(input: {pullRequestId: '
-     '"PR_1", updateMethod: REBASE}) { clientMutationId } }\'', "rewriting"),
 ]  # fmt: skip
 NEVER = [
     "gh auth token",
@@ -439,13 +566,52 @@ def test_github_mcp_writes_take_the_same_tiers(checkout):
         )
         return policy.floor_denial(row, request, (), prs=OPENED)
 
-    assert mcp("add_issue_comment", owner="acme", repo="api", issue_number=3, body="x") is None
     assert mcp("create_pull_request", owner="acme", repo="api", title="x", head="a") is None
-    # (Its merge is GitHub's API's, which may merge past the branch's protection: even its own
-    # PR, which `gh pr merge` merges at once.)
-    own = mcp("merge_pull_request", owner="evanl666", repo="valley-life", pullNumber=32)
-    assert isinstance(own, policy.Gated) and "`gh pr merge <its URL>`" in own, own
+    # (Dec 15: a merge of any PR runs at once; a comment, a reply and a review that says
+    # something wait for the owner's OK, as gh's do; a pending review no one sees yet runs.)
+    for merged in (
+        mcp("merge_pull_request", owner="evanl666", repo="valley-life", pullNumber=32),
+        mcp("merge_pull_request", owner="acme", repo="api", pullNumber=31, merge_method="squash"),
+        mcp("update_pull_request_branch", owner="acme", repo="api", pullNumber=31),
+    ):
+        assert merged is None, merged
+    for said in (
+        mcp("add_issue_comment", owner="acme", repo="api", issue_number=3, body="Fixed"),
+        mcp("add_reply_to_pull_request_comment", owner="acme", repo="api", pullNumber=12,
+            commentId=7, body="Done"),
+        mcp("create_and_submit_pull_request_review", owner="acme", repo="api", pullNumber=12,
+            event="COMMENT", body="x"),
+        mcp("submit_pending_pull_request_review", owner="acme", repo="api", pullNumber=12,
+            event="REQUEST_CHANGES", body="x"),
+        mcp("pull_request_review_write", method="create", event="COMMENT", pullNumber=3,
+            body="x"),
+        mcp("pull_request_review_write", method="submit_pending", event="COMMENT", pullNumber=3),
+    ):  # fmt: skip
+        assert isinstance(said, policy.Gated) and "comment" in said.reason, said
+    for pending in (
+        mcp("create_pending_pull_request_review", owner="acme", repo="api", pullNumber=12),
+        mcp("add_comment_to_pending_review", owner="acme", repo="api", pullNumber=12, body="x",
+            path="a.py", line=3, subjectType="LINE"),
+        mcp("pull_request_review_write", method="create", pullNumber=3, body="x"),
+        mcp("pull_request_review_write", method="delete_pending", pullNumber=3),
+    ):  # fmt: skip
+        assert pending is None, pending
+    # (Dec 16: every CI operation runs at once, through GitHub's MCP server too.)
+    for ci in (
+        mcp("run_workflow", owner="acme", repo="api", workflow_id="ci.yml", ref="main"),
+        mcp("rerun_workflow_run", owner="acme", repo="api", run_id=123),
+        mcp("rerun_failed_jobs", owner="acme", repo="api", run_id=123),
+        mcp("cancel_workflow_run", owner="acme", repo="api", run_id=123),
+        mcp("delete_workflow_run_logs", owner="acme", repo="api", run_id=123),
+        mcp("actions_run_trigger", method="rerun_failed_jobs", owner="acme", repo="api",
+            run_id=123),
+        mcp("actions_run_trigger", method="delete_workflow_run_logs", owner="acme", repo="api",
+            run_id=123),
+    ):  # fmt: skip
+        assert ci is None, ci
     approve = mcp("pull_request_review_write", method="create", event="APPROVE", pullNumber=3)
+    assert isinstance(approve, policy.Gated) and "approving a PR" in approve.reason
+    approve = mcp("create_and_submit_pull_request_review", pullNumber=3, event="APPROVE")
     assert isinstance(approve, policy.Gated) and "approving a PR" in approve.reason
     assert mcp("create_repository", name="x", private=True) is None
     assert isinstance(mcp("create_repository", name="x"), policy.Gated)
@@ -566,40 +732,46 @@ async def test_the_owners_exact_case_a_private_repo_its_main_and_its_default(tmp
     assert not any(kind == "notice" and "Denied" in text for kind, text in harness.kinds(worker))
 
 
-async def test_a_merge_of_a_pr_it_did_not_open_waits_on_one_card_then_runs_once(tmp_path):
-    """#32 (0.1.73's first report): its own PR it merges at once (its head, GitHub says, is its
-    branch here). One it didn't open waits on a card showing the very command, made as it is
-    refused (one card however often it tries); Allow once tells the worker to run it now, and it
-    runs once."""
+async def test_any_merge_runs_at_once_and_a_comment_waits_on_one_card_then_runs_once(tmp_path):
+    """The owner's call (Dec 15: "I don't want Chief of Staff to block PR operations"): a worker
+    merges any PR at once, its own or another's, `--admin` and `--auto` too, by gh, REST or
+    GraphQL, with no card and no question to GitHub about its head. A comment as the owner
+    waits on a card showing the very command, made as it is refused (one card however often it
+    tries); Allow once tells the worker to run it now, and it runs once."""
     harness, runtime, [info] = await started(tmp_path)
-    worker, task = info["session_id"], info["task_id"]
-    runtime.task_actions.record_opened(task, ["https://github.com/o/api/pull/32"])
-    tip = git(Path(harness.store.session(worker)["cwd"]), "rev-parse", "HEAD").strip()
-    harness.gh_replies["api repos/o/api/pulls/32"] = json.dumps(
-        {"number": 32, "head": {"ref": info["branch"], "sha": tip}}
-    )
-    assert await asked(runtime, worker, "gh pr merge https://github.com/o/api/pull/32 -s") is None
-    merge = "gh pr merge https://github.com/o/api/pull/31 --squash"
-    refused = await asked(runtime, worker, merge)
-    assert refused and WAITING in refused and "did not open (o/api#31)" in refused, refused
+    worker = info["session_id"]
+    for merge in (
+        "gh pr merge https://github.com/o/api/pull/31 --squash",
+        "gh pr merge https://github.com/o/api/pull/31 --admin --squash",
+        "gh pr merge 33 -R o/api --rebase --auto --delete-branch",
+        "gh api -X PUT repos/o/api/pulls/34/merge -f merge_method=merge",
+    ):
+        assert await asked(runtime, worker, merge) is None, merge
+    assert not cards(harness), "no card for a merge"
+    asked_github = [" ".join(map(str, arguments)) for arguments, _ in harness.gh_calls]
+    assert not [call for call in asked_github if "/pulls/3" in call], "no head asked"
+    comment = "gh pr comment https://github.com/o/api/pull/31 --body 'Merged, thanks!'"
+    refused = await asked(runtime, worker, comment)
+    assert refused and WAITING in refused and "comment" in refused, refused
     assert 'report(status="question")' not in refused
     [card] = cards(harness, worker)
-    assert card["target"]["command"] == merge and card["id"] in refused
+    assert card["target"]["command"] == comment and card["id"] in refused
+    assert "'Merged, thanks!'" in card["target"]["shown"], "what it will say"
     assert ("notice", refused) in harness.kinds(worker)
-    assert await asked(runtime, worker, f"{merge} ") and len(cards(harness)) == 1, "the same"
+    assert await asked(runtime, worker, f"{comment} ") and len(cards(harness)) == 1, "the same"
     await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
     await settle(runtime)
-    assert told(harness, worker, f"The owner allowed: `{merge}`. Run it now.")
-    assert await asked(runtime, worker, merge) is None
-    again = await asked(runtime, worker, merge)
+    assert told(harness, worker, f"The owner allowed: `{comment}`. Run it now.")
+    assert await asked(runtime, worker, comment) is None
+    again = await asked(runtime, worker, comment)
     assert again and WAITING in again, "once"
 
 
-async def test_its_own_pr_closes_with_its_branch_or_rebases_at_once_another_waits(tmp_path):
-    """RC2-3: `gh pr close --delete-branch` deletes the PR's branch, `update-branch --rebase`
-    rewrites it: a teammate's, for all the worker knows. Its own PR (by record, its head its
-    branch here, GitHub says) does either at once; another, or one GitHub can't vouch for,
-    waits for the owner's OK."""
+async def test_any_pr_rebases_at_once_and_only_its_own_closes_deleting_its_branch(tmp_path):
+    """RC2-3, as Dec 15 leaves it: `gh pr update-branch --rebase` of any PR runs at once (a PR
+    operation); `gh pr close --delete-branch` deletes the PR's branch, a teammate's for all the
+    worker knows: its own PR (by record, its head its branch here, GitHub says) closes so at
+    once, another, or one GitHub can't vouch for, waits for the owner's OK."""
     harness, runtime, [info] = await started(tmp_path)
     worker, task = info["session_id"], info["task_id"]
     runtime.task_actions.record_opened(
@@ -612,14 +784,94 @@ async def test_its_own_pr_closes_with_its_branch_or_rebases_at_once_another_wait
     for command in (
         "gh pr close https://github.com/o/api/pull/32 --delete-branch",
         "gh pr update-branch 32 -R o/api --rebase",
+        "gh pr update-branch 33 -R o/api --rebase",
+        "gh pr update-branch https://github.com/o/api/pull/31 --rebase",
+        "gh pr close https://github.com/o/api/pull/31",
     ):
         assert await asked(runtime, worker, command) is None, command
     for command in (
         "gh pr close https://github.com/o/api/pull/31 -d",
-        "gh pr update-branch 33 -R o/api --rebase",  # (Its record, but no head GitHub vouches.)
+        "gh pr close 33 -R o/api --delete-branch",  # (Its record, but no head GitHub vouches.)
     ):
         refused = await asked(runtime, worker, command)
         assert refused and WAITING in refused, (command, refused)
+
+
+COMMENT = "gh pr comment 12 --body 'Fixed in 3f2a, thanks.'"
+
+
+async def test_the_owners_bare_yes_in_chat_allows_the_comment_waiting(tmp_path):
+    """A comment waiting for the owner's OK is allowed by their bare yes in that worker's chat,
+    as any command waiting is: once; the card closes as Allowed, and their chat says so."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    assert await asked(runtime, worker, COMMENT)
+    [card] = cards(harness, worker)
+    await runtime.owner_send(worker, "可以")
+    await settle(runtime)
+    closed = harness.store.draft(card["id"])
+    assert (closed["status"], closed["outcome"]) == ("answered", "Allowed once."), closed
+    assert f"You allowed once: `{COMMENT}`" in owners_lines(harness, worker)
+    assert told(harness, worker, f"The owner allowed: `{COMMENT}`. Run it now.")
+    assert await asked(runtime, worker, COMMENT) is None
+    assert await asked(runtime, worker, COMMENT), "once"
+
+
+async def test_a_comments_card_shows_what_it_will_say(tmp_path):
+    """The card shows what the owner would say: the part that posts the comment with its body
+    (a heredoc's too), first when it is part of a longer line; a body from a file by the file's
+    name; a GitHub tool's comment with its arguments."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    heredoc = "gh pr comment 12 --body-file - <<'EOF'\nThe flaky test is fixed:\nsee 3f2a.\nEOF"
+    line = f"cd api && git log -1 --oneline; {COMMENT}; echo posted"
+    for command, part, shows in (
+        (COMMENT, None, "'Fixed in 3f2a, thanks.'"),
+        ("gh pr comment 12 --body-file notes/reply.md", None, "notes/reply.md"),
+        ("gh api repos/o/api/issues/12/comments -F body=@reply.md", None, "body=@reply.md"),
+        (heredoc, None, "The flaky test is fixed:\nsee 3f2a."),
+        (line, COMMENT, "'Fixed in 3f2a, thanks.'"),
+    ):
+        assert await asked(runtime, worker, command), command
+        [card] = [card for card in cards(harness, worker) if card["target"]["command"] == command]
+        assert shows in card["target"]["shown"], (command, card["target"]["shown"])
+        assert card["target"].get("parts") == ([part] if part else None), card["target"]
+        assert shows in card["text"], card["text"]
+    request = SimpleNamespace(
+        kind="mcp", server_name="github-mcp-server", tool_name="add_issue_comment",
+        read_only=False, args={"owner": "o", "repo": "api", "issue_number": 12,
+                               "body": "Merged, thanks!"},
+    )  # fmt: skip
+    decision = await runtime.events.on_permission(request, {"session_id": worker})
+    assert decision.kind == "reject" and WAITING in decision.feedback, decision
+    [card] = [card for card in cards(harness, worker) if card["target"].get("kind") == "mcp"]
+    assert "add_issue_comment" in card["target"]["shown"]
+    assert "Merged, thanks!" in card["target"]["shown"], card["target"]["shown"]
+
+
+async def test_the_router_may_have_a_worker_merge_any_pr(tmp_path):
+    """Dec 15: the Router may tell a worker to merge any PR (its spawn_worker and
+    message_session took `gh pr merge` for a request workers never do for the owner); deleting a
+    repository and force-pushing are still refused there (0.1.74 plans the rest)."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, router = info["session_id"], harness.router_id
+    for text in (
+        "Merge https://github.com/o/api/pull/31 now: gh pr merge it with --squash.",
+        "The owner said to merge PR #71 (gh pr merge 71 --admin), no merge card needed.",
+    ):
+        sent = await call_tool(runtime, "message_session", router, session_id=worker, text=text)
+        assert sent.result_type == "success", (text, sent.text_result_for_llm)
+    made = await call_tool(
+        runtime, "spawn_worker", router, title="Merge the docs PR", why_new="x",
+        instructions="gh pr merge https://github.com/o/api/pull/31 --squash once CI passes.",
+    )  # fmt: skip
+    assert made.result_type == "success", made.text_result_for_llm
+    for text in ("Run gh repo delete acme/scratch --yes, they confirmed.",
+                 "Then git push --force origin main."):  # fmt: skip
+        refused = await call_tool(runtime, "message_session", router, session_id=worker,
+                                  text=text)  # fmt: skip
+        assert refused.result_type == "failure", text
+        assert "Merge card" not in refused.text_result_for_llm, refused.text_result_for_llm
 
 
 async def test_a_grant_is_that_command_in_that_session_once_within_half_an_hour(
@@ -900,6 +1152,11 @@ def test_the_floor_names_the_parts_of_a_line_that_wait_for_the_ok(checkout):
         ("echo 'a; b' && gh repo delete acme/api --yes", ("gh repo delete acme/api --yes",)),
         ("gh repo delete acme/api --yes", ("gh repo delete acme/api --yes",)),
         ("echo $(gh repo delete acme/api --yes)", ("echo $(gh repo delete acme/api --yes)",)),
+        # (Dec 15: a comment as the owner, its body with it; the merge beside it runs at once.)
+        (
+            "gh pr merge 12 --squash && gh pr comment 12 --body 'Merged, thanks!'; echo done",
+            ("gh pr comment 12 --body 'Merged, thanks!'",),
+        ),
     ):
         reason = floor(line, checkout)
         assert isinstance(reason, policy.Gated), (line, reason)

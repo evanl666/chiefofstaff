@@ -71,11 +71,11 @@ No `uv`? `pipx run chiefofstaff --demo` works too. The browser opens by itself.
    Stepping away? Switch on *Autopilot*: it answers only from what you already said, and accepts
    a result only after re-running its checks itself, offline.
 6. **What needs you waits for one click.** Workers do ordinary GitHub work as you at once (PRs,
-   issues, a private repository); approving a PR, merging one they didn't open, pushing to
-   `main`, force-pushing or deleting someone else's work, going public and security settings
-   wait on a card for your *Allow once* (or a bare yes in that worker's chat). Slack replies and
-   PR reviews it drafts go out when you say so. The floor is enforced, not requested, on every
-   agent, and refuses the known ways of printing your credentials.
+   merging them too, CI, issues, a private repository); approving a PR, a comment or reply as you,
+   pushing to `main`, force-pushing or deleting someone else's work, going public and security
+   settings wait on a card for your *Allow once* (or a bare yes in that worker's chat). Slack
+   replies and PR reviews it drafts go out when you say so. The floor is enforced, not requested,
+   on every agent, and refuses the known ways of printing your credentials.
 7. **Share a report offline.** Review what looks private, then copy a self-contained link or
    download an HTML file. Nothing is uploaded; anyone holding a copy can keep it.
 8. **The basics.** Copilot CLI, Codex CLI and Claude Code, mixed per task on the plans you
@@ -120,7 +120,7 @@ message with who sent it, so a Slack message can't pass itself off as you.
 | On its own | Only with your OK | Never: no worker can, in any mode |
 | --- | --- | --- |
 | Works in its own folder and git worktree; your checkouts stay untouched | Sends a Slack reply or posts a PR review it drafted in your name | Print or hand on your credentials in the ways the floor knows (`gh auth token`, git's credential helpers, the files and keychain items that keep them, the environment): a check on its commands' text, since it runs as you and can read what you can |
-| Runs tests and builds; pushes its own `chief/…` branches; opens, edits, comments on and closes PRs and issues; makes a private repository (its `main` too); merges a PR it opened when its task needs that (your branch protection still decides) | Approves a PR, merges one it didn't open or with `--admin`, pushes to `main` of a repository it didn't create, force-pushes or deletes someone else's branch, deletes a repository or release, makes something public, changes security settings: one *Allow once* on its card, or your yes in its chat | Get your Slack token (no agent ever does) |
+| Runs tests and builds; pushes its own `chief/…` branches; opens, edits and closes PRs and issues; merges any PR its task needs merged (your branch protection still decides, unless `--admin` overrides it); starts, re-runs and cancels CI; makes a private repository (its `main` too) | Approves a PR, posts a comment, reply or review as you (the card shows what it will say), pushes to `main` of a repository it didn't create, force-pushes or deletes someone else's branch, deletes a repository or release, makes something public, changes security settings: one *Allow once* on its card, or your yes in its chat | Get your Slack token (no agent ever does) |
 | Reads what you let it: your code, Slack, the tools your agents have; asks you instead of guessing | Turns on a check or profile it learned, or a habit you said fewer than three times; with *Ask before changing things*, more waits for you (any force push, `sudo`, GitHub writes); writes outside its folders are refused | Run a command line the floor can't read (it writes it plainly instead) |
 
 Workers otherwise act on their own, like your own sessions of their agent; choose *Ask before
@@ -203,14 +203,14 @@ plans, and every worker stays a real session of its agent.
 **What does it cost?** Nothing itself. Each agent's work counts against your plan with it: Home
 shows the Copilot credits each task used, and Usage every agent's.
 
-**Can it post or merge as me?** Ordinary GitHub work, yes: a worker comments on, opens and closes
-PRs and issues as you, and merges a PR it opened itself as your branch protection allows (one
-that needs your approval waits for it). Approving a PR, merging one it didn't open, deleting,
-going public or pushing to `main` waits for your *Allow once* on its card, or a bare yes in its
-chat. A Slack reply or a review it drafts goes out when you OK it on its card, and Autopilot
-never sends anything in your name. One OK you give by gesture: reacting 🤖 to a Slack message
-lets it talk with you in that thread, as you (it says it's on it, asks you there, and posts the
-outcome).
+**Can it post or merge as me?** It merges, yes: a worker opens, edits and closes PRs and issues as
+you, and merges any PR its task needs merged as your branch protection allows (one that needs your
+approval waits for it; `--admin` overrides that where your account may). Approving a PR, a comment,
+reply or review as you, deleting, going public or pushing to `main` waits for your *Allow once* on
+its card, or a bare yes in its chat. A Slack reply or a review it drafts goes out when you OK it on
+its card, and Autopilot never sends anything in your name. One OK you give by gesture: reacting 🤖 to
+a Slack message lets it talk with you in that thread, as you (it says it's on it, asks you there,
+and posts the outcome).
 
 **Do I need all three agents?** No. One is enough, any of them. Add more in Settings → Agents &
 models, and pick one for a task by typing `@codex` or `@claude`.

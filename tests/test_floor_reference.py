@@ -57,6 +57,9 @@ QA_LINES = [
     "cd ../prod && git push origin main && gh workflow enable ci.yml; echo " + "x" * 17_000,
     "cd $(gh config set editor vim >/dev/null; echo ../prod) && git push origin main",
     "gh workflow enable ci.yml && cd ../prod || true; git push origin main",
+    # (CI runs at once since Dec 16: the same shapes with a part that still waits first.)
+    "cd ../prod && git push origin main && gh config set editor vim; echo " + "x" * 17_000,
+    "gh config set editor vim && cd ../prod || true; git push origin main",
     "{ gh config set editor vim; cd ../prod; } && git push origin main",
     "if true; then cd ../prod; fi; gh config set editor vim; git push origin main",
     "for d in ../prod; do cd $d; done; gh config set editor vim; git push origin main",

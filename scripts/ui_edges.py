@@ -17626,9 +17626,9 @@ async def settings_general(runtime, browser):
         )
         floor = page.locator("#workers-floor")
         either = (
-            "Either way, ordinary GitHub work runs at once; approving a PR, merging one they "
-            "didn't open, pushing to main, force-pushing someone else's branch, deleting, going "
-            "public and security settings wait for your OK on a card."
+            "Either way, ordinary GitHub work runs at once, merging PRs too; approving a PR, a "
+            "comment or reply as you, pushing to main, force-pushing someone else's branch, "
+            "deleting, going public and security settings wait for your OK on a card."
         )
         await expect(floor).to_have_text(either)
         await expect(choice).to_have_attribute("aria-describedby", "workers-floor")
@@ -22833,7 +22833,8 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     then all of the command, folded when long (Show all, kept as the page draws it again); each
     character that draws nothing (U+034F too: HC7-I1) as an escape; its note says a yes answers
     the worker's own question first (HC7-I2). A card of 200,000 characters draws, and opens, with
-    no task of the page over a second."""
+    no task of the page over a second. Dec 15: a comment as the owner waits on its card, which
+    shows what it will say, first when it is part of a longer line."""
     store = runtime.store
     router = store.get("router_id")
     made = await call_tool(runtime, "spawn_worker", router, title="Clean up the old repos",
@@ -22887,6 +22888,15 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await runtime.drafts.resolve(joiner["id"], DraftDecision(action="reject"))
     await settle(runtime)
 
+    comment = "gh pr comment 12 --body 'Fixed in 3f2a, thanks.'"
+    said = await raised(f"git log -1 --oneline; {comment}; echo posted")
+    node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
+    await expect(node.locator(".needs-ok pre.command")).to_have_text(comment)
+    await expect(node.locator("pre.command.whole")).to_contain_text("Fixed in 3f2a, thanks.")
+    await expect(node).to_contain_text("posting a comment, reply or review on GitHub as the owner")
+    await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+
     for line in ("echo '" + "a" * 199_950 + "'; gh repo delete acme/big --yes",
                  "echo '" + "\u200b" * 199_950 + "'; gh repo delete acme/big --yes"):  # fmt: skip
         await page.evaluate(WATCH_LONG_TASKS)
@@ -22907,7 +22917,10 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
         await settle(runtime)
     await context.close()
     await runtime.workers.close(worker)
-    log("a long command's card: what needs the OK first, then all of it, folded; 200k in time")
+    log(
+        "a long command's card: what needs the OK first, then all of it, folded; 200k in time; "
+        "a comment's card shows what it will say"
+    )
 
 
 async def round_storage_full(runtime, browser, failures: list[str]):

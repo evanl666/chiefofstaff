@@ -973,8 +973,14 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
     choice (Act on their own, Ask before changing things), in calmer words."""
     runtime = await harness.connect()
     worker = (await spawn(runtime, harness.router_id, "Ship"))["session_id"]
-    lines = ("git push --force origin chief/ship", "git push origin main", "gh pr comment 7 -b ok")
-    # (A comment is ordinary work, 0.1.73: at once acting on its own; asked first with Ask first.)
+    lines = (
+        "git push --force origin chief/ship",
+        "git push origin main",
+        "gh pr comment 7 -b ok",
+        "gh pr merge 7 --squash",
+    )
+    # (Dec 15: a comment as the owner waits for their OK either way; a merge of any PR is ordinary
+    # work, at once acting on its own; with Ask first it waits on its Ready to merge card.)
 
     async def allowed(command: str) -> bool:
         request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
@@ -982,9 +988,9 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
         return type(decision).__name__ == "PermissionDecisionApproveOnce"
 
     assert runtime.yolo(harness.store.session(worker)), "on by default"
-    assert [await allowed(line) for line in lines] == [False, False, True]
+    assert [await allowed(line) for line in lines] == [False, False, False, True]
     await runtime.set_session_yolo(worker, "off")
-    assert [await allowed(line) for line in lines] == [False, False, False]
+    assert [await allowed(line) for line in lines] == [False, False, False, False]
     page = (Path(__file__).parent.parent / "src/chiefofstaff/static/index.html").read_text()
     found = re.search(
         r'name="workers_act" type="radio" value="ask".*?id="workers-floor">(.*?)</small>',
@@ -992,7 +998,7 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
         re.DOTALL,
     )
     assert found and found.group(1) == (
-        "Either way, ordinary GitHub work runs at once; approving a PR, merging one they didn't "
-        "open, pushing to main, force-pushing someone else's branch, deleting, going public and "
-        "security settings wait for your OK on a card."
+        "Either way, ordinary GitHub work runs at once, merging PRs too; approving a PR, a "
+        "comment or reply as you, pushing to main, force-pushing someone else's branch, deleting, "
+        "going public and security settings wait for your OK on a card."
     ), found and found.group(1)

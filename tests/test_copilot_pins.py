@@ -312,8 +312,8 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
         "5ce38a4066ce41a1a832dc820096ae02af4f5852bfae1fc3c23e375521ecd9d8",
     ),
     # 0.1.73 (each worker's prompt): its helpers give it their results; it reports.
-    "distill, created": (21003, "3b899db45a32779b0134fbc183a3d4a48dda17dc2e407c2488c200a1a1075226"),
-    "distill, resumed": (20966, "713d41e9f344fe7527ff6e2bae10474e2f5c2d6c39d84cc06967ead689bf3d68"),
+    "distill, created": (21082, "7abc2d9cfbd8b1f52027e0a8abcd0abd330a596648f484b28c10f7db3df772fc"),
+    "distill, resumed": (21045, "5d4eaaca4cb941e94192c6a645a3754a9a9fbdf52e0ca8fcc61d31c484523af0"),
     "learner, created": (743, "c8c7011e0f947dbb621bede81229c7741b269a4c37fa0b4bac17554a39a14942"),
     "learner, resumed": (708, "233136f29a15280fd994348d0ed269f8bfe808ea696d2f4f5380009c5f99e499"),
     "messenger, created": (
@@ -328,20 +328,21 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # 0.1.66 (live QA B1): in_place only at the owner's word, confirm_in_place otherwise.
     # 0.1.69 (live 0.1.68, Codex 0.174.0): an owner's message that also tells the Router what
     # to do is no worker's task whole: its part written out.
-    # 0.1.73: never a worker's merge of a PR it didn't open (one its task opened, it merges).
     # 0.1.73 RC2: the yes in a worker's chat that allows its command is a bare yes, never an
     # answer to its question.
     # 0.1.73 (owner report, Dec 14 23:03): part_of, for more of a team's request.
+    # 0.1.73 (owner, Dec 15): a worker merges any PR its task needs merged; approving a PR and a
+    # comment or reply as the owner wait on its card.
     "router with Slack, created": (
-        34469,
-        "7f473c3c03008efcc5b5c424879fbbb7e49e775aab7e0bfca093a4f298785742",
+        34443,
+        "1b4b3f0a83b4f2d0ea1bff8d80c57b27cab64f7cb180e1141caf5ce83c709642",
     ),
     "router with Slack, resumed": (
-        34433,
-        "482b724f06f9e331b2857b20aa31e21f5abbbf3cab2fb735b3fc1ea9440cf0a9",
+        34407,
+        "d702b9b4324e5c83744cf8af5e802dbacabece15780a5402696144e5b5c3cbd7",
     ),
-    "router, created": (34469, "4cdef43c5a1c9e972f44ea989d04fe9a4698a041641c0111722bac963ddc49f8"),
-    "router, resumed": (34433, "6f723e36c6aa472291071f9bbcc8d09c3ce6d36e5a862f6e82c0e82de784557d"),
+    "router, created": (34443, "c5b8fa63a7c9243ad87e57229fa21cf55e27eb108bde80e9fed09a6ada3d2eb4"),
+    "router, resumed": (34407, "20443ad83cc995ba6bb0d0f1e1922a14f3e2fb807f98ffaedd70174f7ad1bc99"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
@@ -350,42 +351,43 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     ),
     "watchdog, created": (3394, "ad51e26759a6cd9c032d0796f27f9362eac3f70229460d796dfefb59a39ea9b6"),
     "watchdog, resumed": (3356, "974bb9283d6789ec129405c0cbe99963017200b522ec142cfcdb65a58c5f1463"),
-    # 0.1.73 (every worker, and the distill helper, which runs as one): a PR its task opened it
-    # merges itself, never with --admin; any other merge waits on its Ready to merge card.
+    # 0.1.73 (every worker, and the distill helper, which runs as one; owner, Dec 15): it merges
+    # any PR its task needs merged; approving a PR and a comment, reply or review as the owner
+    # wait on a card (draft_github_review for one).
     "worker asking first, sandboxed, created": (
-        23956,
-        "2491eedd276df4e4d2e1f37218a9d8dda8a048a9802df14a0b2c1fedee40dd1e",
+        24035,
+        "80dd76e71c0d0311b3ca90ce65122d87dbbd56c7bf8d1b38ae643f0aa2636400",
     ),
     "worker asking first, sandboxed, resumed": (
-        23911,
-        "815c5c5dd998df966714d0d17473697222363742d3309c01c0698ae375cc596e",
+        23990,
+        "d7f644e7397ac07d987da3312e76a0678f93ddd189ff395d6ae9ba262c65ab2c",
     ),
     "worker in a trusted worktree, created": (
-        21571,
-        "ee0c1ca72c141231941c6a880cca2124b8b0dd1fd0c75bd17b0bc45416a97b1f",
+        21650,
+        "c3df618bb1ae140844f9d132e0f6dc0d2b15f84ba399e44e17f9682fb50f0378",
     ),
     "worker in a trusted worktree, resumed": (
-        21495,
-        "31438ff287082ace75679d18a7127f594fad82e2fbe32a4e5f6c797ba78fba32",
+        21574,
+        "c9e58a95e6db3c2536dab6a3f127a658243c233a2b59f3455ea8c3943f523578",
     ),
     "worker that reads Slack, created": (
-        23752,
-        "bec46b957beb86e5710f6a865cb702fd550f46d01c7753c59ea5bf757d61a876",
+        23831,
+        "a2da234ee25296267d8ee51363a5551ad322c5147f54c637b4444ca8ad1ddbd7",
     ),
     "worker that reads Slack, resumed": (
-        23705,
-        "4f864d8fa8f92be635be2198c4f947a12724cb664d16f445354b3ba98a65d03b",
+        23784,
+        "1a781be81b55f87d767bd45f3e5b956340ba2a01cafbf741429ea2f00a43be3d",
     ),
     "worker with its model, created": (
-        21105,
-        "9a543afd4d4a4c45b175cc0db39f9b238e53f5601735f264d8781842c51183d8",
+        21184,
+        "555c9c4cf9dd5e508146ec59e7ec8e37f9bdad26a943a8fe4ac9191417665638",
     ),
     "worker with its model, resumed": (
-        21058,
-        "aa1230cd11db040149057c93aa566ac4787dc09521651dfbb02eda51c2bd8fd9",
+        21137,
+        "b3f4a51958de455e1a08af18f1b4f30e2f8a0ff778bdf68427578291b5d5842d",
     ),
-    "worker, created": (21055, "06550fc59e231b1102af780628bb992e379ae4cce454d16bb1d6d2503582f881"),
-    "worker, resumed": (21007, "6680d5cefaa6fdbda2ce84b9dda3f5716d902a5d82830788ad96a85e815b93f6"),
+    "worker, created": (21134, "69cfc44d8ade2f44436af42a4348b299586212423b78192bf856ebdbbaf12615"),
+    "worker, resumed": (21086, "9e67aa730e04fb135a6266402a55beeeac53e0855919cc10919e1dfcd4052457"),
 }
 
 

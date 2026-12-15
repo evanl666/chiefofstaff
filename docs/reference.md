@@ -1253,9 +1253,9 @@ and the sidebar *Autopilot until 6:00 PM*.
   *Autopilot is looking at this*, not under *Needs you* (its ⋯ still has *Accept*). What waited
   on it starts; a stalled worker is asked once more where it stands.
 - **Nothing goes out in your name**: no Slack reply, PR, comment or merge of its own (a worker
-  whose turn it continued acts as its mode lets it: it may merge a PR its task opened). What a
-  turn it continued would send (a reply you handed over, a note to another session) waits for you
-  as a card.
+  whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged). What
+  a turn it continued would send (a reply you handed over, a note to another session) waits for
+  you as a card.
 
 **How workers act.** Autopilot handles things for you: every turn it continues, and every turn
 its work leads to (a message the Router sends from it, a note from another worker), runs as you
@@ -1987,12 +1987,18 @@ once the same instructions reach 45 minutes.
 
 **Ordinary GitHub work runs at once**, as you:
 
-- PRs: open (from any branch), edit, comment, review with comments or *request changes*, mark ready
-  or draft, close, reopen, bring up to date with its base; merge one its tasks opened, or close
-  it deleting its branch, or rebase it (`gh pr update-branch --rebase`) (below);
-- issues and labels: open, edit, comment, label, close, reopen;
+- PRs: open (from any branch), edit, mark ready or draft, close, reopen, labels and reviewers,
+  bring up to date with its base (also by rebase, `gh pr update-branch --rebase`), check out,
+  read (its comments too), react, start a review left pending; **merge any PR** its task needs
+  merged, whoever opened it (any method, `--auto`, `--admin`, merge queues; `gh pr merge`, GitHub's
+  API, GraphQL or MCP server); close one its tasks opened deleting its branch (below);
+- issues and labels: open, edit, label, close, reopen;
 - repositories: create a private one, push to it, fork, edit a description or topics;
-- Actions: `gh workflow run`, `gh run rerun`, `gh run cancel`; releases in a private repository;
+- CI, all of it: `gh run` (rerun, cancel, watch, view, download, delete), `gh workflow` (run,
+  enable, disable, view), `gh cache` (list, delete), and the same through GitHub's API (a run's
+  logs, an artifact deleted, a check run or suite run again too), GraphQL
+  (`rerequestCheckSuite`) and MCP server (`actions_run_trigger` and the like); releases in a
+  private repository;
 - `gh api`: reads, and writes of the same kinds (by endpoint, or a GraphQL mutation of those
   kinds); GitHub's MCP server's tools of the same kinds;
 - its own branches, pushed, forced or deleted as it likes (below), and **a repository its tasks
@@ -2027,22 +2033,32 @@ half an hour; the worker is told to run it now. *Don't allow* tells it so (a clo
 it with its next message, and isn't reopened for it), and the same command doesn't ask again for
 half an hour. This tier is:
 
-- approving a PR (`gh pr review --approve`, or GitHub's API for one); `gh pr merge --admin`;
-  merging a PR its tasks didn't open, or one whose head isn't its own work (below); a merge through
-  GitHub's API or MCP server (it can merge past the branch's protection); a merge on another host
-  than github.com (`GH_HOST`, in its line or exported by an earlier one), where no PR or repository
-  of its own is known;
+- approving a PR (`gh pr review --approve`, or GitHub's API, GraphQL or MCP server for one);
+- a comment, reply or review posted as you, by any route: `gh pr comment` and `gh issue comment`
+  (`--edit-last` too), `gh pr review --comment` or `--request-changes`, `gh pr close` or `gh issue
+  close` with `--comment`; GitHub's API writing or editing a comment on an issue, a PR, a commit or
+  a line of a PR's diff, a reply to one, or a review with a verdict (`event=COMMENT` or
+  `REQUEST_CHANGES`, or submitting one left pending); GraphQL's `addComment`, `updateIssueComment`,
+  `addPullRequestReview` with a verdict, `submitPullRequestReview`, `addPullRequestReviewComment`,
+  `addPullRequestReviewThread`, `addPullRequestReviewThreadReply` and their edits; GitHub's MCP
+  server's comment, reply and review tools. The card shows that part with what it will say (a body
+  read from a file shows the file's name: `--body-file`, `-F body=@reply.md`; submitting a review
+  left pending shows the submit, not the text written into it before). What a worker drafts with
+  `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
+  once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options), another's PR's branch (`gh pr close
-  --delete-branch`, `gh pr update-branch --rebase`, GraphQL's `updatePullRequestBranch` with
-  `REBASE`), a push to the default branch of a repository its tasks didn't create
-  (`main`/`master`), a transfer or an archive;
-- account and security settings: collaborators and permissions, secrets and variables, branch
-  protection and rulesets, webhooks, deploy keys, SSH and GPG keys, gh's own sign-in and settings,
-  extensions and aliases; any other write gh or its API can make that isn't listed above.
+  --delete-branch`; a merge's `--delete-branch` runs at once, its commits being merged), a push to
+  the default branch of a repository its tasks didn't create (`main`/`master`), a transfer or an
+  archive;
+- account and security settings: collaborators and permissions, secrets and variables (Actions'
+  too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
+  fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
+  and GPG keys, gh's own sign-in and settings, extensions and aliases; any other write gh or its
+  API can make that isn't listed above.
 
 **Never, with no card:** the known ways of printing or handing on your credentials: `gh auth token`
 (but as below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git credential
@@ -2074,20 +2090,24 @@ GitHub account, a worker's gh gets that account's token the way Chief of Staff t
 a repository the same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
-doesn't say plainly, a merge that doesn't name its PR, a command name the shell makes as it runs,
-code piped into a shell, git configuration that runs a command, gh or git copied or renamed, a
-GraphQL query read from a file): the worker writes it plainly, and then it is read as any other.
+doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
+configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
+file): the worker writes it plainly, and then it is read as any other.
 Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
 documentation, the agent's file edit tool in a writable checkout is used instead.
 
-**A PR it opened itself** a worker merges when its task needs that: one Chief of Staff's own
-record says one of its tasks opened (*Create PR*, `gh pr create` in its shell, a tool that opens
-PRs), not one GitHub names it the author of (every worker's account is yours). It names it
-plainly, by its URL or its number with `--repo` (`gh pr merge
-https://github.com/<owner>/<repo>/pull/<n>`, ASCII digits), as a command of its own; `--auto` and
-merge queues are fine. GitHub's protection of the branch still decides: a PR whose rules require a
-person's approval or passing checks merges once they're there, so protect the branches that
-matter.
+**Merging** is ordinary work since 0.1.73: a worker merges any PR its task needs merged, and the
+Router may ask one to. GitHub's protection of the branch still decides: a PR whose rules require a
+person's approval or passing checks merges once they're there (`--auto` and merge queues wait for
+them), so protect the branches that matter; `--admin` overrides that protection for an account
+allowed to, as it would for you.
+
+**A PR it opened itself**, by Chief of Staff's own record of what its tasks opened (*Create PR*,
+`gh pr create` in its shell, a tool that opens PRs), not by whom GitHub names its author (every
+worker's account is yours), it may close deleting its branch (`gh pr close --delete-branch`). It
+names it plainly, by its URL or its number with `--repo` (`gh pr close
+https://github.com/<owner>/<repo>/pull/<n> --delete-branch`, ASCII digits), as a command of its
+own; else the close waits for your OK.
 
 The record takes a PR only from a real `gh pr create`, read by the same shell reader as the rest
 of the floor: the last command of its line (joined to what runs before it by `;`, `&&` or a new
@@ -2101,8 +2121,8 @@ recorded repository counts only once GitHub says it was created while that creat
 start to its end, two minutes either way for the clocks) and belongs to one of the accounts gh is
 signed in with; until then, or if GitHub doesn't answer, its `main` and default branch wait for
 your OK on a card. GitHub's answer is kept: each repository is asked of once. A tool that opens
-PRs is recorded by the URL GitHub's answer gives the PR, never one its body names. Before a merge
-runs at once, GitHub is asked for the PR's head: it must be one of the worker's own branches
+PRs is recorded by the URL GitHub's answer gives the PR, never one its body names. Before such a
+close runs at once, GitHub is asked for the PR's head: it must be one of the worker's own branches
 (below) and hold nothing its branch here doesn't (a commit someone else pushed, GitHub's *Update
 branch*). One that isn't, or that GitHub doesn't answer for, waits for your OK on a card like the
 rest of this tier.
@@ -2115,8 +2135,8 @@ and Claude Code.
 
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
 card: any force push or push to the default branch, `sudo`, system-level destructive commands,
-commenting on, closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's
-MCP server; any merge, of a PR it opened too, waits for you on the PR's *Ready to merge* card.
+closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
+merge waits for you on the PR's *Ready to merge* card.
 Writes outside its folders are refused (the worker asks you, or adds the repository). Workers that
 read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
 sandboxed. These checks read commands as text, which can't be fully
@@ -2130,8 +2150,8 @@ before risky commands)*). Turns Autopilot continues run the same way.
 Workers that read Slack keep the checks unless you choose yolo for them. Either way the sandbox
 applies when on, a worker stays out of a checkout given to read and out of Chief of Staff's
 private files, a *Prepared for you* step can't reach GitHub, and the Router never asks a worker to
-merge a PR it didn't open, or to force-push (you can, in its chat: the command waits for your OK on
-its card).
+delete a repository or to force-push (you can, in its chat: the command waits for your OK on its
+card).
 
 **Nothing is sent as you without your approval**: what Chief of Staff sends itself (a Slack reply,
 a PR review or reply from its card, what *Prepared for you* publishes) goes only once you approve
@@ -2617,12 +2637,12 @@ the model.
   Autopilot's answers, Slack, a team message, or your answer to a worker's question.
 - **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened
   or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
-  reader, of the whole line as it starts), and the one URL of its kind the line printed; a PR's
-  merge also needs GitHub's word that its head is the worker's own branch, holding only what that
-  branch holds here (`git merge-base --is-ancestor`), and a repository GitHub's word that it was
-  created while that create ran (`createdAt`, two minutes' skew either way) by an account gh is
-  signed in with (kept: asked once; until then its default branch waits for your OK). On another
-  host than github.com (`GH_HOST`, `gh api --hostname`) none is known.
+  reader, of the whole line as it starts), and the one URL of its kind the line printed; closing a
+  PR deleting its branch also needs GitHub's word that its head is the worker's own branch,
+  holding only what that branch holds here (`git merge-base --is-ancestor`), and a repository
+  GitHub's word that it was created while that create ran (`createdAt`, two minutes' skew either
+  way) by an account gh is signed in with (kept: asked once; until then its default branch waits
+  for your OK). On another host than github.com (`GH_HOST`, `gh api --hostname`) none is known.
 - **A repository is the worker's own** by that record, or, for one you made, by GitHub's word
   that it has no branch but the worker's own when its push to main is checked (asked once a minute
   at most; when GitHub can't say, the push waits for your OK). Which repository a push goes to is
@@ -2635,8 +2655,8 @@ the model.
   best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
-  you* step reaches no GitHub, and the Router never asks a worker to merge a PR it didn't open, or
-  to force-push. With the sandbox on, a worker's `git` and `gh` still reach GitHub as you, through
+  you* step reaches no GitHub, and the Router never asks a worker to delete a repository or to
+  force-push. With the sandbox on, a worker's `git` and `gh` still reach GitHub as you, through
   the sandbox's proxy.
 
 ### The sandbox, in detail

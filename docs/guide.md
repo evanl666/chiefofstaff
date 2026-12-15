@@ -506,22 +506,25 @@ Chief of Staff runs agents on your machine with your accounts. [SECURITY.md](../
 says what keeps them in bounds and how firmly. In short:
 
 **The floor, always, on every agent.** Ordinary GitHub work runs at once, as you: PRs and issues
-(open, edit, comment, review without approving, close), labels, a private repository (its `main`
-and default branch too), forks, Actions runs, releases in a private repository. What still needs
-you waits for one OK: approving a PR, merging one it didn't open (or with `--admin`), pushing to
-`main` of a repository it didn't create, force-pushing or deleting a branch that isn't its own,
-deleting a repository, release or tag, making something public, and account and security
-settings. The command is refused once and a card shows it under *Needs you* and in the worker's
-chat, with **Allow once** and **Don't allow**; a bare yes in that chat (the whole message: yes,
-ok, 可以…) counts too while it is the only command waiting. Allowed, it runs once (within half
-an hour) and the worker is told to run it now. The known ways of printing your credentials are
-refused (`gh auth token`, gh's and git's credential helpers, the files and keychain items that
-keep them, the environment): a check on its commands, since a worker runs as your account. A line
-the check can't read is refused until the worker writes it plainly. A worker merges a PR it
-opened itself when its task needs that (never past your branch protection).
+(open, edit, ready, close, reopen, reviewers, updating a PR's branch), merging any PR its task needs
+merged (`--auto`, `--admin` too; your branch protection still decides, `--admin` aside), labels, a
+private repository (its `main` and default branch too), forks, CI (runs, workflows and caches:
+re-run, cancel, start, turn on or off, delete), releases in a private repository. What still needs
+you waits for one OK: approving a PR, a comment, reply or review posted as you (the card shows what
+it will say), pushing to `main` of a repository it didn't create, force-pushing or deleting a branch
+that isn't its own, deleting a repository, release or tag, making something public, and account and
+security settings. The command is refused once and a card shows it under *Needs you* and in the
+worker's chat, with **Allow once** and **Don't allow**; a bare yes in that chat (the whole message:
+yes, ok, 可以…) counts too while it is the only command waiting. Allowed, it runs once (within half an
+hour) and the worker is told to run it now. The known ways of printing your credentials are refused
+(`gh auth token`, gh's and git's credential helpers, the files and keychain items that keep them,
+the environment): a check on its commands, since a worker runs as your account. A line the check
+can't read is refused until the worker writes it plainly.
 
-**Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve;
-no agent is ever given your Slack token. A 🤖 reaction is your OK for that one thread (see [Slack
+**Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve (or,
+under *Pull requests*, by themselves where you chose *Automatic*; an approval always waits), and a
+worker's own comment or reply on GitHub waits for your OK on its card; no agent is ever given your
+Slack token. A 🤖 reaction is your OK for that one thread (see [Slack
 conversations](#slack-conversations)). Autopilot never sends anything as you.
 
 **Your checkouts stay yours.** Workers work in their own worktrees; a worker that only reads your

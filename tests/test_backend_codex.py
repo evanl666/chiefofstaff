@@ -3381,9 +3381,9 @@ async def test_a_codex_workers_mcp_tool_that_needs_an_account_connected_has_one_
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Codex runs commands in zsh")
 async def test_a_codex_worker_acting_on_its_own_is_held_to_the_floor(tmp_path, monkeypatch):
     """0.1.57: acting on its own (yolo), a Codex worker's `gh pr comment` and its GitHub MCP
-    server's writes went out as the owner, unasked. 0.1.73 (the owner's call): a comment is
-    ordinary work and runs; a merge through the MCP server waits for the owner's OK on a card,
-    as every worker's; its reads run."""
+    server's writes went out as the owner, unasked. Since Dec 15 (the owner's call): a comment
+    as the owner waits for their OK on a card, as every worker's; a merge through the MCP server
+    is ordinary work and runs; its reads run."""
     ran = tmp_path / "gh-ran"
     stand_in = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     stand_in.parent.mkdir()
@@ -3407,10 +3407,12 @@ async def test_a_codex_worker_acting_on_its_own_is_held_to_the_floor(tmp_path, m
         assert runtime.yolo(harness.store.session(worker))
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
         waits = "Waiting for the owner's OK on the card"
-        assert any("merge_pull_request" in text and waits in text for text in notices), notices
-        assert [d for d in harness.store.drafts() if d["kind"] == "command"], "its card"
+        assert any("gh pr comment" in text and waits in text for text in notices), notices
+        assert not any("merge_pull_request" in text and waits in text for text in notices)
+        [card] = [d for d in harness.store.drafts() if d["kind"] == "command"]
+        assert "gh pr comment 4 --body Done" in card["target"]["shown"], "its card"
         assert "get_pull_request" in str(harness.kinds(worker)), "its reads run"
-        assert ran.read_text() == "pr comment 4 --body Done\npr view 4\n", "the comment ran"
+        assert ran.read_text() == "pr view 4\n", "the comment waits"
         assert "Stopped" not in str(harness.kinds(worker))
     finally:
         await runtime.stop()

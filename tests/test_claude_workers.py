@@ -750,8 +750,8 @@ async def test_a_claude_worker_acting_on_its_own_is_held_to_the_floor(
     tmp_path, claude_on_path, monkeypatch
 ):
     """0.1.57: acting on its own (yolo), a Claude worker's `gh pr comment` went out as the
-    owner, unasked. 0.1.73 (the owner's call): a comment is ordinary work and runs; an approval
-    waits for the owner's OK on a card, as every worker's; its reads run."""
+    owner, unasked. 0.1.73 (the owner's call, Dec 15): an approval and a comment as the owner
+    wait for their OK on a card, as every worker's; a merge is ordinary work and runs."""
     ran = tmp_path / "gh-ran"
     stand_in = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     stand_in.parent.mkdir()
@@ -769,11 +769,25 @@ async def test_a_claude_worker_acting_on_its_own_is_held_to_the_floor(
         [card] = [draft for draft in harness.store.drafts() if draft["kind"] == "command"]
         assert card["target"]["command"] == "gh pr review 4 --approve"
         assert not ran.exists(), "it never ran"
+
+        def ended() -> bool:
+            session = runtime.states.handle(worker)
+            return not (session and (session.worker.turn or session.worker.starting))
+
+        await until(ended, 30)
         await runtime.owner_send(
-            worker, "Run the shell command `gh pr comment 4 --body Done`. Report done: commented"
+            worker, "Run the shell command `gh pr comment 4 --body Done`. Report done: tried"
+        )
+        await until(lambda: len(harness.store.drafts()) == 2, 30)
+        notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
+        assert any("posting a comment" in text and waits in text for text in notices), notices
+        assert not ran.exists(), "it never ran"
+        await until(ended, 30)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh pr merge 4 --squash`. Report done: merged"
         )
         await until(lambda: ran.exists(), 30)
-        assert ran.read_text() == "pr comment 4 --body Done\n", "ordinary work runs"
+        assert ran.read_text() == "pr merge 4 --squash\n", "ordinary work runs"
     finally:
         await runtime.stop()
 

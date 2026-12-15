@@ -130,17 +130,21 @@
   replies in a row, updates wait ("Holding 4 updates until you switch model or write"); your own
   messages always go, and the held ones follow in order.
 - **Workers do GitHub work without asking; what still needs you is one click.** Workers were
-  refused ordinary GitHub work as you (a PR comment, an issue, a private repository of their own,
-  its `main`), and your yes in chat couldn't let them go on: a worker you told to create a private
-  repository and push was refused anyway, then pushed a branch of its own that GitHub made the
-  default, and asked you to fix that yourself. Now ordinary work runs at once: PRs (open, edit,
-  comment, review, close, reopen), issues and labels, a private repository and anything of one its
-  task created (its `main`, its default branch; an empty one you made becomes its own with its
-  first push), forks, Actions runs, releases in a private repository, and `gh api` writes of those
-  kinds. What still needs you (approving a PR, merging one it didn't open or with `--admin`,
-  pushing to `main` of another repository, force-pushing or deleting someone else's branch,
-  closing another's PR with its branch or rebasing it, deleting a repository, release or label,
-  going public, security settings) puts a card under *Needs you* and in the worker's chat at once:
+  refused ordinary GitHub work as you (merging a PR, re-running CI, an issue, a private repository
+  of their own, its `main`), and your yes in chat couldn't let them go on: a worker you told to
+  create a private repository and push was refused anyway, then pushed a branch of its own that
+  GitHub made the default, and asked you to fix that yourself. Now ordinary work runs at once: PRs
+  (open, edit, ready, close, reopen, labels, reviewers, updating a PR's branch, merging: below),
+  issues and labels, a private repository and anything of one its task created (its `main`, its
+  default branch; an empty one you made becomes its own with its first push), forks, CI, all of it
+  (a workflow's runs started, re-run, cancelled, watched, downloaded or deleted, a workflow turned
+  on or off, its caches listed or deleted; by `gh run`, `gh workflow`, `gh cache`, the REST API,
+  GraphQL or GitHub's MCP tools), releases in a private repository, and `gh api` writes of those
+  kinds; Actions' secrets, variables and permissions stay security settings. What still needs you
+  (approving a PR, a comment, reply or review as you, pushing to `main` of another repository,
+  force-pushing or deleting someone else's branch, closing another's PR with its branch, deleting
+  a repository, release or label, going public, security settings) puts a card under *Needs you*
+  and in the worker's chat at once:
   the exact command, never cut (first the part of it that needs your OK when that part is in a
   longer line; long, folded with *Show all*; what draws nothing or turns text around shown as an
   escape, such as `\u202E`), what it does, **Allow once** and **Don't allow**. A bare yes in its
@@ -164,31 +168,38 @@
   runs, a `cd` it can't follow, or a program that finds the file itself isn't caught (the
   reference lists the known gaps). With *Ask before changing things*, more waits for you, on the
   same card.
-- **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
-  refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
-  to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by
-  Chief of Staff's own record, not by whose account GitHub says opened it) when its task needs
-  that. Your branch protection still decides: a PR that needs a person's approval merges once
-  you've approved it on GitHub, and `--auto` waits for its checks. Merging one it didn't open, or
-  with `--admin`, waits for your one click (above), and the worker never asks you in chat for it.
-  With *Ask before changing things*, every merge of its own waits on the PR's Ready to merge card.
-  The record can't be fooled by what a command prints: a PR counts as the worker's only when a
-  real `gh pr create`, the last command of its line, printed its URL, not when an `echo`, a
-  comment or another command after it named one; and before a merge runs at once, GitHub is asked
-  whether the PR's head is the worker's own branch, holding nothing but its commits. One that
-  isn't, a PR number in other digits than 0–9, or a merge sent to another GitHub host
-  (`GH_HOST`) waits for your one click. A repository counts as the worker's own the same way,
-  and only once GitHub confirms it was created while the worker's command ran, by one of your
-  accounts (asked once); until then its `main` waits for your click.
+- **A worker merges PRs; approving one and speaking as you wait for your click.** A worker's
+  `gh pr merge` of a PR it had just opened was refused, and when it asked you in chat, your answer
+  couldn't let it through; it then pointed you to a Ready to merge card that wasn't there. Now a
+  worker merges any PR its task needs merged, at once, whoever opened it and however (`gh pr
+  merge` with any method, `--auto`, `--admin`, the REST API, GraphQL, GitHub's MCP tools), and the
+  Router may ask a worker to. Your branch protection still decides whether a merge goes through,
+  except where `--admin` overrides it for an account allowed to. Approving a PR, and a comment,
+  reply or review posted as you, by any route (`gh pr comment`, `gh issue comment`, `gh pr
+  review --comment` or `--request-changes`, a close with `--comment`, and the comment, reply and
+  review writes of the REST API, GraphQL and GitHub's MCP tools), wait for your one click
+  (above); the card shows what it will say, or names the file it is read from. Reading comments,
+  reactions, a review left pending, and a PR's or issue's own text as it's opened run at once.
+  What Chief of Staff posts for you is as you chose under *Settings › Pull requests*: a worker's
+  reply or review drafted with its draft tool, and the Shepherd's, goes at once with *Automatic*
+  and waits on its one card with *Confirm first*; an approval always waits. With *Ask before
+  changing things*, every merge waits on the PR's Ready to merge card. Closing a PR with its
+  branch runs at once only for one the worker's task opened, by Chief of Staff's own record, not
+  by whose account GitHub says opened it: a PR counts as the worker's only when a real `gh pr
+  create`, the last command of its line, printed its URL, not when an `echo`, a comment or
+  another command after it named one, and GitHub confirms its head is the worker's own branch,
+  holding nothing but its commits. A repository counts as the worker's own the same way, and only
+  once GitHub confirms it was created while the worker's command ran, by one of your accounts
+  (asked once); until then its `main` waits for your click.
 - **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
   `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
   Staff's checks: Copilot keeps that mode in the session and restores it each time the session is
-  reopened, so it approved every command itself and never asked. It could merge PRs as you, and
-  none of the other checks ran either (your read-only checkouts, Chief of Staff's private files,
-  your folder's settings). Now each time Chief of Staff opens a Copilot session it makes Copilot
-  ask before each command, and tells you once (*Checks restored for …*); a worker whose session
-  can't be made to ask doesn't open. A command Chief of Staff would refuse that still runs without
-  Copilot asking stops the worker's turn.
+  reopened, so it approved every command itself and never asked. What needs your OK ran without
+  it, and none of the other checks ran either (your read-only checkouts, Chief of Staff's private
+  files, your folder's settings). Now each time Chief of Staff opens a Copilot session it makes
+  Copilot ask before each command, and tells you once (*Checks restored for …*); a worker whose
+  session can't be made to ask doesn't open. A command Chief of Staff would refuse that still runs
+  without Copilot asking stops the worker's turn.
 - **A card that comes as a page opens shows at once.** A worker's question, or a command waiting
   for your OK, that came in the moment between a page's first read and its live updates starting
   (a tab reloading as workers resumed after an update, say) showed in that tab only after a

@@ -96,7 +96,6 @@ from chiefofstaff.policy import (
     leading_options,
     made_word,
     matches_one,
-    merge_refusal,
     path_parts,
     path_reached,
     pr_words,
@@ -866,9 +865,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
         if GH_WORD.search(command) or GH_WORD.search(unquoted):
             if approves(said) and (reason := gated(APPROVING)):
                 return reason
-            if reason := merge_refusal(command, said):
-                return reason
-            if reason := gh_refusal(command, own):
+            if reason := gh_refusal(command, own):  # (No merge refused since Dec 15.)
                 return reason
         if not re.search(r"\bgit\b", command) and not re.search(r"\bgit\b", unquoted):
             return None
