@@ -6889,7 +6889,8 @@ async def main():
                           round_report_open_waits_drawn_again,
                           round_team_page_answers, round_team_part_timeline,
                           round_team_page_keeps_what_you_type,
-                          round_team_part_status_line):  # fmt: skip
+                          round_team_part_status_line,
+                          round_team_page_reload):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -26414,9 +26415,8 @@ async def round_team_page_answers(runtime, browser, failures: list[str]):
     await expect(on_the_way).not_to_have_class(re.compile(r"\bon-the-way\b"))
     await page.mouse.move(0, 0)
     await page.locator("#main").screenshot(path=SHOTS / "team-answers-1440-light.png")
-    # After a reload, the same; a click opens that part's chat.
+    # After a reload (the team's page again), the same; a click opens that part's chat.
     await page.reload()
-    await (await team_row(page, found["team"])).click()
     await expect(page.locator("#timeline .tp-reply")).to_have_count(2, timeout=15000)
     await answered.click()
     await expect(page.locator("#session-title")).to_contain_text("Invoices API", timeout=10000)
@@ -26597,9 +26597,8 @@ async def round_team_page_keeps_what_you_type(runtime, browser, failures: list[s
     # the Tell-the-team box, Not sent, to put back.
     other = await context.new_page()
     other.on("pageerror", lambda error: failures.append(str(error)))
-    await other.goto(f"{BASE}/#token={TOKEN}")
-    await (await team_row(other, found["team"])).click()
-    await expect(other.locator("#tp-brief .say")).to_contain_text("How much credit")
+    await other.goto(f"{BASE}/#token={TOKEN}")  # (The team's page: the view last opened.)
+    await expect(other.locator("#tp-brief .say")).to_contain_text("How much credit", timeout=15000)
     await other.locator(answer).fill("Twenty dollars.")
     await other.locator(answer).press("Enter")
     # Here the brief goes on to the referral page's question: its box empty, nothing of the
@@ -26686,10 +26685,81 @@ async def round_team_part_status_line(runtime, browser, failures: list[str]):
     top = page.locator(f'#timeline .tp-detail[data-part="{task}"] li').first
     await expect(top.locator("span").first).to_have_text(said, timeout=5000)
     await page.reload()
-    await (await team_row(page, found["team"])).click()
     await expect(status).to_have_text(said, timeout=15000)
     await context.close()
     log("Team page: a part's status line says its newest: its step, Thinking…, your answer")
+
+
+async def round_team_page_reload(runtime, browser, failures: list[str]):
+    """A reload of a team's page opens that team again (0.1.73; it opened Home, or the chat shown
+    before it), Back still going Home. A team that is gone, or whose page can't be read as it
+    opens, opens Home with a short note, not an error in the page; one that can't be read a moment
+    while its page is open leaves the page as it is."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    team = found["team"]
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, team)).click()
+    plan = page.locator("#timeline .tp-plan")
+    home = page.locator(".home-item.selected")
+    errors = page.locator("#timeline .line.error")
+    await expect(plan).to_be_visible(timeout=15000)
+    title = await page.locator("#session-title").inner_text()
+    await page.reload()
+    await expect(plan).to_be_visible(timeout=15000)
+    await expect(page.locator("#session-title")).to_have_text(title)
+    await expect(page.locator("#composer-input")).to_have_attribute("placeholder", "Tell the team…")
+    await expect(home).to_have_count(0)
+    await page.go_back()
+    await expect(home).to_be_visible(timeout=10000)
+    # Gone (no such team): Home, and a word why.
+    await page.evaluate("() => localStorage.setItem('cos.selected', 'team:team-999-tdeadbe')")
+    await page.reload()
+    await expect(home).to_be_visible(timeout=15000)
+    await expect(page.locator(".toast", has_text="That team isn't there any more.")).to_be_visible()
+    await expect(errors).to_have_count(0)
+    assert await page.evaluate("() => localStorage.getItem('cos.selected')") == "home"
+    # Its page not read as it opens (the server answered an error): Home, and a word why.
+    asked = []
+
+    async def refused(route):
+        asked.append(route.request.url)
+        await route.fulfill(status=500, content_type="application/json",
+                            body=json.dumps({"detail": "Something went wrong."}))  # fmt: skip
+
+    page_api = re.compile(rf"/api/teams/{team}(\?|$)")
+    await (await team_row(page, team)).click()
+    await expect(plan).to_be_visible(timeout=15000)
+    await page.route(page_api, refused)
+    await page.reload()
+    await expect(home).to_be_visible(timeout=15000)
+    await expect(page.locator(".toast", has_text="couldn't be opened")).to_be_visible()
+    await expect(errors).to_have_count(0)
+    assert asked, "its page was asked for"
+    # Not read a moment while open: the page stays as it was.
+    await page.unroute(page_api, refused)
+    await (await team_row(page, team)).click()
+    await expect(plan).to_be_visible(timeout=15000)
+    asked.clear()
+    await page.route(page_api, refused)
+    await call_tool(runtime, "report", found["pdf"], status="progress", summary="Layout drafted.")
+    await settle(runtime)
+    for _ in range(100):
+        if asked:
+            break
+        await page.wait_for_timeout(100)
+    assert asked, "its page was asked for again"
+    await page.wait_for_timeout(500)
+    await expect(plan).to_be_visible()
+    await expect(errors).to_have_count(0)
+    await expect(home).to_have_count(0)
+    await page.unroute(page_api, refused)
+    await context.close()
+    log("Team page: a reload opens it again; gone or not read, Home with a word why")
 
 
 if __name__ == "__main__":

@@ -232,6 +232,11 @@
   and after your answer, it still said what it had reported before. It now says what the top of
   the part's timeline says, as it changes: *Now:* and its step, or *Thinking…*; with its turn
   over while a command it left running goes on, what it reported or you told it last.
+- **A reload keeps you on a team's page.** A reload of a team's page opened Home (or the chat you
+  had open before it), and a team page that couldn't be read showed only an error. A reload now
+  opens the same team, and a new tab opens there too, as it does a chat. A team that is gone, or
+  whose page can't be read as it opens, opens Home with a short note saying so; a page that
+  can't be read a moment while you have it open stays as it is.
 
 ## 0.1.72 (2026-12-12)
 

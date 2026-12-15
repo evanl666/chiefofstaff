@@ -12,7 +12,7 @@
 import { $, api, el, keepFold, moreMenu, once, toast } from "./dom.js";
 import { clock, firstLine, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
-import { redraft, renderBox, select, setComposer, setLayout, showDraft } from "./session.js";
+import { keepSelected, redraft, renderBox, select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions } from "./mention.js";
 import { bare, boxOf, editBox, moveChat, newId, recordSend, sendsOf, settleSend } from "./box.js";
@@ -39,6 +39,7 @@ let page = null;
 export async function showTeam(teamId) {
   closeMentions();
   state.selected = TEAM + teamId;
+  keepSelected(state.selected);  // A reload opens it again.
   noteView();
   setLayout(false);
   renderSidebar();
@@ -105,7 +106,11 @@ export async function refreshTeam() {
       data = await api(`/api/teams/${encodeURIComponent(view.id)}?need=${needed({ ...view, data }).map(encodeURIComponent).join(",")}`);
     }
   } catch (error) {
-    if (state.selected === TEAM + view.id) $("#timeline").replaceChildren(el("div", { class: "line error", text: error.message }));
+    // Gone (no such team), or not read as it opens (after a reload, say): Home, and a word why.
+    // Not read a moment once shown: the page stays as it is, read again at the next event.
+    if (page !== view || state.selected !== TEAM + view.id || (view.data && error.status !== 404)) return;
+    await select(HOME, { instead: TEAM + view.id });
+    toast(error.status === 404 ? "That team isn't there any more." : "That team's page couldn't be opened just now. Open it again from Teams.");
     return;
   }
   if (page !== view || state.selected !== TEAM + view.id) return;
@@ -114,6 +119,7 @@ export async function refreshTeam() {
     const was = TEAM + view.id;
     view.id = data.team.id;
     state.selected = TEAM + view.id;
+    keepSelected(state.selected);
     noteView(was);
     // What was written there, and what was not sent, go with it (REVIEW-2 S3).
     moveChat(was, TEAM + view.id);
