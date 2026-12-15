@@ -960,7 +960,7 @@ async def test_github_review_draft_is_published_on_approval(tmp_path):
     refused = await call_tool(
         runtime, "draft_github_review", worker_id, repo="other/repo", number=1, body="LGTM"
     )
-    assert "connected repositories" in refused.text_result_for_llm
+    assert "repositories the owner chose for reviews" in refused.text_result_for_llm
 
     await call_tool(
         runtime, "draft_github_review", worker_id, repo="acme/app", number=7, body="Looks good"

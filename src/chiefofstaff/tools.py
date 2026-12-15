@@ -2523,6 +2523,37 @@ class Tools:
             "the same title."
         )
 
+    def held_by(self, keys: list[str]) -> set[str]:
+        """The workers on these PRs that Pull requests reviews (others' PRs it has seen:
+        prwork.review_holder), one per PR."""
+        from .prwork import ledger, review_holder
+
+        found = set()
+        for key in dict.fromkeys(threads.normalize(key) for key in keys):
+            if (
+                threads.GITHUB_PR.fullmatch(key)
+                and ledger(self.store, key)
+                and (holder := review_holder(self.runtime.shepherd, key))
+            ):
+                found.add(holder)
+        return found
+
+    def one_worker_per_pr(self, keys: list[str]):
+        """Refused: a second worker for another's PR a worker reviews already (Settings → Pull
+        requests: one PR, one worker), the Router told which, to give it the task instead."""
+        from .prwork import ledger, review_holder
+
+        for key in dict.fromkeys(threads.normalize(key) for key in keys):
+            if not (threads.GITHUB_PR.fullmatch(key) and ledger(self.store, key)):
+                continue
+            if holder := review_holder(self.runtime.shepherd, key):
+                name = self.runtime.display_title(self.store.session(holder))
+                raise ValueError(
+                    f"Not started: {threads.label(key)} has a worker on it already, “{name}” "
+                    f"({holder}): one PR has one worker. Give it this with message_session "
+                    "(task='new' for another look at the PR)."
+                )
+
     async def t_spawn_worker(
         self,
         params: SpawnWorker,
@@ -2583,6 +2614,8 @@ class Tools:
         if not special:
             self.check_title_style(title, "Not started")
         follow = [threads.normalize(key) for key in params.follow]
+        if not special and not fork and caller == self.runtime.router_id():
+            self.one_worker_per_pr(follow + acted_pulls(params.instructions, title))
         after = [self.runtime.task_actions.task_for(reference) for reference in params.after]
         replaced = self.replaced_tasks(params.replaces)
         context_from = [
@@ -3325,6 +3358,12 @@ class Tools:
             )
         replaced = self.replaced_tasks(params.replaces)
         same_worker = bool(getattr(params, "same_worker", False))
+        if not same_worker and params.task == "new" and target["role"] == WORKER:
+            # One PR, one worker (prwork.review_holder): more for the worker on another's PR it
+            # reviews stays with it, never a second worker made from it.
+            same_worker = bool(
+                self.held_by(acted_pulls(params.text, params.title)) & {target["id"]}
+            )
         # Wanted in parallel with the turn it is in (not for its own work after it).
         parallel = (
             params.task == "new"
@@ -4388,7 +4427,9 @@ class Tools:
                 {"agents": await self.agents_listed(on)} if (on := self.runtime.agents_on()) else {}
             ),
             "slack_connected": self.runtime.slack.configured(),
-            "github_repos": settings.github_repos if settings.github_enabled else [],
+            # Others' PRs Pull requests reviews by itself (one worker each), while it is on.
+            "review_repos": settings.pr_review_repos if settings.proactive else [],
+            "reviews_of": settings.pr_review_scope,
             # What Chief of Staff looks out for on the owner's behalf (add_watch proposes more).
             "watches": [watch.what for watch in settings.watches if watch.enabled],
             "recently_closed": [
@@ -6334,7 +6375,7 @@ class Tools:
                 f"Its worker no longer follows {listed}{for_task}. Nobody follows {it} now, so "
                 f"{its} CI, reviews and comments reach no one, you included, until a worker "
                 f"follows {it} again (hand {it} on with follow=). A review requested from the "
-                "owner still comes to you."
+                "owner is Pull requests' to start, where the owner chose it."
             )
         for key in gone_all:
             if held[key]:
@@ -6801,12 +6842,12 @@ class Tools:
                 f'the owner with report(status="question"): {fix}. Keep the drafted text in '
                 f"your report. GitHub said: {str(exc)[-400:]}"
             ) from exc
-        connected = settings.github_enabled and repo in settings.github_repos
+        connected = repo in settings.pr_review_repos
         if not (connected or await self.works_on_pr(caller, repo, params.number, pull)):
             raise ValueError(
-                "Reviews and replies are drafted on connected repositories or on a PR your task "
-                "is about (one you follow, opened or were given, or one the owner is asked to "
-                "review)."
+                "Reviews and replies are drafted on repositories the owner chose for reviews or "
+                "on a PR your task is about (one you follow, opened or were given, or one the "
+                "owner is asked to review)."
             )
         target: dict[str, Any] = {
             "repo": repo,

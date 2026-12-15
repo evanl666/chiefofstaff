@@ -253,6 +253,10 @@ class Shepherd(Keeping, Steps):
         # One read, one attempt start and one dispatch at a time per PR.
         self.locks: dict[str, asyncio.Lock] = {}
         self.pump_lock = asyncio.Lock()
+        # One review of another's PR started or given at a time (prwork.consider): the readers
+        # of review requests and of new PRs, and the owner's Draft follow-up, never start two
+        # workers for one PR.
+        self.review_lock = asyncio.Lock()
         # More git configuration for Chief of Staff's own fetch and push (tests point
         # github.com at a local repository).
         self.git_config: list[tuple[str, str]] = []
@@ -665,6 +669,11 @@ class Shepherd(Keeping, Steps):
             return []
         was = old.proactive and not old.paused
         now_on = new.proactive and not new.paused
+        if new.proactive and not old.proactive:
+            # Turned on again: a PR opened while it was off is not new to it (no burst of
+            # reviews of what came meanwhile); one whose review is requested still is.
+            for repo in new.pr_review_repos:
+                self.store.set(f"prwatch:{repo}", now())
         if now_on and (not was or not self.control.exists()):
             # (On by default: its tables are made the first time anything is saved, if Chief
             # of Staff's start did not make them.)
@@ -797,7 +806,7 @@ class Shepherd(Keeping, Steps):
         if not self.on() and not self.control.exists():
             return {}
         from .discovery import rows_view
-        from .prwork import spent_today
+        from .prwork import reviews_state, spent_today
 
         spent = self.control.spent_today() if self.control.exists() else {}
         return {
@@ -807,6 +816,7 @@ class Shepherd(Keeping, Steps):
             "spent": {**spent, "started": spent_today(self), "cap": self.day_credits}
             if spent
             else {},
+            "reviews": reviews_state(self),
         }
 
     def steps_here(self) -> str:

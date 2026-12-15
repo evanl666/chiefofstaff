@@ -1,0 +1,343 @@
+"""PR reviews in one place (0.1.74; Settings → General → Pull requests): one list of repositories,
+reviews of the PRs where the owner's review is requested or of every new PR, Confirm first or
+Automatic. Connections → GitHub reviews is gone and its settings are carried over; review requests
+no longer go to the Router. One PR gets one worker, whichever reader finds it first.
+
+Before, with a repository in both lists, a PR requesting the owner's review got two workers (the
+Router's, from the review request, and the Shepherd's, from its scan), and with Automatic two
+reviews were posted as the owner (B/rel-0174 repro). The Router is a fake session here: where a
+review request reaches it, the test does what its prompt says (spawn_worker, the PR's key in
+`follow`)."""
+
+import asyncio
+import json
+import time
+
+import pytest
+from conftest import Harness, call_tool, settle
+
+from chiefofstaff import prwork
+from chiefofstaff.models import Settings
+
+REPO, NUMBER, SHA, SHA2 = "acme/web", 9, "c0ffee1234567890", "beef00987654321"
+TARGET = f"github:{REPO}#{NUMBER}"
+URL = f"https://github.com/{REPO}/pull/{NUMBER}"
+# As 0.1.73 saved them: the repository in both lists (GitHub reviews, and Also review others'
+# PRs in); in GitHub reviews only; in Also review others' PRs in only.
+BOTH = {"github_enabled": True, "github_repos": [REPO], "pr_review_repos": [REPO]}
+REQUESTED = {"github_enabled": True, "github_repos": [REPO]}
+EVERY = {"pr_review_repos": [REPO]}
+
+
+def pull(number=NUMBER, sha=SHA, author="maya", **extra):
+    return {
+        "number": number, "state": "open", "title": "Retry the export job", "body": "",
+        "user": {"login": author}, "head": {"sha": sha, "ref": f"b{number}"}, "draft": False,
+        "created_at": "2999-01-01T00:00:00Z",
+        "html_url": f"https://github.com/{REPO}/pull/{number}", **extra,
+    }  # fmt: skip
+
+
+def asked(number=NUMBER, author="maya", updated="2999-01-01T00:00:00Z", draft=False):
+    """A row of `gh search prs --review-requested=@me`."""
+    return {
+        "number": number, "title": "Retry the export job", "isDraft": draft,
+        "url": f"https://github.com/{REPO}/pull/{number}", "updatedAt": updated,
+        "repository": {"nameWithOwner": REPO}, "author": {"login": author},
+    }  # fmt: skip
+
+
+def fake_github(harness, *, requested=(NUMBER,), pulls=None, sha=SHA, updated="2999-01-01"):
+    """The harness's own GitHub (gh_replies, never the real gh): maya's acme/web#9, open, not a
+    draft, opened after the repository was added, the owner's review requested on it."""
+    pulls = pulls or [pull(sha=sha)]
+    replies = harness.gh_replies
+    replies["auth status --json hosts"] = json.dumps(
+        {"hosts": {"github.com": [{"login": "me", "active": True, "state": "success"}]}}
+    )
+    by_number = {item["number"]: item for item in pulls}
+    replies["search prs"] = json.dumps(
+        [asked(n, by_number[n]["user"]["login"], updated) for n in requested]
+    )
+    replies[f"api repos/{REPO}/pulls?state=open"] = json.dumps(pulls)
+    for item in pulls:
+        number, head = item["number"], item["head"]["sha"]
+        replies[f"api repos/{REPO}/pulls/{number}"] = json.dumps(item)
+        # What a read of a followed PR asks (GitHubSource.poll_pull): nothing new on it.
+        replies[f"api repos/{REPO}/issues/{number}/comments"] = "[]"
+        replies[f"api repos/{REPO}/pulls/{number}/comments"] = "[]"
+        replies[f"api repos/{REPO}/pulls/{number}/reviews"] = "[]"
+        replies[f"api repos/{REPO}/commits/{head}/check-runs"] = json.dumps({"check_runs": []})
+        replies[f"api repos/{REPO}/commits/{head}/status"] = json.dumps({"statuses": []})
+
+
+async def world(tmp_path, **settings):
+    harness = Harness(tmp_path / "data", Settings(**settings))
+    runtime = await harness.connect()
+    fake_github(harness)
+    # The repository was chosen before maya opened her PR.
+    harness.store.set(f"prwatch:{REPO}", "2000-01-01T00:00:00Z")
+    raw = runtime.github.raw
+
+    async def gh(*arguments, **options):
+        await asyncio.sleep(0)  # As a real gh process: others go on meanwhile.
+        return await raw(*arguments, **options)
+
+    runtime.github.raw = gh
+    return harness, runtime
+
+
+def router_asked(harness) -> list[str]:
+    return [
+        m["text"] for m in harness.store.messages(harness.router_id)
+        if "Review requested from the owner" in (m["text"] or "")
+    ]  # fmt: skip
+
+
+async def router_as_told(runtime, harness):
+    """Where a review request reached the Router: what its prompt tells it to do with one."""
+    if router_asked(harness):
+        await call_tool(
+            runtime, "spawn_worker", harness.router_id, title=f"Review {REPO}#{NUMBER}",
+            instructions=f"Review {URL} for the owner (github:{REPO}#{NUMBER}, by maya): their "
+            "review was requested. Draft it with draft_github_review.", follow=[TARGET],
+        )  # fmt: skip
+        await settle(runtime)
+
+
+def reviewers(harness, target=TARGET) -> list[str]:
+    """The workers on the PR: a review's worker follows the PR it reviews."""
+    return sorted(
+        session_id
+        for session_id in set(harness.store.followers(target))
+        if (row := harness.store.find_session(session_id)) and row["role"] == "worker"
+    )
+
+
+def titles(runtime, session_id) -> list[str]:
+    return [task["title"] for task in runtime.tasks.for_session(session_id)]
+
+
+def finish(runtime, session_id):
+    """Its worker reported its review: done with it."""
+    for task in runtime.tasks.for_session(session_id):
+        if task["status"] in {"queued", "running", "waiting"}:
+            runtime.tasks.move(task["id"], "review", reason="reported")
+
+
+def last_id(harness, session_id) -> int:
+    return max((m["id"] for m in harness.store.messages(session_id)), default=0)
+
+
+def posted(harness) -> list[dict]:
+    return [
+        payload for arguments, payload in harness.gh_calls
+        if payload and "event" in payload and "/reviews" in " ".join(arguments)
+    ]  # fmt: skip
+
+
+# One PR, one worker.
+
+
+@pytest.mark.parametrize("pr_reviews", ["confirm", "automatic"])
+async def test_a_requested_review_in_both_lists_gets_one_worker_and_one_review(
+    tmp_path, pr_reviews
+):
+    """Before: the review request went to the Router, which started a worker, and the scan
+    started another; with Automatic both reviews were posted as the owner."""
+    harness, runtime = await world(tmp_path, **BOTH, pr_reviews=pr_reviews)
+    await runtime.github.poll_once()
+    await settle(runtime)
+    await router_as_told(runtime, harness)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    found = reviewers(harness)
+    assert len(found) == 1, found
+    assert router_asked(harness) == [], "a review request is never the Router's to start"
+    harness.gh_replies[f"api repos/{REPO}/pulls/{NUMBER}/reviews"] = json.dumps(
+        {"html_url": f"{URL}#pullrequestreview-1"}
+    )
+    for number, session_id in enumerate(found, 1):
+        await call_tool(
+            runtime, "draft_github_review", session_id, repo=REPO, number=NUMBER,
+            body=f"Review {number}: the retry loop never ends.", verdict="request_changes",
+        )  # fmt: skip
+    pending = harness.store.drafts("pending")
+    if pr_reviews == "automatic":
+        assert len(posted(harness)) == 1 and not pending
+    else:
+        assert len(pending) == 1 and not posted(harness)
+
+
+async def test_a_requested_review_found_by_both_readers_at_once_gets_one_worker(tmp_path):
+    """Before: the request poll took the PRs followed before the scan started its worker, so the
+    Router got the request as well as the scan's worker."""
+    harness, runtime = await world(tmp_path, **BOTH)
+    await asyncio.gather(prwork.reviews(runtime.shepherd), runtime.github.poll_once())
+    await settle(runtime)
+    await router_as_told(runtime, harness)
+    assert len(reviewers(harness)) == 1, reviewers(harness)
+    assert router_asked(harness) == []
+
+
+async def test_the_worker_on_a_pr_is_told_nothing_untrue_of_its_request(tmp_path):
+    """Before: the worker the scan started was told 'New commits on acme/web#9 (head …); the
+    owner's review is requested again.' when neither was true."""
+    harness, runtime = await world(tmp_path, **BOTH)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    mark = last_id(harness, worker)
+    await runtime.github.poll_once()
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    told = [m["text"] for m in harness.store.messages(worker, after=mark)]
+    assert not [text for text in told if "requested again" in text or "New commits" in text], told
+    assert reviewers(harness) == [worker] and len(titles(runtime, worker)) == 1
+
+
+async def test_new_commits_and_a_new_request_a_day_later_go_to_the_worker_on_it(tmp_path):
+    """Before: the next day's review started a second worker, and the request reached both."""
+    harness, runtime = await world(tmp_path, **BOTH)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    finish(runtime, worker)
+    mark = json.loads(harness.store.get(f"prreviewed:{TARGET}"))
+    harness.store.set(f"prreviewed:{TARGET}", json.dumps({**mark, "at": time.time() - 86401}))
+    fake_github(harness, sha=SHA2, updated="2999-01-02")
+    await prwork.reviews(runtime.shepherd)
+    await runtime.github.poll_once()
+    await settle(runtime)
+    assert reviewers(harness) == [worker]
+    assert titles(runtime, worker) == [f"Review {REPO}#{NUMBER}", f"Review {REPO}#{NUMBER} again"]
+    # Its new commits are reviewed once: the next round starts nothing.
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    assert len(titles(runtime, worker)) == 2
+
+
+async def test_new_commits_on_every_new_pr_are_reviewed_again_by_the_same_worker(tmp_path):
+    """Every new PR, no request: the commits a day later go to the worker that reviewed it."""
+    harness, runtime = await world(tmp_path, **EVERY)
+    fake_github(harness, requested=())
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    finish(runtime, worker)
+    mark = json.loads(harness.store.get(f"prreviewed:{TARGET}"))
+    harness.store.set(f"prreviewed:{TARGET}", json.dumps({**mark, "at": time.time() - 86401}))
+    fake_github(harness, requested=(), sha=SHA2)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    assert reviewers(harness) == [worker]
+    assert titles(runtime, worker)[-1] == f"Review {REPO}#{NUMBER} again"
+
+
+async def test_the_router_is_refused_a_second_worker_on_a_pr_under_review(tmp_path):
+    harness, runtime = await world(tmp_path, **BOTH)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    made = await call_tool(
+        runtime, "spawn_worker", harness.router_id, title=f"Review {REPO}#{NUMBER}",
+        instructions=f"Review {URL} for the owner.", follow=[TARGET],
+    )  # fmt: skip
+    said = made.text_result_for_llm
+    assert said.startswith("Error: Not started") and worker in said, said
+    assert "message_session" in said
+    assert reviewers(harness) == [worker]
+
+
+async def test_a_follow_up_the_owner_asks_for_goes_to_the_worker_on_the_pr(tmp_path):
+    harness, runtime = await world(tmp_path, **BOTH)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    finish(runtime, worker)
+    row = {
+        "target": TARGET, "repo": REPO, "number": NUMBER, "label": "web#9", "url": URL,
+        "title": "Retry the export job", "author": "maya", "head": SHA2,
+        "what": "Your comment isn't addressed yet", "addressed": 0, "total": 1, "open": [],
+    }  # fmt: skip
+    harness.store.set("prfollow:rows", json.dumps([row]))
+    await prwork.draft_followup(runtime.shepherd, TARGET)
+    await settle(runtime)
+    assert reviewers(harness) == [worker]
+    assert titles(runtime, worker)[-1] == "Follow up on your review of web#9"
+
+
+# Only when requested; Pull requests off; the day's cap and credits.
+
+
+async def test_only_requested_prs_are_reviewed_and_a_new_one_is_not(tmp_path):
+    """GitHub reviews alone, carried over: When your review is requested. A new PR nobody asked
+    the owner about gets nothing; drafts, bots' and the owner's own PRs are left out."""
+    harness, runtime = await world(tmp_path, **REQUESTED)
+    pulls = [
+        pull(9), pull(10), pull(11, author="dependabot[bot]"), pull(12, author="me"),
+        pull(13, draft=True),
+    ]  # fmt: skip
+    fake_github(harness, requested=(9, 11, 12), pulls=pulls)
+    harness.gh_replies["search prs"] = json.dumps([
+        asked(9), asked(11, "dependabot[bot]"), asked(12, "me"), asked(13, draft=True),
+    ])  # fmt: skip
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    assert router_asked(harness) == []
+    assert len(reviewers(harness)) == 1
+    for number in (10, 11, 12, 13):
+        assert reviewers(harness, f"github:{REPO}#{number}") == [], number
+
+
+async def test_with_pull_requests_off_a_requested_review_starts_nothing(tmp_path):
+    """Before: the review request went to the Router with Pull requests off too."""
+    harness, runtime = await world(tmp_path, **REQUESTED, proactive=False)
+    await runtime.github.poll_once()
+    await runtime.shepherd.tick()
+    await settle(runtime)
+    await router_as_told(runtime, harness)
+    assert router_asked(harness) == [] and reviewers(harness) == []
+    old = harness.store.settings()
+    assert (old.pr_review_repos, old.pr_review_scope) == ([REPO], "requested"), "kept"
+    new = old.model_copy(update={"proactive": True})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    await prwork.scan(runtime.shepherd, force=True)
+    await settle(runtime)
+    assert len(reviewers(harness)) == 1, "on again: a request still open is reviewed"
+
+
+async def test_requested_reviews_count_toward_credits_but_not_ten_a_day(tmp_path):
+    harness, runtime = await world(tmp_path, **BOTH)
+    shepherd, store, day = runtime.shepherd, harness.store, time.strftime("%Y-%m-%d")
+    fake_github(harness, requested=(9,), pulls=[pull(9), pull(10)])
+    store.set(f"prreviews:{day}", "10")  # Ten reviews of new PRs started today.
+    shepherd.day_credits = 5  # And no room left in the day's credits.
+    await prwork.reviews(shepherd)
+    await settle(runtime)
+    assert reviewers(harness) == [] and reviewers(harness, f"github:{REPO}#10") == []
+    waiting = shepherd.snapshot()["reviews"]
+    assert waiting["waiting"] == 2 and "credits" in waiting["state"], waiting
+    shepherd.day_credits = 100
+    await prwork.reviews(shepherd)
+    await settle(runtime)
+    assert len(reviewers(harness)) == 1, "requested: not held back by ten a day"
+    assert reviewers(harness, f"github:{REPO}#10") == [], "a new PR: held back by it"
+    assert store.get(f"prreviews:{day}") == "10", "a requested review isn't counted"
+    state = shepherd.snapshot()["reviews"]
+    assert state["waiting"] == 1 and "today's 10 reviews" in state["state"], state
+
+
+async def test_why_reviews_cant_be_looked_for_is_said(tmp_path):
+    harness, runtime = await world(tmp_path, **REQUESTED)
+    harness.gh_replies["search prs"] = RuntimeError("HTTP 502: Bad Gateway")
+    await prwork.reviews(runtime.shepherd)
+    state = runtime.shepherd.snapshot()["reviews"]
+    assert state["problem"] == "Couldn't check review requests in acme: HTTP 502: Bad Gateway"
+    harness.gh_replies["auth status --json hosts"] = json.dumps({"hosts": {}})
+    runtime.github.accounts_cache = (float("-inf"), [])
+    await prwork.reviews(runtime.shepherd)
+    state = runtime.shepherd.snapshot()["reviews"]
+    signed_out = "GitHub isn't signed in here: run gh auth login to have PRs reviewed."
+    assert state["problem"] == signed_out

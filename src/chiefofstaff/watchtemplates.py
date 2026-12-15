@@ -168,9 +168,10 @@ def scans(watch: Watch) -> bool:
 
 
 def known_repos(store: Store, limit: int = 3) -> list[str]:
-    """The owner's repositories as Chief of Staff knows them: those GitHub reviews watches,
-    then those of the PRs its workers made or followed, the most recent first."""
-    found = list(store.settings().github_repos)
+    """The owner's repositories as Chief of Staff knows them: those whose PRs it reviews
+    (Settings → Pull requests), then those of the PRs its workers made or followed, the most
+    recent first."""
+    found = list(store.settings().pr_review_repos)
     rows = store.all(
         "SELECT key AS thread, created_at AS at FROM triggers WHERE source='github' "
         "UNION ALL SELECT thread, strftime('%Y-%m-%dT%H:%M:%S', touched, 'unixepoch') AS at "

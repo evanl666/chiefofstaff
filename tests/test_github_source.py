@@ -435,34 +435,27 @@ async def test_gh_missing_from_this_computer_lets_no_pr_go(tmp_path):
     assert host.subscriptions, "gh missing here is not a PR that is gone"
 
 
-async def test_a_re_requested_review_goes_to_the_follower(tmp_path):
+async def test_review_requests_are_not_the_polls_news_for_a_follower(tmp_path):
+    """Before 0.1.74 the poll searched review requests and told the PR's follower "New commits
+    on … (head …); the owner's review is requested again." when neither was true. Review
+    requests are Pull requests' to read now (prwork.reviews): the poll reads followed PRs only."""
     store = Store(tmp_path / "data")
-    store.save_settings(Settings(github_enabled=True, github_repos=["acme/app"]))
+    store.save_settings(Settings(pr_review_repos=["acme/app"], pr_review_scope="requested"))
     state = {"state": "open", "merged": False, "comments": []}
     host = Host(store)
     gh = fake_gh(state)
+    searched = []
 
     async def with_search(*arguments, payload=None):
         if arguments[0] == "search":
-            return json.dumps(
-                [
-                    {
-                        "number": 7,
-                        "title": "Fix",
-                        "repository": {"nameWithOwner": "acme/app"},
-                        "url": "u",
-                        "author": {"login": "bob"},
-                        "isDraft": False,
-                    }
-                ]
-            )
+            searched.append(arguments)
+            return "[]"
         return await gh(*arguments, payload=payload)
 
     source = GitHubSource(store, host, gh_command=with_search)
     await source.poll_once()
-    _first_thread, first_keys, first_text = host.deliveries[0]
-    assert first_keys == ["github:acme/app#7@abc1234"]
-    assert "review is requested again" in first_text
+    assert not searched
+    assert not [text for _, _, text in host.deliveries if "requested again" in text]
 
 
 async def test_a_pr_cited_after_it_finished_is_just_unfollowed(tmp_path):
@@ -573,21 +566,31 @@ async def test_each_repository_is_reached_with_the_account_that_can_see_it(tmp_p
 
 
 async def test_review_requests_are_searched_as_each_owners_account(tmp_path):
+    """One search per owner, as the account that sees its repositories, ten at most a search;
+    one failing says so and stops no other."""
     store = Store(tmp_path / "data")
-    store.save_settings(
-        Settings(github_enabled=True, github_repos=["acme/app", "corp/svc", "corp/web"])
-    )
+    corp = [f"corp/r{n}" for n in range(12)]
     searches = []
+    rows = {
+        "acme": [{"number": 1, "repository": {"nameWithOwner": "acme/app"}},
+                 {"number": 2, "repository": {"nameWithOwner": "acme/other"}}],
+    }  # fmt: skip
 
     async def gh(*arguments, payload=None, token=""):
         if arguments[0] == "search":
-            searches.append([a for a in arguments if a.startswith("--repo=")])
+            repos = [a.removeprefix("--repo=") for a in arguments if a.startswith("--repo=")]
+            searches.append(repos)
+            if repos[0].startswith("other/"):
+                raise RuntimeError("HTTP 502: Bad Gateway")
+            return json.dumps(rows.get(repos[0].split("/")[0], []))
         return "[]"
 
-    await GitHubSource(store, Host(store), gh_command=gh).poll_review_requests(
-        store.settings(), set()
+    found, errors = await GitHubSource(store, Host(store), gh_command=gh).review_requests(
+        ["acme/app", *corp, "other/lib"]
     )
-    assert searches == [["--repo=acme/app"], ["--repo=corp/svc", "--repo=corp/web"]]
+    assert searches == [["acme/app"], corp[:10], corp[10:], ["other/lib"]]
+    assert [row["number"] for row in found] == [1], "only the chosen repositories'"
+    assert errors == ["Couldn't check review requests in other: HTTP 502: Bad Gateway"]
 
 
 def test_workers_learn_which_github_accounts_they_can_use():
@@ -787,30 +790,6 @@ async def test_a_new_review_on_a_busy_pr_is_seen(tmp_path):
     await GitHubSource(store, host, gh_command=busy).poll_once()
     [(_, keys, text)] = host.deliveries
     assert "github:review:500" in keys and "carol approved: Ship it" in text
-
-
-async def test_a_failing_review_request_search_does_not_stop_followed_prs(tmp_path):
-    store = Store(tmp_path / "data")
-    store.save_settings(Settings(github_enabled=True, github_repos=["acme/app", "other/lib"]))
-    state = {
-        "state": "open",
-        "merged": False,
-        "comments": [{"id": 12, "user": {"login": "bob"}, "body": "Nit", "html_url": "u12"}],
-    }
-    pulls = fake_gh(state)
-
-    async def gh(*arguments, payload=None):
-        if arguments[0] == "search":
-            if "--repo=other/lib" in arguments:
-                raise RuntimeError("HTTP 403: SAML enforcement")
-            return "[]"
-        return await pulls(*arguments, payload=payload)
-
-    host = Host(store)
-    source = GitHubSource(store, host, gh_command=gh)
-    await source.poll_once()
-    assert [thread for thread, _, _ in host.deliveries] == [THREAD]
-    assert source.status["connected"] and "other" in source.status["error"]
 
 
 async def test_the_owners_own_comments_on_a_followed_pr_are_not_news(tmp_path):

@@ -670,7 +670,7 @@ async def test_a_closed_pr_is_not_taken_and_the_router_hears_why(world):
 async def test_the_owners_other_prs_are_found_and_one_handed_to_a_worker(world):
     from chiefofstaff import discovery
 
-    runtime = await world.start(worker=False, proactive_my_prs=True, github_repos=[REPO])
+    runtime = await world.start(worker=False, proactive_my_prs=True, pr_review_repos=[REPO])
     world.github.mine = [
         {
             "repository": {"nameWithOwner": REPO},
@@ -702,7 +702,7 @@ async def test_the_owners_other_prs_are_found_and_one_handed_to_a_worker(world):
 async def test_a_fork_or_draft_is_listed_with_why_not(world):
     from chiefofstaff import discovery
 
-    runtime = await world.start(worker=False, proactive_my_prs=True, github_repos=[REPO])
+    runtime = await world.start(worker=False, proactive_my_prs=True, pr_review_repos=[REPO])
     world.github.draft = True
     world.github.mine = [
         {"repository": {"nameWithOwner": REPO}, "number": 12, "title": "WIP",
@@ -1401,7 +1401,7 @@ async def test_what_discovery_says_of_each_pr(world, found):
     from chiefofstaff import discovery
 
     repos = ["acme/other"] if found == "out of scope" else [REPO]
-    runtime = await world.start(worker=False, proactive_my_prs=True, github_repos=repos)
+    runtime = await world.start(worker=False, proactive_my_prs=True, pr_review_repos=repos)
     world.github.mine = MINE
     run("git", "remote", "set-url", "origin", "https://github.com/acme/elsewhere.git",
         cwd=world.clone)  # fmt: skip
@@ -1440,7 +1440,7 @@ async def test_what_discovery_says_of_each_pr(world, found):
 async def test_a_found_pr_is_read_again_only_after_a_while(world):
     from chiefofstaff import discovery
 
-    runtime = await world.start(worker=False, proactive_my_prs=True, github_repos=[REPO])
+    runtime = await world.start(worker=False, proactive_my_prs=True, pr_review_repos=[REPO])
     world.github.mine = MINE
     first = await discovery.discover(runtime.shepherd, force=True)
     calls = len(world.github.calls)

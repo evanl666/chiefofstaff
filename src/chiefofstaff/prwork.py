@@ -5,16 +5,18 @@
   on changed since: GitHub marks them outdated), in one line under Prepared for you on Home, with
   *Draft follow-up* (a worker checks each comment against the new commits and drafts the owner's
   follow-up review) and *Dismiss* (until the next commits). Read on GitHub: no credits.
-- **Reviews of others' PRs** in the repositories the owner chose: each PR someone else opens there,
-  and each one with new commits since it was last reviewed (once a day at most), gets a worker that
-  drafts the owner's review.
+- **Reviews of others' PRs** in the repositories the owner chose (one list since 0.1.74, which
+  took in Connections → GitHub reviews): each PR where their review is requested, or with Every
+  new PR also each PR someone else opens there and each one with new commits since it was last
+  reviewed (once a day at most), gets a worker that drafts the owner's review. One worker for
+  each PR, whichever way it is found: the one on it gets the next look (consider).
 - **The owner's own other PRs** that need something (discovery.py) go to a worker that fixes them,
   at most OWN_A_DAY a day; the rest keep their row, with *Fix it*.
 
 And the one decision for what is published on a PR (pr_mode, publication): on the owner's own PRs,
 changes (a fix, an edit of the PR) and replies follow *Changes and replies on your PRs*; reviews of
-others' PRs (in the chosen repositories, or a follow-up the owner asked for) follow *Also review
-others' PRs in*. Each waits for their OK on one card (Confirm first), or goes out by itself
+others' PRs (in the chosen repositories, or a follow-up the owner asked for) follow *Review others'
+PRs in*. Each waits for their OK on one card (Confirm first), or goes out by itself
 (Automatic). An approval and a merge always wait for them. Work started on its own spends within
 the day's cap it shares with fixes (Shepherd.budget_left), said in Usage."""
 
@@ -38,13 +40,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How often PRs the owner reviewed, and the repositories they chose, are read.
+# How often PRs the owner reviewed, and the repositories they chose, are read; and the PRs where
+# their review is requested there (as GitHub reviews read them, before 0.1.74).
 SCAN_SECONDS = 900
+REQUESTS_SECONDS = 120
 # At most this many PRs read in a scan.
 MOST_READ = 25
 # Follow-up rows on Home.
 FOLLOWUPS_SHOWN = 3
-# Reviews of others' PRs started on its own a day, and a PR reviewed again at most once a day.
+# Reviews of others' PRs started on its own a day (review requests aside: those only spend
+# within the day's cap), and a PR reviewed again at most once a day (but at a new request).
 REVIEWS_A_DAY = 10
 REVIEW_AGAIN_SECONDS = 86400
 # The owner's own PRs handed to a worker on its own a day.
@@ -60,6 +65,11 @@ BOTS = re.compile(r"\[bot\]$|^(?:dependabot|renovate)\b", re.IGNORECASE)
 # Each review worker's task (kv `prtask:<task id>`): what it is about, whether it started on its
 # own (its spend then counts against the day's cap).
 TASK_PREFIX = "prtask:"
+# What the last reads of reviews could not do, and what waits for room (for Settings).
+REVIEWS_STATE = "prwork:reviews"
+WHY_NEW = "A pull request for you (Settings → Pull requests)"
+# A task's statuses while its worker is at it (or it waits its turn).
+AT_WORK = frozenset({"queued", "running", "waiting"})
 
 
 Mode = Literal["confirm", "automatic"]
@@ -76,8 +86,8 @@ def pr_mode(settings: Settings, what: str, *, own: bool, chosen: bool = False) -
     workers open PRs as them); never inferred from follows or claims. `chosen`: someone else's
     PR in a repository the owner chose for reviews, or one whose follow-up they asked for.
     Automatic only while Pull requests is on and not paused: changes and replies on their own
-    PRs as *Changes and replies on your PRs* says, reviews of chosen PRs as *Also review others'
-    PRs in* says. An approval and a merge always wait for the owner, as does anything else."""
+    PRs as *Changes and replies on your PRs* says, reviews of chosen PRs as *Review others' PRs
+    in* says. An approval and a merge always wait for the owner, as does anything else."""
     if what not in WHAT:
         raise ValueError(f"Not a kind of PR work: {what}")
     if not settings.proactive or settings.paused:
@@ -228,15 +238,20 @@ def followup_of(details: dict, mine: set[str], mark: dict) -> tuple[dict | None,
 
 
 async def scan(shepherd: Shepherd, force: bool = False):
-    """Follow-ups and reviews of others' PRs, every SCAN_SECONDS while Pull requests is on."""
+    """Follow-ups and reviews of others' PRs while Pull requests is on: review requests every
+    REQUESTS_SECONDS (as GitHub reviews read them before 0.1.74), the rest every SCAN_SECONDS."""
     store = shepherd.store
-    if not force and time.time() - float(store.get("prwork:read") or 0) < SCAN_SECONDS:
+    moment = time.time()
+    full = force or moment - float(store.get("prwork:read") or 0) >= SCAN_SECONDS
+    if not full and moment - float(store.get("prwork:requests") or 0) < REQUESTS_SECONDS:
         return
-    store.set("prwork:read", str(time.time()))
+    store.set("prwork:requests", str(moment))
+    if full:
+        store.set("prwork:read", str(moment))
+        with suppress(Exception):
+            await followups(shepherd)
     with suppress(Exception):
-        await followups(shepherd)
-    with suppress(Exception):
-        await reviews(shepherd)
+        await reviews(shepherd, listing=full)
 
 
 async def followups(shepherd: Shepherd):
@@ -320,10 +335,23 @@ async def draft_followup(shepherd: Shepherd, target: str) -> dict:
         "an assistant, a tool or Chief of Staff. Change no file. Report done in one line."
         + (f"\nComments GitHub doesn't show as addressed yet:\n{comments}" if comments else "")
     )
-    task = await start_worker(
-        shepherd, row["target"], f"Follow up on your review of {row['label']}", instructions,
-        kind="followup", itself=False,
-    )  # fmt: skip
+    title = f"Follow up on your review of {row['label']}"
+    async with shepherd.review_lock:
+        # One PR, one worker: the one on it gets the follow-up, as a task of its own.
+        if holder := review_holder(shepherd, row["target"]):
+            if open_task(shepherd, holder):
+                name = shepherd.runtime.display_title(shepherd.store.session(holder))
+                raise ValueError(
+                    f"“{name}” is still at work on {row['label']}: Draft follow-up once it reports."
+                )
+            task = await give_task(
+                shepherd, holder, row["target"], title, instructions, kind="followup",
+                itself=False,
+            )  # fmt: skip
+        else:
+            task = await start_worker(
+                shepherd, row["target"], title, instructions, kind="followup", itself=False
+            )
     key = f"prfollow:{target}"
     mark = json.loads(shepherd.store.get(key) or "{}")
     shepherd.store.set(key, json.dumps({**mark, "drafted": row["head"], "task": task["id"]}))
@@ -344,16 +372,40 @@ async def start_worker(
     project = await local_project(shepherd, repo)
     params = SpawnWorker(
         title=title[:80], instructions=instructions, project=project, isolate=bool(project),
-        why_new="A pull request for you (Settings → Pull requests)",
+        why_new=WHY_NEW,
     )  # fmt: skip
     router = shepherd.runtime.router_id()
     started = await shepherd.runtime.toolset.t_spawn_worker(params, router)
     task = shepherd.runtime.tasks.get(started["task_id"])
+    mark_task(shepherd, task["id"], target, kind, itself)
+    return task
+
+
+async def give_task(
+    shepherd: Shepherd, holder: str, target: str, title: str, instructions: str, *, kind: str,
+    itself: bool,
+) -> dict:  # fmt: skip
+    """A new task on the PR for the worker on it (one PR, one worker), never a second worker
+    for it (same_worker: a busy one would be forked); marked as start_worker marks its own."""
+    from .tools import MessageSessionForks
+
+    params = MessageSessionForks.model_validate({
+        "session_id": holder, "text": instructions, "task": "new", "title": title[:80],
+        "why_new": WHY_NEW, "same_worker": True,
+    })  # fmt: skip
+    said = await shepherd.runtime.toolset.t_message_session(params, shepherd.runtime.router_id())
+    if not (found := re.search(r"\(task (t[0-9a-z]+)\)", str(said))):
+        raise RuntimeError(f"{target} not given to its worker: {said}")
+    task = shepherd.runtime.tasks.get(found.group(1))
+    mark_task(shepherd, task["id"], target, kind, itself)
+    return task
+
+
+def mark_task(shepherd: Shepherd, task_id: str, target: str, kind: str, itself: bool):
     shepherd.store.set(
-        f"{TASK_PREFIX}{task['id']}",
+        f"{TASK_PREFIX}{task_id}",
         json.dumps({"target": target, "kind": kind, "itself": itself, "at": time.time()}),
     )
-    return task
 
 
 def task_mark(store: Any, task_id: str) -> dict:
@@ -364,18 +416,76 @@ def task_mark(store: Any, task_id: str) -> dict:
         return {}
 
 
-async def reviews(shepherd: Shepherd):
-    """Others' PRs in the repositories the owner chose: a worker drafts the owner's review of each
-    one opened since the repository was added, and of each one with new commits since it was
-    last reviewed (or since it was first seen), once a day at most each; within REVIEWS_A_DAY a
-    day and the day's cap."""
+async def reviews(shepherd: Shepherd, listing: bool = True):
+    """Others' PRs in the repositories the owner chose (Settings → General → Pull requests), each
+    to one worker (consider): those where the owner's review is requested; with Every new PR,
+    also each one opened since the repository was added and each with new commits since its
+    review (`listing`: their open PRs read too, every SCAN_SECONDS). Review requests first, and
+    never held back by REVIEWS_A_DAY: only by the day's credits. What could not be read, and
+    what waits for room, is kept for Settings (reviews_state)."""
     store, github = shepherd.store, shepherd.runtime.github
     settings = store.settings()
     repos = settings.pr_review_repos
     if not repos:
+        store.delete(REVIEWS_STATE)
         return
     mine = await github.logins()
-    due: list[tuple[str, dict]] = []
+    found: dict[str, tuple[dict, str]] = {}
+    rows, problems = await github.review_requests(repos)
+    for row in rows:
+        repo = ((row.get("repository") or {}).get("nameWithOwner") or "").lower()
+        author = ((row.get("author") or {}).get("login") or "").lower()
+        if row.get("isDraft") or not author or author in mine or BOTS.search(author):
+            continue
+        target = threads.normalize(f"github:{repo}#{int(row['number'])}")
+        seen = row.get("updatedAt") or ""
+        mark = ledger(store, target)
+        if seen and mark.get("seen") == seen and mark.get("task"):
+            continue  # Nothing new on it since it went to its worker.
+        try:
+            pull = await github.pull(repo, int(row["number"]))
+        except Exception:
+            logger.info("Could not read %s, whose review is requested.", target, exc_info=True)
+            continue
+        if pull.get("state") != "open" or pull.get("draft"):
+            continue
+        head = (pull.get("head") or {}).get("sha") or ""
+        found[target] = ({**pull, "author": author, "head_sha": head, "seen": seen}, "requested")
+    listed: list[str] = []
+    if settings.pr_review_scope == "every" and listing:
+        listed = await every_new(shepherd, repos, mine, found)
+    state = json.loads(store.get(REVIEWS_STATE) or "{}")
+    waiting = {"requested": [], "listed": []}
+    day = time.strftime("%Y-%m-%d")
+    counted = json.loads(store.get(f"prreviews:{day}") or "0")
+    async with shepherd.review_lock:
+        for target, (pr, why) in sorted(found.items(), key=lambda item: item[1][1] != "requested"):
+            try:
+                outcome = await consider(shepherd, target, pr, why, counted)
+            except Exception:
+                logger.info("Could not start a review of %s.", target, exc_info=True)
+                continue
+            if outcome in {"cap", "credits"}:
+                waiting["requested" if why == "requested" else "listed"].append(outcome)
+            elif outcome == "started" and why != "requested":
+                counted += 1
+                store.set(f"prreviews:{day}", json.dumps(counted))
+    state["requested"] = {"waiting": waiting["requested"], "problems": problems}
+    if settings.pr_review_scope != "every":
+        state.pop("listed", None)
+    elif listing:
+        state["listed"] = {"waiting": waiting["listed"], "problems": listed}
+    state["signed_in"] = bool(mine)
+    store.set(REVIEWS_STATE, json.dumps(state))
+    shepherd.publish()
+
+
+async def every_new(shepherd: Shepherd, repos: list[str], mine: set[str], found: dict) -> list[str]:
+    """Every new PR: each one opened since the repository was added, and each with new commits
+    since its review (once a day at most), into `found` (one whose review is requested is there
+    already); what could not be read, said."""
+    store, github = shepherd.store, shepherd.runtime.github
+    problems = []
     for repo in repos:
         first = not store.get(f"prwatch:{repo}")
         if first:
@@ -384,8 +494,9 @@ async def reviews(shepherd: Shepherd):
             listed = json.loads(
                 await github.gh("api", f"repos/{repo}/pulls?state=open&per_page=30") or "[]"
             )
-        except Exception:
+        except Exception as exc:
             logger.info("Could not list %s's open PRs.", repo, exc_info=True)
+            problems.append(unread(repo, exc))
             continue
         since = store.get(f"prwatch:{repo}") or ""
         for pr in listed:
@@ -393,37 +504,137 @@ async def reviews(shepherd: Shepherd):
             if not author or author in mine or BOTS.search(author) or pr.get("draft"):
                 continue
             target = threads.normalize(f"github:{repo}#{int(pr['number'])}")
+            if target in found:
+                continue
             head = (pr.get("head") or {}).get("sha") or ""
-            key = f"prreviewed:{target}"
-            mark = json.loads(store.get(key) or "{}")
+            mark = ledger(store, target)
             if not mark:
                 if first or (pr.get("created_at") or "") < since:
                     # There before the repository was added: reviewed once it changes.
-                    store.set(key, json.dumps({"head": head, "at": 0}))
+                    store.set(f"prreviewed:{target}", json.dumps({"head": head, "at": 0}))
                     continue
             elif mark.get("head") == head or (
                 time.time() - float(mark.get("at") or 0) < REVIEW_AGAIN_SECONDS
             ):
                 continue
-            due.append((target, {**pr, "author": author, "head_sha": head, "again": bool(mark)}))
-    day = time.strftime("%Y-%m-%d")
-    started = json.loads(store.get(f"prreviews:{day}") or "0")
-    for target, pr in due:
-        if started >= REVIEWS_A_DAY or shepherd.budget_left() < RESERVE:
-            break
-        try:
-            await start_review(shepherd, target, pr)
-        except Exception:
-            logger.info("Could not start a review of %s.", target, exc_info=True)
-            continue
-        started += 1
-        store.set(f"prreviews:{day}", json.dumps(started))
+            found[target] = (
+                {**pr, "author": author, "head_sha": head},
+                "commits" if mark else "new",
+            )
+    return problems
 
 
-async def start_review(shepherd: Shepherd, target: str, pr: dict) -> dict:
+def unread(repo: str, exc: Exception) -> str:
+    """Why a repository's PRs could not be listed, as Settings says it."""
+    from .sources.github import failure_kind
+
+    detail = " ".join(str(exc).removeprefix("GitHub request failed: ").split())[:200]
+    if failure_kind(detail) in {"not_found", "permission"}:
+        return (
+            f"Can't read {repo} with your GitHub accounts: sign in with one that can "
+            "(gh auth login)."
+        )
+    return f"Couldn't list {repo}'s PRs: {detail}"
+
+
+def ledger(store: Any, target: str) -> dict:
+    """What was done of a PR to review (kv `prreviewed:<target>`): the head its review was of
+    (`head`), when (`at`), its task and worker (`task`, `session`), why (`why`: requested, new,
+    commits) and how GitHub's search last had it (`seen`). {} for one never seen."""
+    try:
+        found = json.loads(store.get(f"prreviewed:{target}") or "{}")
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def review_holder(shepherd: Shepherd, target: str, mark: dict | None = None) -> str:
+    """The worker on another's PR, "" when none (one PR, one worker): the one its review went to,
+    while it is open; else one that follows it for a task of its (a review the owner asked the
+    Router for, from Slack say), which is then its worker."""
+    from .roles import WORKER
+
+    store = shepherd.store
+    mark = ledger(store, target) if mark is None else mark
+    session = mark.get("session") or ""
+    if session and (row := store.find_session(session)) and not row["closed_at"]:
+        return session
+    for follower in sorted(set(store.followers(target))):
+        row = store.find_session(follower)
+        if (
+            row
+            and row["role"] == WORKER
+            and not row["closed_at"]
+            and shepherd.runtime.thread_task(follower, target)
+        ):
+            return follower
+    return ""
+
+
+def open_task(shepherd: Shepherd, session_id: str) -> dict | None:
+    """A task of this worker's at work or waiting its turn (none: it is free for another)."""
+    for task in shepherd.runtime.tasks.for_session(session_id):
+        if task["status"] in AT_WORK:
+            return task
+    return None
+
+
+async def consider(shepherd: Shepherd, target: str, pr: dict, why: str, counted: int) -> str:
+    """Another's PR to review, to one worker (the caller holds shepherd.review_lock): left to the
+    worker on it while it is at it ("on it": what came since reaches it on the PR it follows);
+    nothing again for a head reviewed already ("reviewed"); held back by REVIEWS_A_DAY (but a
+    review request: "cap") or the day's credits ("credits"); else a new task for the worker on
+    it once it is free ("busy" till then), or a new worker ("started"). Its ledger says which,
+    and for which head. A worker the owner had review it (the Router's) is the one on it: its
+    task there counts as the review of the head it is first seen at."""
+    store = shepherd.store
+    key = f"prreviewed:{target}"
+    mark = ledger(store, target)
+    head = pr.get("head_sha") or ""
+    seen = pr.get("seen") or mark.get("seen") or ""
+    holder = review_holder(shepherd, target, mark)
+    current = shepherd.runtime.thread_task(holder, target) if holder else None
+    if current and mark.get("session") != holder:
+        mark = {**mark, "session": holder, "task": current["id"], "head": head,
+                "at": time.time(), "why": why}  # fmt: skip
+    if mark.get("seen") != seen and mark:
+        mark["seen"] = seen
+    if mark:
+        store.set(key, json.dumps(mark))
+    if current and current["status"] in AT_WORK:
+        return "on it"
+    if mark.get("task") and mark.get("head") == head:
+        return "reviewed"
+    if why != "requested" and counted >= REVIEWS_A_DAY:
+        return "cap"
+    if shepherd.budget_left() < RESERVE:
+        return "credits"
+    if holder and open_task(shepherd, holder):
+        return "busy"
+    again = bool(mark.get("task")) or why == "commits"
     repo, number = target.removeprefix("github:").rsplit("#", 1)
-    what = "has new commits since its last review" if pr.get("again") else "is new"
-    instructions = (
+    instructions = review_instructions(repo, number, pr, why, again)
+    title = f"Review {repo}#{number}" + (" again" if again else "")
+    if holder:
+        task = await give_task(
+            shepherd, holder, target, title, instructions, kind="review", itself=True
+        )
+    else:
+        task = await start_worker(shepherd, target, title, instructions, kind="review", itself=True)
+    store.set(key, json.dumps({
+        "head": head, "at": time.time(), "task": task["id"], "session": task["session_id"],
+        "why": why, "seen": seen,
+    }))  # fmt: skip
+    return "started"
+
+
+def review_instructions(repo: str, number: str, pr: dict, why: str, again: bool) -> str:
+    what = (
+        "has new commits since its last review" if again
+        else "asks for the owner's review" if why == "requested"
+        else "is new"
+    )  # fmt: skip
+    return (
         f"Review {repo}#{number} ({pr.get('html_url') or ''}) for the owner: a pull request by "
         f"{pr['author']} that {what}, in a repository the owner chose to have reviewed. Read what "
         "it changes (`gh pr view`, `gh pr diff`) and draft one review with draft_github_review "
@@ -433,14 +644,35 @@ async def start_review(shepherd: Shepherd, target: str, pr: dict) -> dict:
         "an approval). Write it as the owner would, in their voice: short and plain, no mention "
         "of an assistant, a tool or Chief of Staff. Change no file. Report done in one line."
     )
-    task = await start_worker(
-        shepherd, target, f"Review {repo}#{number}", instructions, kind="review", itself=True
-    )
-    shepherd.store.set(
-        f"prreviewed:{target}",
-        json.dumps({"head": pr.get("head_sha") or "", "at": time.time(), "task": task["id"]}),
-    )
-    return task
+
+
+def reviews_state(shepherd: Shepherd) -> dict:
+    """What Settings says under the review list ({} while nothing is to be said): `problem`, why
+    reviews can't be looked for (GitHub signed out, a repository it can't read, a search that
+    failed), and `state`, how many wait for room (`waiting`) and for what."""
+    found = json.loads(shepherd.store.get(REVIEWS_STATE) or "{}")
+    parts = [found.get("requested") or {}, found.get("listed") or {}]
+    problems = [problem for part in parts for problem in part.get("problems") or []]
+    held = [why for part in parts for why in part.get("waiting") or []]
+    if problems and not found.get("signed_in", True):
+        problem = "GitHub isn't signed in here: run gh auth login to have PRs reviewed."
+    elif problems:
+        problem = problems[0] + (f" (and {len(problems) - 1} more)" if len(problems) > 1 else "")
+    else:
+        problem = ""
+    count = len(held)
+    if not count:
+        state = ""
+    elif "credits" in held:
+        state = (
+            f"{count} wait{'s' if count == 1 else ''}: today's credits for Pull requests are used."
+        )
+    else:
+        state = (
+            f"{count} wait{'s' if count == 1 else ''} for tomorrow: today's {REVIEWS_A_DAY} "
+            "reviews are done."
+        )
+    return {"problem": problem, "waiting": count, "state": state} if problem or count else {}
 
 
 def prune(shepherd: Shepherd):

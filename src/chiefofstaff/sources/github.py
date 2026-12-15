@@ -1,4 +1,6 @@
-"""GitHub review requests on explicitly connected repositories, through the gh CLI."""
+"""GitHub through the gh CLI: the PRs tasks follow (their news to the workers that follow them),
+the review requests in the repositories chosen for reviews (read for prwork.py, Settings →
+General → Pull requests), and what Chief of Staff publishes."""
 
 import asyncio
 import functools
@@ -38,6 +40,8 @@ NOT_RUN_KEPT = 400
 SHOWN_AFTER = 3
 # How often followed PRs are read (a new follow wakes the loop sooner).
 POLL_SECONDS = 120
+# Repositories in one search of review requests (`gh search prs --repo=…`).
+SEARCH_REPOS = 10
 # After failed reads a PR is read again one poll later, then twice as long each time (four
 # times for no access: that seldom mends by itself), at most this long apart. GitHub's rate
 # limits reset within the hour too.
@@ -874,23 +878,21 @@ class GitHubSource:
             self.store.set(f"ghby:{key}", target["task_id"])
 
     async def poll_once(self):
+        """The PRs tasks follow, read. (Review requests are Pull requests' to read, since 0.1.74:
+        prwork.reviews, review_requests.)"""
         settings = self.store.settings()
-        self.status["enabled"] = settings.github_enabled
         if settings.paused:
             return
         followed = self.host.followed("github:")
+        self.status["enabled"] = bool(followed)
         self.forget_unfollowed({sub["thread"] for sub in followed})
-        if not (settings.github_enabled or followed):
+        if not followed:
             self.status.update(connected=False, error="")
             return
-        errors = []
-        if settings.github_enabled:
-            # Its failure (one owner's search, say) must not stop the followed PRs.
-            errors = await self.poll_review_requests(settings, {sub["thread"] for sub in followed})
         for sub in followed:
             # One inaccessible PR must not stop the others.
             await self.read_followed(sub["thread"], sub["since"])
-        self.status.update(connected=True, error="; ".join(errors)[:500], last_checked=now())
+        self.status.update(connected=True, error="", last_checked=now())
 
     async def read_followed(self, thread: str, since: float, at_once: bool = False) -> bool:
         """Read a followed PR, unless it is waiting out its backoff after failed reads
@@ -1049,64 +1051,40 @@ class GitHubSource:
             "detail": detail,
         }
 
-    async def poll_review_requests(self, settings, followed: set[str]) -> list[str]:
-        """Review requests in the owner's repositories become triggers. What failed, said (one
-        owner's search or one PR failing does not stop the others)."""
-        # One search per owner: each runs as the account that sees that owner's repositories
-        # (@me is that account).
+    async def review_requests(self, repos: list[str]) -> tuple[list[dict], list[str]]:
+        """The open PRs in these repositories where the owner's review is requested (`gh search
+        prs`, rows as it gives them), and what could not be read, said (one owner's search
+        failing does not stop the others'). One search per owner, as the account that sees that
+        owner's repositories (@me is that account), SEARCH_REPOS repositories at most each."""
         owners: dict[str, list[str]] = {}
-        for repo in settings.github_repos:
+        for repo in repos:
             owners.setdefault(repo.split("/")[0], []).append(repo)
-        requests = []
-        errors = []
-        for owner, repos in owners.items():
-            arguments = [
-                "search",
-                "prs",
-                "--review-requested=@me",
-                "--state=open",
-                "--limit=50",
-                "--json=number,title,repository,url,author,isDraft",
-                *(f"--repo={repo}" for repo in repos),
-            ]
-            try:
-                requests += json.loads(await self.gh(*arguments))
-            except Exception as exc:
-                logger.warning("Could not search review requests in %s: %s", owner, exc)
-                errors.append(f"Review requests in {owner}: {str(exc)[:200]}")
-        for request in requests:
-            repo = request["repository"]["nameWithOwner"].lower()
-            if repo not in settings.github_repos or request.get("isDraft"):
-                continue
-            try:
-                pull = await self.pull(repo, request["number"])
-            except Exception as exc:
-                logger.warning("Could not read %s#%s: %s", repo, request["number"], exc)
-                continue
-            if pull["state"] != "open":
-                continue
-            sha = pull["head"]["sha"]
-            key = f"github:{repo}#{request['number']}@{sha}"
-            if self.store.one("SELECT id FROM triggers WHERE key=?", (key,)):
-                continue
-            author = (request.get("author") or {}).get("login", "unknown")
-            thread = f"github:{repo}#{request['number']}"
-            if thread in followed and await self.host.on_thread(
-                "github",
-                thread,
-                [key],
-                f"New commits on {repo}#{request['number']} (head {sha[:12]}); the owner's "
-                "review is requested again.",
-            ):
-                continue  # Whoever follows the PR handles the re-review, not the Router.
-            await self.host.on_trigger(
-                "github",
-                [key],
-                f"Review requested from the owner on {repo}#{request['number']}: "
-                f"{request['title']}\nAuthor: {author}\nURL: {request['url']}\nHead: {sha[:12]}\n"
-                f"Thread key: github:{repo}#{request['number']}",
-            )
-        return errors
+        found: list[dict] = []
+        errors: list[str] = []
+        for owner, chosen in owners.items():
+            for start in range(0, len(chosen), SEARCH_REPOS):
+                arguments = [
+                    "search",
+                    "prs",
+                    "--review-requested=@me",
+                    "--state=open",
+                    "--limit=50",
+                    "--json=number,title,repository,url,author,isDraft,updatedAt",
+                    *(f"--repo={repo}" for repo in chosen[start : start + SEARCH_REPOS]),
+                ]
+                try:
+                    found += json.loads(await self.gh(*arguments) or "[]")
+                except Exception as exc:
+                    logger.warning("Could not search review requests in %s: %s", owner, exc)
+                    detail = " ".join(str(exc).removeprefix("GitHub request failed: ").split())
+                    errors.append(f"Couldn't check review requests in {owner}: {detail[:200]}")
+                    break
+        wanted = {repo.lower() for repo in repos}
+        return [
+            row
+            for row in found
+            if ((row.get("repository") or {}).get("nameWithOwner") or "").lower() in wanted
+        ], errors
 
     async def poll_pull(self, thread: str, since: float) -> bool:
         """New comments, reviews, CI results and the end of a followed PR go to its followers.
@@ -1904,7 +1882,7 @@ class GitHubSource:
     async def publish_review(self, target: dict, body: str) -> str:
         settings = self.store.settings()
         repo = target["repo"]
-        if target.get("via", "connected") == "connected" and repo not in settings.github_repos:
+        if target.get("via", "connected") == "connected" and repo not in settings.pr_review_repos:
             raise ValueError("This repository is no longer connected; nothing was published.")
         if target.get("in_reply_to"):
             return await self.publish_reply(target, body)
