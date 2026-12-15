@@ -944,7 +944,7 @@ notification. A card you decide keeps its place a moment, saying what came of it
 closes up; for half a second after a card came, moved or changed under a mouse that hasn't moved
 (not as you scroll), a click of it lands on nothing there, so a double-click decides one card and
 a card that just came in never takes a click meant for what was there (Enter and Space act at
-once).
+once). The rows of *Prepared for you* and *Tasks* hold off a click the same way.
 
 - **Decisions**: a choice that is yours (scope, a trade-off, a risky change such as a
   migration), with why it comes up, the options and what each means, and a recommendation; pick

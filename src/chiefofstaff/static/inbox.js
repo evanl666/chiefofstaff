@@ -290,10 +290,12 @@ function fill(node, items, editing, { count = items.length, words = undefined, h
 }
 function renderPanel() {
   const panel = $("#panel");
-  // Its tooltips are Home's own, gone as soon as anything in it changes.
+  // Its tooltips are Home's own, gone as soon as anything in it changes; a click of a mouse at
+  // rest a moment after what is under it changed lands on nothing (holdOff).
   if (!panel.dataset.watched) {
     panel.dataset.watched = "1";
     watchPanel(panel);
+    watchMouse(panel);
   }
   const editing = openForms();
   const items = needsYou();
@@ -303,7 +305,7 @@ function renderPanel() {
   if (!needs) {
     needs = fold("needs", "Needs you", { help: "What waits for you: results to accept, questions, drafts to approve, decisions, what failed or stopped", empty: "Nothing needs you." });
     needs.querySelector(":scope > .empty-hint").prepend(duck("idle"));
-    watchNeeds(needs);
+    new MutationObserver(leavingChanged).observe(needs, { subtree: true, attributes: true, attributeFilter: ["class"], attributeOldValue: true });
   }
   const needCount = needsCount();
   counted(needs, needCount);
@@ -393,55 +395,64 @@ function renderPanel() {
 }
 const FINISHED_PAGE = 30;
 // A card decided under Needs you keeps its place a moment, as tall, saying what came of it,
-// before the list closes up; and a moment after what is under a mouse that hasn't moved changed
-// (a card drawn there, moved or grown, its buttons drawn again), a click of that mouse lands on
-// nothing there (0.1.73 HC7-2: a double click decided the card that moved up under it too, as
-// each decided one left at once; HC8-2: a card that came in under the mouse took the click meant
-// for what was there). A card that stayed where it was on the screen takes its click at once
-// (HC8-1); the keyboard's Enter and Space act as before; a mouse moved to what it clicks, too.
+// before the list closes up; and anywhere on Home's panel (Needs you, Prepared for you, Teams,
+// Running, Monitoring, Recently finished, Artifacts), a moment after what is under a mouse that
+// hasn't moved changed (a card or row drawn there, moved or grown, its buttons drawn again), a
+// click of that mouse lands on nothing there (0.1.73 HC7-2: a double click decided the card
+// that moved up under it too, as each decided one left at once; HC8-2: a card that came in under
+// the mouse took the click meant for what was there). A card that stayed where it was on the
+// screen takes its click at once (HC8-1); the keyboard's Enter and Space act as before; a mouse
+// moved to what it clicks, too.
 const SETTLE_MS = 1500;
 const HOLD_OFF_MS = 500;
 const STILL_PX = 4;
-const CONTROL = "button, a, summary, input, select, label, [role=button], [role=menuitem]";
+// (A folded task row: a click on it shows it whole.)
+const CONTROL = "button, a, summary, input, select, label, [role=button], [role=menuitem], .card.task.row:not(.unfolded)";
 const pointer = { x: -1, y: -1 };
-// The panel's control under the mouse (null: none) and where it is on the screen, the panel's
-// scroll and height then; when the page last changed what is there, the mouse then at `x`, `y`.
-const under = { node: null, rect: null, scroll: 0, height: 0, at: 0, x: -1, y: -1 };
-function watchNeeds(needs) {
-  const panel = $("#panel");
-  const seen = (event) => {
+// The panel's control under the mouse (null: none), where it is on the screen and what the owner
+// sees of it, the panel's scroll and height then; when the page last changed what is there, the
+// mouse then at `x`, `y`.
+const under = { node: null, rect: null, seen: "", scroll: 0, height: 0, at: -Infinity, x: -1, y: -1 };
+function watchMouse(panel) {
+  const track = (event) => {
     Object.assign(pointer, { x: event.clientX, y: event.clientY });
     // (Moved from where the page changed under it: what it clicks now, even back there, it went to.)
-    if (!still(under, event)) under.at = 0;
-    look(false);
+    if (!still(under, event)) under.at = -Infinity;
+    look();
   };
-  document.addEventListener("pointermove", seen, true);
-  document.addEventListener("pointerdown", seen, true);
+  document.addEventListener("pointermove", track, true);
+  document.addEventListener("pointerdown", track, true);
   // (Scrolled by the owner: what is under the mouse moves as they move it.)
-  panel.addEventListener("scroll", () => look(false), true);
-  needs.addEventListener("click", holdOff, true);
-  new MutationObserver(leavingChanged).observe(needs, { subtree: true, attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+  panel.addEventListener("scroll", () => look(), true);
+  panel.addEventListener("click", holdOff, true);
   // Whatever is drawn or changed in the panel, as it is laid out then: a card scroll anchoring
   // holds in its place stays; one a list below that shrank scrolled down has moved.
-  new MutationObserver(() => look(true)).observe(panel, { subtree: true, childList: true, attributes: true, characterData: true });
+  new MutationObserver(look).observe(panel, { subtree: true, childList: true, attributes: true, characterData: true });
 }
-// The panel's control under the mouse now; `changed`: the page changed, not the mouse, so another
-// control there, or this one moved or resized, holds off a click of the mouse from there a moment.
-// Not when the panel scrolled and nothing in it grew or shrank: scrolled by the owner (or for
-// them, to what they asked for), what is there moved as they did. (Scroll anchoring, or a list
-// below that shrank, scrolls it as its height changes: compared as ever.)
+// The panel's control under the mouse now; `changed`: what the page changed (the observer's
+// records), not the mouse; so another control there, or this one moved or resized, holds off a
+// click of the mouse from there a moment. Not when the panel scrolled and nothing in it grew or
+// shrank, what is there now not changed itself: scrolled by the owner (or for them, to what they
+// asked for), what is there moved as they did. (Scroll anchoring, or a list below that shrank,
+// scrolls it as its height changes: compared as ever. A menu the page opened and scrolled into
+// sight is a change.) Nor one drawn again as it was, on the same card or row, in the same place
+// (a busy row's line, at each step).
 function look(changed) {
   const node = document.elementFromPoint(pointer.x, pointer.y)?.closest(`#panel :is(${CONTROL})`) || null;
   const rect = node?.getBoundingClientRect() || null;
+  const seen = node ? `${node.closest("[data-key]")?.dataset.key}\n${node.textContent}` : "";
   const { scrollTop, scrollHeight } = $("#panel");
-  const moved = node !== under.node || (rect && ["x", "y", "width", "height"].some((side) => Math.abs(rect[side] - under.rect[side]) > 1));
-  const scrolled = scrollTop !== under.scroll && scrollHeight === under.height;
+  const same = node === under.node || Boolean(node && under.node && !under.node.isConnected && seen === under.seen);
+  const moved = !same || (rect && ["x", "y", "width", "height"].some((side) => Math.abs(rect[side] - under.rect[side]) > 1));
+  const touched = node && changed?.some(({ target }) => target.contains(node) || node.contains(target));
+  const scrolled = scrollTop !== under.scroll && scrollHeight === under.height && !touched;
   if (changed && moved && !scrolled) Object.assign(under, { at: performance.now(), x: pointer.x, y: pointer.y });
-  Object.assign(under, { node, rect, scroll: scrollTop, height: scrollHeight });
+  Object.assign(under, { node, rect, seen, scroll: scrollTop, height: scrollHeight });
 }
 const still = (at, event) => Math.abs(event.clientX - at.x) <= STILL_PX && Math.abs(event.clientY - at.y) <= STILL_PX;
+// (Home's parts only: what a team's page shows in the panel is its own.)
 function holdOff(event) {
-  if (event.detail === 0 || !event.target.closest?.(CONTROL)) return; // (Enter and Space: as before.)
+  if (event.detail === 0 || !event.target.closest?.(CONTROL)?.closest("#needs, #prepared, #tasks")) return; // (Enter and Space: as before.)
   if (performance.now() - under.at < HOLD_OFF_MS && still(under, event)) {
     event.preventDefault();
     event.stopImmediatePropagation();

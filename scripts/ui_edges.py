@@ -5147,6 +5147,7 @@ async def round_qa7_life(runtime, browser, failures: list[str]):
     for _ in range(20):  # The newest first, a page at a time: it failed four days ago.
         if await aged.count() or not await more.count():
             break
+        await page.mouse.move(0, 0)  # (Moved to it: rows came where the last one was.)
         await more.click()
     await expect(aged.locator(".head .meta")).to_contain_text("Failed")
     await expect(needs.locator(".card.task", has_text="QA7 count the rows, aged")).to_have_count(0)
@@ -6445,6 +6446,8 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     assert checkout in team_ids
     for team_id in team_ids:
         wrap = done.filter(has=page.locator(f'.team2-row[data-team="{team_id}"]'))
+        # (Moved to it: the one before went from under the mouse, and this one moved up there.)
+        await page.mouse.move(0, 0)
         async with page.expect_response(f"{BASE}/api/teams/{team_id}/dismiss") as posted:
             await wrap.locator("button.dismiss").click()
         response = await posted.value
@@ -6883,7 +6886,8 @@ async def main():
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
                           round_needs_double_click, round_needs_new_card_under_pointer,
-                          round_needs_hold_off_what_moved, round_long_command_card,
+                          round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
+                          round_long_command_card,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS,
                           round_report_open_waits,
@@ -22376,6 +22380,452 @@ async def round_needs_hold_off_what_moved(runtime, browser, failures: list[str])
     )
 
 
+# What is at a point of the page, said in the log: its control's words, the key of what it is in.
+WHAT_IS_AT = """([x, y]) => {
+  const hit = document.elementFromPoint(x, y);
+  const control = hit?.closest("button, a, summary, [role=menuitem], .card.task.row");
+  const key = hit?.closest("[data-key]")?.dataset.key || "";
+  return [(control?.textContent || "").trim().slice(0, 40), key];
+}"""
+
+# What a click on the panel may have done beside what it posted: its menus open.
+MENUS_OPEN = "() => document.querySelectorAll('#panel .menu:not([hidden])').length"
+# A control (its foot) 14 px over the panel's, the panel scrolled; whether a menu's item is at a
+# point.
+AT_THE_FOOT = """(node) => {
+  const panel = document.querySelector("#panel");
+  const foot = panel.getBoundingClientRect().bottom - 14;
+  panel.scrollTop += node.getBoundingClientRect().bottom - foot;
+}"""
+MENU_ITEM_AT = "([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('[role=menuitem]'))"
+
+
+async def round_panel_new_item_under_pointer(runtime, browser, failures: list[str]):
+    """0.1.73 HC8-2 beyond Needs you: Prepared for you, Teams, Running, Monitoring, Recently
+    finished and Artifacts held off no click at all (e63dc10c held off Needs you's only), so an
+    item drawn under a mouse at rest took the click meant for what was there. The mouse resting
+    on an item's control, an item comes in above it, its own control where the mouse is
+    (Prepared's Fix it and its PR's link, Running's ⋯, Monitoring's Resume of a PR it keeps
+    moving, Recently finished's Retry, Artifacts' ✕), or a team finishes under it, its Dismiss
+    drawn there: a click 150 ms later does nothing; one 600 ms later acts. A deliberate click on
+    each acts at once, as does one on a busy Running row's Worker while its worker steps every
+    150 ms (its line drawn again the same, in the same place). A double click on Merge when
+    ready (Prepared for you's, in a kept PR's ⋯) sends it once, and nothing else; one on that
+    ⋯ at the panel's foot opens its menu, scrolled into sight, and its second click, on an item
+    the scroll brought under the mouse, does nothing. Fails on e63dc10c."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    runtime.states[router].owner_reply = False
+    workers: list[str] = []
+
+    def at(minutes: float) -> str:
+        return (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat()
+
+    async def finished(title: str) -> str:
+        worker = await fresh_started(runtime, title)
+        workers.append(worker)
+        task = runtime.tasks.current(worker)["id"]
+        await call_tool(runtime, "report", worker, task_id=task, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+        return title
+
+    async def busy(title: str) -> str:
+        worker = await fresh_started(runtime, title)
+        workers.append(worker)
+        runtime.update_session(worker, status="working", activity="Reading the bucket list")
+        return worker
+
+    # Real: a done team (its Dismiss), busy workers (Running). Patched as the page reads its
+    # state (patch_state): finished tasks made PRs it keeps moving (Monitoring), failed days ago
+    # (Recently finished), with documents (Artifacts); and Prepared for you's rows.
+    teams_scene.owner_request(runtime, "HC8: the release notes and the blog post, together")
+    notes, notes_task = await teams_scene.spawned(runtime, "HC8 release notes")
+    post, post_task = await teams_scene.spawned(runtime, "HC8 blog post", works_with=[notes_task])
+    workers += [notes, post]
+    for worker, task in ((notes, notes_task), (post, post_task)):
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    team = next(
+        team for team in runtime.snapshot()["teams"]
+        if any(notes_task in member["tasks"] for member in team["members"])
+    )  # fmt: skip
+    # A second team, its last part still open (its worker between turns): it finishes under the
+    # mouse.
+    teams_scene.owner_request(runtime, "HC8: the changelog and the upgrade note, together")
+    changes, changes_task = await teams_scene.spawned(runtime, "HC8 changelog")
+    upgrade, last_part = await teams_scene.spawned(
+        runtime, "HC8 upgrade note", works_with=[changes_task]
+    )
+    workers += [changes, upgrade]
+    await call_tool(runtime, "report", changes, status="done", summary="Done.")
+    await settle(runtime)
+    runtime.task_actions.accept(changes_task)
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    finishing = next(
+        team for team in runtime.snapshot()["teams"]
+        if any(changes_task in member["tasks"] for member in team["members"])
+    )  # fmt: skip
+    kept = [await finished(f"Ship the cache fix {n}") for n in (1, 2)]
+    failed = [await finished(f"Export the nightly rows {n}") for n in (1, 2)]
+    docs = [await finished(f"Write the cache notes {n}") for n in (1, 2)]
+    first_busy = await busy("Tidy the cold buckets")
+    patches: dict[str, dict] = {}
+
+    def keep(title: str, minutes: float, **more):
+        number = 300 + kept.index(title)
+        target, url = f"github:acme/app#{number}", f"https://github.com/acme/app/pull/{number}"
+        watch = {"key": target, "kind": "pr", "label": f"acme/app#{number}", "url": url,
+                 "waiting_for": "a review", "last_check": None, "next_check": None,
+                 "trigger": "", "changed_at": None}  # fmt: skip
+        shepherd = {"target": target, "label": f"app#{number}", "url": url, "keep": True,
+                    "merge_when_ready": False, "waits": True, "head": "abc1234",
+                    "accepted": "abc1234", "line": f"Waiting for a review of app#{number}",
+                    "action": {"kind": "resume", "label": "Resume"}, "journal": []}  # fmt: skip
+        shepherd.update(more)
+        patches[title] = {"updated_at": at(minutes), "monitoring": [watch], "shepherd": shepherd}
+
+    def fail(title: str, minutes: float):
+        patches[title] = {"status": "failed", "aged": True, "ended_at": at(minutes),
+                          "updated_at": at(minutes)}  # fmt: skip
+
+    def doc(title: str, minutes: float):
+        n = docs.index(title) + 1
+        patches[title] = {"deliverables": [{"kind": "doc", "title": f"HC8 cache notes {n}",
+                                            "url": f"https://docs.example.test/hc8/{n}",
+                                            "at": at(minutes)}]}  # fmt: skip
+
+    def found(n: int) -> dict:
+        return {"target": f"github:acme/web#{900 + n}", "label": f"web#{900 + n}",
+                "title": "Retry the flaky upload test", "what": "CI failing: 1 check",
+                "url": f"https://github.com/acme/web/pull/{900 + n}", "repo": "acme/web",
+                "number": 900 + n}  # fmt: skip
+
+    rows = [found(1)]
+    extra: dict = {"shepherd": {"on": True, "prepared": {"rows": rows, "all": rows,
+                                                         "followups": [], "read": 0}}}  # fmt: skip
+    keep(kept[0], 0)
+    fail(failed[0], 0)
+    doc(docs[0], 0)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    posts: list[str] = []
+    page.on(
+        "request",
+        lambda sent: (
+            posts.append(f"{sent.url.split('?')[0]} {sent.post_data or ''}")
+            if sent.method == "POST"
+            else None
+        ),
+    )
+    opened: list[str] = []
+    page.on("popup", lambda popup: opened.append(popup.url))
+
+    async def answered(route):
+        await route.fulfill(json={})
+
+    async def refused(route):
+        await route.fulfill(status=409, json={"detail": "Not retried here: a test."})
+
+    async def stub(route):
+        await route.fulfill(content_type="text/html", body="<title>A stand-in page</title>")
+
+    # (Nothing leaves this machine: GitHub's and the documents' pages are stand-ins here.)
+    await context.route("https://github.com/**", stub)
+    await context.route("https://docs.example.test/**", stub)
+    await page.route("**/api/shepherd/pr", answered)
+    await page.route("**/api/tasks/*/retry", refused)
+    await patch_state(page, patches, extra)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+
+    def sent(part: str) -> int:
+        return sum(part in line for line in posts)
+
+    async def center(locator) -> list[float]:
+        box = await locator.bounding_box()
+        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+    async def came_above(name, spot, arrive, effect, held: str = "") -> list[bool]:
+        """The mouse at rest at `spot` (on a control in place, moved there); `arrive()` draws
+        what comes there (back: a page expression, true once it is drawn); clicked 150 ms
+        after, then 600 ms after: whether each did anything (`effect`, as it stood before).
+        `held`: its list, which keeps its rows where they are for a mouse over it, in its own
+        order, as after a click in it."""
+        await page.mouse.move(*spot)
+        await page.wait_for_timeout(700)
+        before = await effect()
+        if held:
+            await page.dispatch_event(held, "click")
+        drawn = await arrive()
+        await page.wait_for_function(f"() => {drawn}", polling="raf", timeout=15000)
+        there = await page.evaluate(WHAT_IS_AT, spot)
+        await page.wait_for_timeout(100)
+        await page.mouse.click(*spot)
+        await page.wait_for_timeout(400)
+        took = [await effect() != before]
+        await page.wait_for_timeout(200)
+        await page.mouse.click(*spot)
+        for _ in range(60):
+            if await effect() != before:
+                break
+            await page.wait_for_timeout(50)
+        took.append(await effect() != before)
+        await page.keyboard.press("Escape")  # (A menu it opened, closed.)
+        await page.wait_for_timeout(600)
+        log(f"  {name}: under the resting mouse once it came: {there}; clicked: {took}")
+        return took
+
+    async def on(control) -> list[float]:
+        await control.scroll_into_view_if_needed()
+        return await center(control)
+
+    async def deliberate(control, effect) -> bool:
+        """A click on a control that has been there, the mouse moved to it: it acts at once."""
+        await page.mouse.move(5, 5)
+        if not await control.count():
+            return False  # (Gone: taken by a click before.)
+        before = await effect()
+        await control.click()
+        for _ in range(40):
+            if await effect() != before:
+                break
+            await page.wait_for_timeout(50)
+        acted = await effect() != before
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(300)
+        return acted
+
+    async def published() -> None:
+        runtime.publish_state()
+
+    outcomes: dict[str, list] = {}
+
+    # Prepared for you: Fix it, and its PR's link (Open on GitHub), of a row drawn above.
+    prepared = "#prepared .prepared-row[data-target='github:acme/web#{}']"
+    first_row = page.locator(prepared.format(901))
+    await expect(first_row).to_be_visible(timeout=15000)
+
+    async def arrives(n: int) -> str:
+        rows.insert(0, found(n))
+        await published()
+        return f"document.querySelector({json.dumps(prepared.format(900 + n))})"
+
+    async def fixing() -> int:
+        return sent("/api/shepherd/pr")
+
+    async def links() -> int:
+        return len(opened)
+
+    fix = first_row.get_by_role("button", name="Fix it", exact=True)
+    outcomes["Prepared for you: Fix it"] = await came_above(
+        "Fix it", await on(fix), lambda: arrives(2), fixing
+    )
+    link = first_row.locator("a.pr")
+    outcomes["Prepared for you: its PR's link"] = await came_above(
+        "its PR's link", await on(link), lambda: arrives(3), links
+    )
+    outcomes["Prepared for you: Fix it, deliberate"] = [await deliberate(fix, fixing)]
+
+    # Teams: a team that finishes under the resting mouse (its row kept where it is for the mouse
+    # over the list), its Dismiss drawn where the mouse is.
+    wrap = "#tasks-teams .team2-wrap:has(.team2-row[data-team='{}'])"
+    dismiss = page.locator(wrap.format(team["id"])).locator(".dismiss")
+    await expect(dismiss).to_be_visible(timeout=15000)
+    await expect(page.locator(wrap.format(finishing["id"]))).to_be_visible(timeout=15000)
+    # (Where its Dismiss will be: where the done one's is on its row.)
+    x, y = await on(dismiss)
+    done_at = (await page.locator(wrap.format(team["id"])).bounding_box())["y"]
+    spot = [x, (await page.locator(wrap.format(finishing["id"])).bounding_box())["y"] + y - done_at]
+
+    async def team_finishes() -> str:
+        runtime.tasks.move(last_part, "done", result="Done.")
+        runtime.task_actions.publish(runtime.tasks.get(last_part))
+        runtime.publish_state()
+        return f"document.querySelector({json.dumps(wrap.format(finishing['id']) + ' .dismiss')})"
+
+    async def dismissed() -> tuple[int, int]:
+        # (A click on its row opens the team: Home goes.)
+        return sent("/dismiss"), await page.locator(".home-item.selected").count()
+
+    outcomes["Teams: Dismiss"] = await came_above("Dismiss", spot, team_finishes, dismissed)
+    outcomes["Teams: Dismiss, deliberate"] = [await deliberate(dismiss, dismissed)]
+
+    # Running: the ⋯ of a busy worker's row, a newer one drawn above it.
+    running = "#tasks-running .card.task[data-session='{}']"
+    menu = page.locator(running.format(first_busy)).locator(".row-menu .more-button")
+    await expect(menu).to_be_visible(timeout=15000)
+
+    async def busy_arrives() -> str:
+        worker = await busy("Tidy the warm buckets")
+        return f"document.querySelector({json.dumps(running.format(worker))})"
+
+    async def menus() -> int:
+        return await page.evaluate(MENUS_OPEN)
+
+    outcomes["Running: ⋯"] = await came_above(
+        "⋯", await on(menu), busy_arrives, menus, held="#tasks-running > .items"
+    )
+    outcomes["Running: ⋯, deliberate"] = [await deliberate(menu, menus)]
+
+    # Monitoring: Resume on a PR it keeps moving, another drawn above it; then Merge when ready
+    # in its ⋯, double-clicked: sent once, and nothing else.
+    monitoring = "#tasks-monitoring .card.task:has(.head .title:text-is('{}'))"
+    resume = page.locator(monitoring.format(kept[0])).get_by_role("button", name="Resume")
+    await expect(resume).to_be_visible(timeout=15000)
+
+    async def kept_arrives() -> str:
+        keep(kept[1], 1)
+        await published()
+        return (
+            "[...document.querySelectorAll('#tasks-monitoring .card.task .head .title')]"
+            f".some((title) => title.textContent === {json.dumps(kept[1])})"
+        )
+
+    async def resumed() -> int:
+        return sent('"resume"')
+
+    outcomes["Monitoring: Resume"] = await came_above(
+        "Resume", await on(resume), kept_arrives, resumed, held="#tasks-monitoring > .items"
+    )
+    row = page.locator(monitoring.format(kept[0]))
+    await page.mouse.move(5, 5)
+    await row.locator(".row-menu .more-button").click()
+    merge = row.get_by_role("menuitem", name="Merge when ready")
+    await expect(merge).to_be_visible()
+    before = (len(posts), await page.evaluate(MENUS_OPEN))
+    unfolded = await page.locator("#panel .card.task.row.unfolded").count()
+    await page.mouse.dblclick(*await center(merge))
+    await page.wait_for_timeout(1500)
+    outcomes["Monitoring: Merge when ready, double-clicked"] = [
+        sent('"merge-when-ready"'),
+        len(posts) - before[0],
+        await page.evaluate(MENUS_OPEN),
+        await page.locator("#panel .card.task.row.unfolded").count() - unfolded,
+    ]
+    # (As GitHub has it then: merging when ready. Drawn again, its buttons are as new.)
+    keep(kept[0], 0, merge_when_ready=True)
+    await published()
+    await expect(row.locator(".row-menu .more-button")).to_be_enabled()
+    outcomes["Monitoring: Resume, deliberate"] = [await deliberate(resume, resumed)]
+
+    # Recently finished: Retry on a task that failed days ago, a later one drawn above it. (The
+    # newest there, as it has been since: the team's part finished meanwhile.)
+    fail(failed[0], 0.5)
+    await published()
+    first_recent = page.locator("#tasks-recent > .items > .card.task").first.locator(".head .title")
+    await expect(first_recent).to_have_text(failed[0], timeout=15000)
+    recent = "#tasks-recent .card.task:has(.head .title:text-is('{}'))"
+    retry = page.locator(recent.format(failed[0])).get_by_role("button", name="Retry", exact=True)
+    await expect(retry).to_be_visible(timeout=15000)
+
+    async def failed_arrives() -> str:
+        # (It was there already, lower down, as done: it comes in at the top, failed.)
+        fail(failed[1], 1)
+        await published()
+        return (
+            "document.querySelector('#tasks-recent > .items > .card.task.failed .head .title')"
+            f"?.textContent === {json.dumps(failed[1])}"
+        )
+
+    async def retried() -> int:
+        return sent("/retry")
+
+    outcomes["Recently finished: Retry"] = await came_above(
+        "Retry", await on(retry), failed_arrives, retried, held="#tasks-recent > .items"
+    )
+    outcomes["Recently finished: Retry, deliberate"] = [await deliberate(retry, retried)]
+
+    # Artifacts: ✕ on a document, a newer one drawn above it.
+    artifact = "#tasks-artifacts tr:has(a.a-name[href='https://docs.example.test/hc8/{}'])"
+    off = page.locator(artifact.format(1)).locator("button.a-hide")
+    await expect(off).to_be_visible(timeout=15000)
+
+    async def doc_arrives() -> str:
+        doc(docs[1], 1)
+        await published()
+        return f"document.querySelector({json.dumps(artifact.format(2))})"
+
+    async def hidden() -> int:
+        return sent("/api/artifacts/hide")
+
+    outcomes["Artifacts: ✕"] = await came_above("✕", await on(off), doc_arrives, hidden)
+    outcomes["Artifacts: ✕, deliberate"] = [await deliberate(off, hidden)]
+
+    # Monitoring: a kept PR's ⋯ at the panel's foot, double-clicked: its menu opens, scrolled into
+    # sight; the second click, on an item of it the scroll brought under the mouse, does nothing.
+    dots = row.locator(".row-menu .more-button")
+    await page.mouse.move(5, 5)
+    await dots.scroll_into_view_if_needed()
+    await dots.evaluate(AT_THE_FOOT)
+    spot = await center(dots)
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(700)
+    before = (len(posts), await page.evaluate(MENUS_OPEN))
+    await page.mouse.dblclick(*spot)
+    await page.wait_for_timeout(1000)
+    outcomes["Monitoring: ⋯ at the panel's foot, double-clicked"] = [
+        await page.evaluate(MENU_ITEM_AT, spot),
+        len(posts) - before[0],
+        await page.evaluate(MENUS_OPEN) - before[1],
+    ]
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(300)
+
+    # A busy Running row's Worker, the mouse resting on it as its worker steps every 150 ms:
+    # its line drawn again the same each time, in the same place; the click opens its chat.
+    ref = page.locator(running.format(first_busy)).locator(".row-line .worker-ref")
+    await ref.scroll_into_view_if_needed()
+    await page.mouse.move(*await center(ref))
+    for n in range(10):
+        runtime.update_session(first_busy, activity=f"Step {n}: reading the bucket list")
+        await page.wait_for_timeout(150)
+    await page.mouse.click(*await center(ref))
+    left_home = await page.locator(".home-item.selected").count() == 0
+    await page.wait_for_timeout(300)
+    outcomes["Running: Worker, its worker stepping"] = [
+        left_home or await page.locator(".home-item.selected").count() == 0
+    ]
+
+    await context.close()
+    for worker in workers:
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] in ("running", "queued", "waiting"):
+                runtime.tasks.move(task["id"], "cancelled")
+        await runtime.workers.close(worker)
+    runtime.publish_state()
+    taken = [False, True]
+    assert outcomes == {
+        "Prepared for you: Fix it": taken,
+        "Prepared for you: its PR's link": taken,
+        "Prepared for you: Fix it, deliberate": [True],
+        "Teams: Dismiss": taken,
+        "Teams: Dismiss, deliberate": [True],
+        "Running: ⋯": taken,
+        "Running: ⋯, deliberate": [True],
+        "Monitoring: Resume": taken,
+        "Monitoring: Merge when ready, double-clicked": [1, 1, 0, 0],
+        "Monitoring: ⋯ at the panel's foot, double-clicked": [True, 0, 1],
+        "Monitoring: Resume, deliberate": [True],
+        "Recently finished: Retry": taken,
+        "Recently finished: Retry, deliberate": [True],
+        "Artifacts: ✕": taken,
+        "Artifacts: ✕, deliberate": [True],
+        "Running: Worker, its worker stepping": [True],
+    }, outcomes
+    log(
+        "Prepared for you, Teams, Running, Monitoring, Recently finished, Artifacts: what comes "
+        "in under a resting mouse holds off its click a moment; a deliberate one acts at once"
+    )
+
+
 async def round_long_command_card(runtime, browser, failures: list[str]):
     """0.1.73 HC7-1: a long command's card cut it at 4,000 characters, with no way to see the
     rest, so what needed the OK could be past the cut (800 zero-width spaces before a `gh repo
@@ -24709,6 +25159,7 @@ async def round_full_storage_choices(runtime, browser, failures: list[str]):
         for part in ("tasks-recent", "tasks-teams", "external"):
             node = page.locator(f"#{part}")
             was = await node.get_attribute("open")
+            await page.mouse.move(0, 0)  # (Moved to it: the panel may have moved under the last.)
             await node.locator(":scope > summary").click()
             await page.wait_for_timeout(200)
             seen[f"{part} folded"] = await node.get_attribute("open") != was
@@ -26005,6 +26456,7 @@ async def round_fold_followed_result(runtime, browser, failures: list[str]):
     await mark(body)
     runtime.update_session(worker, activity="")
     seen["Show less, then drawn again"] = await drawn_again(body)
+    await page.mouse.move(0, 0)  # (Moved to it: the card shrank under the mouse.)
     await toggle.click()
     seen["Show more after that"] = await body.evaluate(TEXT_SHOWS)
     want = {
