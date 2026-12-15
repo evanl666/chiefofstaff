@@ -253,6 +253,10 @@
   part it replaces), and stays after a reload; a team that was done isn't done any more and comes
   back under *Teams*. The Router says when new work is more of a team's request; a new request
   of yours is its own team or task, as before, even one that waits on a part.
+- **A team's plan says *Then* only for a part that waits.** A part that only built on another's
+  work, as one that joins a team later often does, was listed under *Then* on the team's page, as
+  if it waited for the others. It now stands side by side with them; *Then* is for a part that
+  starts once others are done.
 
 ## 0.1.72 (2026-12-12)
 

@@ -27788,6 +27788,12 @@ async def round_team_grows(runtime, browser, failures: list[str]):
     await home.reload()
     await expect(parts).to_have_count(4, timeout=15000)
     await expect(count).to_have_text("0 of 4 done")
+    # Only the part that waits is "Then": the split one is side by side with the others.
+    stages = page.locator("#timeline .tp-stage")
+    await expect(stages).to_have_count(2)
+    await expect(stages.nth(1).locator(".tp-stage-label")).to_have_text("Then")
+    await expect(stages.nth(1).locator(".tp-part")).to_have_count(1)
+    await expect(stages.nth(1).locator(f'.tp-part[data-part="{tests_task}"]')).to_have_count(1)
     row = await team_row(home, team)
     await expect(row.locator(".segs i")).to_have_count(4, timeout=15000)
     await page.mouse.move(0, 0)
@@ -27806,7 +27812,8 @@ async def round_team_grows(runtime, browser, failures: list[str]):
     await wrap.locator("button.dismiss").click()
     await expect(wrap).to_have_count(0, timeout=10000)
     teams_scene.owner_request(runtime, "Also keep a year of invoices in an archive for that.")
-    await teams_scene.spawned(runtime, "Invoice archive: keep a year", part_of=done["pdf_task"])
+    await teams_scene.spawned(runtime, "Invoice archive: keep a year", part_of=done["pdf_task"],
+                              context_from=[done["pdf_task"]])  # fmt: skip
     runtime.states[router].turn_request = ""
     await expect(wrap).to_have_count(1, timeout=10000)
     await expect(wrap).not_to_have_class(re.compile(r"\bdone\b"))
@@ -27817,6 +27824,9 @@ async def round_team_grows(runtime, browser, failures: list[str]):
     await expect(home.locator("#timeline .tp-part")).to_have_count(3, timeout=15000)
     await expect(home.locator("#timeline .tp-plan .tp-h .count")).to_have_text("2 of 3 done")
     await expect(home.locator("#timeline .tp-plan-fold")).to_have_count(0)
+    # It builds on the PDF's work (context_from) and waits on nothing: side by side, not "Then"
+    # (live 0.1.73 run, T-2).
+    await expect(home.locator("#timeline .tp-stage-label")).to_have_text(["Side by side"])
     for context, _ in tabs:
         await context.close()
     log("Team page: a part started later for its work joins the team, live and after a reload")

@@ -403,14 +403,14 @@ opens Home with a short note):
 - **Since you looked**: what changed since you last had the page in sight (a question for you, a
   part done, a PR merged, a question or answer between parts once it holds a part up; never a
   note), each jumping to its part.
-- **The plan**: the parts in the order work moves (*Then, side by side*) on a rail, each with an
-  avatar, its state in plain words (at work, what the top of its timeline says), how long, what
-  it made, one action and **⋯** (*Tell it…*, *Open its chat*, *Stop*, *Follow up…*, *Cancel this
-  part…*). A part continued outside the team says *Continued in “…” outside this team*; one
-  waiting on such a task, *Waiting on “…” (outside this team)*. Click a part for its timeline:
-  what it does now, in Home's *Running* words (*Now: Run the cart tests · 3 min*, as its steps
-  go), then what it reported (progress, its question, its result) and what you answered or told
-  it, newest first, and when it started.
+- **The plan**: the parts in the order work moves on a rail (a part that waits on others comes
+  after them: *Then*, *Then, side by side*), each with an avatar, its state in plain words (at
+  work, what the top of its timeline says), how long, what it made, one action and **⋯** (*Tell
+  it…*, *Open its chat*, *Stop*, *Follow up…*, *Cancel this part…*). A part continued outside
+  the team says *Continued in “…” outside this team*; one waiting on such a task, *Waiting on “…”
+  (outside this team)*. Click a part for its timeline: what it does now, in Home's *Running*
+  words (*Now: Run the cart tests · 3 min*, as its steps go), then what it reported (progress,
+  its question, its result) and what you answered or told it, newest first, and when it started.
 - **So far**: what the team made, what was decided for this request (an older decision a part
   relies on is under *Also applies*, folded) and what to watch (a question holding a part up, a
   result that won't come, a change a part hasn't confirmed). From 1100 px wide it takes Home's

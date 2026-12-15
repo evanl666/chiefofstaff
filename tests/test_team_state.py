@@ -386,6 +386,21 @@ def test_the_plan_in_stages_and_its_rail():
     assert found["side"] == ["Side by side"]
 
 
+def test_only_a_part_that_waits_is_then():
+    """Live 0.1.73 run (L7, T-2): a part that joined later (part_of) built on another's work
+    (context_from) and waited on nothing, but the plan listed it under "Then", as if it waited
+    for the others. A part is in a later stage only for what it waits on (after): not for the
+    work it builds on, nor a part split off another, nor a helper that works with one."""
+    found = v4(
+        "const context = (from, to) => ({ kind: 'context', from, to, state: 'met' });\n"
+        "const t = team([member('a'), member('b'), member('c'), member('d'), member('e')],\n"
+        "  { edges: [context('a', 'c'), context('b', 'd'), after('a', 'e')] });\n"
+        "const st = ts.teamState(t, ctx({ a: done, b: run, c: run, d: run, e: next }));\n"
+        "return ts.stagesOf(t, st).map((s) => [s.label, s.parts.map((p) => p.id)]);"
+    )
+    assert found == [["Side by side", ["a", "b", "c", "d"]], ["Then", ["e"]]]
+
+
 def test_since_you_looked_is_what_changed_after_the_look_only():
     found = v4(
         "const looked = at(30);\n"

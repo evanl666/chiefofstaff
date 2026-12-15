@@ -362,12 +362,14 @@ export function partTime(part, now = Date.now()) {
 }
 
 // The plan's stages: a part's stage is how many parts it waits on, one after another (its
-// `after` and the work it builds on); stage 0 those that wait on none. "Then", "Then, side by
-// side" (several in a stage), "Side by side" (several first).
+// `after`); stage 0 those that wait on none: also one that only builds on another's work, a
+// part split off another, a helper (live 0.1.73 run: a part that joined later read "Then", as
+// if it waited). "Then", "Then, side by side" (several in a stage), "Side by side" (several
+// first).
 export function stagesOf(team, st) {
   const ids = new Set(st.parts.map((part) => part.id));
   const before = new Map(st.parts.map((part) => [part.id, []]));
-  for (const edge of team.edges || []) if (ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to) before.get(edge.to).push(edge.from);
+  for (const edge of team.edges || []) if (edge.kind === "after" && ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to) before.get(edge.to).push(edge.from);
   const depth = new Map();
   const deep = (id, seen = new Set()) => {
     if (depth.has(id)) return depth.get(id);
