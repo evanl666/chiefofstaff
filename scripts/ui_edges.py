@@ -9072,28 +9072,33 @@ PALETTE_HUES = """() => {
 
 
 async def round_share_from_report(runtime, browser, failures: list[str]):
-    """0.1.60 (owner report): a finished report in a chat shares its task's card, as the
-    card's own Share… does: a quiet Share… on each done report of a task in its worker's chat,
-    and on its line on Home; none on a progress report or a report of no task, none while its
-    task is not finished. From a report its card has a newer result than, the dialog says it
-    shares that report as it was filed, and does (0.1.74): never the newer result."""
+    """0.1.60 (owner report): a quiet Share… on each done report of a task in its worker's chat,
+    and on its line on Home; none on a progress report or a report of no task. From the report
+    that is its card's result, the card's own dialog. 0.1.74 (owner report "为什么这些reports都没有
+    share link"): a report keeps its Share… whatever its task does since (at work again, a newer
+    result, accepted long ago, gone), and shares itself as it was filed, the dialog says so:
+    never the task's newer state."""
     from share_world import (
-        SHARE_REPORT_SECOND,
+        SHARE_REPORT_FIRST,
         SHARE_REPORT_TITLE,
         FakeGitHub,
         share_report_seeded,
     )
 
+    from chiefofstaff import offline
+
     seeded = share_report_seeded(runtime)
+    task, router = seeded["task"], runtime.store.get("router_id")
     shots = SHOTS / "share-report"
     shots.mkdir(parents=True, exist_ok=True)
     fake = FakeGitHub()
     raw, runtime.github.raw = runtime.github.raw, fake
     stood_in = runtime.github.__dict__.pop("signed_in", None)
-    older = re.compile(
-        r"^This shares the report as it was filed \(.+\), not its task's newer result\.$"
+    as_filed = re.compile(
+        r"^This shares the report as it was filed \(\w{3} \d{1,2} \w{3}, \d\d:\d\d\)"
     )
-    note = ".share-as-filed"
+    at_work = re.compile(r"\. Its task is at work again; what it does now is not shared\.$")
+    newer = re.compile(r"\), not its task's newer result\.$")
     share = "Share…"
     try:
         context = await browser.new_context(viewport={"width": 1440, "height": 900})
@@ -9120,46 +9125,99 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
                 found = await report.locator(".head").evaluate(OVERFLOWS)
                 assert not found, (width, found)
         await page.set_viewport_size({"width": 1440, "height": 900})
-        # From the latest report: the card's own dialog, nothing more said.
+        # From the latest report, its card's result: the card's own dialog, nothing more said.
         dialog = page.locator("dialog.share-dialog")
         heading = dialog.get_by_role("heading", name=f"Share “{SHARE_REPORT_TITLE}”")
+        note = dialog.locator(".share-as-filed")
+        preview = dialog.locator(".share-preview")
         await latest.get_by_role("button", name=share).click()
         await expect(heading).to_be_visible()
-        await expect(dialog.locator(".share-preview")).to_contain_text("one streaming query")
-        await expect(dialog.locator(note)).to_have_count(0)
+        await expect(preview).to_contain_text("one streaming query")
+        await expect(note).to_have_count(0)
         await dialog.get_by_role("button", name="Cancel").click()
         await expect(dialog).to_have_count(0)
-        # From the earlier one (folded, Show more): that report as it was filed, said so.
+        # The owner follows it up (its task at work again): Share… stays on both reports and on
+        # its line on Home (owner report: it went, on every report of a task at work).
+        await expect(latest.locator(".head .chip")).to_have_text("Awaiting acceptance")
+        runtime.tasks.move(task, "running", progress="Streaming the refunds too.")
+        runtime.bus.publish("state")
+        # (The page has it at work: its reports' chips say Done again, not Awaiting acceptance.)
+        await expect(latest.locator(".head .chip")).to_have_text("Done")
+        for report in (first, latest):
+            await expect(report.locator(".head").get_by_role("button", name=share)).to_be_visible()
+        # The earlier one (folded, Show more): itself as it was filed, not the newer result.
         await expect(first.get_by_role("button", name="Show more")).to_be_visible()
         await first.get_by_role("button", name=share).click()
-        await expect(dialog.locator(note)).to_have_text(older)
-        await expect(dialog.locator(".share-preview")).to_contain_text("batching its queries")
-        await expect(dialog.locator(".share-preview")).not_to_contain_text("one streaming query")
+        await expect(note).to_have_text(as_filed)
+        await expect(note).to_have_text(at_work)
+        await expect(preview).to_contain_text("Step 14: batched the audits query")
+        await expect(preview).not_to_contain_text("one streaming query")
+        await expect(preview).not_to_contain_text("Streaming the refunds")
         await page.wait_for_timeout(300)
-        await page.screenshot(path=shots / "older-1440-light.png", animations="disabled")
-        await dialog.get_by_role("button", name="Cancel").click()
-        # On Home: its line, beside View.
+        await page.screenshot(path=shots / "as-filed-1440-light.png", animations="disabled")
+        # Its links are that report: what the preview showed, nothing of the task since.
+        await dialog.get_by_role("button", name="Create links").click()
+        link = await dialog.get_by_label("Offline link", exact=True).input_value()
+        card = offline.unpack(link)[0]["card"]
+        assert card["result"] == SHARE_REPORT_FIRST and card["status"] == "done", card
+        assert card["title"] == SHARE_REPORT_TITLE and not card["criteria"], card
+        await dialog.get_by_role("button", name="Done").click()
+        await expect(dialog).to_have_count(0)
+        # On Home: its line, beside View, while its task is at work.
         await page.locator(".home-item").click()
         line = timeline.locator(".event", has_text=f"{SHARE_REPORT_TITLE} finished")
         await expect(line).to_have_count(1)
         await expect(line.get_by_role("button", name="View")).to_be_visible()
         await line.get_by_role("button", name=share).click()
         await expect(heading).to_be_visible()
-        await expect(dialog.locator(note)).to_have_count(0)
+        await expect(note).to_have_text(at_work)
+        await expect(preview).to_contain_text("one streaming query")
         await dialog.get_by_role("button", name="Cancel").click()
-        # Its task at work again (a follow-up): no Share… until it is finished again.
-        runtime.tasks.move(seeded["task"], "running")
+        # Finished again, with a newer result: the line still shares its own report.
+        third = "Made the nightly export stream to S3 directly: 3 minutes."
+        done = {"status": "done", "task_id": task}
+        runtime.add_message(seeded["session"], "report", third, done)
+        runtime.add_message(
+            router,
+            "inbound",
+            third,
+            {"from": seeded["session"], "title": SHARE_REPORT_TITLE, **done},
+        )
+        runtime.tasks.move(task, "review", result=third)
         runtime.bus.publish("state")
-        await expect(line.get_by_role("button", name=share)).to_be_hidden()
-        runtime.tasks.move(seeded["task"], "review", result=SHARE_REPORT_SECOND)
+        lines = timeline.locator(".event", has_text=f"{SHARE_REPORT_TITLE} finished")
+        await expect(lines).to_have_count(2)
+        await lines.first.get_by_role("button", name=share).click()
+        await expect(note).to_have_text(newer)
+        await expect(preview).to_contain_text("one streaming query")
+        await expect(preview).not_to_contain_text("stream to S3")
+        await dialog.get_by_role("button", name="Cancel").click()
+        await lines.last.get_by_role("button", name=share).click()
+        await expect(preview).to_contain_text("stream to S3")
+        await expect(note).to_have_count(0)
+        await dialog.get_by_role("button", name="Cancel").click()
+        # Accepted long ago (no longer among the page's tasks), then gone: the same.
+        runtime.tasks.move(task, "done")
+        runtime.store.execute("UPDATE tasks SET ended_at='2026-11-01T09:00:00+00:00' WHERE id=?",
+                              (task,))  # fmt: skip
         runtime.bus.publish("state")
-        await expect(line.get_by_role("button", name=share)).to_be_visible()
+        await expect(page.locator(f'.card.task[data-task="{task}"]')).to_have_count(0)
+        for step in ("accepted long ago", "gone"):
+            if step == "gone":
+                runtime.store.execute("DELETE FROM tasks WHERE id=?", (task,))
+                runtime.bus.publish("state")
+            await lines.first.get_by_role("button", name=share).click()
+            await expect(heading).to_be_visible()
+            await expect(note).to_have_text(as_filed)
+            await expect(preview).to_contain_text("one streaming query")
+            await dialog.get_by_role("button", name="Cancel").click()
+            await expect(page.locator("#toasts .toast.error")).to_have_count(0)
         await context.close()
     finally:
         runtime.github.raw = raw
         if stood_in:
             runtime.github.signed_in = stood_in
-    log("a finished report in a chat (its worker's, its line on Home): Share…, it as filed")
+    log("a finished report in a chat (its worker's, its line on Home): Share…, itself as filed")
 
 
 async def round_sidebar_flat(runtime, browser, failures: list[str]):

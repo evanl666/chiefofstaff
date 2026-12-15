@@ -569,7 +569,8 @@ to change its width. Or tab to the edge and use the Left and Right keys. Double-
 press Home on it to reset the table. These widths are just for this page, not the exported copy.
 
 *Share…* on a finished result (in its card's **⋯**, or beside its line in a chat) makes a link
-anyone can open in a browser, with nothing to install.
+anyone can open in a browser, with nothing to install. On a report its task has moved on from
+(at work again, or a newer result since), it shares that report as it was filed.
 
 1. The dialog previews the contents. Whatever looks private (tokens, keys,
    passwords, internal addresses, email addresses, Slack links) is marked: *Remove* or *Keep*

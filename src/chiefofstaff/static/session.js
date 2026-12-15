@@ -954,20 +954,18 @@ function showChip(node, status = "done") {
   node.textContent = review ? MARKERS.review : STATUS_CHIP[status];
   node.classList.toggle("waiting", review);
 }
-// As its task stands now: accepted since, it is done; at work again, no Share… until finished.
+// As its task stands now: accepted since, it is done.
 export function refreshChips() {
   for (const node of document.querySelectorAll("#timeline .chip[data-task]")) showChip(node);
-  for (const node of document.querySelectorAll("#timeline [data-share-task]")) node.hidden = !shareable(node.dataset.shareTask);
   refreshFolds();
 }
-// Share… on a finished report in a chat (its worker's, the Router's, its line on Home): its
-// task's card, as the card's own Share… opens it (share.js). None for a report of no task, nor
-// while its task is not finished; one that ended days ago is not listed here: the server says
-// if it can't be shared.
-function shareable(taskId) {
-  const task = tasks().find((item) => item.id === taskId);
-  return !task || ["review", "done"].includes(task.status);
-}
+// Share… on a finished report in a chat (its worker's, the Router's, its line on Home): that
+// report, whatever its task does since (owner report 0.1.73: it went while its task was at work
+// again). While it is its card's result, the card as it is now, as the card's own Share… has it
+// (share.js); once it is not (its task at work again, a newer result, its task gone), the report
+// as it was filed: the server decides, and the dialog says which. None for a report of no task,
+// nor for one that is not done: a progress note or a question is no finished card (a shared card
+// is Done or Ready for review, in every viewer and every version that opens one).
 function shareButton(message, className) {
   const meta = message.meta || {};
   if (meta.status !== "done" || !meta.task_id || !message.id) return null;
@@ -975,9 +973,8 @@ function shareButton(message, className) {
     type: "button",
     class: className,
     text: "Share…",
-    title: "Share this card as a link",
+    title: "Share this report as a link",
     "data-share-task": meta.task_id,
-    hidden: !shareable(meta.task_id),
     onclick: (event) => {
       event.stopPropagation();
       openShare({ id: meta.task_id, title: tasks().find((item) => item.id === meta.task_id)?.title }, { message: message.id });
