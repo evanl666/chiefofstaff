@@ -986,6 +986,11 @@ LINE_SCANS = {
     ),
     "the command's kind": receipts.kind,
 }
+# Plain words as a read reads them: credential_files reads only a line that may name such a file
+# (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them).
+PLAIN_READ = {
+    "a file that keeps credentials": lambda n: "echo " + repeated("ab ", n - 14) + "hosts.yml"
+}
 LINE_COST = 5
 LINE_200K = Tier(20_000, 200_000, 0.02, 2.0, 0.1, 3.0)
 LINE_450K = Tier(45_000, 450_000, 0.02, 2.0, 0.1, 3.0)
@@ -994,12 +999,12 @@ LINE_450K = Tier(45_000, 450_000, 0.02, 2.0, 0.1, 3.0)
 def lines_read_in_time(shape: str, tier: Tier):
     """Each read of a worker's line of this shape, as scans_stay_linear reads the owner's words
     (its growth past the tier's floor, its ceiling), and past the floor at most LINE_COST times
-    the least of three reads of plain words as long."""
+    the least of three reads of plain words as long (PLAIN_READ)."""
     small, large = LINE_SHAPES[shape](tier.small), LINE_SHAPES[shape](tier.size)
-    plain = LINE_SHAPES["plain words"](tier.size)
     times = tier.size // tier.small
     grew, costly = {}, {}
     for name, scan in LINE_SCANS.items():
+        plain = PLAIN_READ.get(name, LINE_SHAPES["plain words"])(tier.size)
         once = cpu_time(lambda scan=scan: scan(small))
         assert once * times <= tier.scan_ceiling, (shape, name, tier.small, round(once, 3))
         most = least = math.inf
@@ -1016,7 +1021,7 @@ def lines_read_in_time(shape: str, tier: Tier):
         if most > tier.scan_floor and least > RATIO:
             grew[name] = (round(least, 1), round(most, 4))
         if most > tier.scan_floor:
-            base = min(cpu_time(lambda scan=scan: scan(plain)) for _ in range(3))
+            base = min(cpu_time(lambda scan=scan, plain=plain: scan(plain)) for _ in range(3))
             if most > LINE_COST * base:
                 costly[name] = (round(most, 4), round(base, 4))
     assert not grew and not costly, (shape, grew, costly)

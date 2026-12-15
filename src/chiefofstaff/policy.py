@@ -759,7 +759,17 @@ def without_substitutions(text: str, quoted: bool = False) -> tuple[str, list[st
 def redirection_free(words: list[str]) -> list[str]:
     """A simple command's words without its redirections (`> log`, `2>/dev/null`, `<<EOF`,
     `main>/dev/null`: the word before the operator stays; a quoted `>` is text: Redirecting):
-    they name files, not branches."""
+    they name files, not branches. A long command's (MOST_WORDS_READ) of no `<` or `>`, which
+    each such word holds, at once: all of them."""
+    if len(words) >= MOST_WORDS_READ:
+        joined = "\x00".join(words)
+        if "<" not in joined and ">" not in joined:
+            return list(words)
+    return words_free(words)
+
+
+def words_free(words: Iterable[str]) -> list[str]:
+    """redirection_free's reading of a command's words."""
     kept, target = [], False
     for word in words:
         if target:
@@ -829,7 +839,96 @@ def shell_words(text: str) -> list[str]:
     them with only " \\t\\r" for whitespace, whitespace_split and no commenters: quotes and
     backslashes resolved, a run of SEPARATORS one word. In linear time (shlex adds to a word a
     character at a time: a long word takes quadratic time). ValueError where shlex raises one
-    (an unclosed quote, a backslash at the end); TooComplexError past MOST_TOKENS words."""
+    (an unclosed quote, a backslash at the end); TooComplexError past MOST_TOKENS words. Read
+    once a text (text_words), and a long stretch of one once wherever it stands (stretches)."""
+    return list(text_words(text))
+
+
+# A text is read a stretch at a time, each between two runs of its separators (stretches),
+# and one STRETCH_FROM long or longer once wherever it stands (stretch_words): a part of a line
+# read alone (gated_parts) is not read again. But one where a word is read past a separator
+# (ACROSS: `B=(x)` an array, `B[;]=x` an assignment) or that may hold more than MOST_TOKENS
+# words (each of its words ends at a space, a separator or its end: at most as many as those,
+# and its separators): read whole, as each was before (0.1.73 RC4, CI's full-size job).
+STRETCH_FROM = 1024
+ACROSS = re.compile(
+    r"=\(|[A-Za-z_][A-Za-z0-9_]*\[[^\]\s'\"\\]*[" + re.escape(SEPARATORS) + r"][^\]\s'\"\\]*\]\+?="
+)
+STRETCH_STOPS = re.compile(r"[\\'\"]|[" + re.escape(SEPARATORS) + "]+")
+
+
+@functools.lru_cache(maxsize=16)
+def text_words(text: str) -> tuple[str, ...]:
+    """shell_words' words of a text, kept."""
+    spaces = text.count(" ") + text.count("\t") + text.count("\r")
+    if (
+        len(text) < STRETCH_FROM
+        or spaces + 2 * sum(map(text.count, SEPARATORS)) >= MOST_TOKENS
+        or (("=(" in text or "[" in text) and ACROSS.search(text))
+    ):
+        return tuple(words_read(text))
+    words: list[str] = []
+    for stretch, run in stretches(text):
+        if len(stretch) >= STRETCH_FROM:
+            words += stretch_words(trimmed(stretch))
+        else:
+            words += words_read(stretch)
+        if run:
+            words.append(Separator(run))
+    return tuple(words)
+
+
+def stretches(text: str) -> list[tuple[str, str]]:
+    """A text's stretches between its runs of SEPARATORS, as shell_words reads them (none in a
+    quote or after a backslash), each with the run after it ("" for the last); from a quote
+    that doesn't close, or a backslash at the end, the rest is one."""
+    found: list[tuple[str, str]] = []
+    start = index = 0
+    while stop := STRETCH_STOPS.search(text, index):
+        at, char = stop.start(), text[stop.start()]
+        if char == "\\":
+            index = at + 2
+        elif char == "'":
+            if (index := text.find("'", at + 1) + 1) == 0:
+                break
+        elif char == '"':
+            if (index := double_quote_end(text, at + 1)) < 0:
+                break
+        else:
+            found.append((text[start:at], stop.group()))
+            start = index = stop.end()
+    found.append((text[start:], ""))
+    return found
+
+
+def double_quote_end(text: str, index: int) -> int:
+    """Past the `"` that closes a double quote whose text starts at `index`, a backslash's
+    character in it read as one (as shell_words reads it); -1 where none does."""
+    while stop := QUOTED_STOPS.search(text, index):
+        if text[stop.start()] == '"':
+            return stop.end()
+        if stop.start() + 1 == len(text):
+            return -1
+        index = stop.start() + 2
+    return -1
+
+
+def trimmed(stretch: str) -> str:
+    """A stretch without the spaces it starts and ends with (none of which makes or ends a
+    word), but one a backslash before it keeps: what stretch_words knows it by."""
+    stretch = stretch.lstrip(" \t\r")
+    kept = stretch.rstrip(" \t\r")
+    return kept if kept[-1:] != "\\" else stretch
+
+
+@functools.lru_cache(maxsize=64)
+def stretch_words(stretch: str) -> tuple[str, ...]:
+    """A long stretch's words (see text_words), kept."""
+    return tuple(words_read(stretch))
+
+
+def words_read(text: str) -> list[str]:
+    """shell_words' reading of a text, a character run at a time."""
     words: list[str] = []
     index, size = 0, len(text)
     while index < size:
@@ -972,7 +1071,20 @@ def shell_commands(
     those substitutions run, and those in heredocs that expand. None when it does not parse
     (an unclosed quote). `whole`: each command's redirections kept (Redirecting words, a file
     after one that names none), and a separator that ends the line kept as a command of no
-    words."""
+    words. Read once a text (commands_parsed: the floor's readers each ask, again as the
+    floor reads a line a second time for what never runs, gated_parts' parts too)."""
+    parsed = commands_parsed(text, whole)
+    if parsed is None:
+        return None
+    commands, inside = parsed
+    return [(joiner, list(words)) for joiner, words in commands], list(inside)
+
+
+@functools.lru_cache(maxsize=16)
+def commands_parsed(
+    text: str, whole: bool
+) -> tuple[tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]] | None:
+    """shell_commands' reading of a text, kept."""
     unheredoc, heredocs = without_heredocs(text)
     plain, inside = without_substitutions(without_comments(unheredoc).replace("\\\n", ""))
     for body in heredocs:
@@ -1010,7 +1122,7 @@ def shell_commands(
         commands.append((joiner, current if whole else redirection_free(current)))
     elif whole and joiner:
         commands.append((joiner, []))
-    return commands, inside
+    return tuple((joiner, tuple(words)) for joiner, words in commands), tuple(inside)
 
 
 # What a worker that is only planning (Claude's plan mode) may run: programs that read and
@@ -1679,6 +1791,13 @@ ELSEWHERE = re.compile(
 # And what may make a word a command that pushes (an alias), or set where pushes go (`git …
 # config`): every push of such text is not known.
 ALIASING = re.compile(r"\balias\b|\bBASH_ALIASES\b|\b[gs]?aliases\b")
+
+
+def aliases_named(text: str) -> bool:
+    """Whether a text names an alias (ALIASING), read only where it holds the word's letters."""
+    return ("alias" in text or "ALIAS" in text) and ALIASING.search(text) is not None
+
+
 CONFIG_WORD = re.compile(r"\bconfig\b")
 
 
@@ -3565,15 +3684,37 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
 def inner_scripts(words: list[str]) -> list[str]:
     """The scripts a simple command's words give a shell, wherever its name stands in them
     (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), and
-    what `env -S` is given: in one pass."""
-    scripts: list[str] = []
+    what `env -S` is given: in one pass, once a long command's (MOST_WORDS_READ)."""
+    if len(words) < MOST_WORDS_READ:
+        return words_scripts(words)
+    return [words[at] if isinstance(at, int) else at for at in long_scripts(tuple(words))]
+
+
+# A command's words this many or more are read once (inner_scripts) or at once when they can't
+# hold one (redirection_free): the floor's readers each ask for them, again as it reads a line a
+# second time, and its parts.
+MOST_WORDS_READ = 256
+
+
+@functools.lru_cache(maxsize=16)
+def long_scripts(words: tuple[str, ...]) -> tuple[int | str, ...]:
+    """inner_scripts' answer for a long command's words, kept: where in them each script is
+    that is a word, else its text (a word's part), the same for words that read the same
+    whatever their kinds (Redirecting, Assignment…), each caller given its own words."""
+    return tuple(words_scripts(words, True))
+
+
+def words_scripts(words: Iterable[str], places: bool = False) -> list[Any]:
+    """inner_scripts' reading of a command's words (`places`: a script that is a word as where
+    it is in them)."""
+    scripts: list[Any] = []
     shell = env = script_next = skip = False
-    for word in words:
+    for at, word in enumerate(words):
         if skip:
             skip = False
         elif script_next:
             if word[:1] not in {"-", "+"} or env:
-                scripts.append(word)
+                scripts.append(at if places else word)
                 script_next = env = shell = False
         elif env and word.startswith("--split-string"):
             value = word.partition("=")[2]
@@ -3600,7 +3741,14 @@ def feeds_shell(command: str, depth: int = 0, given: bool = False) -> bool:
     """Whether a line feeds a shell code it makes or holds: on its input (a pipe, a heredoc,
     a here-string, a process substitution; `given`: the input of the line that runs this
     one), or as a file (`bash <(…)`, `source /dev/stdin`); in the lines it runs too (`sh -c`,
-    `eval`, substitutions). Where it does not parse: a shell or `source` named at all."""
+    `eval`, substitutions). Where it does not parse: a shell or `source` named at all. Read
+    once a line (shell_fed)."""
+    return shell_fed(command, depth, given)
+
+
+@functools.lru_cache(maxsize=32)
+def shell_fed(command: str, depth: int, given: bool) -> bool:
+    """feeds_shell's answer for a line, kept."""
     if depth > MOST_NESTED:
         return True
     unheredoc, bodies = heredocs(command)
@@ -5819,6 +5967,13 @@ FLOOR_OPENED = (
 )
 # Only a line that names git or gh is read further: the rest costs one search.
 FLOOR_WORDS = re.compile(r"\b(git|gh)\b")
+
+
+def floor_named(text: str) -> bool:
+    """Whether a text names git or gh as a word (FLOOR_WORDS), read only where it holds one."""
+    return ("gh" in text or "git" in text) and FLOOR_WORDS.search(text) is not None
+
+
 GH_WORD = re.compile(r"\bgh\b")
 GITHUB_NAMED = re.compile(r"github", re.IGNORECASE)
 
@@ -6514,7 +6669,7 @@ def other_host(command: str, depth: int = 0) -> bool:
     """Whether a line may send gh to another host than github.com: GH_HOST given another value
     (`GH_HOST=…` before a command or alone, `export`, `env`), or named any other way than read
     (`read GH_HOST`, `declare`…); a line that names it and doesn't parse."""
-    if not GH_HOST_NAMED.search(command):
+    if "GH_HOST" not in command or not GH_HOST_NAMED.search(command):
         return False
     if depth > MOST_NESTED:
         return True
@@ -7052,7 +7207,7 @@ def gh_refusal(
     for body in inside:
         if reason := gh_refusal(body, own, depth + 1, known):
             return reason
-    if depth == 0 and (ALIASING.search(unquoted) or feeds_shell(command)):
+    if depth == 0 and (aliases_named(unquoted) or feeds_shell(command)):
         return GH_UNCHECKED  # (An alias it makes, a script it feeds a shell: not read here.)
     return None
 
@@ -7146,6 +7301,16 @@ GH_LOOKUP = re.compile(
 FED_NAMED = re.compile(
     r"\b(?:" + "|".join(sorted(FED_SHELLS)) + r"|source)\b|<\(|=\(|/dev/(?:stdin|fd)"
 )
+# (What FED_NAMED needs one of: a shell's name holds "sh", but these.)
+FED_PIECES = ("sh", *sorted(n for n in FED_SHELLS if "sh" not in n), "source", "<(", "=(", "/dev/")
+
+
+def fed_named(text: str) -> bool:
+    """Whether a text names a shell, `source`, a process substitution or the input's device
+    (FED_NAMED), read only where it holds one of their pieces."""
+    return any(piece in text for piece in FED_PIECES) and FED_NAMED.search(text) is not None
+
+
 # bash's builtins and keywords: never looked up on the PATH.
 BUILTINS = frozenset({
     ".", ":", "[", "[[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command",
@@ -7518,8 +7683,8 @@ def found_as(name: str, cwd: str, folders: list[str] | None) -> str | None:
 def gh_copied(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line: str,
               cwd: str) -> bool:  # fmt: skip
     """Whether a line copies or links gh or git (a path that is theirs, or what a lookup of
-    them makes: `cp "$(command -v gh)" ./g`)."""
-    looked_up = bool(GH_LOOKUP.search(line))
+    them makes: `cp "$(command -v gh)" ./g`; the line read for one only where that matters)."""
+    looked_up: bool | None = None
     for _, rest in commands:
         if not rest or program_of(rest[0]) not in TOOL_COPIERS:
             continue
@@ -7528,6 +7693,8 @@ def gh_copied(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line:
                 continue
             word = word.partition("=")[2] if word[:3] in {"if=", "of="} else word
             if UNSETTLED.search(word):
+                if looked_up is None:
+                    looked_up = bool(GH_LOOKUP.search(line))
                 if looked_up or program_of(word) in {"gh", "git"}:
                     return True
                 continue
@@ -7595,17 +7762,24 @@ def fed_scripts(line: str, depth: int = 0) -> list[str] | None:
     what a file holds is not read here, SECURITY.md); a heredoc's body (`bash <<'EOF'`,
     `cat <<'EOF' | sh`: read as the lines the shell runs); None when anything else (a pipe from
     another program, a here-string, a process substitution, `source /dev/stdin`); in what it
-    runs in turn too (`sh -c`, substitutions)."""
+    runs in turn too (`sh -c`, substitutions). Read once a line (scripts_fed)."""
+    found = scripts_fed(line, depth)
+    return None if found is None else list(found)
+
+
+@functools.lru_cache(maxsize=32)
+def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
+    """fed_scripts' answer for a line, kept."""
     if depth > MOST_NESTED:
         return None
-    if depth == 0 and not FED_NAMED.search(squashed(line)):
-        return []
+    if depth == 0 and not fed_named(squashed(line)):
+        return ()
     unheredoc, bodies = heredocs(line)
     plain, inside = without_substitutions(without_comments(unheredoc).replace("\\\n", ""))
     try:
         tokens = shell_words(plain)
     except (ValueError, TooComplexError):
-        return None if FED_NAMED.search(squashed(line)) else []
+        return None if fed_named(squashed(line)) else ()
     segments: list[tuple[list[str], bool, bool]] = []
     current: list[str] = []
     piped = False
@@ -7674,7 +7848,7 @@ def fed_scripts(line: str, depth: int = 0) -> list[str] | None:
         if nested is None:
             return None
         found += nested
-    return found
+    return tuple(found)
 
 
 def git_setting(key: str, value: str | None) -> str | None:
@@ -7797,6 +7971,7 @@ def git_config_sets(words: list[str]) -> str | None:
     return git_setting(positional[0], positional[1])
 
 
+@functools.lru_cache(maxsize=16)
 def spoken(command: str) -> str:
     """A line's words but those of a command that only prints or searches text (TEXT_ONLY) whose
     output is shown, or piped to one that only shows it (TEXT_SINKS): for the floor's checks of
@@ -7898,14 +8073,24 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
     return None
 
 
+# What a word must hold to name one of those (credential_files): a pattern's character, a brace,
+# or a piece of their names; a line that holds none, as written and unquoted, names none.
+CREDENTIAL_HINTS = ("{", "*", "?", "[", "netrc", "git-credentials", ".config", "hosts.y")
+
+
+@functools.lru_cache(maxsize=16)
 def credential_files(command: str) -> bool:
     """Whether a line names a file that keeps the owner's credentials as text (CREDENTIAL_FILES,
     gh's hosts.yml, gh's folder), whatever runs with it (`cat`, `< ~/.netrc`, `tar`, an option's
     value), its quotes aside, each way its braces write it out (brace_forms: `~/.net{rc,}`), its
     "." and ".." read; a pattern that may match one too (`~/.config/gh/*`, `~/.*`: a dotfile's
-    needs its dot written, as the shell's)."""
+    needs its dot written, as the shell's). Its words read only where CREDENTIAL_HINTS says one
+    may."""
+    unquoted = squashed(command)
+    if not any(hint in line for line in (command, unquoted) for hint in CREDENTIAL_HINTS):
+        return False
     room = [LINE_FORMS]
-    for line in {command, squashed(command)}:
+    for line in {command, unquoted}:
         for chunk in CREDENTIAL_WORDS.split(line):
             for form in brace_forms(chunk, room):
                 for word in form.split(","):
@@ -7987,6 +8172,7 @@ SEARCHES = frozenset({"grep", "egrep", "fgrep", "zgrep"})
 WHOLE_READERS = frozenset({"rgrep", "rg", "ag", "ack", "zip", "7z", "7za", "jar", "rsync", "ditto"})
 ARCHIVERS = frozenset({"tar", "gtar", "bsdtar"})
 FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+WHOLE_NAMES = SEARCHES | WHOLE_READERS | ARCHIVERS | {"find", "cp", "scp"}
 ENV_PRINTED = (
     "printing the environment, where the owner's tokens may be (`env`, `printenv`, `export -p`, "
     "`$GH_TOKEN`)"
@@ -7998,6 +8184,20 @@ TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
 TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?:0|false|no|off)?$", re.IGNORECASE)
 XARGS = re.compile(r"\bxargs\b")
+
+
+def path_words(words: str) -> bool:
+    """Whether a command's words, one a line, may hold a path path_reached reads (one from the
+    home folder or the root: a word that starts with "~", "/" or "$") or one with braces."""
+    return (
+        "{" in words
+        or words[:1] in {"~", "/", "$"}
+        or "\n~" in words
+        or "\n/" in words
+        or "\n$" in words
+    )
+
+
 # The deepest a line's `cd`s are followed (credential_paths), in folders and in characters: past
 # it, where it is is not known (CREDENTIAL_PLACES are a few folders down the home folder).
 MOST_DEPTH = 16
@@ -8013,12 +8213,15 @@ def credential_paths(
     it) read whole or copied (reads_whole: `grep -r … ~/.config`, `find ~/.config … -exec cat`,
     `tar … ~`), the environment or a token in it printed (ENV_PRINTED), git's secrets traced
     (GIT_TRACE_SHOWN)."""
-    if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(squashed(line)):
+    unquoted = squashed(line)
+    if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(unquoted):
         return ENV_PRINTED
     here: tuple[str, ...] | None = None
-    room, xargs = [LINE_FORMS], bool(XARGS.search(line))
+    room, xargs = [LINE_FORMS], "xargs" in line and bool(XARGS.search(line))
+    # (A word that turns git's redaction off says so in the line, unquoted: read only then.)
+    traced = "git_trace_redact=" in unquoted
     for words, rest in commands:
-        if any(TRACE_UNREDACTED.match(word) for word in words):
+        if traced and any(TRACE_UNREDACTED.match(word) for word in words):
             return GIT_TRACE_SHOWN
         if words and program_of(words[0]) == "env" and not rest:
             return ENV_PRINTED
@@ -8038,6 +8241,8 @@ def credential_paths(
         if name == "popd":
             here = None
             continue
+        if here is None and not path_words("\n".join(given)):
+            continue  # (No word of it a path path_reached reads, none with braces.)
         whole = reads_whole(name, given, xargs)
         for word in given:
             if word.startswith("-"):
@@ -8100,6 +8305,8 @@ def reads_whole(name: str, given: list[str], xargs: bool) -> bool:
     (grep -r, rg, ag, ack), find running a program on what it finds or handing it on to xargs
     (`xargs`: the line runs it), an archive but to list or unpack one (tar, zip, 7z), a recursive
     copy (cp -r, rsync, scp -r, ditto)."""
+    if name not in WHOLE_NAMES:
+        return False
     options = [word for word in given if word.startswith("-")]
     letters = {letter for word in options if not word.startswith("--") for letter in word[1:]}
     if name in SEARCHES:
@@ -8399,10 +8606,12 @@ def gated_parts(
     if parts is None or len(parts) < 2 or len(parts) > MOST_PARTS:
         return whole
     alone = len(command) > MOST_PARTS_READ
-    found, kept = [], ""
+    found, kept, held = [], "", {}
     for text, joiner in parts:
         read = text if alone else kept + text
-        if isinstance(floor_line(read, cwd, own, request, 0, folders), Gated):
+        if read not in held:  # (A part read alone as one before it was: its answer.)
+            held[read] = isinstance(floor_line(read, cwd, own, request, 0, folders), Gated)
+        if held[read]:
             found.append(text)
         else:
             kept += "" if alone else text + joiner
@@ -8475,22 +8684,27 @@ def line_parts(line: str) -> list[tuple[str, str]] | None:
     return [(text, joiner) for text, joiner in parts if text]
 
 
+# What a quote or a parenthesis at a line's top level ends at, or holds that matters there
+# (top_quote_end, top_paren_end): read from one of these to the next, not a character at a time.
+TOP_QUOTE_STOPS = {'"': re.compile(r'[\\"]|\$\('), "`": re.compile(r"[\\`]")}
+TOP_PAREN_STOPS = re.compile(r"[\\'\"`()]")
+
+
 def top_quote_end(line: str, index: int) -> int:
     """Past the quote that opens at `index` ('…', "…" with what is substituted in it, `…`); -1
     when it isn't closed."""
     quote, index = line[index], index + 1
-    while index < len(line):
-        char = line[index]
-        if char == "\\" and quote != "'":
-            index += 2
-        elif char == quote:
-            return index + 1
-        elif quote == '"' and line.startswith("$(", index):
-            index = top_paren_end(line, index + 2)
-            if index < 0:
-                return -1
-        else:
-            index += 1
+    if quote == "'":
+        return line.find("'", index) + 1 or -1
+    stops = TOP_QUOTE_STOPS[quote]
+    while stop := stops.search(line, index):
+        at = stop.start()
+        if line[at] == "\\":
+            index = at + 2
+        elif line[at] == quote:
+            return at + 1
+        elif (index := top_paren_end(line, at + 2)) < 0:  # (`$(` in double quotes.)
+            return -1
     return -1
 
 
@@ -8498,38 +8712,32 @@ def top_paren_end(line: str, index: int) -> int:
     """Past the ")" that closes a "(" just before `index`, what is quoted or nested in it read
     as such; -1 when none does."""
     depth = 1
-    while index < len(line):
-        char = line[index]
+    while stop := TOP_PAREN_STOPS.search(line, index):
+        at = stop.start()
+        char = line[at]
         if char == "\\":
-            index += 2
-            continue
-        if char in "'\"`":
-            index = top_quote_end(line, index)
-            if index < 0:
+            index = at + 2
+        elif char in "'\"`":
+            if (index := top_quote_end(line, at)) < 0:
                 return -1
-            continue
-        depth += {"(": 1, ")": -1}.get(char, 0)
-        index += 1
-        if depth == 0:
-            return index
+        else:
+            depth += 1 if char == "(" else -1
+            index = at + 1
+            if depth == 0:
+                return index
     return -1
 
 
 def top_heredocs_end(line: str, index: int, ends: list[tuple[str, bool]]) -> int | None:
     """Where the heredocs a line's command opened end, their bodies from `index` (the line after
     it): at the newline after the last one's end word (len(line) at the text's end); None when
-    one's end word isn't found."""
+    one's end word isn't found. Each end word's line found by a regex, not a line at a time."""
     found = index - 1
     for word, tabs in ends:
-        while True:
-            if index > len(line):
-                return None
-            stop = line.find("\n", index)
-            stop = len(line) if stop < 0 else stop
-            if (line[index:stop].lstrip("\t") if tabs else line[index:stop]) == word:
-                found, index = stop, stop + 1
-                break
-            index = stop + 1
+        ending = re.compile(("^\t*" if tabs else "^") + re.escape(word) + "$", re.MULTILINE)
+        if index > len(line) or not (end := ending.search(line, index)):
+            return None
+        found, index = end.end(), end.end() + 1
     return found
 
 
@@ -8957,7 +9165,7 @@ def floor_line(
         if reason := floor_unread(command, cwd, own, depth, folders):
             return reason
         # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
-        named = FLOOR_WORDS.search(command) or FLOOR_WORDS.search(squashed(command))
+        named = floor_named(command) or floor_named(squashed(command))
         if named and (reason := floor_shell(command, cwd, own, request)):
             if reason in {FORCE_ELSEWHERE, REWRITE} and folders:
                 _, pushed = branches_made(command, cwd, folders)
@@ -9322,7 +9530,7 @@ def plain_create(command: str, path: tuple[str, str]) -> tuple[list[str], dict[s
     record takes one (above): its words (gh's options before its command too, its
     redirections out) and the settings it is given (`GH_REPO=…`); None for a line that runs no
     such create so."""
-    if len(command) > MOST_LINE or not GH_WORD.search(command):
+    if len(command) > MOST_LINE or "gh" not in command or not GH_WORD.search(command):
         return None
     try:
         parsed = shell_commands(command, whole=True)
@@ -9612,10 +9820,11 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)
-    here = GH_HERE.set("" if FLOOR_MOVES.search(unquoted) else cwd)
+    moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
+    here = GH_HERE.set("" if moves and FLOOR_MOVES.search(unquoted) else cwd)
     remotes = REMOTES.set({})
     try:
-        if GH_WORD.search(command) or GH_WORD.search(unquoted):
+        if "gh" in unquoted and (GH_WORD.search(command) or GH_WORD.search(unquoted)):
             if approves(said) and (reason := gated(APPROVING)):
                 return reason
             if reason := merge_refusal(command, said):
