@@ -156,7 +156,8 @@ tasks. Hover anything for more (its id, worker, credits).
   PR you reviewed for someone else ends here once your review is in; news on it comes back as an
   *Update*. Accepted work its worker goes on with as a new task is that task's row (*Still
   following* here). *Monitoring* and *Recently finished* scroll on their own and hold still under
-  the mouse.
+  the mouse. A long text you read on a card there (a report, a result, an update), your mouse on
+  it, stays where it is on the screen as rows come and go around it, read where you were.
 
 **Runs and check-backs.** A check-back is on the runs it names (`runs`, by link or name), else on
 those its worker declared or updated in the turn it set it, and is kept when the task is reported

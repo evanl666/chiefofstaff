@@ -63,6 +63,14 @@
   closed when you unfolded another line), a long habit or writing style opened in Settings → You
   (it folded again while Settings was open), and a *So far* section you folded on a team's page
   (it opened again as its parts reported).
+- **What you read stays where it is.** Reading a long report, result or update on Home, it moved
+  by itself: back at its start whenever *Prepared for you* or *Teams* came or went, or when its
+  row moved on to another part (a running task's update as its worker's turn ended); up or down
+  by a row's height whenever a row came or went above it (a worker set to work under *Running*,
+  a question's card under *Needs you*); and with the focus left on a card you had clicked, Home
+  scrolled back up to that card whenever it was sorted again. What you read, with your mouse on
+  it (or the keyboard's focus in it), now stays where it is on the screen, read where you were;
+  the focus goes back to its card without scrolling.
 - **Usage says which worker spent what no task did.** The *No task* line in Usage's *Most used*
   named only kinds of spender (*Workers between tasks, Watchdog, Learn how you work*): when one
   worker used most of it, in its chat after its task reported, nothing said which. Under *No

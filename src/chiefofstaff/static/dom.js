@@ -350,17 +350,33 @@ export function keepFold(fold, key, otherwise = fold.open) {
   fold.addEventListener("toggle", () => keepOpened(key, fold.open, otherwise));
   return fold;
 }
+// How far a box is read, and whether it has the keyboard's focus.
+const readingOf = (box) => ({ top: box.scrollTop, words: box.dataset.words, focused: document.activeElement === box });
+// Boxes read (keepReading's) that a redraw took out of the page, by what they are, until that
+// redraw is over.
+const takenOut = new Map();
+function noteTakenOut(node) {
+  for (const box of node.matches("[data-reading]") ? [node] : node.querySelectorAll("[data-reading]")) {
+    const was = readingOf(box);
+    if (!was.top && !was.focused) continue;
+    if (!takenOut.size) Promise.resolve().then(() => takenOut.clear());
+    takenOut.set(box.dataset.reading, was);
+  }
+}
 // A text read in a box of its own (`key`: what it is), drawn again in place of the one the owner
 // reads: once in the page, read where that one was (its scroll, while its words are the same)
-// and with the keyboard's focus if that one had it. `open`: shown whole now (a folded one is
-// read from its start).
+// and with the keyboard's focus if that one had it; also when that one was taken out earlier in
+// the same redraw (its card gone to a part further down: a row from Running to Monitoring as
+// its worker's turn ended). `open`: shown whole now (a folded one is read from its start).
 export function keepReading(node, key, text, open = true) {
   node.dataset.reading = key;
   node.dataset.words = String(text.length);
-  const old = open && [...document.querySelectorAll("[data-reading]")].find((item) => item.dataset.reading === key);
-  if (!old) return node;
-  const top = old.dataset.words === node.dataset.words ? old.scrollTop : 0;
-  const focused = document.activeElement === old;
+  if (!open) return node;
+  const shown = [...document.querySelectorAll("[data-reading]")].find((item) => item.dataset.reading === key);
+  const was = shown ? readingOf(shown) : takenOut.get(key);
+  if (!was) return node;
+  const top = was.words === node.dataset.words ? was.top : 0;
+  const { focused } = was;
   if (!top && !focused) return node;
   // (Put in the page by whoever drew it, after this: as soon as it is there.)
   const restore = (tries) => {
@@ -446,10 +462,16 @@ export function reconcile(container, items, editing = new Map()) {
 // a node taken out of the page, even to be put back at once, loses the press on it (no click
 // follows), its hover and its focus (round_teams_v2: a × pressed as another team left), and how
 // far its boxes were read: each box keepReading knows is read again where it was (a row of Needs
-// you moved up as the list is sorted once the mouse leaves it).
-function placeChildren(container, nodes) {
+// you moved up as the list is sorted once the mouse leaves it), and one drawn anew elsewhere in
+// the same redraw is read where the one taken out was. Home's parts too: Prepared for you or
+// Teams coming or going put every part back, and all read there started at their top again.
+export function placeChildren(container, nodes) {
   const kept = new Set(nodes);
-  for (const child of [...container.childNodes]) if (!kept.has(child)) child.remove();
+  for (const child of [...container.childNodes]) {
+    if (kept.has(child)) continue;
+    if (child.nodeType === Node.ELEMENT_NODE) noteTakenOut(child);
+    child.remove();
+  }
   nodes.forEach((node, index) => {
     const at = container.children[index];
     if (at === node) return;
@@ -462,15 +484,26 @@ function broken(error) {
   console.error(error);
   return el("div", { class: "card broken", text: `This card could not be shown: ${error?.message || error}` });
 }
-// Moving a focused field in the page blurs it: put the focus and cursor back afterwards.
+// Moving a focused field in the page blurs it: put the focus and cursor back afterwards, and in
+// sight if it was (a card just clicked, sorted to the top of its list at that click); not one
+// the owner had scrolled away from to read on (a card sorted again under Needs you pulled the
+// panel back up to the button they had clicked on it).
 export function keepingFocus(change) {
   const active = document.activeElement;
   const selection = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  const seen = active && active !== document.body && inView(active);
   change();
   if (active?.isConnected && document.activeElement !== active) {
-    active.focus();
+    active.focus({ preventScroll: !seen });
     if (selection?.[0] != null) active.setSelectionRange(...selection);
   }
+}
+// Shown within the window and the part of the page that scrolls it (Home's panel, a chat).
+function inView(node) {
+  const box = node.getBoundingClientRect();
+  if (!box.width && !box.height) return false;
+  const area = node.closest("#panel, #scroller")?.getBoundingClientRect();
+  return box.bottom > Math.max(0, area?.top ?? 0) && box.top < Math.min(window.innerHeight, area?.bottom ?? window.innerHeight);
 }
 // Enter that submits: not one that confirms a word in an input method (Chinese, Japanese, …).
 export const submits = (event) => event.key === "Enter" && !event.isComposing && event.keyCode !== 229;

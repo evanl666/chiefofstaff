@@ -6889,7 +6889,7 @@ async def main():
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
                           round_long_command_card,
                           round_storage_full, round_blocked_replies,
-                          *BOX_ROUNDS, *FOLD_ROUNDS,
+                          *BOX_ROUNDS, *FOLD_ROUNDS, *READING_ROUNDS,
                           round_report_open_waits,
                           round_report_open_waits_drawn_again,
                           round_team_page_answers, round_team_part_timeline,
@@ -27315,6 +27315,334 @@ FOLD_ROUNDS = (
     round_fold_moved_card,
     round_fold_sent_message,
     round_fold_draft_context,
+)  # fmt: skip
+
+
+# --- What the owner reads stays where it is on the screen (Dec 15) -----------------------------
+#
+# Owner report (0.1.72): "我在看一个report的时候 往下滑 然后不知道为什么 会自动回滚
+# 我就看不到内容了" (reading a report and scrolling down, it jumps back by itself, and what they
+# read is gone). On 0.1.72 a report's box on Home was drawn anew, read from its top, each minute
+# and at each step of its worker (kept since: the rounds above). On 0.1.73 what is read still
+# moved: a row that came or went above it (the panel kept its first line in place, not what is
+# read); Home's parts put back as Prepared for you or Teams came or went, or a row gone to
+# another part (read from the top again); a card sorted again with the focus on it (the panel
+# scrolled back up to it). Each round fails on 1fad3571 (fail-first, UI_EDGES_KEEP_GOING=1).
+
+# Where a text read in its box is: its top on the screen, how far down it is read.
+READ_AT = """(node) => ({
+    top: Math.round(node.getBoundingClientRect().top),
+    read: Math.round(node.scrollTop),
+})"""
+
+
+def to_a_pixel(seen: dict, want: dict) -> dict:
+    """What was seen, a place within a pixel of the one wanted taken as it (the panel scrolls in
+    whole pixels: part of one is no move)."""
+    return {
+        name: {**place, "top": want[name]["top"]}
+        if abs(place["top"] - want[name]["top"]) <= 1
+        else place
+        for name, place in seen.items()
+    }
+
+
+@without_github
+async def round_reading_stays_in_place(runtime, browser, failures: list[str]):
+    """The owner reads a long result on a row of Home's panel (a done task that follows its open
+    PR, under Monitoring), the mouse resting over it as they scroll. Rows come and go above it
+    as work goes on: its own worker set to work (a row for it under Running), another worker's
+    question (its row under Running gone, a card under Needs you), answered (the card gone, the
+    row back), a minute on, its worker's turn over. On 0.1.73 what they read moved down 78 px
+    as its worker was set to work and 168 px as the question came: the browser keeps the panel's
+    first line in place, not what is read further down. It stays where it is on the screen, read
+    where it was."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "规划心机小镇的 App Store 搜索优化（ASO）")  # noqa: RUF001
+    task = runtime.tasks.current(worker)
+    target = "github:acme/town#22"
+    pr = {"label": "acme/town#22", "url": "https://github.com/acme/town/pull/22",
+          "title": "ASO: new names, subtitles and keywords", "state": "OPEN",
+          "checks": "passing", "review": "", "own": True, "about": True,
+          "at": datetime.now(UTC).isoformat()}  # fmt: skip
+    run = store.one("SELECT id FROM runs WHERE task_id=?", (task["id"],))
+    if run:
+        store.execute("UPDATE runs SET evidence=? WHERE id=?",
+                      (json.dumps({"checkouts": [], "prs": [pr]}), run["id"]))  # fmt: skip
+    runtime.tasks.move(task["id"], "done", result=long_report_text())
+    runtime.follow(worker, [target], task_id=task["id"], asked=[target])
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    asker = await fresh_started(runtime, "研究 Chief of Staff 能否靠 SEO/GEO 拉来用户")
+    runtime.update_session(asker, status="working", activity="Searching the store")
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+    await read_text(body, 600)
+    await body.scroll_into_view_if_needed()
+    box = await body.bounding_box()
+    await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 80)
+    await page.wait_for_timeout(200)
+    start = await body.evaluate(READ_AT)
+    # Its worker at work, between tasks (a row of its own under Running); the other worker's
+    # task under Running, or its question under Needs you.
+    following = page.locator(f'#tasks-running > .items > [data-key="followup:{worker}"]')
+    asked = runtime.tasks.current(asker)["id"]
+    at_work = page.locator(f'#tasks-running .card.task[data-task="{asked}"]')
+    question = page.locator(f'#needs .card.task[data-task="{asked}"]')
+    await expect(at_work).to_have_count(1)
+    seen = {}
+    runtime.update_session(worker, status="working", activity="Reading the review on town#22")
+    await expect(following).to_have_count(1)
+    await page.wait_for_timeout(300)
+    seen["its worker at work"] = await body.evaluate(READ_AT)
+    await call_tool(runtime, "report", asker, status="question", why="Two ways to go",
+                    summary="Which store first: Taiwan or the UK?",
+                    options=["Taiwan", "UK"])  # fmt: skip
+    await settle(runtime)
+    await expect(question).to_have_count(1)
+    await expect(at_work).to_have_count(0)
+    await page.wait_for_timeout(300)
+    seen["a question: its row gone, a card"] = await body.evaluate(READ_AT)
+    await runtime.task_actions.follow_up(asked, "Taiwan first")
+    runtime.update_session(asker, status="working", activity="Searching the store in Taiwan")
+    await settle(runtime)
+    await expect(question).to_have_count(0)
+    await expect(at_work).to_have_count(1)
+    await page.wait_for_timeout(300)
+    seen["answered: the card gone, its row back"] = await body.evaluate(READ_AT)
+    await page.clock.run_for(61000)
+    await page.wait_for_timeout(300)
+    seen["a minute on"] = await body.evaluate(READ_AT)
+    runtime.update_session(worker, status="idle", activity="")
+    await expect(following).to_have_count(0)
+    await page.wait_for_timeout(300)
+    seen["its worker's turn over"] = await body.evaluate(READ_AT)
+    want = {name: {"top": start["top"], "read": 600} for name in seen}
+    seen = to_a_pixel(seen, want)
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker, asker)
+    log("a result read on Home's panel stays where it is as rows come and go above it")
+
+
+@without_github
+async def round_reading_kept_as_parts_change(runtime, browser, failures: list[str]):
+    """A long result read in its box on a row under Recently finished, then Prepared for you
+    came (a PR of the owner's found failing) or went, or Teams came above Running or went: Home
+    put each of its parts back in its place, and what was read started at its top again (0.1.72
+    and 0.1.73 alike). A running task's latest update read on its row the same, as its worker's
+    turn ended and the row went to Monitoring: drawn anew there, read from its top. Each is read
+    where it was, and (the mouse resting over it) is where it was on the screen."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    finished = await fresh_started(runtime, "研究心机小镇的 SEO/GEO 做法和能带来多少流量")
+    done = runtime.tasks.current(finished)["id"]
+    runtime.tasks.move(done, "done", result=long_report_text())
+    runtime.update_session(finished, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(done))
+    runner = await fresh_started(runtime, "核对硅谷浮生记第三章的时间线")
+    running = runtime.tasks.current(runner)["id"]
+    update = " ".join(
+        f"Scene {n} of chapter three is checked against chapter two, its times kept as they were"
+        for n in range(1, 60)
+    )
+    runtime.task_actions.publish(runtime.tasks.update(running, progress=f"{update}."))
+    runtime.update_session(runner, status="working", activity="Reading chapter 3")
+    # A team asked for (Teams, above Running, once the page is told of it).
+    teams_scene.owner_request(runtime, "Reading: the release notes and the blog post, together")
+    notes, notes_task = await teams_scene.spawned(runtime, "Reading release notes")
+    post, _post_task = await teams_scene.spawned(
+        runtime, "Reading blog post", works_with=[notes_task]
+    )
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    # What the page reads of Prepared for you and of the teams, as each comes and goes.
+    prepared: dict = {"rows": [], "all": [], "followups": [], "read": 0}
+    hidden = {"teams": [], "past_teams": 0}
+    extra: dict = {"shepherd": {"on": True, "prepared": prepared}, **hidden}
+    found = {"target": "github:acme/web#931", "label": "web#931", "repo": "acme/web",
+             "title": "Retry the flaky upload test", "what": "CI failing: 1 check",
+             "url": "https://github.com/acme/web/pull/931", "number": 931}  # fmt: skip
+    errors: list[str] = []
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.clock.install()
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await patch_state(page, {}, extra)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    card = page.locator(f'#tasks-recent .card.task[data-task="{done}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await expect(page.locator("#tasks-teams")).to_have_count(0)
+    await unfold(card)
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+
+    async def reading(text, top: int) -> dict:
+        """Read `top` down, the mouse resting over it: where it is then."""
+        await read_text(text, top)
+        await text.scroll_into_view_if_needed()
+        box = await text.bounding_box()
+        await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + min(80, box["height"] / 2))
+        await page.wait_for_timeout(200)
+        return await text.evaluate(READ_AT)
+
+    async def came(what: str, count: int):
+        runtime.publish_state()
+        await expect(page.locator(what)).to_have_count(count, timeout=10000)
+        await page.wait_for_timeout(300)
+
+    seen, want = {}, {}
+    want["Prepared for you comes"] = await reading(body, 600)
+    prepared["rows"], prepared["all"] = [found], [found]
+    await came("#prepared", 1)
+    seen["Prepared for you comes"] = await body.evaluate(READ_AT)
+    want["Prepared for you goes"] = await reading(body, 600)
+    prepared["rows"], prepared["all"] = [], []
+    await came("#prepared", 0)
+    seen["Prepared for you goes"] = await body.evaluate(READ_AT)
+    want["Teams comes"] = await reading(body, 600)
+    for key in hidden:
+        extra.pop(key)
+    await came("#tasks-teams", 1)
+    seen["Teams comes"] = await body.evaluate(READ_AT)
+    want["Teams goes"] = await reading(body, 600)
+    extra.update(hidden)
+    await came("#tasks-teams", 0)
+    seen["Teams goes"] = await body.evaluate(READ_AT)
+    # The running task's latest update, read on its row; its worker's turn ends.
+    row = page.locator(f'#tasks-running .card.task[data-task="{running}"]')
+    await unfold(row)
+    line = page.locator(f'.card.task[data-task="{running}"] .progress-line')
+    want["its row gone to Monitoring"] = await reading(line, 300)
+    runtime.update_session(runner, status="idle", activity="")
+    moved = page.locator(f'#tasks-monitoring .card.task[data-task="{running}"]')
+    await expect(moved).to_be_visible()
+    await page.wait_for_timeout(300)
+    seen["its row gone to Monitoring"] = await line.evaluate(READ_AT)
+    seen = to_a_pixel(seen, want)
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, finished, runner, notes, post)
+    log("what is read on Home's panel stays put as its parts come and go, a row moves on")
+
+
+@without_github
+async def round_reading_focus_stays_put(runtime, browser, failures: list[str]):
+    """The owner clicked something on a card under Needs you (its title, say: the focus stays
+    there), then reads further down the panel, the mouse resting on a row there. The card's
+    task changes and Needs you is sorted again, the card moved to its top: the page put the
+    focus back on it as it had to (a moved node loses it), and the browser scrolled the panel
+    back up to it, away from what the owner reads (0.1.72 and 0.1.73 alike). The focus goes
+    back without a scroll: the panel stays where it is. A card just clicked (a new result, put
+    last while the mouse was over the list, its title clicked: the list is sorted at that click,
+    the card moved to the top) is still scrolled into sight with its focus, as before."""
+    first = await fresh_started(runtime, "Fix 心机小镇 App Store age rating and resubmit")
+    await call_tool(runtime, "report", first, status="done", summary="Resubmitted: rated 12+.")
+    second = await fresh_started(runtime, "规划心机小镇的 App Store 搜索优化（ASO）")  # noqa: RUF001
+    await call_tool(runtime, "report", second, status="done", summary=long_report_text())
+    for worker in (first, second):
+        runtime.update_session(worker, status="idle", activity="")
+    finished = await fresh_started(runtime, "研究心机小镇的 SEO/GEO 做法和能带来多少流量")
+    done = runtime.tasks.current(finished)
+    runtime.tasks.move(done["id"], "done", result=long_report_text())
+    runtime.update_session(finished, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(done["id"]))
+    await settle(runtime)
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    # (A window low enough for Needs you to go out of sight above what is read, alone too.)
+    await page.set_viewport_size({"width": 1280, "height": 600})
+    # Its two results under Needs you, the newer above (whatever else waits there).
+    upper, lower = (runtime.tasks.current(worker)["id"] for worker in (second, first))
+    card = '#needs > .items > .card.task[data-task="{}"]'
+    for task in (upper, lower):
+        await expect(page.locator(card.format(task))).to_be_visible(timeout=15000)
+    assert await page.evaluate(BEFORE, [card.format(upper), card.format(lower)])
+    row = page.locator(f'#tasks-recent .card.task[data-task="{done["id"]}"]')
+    await expect(row).to_be_visible(timeout=15000)
+    await unfold(row)
+    await row.locator(":scope > .task-body > .result > button.more").click()
+    title = page.locator(f'#needs .card.task[data-task="{lower}"] > .head .title')
+    await title.focus()
+    # Read down to the row's result, the card with the focus out of sight above; the mouse on
+    # the row's title.
+    panel = page.locator("#panel")
+    await row.locator(":scope > .task-body > .result").evaluate(
+        "(node) => node.scrollIntoView({ block: 'start' })"
+    )
+    head = await row.locator(":scope > .head").bounding_box()
+    await page.mouse.move(head["x"] + 40, head["y"] + head["height"] / 2)
+    await page.wait_for_timeout(300)
+    before = await panel.evaluate("(node) => Math.round(node.scrollTop)")
+    assert before > 0, before
+    assert not await in_sight(page, title), "the focused card in sight"
+    news = runtime.tasks.get(lower).get("progress") or ""
+    runtime.task_actions.publish(runtime.tasks.update(lower, progress=f"{news} Checked again."))
+    await page.wait_for_function(
+        f"() => ({BEFORE})({json.dumps([card.format(lower), card.format(upper)])})"
+    )
+    await page.wait_for_timeout(300)
+    seen = {
+        "the panel": await panel.evaluate("(node) => Math.round(node.scrollTop)"),
+        "the focus": await page.evaluate(
+            "() => document.activeElement?.closest('.card')?.dataset.task || ''"
+        ),
+    }
+    want = {"the panel": before, "the focus": lower}
+    # Needs you long (eight more results, sorted in as they come, the mouse off it); a new
+    # result comes with the mouse over it (put last), its title clicked.
+    await page.mouse.move(5, 5)
+    more = [await fresh_started(runtime, f"Compare the two queues {n}") for n in range(8)]
+    for worker in more:
+        await call_tool(runtime, "report", worker, status="done", summary="Compared.")
+    await settle(runtime)
+    for worker in more:
+        task = runtime.tasks.current(worker)["id"]
+        await expect(page.locator(card.format(task))).to_have_count(1, timeout=10000)
+    await page.locator(card.format(upper)).scroll_into_view_if_needed()
+    over = await page.locator(card.format(upper)).bounding_box()
+    await page.mouse.move(over["x"] + 40, over["y"] + 10)
+    newest = await fresh_started(runtime, "Summarize the outage")
+    await call_tool(runtime, "report", newest, status="done", summary="Outage: done.")
+    await settle(runtime)
+    clicked = runtime.tasks.current(newest)["id"]
+    await expect(page.locator(card.format(clicked))).to_be_visible(timeout=10000)
+    assert await page.evaluate(BEFORE, [card.format(upper), card.format(clicked)])
+    await page.locator(card.format(clicked)).locator(":scope > .head .title").click()
+    await page.wait_for_function(
+        f"() => ({BEFORE})({json.dumps([card.format(clicked), card.format(upper)])})"
+    )
+    await page.wait_for_timeout(300)
+    seen["a card just clicked, sorted to the top"] = [
+        await in_sight(page, page.locator(card.format(clicked)).locator(":scope > .head .title")),
+        await page.evaluate("() => document.activeElement?.closest('.card')?.dataset.task || ''"),
+    ]
+    want["a card just clicked, sorted to the top"] = [True, clicked]
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for worker in (first, second, newest, *more):
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] == "review":
+                runtime.task_actions.accept(task["id"])
+    await fold_over(runtime, first, second, finished, newest, *more)
+    log("a card sorted again under Needs you takes its focus back without scrolling the panel")
+
+
+READING_ROUNDS = (
+    round_reading_stays_in_place,
+    round_reading_kept_as_parts_change,
+    round_reading_focus_stays_put,
 )  # fmt: skip
 
 

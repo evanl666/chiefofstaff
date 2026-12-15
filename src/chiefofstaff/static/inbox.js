@@ -1,7 +1,7 @@
 // Home: the conversation with the Router, and beside it what needs the owner and every task.
 
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
-import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, reconcile, settledWords, submits, toast, watchPanel } from "./dom.js";
+import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, placeChildren, reconcile, settledWords, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
@@ -206,10 +206,12 @@ export function scheduleHome() {
 export function renderHome() {
   if (state.selected !== HOME || !state.snapshot) return;
   renderHeader();
-  keepingFocus(() => {
-    renderNotices();
-    renderPanel();
-  });
+  keepingPlace(() =>
+    keepingFocus(() => {
+      renderNotices();
+      renderPanel();
+    }),
+  );
   checkTip();
 }
 // On a narrow window Home shows one part at a time: the chat, Needs you or Tasks.
@@ -382,11 +384,10 @@ function renderPanel() {
   shownIf(empty, !artifacts.rows.length);
   // Teams (Teams lite): a row per team, above Running; Past teams closes it.
   const strip = teamsSection(items, editing);
-  // In this order, whatever an older page had.
-  const order = [strip, running, monitoring, recent, made].filter(Boolean);
-  if (order.some((node, index) => taskBox.children[index] !== node) || taskBox.children.length !== order.length) taskBox.replaceChildren(...order);
-  const parts = [needs, prepared, taskBox].filter(Boolean);
-  if (parts.some((node, index) => panel.children[index] !== node) || panel.children.length !== parts.length) panel.replaceChildren(...parts);
+  // In this order, whatever an older page had; a part that stays is not taken out and put back
+  // (what is read in it would start at its top again).
+  placeChildren(taskBox, [strip, running, monitoring, recent, made].filter(Boolean));
+  placeChildren(panel, [needs, prepared, taskBox].filter(Boolean));
   syncTaskMarks(panel);
   const active = runningItems.length + sections.monitoring.length;
   const tabs = document.querySelectorAll("#home-tabs .count");
@@ -450,6 +451,31 @@ function look(changed) {
   Object.assign(under, { node, rect, seen, scroll: scrollTop, height: scrollHeight });
 }
 const still = (at, event) => Math.abs(event.clientX - at.x) <= STILL_PX && Math.abs(event.clientY - at.y) <= STILL_PX;
+// A text the owner reads in a box of its own on Home's panel (keepReading's: a report, a result,
+// an update), the mouse resting over it as they scroll (or the keyboard's focus in it), stays
+// where it is on the screen as the panel is drawn again, even drawn anew or gone to another part:
+// the panel scrolls the difference (owner report Dec 15: reading a report, it jumped by itself).
+// The browser keeps the panel's first line in place instead, so a row that came or went above
+// the text (a worker set to work under Running, a card under Needs you) moved it by that row's
+// height.
+function keepingPlace(change) {
+  const panel = $("#panel");
+  const hovered = panel.matches(":hover") ? document.elementFromPoint(pointer.x, pointer.y)?.closest("#panel [data-reading]") : null;
+  const box = hovered || document.activeElement?.closest?.("#panel [data-reading]");
+  if (!box) return change();
+  const { reading } = box.dataset;
+  const top = box.getBoundingClientRect().top;
+  // (Not the browser's own as well: the scroll is set once, here.)
+  panel.style.overflowAnchor = "none";
+  try {
+    change();
+  } finally {
+    const now = [...panel.querySelectorAll("[data-reading]")].find((node) => node.dataset.reading === reading && node.getClientRects().length);
+    const moved = now ? now.getBoundingClientRect().top - top : 0;
+    if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+    panel.style.removeProperty("overflow-anchor");
+  }
+}
 // (Home's parts only: what a team's page shows in the panel is its own.)
 function holdOff(event) {
   if (event.detail === 0 || !event.target.closest?.(CONTROL)?.closest("#needs, #prepared, #tasks")) return; // (Enter and Space: as before.)
