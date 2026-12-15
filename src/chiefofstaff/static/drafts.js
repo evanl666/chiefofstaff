@@ -2,7 +2,7 @@
 // decisions, forms and sign-ins. Each has one main action; the others are behind "⋯". A card
 // leaves as soon as the owner acts, and comes back with the reason if that did not work.
 
-import { api, el, moreMenu, once, submits, toast, withoutBidi } from "./dom.js";
+import { api, el, moreMenu, once, settledWords, submits, toast, withoutBidi } from "./dom.js";
 import { clipWords, clock, codeHtml, displayPath, inlineHtml, markdown, ownersCheckoutText, slackText } from "./text.js";
 import { applyDraft, finalText, pendingDrafts, state } from "./state.js";
 import { select } from "./session.js";
@@ -88,9 +88,11 @@ function decider(draft, node, error, failed = null) {
         state.leaving.delete(key);
         node.classList.remove("leaving");
       }
-      applyDraft(result?.id === draft.id && result.status ? result : { ...draft, status: "answered" });
-      // What it came to, as the server says (a note, not a decision), when `done` asks.
+      // What it came to, as the server says (a note, not a decision), when `done` asks; and
+      // what the card says in its place a moment (inbox.js withSettled).
       const said = typeof done === "function" ? done(result) : done;
+      node.dataset.outcome = decidedWords(draft, result, said);
+      applyDraft(result?.id === draft.id && result.status ? result : { ...draft, status: "answered" });
       if (said) toast(said);
       return true;
     } catch (failure) {
@@ -109,6 +111,14 @@ function decider(draft, node, error, failed = null) {
       return false;
     }
   }
+}
+// What a decided card says in its place a moment: a command allowed once or not; a question's
+// answer; else what its toast said.
+function decidedWords(draft, result, said) {
+  const status = result?.status || "answered";
+  if (draft.kind === "command") return status === "rejected" ? "Not allowed" : "Allowed once ✓";
+  if (["question", "decision"].includes(draft.kind) && status === "answered" && result?.outcome) return `Answered: ${clipWords(result.outcome, 60)} ✓`;
+  return settledWords(said, status === "rejected" ? "Not sent" : "Done ✓");
 }
 // A one-line reason in place of a card's actions: to reject a draft, or to have it redone
 // (`required`: not without one).
@@ -875,7 +885,8 @@ function mergeCard(draft) {
 // already; a card made before it may not): controls but a line's end, format characters (bidi
 // overrides, zero-width ones, tags), private and unassigned ones, separators but a space, and
 // letters that draw nothing; each as \uXXXX, so that the owner sees what runs (0.1.73, HC6-I2).
-const UNSEEN = /(?![\n ])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}\u115F\u1160\u3164\uFFA0\u2800]/gu;
+// And every Default_Ignorable_Code_Point (U+034F, the variation selectors…: HC7-I1).
+const UNSEEN = /(?![\n ])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const hex = (code, width) => code.toString(16).toUpperCase().padStart(width, "0");
 const visibleCommand = (text) =>
   String(text ?? "").replace(UNSEEN, (char) => {
@@ -888,14 +899,18 @@ const visibleCommand = (text) =>
 function commandCard(draft) {
   const target = draft.target || {};
   const error = el("span", { class: "error" });
+  // First the parts of the line that need the OK when it is longer (the floor's, HC7-1), each
+  // whole; then the whole command, never cut, folded when long.
+  const parts = (target.parts || []).filter(Boolean);
   const node = card(
     draft,
     "command",
     `Allow once? · ${target.title || "a worker"}`,
     el("div", { class: "note strong", text: target.what || draft.note || "" }),
-    el("pre", { class: "command", text: visibleCommand(target.shown || target.command || draft.text) }),
+    parts.length ? el("div", { class: "needs-ok" }, el("div", { class: "note", text: parts.length > 1 ? "These parts of it need your OK:" : "This part of it needs your OK:" }), ...parts.map((part) => el("pre", { class: "command", text: visibleCommand(part) }))) : null,
+    wholeCommand(draft, visibleCommand(target.shown || target.command || draft.text), parts.length > 0),
     target.cwd ? el("div", { class: "note", text: `In ${target.cwd}`, title: target.cwd }) : null,
-    el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting." }),
+    el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting, unless a question card of that worker's waits too: then your yes answers that question first." }),
     draft.outcome ? el("div", { class: "note", text: draft.outcome }) : null,
   );
   const decide = decider(draft, node, error);
@@ -908,6 +923,32 @@ function commandCard(draft) {
     ),
   );
   return node;
+}
+// The whole command a card waits on: never cut. Below the parts that need the OK, folded when
+// long (its start, then Show all; open stays open as the card is drawn again: `openCommands`);
+// alone, it is what needs the OK, all of it there to scroll.
+const FOLDED_CHARS = 600;
+const FOLDED_LINES = 8;
+const openCommands = new Set();
+function wholeCommand(draft, text, below) {
+  const lines = text.split("\n");
+  const long = below && (text.length > FOLDED_CHARS || lines.length > FOLDED_LINES);
+  const box = el("div", { class: "whole-command" });
+  const draw = () => {
+    const open = !long || openCommands.has(draft.id);
+    const start = lines.slice(0, FOLDED_LINES).join("\n").slice(0, FOLDED_CHARS);
+    const toggle = long ? el("button", { type: "button", class: "link", text: open ? "Show less" : `Show all · ${text.length.toLocaleString()} characters`, onclick: () => {
+      if (!openCommands.delete(draft.id)) openCommands.add(draft.id);
+      draw();
+    } }) : null;
+    box.replaceChildren(
+      below ? el("div", { class: "note", text: "The whole command:" }) : "",
+      el("pre", { class: `command whole${open ? "" : " folded"}`, text: open ? text : `${start}…` }),
+      toggle || "",
+    );
+  };
+  draw();
+  return box;
 }
 // A Slack reply, or a reply to a comment on a PR: the text to send, edited in place.
 function messageCard(draft) {

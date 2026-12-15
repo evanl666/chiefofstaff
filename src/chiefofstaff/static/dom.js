@@ -222,6 +222,9 @@ export function closeMenus(except = null) {
 }
 document.addEventListener("click", (event) => closeMenus(event.target));
 document.addEventListener("keydown", (event) => event.key === "Escape" && closeMenus());
+// What a card decided under Needs you says in its place a moment (inbox.js withSettled, 0.1.73
+// HC7-2): its toast's first sentence, ticked; else `fallback`.
+export const settledWords = (done, fallback = "Done ✓") => (typeof done === "string" && done ? `${done.split(/(?<=[.!?])\s/)[0].replace(/[.!]+$/, "")} ✓` : fallback);
 // One request at a time per card: two quick clicks (or Enter twice) send once. `key` names the
 // card; `node`'s buttons are off while the request is out, back on when it is done or failed.
 const inFlight = new Set();

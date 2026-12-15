@@ -2176,7 +2176,11 @@ button.receipt.needs { background: var(--amber-soft); color: var(--amber); }
 .card.task:is(.done, .cancelled) .head { margin-bottom: 0; }
 .card .actions.inline { margin: 0; flex-wrap: nowrap; }
 .card .actions.inline .error:empty { display: none; }
-.card.leaving { display: none; }
+.card.leaving:not(.settled) { display: none; }
+/* Decided under Needs you: in its place a moment, as tall, saying what came of it (HC7-2). */
+#needs > .items > .settled { position: relative; overflow: hidden; }
+#needs > .items > .settled > :not(.settled-outcome) { opacity: 0.18; }
+#needs > .items > .settled > .settled-outcome { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; font-weight: 600; text-align: center; }
 .card.flash, #timeline .flash { animation: flash 1.6s ease-out; }
 @keyframes flash { 0%, 30% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: 0 0 0 2px transparent; } }
 .card.task .task-body .folded {
@@ -2490,6 +2494,12 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 /* A worker's command waiting for the owner's OK: the command as it runs (approvals.py). */
 .card.draft.command .note.strong { color: var(--text); font-weight: 500; }
 .card.draft.command pre.command { max-height: 240px; overflow: auto; margin: 8px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--line); font: var(--small)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* What needs the OK first, marked; the whole command below it folded when long, or open to scroll
+   (never cut: HC7-1). */
+.card.draft.command .needs-ok pre.command { border-left: 3px solid var(--accent); }
+.card.draft.command pre.command.whole:not(.folded) { max-height: 50vh; }
+.card.draft.command pre.command.folded { overflow: hidden; }
+.card.draft.command .whole-command > .link { margin-bottom: 4px; }
 
 /* What the away channel can do, as tried. */
 .away-can { list-style: none; margin: 4px 0 0; padding: 0; font-size: var(--small); color: var(--muted); display: grid; gap: 2px; }

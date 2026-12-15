@@ -140,25 +140,26 @@
   kinds. What still needs you (approving a PR, merging one it didn't open or with `--admin`,
   pushing to `main` of another repository, force-pushing or deleting someone else's branch,
   closing another's PR with its branch or rebasing it, deleting a repository, release or label,
-  going public, security settings) puts a card under *Needs
-  you* and in the worker's chat at once: the exact command (what draws nothing or turns text
-  around shown as an escape, such as `\u202E`), what it does, **Allow once** and **Don't
-  allow**. A bare yes in its chat counts too (the whole message 允许, 可以, 同意, 好的, 行, yes,
-  ok, sure, go ahead, allow it…; from Home's @worker too) while that is the only command waiting
-  and the worker asks you nothing; your answer to one of its questions, or more words than the
-  yes ("ok, after lunch", "yes if CI is green"), is no OK. With two waiting, nothing is allowed
-  and the chat says so. Allowed, that exact command runs once within half an hour, the card
-  closes as allowed, the chat says *You allowed once: …*, and the worker is told to run it now;
-  *Don't allow* on a closed worker's card tells it with its next message, without reopening it.
-  The known ways of printing your credentials are refused, with no card: `gh auth token`, gh's git
-  credential helper (`gh auth git-credential get` printed your token after one click in this
-  release's first candidates), `git credential`, `gh config get oauth_token`, the keychain's items
-  of your sign-ins, the files that keep them (`.git-credentials`, `.netrc`, gh's `hosts.yml`,
-  Codex's and Claude Code's) however a line reaches them (`cd` and a relative name, braces, `find
-  -exec`, `grep -r` or an archive of a folder that holds one), the environment (`env`, `printenv`,
-  `$GH_TOKEN`), and git's trace with what it hides shown. It's a check on a worker's commands, not
-  a wall: a worker runs as your account and can read what you can. With *Ask before changing
-  things*, more waits for you, on the same card.
+  going public, security settings) puts a card under *Needs you* and in the worker's chat at once:
+  the exact command, never cut (first the part of it that needs your OK when that part is in a
+  longer line; long, folded with *Show all*; what draws nothing or turns text around shown as an
+  escape, such as `\u202E`), what it does, **Allow once** and **Don't allow**. A bare yes in its
+  chat counts too (the whole message 允许, 可以, 同意, 好的, 行, yes, ok, sure, go ahead, allow
+  it…; from Home's @worker too) while that is the only command waiting and the worker asks you
+  nothing; your answer to one of its questions, or more words than the yes ("ok, after lunch",
+  "yes if CI is green"), is no OK. With two waiting, nothing is allowed and the chat says so.
+  Allowed, that exact command runs once within half an hour, the card closes as allowed, the chat
+  says *You allowed once: …*, and the worker is told to run it now; *Don't allow* on a closed
+  worker's card tells it with its next message, without reopening it. The known ways of printing
+  your credentials are refused, with no card: `gh auth token`, gh's git credential helper (`gh
+  auth git-credential get` printed your token after one click in this release's first candidates),
+  `git credential`, `gh config get oauth_token`, the keychain's items of your sign-ins, the files
+  that keep them (`.git-credentials`, `.netrc`, gh's `hosts.yml`, Codex's and Claude Code's)
+  however a line reaches them (`cd` and a relative name, braces, `find -exec`, `grep -r` or an
+  archive of a folder that holds one), the environment (`env`, `printenv`, `$GH_TOKEN`), and git's
+  trace with what it hides shown. It's a check on a worker's commands, not a wall: a worker runs
+  as your account and can read what you can. With *Ask before changing things*, more waits for
+  you, on the same card.
 - **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
   refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
   to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by
@@ -189,6 +190,13 @@
   (a tab reloading as workers resumed after an update, say) showed in that tab only after a
   reload, and the worker waited meanwhile. The page now reads again when anything came in
   between, and only then, so a page that missed nothing isn't drawn again as you start using it.
+- **A double-click decides one card.** Under *Needs you*, a card you decided left at once and the
+  next one moved up under the pointer, so a double-click's second click decided that one too: an
+  *Allow once* could allow a `gh repo delete` you never looked at (a question's answer did it in
+  0.1.72 too). Now a decided card keeps its place a moment, as tall, saying what came of it
+  (*Allowed once ✓*, *Not allowed*), before the list closes up; and for half a second after a
+  decision in the list, or after a card moved, a click from a mouse that hasn't moved does nothing
+  there. Enter and Space work as before, as does a click once the mouse has moved.
 - **A worker's long command lines are read in time.** A command line of 200,000 to 500,000
   characters held the app up to three seconds as it was checked (a long run of `*` or `?`, in this
   release's first candidates; thousands of commands, each looked up on disk again, in earlier

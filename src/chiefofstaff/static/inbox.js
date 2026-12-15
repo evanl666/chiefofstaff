@@ -1,7 +1,7 @@
 // Home: the conversation with the Router, and beside it what needs the owner and every task.
 
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
-import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
+import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, reconcile, settledWords, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
@@ -303,6 +303,7 @@ function renderPanel() {
   if (!needs) {
     needs = fold("needs", "Needs you", { help: "What waits for you: results to accept, questions, drafts to approve, decisions, what failed or stopped", empty: "Nothing needs you." });
     needs.querySelector(":scope > .empty-hint").prepend(duck("idle"));
+    watchNeeds(needs);
   }
   const needCount = needsCount();
   counted(needs, needCount);
@@ -332,8 +333,11 @@ function renderPanel() {
   const needKeys = [...items.updates.map((update) => `update:${update.id}`), ...items.ok.map((draft) => `draft:${draft.id}`), ...items.drafts.map((draft) => `draft:${draft.id}`), ...items.uncertain.map((draft) => `draft:${draft.id}`), ...items.tasks.map((task) => `task:${task.id}`), ...items.questions.map((question) => `question:${question.id}`), ...items.held.map((question) => `teamwait:${question.id}`)];
   if (state.needKeys && needKeys.some((key) => !state.needKeys.has(key) && !state.leaving.has(key))) needs.open = true;
   state.needKeys = new Set(needKeys);
-  reconcile(needs.querySelector(".items"), steady(needs, needItems), editing);
-  for (const node of needs.querySelector(".items").children) withSubject(node, subjectOf.get(node.dataset.key));
+  const needList = needs.querySelector(".items");
+  reconcile(needList, withSettled(needList, steady(needs, needItems)), editing);
+  withoutRedrawn(needList);
+  markMoves(needList);
+  for (const node of needList.children) withSubject(node, subjectOf.get(node.dataset.key));
   handledLine(needs);
 
   // Prepared for you (shepherd.py): PRs the owner reviewed that changed since, and what was found
@@ -389,6 +393,128 @@ function renderPanel() {
   tabs[1].textContent = active ? String(active) : "";
 }
 const FINISHED_PAGE = 30;
+// A card decided under Needs you keeps its place a moment, as tall, saying what came of it,
+// before the list closes up; and a moment after anything in the list was decided, or a card
+// moved, a click of a mouse that hasn't moved lands on nothing there (0.1.73 HC7-2: a double
+// click decided the card that moved up under it too, as each decided one left at once). The
+// keyboard's Enter and Space act as before; a mouse moved to what it clicks, too.
+const SETTLE_MS = 1500;
+const HOLD_OFF_MS = 500;
+const STILL_PX = 4;
+const pointer = { x: -1, y: -1 };
+let decided = { at: 0, x: -1, y: -1 };
+function watchNeeds(needs) {
+  const seen = (event) => Object.assign(pointer, { x: event.clientX, y: event.clientY });
+  document.addEventListener("pointermove", seen, true);
+  document.addEventListener("pointerdown", seen, true);
+  needs.addEventListener("click", holdOff, true);
+  new MutationObserver(leavingChanged).observe(needs, { subtree: true, attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+}
+const still = (at, event) => Math.abs(event.clientX - at.x) <= STILL_PX && Math.abs(event.clientY - at.y) <= STILL_PX;
+function holdOff(event) {
+  if (event.detail === 0) return; // (Enter and Space: as before.)
+  const control = event.target.closest?.("button, a, summary, input, select, label, [role=button], [role=menuitem]");
+  const item = control?.closest("#needs > .items > *");
+  if (!item) return;
+  const now = performance.now();
+  const moved = { at: Number(item.dataset.movedAt || 0), x: Number(item.dataset.movedX ?? -1), y: Number(item.dataset.movedY ?? -1) };
+  if ((now - decided.at < HOLD_OFF_MS && still(decided, event)) || (now - moved.at < HOLD_OFF_MS && still(moved, event))) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}
+// A card (or a line of one) set leaving is the owner's decision: what moves after it holds off
+// the mouse a moment; a card of the list itself settles in its place till its thing is gone.
+function leavingChanged(records) {
+  for (const { target, oldValue } of records) {
+    const was = ` ${oldValue || ""} `.includes(" leaving ");
+    const is = target.classList.contains("leaving");
+    if (is === was) continue;
+    if (is) decided = { at: performance.now(), ...pointer };
+    if (!target.matches("#needs > .items > *")) continue;
+    if (is) settle(target);
+    else if (!target.dataset.settleUntil) unsettle(target);
+    else {
+      // Its thing gone as its decision failed (GitHub refused it, say): said in its place.
+      target.dataset.outcome ||= "Didn't go through";
+      saySettled(target);
+    }
+  }
+}
+function settle(node) {
+  if (node.classList.contains("settled")) return;
+  node.classList.add("settled");
+  node.style.height = `${node.offsetHeight}px`;
+  node.inert = true;
+  node.append(el("div", { class: "settled-outcome", role: "status", text: "…" }));
+  saySettled(node);
+  // Its moment over and its thing still there (set aside for later, say, or still being
+  // sent): out of sight as it leaves, as before.
+  setTimeout(() => {
+    if (node.classList.contains("settled") && !node.dataset.settleUntil) unsettle(node);
+  }, SETTLE_MS);
+}
+function unsettle(node) {
+  node.classList.remove("settled");
+  node.style.height = "";
+  node.inert = false;
+  node.querySelector(":scope > .settled-outcome")?.remove();
+  delete node.dataset.settleUntil;
+  delete node.dataset.outcome;
+}
+// What a settled card says: what came of it once that is known; "…" while it is being sent.
+function saySettled(node) {
+  const text = node.dataset.outcome || (node.classList.contains("leaving") ? "…" : "Done ✓");
+  const line = node.querySelector(":scope > .settled-outcome");
+  if (line && line.textContent !== text) line.textContent = text;
+}
+// Before the list is drawn again: a decided card whose thing is gone stays where it was, saying
+// what came of it (its `outcome`), till its moment is over; one whose thing came back (Undo) is
+// a card again.
+function withSettled(list, items) {
+  const keys = new Set(items.map((item) => item.key));
+  const now = performance.now();
+  const kept = [];
+  [...list.children].forEach((node, index) => {
+    if (!node.classList.contains("settled")) return;
+    saySettled(node);
+    if (keys.has(node.dataset.key)) {
+      if (node.dataset.settleUntil) {
+        node.classList.remove("leaving");
+        unsettle(node);
+      }
+      return;
+    }
+    let until = Number(node.dataset.settleUntil || 0);
+    if (!until) {
+      until = now + SETTLE_MS;
+      node.dataset.settleUntil = String(until);
+      setTimeout(scheduleHome, SETTLE_MS + 50);
+    }
+    if (until > now) kept.push([index, { key: node.dataset.key, build: () => node }]);
+  });
+  const all = [...items];
+  for (const [index, item] of kept) all.splice(Math.min(index, all.length), 0, item);
+  return all;
+}
+// A settled card whose thing is drawn again as another card (its key changed: a connection
+// retrying, say) goes at once: that card is it.
+function withoutRedrawn(list) {
+  const settled = [...list.children].filter((node) => node.dataset.settleUntil && node.dataset.id);
+  for (const node of settled) {
+    if ([...list.children].some((other) => other !== node && other.dataset.id === node.dataset.id)) node.remove();
+  }
+}
+// Where each card of the list is: one that moved since it was last drawn holds off a click of
+// the mouse that hasn't moved since, a moment (holdOff).
+function markMoves(list) {
+  const now = String(performance.now());
+  for (const node of list.children) {
+    const top = String(node.offsetTop);
+    if (node.dataset.top !== undefined && node.dataset.top !== top) Object.assign(node.dataset, { movedAt: now, movedX: String(pointer.x), movedY: String(pointer.y) });
+    node.dataset.top = top;
+  }
+}
 // An item one choice's other asks fold into (E158): who asked it, what each asked, what the
 // owner decided on it before, and another choice it is possibly the same as (Merge). Drawn in
 // place as that changes (the card itself is not drawn again: a menu open on it stays).
@@ -669,6 +795,7 @@ function questionCard(question) {
     scheduleHome();
     try {
       await run();
+      node.dataset.outcome = settledWords(done, "Answered ✓");
       if (done) toast(done);
       await loadState();
     } catch (failure) {
@@ -762,6 +889,7 @@ function updateCard(update) {
     renderSidebar();
     try {
       await api(`/api/messages/${update.id}/seen`, { method: "POST" });
+      node.dataset.outcome = "Got it ✓";
       // Kept over a read of the whole state answered before it (it came back until the next).
       const gone = () => {
         state.snapshot.updates = ownerUpdates().filter((item) => item.id !== update.id);

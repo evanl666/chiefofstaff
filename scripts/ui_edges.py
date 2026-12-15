@@ -6738,11 +6738,14 @@ async def main():
             await expect(badge).to_have_text("1")
             await page.route(f"**/api/drafts/{plain['id']}", sending)
             await send.click()
-            # The view closes and the card goes at once; not posted, both come back, with why.
+            # The view closes, and the card holds its place a moment, saying so, as it goes
+            # (0.1.73 HC7-2: what moved up under the pointer was decided too); not posted, it
+            # is a card again, with why.
             await expect(view).to_be_hidden()
-            await expect(plain_card).to_be_hidden()
+            await expect(plain_card.locator(".settled-outcome")).to_be_visible()
             await expect(badge).to_have_count(0)
             await expect(view.locator(".error")).to_contain_text("network down", timeout=5000)
+            await expect(plain_card.locator(".settled-outcome")).to_have_count(0)
             await expect(plain_card).to_be_visible()
             await expect(badge).to_have_text("1")
             await send.click()
@@ -6801,8 +6804,8 @@ async def main():
             await expect(reviewing.locator(".expand")).to_have_text("Hide report")
             await expect(reviewing.locator(".report")).to_be_visible()
             log(
-                "a done task with a draft: one card; verdict; gone at once, back on error; "
-                "its report a line in the chat"
+                "a done task with a draft: one card; verdict; held a moment as it goes, back on "
+                "error; its report a line in the chat"
             )
 
             await page.locator("#session-list .item", has_text="Review the exports PR").click()
@@ -6879,6 +6882,7 @@ async def main():
                           round_usage_calendar_days, round_credit_help_focus,
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
+                          round_needs_double_click, round_long_command_card,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS,
                           round_report_open_waits,
@@ -21737,6 +21741,236 @@ async def round_long_shapes(runtime, browser, failures: list[str]):
         log(f"{shape}: pasted, sent and drawn in "
             + ", ".join(f"{step} {seconds:.2f} s" for step, seconds in took.items()))  # fmt: skip
     await context.close()
+
+
+# The longest task the page ran since `watch_long_tasks` (Chromium's Long Tasks API), in ms.
+WATCH_LONG_TASKS = """() => {
+  window.__longest = 0;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      window.__longest = Math.max(window.__longest, entry.duration);
+    }
+  }).observe({ type: "longtask" });
+}"""
+
+
+async def round_needs_double_click(runtime, browser, failures: list[str]):
+    """0.1.73 HC7-2: a double click on a card's button under Needs you decided the card below it
+    too: the first click's card left at once, the next moved up under the pointer, and the second
+    click landed on its button (Allow once allowed a `gh repo delete` the owner never looked at;
+    question cards did it in 0.1.72). Three cards of one worker each time, however the double
+    click is made (the mouse's, a locator's, two clicks 150 ms apart; Allow once, Don't allow, a
+    question's Yes): one card is decided. It keeps its place and height a moment, saying what came
+    of it, then the list closes up; a deliberate click a moment later decides the next, and Enter
+    decides one at once, as before."""
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Tidy the old repos",
+                           instructions="Tidy the old repos", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    numbered = itertools.count()
+
+    async def commands() -> list[dict]:
+        cards = []
+        for _ in range(3):
+            line = f"gh repo delete acme/dbl-{next(numbered):03d} --yes"
+            request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+            refused = await runtime.events.on_permission(request, {"session_id": worker})
+            assert refused.kind == "reject", refused
+            [card] = [
+                draft
+                for draft in store.drafts("pending")
+                if draft["kind"] == "command" and draft["target"]["command"] == line
+            ]
+            cards.append(card)
+        return cards
+
+    asking: list[asyncio.Future] = []
+
+    async def questions() -> list[dict]:
+        # (Asked as a worker asks: each card waits for its answer.)
+        before = {draft["id"] for draft in store.drafts()}
+        for _ in range(3):
+            asked = f"Keep the old export {next(numbered)}?"
+            target = {"question": asked, "choices": ["Yes", "No"]}
+            asking.append(
+                asyncio.ensure_future(runtime.asks.ask_owner(worker, "question", target, asked))
+            )
+
+        def made() -> list[dict]:
+            return [
+                draft
+                for draft in store.drafts("pending")
+                if draft["kind"] == "question" and draft["id"] not in before
+            ]
+
+        await until(lambda: len(made()) == 3, 10)
+        return made()
+
+    async def tidy(cards: list[dict]):
+        for card in cards:
+            if store.draft(card["id"])["status"] == "pending":
+                await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+        await settle(runtime)
+
+    async def ordered(cards: list[dict]) -> list[str]:
+        ids = [card["id"] for card in cards]
+        for card in cards:
+            await expect(page.locator(f'#needs .card.draft[data-id="{card["id"]}"]')).to_be_visible(
+                timeout=10000
+            )
+        await page.wait_for_timeout(800)  # (Past the moment cards that came in hold off a click.)
+        return await page.evaluate(
+            "(ids) => [...document.querySelectorAll('#needs .card.draft')]"
+            ".map((c) => c.dataset.id).filter((id) => ids.includes(id))",
+            ids,
+        )
+
+    async def double(make, button: str, how: str, said: str):
+        cards = await make()
+        order = await ordered(cards)
+        top = page.locator(f'#needs .card.draft[data-id="{order[0]}"]')
+        target = top.get_by_role("button", name=button, exact=True)
+        await target.scroll_into_view_if_needed()
+        where = await target.bounding_box()
+        point = (where["x"] + where["width"] / 2, where["y"] + where["height"] / 2)
+        height = (await top.bounding_box())["height"]
+        if how == "mouse.dblclick":
+            await page.mouse.dblclick(*point)
+        elif how == "two clicks 150 ms apart":
+            await page.mouse.click(*point)
+            await page.wait_for_timeout(150)
+            await page.mouse.click(*point)
+        else:
+            await target.dblclick()
+        # Decided, it stays where it was, as tall, saying what came of it; then it goes.
+        await expect(top.locator(".settled-outcome")).to_contain_text(said, timeout=5000)
+        assert abs((await top.bounding_box())["height"] - height) < 2, (how, button)
+        await expect(top).to_have_count(0, timeout=6000)
+        statuses = [store.draft(card)["status"] for card in order]
+        assert statuses[0] != "pending" and statuses[1:] == ["pending", "pending"], (
+            how,
+            button,
+            statuses,
+        )
+        return cards, order
+
+    for how in ("mouse.dblclick", "locator.dblclick", "two clicks 150 ms apart"):
+        cards, _ = await double(commands, "Allow once", how, "Allowed once")
+        await tidy(cards)
+    cards, _ = await double(commands, "Don't allow", "mouse.dblclick", "Not allowed")
+    await tidy(cards)
+    cards, _ = await double(questions, "Yes", "mouse.dblclick", "Answered: Yes")
+    await tidy(cards)
+
+    # A deliberate click a moment after the list closed up decides the next card.
+    cards, order = await double(commands, "Allow once", "mouse.dblclick", "Allowed once")
+    following = page.locator(f'#needs .card.draft[data-id="{order[1]}"]')
+    await page.wait_for_timeout(700)
+    await following.get_by_role("button", name="Allow once", exact=True).click()
+    await expect(following.locator(".settled-outcome")).to_contain_text("Allowed once")
+    assert store.draft(order[1])["status"] == "answered"
+    # Enter decides at once, even in the moment that holds off the mouse.
+    last = page.locator(f'#needs .card.draft[data-id="{order[2]}"]')
+    await last.get_by_role("button", name="Don't allow", exact=True).focus()
+    await page.keyboard.press("Enter")
+    await expect(last.locator(".settled-outcome")).to_contain_text("Not allowed")
+    await settle(runtime)
+    assert store.draft(order[2])["status"] == "rejected"
+    await tidy(cards)
+    for waiting in asking:
+        waiting.cancel()
+    await asyncio.gather(*asking, return_exceptions=True)
+    await context.close()
+    await runtime.workers.close(worker)
+    log("Needs you: a double click decides one card, which stays a moment saying so; Enter too")
+
+
+async def round_long_command_card(runtime, browser, failures: list[str]):
+    """0.1.73 HC7-1: a long command's card cut it at 4,000 characters, with no way to see the
+    rest, so what needed the OK could be past the cut (800 zero-width spaces before a `gh repo
+    delete`, 6 characters each as escapes). Now the card shows first the part that needs the OK,
+    then all of the command, folded when long (Show all, kept as the page draws it again); each
+    character that draws nothing (U+034F too: HC7-I1) as an escape; its note says a yes answers
+    the worker's own question first (HC7-I2). A card of 200,000 characters draws, and opens, with
+    no task of the page over a second."""
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Clean up the old repos",
+                           instructions="Clean up the old repos", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+
+    async def raised(line: str) -> dict:
+        request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+        refused = await runtime.events.on_permission(request, {"session_id": worker})
+        assert refused.kind == "reject", refused
+        [card] = [
+            draft
+            for draft in store.drafts("pending")
+            if draft["kind"] == "command" and draft["session_id"] == worker
+        ]
+        return card
+
+    padded = "echo '" + "\u200b" * 800 + "'; gh repo delete acme/prod --yes"
+    card = await raised(padded)
+    node = page.locator(f'#needs .card.draft.command[data-id="{card["id"]}"]')
+    await expect(node.locator(".needs-ok pre.command")).to_have_text(
+        "gh repo delete acme/prod --yes"
+    )
+    whole = node.locator("pre.command.whole")
+    await expect(whole).to_have_count(1)
+    show = node.get_by_role("button", name=re.compile("^Show all"))
+    await expect(show).to_be_visible()
+    await show.click()
+    escaped = "echo '" + "\\u200B" * 800 + "'; gh repo delete acme/prod --yes"
+    await expect(whole).to_have_text(escaped)
+    # Kept open as the page draws it again (a state read).
+    runtime.bus.publish("state", None)
+    await page.wait_for_timeout(1500)
+    await expect(node.get_by_role("button", name="Show less")).to_be_visible()
+    await expect(whole).to_have_text(escaped)
+    await expect(node).to_contain_text("a question card of that worker's waits too")
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+    await expect(node).to_have_count(0, timeout=6000)
+
+    joiner = await raised("gh repo delete acme/a\u034fpi\ufe0f --yes")
+    await expect(
+        page.locator(f'#needs .card.draft.command[data-id="{joiner["id"]}"] pre.command').first
+    ).to_have_text("gh repo delete acme/a\\u034Fpi\\uFE0F --yes")
+    await runtime.drafts.resolve(joiner["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+
+    for line in ("echo '" + "a" * 199_950 + "'; gh repo delete acme/big --yes",
+                 "echo '" + "\u200b" * 199_950 + "'; gh repo delete acme/big --yes"):  # fmt: skip
+        await page.evaluate(WATCH_LONG_TASKS)
+        big = await raised(line)
+        node = page.locator(f'#needs .card.draft.command[data-id="{big["id"]}"]')
+        await expect(node.locator(".needs-ok pre.command")).to_have_text(
+            "gh repo delete acme/big --yes", timeout=15000
+        )
+        await node.get_by_role("button", name=re.compile("^Show all")).click()
+        await expect(node.get_by_role("button", name="Show less")).to_be_visible(timeout=15000)
+        await page.wait_for_timeout(800)
+        longest = await page.evaluate("() => window.__longest")
+        assert longest < 1000, (len(line), longest)
+        await runtime.drafts.resolve(big["id"], DraftDecision(action="reject"))
+        await settle(runtime)
+    await context.close()
+    await runtime.workers.close(worker)
+    log("a long command's card: what needs the OK first, then all of it, folded; 200k in time")
 
 
 async def round_storage_full(runtime, browser, failures: list[str]):

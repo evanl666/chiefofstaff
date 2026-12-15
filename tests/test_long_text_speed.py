@@ -950,6 +950,13 @@ LINE_SHAPES = {
         "cat " + repeated("{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n} ", n - 4)
     ),
     "a cd ever deeper": lambda n: "cd ~; " + repeated("cd a; ", n - 6),
+    # (HC7-1's: the parts of a line that wait for the owner's OK, read for its card.)
+    "words, then what waits for the OK": lambda n: (
+        "echo " + repeated("ab ", n - 37) + "; gh repo delete acme/prod --yes"
+    ),
+    "eight parts, the last waiting for the OK": lambda n: "; ".join(
+        ["echo " + repeated("ab ", n // 8 - 7)] * 7 + ["gh repo delete acme/prod --yes"]
+    ),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]

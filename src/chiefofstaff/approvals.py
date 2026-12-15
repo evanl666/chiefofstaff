@@ -38,7 +38,8 @@ KIND = "command"
 LABEL = "Allow once?"
 # How long a grant waits to be used, and a Don't allow holds the same command.
 GRANT_SECONDS = 30 * 60
-# The most of a command a card's text shows (its target holds it whole).
+# The most of a command its card's line in the worker's chat, and its notification, show (the
+# card itself holds it whole, never cut: HC7-1).
 MOST_SHOWN = 4000
 # What the worker is told.
 ALLOWED = "The owner allowed: `{command}`. Run it now."
@@ -76,7 +77,18 @@ YES_ENDS = " .!~\u2026\u3002\uff01\uff5e"
 # than a space, and letters that draw nothing; each as `\uXXXX` (`\UXXXXXXXX` past U+FFFF).
 DRAWN_AS_IS = frozenset({"\n", " "})
 UNSEEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})
-DRAWS_NOTHING = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800"})
+# And every Default_Ignorable_Code_Point (Unicode's DerivedCoreProperties: the combining grapheme
+# joiner, the variation selectors, Mongolian's free variation selectors, Khmer's inherent
+# vowels, the Hangul fillers… marks among them that draw nothing; HC7-I1), the Braille blank.
+IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)  # fmt: skip
+DRAWS_NOTHING = frozenset(
+    {chr(code) for low, high in IGNORABLE for code in range(low, high + 1)} | {"\u2800"}
+)
 # Runs of spaces a grant and its card's key read as one (nothing else: a no-break space is no
 # space to the shell).
 SPACES = re.compile(r"[ \t]+")
@@ -105,7 +117,8 @@ def said_yes(text: str) -> bool:
 
 def visible(text: str) -> str:
     """Text as a card shows a command: every character that draws nothing or reorders what
-    follows as an escape (UNSEEN_CATEGORIES, DRAWS_NOTHING), so that the owner sees what runs."""
+    follows as an escape (UNSEEN_CATEGORIES, DRAWS_NOTHING), so that the owner sees what runs.
+    Never cut: an escape is as long as six or ten characters, and what follows it is what runs."""
     shown = []
     for char in text:
         if char not in DRAWN_AS_IS and (
@@ -116,6 +129,14 @@ def visible(text: str) -> str:
         else:
             shown.append(char)
     return "".join(shown)
+
+
+def named(target: dict) -> str:
+    """What a card's command is called in the owner's chat: the part that needs their OK when it
+    is part of a longer line (HC7-1: its card shows that first), else the whole."""
+    return first_line(
+        "\n".join(target.get("parts") or []) or target.get("shown") or target["command"]
+    )
 
 
 def first_line(command: str) -> str:
@@ -255,18 +276,24 @@ class Approvals:
         if target["kind"] == "mcp":
             target["server"] = str(getattr(request, "server_name", "") or "")
             target["tool"] = str(getattr(request, "tool_name", "") or "")
-        # The command as it runs (not as its key reads it), what draws nothing as an escape.
+        # The command as it runs (not as its key reads it), whole, what draws nothing as an
+        # escape; and first the parts of it that need the OK, when they are part of a longer
+        # line (Gated.parts: HC7-1, a gated command past a cut was never seen).
         exact = str(getattr(request, "full_command_text", "") or "") or command
-        shown = visible(exact if target["kind"] == "shell" else command)
-        shown = shown if len(shown) <= MOST_SHOWN else shown[:MOST_SHOWN] + "…"
-        target["shown"] = shown
-        draft = self.store.create_draft(row["id"], KIND, target, shown, note=refusal.reason)
+        whole = exact if target["kind"] == "shell" else command
+        target["shown"] = visible(whole)
+        if parts := [visible(part) for part in refusal.parts if part.strip() != whole.strip()]:
+            target["parts"] = parts
+        # Its line in the worker's chat and its notification: those parts, or the whole, cut.
+        said = "\n".join(parts) if parts else target["shown"]
+        said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"
+        draft = self.store.create_draft(row["id"], KIND, target, said, note=refusal.reason)
         self.runtime.add_message(
-            row["id"], "draft", shown, {"draft_id": draft["id"], "label": LABEL}
+            row["id"], "draft", said, {"draft_id": draft["id"], "label": LABEL}
         )
         self.bus.publish("draft", draft)
         self.runtime.alert(
-            f"{refusal.reason}: {shown.splitlines()[0][:200] if shown else ''}",
+            f"{refusal.reason}: {said.splitlines()[0][:200] if said else ''}",
             session_id=row["id"],
             needs_action=True,
             title=f"{LABEL} · {self.runtime.display_title(row)}",
@@ -278,13 +305,13 @@ class Approvals:
         """The owner's answer on its card: Allow once (the worker told to run it now), or Don't
         allow (told not to)."""
         command = draft["target"]["command"]
-        named = first_line(draft["target"].get("shown") or command)
+        said = named(draft["target"])
         if decision.action in {"send", "answer"}:
             draft = self.allow(draft)
             await self.tell(
                 draft,
                 ALLOWED.format(command=command) + ALLOWED_ONCE,
-                YOU_ALLOWED.format(command=named),
+                YOU_ALLOWED.format(command=said),
             )
             return draft
         if decision.action != "reject":
@@ -295,7 +322,7 @@ class Approvals:
         self.bus.publish("draft", draft)
         self.grant(draft["session_id"], command, draft["target"].get("cwd", ""), draft["id"], False)
         await self.tell(
-            draft, NOT_ALLOWED.format(command=command), YOU_DID_NOT.format(command=named), False
+            draft, NOT_ALLOWED.format(command=command), YOU_DID_NOT.format(command=said), False
         )
         return draft
 
@@ -326,10 +353,9 @@ class Approvals:
             return SEVERAL_WORKER.format(count=count), SEVERAL_OWNER.format(count=count)
         draft = self.allow(waiting[0])
         target = draft["target"]
-        named = first_line(target.get("shown") or target["command"])
         return (
             ALLOWED.format(command=target["command"]) + ALLOWED_ONCE,
-            YOU_ALLOWED.format(command=named),
+            YOU_ALLOWED.format(command=named(target)),
         )
 
     async def tell(self, draft: dict, text: str, display: str, reopen: bool = True):

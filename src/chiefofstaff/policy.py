@@ -5660,10 +5660,13 @@ def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str
 class Gated(str):
     """A refusal the owner's one OK lifts (0.1.73): Allow once on its card, or a bare yes in its
     chat, for this very command (approvals.py). `reason`: what it is, in plain words; `wanted`: the
-    repositories whose facts on GitHub (private, its branches) the floor would read it by."""
+    repositories whose facts on GitHub (private, its branches) the floor would read it by; `parts`:
+    the parts of the line that need the OK, as it writes them (gated_parts: what its card shows
+    first, HC7-1)."""
 
     reason: str = ""
     wanted: frozenset[str] = frozenset()
+    parts: tuple[str, ...] = ()
 
 
 # The owner allowed this very command once (Events.on_permission): the floor's checks that wait
@@ -8363,12 +8366,171 @@ def floor_denial(
             reason = (
                 floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders) or reason
             )
+            if isinstance(reason, Gated):
+                LIFTED.set(False)
+                reason.parts = gated_parts(
+                    command, row["cwd"] or "", frozenset(own), request, folders
+                )
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
     finally:
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
     return floor_said(reason, command, prs, wanted) if reason else None
+
+
+# The most top-level commands of a line read one by one for those that need the OK (gated_parts):
+# each is a reading of the line up to it; past MOST_PARTS_READ characters, of itself alone (its
+# `cd`s and variables aside: reading the line up to each would read it up to MOST_PARTS times).
+MOST_PARTS = 8
+MOST_PARTS_READ = 16_384
+
+
+def gated_parts(
+    command: str, cwd: str, own: frozenset[str], request: Any, folders: Iterable[str]
+) -> tuple[str, ...]:
+    """The parts of a line the floor holds for the owner's OK, as the line writes them (what its
+    card shows first, before the whole: HC7-1): each of its top-level commands (line_parts) the
+    floor holds, read after those before it that it doesn't (a `cd`, a variable, a function; in
+    a line longer than MOST_PARTS_READ, alone); the whole line when it is one part, or more than
+    MOST_PARTS, or none can be told apart."""
+    parts = line_parts(command)
+    whole = (command.strip(),)
+    if parts is None or len(parts) < 2 or len(parts) > MOST_PARTS:
+        return whole
+    alone = len(command) > MOST_PARTS_READ
+    found, kept = [], ""
+    for text, joiner in parts:
+        read = text if alone else kept + text
+        if isinstance(floor_line(read, cwd, own, request, 0, folders), Gated):
+            found.append(text)
+        else:
+            kept += "" if alone else text + joiner
+    return tuple(found) or whole
+
+
+# What a line's top level is read by (line_parts): a run of what is none of these, a heredoc's
+# start (its end word, quoted or not, `<<-` stripping tabs), and what joins two commands.
+PLAIN_TOP = re.compile(r"[^\\'\"`#$()<\n;&|]+")
+HEREDOC_AT = re.compile(r"<<(-?)[ \t]*(['\"]?)([^\s'\"<>;&|()]+)\2")
+JOINERS = ("&&", "||", ";;", ";", "&", "\n")
+
+
+def line_parts(line: str) -> list[tuple[str, str]] | None:
+    """A line's top-level commands as it writes them (stripped), each with what joins it to the
+    next (";", "&&", "||", "&", a newline; "" for the last): a quote, a substitution or a
+    subshell, a comment and a heredoc's body kept whole in theirs; a pipeline one command. None
+    when it can't be read so (an unclosed quote or parenthesis, a heredoc without its end)."""
+    parts: list[tuple[str, str]] = []
+    start = index = 0
+    size, ends = len(line), []
+    while index < size:
+        if run := PLAIN_TOP.match(line, index):
+            index = run.end()
+            continue
+        char = line[index]
+        if char == "\\":
+            index += 2
+        elif char in "'\"`":
+            index = top_quote_end(line, index)
+        elif char == "(":
+            index = top_paren_end(line, index + 1)
+        elif char == "$":
+            index = top_paren_end(line, index + 2) if line.startswith("$(", index) else index + 1
+        elif char == ")":
+            return None
+        elif char == "#":
+            word_start = index == 0 or line[index - 1] in " \t\n;&|("
+            end = line.find("\n", index) if word_start else index + 1
+            index = size if end < 0 else end
+        elif line.startswith("<<<", index):
+            index += 3  # (A string given in, not a heredoc.)
+        elif char == "<" and (heredoc := HEREDOC_AT.match(line, index)):
+            ends.append((heredoc.group(3), bool(heredoc.group(1))))
+            index = heredoc.end()
+        elif char == "<" or (char == "|" and not line.startswith("||", index)):
+            index += 2 if line.startswith("|&", index) else 1  # (`|&`: a pipe, its errors too.)
+        else:
+            joiner = next(joiner for joiner in JOINERS if line.startswith(joiner, index))
+            if joiner == "&" and (
+                (index and line[index - 1] in "<>") or line[index + 1 : index + 2] == ">"
+            ):
+                index += 1  # (`2>&1`, `>&2`, `&>log`: a redirection.)
+                continue
+            if joiner == "\n" and ends:
+                index = top_heredocs_end(line, index + 1, ends)
+                ends = []
+                if index is None:
+                    return None
+                if index >= size:
+                    break
+            parts.append((line[start:index].strip(), joiner))
+            index += len(joiner)
+            start = index
+        if index < 0:
+            return None
+    if ends:
+        return None
+    parts.append((line[start:].strip(), ""))
+    return [(text, joiner) for text, joiner in parts if text]
+
+
+def top_quote_end(line: str, index: int) -> int:
+    """Past the quote that opens at `index` ('…', "…" with what is substituted in it, `…`); -1
+    when it isn't closed."""
+    quote, index = line[index], index + 1
+    while index < len(line):
+        char = line[index]
+        if char == "\\" and quote != "'":
+            index += 2
+        elif char == quote:
+            return index + 1
+        elif quote == '"' and line.startswith("$(", index):
+            index = top_paren_end(line, index + 2)
+            if index < 0:
+                return -1
+        else:
+            index += 1
+    return -1
+
+
+def top_paren_end(line: str, index: int) -> int:
+    """Past the ")" that closes a "(" just before `index`, what is quoted or nested in it read
+    as such; -1 when none does."""
+    depth = 1
+    while index < len(line):
+        char = line[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char in "'\"`":
+            index = top_quote_end(line, index)
+            if index < 0:
+                return -1
+            continue
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        index += 1
+        if depth == 0:
+            return index
+    return -1
+
+
+def top_heredocs_end(line: str, index: int, ends: list[tuple[str, bool]]) -> int | None:
+    """Where the heredocs a line's command opened end, their bodies from `index` (the line after
+    it): at the newline after the last one's end word (len(line) at the text's end); None when
+    one's end word isn't found."""
+    found = index - 1
+    for word, tabs in ends:
+        while True:
+            if index > len(line):
+                return None
+            stop = line.find("\n", index)
+            stop = len(line) if stop < 0 else stop
+            if (line[index:stop].lstrip("\t") if tabs else line[index:stop]) == word:
+                found, index = stop, stop + 1
+                break
+            index = stop + 1
+    return found
 
 
 def floor_said(reason: str, command: str, prs: Iterable[str], wanted: Iterable[str]) -> str:
@@ -8382,7 +8544,7 @@ def floor_said(reason: str, command: str, prs: Iterable[str], wanted: Iterable[s
         elif reason.reason.startswith(NOT_OPENED.split("{", 1)[0]):
             tail += f" {FLOOR_OPENED}"
         said = Gated(f"Denied: {reason}. {tail}")
-        said.reason, said.wanted = reason.reason, frozenset(wanted)
+        said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         return said
     if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}:
         return f"Denied: {reason}. {FLOOR_NEVER}"

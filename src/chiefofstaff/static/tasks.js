@@ -1,6 +1,6 @@
 // Task cards on Home: what runs and what it does now, what waits, what is finished.
 
-import { api, boxed, el, foldable, FRESH_START, freshButton, keepFold, keepReading, moreMenu, once, startFresh, submits, toast } from "./dom.js";
+import { api, boxed, el, foldable, FRESH_START, freshButton, keepFold, keepReading, moreMenu, once, settledWords, startFresh, submits, toast } from "./dom.js";
 import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
 import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, ownersCheckoutText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
@@ -417,6 +417,7 @@ function askedBlock(task, node, phase) {
       const at = Date.now();
       await api(`/api/questions/${encodeURIComponent(question.id)}/answer`, { method: "POST", body: { text } });
       noteSent(task, at);
+      node.dataset.outcome = "Sent to the worker ✓";
       toast("Sent to the worker.");
       await loadState();
     } catch (failure) {
@@ -560,12 +561,13 @@ function taskCard(task, phase = phaseOf(task)) {
       // What it sent its worker: its row says whether it got there.
       if (sends) noteSent(task, at);
       showActions();  // The form is done: the card may be rebuilt from now on.
+      // What it came to, as the server has it now (a cancelled task that had finished is set
+      // aside, say), when `done` asks; and what its card says in its place a moment.
+      const said = typeof done === "function" ? done(view) : done;
+      node.dataset.outcome = settledWords(said);
       upsertTask(view, true);
       // After the board is redrawn: a card that moved is gone by then; one that stays shows.
       requestAnimationFrame(() => requestAnimationFrame(() => node.classList.remove("leaving")));
-      // What it came to, as the server has it now (a cancelled task that had finished is set
-      // aside, say), when `done` asks.
-      const said = typeof done === "function" ? done(view) : done;
       if (said) toast(said);
     } catch (failure) {
       state.leaving.delete(key);

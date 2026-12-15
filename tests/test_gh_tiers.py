@@ -713,6 +713,82 @@ async def test_the_card_shows_what_runs_its_invisible_characters_as_escapes(tmp_
     assert await asked(runtime, worker, nbsp) is None
 
 
+# HC7-1: a long command's card cut it at 4,000 characters, with no way to see the rest, so what
+# needed the OK could be past the cut: 800 zero-width spaces (6 characters each as escapes) hid
+# `gh repo delete acme/prod --yes` in a line of 839, and release notes hid `gh release create`.
+PADDED = "echo '" + "\u200b" * 800 + "'; gh repo delete acme/prod --yes"
+NOTES = (
+    "cat > notes.md <<'EOF'\n"
+    + "\n".join(
+        f"- Fixed issue {n}: the export kept its old header; it is fixed" for n in range(90)
+    )
+    + "\nEOF\ngh release create v2.0 --notes-file notes.md -R acme/api"
+)
+LONG = "echo '" + "a" * 4100 + "'; gh repo delete acme/prod --yes"
+
+
+async def test_a_long_commands_card_shows_all_of_it_and_first_what_needs_the_ok(tmp_path):
+    """HC7-1: the card holds the whole command as it runs (its escapes too), never cut, and
+    first the part of it that needs the owner's OK, as the floor found it; the worker's chat and
+    the owner's line once allowed name that part."""
+    from chiefofstaff import approvals
+
+    for command, part in (
+        (PADDED, "gh repo delete acme/prod --yes"),
+        (NOTES, "gh release create v2.0 --notes-file notes.md -R acme/api"),
+        (LONG, "gh repo delete acme/prod --yes"),
+    ):
+        harness, runtime, [info] = await started(tmp_path / str(len(command)))
+        worker = info["session_id"]
+        assert await asked(runtime, worker, command)
+        [card] = cards(harness, worker)
+        target = card["target"]
+        assert target["shown"] == approvals.visible(command), "the whole command, never cut"
+        assert len(target["shown"]) > approvals.MOST_SHOWN
+        assert target["parts"] == [part], target.get("parts")
+        assert card["text"] == part
+        assert [text for kind, text in harness.kinds(worker) if kind == "draft"] == [part]
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await settle(runtime)
+        assert f"You allowed once: `{part}`" in owners_lines(harness, worker)
+        assert told(harness, worker, f"The owner allowed: `{approvals.normalised(command)}`")
+
+
+async def test_a_card_shows_each_character_that_draws_nothing_as_an_escape(tmp_path):
+    """HC7-I1: every Default_Ignorable_Code_Point (U+034F, the variation selectors, Mongolian's
+    free variation selectors, Khmer's inherent vowels…) and invisible combining mark shows as an
+    escape too, not only R4.1's list: a branch or a path that looks like another is seen."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    command = "gh repo delete acme/a\u034fpi\ufe0f\U000e0100\u17b4\u180b\u180f\u2065 --yes"
+    assert await asked(runtime, worker, command)
+    [card] = cards(harness, worker)
+    shown = r"gh repo delete acme/a\u034Fpi\uFE0F\U000E0100\u17B4\u180B\u180F\u2065 --yes"
+    assert card["target"]["shown"] == shown, card["target"]["shown"]
+
+
+def test_the_floor_names_the_parts_of_a_line_that_wait_for_the_ok(checkout):
+    """What the card shows first (HC7-1): the part of a line the floor holds for the OK, as it
+    is written there, each of them; read after the parts before it it doesn't hold (a `cd`, a
+    variable); the whole line when it is one part, or none can be told apart."""
+    for line, parts in (
+        ("echo hi; gh repo delete acme/api --yes", ("gh repo delete acme/api --yes",)),
+        (
+            "gh repo delete a/b --yes && echo done && gh repo archive c/d --yes",
+            ("gh repo delete a/b --yes", "gh repo archive c/d --yes"),
+        ),
+        (NOTES, ("gh release create v2.0 --notes-file notes.md -R acme/api",)),
+        ("cd sub && git push origin HEAD:main", ("git push origin HEAD:main",)),
+        ("R=acme/api\ngh repo delete $R --yes", ("gh repo delete $R --yes",)),
+        ("echo 'a; b' && gh repo delete acme/api --yes", ("gh repo delete acme/api --yes",)),
+        ("gh repo delete acme/api --yes", ("gh repo delete acme/api --yes",)),
+        ("echo $(gh repo delete acme/api --yes)", ("echo $(gh repo delete acme/api --yes)",)),
+    ):
+        reason = floor(line, checkout)
+        assert isinstance(reason, policy.Gated), (line, reason)
+        assert reason.parts == parts, (line, reason.parts)
+
+
 async def test_dont_allow_on_a_closed_workers_card_leaves_it_closed(tmp_path):
     """HC6-I1: Don't allow on the card of a worker closed meanwhile reopened it, only to say no.
     The answer is kept (the same command asks no more), its chat says so, and the worker hears it

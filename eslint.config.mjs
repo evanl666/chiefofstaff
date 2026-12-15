@@ -6,6 +6,7 @@ const browser = Object.fromEntries(
     "setInterval", "clearInterval", "requestAnimationFrame", "Intl", "console", "HTMLElement",
     "Node", "getComputedStyle", "matchMedia", "CSS", "Notification", "Event", "history",
     "confirm", "HTMLDialogElement", "IntersectionObserver", "performance", "AbortController",
+    "MutationObserver",
   ].map((name) => [name, "readonly"]),
 );
 

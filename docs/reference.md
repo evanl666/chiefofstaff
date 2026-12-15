@@ -925,7 +925,10 @@ browser, with nothing to install or sign in to.
 ## When a session needs you
 
 Sessions ask instead of guessing. Each ask is a card under *Needs you*, with a desktop
-notification.
+notification. A card you decide keeps its place a moment, saying what came of it, before the list
+closes up; for half a second after a decision there, or after a card moved, a click of a mouse
+that hasn't moved lands on nothing, so a double-click decides one card (Enter and Space act at
+once).
 
 - **Decisions**: a choice that is yours (scope, a trade-off, a risky change such as a
   migration), with why it comes up, the options and what each means, and a recommendation; pick
@@ -1984,20 +1987,26 @@ once the same instructions reach 45 minutes.
   the worker's own).
 
 **What still needs you waits for one OK.** The command is refused once, and a card shows it under
-*Needs you* and in the worker's chat: the exact command (a character that draws nothing or turns
-text around shows as an escape, such as `\u202E`), what it does in plain words, where it runs,
-**Allow once** and **Don't allow**. A bare yes in that worker's chat (or to it from Home's
+*Needs you* and in the worker's chat: the exact command, never cut, what it does in plain words,
+where it runs, **Allow once** and **Don't allow**. When what needs your OK is part of a longer
+line (`echo …; gh repo delete …`, a heredoc of release notes, then `gh release create`), that
+part shows first, as the line writes it (each of them, when several need it), then the whole
+command below it, folded when long (*Show all*, kept open as the page draws it again). A
+character that draws nothing or turns text around shows as an escape (`\u202E`; every default
+ignorable one, `\u034F` and the variation selectors among them). Your chat's line names that
+part, as *You allowed once: …* does. A bare yes in that worker's chat (or to it from Home's
 @worker) counts too: a message that is only 允许, 可以, 同意, 好, 好的, 行, yes, y, ok, okay,
 sure, go ahead, allow, allow it or approved (any case, end punctuation aside), while exactly that
-one command waits for you and the worker isn't waiting on a question of its own. Anything more
-("yes if CI is green", "ok, after lunch"), a question, or your answer to one of the worker's
-questions (its question card, one under *Needs you*, a decision card) is only words to the
-worker: the card stays as it is. A yes that allows closes the card as allowed and says so in the
-chat (*You allowed once: …*); with two waiting, nothing is allowed and the chat says so.
-Allowed, that exact command may run once, in that worker's session and folder, within half an
-hour; the worker is told to run it now. *Don't allow* tells it so (a closed worker hears it with
-its next message, and isn't reopened for it), and the same command doesn't ask again for half an
-hour. This tier is:
+one command waits for you and no question card of that worker's does (a yes then answers that
+question; a question the worker only writes in its chat has no card, and a bare yes to it allows
+the command). Anything more ("yes if CI is green", "ok, after lunch"), a question, or your answer
+to one of the worker's questions (its question card, one under *Needs you*, a decision card) is
+only words to the worker: the card stays as it is. A yes that allows closes the card as allowed
+and says so in the chat (*You allowed once: …*); with two waiting, nothing is allowed and the chat
+says so. Allowed, that exact command may run once, in that worker's session and folder, within
+half an hour; the worker is told to run it now. *Don't allow* tells it so (a closed worker hears
+it with its next message, and isn't reopened for it), and the same command doesn't ask again for
+half an hour. This tier is:
 
 - approving a PR (`gh pr review --approve`, or GitHub's API for one); `gh pr merge --admin`;
   merging a PR its tasks didn't open, or one whose head isn't its own work (below); a merge through
