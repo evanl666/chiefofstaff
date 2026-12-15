@@ -6227,8 +6227,12 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
     repository's visibility, default branch or settings, a sync of one on GitHub, a release where
     it may be public. A merge of any PR runs at once (Dec 15), as does `gh pr update-branch`."""
     if (group, command) == ("pr", "review"):
-        return gated(APPROVING if review_approves(words) else f"`gh pr review`: {COMMENTING}")
-    if group in {"pr", "issue"} and gh_comments(command, words):
+        flags = gh_flags(words, REVIEW_FLAGS)
+        if flags.certain and flags.on("--help"):
+            return None  # (gh's help: nothing posted.)
+        approving = flags.on("--approve") if flags.certain else review_approves(words)
+        return gated(APPROVING if approving else f"`gh pr review`: {COMMENTING}")
+    if group in {"pr", "issue"} and gh_comments(group, command, words):
         return gated(f"`gh {group} {command}`: {COMMENTING}")
     if (group, command) == ("pr", "close") and (label := branch_touched(words)) is not None:
         return own_pr_or(label, BRANCH_DELETED)
@@ -6246,52 +6250,134 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
     return None
 
 
-# gh's commands that post what a worker writes as the owner's words (gh_comments): a comment, and
-# a close or reopen given one (`-c`, `--comment`), each by its options that take a value; and
-# `gh pr|issue comment`'s that post nothing: the browser opened to write one, the last deleted.
-COMMENT_VALUED: dict[str, tuple[frozenset[str], str]] = {
-    "comment": (frozenset({"--body", "--body-file", "--repo"}), "bFR"),
-    "close": (frozenset({"--comment", "--reason", "--repo", "--duplicate-of"}), "crR"),
-    "reopen": (frozenset({"--comment", "--repo"}), "cR"),
-}
-COMMENT_UNSAID = frozenset({"--web", "w", "--delete-last"})
+# gh's flags of its commands that post what a worker writes as the owner's words (gh_comments,
+# gh_flags), as gh 2.89 has them: by long name, the letter it goes by too ("" for none) and
+# whether it takes a value (else it is a switch); `--repo` is `gh pr`'s and `gh issue`'s own.
+COMMENT_FLAGS = {
+    "--body": ("b", True), "--body-file": ("F", True), "--editor": ("e", False),
+    "--web": ("w", False), "--edit-last": ("", False), "--delete-last": ("", False),
+    "--yes": ("", False), "--create-if-none": ("", False), "--repo": ("R", True),
+    "--help": ("h", False),
+}  # fmt: skip
+GH_POST_FLAGS: dict[tuple[str, str], dict[str, tuple[str, bool]]] = {
+    ("pr", "comment"): COMMENT_FLAGS,
+    ("issue", "comment"): COMMENT_FLAGS,
+    ("pr", "close"): {"--comment": ("c", True), "--delete-branch": ("d", False),
+                      "--repo": ("R", True), "--help": ("h", False)},
+    ("issue", "close"): {"--comment": ("c", True), "--reason": ("r", True),
+                         "--duplicate-of": ("", True), "--repo": ("R", True),
+                         "--help": ("h", False)},
+    ("pr", "reopen"): {"--comment": ("c", True), "--repo": ("R", True), "--help": ("h", False)},
+    ("issue", "reopen"): {"--comment": ("c", True), "--repo": ("R", True),
+                          "--help": ("h", False)},
+}  # fmt: skip
+REVIEW_FLAGS = {
+    "--approve": ("a", False), "--comment": ("c", False), "--request-changes": ("r", False),
+    "--body": ("b", True), "--body-file": ("F", True), "--repo": ("R", True),
+    "--help": ("h", False),
+}  # fmt: skip
+# A switch's value as pflag reads it (strconv.ParseBool): anything else, gh refuses to run.
+PFLAG_TRUE = frozenset({"1", "t", "T", "TRUE", "true", "True"})
+PFLAG_FALSE = frozenset({"0", "f", "F", "FALSE", "false", "False"})
 
 
-def gh_comments(command: str, words: list[str]) -> bool:
-    """Whether `gh pr|issue <command>` with these words posts a comment as the owner: `comment`
-    (but one that only opens the browser, or deletes their last one), a close or a reopen given
-    one."""
-    if command not in COMMENT_VALUED:
-        return False
-    given = option_names(words, COMMENT_VALUED[command])
-    if command == "comment":
-        return not given & COMMENT_UNSAID
-    return bool(given & {"--comment", "c"})
+@dataclass
+class GhFlags:
+    """gh's flags among a command's words as gh reads them (gh_flags): each one's values by its
+    long name, in order (a switch's "true" or "false"), and whether the reading is certain: no
+    option gh doesn't have, no switch given a word it doesn't take, no value missing, nothing a
+    variable or a substitution makes (`$W` may be `--web=false`)."""
+
+    values: dict[str, list[str]]
+    certain: bool
+
+    def on(self, name: str) -> bool:
+        """Whether a switch is on, as the last time it is given says."""
+        given = self.values.get(name)
+        return bool(given) and given[-1] == "true"
 
 
-def option_names(words: list[str], valued: tuple[frozenset[str], str]) -> set[str]:
-    """The options among a gh command's words as gh reads them: long ones by name (`--body`),
-    short ones by letter (`-c`); a value one takes (`valued`: long names, letters) passed over,
-    past `--` none."""
-    found: set[str] = set()
+def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
+    """A gh command's flags among its words, as gh (spf13/pflag) reads them: `--name=value`;
+    a switch alone, `--web`, or `=` one of strconv's words for true and false; a value is the
+    next word whatever it is (`--body --web` is a body of "--web"); letters in a row, `-ew`, a
+    value's letter taking the rest (`-bhi`) or the next word, `-w=false` and `-b=x` too; `--`
+    ends them."""
+    values: dict[str, list[str]] = {}
+    certain = True
+    letters = {letter: name for name, (letter, _) in flags.items() if letter}
+
+    def put(name: str, value: str) -> bool:
+        if not flags[name][1]:
+            if value not in PFLAG_TRUE and value not in PFLAG_FALSE:
+                return False
+            value = "true" if value in PFLAG_TRUE else "false"
+        values.setdefault(name, []).append(value)
+        return True
+
     at = 0
     while at < len(words):
         word = words[at]
         at += 1
+        if isinstance(word, Splitting) or UNSETTLED.search(word) or "\x02" in word:
+            certain = False  # (What it is to gh is known only as it runs.)
+            continue
         if word == "--":
             break
         if word.startswith("--"):
-            name, equals, _ = word.partition("=")
-            found.add(name)
-            at += name in valued[0] and not equals
+            name, given, value = word.partition("=")
+            if name not in flags:
+                certain = False
+                continue
+            if not given and flags[name][1]:
+                if at == len(words):
+                    certain = False
+                    continue
+                value, at = words[at], at + 1
+            elif not given:
+                value = "true"
+            certain = put(name, value) and certain
             continue
-        if word.startswith("-") and len(word) > 1:
-            for index, letter in enumerate(word[1:], 2):
-                found.add(letter)
-                if letter in valued[1]:
-                    at += not word[index:]
-                    break
-    return found
+        if not word.startswith("-") or len(word) == 1:
+            continue  # (A word of its own: the PR's or the issue's.)
+        index = 1
+        while index < len(word):
+            name = letters.get(word[index])
+            if name is None:
+                certain = False
+                break
+            after = word[index + 1 :]
+            if after[:1] == "=" and len(after) > 1:  # (`-w=false`, `-b=x`.)
+                certain = put(name, after[1:]) and certain
+                break
+            if not flags[name][1]:
+                put(name, "true")
+                index += 1
+                continue
+            if after:  # (`-bhi`: its value, the rest of the word.)
+                put(name, after)
+            elif at < len(words):
+                put(name, words[at])
+                at += 1
+            else:
+                certain = False
+            break
+    return GhFlags(values, certain)
+
+
+def gh_comments(group: str, command: str, words: list[str]) -> bool:
+    """Whether `gh pr|issue <command>` with these words posts a comment as the owner (0.1.73 RC5,
+    QA's RC5-1: `--web=false` posted, as gh reads it): `comment` but one gh's words say for
+    certain only opens the browser to write it, deletes their last one, or shows gh's help; a
+    close or a reopen given one, or whose words it can't read for certain."""
+    flags = GH_POST_FLAGS.get((group, command))
+    if flags is None:
+        return False
+    read = gh_flags(words, flags)
+    if command == "comment":
+        unsaid = read.on("--web") or read.on("--delete-last") or read.on("--help")
+        return not (read.certain and unsaid)
+    return not read.certain or "--comment" in read.values
 
 
 def option_free(words: list[str], valued: Iterable[str]) -> list[str]:
@@ -6783,6 +6869,14 @@ GQL_VARIABLES = (
     "a GraphQL mutation with variables (`$name`) in its text, which the floor can't tell from "
     "the shell's"
 )
+# A document in the line the floor can't read whole as GitHub reads one (gql_operations): its
+# card shows it (0.1.73 RC5, QA's RC5-1: a comment a carriage return ended, a block string's
+# `\\"""`, read otherwise, hid an addComment).
+GQL_UNREAD = (
+    "a GraphQL document the floor can't read whole as GitHub reads one (a character no token of "
+    "GraphQL's starts with, a string it can't tell the end of, a fragment among a mutation's "
+    "fields)"
+)
 # GraphQL's mutations of ordinary work (what a worker runs at once), a PR's merge and its queue
 # among them (Dec 15); those that post a comment or reply as the owner, or change one's words
 # (GQL_COMMENTS), and a review that says something (addPullRequestReview with an event,
@@ -6820,11 +6914,25 @@ GQL_SAYS = {
     "archiveRepository": "archiving a repository",
     "transferIssue": "moving an issue to another repository",
 }
-# A GraphQL document's parts, read once (mutation_fields): a block string, a string, a comment,
-# a spread, a name, any other character.
-GQL_TOKEN = re.compile(
-    r'"""(?:[^"\\]|\\.|"(?!""))*"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*|\.\.\.|[A-Za-z_]\w*|\S'
+# A GraphQL document's tokens as its spec reads them (gql_tokens; October 2021, with the draft's
+# `\u{…}`), as GitHub's lexer does: what it passes over (a byte order mark, spaces and tabs,
+# commas, a line's end, a line feed, a carriage return or both, a comment up to one), a block
+# string (in which a backslash escapes only the triple quote after it: QA's RC5-1, so
+# `"""p\\""" q"""` is one string), a string (no line's end in it, only the spec's escapes), a
+# spread, a punctuator, a name (ASCII), a number (no name, digit or dot right after it). A
+# character none of them starts with is no token.
+GQL_LEXEMES = re.compile(
+    r"(?P<skip>(?:[\ufeff \t,\n\r]|#[^\n\r]*+)++)"
+    r'|(?P<block>"""(?:[^"\\]|"(?!"")|\\"""|\\(?!"""))*+""")'
+    r'|(?P<string>"(?:[^"\\\n\r]|\\["\\/bfnrt]|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]{1,6}\})*+")'
+    r"|(?P<spread>\.\.\.)"
+    r"|(?P<punct>[!$&():=@\[\]{|}])"
+    r"|(?P<name>[_A-Za-z][_0-9A-Za-z]*+)"
+    r"|(?P<number>-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?(?![_A-Za-z0-9.]))"
 )
+# Ends of a line some readers take that GraphQL's spec doesn't: a document holding one is not
+# read whole (a comment may end there for GitHub, and what follows run).
+GQL_OTHER_ENDS = re.compile("[\u2028\u2029\x85\x0b\x0c]")
 MOST_QUERY = 100_000
 
 
@@ -6943,7 +7051,7 @@ def graphql_refusal(fields: list[str], body: bool) -> str | None:
         return None  # (GitHub answers with an error: nothing written.)
     found = mutation_fields(query)
     if found is None:
-        return GH_API_UNREAD
+        return gated(GQL_UNREAD)  # (Its text is in the line: its card shows it.)
     if not found:
         if UNSETTLED.search(query) and (named or not GH_QUERY_START.match(query)):
             return GH_API_UNREAD  # ($name: a GraphQL variable, or the shell's.)
@@ -6970,54 +7078,154 @@ def graphql_refusal(fields: list[str], body: bool) -> str | None:
 
 def mutation_fields(query: str) -> list[str] | None:
     """The fields a GraphQL document's mutations select at their top (an alias's field as its
-    own), read in one pass; [] for a document with no mutation; None for one that can't be read
-    (unbalanced, a fragment spread where a mutation's fields are, too long)."""
-    if len(query) > MOST_QUERY:
+    own); [] for a document with no mutation; None for one not read whole (gql_operations), or
+    with a fragment where a mutation's fields are."""
+    operations = gql_operations(query)
+    if operations is None:
         return None
     fields: list[str] = []
-    depth = parens = 0
-    mutation = selecting = alias = directive = False
-    for found in GQL_TOKEN.finditer(query):
-        part = found.group()
-        if part[0] in '"#':
-            continue
-        if part in "()":
-            parens += 1 if part == "(" else -1
-            if parens < 0:
+    for kind, names, spread in operations:
+        if kind == "mutation":
+            if spread:
+                return None  # (A fragment's fields: not read here.)
+            fields += names
+    return fields
+
+
+def gql_tokens(query: str) -> list[tuple[str, str]] | None:
+    """A GraphQL document's tokens (GQL_LEXEMES): each one's kind and text, what is passed over
+    left out; None for one that isn't all tokens (a character none starts with, a string or a
+    block string never ended, a line's end GraphQL doesn't have: GQL_OTHER_ENDS), or too long."""
+    if len(query) > MOST_QUERY or GQL_OTHER_ENDS.search(query):
+        return None
+    tokens: list[tuple[str, str]] = []
+    at = 0
+    while at < len(query):
+        found = GQL_LEXEMES.match(query, at)
+        if found is None or (found.lastgroup == "string" and query.startswith('"""', at)):
+            return None  # (`"""` opens a block string, never an empty string: unended, none.)
+        if found.lastgroup != "skip":
+            tokens.append((found.lastgroup or "", found.group()))
+        at = found.end()
+    return tokens
+
+
+def gql_operations(query: str) -> list[tuple[str, tuple[str, ...], bool]] | None:
+    """The operations a GraphQL document defines, read as its spec's grammar has them (from its
+    tokens: gql_tokens): each one's kind ("query" for one written as `{…}`), the fields its
+    selection selects at its top (an alias's field as its own), and whether a fragment is spread
+    there; fragments' definitions passed over. None for a document not read whole: no token, a
+    definition the spec's executable documents don't have, a selection, arguments or
+    directives not closed."""
+    tokens = gql_tokens(query)
+    if tokens is None:
+        return None
+    size = len(tokens)
+
+    def text(at: int) -> str:
+        return tokens[at][1] if at < size and tokens[at][0] in {"punct", "name", "spread"} else ""
+
+    def named(at: int) -> bool:
+        return at < size and tokens[at][0] == "name"
+
+    def closed(at: int, opening: str, closing: str) -> int:
+        """Past the punctuator `closing` that closes the `opening` at `at`; -1 for none."""
+        depth = 0
+        while at < size:
+            kind, said = tokens[at]
+            if kind == "punct" and said == opening:
+                depth += 1
+            elif kind == "punct" and said == closing:
+                depth -= 1
+                if depth == 0:
+                    return at + 1
+            at += 1
+        return -1
+
+    def directives(at: int) -> int:
+        while at >= 0 and text(at) == "@":
+            if not named(at + 1):
+                return -1
+            at += 2
+            if text(at) == "(":
+                at = closed(at, "(", ")")
+        return at
+
+    def selection(at: int) -> tuple[list[str], bool, int] | None:
+        """The fields at the top of the selection set at `at` (its `{`), whether a fragment is
+        spread there, and where it ends."""
+        fields: list[str] = []
+        spread = False
+        at += 1
+        while at < size:
+            said = text(at)
+            if said == "}":
+                return fields, spread, at + 1
+            if said == "...":
+                spread = True
+                at += 1
+                if named(at) and text(at) != "on":
+                    at = directives(at + 1)  # (A fragment's name.)
+                else:
+                    if text(at) == "on":
+                        if not named(at + 1):
+                            return None
+                        at += 2
+                    at = directives(at)
+                    if at < 0 or text(at) != "{":
+                        return None
+                    at = closed(at, "{", "}")
+                if at < 0:
+                    return None
+                continue
+            if not named(at):
+                return None
+            name, at = said, at + 1
+            if text(at) == ":":  # (An alias: the field is the name after it.)
+                if not named(at + 1):
+                    return None
+                name, at = text(at + 1), at + 2
+            fields.append(name)
+            if text(at) == "(":
+                at = closed(at, "(", ")")
+            at = directives(at)
+            if at >= 0 and text(at) == "{":
+                at = closed(at, "{", "}")
+            if at < 0:
+                return None
+        return None
+
+    operations: list[tuple[str, tuple[str, ...], bool]] = []
+    at = 0
+    while at < size:
+        said = text(at)
+        if said == "fragment":
+            if not named(at + 1) or text(at + 1) == "on" or text(at + 2) != "on":
+                return None
+            if not named(at + 3):
+                return None
+            at = directives(at + 4)
+            if at < 0 or text(at) != "{":
+                return None
+            if (at := closed(at, "{", "}")) < 0:
                 return None
             continue
-        if parens:
-            continue
-        if part == "{":
-            selecting = selecting or (depth == 0 and mutation)
-            depth += 1
-            continue
-        if part == "}":
-            depth -= 1
-            if depth < 0:
-                return None
-            if depth == 0:
-                mutation = selecting = False
-            continue
-        if depth == 0:
-            mutation = mutation or part == "mutation"
-            continue
-        if depth != 1 or not selecting:
-            continue
-        if part == "...":
-            return None  # (A fragment's fields: not read here.)
-        if part == "@":
-            directive = True
-        elif part == ":":
-            alias = True
-        elif part[0].isalpha() or part[0] == "_":
-            if directive:
-                directive = False
-            elif alias and fields:
-                fields[-1], alias = part, False
-            else:
-                fields.append(part)
-    return fields if depth == 0 and parens == 0 else None
+        kind = "query"
+        if said in {"query", "mutation", "subscription"}:
+            kind, at = said, at + 1
+            if named(at) and text(at) != "{":
+                at += 1  # (Its name.)
+            if text(at) == "(":
+                at = closed(at, "(", ")")
+            at = directives(at)
+        if at < 0 or text(at) != "{":
+            return None
+        found = selection(at)
+        if found is None:
+            return None
+        fields, spread, at = found
+        operations.append((kind, tuple(fields), spread))
+    return operations
 
 
 def gh_inside(words: list[str], own: frozenset[str]) -> str | None:

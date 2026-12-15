@@ -2042,11 +2042,16 @@ half an hour. This tier is:
   `REQUEST_CHANGES`, or submitting one left pending); GraphQL's `addComment`, `updateIssueComment`,
   `addPullRequestReview` with a verdict, `submitPullRequestReview`, `addPullRequestReviewComment`,
   `addPullRequestReviewThread`, `addPullRequestReviewThreadReply` and their edits; GitHub's MCP
-  server's comment, reply and review tools. The card shows that part with what it will say (a body
-  read from a file shows the file's name: `--body-file`, `-F body=@reply.md`; submitting a review
-  left pending shows the submit, not the text written into it before). What a worker drafts with
-  `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
-  once, Confirm first on its card), never twice;
+  server's comment, reply and review tools. gh's switches are read as gh reads them (`--web=false`
+  posts; a comment only opened in the browser, `--web`, or the last one deleted runs at once), and a
+  GraphQL document as GraphQL's spec, and GitHub, read it (a comment ends at any line's end, a
+  carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
+  field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
+  its text on the card. The card shows that part with what it will say (a body read from a file
+  shows the file's name: `--body-file`, `-F body=@reply.md`; submitting a review left pending shows
+  the submit, not the text written into it before). What a worker drafts with `draft_github_review`
+  is posted by Chief of Staff as *Pull requests* says instead (Automatic at once, Confirm first on
+  its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,

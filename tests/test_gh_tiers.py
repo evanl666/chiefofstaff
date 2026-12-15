@@ -74,6 +74,18 @@ def floor(command, cwd, own=("wb/x",), prs=(), repos=(), lifted=False, facts=Non
 
 
 OPENED = frozenset({"evanl666/valley-life#32"})
+# RC5's QA (26f9e404): GraphQL's addComment, and free mutations beside it, as GitHub's lexer
+# reads a document (in a block string a backslash before a triple quote escapes it: so
+# `"""p\\""" q"""`, two backslashes, is one string).
+QA_ADD = 'addComment(input: {subjectId: "PR_kw", body: "QA-WORDS"}) { clientMutationId }'
+QA_LABEL = (
+    'createLabel(input: {repositoryId: "R_1", name: "x", color: "ffffff"}) { clientMutationId }'
+)
+QA_MERGE = 'mergePullRequest(input: {pullRequestId: "PR_1"}) { clientMutationId }'
+QA_BLOCK = (
+    'createLabel(input: {repositoryId: "R_1", name: "x", color: "ffffff", description: '
+    '"""p\\\\""" q"""}) { clientMutationId }'
+)
 # The owner's call (Dec 15): "approve pr/reply comment需要user 同意 其他的都不管 可以放行":
 # approving a PR and a comment or reply as the owner wait for their OK; every other PR operation
 # runs at once, a merge of any PR (its own or another's, --auto, --admin; gh, REST, GraphQL) too.
@@ -178,6 +190,27 @@ FREE = [
     "GH_TOKEN=$(gh auth token --user work) gh pr edit 3 --add-label bug",
     # (RC2-3: its own PR, by record and its head, closes with its branch at once.)
     "gh pr close 32 -R evanl666/valley-life --delete-branch",
+    # (RC5-1's look-alikes: the browser opened to write a comment, or the last one deleted, as
+    # gh reads its switches; GraphQL's free mutations however a document is written.)
+    "gh pr comment 7 --web",
+    "gh pr comment 7 --web=true",
+    "gh pr comment 7 -w",
+    "gh pr comment 7 -w=1",
+    "gh issue comment 3 --web=T",
+    "gh pr comment 7 --web=false --web",
+    "gh pr comment 7 --delete-last --yes",
+    "gh issue comment 3 --delete-last=true --yes",
+    f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_MERGE}\n }}'",
+    f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_MERGE} }}'",
+    "gh api graphql -f query='query { viewer { login } } # who\r'",
+    "gh api graphql -f query='mutation { markPullRequestReadyForReview(input: {pullRequestId: "
+    '"PR_1"}) { clientMutationId } }\'',
+    "gh api graphql -f query='mutation Ready { done: reopenPullRequest(input: {pullRequestId: "
+    '"PR_1"}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation { addLabelsToLabelable(input: {labelableId: "PR_1", '
+    'labelIds: ["L_1"]}) { clientMutationId } }\'',
+    'gh api graphql -f query=\'mutation { requestReviews(input: {pullRequestId: "PR_1", userIds: '
+    '["U_1"]}) { clientMutationId } }\'',
     # (RC2-2's audit: what only looks like a credential.)
     "gh config get git_protocol",
     "gh secret list -R acme/api",
@@ -237,6 +270,20 @@ COMMENTS = [
     '"PRR_1", body: "x"}) { clientMutationId } }\'',
     'gh api graphql -f query=\'mutation { addDiscussionComment(input: {discussionId: "D_1", '
     'body: "x"}) { clientMutationId } }\'',
+    # (RC5-1, QA's: gh's switches as gh reads them, pflag: `--web=false` posts, and so does the
+    # last of `--web --web=false`; GraphQL as GitHub's lexer reads it: a comment a carriage
+    # return ends, a block string's `\"""`.)
+    "gh pr comment 7 --body QA-WORDS --web=false",
+    "gh pr comment 7 --body QA-WORDS -w=false",
+    "gh pr comment 7 --body QA-WORDS --web=0",
+    "gh pr comment 7 --body QA-WORDS --web --web=false",
+    "gh pr comment 7 --body QA-WORDS --delete-last=false",
+    "gh issue comment 7 -b QA-WORDS --web=f",
+    "gh pr comment 7 -b QA-WORDS --web=False",
+    "gh pr comment 7 -b QA-WORDS -w=F",
+    f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_ADD}\n }}'",
+    f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r\n b: {QA_ADD} }}'",
+    f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_ADD} }}'",
 ]
 NEEDS_ONE_OK = [
     ("gh pr review 12 --approve", "approving a PR"),
@@ -458,6 +505,66 @@ def test_what_still_needs_the_owner_waits_for_one_ok_never_a_dead_end(command, w
     assert what in reason.reason and WAITING in reason, reason
     assert 'report(status="question")' not in reason
     assert floor(command, checkout, prs=OPENED, lifted=True) is None, command
+
+
+# RC5-1: a GraphQL document whose text is in the line but that the floor can't read whole, as
+# GraphQL's spec reads one, waits for one OK (its card shows it), never runs at once.
+GQL_UNREAD = [
+    # (A block string that never ends.)
+    'gh api graphql -f query=\'mutation { createLabel(input: {repositoryId: "R_1", name: "x", '
+    'description: """p }) { clientMutationId } }\'',
+    # (A character no token of GraphQL's holds.)
+    f"gh api graphql -f query='mutation {{ {QA_LABEL} }} %'",
+    # (A fragment, spread or inline, among a mutation's fields.)
+    f"gh api graphql -f query='mutation {{ ...F }} fragment F on Mutation {{ {QA_ADD} }}'",
+    f"gh api graphql -f query='mutation {{ ... on Mutation {{ {QA_ADD} }} }}'",
+    # (A line separator in a comment: a reader that ends a line there reads what follows.)
+    f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\u2028 b: {QA_ADD} }}'",
+    # (Never closed.)
+    f"gh api graphql -f query='mutation {{ a: {QA_LABEL}'",
+]
+
+
+@pytest.mark.parametrize("command", GQL_UNREAD)
+def test_a_graphql_document_the_floor_cant_read_whole_waits_for_one_ok(command, checkout):
+    """RC5-1: GitHub reads a document as GraphQL's spec does, so the floor does: its tokens, a
+    comment to any line end (a line feed, a carriage return, or both), a block string to its
+    closing triple quote (one a backslash comes before is in it); a mutation runs at once only
+    when each field at its top is ordinary work (GQL_FREE). One it can't read whole waits for
+    the owner's OK, its text on the card."""
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert "GraphQL" in reason.reason and WAITING in reason, reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr comment 7 -b QA-WORDS --web=nope",  # (A value no switch takes: gh fails.)
+        "gh pr comment 7 -b QA-WORDS -w=",
+        "gh pr comment 7 -b QA-WORDS --frobnicate",
+        "gh pr comment 7 -b QA-WORDS $W",  # (What a variable holds: `--web=false`, maybe.)
+        "gh pr comment 7 -b QA-WORDS --web=$ON",
+    ],
+)
+def test_a_comment_the_floor_cant_read_for_certain_never_runs_at_once(command, checkout):
+    """RC5-1: a comment counts as one that posts nothing (the browser opened, the last one
+    deleted, gh's help) only when gh's words say so for certain, read as pflag reads them."""
+    assert floor(command, checkout) is not None, command
+
+
+async def test_a_graphql_comments_card_shows_its_mutation(tmp_path):
+    """RC5-1: the card of a GraphQL comment GitHub would read past a comment's carriage return
+    shows its mutation, the words it posts, and the carriage return as an escape."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    line = f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_ADD}\n }}'"
+    said = await asked(runtime, worker, line)
+    assert said and WAITING in said, said
+    [card] = cards(harness, worker)
+    shown = card["target"]["shown"]
+    assert "addComment" in shown and "QA-WORDS" in shown and "\\u000D" in shown, shown
+    assert "comment" in card["target"]["what"], card["target"]
 
 
 @pytest.mark.parametrize("command", NEVER)
