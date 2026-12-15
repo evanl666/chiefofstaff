@@ -10,7 +10,7 @@
 // a minute old, never on a reload, none with reduced motion (teamstate.js has the words).
 
 import { $, api, el, keepFold, moreMenu, once, toast } from "./dom.js";
-import { clock, shorten } from "./text.js";
+import { clock, firstLine, shorten } from "./text.js";
 import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuestions, pendingDrafts, state } from "./state.js";
 import { redraft, renderBox, select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
@@ -747,12 +747,12 @@ function planCard(model, view) {
   return card;
 }
 function partRow(model, view, part) {
-  const { st, team, brief } = model;
+  const { st, brief } = model;
   // Asking the card the brief shows with others: said once, above.
   const joined = brief.kind === "need" && (brief.along || []).length && part.askKey && part.askKey === brief.part?.askKey;
   const ask = part.state === "needs" && ts.needKind(part.marker) === "ask" && !joined ? askOf(part) : null;
   const mates = joined ? [brief.part.name, ...brief.along].filter((name) => name !== part.name) : [];
-  const words = joined ? `Asks you, with ${ts.listed(mates)} (above)` : ts.partWords(team, st, part, { ask: ask ? firstSentence(ask.text) : "", clock });
+  const words = joined ? `Asks you, with ${ts.listed(mates)} (above)` : statusWords(model, part, ask ? firstSentence(ask.text) : "");
   const cls = partClass(part);
   const avatar = partAvatar({ ...part, cls: cls + (part.state === "needs" || (part.state === "blocked" && part.held?.minutes >= ts.BLOCKING_MINUTES) ? " is-review" : "") }, { large: true });
   const kind = ts.needKind(part.marker);
@@ -851,6 +851,20 @@ function nowOf(part, now = Date.now()) {
 }
 // A timeline line's lead, by what it is: its report's kind, or the owner's words to it.
 const SAID = { question: "Asked you", blocked: "Blocked", done: "Result", failed: "Failed", answer: "Answered", you: "You", team: "You told the team" };
+const saidLine = (item) => `${SAID[item.kind] ? `${SAID[item.kind]}: ` : ""}${firstLine(String(item.text || ""))}`;
+// A part's one line on the plan. At work, the top of its timeline: what it does now (its step,
+// else Thinking…), else its newest report or word of the owner's to it, never an older progress
+// line once something newer came (a step, its question, the owner's answer). Otherwise its
+// state in words (teamstate.partWords, as Copy summary says it).
+function statusWords(model, part, ask = "") {
+  if (part.state === "working") {
+    const now = nowOf(part);
+    if (now) return now.text;
+    const newest = part.row?.timeline?.[0];
+    if (newest) return saidLine(newest);
+  }
+  return ts.partWords(model.team, model.st, part, { ask, clock });
+}
 const timelineLine = (at, text, { cls = "", lead = "", tip = "" } = {}) => el("li", { class: cls }, el("time", { text: at ? clock(at) : "" }), el("span", { title: tip || undefined }, lead ? el("b", { text: `${lead}: ` }) : null, text));
 // Its timeline, under a part when opened (owner report, Dec 14: its progress reports alone, rare,
 // were late and left an old line as its newest): what it does now, then what it reported on its
@@ -865,7 +879,7 @@ function detail(model, part) {
   const said = row.timeline || [];
   for (const item of said.slice(0, 6)) {
     const text = String(item.text || "");
-    lines.push(timelineLine(item.at, text.split("\n")[0], { cls: `said ${item.kind}`, lead: SAID[item.kind] || "", tip: text }));
+    lines.push(timelineLine(item.at, firstLine(text), { cls: `said ${item.kind}`, lead: SAID[item.kind] || "", tip: text }));
   }
   if (row.started_at && !(part.state === "watching" && part.next)) lines.push(timelineLine(row.started_at, "Started", { cls: "start" }));
   const body = lines.length ? el("ol", {}, ...lines) : el("p", { text: part.finished ? row.lead || "Nothing more to show here." : row.progress || "No update yet." });
@@ -897,9 +911,24 @@ function ticked(model, now = Date.now()) {
 // timeline says what it does now, in place; nothing else is drawn again.
 export function teamWorker(session) {
   const view = page;
-  if (!view?.model || state.selected !== TEAM + view.id || !view.open) return;
-  const part = view.model.st.parts.find((one) => one.id === view.open && one.session === session.id);
-  if (part) redrawDetail(view.model, part);
+  if (!view?.model || state.selected !== TEAM + view.id) return;
+  for (const part of view.model.st.parts) {
+    if (part.session !== session.id) continue;
+    redrawStatus(view.model, part);
+    if (view.open === part.id) redrawDetail(view.model, part);
+  }
+}
+// A part at work's one line, as it is now, in place (its steps come and go: not moved for).
+function redrawStatus(model, part) {
+  if (part.state !== "working") return;
+  const row = document.querySelector(`#timeline .tp-part[data-part="${CSS.escape(part.id)}"]`);
+  const node = row?.querySelector(".status");
+  const words = statusWords(model, part);
+  if (!node || node.textContent === words) return;
+  node.textContent = words;
+  node.title = words;
+  row.querySelector(".tp-head")?.setAttribute("aria-label", `${part.name}: ${words}`);
+  if (page?.prev?.words) page.prev.words[part.id] = words;
 }
 // A part's worker said something (a message event): its answer to what the owner told the team
 // comes on the page a moment later. Drawn again at most twice a part (what it first said on its
@@ -1239,7 +1268,7 @@ function copySummary() {
 function snapshotOf(model) {
   return {
     states: Object.fromEntries(model.st.parts.map((part) => [part.id, `${part.state}|${part.finished}|${part.accepted}`])),
-    words: Object.fromEntries(model.st.parts.map((part) => [part.id, ts.partWords(model.team, model.st, part, { clock })])),
+    words: Object.fromEntries(model.st.parts.map((part) => [part.id, statusWords(model, part)])),
     edges: Object.fromEntries((model.team.edges || []).map((edge) => [`${edge.from}>${edge.to}`, edge.state])),
     segments: model.st.segments,
     lines: [...model.made.map((item) => item.line), ...model.decided.map((entry) => entry.key)],
@@ -1283,7 +1312,7 @@ function motion(model, view, root) {
     for (const part of model.st.parts) {
       const was = prev.states[part.id];
       if (was && was !== `${part.state}|${part.finished}|${part.accepted}` && part.finished && part.accepted) began(view, `just:${part.id}`, "just");
-      if (prev.words[part.id] && prev.words[part.id] !== ts.partWords(model.team, model.st, part, { clock })) began(view, `swap:${part.id}`, "swap");
+      if (prev.words[part.id] && prev.words[part.id] !== statusWords(model, part)) began(view, `swap:${part.id}`, "swap");
     }
     if (prev.brief !== briefKey(model)) began(view, "brief", "tp-lit");
     // A segment fills as its part finishes.

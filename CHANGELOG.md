@@ -227,6 +227,11 @@
   same, and the brief stays on the question you're answering while your words are in its box. A
   box whose question was answered elsewhere (another tab, Home) goes, and your words wait above
   the *Tell the team* box as *Not sent*, to *Put back* (to that part) or *Delete*.
+- **A team part's line says what it does now.** On a team's page, the line under a part at work
+  was its latest progress report, however old: while its worker ran a step, after it asked you
+  and after your answer, it still said what it had reported before. It now says what the top of
+  the part's timeline says, as it changes: *Now:* and its step, or *Thinking…*; with its turn
+  over while a command it left running goes on, what it reported or you told it last.
 
 ## 0.1.72 (2026-12-12)
 

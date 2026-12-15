@@ -6888,7 +6888,8 @@ async def main():
                           round_report_open_waits,
                           round_report_open_waits_drawn_again,
                           round_team_page_answers, round_team_part_timeline,
-                          round_team_page_keeps_what_you_type):  # fmt: skip
+                          round_team_page_keeps_what_you_type,
+                          round_team_part_status_line):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -8599,11 +8600,13 @@ async def round_team_v4(runtime, browser, failures: list[str]):
     context, page, errors = await open_page(1440, "light", reduced_motion="reduce")
     await open_team(page, 1440)
     assert not await page.evaluate(RUNNING), await page.evaluate(RUNNING)
+    # (Its timeline open: the report comes there; its status line says what it does now.)
+    await page.locator(f'.tp-part[data-part="{found["ui_task"]}"] .tp-head').click()
     await call_tool(
         runtime, "report", found["ui"], status="progress", summary="部分退款的金额输入已完成。"
     )
     await expect(
-        page.locator("#timeline .tp-part", has_text="部分退款的金额输入已完成")
+        page.locator("#timeline .tp-detail li.said", has_text="部分退款的金额输入已完成")
     ).to_have_count(1, timeout=10000)
     assert not await page.evaluate(RUNNING), await page.evaluate(RUNNING)
     await expect(
@@ -26629,6 +26632,64 @@ async def round_team_page_keeps_what_you_type(runtime, browser, failures: list[s
     await other.close()
     await context.close()
     log("Team page: what you type stays as parts report; a box answered elsewhere: Not sent")
+
+
+async def round_team_part_status_line(runtime, browser, failures: list[str]):
+    """A part's one-line status on its team's page tells what is newest, as its timeline's top
+    line does (0.1.73, after the owner's report of Dec 14): at work, the step it is in (Now: …)
+    or Thinking… as its steps go; its turn over while still at work on it (a command it left
+    running), its newest report or the owner's word to it. It never goes back to an older
+    progress report once something newer came: a step, a question, the owner's answer."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    task = found["pdf_task"]
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    status = page.locator(f'#timeline .tp-part[data-part="{task}"] .status')
+    await expect(status).to_be_visible(timeout=15000)
+    worker = runtime.states.handle(found["pdf"])
+    await call_tool(runtime, "report", found["pdf"], status="progress", summary="Layout drafted.")
+    # A step: what it does now, at once.
+    render = {"command": "npm run render", "description": "Render the invoices"}
+    worker.emit("tool.execution_start", tool_call_id="pdf-2", tool_name="bash", arguments=render)
+    await expect(status).to_have_text("Now: Render the invoices", timeout=5000)
+    worker.emit("tool.execution_complete", tool_call_id="pdf-2", success=True,
+                result=SimpleNamespace(content="ok"))  # fmt: skip
+    await expect(status).to_have_text("Thinking…", timeout=5000)
+    # Its question, then the owner's answer: never the older progress line again.
+    await call_tool(runtime, "report", found["pdf"], status="question",
+                    summary="Round totals per line or per invoice?")  # fmt: skip
+    worker.emit("session.idle")
+    await settle(runtime)
+    await expect(status).to_have_text("Asks you: Round totals per line or per invoice?",
+                                      timeout=10000)  # fmt: skip
+    await page.locator("#tp-brief input.own").fill("Per invoice, as the old PDF did.")
+    await page.locator("#tp-brief input.own").press("Enter")
+    await expect(status).not_to_contain_text("Asks you", timeout=10000)
+    await expect(status).not_to_have_text("Layout drafted.")
+    worker.emit("user.message", content=worker.sent[-1])
+    worker.emit("assistant.turn_start")
+    await settle(runtime)
+    await expect(status).to_have_text("Thinking…", timeout=5000)
+    # Its turn over, a command it left running goes on (a dev server; Events.held_idle): still
+    # at work on it, the newest thing its timeline has, the owner's answer, as the top line of
+    # its timeline says it.
+    runtime.events.idle(runtime.store.find_session(found["pdf"]), None, held=True)
+    await settle(runtime)
+    said = "You: Per invoice, as the old PDF did."
+    await expect(status).to_have_text(said, timeout=10000)
+    await status.click()
+    top = page.locator(f'#timeline .tp-detail[data-part="{task}"] li').first
+    await expect(top.locator("span").first).to_have_text(said, timeout=5000)
+    await page.reload()
+    await (await team_row(page, found["team"])).click()
+    await expect(status).to_have_text(said, timeout=15000)
+    await context.close()
+    log("Team page: a part's status line says its newest: its step, Thinking…, your answer")
 
 
 if __name__ == "__main__":
