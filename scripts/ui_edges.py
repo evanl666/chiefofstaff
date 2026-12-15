@@ -27777,6 +27777,13 @@ async def round_team_grows(runtime, browser, failures: list[str]):
     await expect(count).to_have_text("0 of 3 done")
     await expect(row.locator(".segs i")).to_have_count(3, timeout=10000)
     await expect(row.locator(".frac")).to_have_text("0/3")
+    # Home's chat says it joined, on its routing line as the line shows it (live 0.1.73 run,
+    # T-3).
+    joined = home.locator(
+        "#timeline .what",
+        has_text="flow end to end\u201d, joining \u201cShip invoices v5\u201d",
+    )
+    await expect(joined).to_be_visible(timeout=10000)
     # The PDF's worker files work apart from its task: a part of its own, at once.
     await call_tool(runtime, "report", found["pdf"], status="done",
                     summary="The invoice fonts are embedded.",

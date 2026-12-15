@@ -718,6 +718,11 @@ class TeamsLite:
             self.put(self.read(self.made(list(again))))
         return self.names.get(task, "")
 
+    def team_goal(self, task: str) -> str:
+        """The name of the team a task is a part of ("" when it is none), as read now."""
+        self.load()
+        return self.goals.get(task, "") if self.part_name(task) else ""
+
     def team_line(self, task: str) -> str:
         """The team a task is a part of, for the Router ("" when it is none): its goal and the
         part's name."""

@@ -382,11 +382,12 @@ request, never do. What grows out of a part stays in its team: a worker that doe
 (the Router replaces it, *Continue with…*), work split off it, a helper started for it. A worker
 the Router starts later for more of the same request joins it too: one for more you asked of it
 (*also have Codex add tests for that*: the Router says it's that team's), or one that waits on
-or works with its parts when no new request of yours started it (a part's report, an event). A
-team that was done isn't done any more once a part joins it: it comes back under *Teams*. A new
-request of yours is its own, even one that waits on a part. Parts have short whole names (*Login
-page*, *Token writer*; a word every part shares stays, *Glossary draft*), never cut inside a
-word nor ended on one that leads to the next (*Draft README section*, not *… section for*).
+or works with its parts when no new request of yours started it (a part's report, an event);
+Home's line for it says so (*Started “Draft FAQ”, joining “Ship invoices”*). A team that was
+done isn't done any more once a part joins it: it comes back under *Teams*. A new request of
+yours is its own, even one that waits on a part. Parts have short whole names (*Login page*,
+*Token writer*; a word every part shares stays, *Glossary draft*), never cut inside a word nor
+ended on one that leads to the next (*Draft README section*, not *… section for*).
 
 *Teams*, above *Running*, has a row per team: its request, a bar with a segment per part, what
 needs you (*Waiting on you · answer UI*), else the newest change (*Email answered Order page · 3

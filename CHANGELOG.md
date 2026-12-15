@@ -262,6 +262,10 @@
   for*, on Home, the team's page and its banner. A part's name now keeps what it does and to what
   (*Draft README section*), and lets go of the phrase after it when it's long (*Draft email copy*,
   not *Draft email copy for new*).
+- **Home says when a worker joins a team.** A worker started later for a team's work showed on
+  the team's row as one more segment, and nothing else on Home said it had joined. Its line in
+  Home's chat now says so, as the other routing updates do: *Started “Draft short cart FAQ for
+  shop”, joining “For the shop repo's new cart feature”*.
 
 ## 0.1.72 (2026-12-12)
 

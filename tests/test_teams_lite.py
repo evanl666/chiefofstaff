@@ -877,3 +877,49 @@ async def test_work_that_grows_out_of_a_part_stays_in_its_team(harness, monkeypa
     [team] = teams_of(runtime)
     assert member_tasks(team) == [again["task_id"], pdf["task_id"], signed["id"]]
     assert stamp(harness, csv["id"]) is None
+
+
+async def test_a_part_that_joins_a_team_says_so_on_homes_routing_line(harness):
+    """Live 0.1.73 run (L7, T-3): nothing on Home said a worker started later had joined the
+    team; only the Teams row's new segment showed it. Its routing line says so, one line as the
+    other routing updates: a worker started later for more of a team's request, a helper an
+    event's turn started for a part, more work for a part's worker. Never the parts a team
+    starts with, nor a new request's."""
+    harness.store.save_settings(harness.store.settings().model_copy(update={"max_workers": 100}))
+    runtime = await harness.connect()
+    router = harness.router_id
+    _, api, pdf = await invoice_pair(harness, runtime)
+    [team] = teams_of(runtime)
+    joined = f", joining \u201c{team['goal']}\u201d"
+
+    def notices() -> list[str]:
+        return [m["text"] for m in harness.store.messages(router) if m["kind"] == "notice"]
+
+    assert not [text for text in notices() if "joining" in text], "a team's first parts"
+    await owner_turn(harness, runtime, "Also have another worker add a short FAQ for that.")
+    await spawn(runtime, router, "Draft short invoice FAQ", part_of=api["task_id"],
+                context_from=[api["task_id"]])  # fmt: skip
+    assert (
+        notices()[-1] == f"Started \u201cDraft short invoice FAQ\u201d{joined} · new because test"
+    )
+    await event_turn(harness, runtime, "PDF asked: a helper for the invoice fonts?")
+    await spawn(runtime, router, "Invoice fonts: embed them",
+                works_with=["Invoice PDF: the v3 layout"])  # fmt: skip
+    assert notices()[-1] == (
+        f"Started \u201cInvoice fonts: embed them\u201d{joined} · new because test"
+    )
+    await owner_turn(harness, runtime, "And have the PDF worker add a CSV export.")
+    name = runtime.display_title(harness.store.session(pdf["session_id"]))
+    told = await call_tool(runtime, "message_session", router, session_id=pdf["session_id"],
+                           task="new", title="Invoice CSV export", text="Add a CSV export.",
+                           why_new="more", earlier="keep", part_of=pdf["task_id"])  # fmt: skip
+    assert told.result_type != "failure", told
+    assert notices()[-1] == (
+        f"New task \u201cInvoice CSV export\u201d for the worker of \u201c{name}\u201d{joined}"
+        " · new because more"
+    )
+    await owner_turn(harness, runtime, "Separately, look up which weather APIs have a free tier.")
+    await spawn(runtime, router, "Find weather APIs with free tiers")
+    assert (
+        notices()[-1] == "Started \u201cFind weather APIs with free tiers\u201d · new because test"
+    )

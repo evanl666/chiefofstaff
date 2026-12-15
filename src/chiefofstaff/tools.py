@@ -2368,6 +2368,18 @@ class Tools:
             found.add(self.store.get(f"req:{task['id']}") or "")
         return found.pop() if len(found) == 1 and "" not in found else ""
 
+    def joined_words(self, task_id: str, replaces: bool) -> str:
+        """ ", joining “<team>”" for a task that joins a team it was not started with (the
+        Router's part_of, a helper an event's turn started for a part): its routing line on Home
+        says so, in what the line shows (before its " · " asides; live 0.1.73 run, T-3). Not
+        for the parts a team starts with (this turn's own request), nor a part a replacement
+        goes on in."""
+        request = self.store.get(f"req:{task_id}") or ""
+        if not request or replaces or request == TURN_REQUEST.get():
+            return ""
+        goal = self.runtime.teams_lite.team_goal(task_id)
+        return f", joining “{goal}”" if goal else ""
+
     def team_join(self, request: str, part_of: str, replaces: list[str]) -> tuple[str, str]:
         """The request a new task is filed under, and the part it joins ("" for none): the
         Router's `part_of` (more of that part's request: it joins its team), else what it
@@ -2946,6 +2958,7 @@ class Tools:
             limit = self.store.settings().max_workers
             # A second worker: one line of its own in the owner's chat, never folded with the
             # routing lines (E148: it went unseen), saying why that worker did not take it.
+            joined = self.joined_words(task["id"], bool(replaced))
             because = (
                 " (asked for in parallel)"
                 if fork and fork.why == "wanted in parallel"
@@ -2955,19 +2968,19 @@ class Tools:
             )
             if fork and self.runtime.workers.running() >= limit:
                 said = (
-                    f"Queued a second worker from “{origin}”{because} for “{title}” · waits "
-                    f"for a worker slot ({limit} busy)"
+                    f"Queued a second worker from “{origin}”{because} for “{title}”{joined} · "
+                    f"waits for a worker slot ({limit} busy)"
                 )
             elif fork:
-                said = f"Started a second worker from “{origin}”{because} for “{title}”"
+                said = f"Started a second worker from “{origin}”{because} for “{title}”{joined}"
             elif waits:
-                said = f"Queued “{title}”{instead} · after " + ", ".join(
+                said = f"Queued “{title}”{instead}{joined} · after " + ", ".join(
                     f"“{t}”" for t in waits[:2]
                 )
             elif self.runtime.workers.running() >= limit:
-                said = f"Queued “{title}”{instead} · waits for a worker slot ({limit} busy)"
+                said = f"Queued “{title}”{instead}{joined} · waits for a worker slot ({limit} busy)"
             else:
-                said = f"Started “{title}”{instead}"
+                said = f"Started “{title}”{instead}{joined}"
             notice = said + self.new_because(why_new)
             self.runtime.add_message(
                 caller,
@@ -3521,8 +3534,10 @@ class Tools:
             )
             if note:
                 prompt += "\n\n" + wrap("system", "context", note)
-            notice = f"New task “{title}” for the worker of “{worker_name}”" + self.new_because(
-                why_new
+            notice = (
+                f"New task “{title}” for the worker of “{worker_name}”"
+                + self.joined_words(task["id"], bool(replaced))
+                + self.new_because(why_new)
             )
         elif params.task == "note":
             prompt = wrap(
