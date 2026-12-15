@@ -22839,7 +22839,8 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     character that draws nothing (U+034F too: HC7-I1) as an escape; its note says a yes answers
     the worker's own question first (HC7-I2). A card of 200,000 characters draws, and opens, with
     no task of the page over a second. Dec 15: a comment as the owner waits on its card, which
-    shows what it will say, first when it is part of a longer line."""
+    shows what it will say, first when it is part of a longer line; RC6-1: its words marked where
+    they start and end, as posted (a heredoc's in `$(cat <<'EOF' … EOF)` too)."""
     store = runtime.store
     router = store.get("router_id")
     made = await call_tool(runtime, "spawn_worker", router, title="Clean up the old repos",
@@ -22899,6 +22900,17 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await expect(node.locator(".needs-ok pre.command")).to_have_text(comment)
     await expect(node.locator("pre.command.whole")).to_contain_text("Fixed in 3f2a, thanks.")
     await expect(node).to_contain_text("posting a comment, reply or review on GitHub as the owner")
+    # (RC6-1: its words marked where they start and end, as they're posted: QA's RC6-O2.)
+    await expect(node.locator(".says pre.said")).to_have_text("Fixed in 3f2a, thanks.")
+    await expect(node.locator(".says .mark")).to_have_text(
+        ["Start of the words ↓", "End of the words ↑"]
+    )
+    await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+    heredoc = "gh pr comment 12 --body \"$(cat <<'EOF'\nCosts $5 now:\n  see `make`.\nEOF\n)\""
+    said = await raised(heredoc)
+    node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
+    await expect(node.locator(".says pre.said")).to_have_text("Costs $5 now:\n  see `make`.")
     await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
     await settle(runtime)
 

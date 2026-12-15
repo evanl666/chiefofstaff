@@ -10,6 +10,17 @@
   { … }`, `f() ( … )`, `function f { … }`, `function f() …`, zsh's `function f g { … }`,
   `function { … }` and `f(){gh …; }`, `alias x='…'`, and `BASH_ALIASES`, zsh's `aliases` and
   `functions` set to code); one it can't read whole is refused.
+- **A comment's card shows exactly the words it posts.** The card for a comment, reply or review as
+  you could show words the command didn't post: a heredoc on another descriptor (`--body-file - <
+  note.md 3<<'EOF'`), zsh joining a pipe's input to a heredoc's, or a `function gh` in the line; and
+  words read from a file were whatever the file said when the allowed command ran. Now the card
+  marks the words it will post, where they start and end, so they must be written out in a gh
+  command of its own: `--body '…'` (`-b`, `-f body=`, a close's `--comment`) with no `$`, backquote,
+  substitution, pattern or `~` in them, or, for words with those, `--body "$(cat <<'EOF'` … `EOF`
+  `)"` with the marker quoted. Anything else is refused at once, with no card, and the worker is
+  told how to write it: words from a file, standard input or an editor (`--body-file`, a heredoc or
+  here-string fed to gh), a pipe or a redirection into gh or another descriptor, a function or an
+  alias in the line, or gh run by another program.
 
 ## 0.1.73 (2026-12-14)
 

@@ -2054,12 +2054,19 @@ half an hour. This tier is:
   GraphQL document as GraphQL's spec, and GitHub, read it (a comment ends at any line's end, a
   carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
-  its text on the card. The card shows that part with exactly what it will say, so the words must be
-  in the command: `--body '…'`, `-f body='…'`, or a heredoc or here-string written in the line that
-  expands nothing; one whose words are read as it runs (`--body-file note.md`, `-F body=@reply.md`,
-  `--input`, standard input from a pipe or a file, an editor, `$(…)` or a variable) is refused at
-  once, with no card, telling the worker how to write it, and no OK lifts that (submitting a review
-  left pending shows the submit, not the text written into it before). What a worker drafts with
+  its text on the card. The card shows that part and marks the words it posts where they start and
+  end, so they must be written out in a gh command of its own: `--body '…'`, `-b`, `-f body='…'`,
+  `-F body=…`, a close's `--comment`, with no `$`, backquote, substitution, pattern (`*`, `?`, `[`,
+  braces) or leading `~` (zsh's `=` too) in them; or, for words with those, exactly
+  `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes, parentheses and
+  backquotes paired, no line ending in a backslash, as macOS's bash 3.2 reads them alike; nothing
+  else in `$( … )`). Anything else is refused at once, with no card, telling the worker how to write
+  it, and no OK lifts that: `--body-file` (`-` too), `--input`, `-F body=@file`, an editor, words
+  not given (gh would ask), a pipe or a redirection into gh or of a descriptor but its output's and
+  errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given input, a function or an alias the
+  line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), and
+  words with what the shell expands (submitting a review left pending shows the submit, not the text
+  written into it before). What a worker drafts with
   `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
   once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
