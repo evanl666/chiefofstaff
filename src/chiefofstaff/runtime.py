@@ -1219,6 +1219,9 @@ class Runtime:
 
     async def start(self):
         self.stopping = False
+        # The settings as an earlier version may have saved them, before anything here saves
+        # them again (Shepherd.upgrade_reviews).
+        earlier = self.store.saved_values()
         self.loop = asyncio.get_running_loop()
         self.bus.bind(self.loop)
         self.started_at = time.time()
@@ -1251,6 +1254,8 @@ class Runtime:
         self.task_actions.settle_reports()
         # An earlier version's settings: Pull requests on by default now (but where turned off).
         self.shepherd.upgrade_settings()
+        # And its two review lists as one (0.1.74).
+        self.shepherd.upgrade_reviews(earlier)
         # At work when it stopped: reconnecting until each is resumed, never seen as working.
         self.mark_resuming()
         await self.connect()

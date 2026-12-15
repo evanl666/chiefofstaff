@@ -138,6 +138,31 @@ def in_words(problem: Any) -> Any:
     return problem
 
 
+# Connections → GitHub reviews, before 0.1.74: what an earlier version reads, as the review list
+# says them now (Settings.reviews_mirrored), never set on their own.
+MOVED = frozenset({"github_enabled", "github_repos"})
+MOVED_WORDS = (
+    "GitHub reviews moved to Settings → General → Pull requests: choose pr_review_repos and "
+    "pr_review_scope there."
+)
+
+
+def moved_reviews(changes: dict[str, Any], saved: dict[str, Any], base: Any) -> dict[str, Any]:
+    """What was sent, without GitHub reviews' old fields: as saved, or as the page showed them
+    (an older page that left them alone, which reloads once it sees the new version), they are
+    left out; one changed is refused, with where reviews are chosen now."""
+    shown = base if isinstance(base, dict) else {}
+    if changed := [
+        key
+        for key in sorted(MOVED & changes.keys())
+        if changes[key] != saved.get(key) and not (key in shown and changes[key] == shown[key])
+    ]:
+        raise RequestValidationError(
+            [{"type": "value_error", "loc": ("body", key), "msg": MOVED_WORDS} for key in changed]
+        )
+    return {key: value for key, value in changes.items() if key not in MOVED}
+
+
 def settings_from(values: dict[str, Any], old: Settings) -> Settings:
     """Settings from what was saved (`old`) and what the page sent: one invalid is answered as
     FastAPI answers an invalid body (422, each problem with its field). A saved MCP server
@@ -1325,6 +1350,7 @@ def create_app(
         async with settings_lock:
             old = store.settings()
             saved = old.model_dump(mode="json")
+            changes = moved_reviews(changes, saved, base)
             settings = settings_from({**saved, **changes}, old)
             if isinstance(base, dict):
                 new = settings.model_dump(mode="json")

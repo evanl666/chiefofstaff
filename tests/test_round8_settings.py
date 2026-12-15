@@ -111,7 +111,7 @@ def test_settings_errors_say_what_is_allowed_not_a_pattern(app_client, tmp_path)
             ["git@github.com:acme/plugin.git"],
             "use its https URL, https://github.com/acme/plugin.git",
         ),
-        "github_repos": (["acme"], "GitHub repository acme: write it as owner/name"),
+        "pr_review_repos": (["acme"], "GitHub repository acme: write it as owner/name"),
         "mcp_servers": (
             {"my.server": {"command": "probe"}},
             "MCP server name my.server: use letters, digits, - and _",
@@ -125,8 +125,8 @@ def test_settings_errors_say_what_is_allowed_not_a_pattern(app_client, tmp_path)
     servers = {f"s{n}": {"command": "probe"} for n in range(11)}
     [problem] = save(app_client, mcp_servers=servers).json()["detail"]
     assert problem["msg"] == "At most 10 MCP servers.", problem
-    saved = save(app_client, github_repos=["https://github.com/acme/app.git"])
-    assert saved.status_code == 200 and saved.json()["settings"]["github_repos"] == ["acme/app"]
+    saved = save(app_client, pr_review_repos=["https://github.com/acme/app.git"])
+    assert saved.status_code == 200 and saved.json()["settings"]["pr_review_repos"] == ["acme/app"]
 
 
 def test_the_same_plugin_twice_is_kept_once():

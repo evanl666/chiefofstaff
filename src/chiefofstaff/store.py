@@ -602,6 +602,15 @@ class Store:
             self.cached = (time.monotonic() + SETTINGS_FRESH, settings)
             return settings
 
+    def saved_values(self) -> dict:
+        """The settings as saved, field by field ({} when none are, or they can't be read)."""
+        row = self.one("SELECT value FROM settings WHERE id=1")
+        try:
+            values = json.loads(row["value"]) if row else {}
+        except ValueError:
+            return {}
+        return values if isinstance(values, dict) else {}
+
     def read_settings(self) -> Settings:
         row = self.one("SELECT value FROM settings WHERE id=1")
         if not row:

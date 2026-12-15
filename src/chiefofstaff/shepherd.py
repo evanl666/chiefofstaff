@@ -633,6 +633,30 @@ class Shepherd(Keeping, Steps):
             {"settings": "proactive"},
         )  # fmt: skip
 
+    def upgrade_reviews(self, saved: dict | None = None):
+        """Settings an earlier version saved (no `pr_review_scope`: before 0.1.74), read as one
+        review list (models.carried_reviews), saved so; what that changed is said once in the
+        Router's chat (tell_reviews_moved). `saved`: the settings as this start found them,
+        before anything saved them again (the store's now, when not given). Keyed on that field,
+        not on a mark: after a downgrade and an upgrade again, it carries them over again."""
+        saved = self.store.saved_values() if saved is None else saved
+        if not saved or "pr_review_scope" in saved:
+            return
+        settings = self.store.settings()
+        self.store.save_settings(settings)
+        if words := reviews_moved_words(saved):
+            self.store.set("prreviews:told", words)
+
+    def tell_reviews_moved(self):
+        """The Router's chat says once what carrying the review lists over changed."""
+        words = self.store.get("prreviews:told")
+        if not words or not self.store.get("router_id"):
+            return
+        self.store.delete("prreviews:told")
+        self.runtime.add_message(
+            self.runtime.router_id(), "notice", words, {"settings": "proactive"}
+        )
+
     async def settings_changed(self, old: Any, new: Any) -> list[str]:
         """On: its tables (once), and a first look. Off or paused: drained (nothing it began goes
         on; nothing it prepared waits; what was dispatching is reconciled). S1 leaves nothing on
@@ -698,6 +722,7 @@ class Shepherd(Keeping, Steps):
         is not continued (Runtime.resume_working skips it: here its attempt ends, interrupted,
         to be admitted again if still current)."""
         self.tell_turned_on()
+        self.tell_reviews_moved()
         if self.on() and not self.control.exists():
             self.control.ensure()  # On in its settings, its tables never made: made now.
         if not self.control.exists():
@@ -1424,6 +1449,56 @@ def _hours_ago(hours: float) -> str:
     from .store import hours_ago
 
     return hours_ago(hours)
+
+
+def named(repos: list[str]) -> str:
+    """ "acme/web", "acme/web and acme/api", "acme/web, acme/api and 2 more"."""
+    if len(repos) <= 2:
+        return " and ".join(repos)
+    if len(repos) == 3:
+        return f"{repos[0]}, {repos[1]} and {repos[2]}"
+    return f"{repos[0]}, {repos[1]} and {len(repos) - 2} more"
+
+
+def reviews_moved_words(saved: dict) -> str:
+    """What carrying an earlier version's review lists over changed (models.carried_reviews), for
+    the Router's chat: "" where nothing did for the owner (GitHub reviews never used, or Also
+    review others' PRs in alone, which stays as it was)."""
+    from .models import repository_names
+
+    watched = repository_names(saved.get("github_repos"))
+    every = repository_names(saved.get("pr_review_repos"))
+    where = "Settings → General → Pull requests."
+    if not watched:
+        return ""
+    if not saved.get("github_enabled"):
+        return (
+            f"Your GitHub reviews list ({named(watched)}; watching was off) wasn't carried over. "
+            f"To have PRs there reviewed, add them in {where}"
+        )
+    if saved.get("proactive") is False:
+        return (
+            f"Review requests in {named(watched)} aren't reviewed now: GitHub reviews moved under "
+            "Pull requests, which is off. Turn it on to have them reviewed (it then looks after "
+            f"your own PRs too): {where}"
+        )
+    if set(watched) <= set(every):
+        were = "was" if len(watched) == 1 else "were"
+        return (
+            f"GitHub reviews moved under Pull requests: {named(watched)} {were} in both lists, so "
+            f"each PR there now gets one review, not two. See {where}"
+        )
+    if not every:
+        return (
+            f"GitHub reviews moved: review requests in {named(watched)} are reviewed under Pull "
+            f"requests now, one worker per PR. See {where}"
+        )
+    waits = " Reviews wait for your OK now." if saved.get("pr_reviews") == "automatic" else ""
+    return (
+        "GitHub reviews moved under Pull requests, and one choice now covers all your "
+        f"repositories: When your review is requested. New PRs in {named(every)} are no longer "
+        f"reviewed unless you're asked; choose Every new PR to have them all.{waits} See {where}"
+    )
 
 
 # Kept apart for its tests: what an attempt's commit runs through before it is offered.

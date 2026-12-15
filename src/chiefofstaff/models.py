@@ -48,6 +48,38 @@ def github_repository(value: object) -> object:
 
 
 Repository = Annotated[str, BeforeValidator(github_repository)]
+# What an earlier version saved for reviews of others' PRs (before 0.1.74): Connections → GitHub
+# reviews (review requests, through the Router) and Also review others' PRs in (every new PR).
+REVIEW_KEYS = frozenset({"github_enabled", "github_repos", "pr_review_repos"})
+
+
+def repository_names(value: object) -> list[str]:
+    """Repositories as written (owner/name or its link), each as owner/name in lowercase, once;
+    one that is no repository kept as written, for its field to say what is wrong with it."""
+    names: list[Any] = []
+    for item in value if isinstance(value, list) else []:
+        try:
+            name = github_repository(item)
+        except ValueError:
+            name = item
+        names.append(name.lower() if isinstance(name, str) else name)
+    return list(dict.fromkeys(names))
+
+
+def carried_reviews(values: dict) -> dict:
+    """An earlier version's two lists as one (0.1.74), never reviewing more than before nor posting
+    more by itself: Every new PR where only Also review others' PRs in watched (or where all of
+    GitHub reviews' repositories were in it too); When your review is requested where GitHub
+    reviews watched one it didn't, each review waiting for the owner's OK (those always did).
+    GitHub reviews' list with its watch off is not carried (nothing was reviewed there)."""
+    every = repository_names(values.get("pr_review_repos"))
+    watched = repository_names(values.get("github_repos")) if values.get("github_enabled") else []
+    if not watched or set(watched) <= set(every):
+        return {"pr_review_repos": every, "pr_review_scope": "every" if every else "requested"}
+    merged = every + [repo for repo in watched if repo not in every]
+    return {"pr_review_repos": merged, "pr_review_scope": "requested", "pr_reviews": "confirm"}
+
+
 Role = Literal["router", "worker", "slack", "watchdog"]
 Effort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 
@@ -553,6 +585,10 @@ class Settings(StrictModel):
     # Watch only these Slack conversations (ids: C…, G…, D…); empty: all of Slack. Nothing is
     # read, handed over or posted anywhere else (but the owner's own DM).
     slack_channels: list[SlackChannel] = Field(default_factory=list, max_length=20)
+    # Connections → GitHub reviews, before 0.1.74 (review requests in these repositories went to
+    # the Router): kept for an earlier version, which reads them (its settings model forbids
+    # unknown keys). Always as the review list says now (reviews_mirrored): never read here but
+    # to carry an earlier version's settings over (carried_reviews).
     github_enabled: bool = False
     github_repos: list[Repository] = Field(default_factory=list, max_length=10)
     # More for workers than Copilot finds by itself (the owner's plugins, skills and MCP
@@ -634,11 +670,15 @@ class Settings(StrictModel):
     # owner's OK ("confirm"), or Chief of Staff publishes them itself, as the owner ("automatic";
     # a fix only once its runs show it works, its reply only after it went out).
     pr_changes: PrMode = "confirm"
-    # Also review others' PRs, new or updated, in these repositories; the reviews (and a
+    # Review others' PRs in these repositories (prwork.py): those where the owner's review is
+    # requested ("requested"), or every new PR and those with new commits since their review, and
+    # any where their review is requested ("every"); one worker for each PR. The reviews (and a
     # follow-up of the owner's own review) wait for their OK ("confirm"), or Chief of Staff posts
-    # them ("automatic"). An approval always waits for the owner; nothing is ever merged.
-    pr_review_repos: list[Repository] = Field(default_factory=list, max_length=30)
+    # them ("automatic"). An approval always waits for the owner; nothing is ever merged. One list
+    # since 0.1.74: 40 holds what both of 0.1.73's lists did (10 and 30).
+    pr_review_repos: list[Repository] = Field(default_factory=list, max_length=40)
     pr_reviews: PrMode = "confirm"
+    pr_review_scope: Literal["requested", "every"] = "requested"
     # Autopilot (autopilot/): while the owner turns it on (Home's button, or a command to the
     # Router), Chief of Staff answers its workers from what the owner said in the page, accepts
     # results it verified itself and starts what waited on them, writing every action down.
@@ -701,12 +741,31 @@ class Settings(StrictModel):
             ]
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def reviews_as_saved(cls, data: Any) -> Any:
+        """The review list as saved (`pr_review_list`, beside what an earlier version reads; see
+        stored), back as the list. Without `pr_review_scope`, settings an earlier version made
+        (or an older client's): GitHub reviews and Also review others' PRs in, as one list
+        (carried_reviews)."""
+        if not isinstance(data, dict):
+            return data
+        if "pr_review_list" in data:
+            data = dict(data)
+            data["pr_review_repos"] = data.pop("pr_review_list")
+        elif "pr_review_scope" not in data and REVIEW_KEYS & data.keys():
+            data = {**data, **carried_reviews(data)}
+        return data
+
     @model_serializer(mode="wrap")
     def stored(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> dict:
         """As saved (context `stored`): each watch as an earlier version reads it (what, how,
         enabled), a ready-made one's own fields beside them in `watch_kinds`, which such a
         version leaves out alone (Store.read_settings keeps what is valid): a downgrade keeps
-        every watch, the ready-made ones as words to look out for."""
+        every watch, the ready-made ones as words to look out for. The review list likewise:
+        whole in `pr_review_list`, and as 0.1.73 reads it beside (When your review is
+        requested as its GitHub reviews, Every new PR as its own list; never both, so a
+        downgrade never reviews a PR twice), within its limits."""
         data = handler(self)
         if not (info.context or {}).get("stored"):
             return data
@@ -717,6 +776,13 @@ class Settings(StrictModel):
                 kinds[str(place)] = own
         if kinds:
             data["watch_kinds"] = kinds
+        if "pr_review_repos" in data:
+            repos = list(data["pr_review_repos"])
+            every = data.get("pr_review_scope") == "every"
+            data["pr_review_list"] = repos
+            data["pr_review_repos"] = repos[:30] if every else []
+            data["github_enabled"] = not every and bool(repos)
+            data["github_repos"] = repos[:10]
         return data
 
     @model_validator(mode="before")
@@ -873,12 +939,16 @@ class Settings(StrictModel):
                     "outside your repositories, like ~/ChiefOfStaff."
                 )
             self.scratch_directory = str(scratch)
-        self.github_repos = list(dict.fromkeys(repo.lower() for repo in self.github_repos))
         self.autopilot_repos = list(dict.fromkeys(repo.lower() for repo in self.autopilot_repos))
         self.pr_review_repos = list(dict.fromkeys(repo.lower() for repo in self.pr_review_repos))
-        if self.github_enabled and not self.github_repos:
-            raise ValueError("Choose repositories before enabling review-request monitoring.")
+        self.reviews_mirrored()
         return self
+
+    def reviews_mirrored(self):
+        """GitHub reviews as an earlier version reads them, from the review list (see
+        stored): its review-request watch on When your review is requested."""
+        self.github_enabled = self.pr_review_scope == "requested" and bool(self.pr_review_repos)
+        self.github_repos = self.pr_review_repos[:10]
 
 
 class SkillUpload(StrictModel):
