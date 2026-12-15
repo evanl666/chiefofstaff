@@ -220,6 +220,13 @@
   changing as its steps go; then what it reported (progress, its question, its result) and what
   you answered or told it, newest first, and when it started. Each part's time goes on with the
   header's.
+- **What you type on a team's page stays.** A team's page was drawn anew at each of its parts'
+  events: half an answer to a part's question in the brief, or the changes you were asking a part
+  for, went whenever another part reported, asked or finished, with the caret, the focus and an
+  input method's word in the making. Each box now stays as you left it while what it's for is the
+  same, and the brief stays on the question you're answering while your words are in its box. A
+  box whose question was answered elsewhere (another tab, Home) goes, and your words wait above
+  the *Tell the team* box as *Not sent*, to *Put back* (to that part) or *Delete*.
 
 ## 0.1.72 (2026-12-12)
 

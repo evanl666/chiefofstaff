@@ -245,7 +245,9 @@ export function waitingOn(team, id, st) {
 // one that holds most of the request up (itself, when stopped on it, and every part that waits
 // on it), then an answer before a part stuck before a result to review before the rest, then
 // the one waiting longest, then the plan's order. { part, kind, holds, waited }, or null.
-export function chooseNeed(team, st, now = Date.now()) {
+// `prefer`: a part whose question the owner is answering on the team's page now: it stays the
+// one while it asks them (their words are in its box).
+export function chooseNeed(team, st, now = Date.now(), prefer = "") {
   const order = orderIn(st);
   const scored = st.parts
     .filter((part) => part.state === "needs")
@@ -255,7 +257,7 @@ export function chooseNeed(team, st, now = Date.now()) {
       return { part, kind, holds, waited: minutesSince(needSince(part), now) };
     });
   scored.sort((a, b) => b.holds - a.holds || NEED_RANK[a.kind] - NEED_RANK[b.kind] || b.waited - a.waited || order(a.part.id) - order(b.part.id));
-  return scored[0] || null;
+  return (prefer && scored.find((item) => item.part.id === prefer && item.kind === "ask")) || scored[0] || null;
 }
 
 // When a part not started starts, in words: after the owner's OK on a part, after parts still
@@ -278,10 +280,10 @@ export function startsWords(team, st, part) {
 // "need": a part needs the owner (`unblocks`: what waits on it; `also`: other needs); "held": a
 // question between parts has held one up half an hour; "calm": nothing needs them (who is at
 // work, what starts next); "done".
-export function briefOf(team, st, now = Date.now()) {
+export function briefOf(team, st, now = Date.now(), prefer = "") {
   if (st.done) return { kind: "done" };
   const name = nameIn(st);
-  const need = chooseNeed(team, st, now);
+  const need = chooseNeed(team, st, now, prefer);
   if (need) {
     const { part, kind } = need;
     const after = waitingOn(team, part.id, st).map(name);

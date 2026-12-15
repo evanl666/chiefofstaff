@@ -483,3 +483,41 @@ async def invoice_team(runtime) -> dict:
     team = next(t for t in runtime.snapshot()["teams"] if t["request"]["id"] == request)
     return {"team": team["id"], "api": api, "pdf": pdf, "e2e": e2e, "api_task": api_task,
             "pdf_task": pdf_task, "e2e_task": e2e_task}  # fmt: skip
+
+
+REFERRALS = (
+    "Launch referrals for acme-shop: the rules, the referral page and the invite emails, the "
+    "page and the emails side by side."
+)
+
+
+async def referral_team(runtime) -> dict:
+    """A team whose page the owner types on (owner report, Dec 14): the rules ask the owner a
+    question (its answer box in the brief), the referral page and the invite emails at work side
+    by side, each having taken up its task."""
+    store = runtime.store
+    router = store.get("router_id")
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+    request = owner_request(runtime, REFERRALS, minutes_ago=15)
+    rules, rules_task = await spawned(runtime, "Referral rules: credit and limits")
+    page, page_task = await spawned(
+        runtime, "Referral page: the share link", works_with=[rules_task]
+    )
+    mails, mails_task = await spawned(
+        runtime, "Invite emails: the referral invite", works_with=[page_task]
+    )
+    runtime.states[router].turn_request = ""
+    for worker in (rules, page, mails):
+        session = runtime.states.handle(worker)
+        session.emit("user.message", content=session.sent[-1])
+        session.emit("assistant.turn_start")
+    await settle(runtime)
+    await call_tool(runtime, "report", rules, status="question",
+                    summary="How much credit does a referrer get: $10 or $20?")  # fmt: skip
+    runtime.states.handle(rules).emit("session.idle")
+    await settle(runtime)
+    runtime.teams_lite.memo = None
+    runtime.publish_state()
+    team = next(t for t in runtime.snapshot()["teams"] if t["request"]["id"] == request)
+    return {"team": team["id"], "rules": rules, "page": page, "mails": mails,
+            "rules_task": rules_task, "page_task": page_task, "mails_task": mails_task}  # fmt: skip

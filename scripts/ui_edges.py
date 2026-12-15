@@ -6887,7 +6887,8 @@ async def main():
                           *BOX_ROUNDS, *FOLD_ROUNDS,
                           round_report_open_waits,
                           round_report_open_waits_drawn_again,
-                          round_team_page_answers, round_team_part_timeline):  # fmt: skip
+                          round_team_page_answers, round_team_part_timeline,
+                          round_team_page_keeps_what_you_type):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -26477,6 +26478,157 @@ async def round_team_part_timeline(runtime, browser, failures: list[str]):
     await page.locator("#main").screenshot(path=SHOTS / "team-part-timeline-1440-light.png")
     await context.close()
     log("Team page: a part's timeline as it works, asks, is answered and reports; times tick")
+
+
+# A box the owner types in, as it is: its words, caret, focus, and whether it is the very same
+# element (marked before: an element drawn anew loses the mark, an input method's word with it).
+HELD = """(selector) => {
+  const node = document.querySelector(selector);
+  return node ? { value: node.value, start: node.selectionStart, end: node.selectionEnd,
+    focused: document.activeElement === node, same: node.__held === true } : null;
+}"""
+
+
+async def round_team_page_keeps_what_you_type(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 (0.1.73 RC, the same in 0.1.71): a team's page is drawn anew at each
+    of its parts' events, and what the owner was typing there went: half an answer to a part's
+    question in the brief, the request-changes box. Every box keeps its words, caret and focus
+    (the very same element, so an input method's word in the making stays too) while other parts
+    report, ask and answer each other and finish; the Tell-the-team box too. A box whose question
+    was answered in another tab goes, and its words wait above the Tell-the-team box as Not sent,
+    to put back."""
+    import teams_scene
+
+    found = await teams_scene.referral_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    answer = "#tp-brief input.own"
+    await expect(page.locator(answer)).to_be_visible(timeout=15000)
+    # What the referral page did shows in its timeline (open): each event is drawn, to check.
+    await page.locator(f'#timeline .tp-part[data-part="{found["page_task"]}"] .tp-head').click()
+    timeline = page.locator(
+        f'#timeline .tp-item:has(.tp-part[data-part="{found["page_task"]}"]) .tp-detail'
+    )
+
+    async def held(selector, value, at):
+        state = await page.evaluate(HELD, selector)
+        assert state == {"value": value, "start": at, "end": at, "focused": True, "same": True}, (
+            selector,
+            state,
+        )
+
+    async def typed(selector, words, at):
+        await page.locator(selector).click()
+        await page.keyboard.type(words)
+        await page.keyboard.press("Home")
+        for _ in range(at):
+            await page.keyboard.press("ArrowRight")
+        await page.evaluate("(s) => { document.querySelector(s).__held = true; }", selector)
+        await held(selector, words, at)
+
+    async def progress(text):
+        await call_tool(runtime, "report", found["page"], status="progress", summary=text)
+        await expect(timeline).to_contain_text(text, timeout=10000)
+
+    half = "Ten dollars, and the friend gets"
+    await typed(answer, half, 11)
+    # The referral page reports progress; the emails ask it something, and it answers; the
+    # emails finish. Each one draws the page again: the answer box is as the owner left it.
+    await progress("The share link works on staging.")
+    await held(answer, half, 11)
+    asked = await call_tool(runtime, "ask_session", found["mails"], session_id=found["page"],
+                            question="Does the share link carry the referrer's code?")  # fmt: skip
+    question = asked.text_result_for_llm.split("(")[1].split(")")[0]
+    await call_tool(runtime, "answer_session", found["page"], question_id=question,
+                    answer="Yes: ?ref=<code>, kept for 30 days.")  # fmt: skip
+    await expect(page.locator(".tp-talk.notes .t-item .answer")).to_contain_text(
+        "kept for 30 days", timeout=10000
+    )
+    await held(answer, half, 11)
+    session = runtime.states.handle(found["mails"])
+    result = "The referral invite email, with the referrer's code."
+    for _ in range(4):
+        said = await call_tool(runtime, "report", found["mails"], status="done", summary=result)
+        await settle(runtime)
+        if not said.text_result_for_llm.startswith("Error: Not reported yet"):
+            break
+        session.emit("session.idle")
+        await settle(runtime)
+    mails_row = page.locator(f'#timeline .tp-part[data-part="{found["mails_task"]}"]')
+    await expect(mails_row.locator(".status")).to_have_text("Result ready for you", timeout=10000)
+    await held(answer, half, 11)
+    await expect(page.locator("#tp-brief .say")).to_contain_text("How much credit")
+    # The referral page asks the owner too, its question older now than the rules' (whose task
+    # just changed): the brief would show it first. The owner's words are in the rules' box: the
+    # brief stays on that question, its box as they left it.
+    await call_tool(runtime, "report", found["page"], status="question",
+                    summary="Which channels get the share button first?")  # fmt: skip
+    runtime.states.handle(found["page"]).emit("session.idle")
+    await settle(runtime)
+    older = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
+    runtime.store.execute("UPDATE tasks SET updated_at=? WHERE id=?", (older, found["page_task"]))
+    await call_tool(runtime, "report", found["rules"], status="progress",
+                    summary="Checked what the old program paid: $10.")  # fmt: skip
+    page_row = page.locator(f'#timeline .tp-part[data-part="{found["page_task"]}"]')
+    await expect(page_row.locator(".status")).to_contain_text("Which channels", timeout=10000)
+    await expect(page.locator("#tp-brief .say")).to_contain_text("How much credit")
+    await held(answer, half, 11)
+    # The Tell-the-team box, the same.
+    told = "Also say the friend gets"
+    await typed("#composer-input", told, 4)
+    await progress("The share link copies itself on a tap.")
+    await held("#composer-input", told, 4)
+    await page.locator("#composer-input").fill("")
+    # Asking the emails for changes, the same.
+    await mails_row.locator(".act button", has_text="Review").click()
+    await page.locator("#timeline .tp-review button", has_text="Request changes").click()
+    changes = "#timeline .tp-review textarea"
+    await expect(page.locator(changes)).to_be_focused()
+    await typed(changes, "Use the brand's", 9)
+    await progress("The share page has its picture.")
+    await held(changes, "Use the brand's", 9)
+    # The rules' question answered in another tab: its box goes here, and its words wait above
+    # the Tell-the-team box, Not sent, to put back.
+    other = await context.new_page()
+    other.on("pageerror", lambda error: failures.append(str(error)))
+    await other.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(other, found["team"])).click()
+    await expect(other.locator("#tp-brief .say")).to_contain_text("How much credit")
+    await other.locator(answer).fill("Twenty dollars.")
+    await other.locator(answer).press("Enter")
+    # Here the brief goes on to the referral page's question: its box empty, nothing of the
+    # owner's words put in it.
+    await expect(page.locator("#tp-brief .say")).to_contain_text("Which channels", timeout=10000)
+    await expect(page.locator("#tp-brief .tp-answer")).to_have_attribute(
+        "data-part", found["page_task"]
+    )
+    if not await page.locator(answer).is_visible():
+        await page.locator("#tp-brief .other").click()
+    await expect(page.locator(answer)).to_have_value("")
+    item = page.locator("#composer-items .composer-item.refused")
+    await expect(item).to_have_count(1, timeout=5000)
+    await expect(item.locator(".words")).to_have_text(half)
+    rules = await page.locator(
+        f'#timeline .tp-part[data-part="{found["rules_task"]}"] .name > span'
+    ).first.inner_text()
+    await expect(item.locator(".said")).to_contain_text(rules)
+    await expect(item.locator(".whom")).to_have_text(f"to {rules}")
+    await page.locator("#composer").screenshot(path=SHOTS / "team-not-sent-1440-light.png")
+    await item.locator("button", has_text="Put back").click()
+    await expect(page.locator("#composer-input")).to_have_value(half)
+    await expect(page.locator("#composer-to .rcpt .name")).to_have_text([rules])
+    # The owner's own Cancel lets what they wrote there go: nothing set aside for it.
+    await page.locator("#timeline .tp-review button", has_text="Cancel").click()
+    await expect(page.locator(changes)).to_have_count(0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(0)
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-kept-typing-1440-light.png")
+    await other.close()
+    await context.close()
+    log("Team page: what you type stays as parts report; a box answered elsewhere: Not sent")
 
 
 if __name__ == "__main__":

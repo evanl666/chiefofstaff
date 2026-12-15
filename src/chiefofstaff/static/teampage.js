@@ -15,7 +15,7 @@ import { applyDraft, byId, closedWorkers, HOME, loadState, noteView, ownerQuesti
 import { redraft, renderBox, select, setComposer, setLayout, showDraft } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
 import { closeMentions } from "./mention.js";
-import { bare, boxOf, editBox, moveChat, sendsOf } from "./box.js";
+import { bare, boxOf, editBox, moveChat, newId, recordSend, sendsOf, settleSend } from "./box.js";
 import { markOf } from "./agentpick.js";
 import { needsYou } from "./inbox.js";
 import { reopenTask, stepText } from "./tasks.js";
@@ -213,9 +213,9 @@ function modelOf(view) {
   // The card or question each part asks the owner: parts asking one card are one need.
   for (const part of st.parts) {
     const ask = part.state === "needs" && ts.needKind(part.marker) === "ask" ? askOf(part) : null;
-    part.askKey = ask ? (ask.draft?.id ? `draft:${ask.draft.id}` : `question:${ask.question?.id || part.task}`) : "";
+    part.askKey = ask ? askKeyOf(part, ask) : "";
   }
-  const brief = ts.briefOf(team, st, ctx.now);
+  const brief = ts.briefOf(team, st, ctx.now, view.answeringBrief);
   const made = madeOf(st, ctx);
   // This request's decisions; one made before it that a part relies on only "also applies".
   const decided = (data.decided || []).filter((entry) => entry.kind !== "also");
@@ -279,6 +279,10 @@ function teamMenu(model) {
 export function renderTeam() {
   const view = page;
   if (!view?.data) return;
+  // The question the owner is answering in the brief (words in its box, or its focus) stays the
+  // brief's while it is asked, whatever else comes to need them meanwhile.
+  const held = document.querySelector("#tp-brief [data-keep]");
+  view.answeringBrief = held && !held.dataset.sent && (held.contains(document.activeElement) || [...held.querySelectorAll("input")].some((field) => field.value.trim())) ? held.dataset.part : "";
   const model = modelOf(view);
   view.model = model;
   header(model);
@@ -311,7 +315,7 @@ export function renderTeam() {
   motion(model, view, root);
   root.style.setProperty("--sync", `-${Date.now() % 2400}ms`);
   view.opening = "";
-  $("#timeline").replaceChildren(root);
+  placePage(root);
   scroller.scrollTop = top;
   panel(model);
   paint(view, $("#panel > .tp-sofar-panel"));
@@ -319,7 +323,75 @@ export function renderTeam() {
   drawRails();
   travel(model, view);
   view.prev = snapshotOf(model);
-  if (st.done) watchLook(brief, model.team, st);
+  if (st.done) watchLook($("#tp-brief"), model.team, st);
+}
+
+// Drawn again on an event, the page keeps what the owner holds: a box they type in (its words,
+// caret, selection, focus, an input method's word in the making) stays the very same element
+// while what it is for is the same (`data-keep`: its part and ask, or task); the elements around
+// it are brought up to date in place, and the rest is drawn anew (its buttons act on what is
+// shown now). A box whose ask has gone (answered in another tab, say) goes, and its words wait
+// above the Tell-the-team box as Not sent (setAside).
+const holdsBox = (node) => node.nodeType === 1 && (node.matches("[data-keep]") || Boolean(node.querySelector("[data-keep]")));
+const boxesIn = (node) => (node.nodeType !== 1 ? [] : node.matches("[data-keep]") ? [node] : [...node.querySelectorAll("[data-keep]")]);
+// What pairs an element with its new self among its siblings.
+function pairKey(node) {
+  if (node.dataset.keep) return `keep:${node.dataset.keep}`;
+  if (node.id) return `#${node.id}`;
+  if (node.dataset.part) return `${node.classList[0] || node.tagName}:${node.dataset.part}`;
+  if (node.dataset.stage) return `stage:${node.dataset.stage}`;
+  const part = node.classList.contains("tp-item") ? node.querySelector("[data-part]")?.dataset.part : "";
+  return `${node.tagName}.${node.classList[0] || ""}${part ? `:${part}` : ""}`;
+}
+function placePage(root) {
+  const timeline = $("#timeline");
+  const live = timeline.querySelector(":scope > .team-page");
+  const gone = [];
+  if (live && holdsBox(live)) morph(live, root, gone);
+  else {
+    if (live) gone.push(...boxesIn(live));
+    timeline.replaceChildren(root);
+  }
+  for (const box of gone) setAside(box);
+}
+// `live` made to be as `fresh` is, around the boxes the owner holds that `fresh` has too: its
+// attributes as fresh's, its children paired by key, each kept box moved nowhere it can stay put
+// (moved, it would lose its focus).
+function morph(live, fresh, gone) {
+  for (const { name } of [...live.attributes]) if (!fresh.hasAttribute(name)) live.removeAttribute(name);
+  for (const { name, value } of [...fresh.attributes]) if (live.getAttribute(name) !== value) live.setAttribute(name, value);
+  const pool = new Map();
+  for (const child of live.children) if (holdsBox(child)) pool.set(pairKey(child), child);
+  const next = [...fresh.childNodes].map((child) => {
+    const mate = child.nodeType === 1 ? pool.get(pairKey(child)) : null;
+    if (!mate || mate.tagName !== child.tagName) return child;
+    pool.delete(pairKey(child));
+    if (!child.dataset.keep) morph(mate, child, gone);
+    return mate;  // (A box for the same ask: as the owner has it.)
+  });
+  for (const left of pool.values()) gone.push(...boxesIn(left));
+  const kept = new Set(next);
+  for (const child of [...live.childNodes]) if (!kept.has(child)) child.remove();
+  next.forEach((child, index) => {
+    if (live.childNodes[index] !== child) live.insertBefore(child, live.childNodes[index] || null);
+  });
+}
+// Boxes the owner closes themselves (Cancel, a drawer folded): what is in them goes with them.
+const dropBoxes = (selector) => document.querySelectorAll(selector).forEach((box) => (box.dataset.dropped = "1"));
+// A box gone with the owner's words in it (never one whose words went, or are on their way):
+// kept above the Tell-the-team box as Not sent, to put back there (addressed to that part) or
+// delete, as the composer keeps a message its worker can't take; said once. `refused`: why its
+// own send failed, once it had gone. Whether there were words to keep.
+function setAside(box, refused = "") {
+  const words = [...box.querySelectorAll("input, textarea")].map((field) => field.value.trim()).filter(Boolean).join("\n");
+  if (box.dataset.sent || box.dataset.sending || box.dataset.dropped || !words || !page) return false;
+  const name = box.dataset.name || "a part";
+  const why = refused || (box.dataset.keep.startsWith("changes:") ? `${name}'s result changed before you sent this` : `${name}'s question was answered or closed before you sent this`);
+  const id = newId();
+  recordSend({ id, kind: "team", chat: TEAM + page.id, lookup: null, words, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [{ id: box.dataset.part, name }], images: 0 });
+  settleSend(id, { state: "refused", reason: why });
+  toast(`Not sent: ${why.replace(/\.$/, "")}. Your words are above the box.`);
+  return true;
 }
 
 // 1 · The brief: where the request stands, and the one thing that moves it.
@@ -331,7 +403,9 @@ function bar(model) {
     el("div", { class: "tp-bar-words" }, el("span", { text: `${st.finished} of ${st.total} parts done` }), el("span", { class: "took", text: tookWords(model) })),
   ];
 }
-// The decision card or question a part waits on the owner for (Home's own), when there is one.
+// The decision card or question a part waits on the owner for (Home's own), when there is one;
+// and what tells it from another (the card, or the question).
+const askKeyOf = (part, ask) => (ask.draft?.id ? `draft:${ask.draft.id}` : `question:${ask.question?.id || part.task}`);
 function askOf(part) {
   const decision = pendingDrafts().find((draft) => draft.kind === "decision" && (draft.target?.askers || []).some((asker) => asker.task_id === part.task || (!asker.task_id && asker.session_id === part.session)));
   if (decision) return { kind: "decision", draft: decision, text: decision.target.question, why: decision.target.why || "", options: decision.target.options || [], recommendation: decision.target.recommendation || "" };
@@ -379,7 +453,7 @@ function briefCard(model, view) {
     put(node, el("span", { class: "captain" }, captain("needs")), say, then.textContent.trim() ? then : null);
     if (ask) {
       node.classList.add("decision");
-      put(node, answerBlock(part, ask));
+      put(node, answerBlock(part, ask, "brief"));
     } else if (brief.need === "review") {
       put(acts, el("button", { type: "button", text: `Review ${part.name}`, onclick: () => openReview(part.id) }));
       put(node, acts);
@@ -435,13 +509,16 @@ function boldNames(text, st) {
   return pieces;
 }
 // Answered right there: the worker's options (the recommended one marked) and its own words.
-function answerBlock(part, ask) {
+// (By its part and its ask, and where: the same box as long as these are, kept as the owner has
+// it as the page is drawn again: placePage.)
+function answerBlock(part, ask, where) {
   const error = el("span", { class: "error" });
-  const block = el("div", { class: "tp-answer" });
+  const block = el("div", { class: "tp-answer", "data-keep": `answer:${where}:${part.id}:${askKeyOf(part, ask)}`, "data-part": part.id, "data-name": part.name });
   const send = (text) =>
     once(`tp-answer:${part.id}`, block, async () => {
       if (!text.trim()) return;
       error.textContent = "";
+      block.dataset.sending = "1";  // (Gone meanwhile, its words are not set aside: they went.)
       try {
         if (ask.kind === "decision") {
           const result = await api(`/api/drafts/${ask.draft.id}`, { method: "POST", body: { action: "answer", text } });
@@ -450,10 +527,14 @@ function answerBlock(part, ask) {
           await api(`/api/questions/${encodeURIComponent(ask.question.id)}/answer`, { method: "POST", body: { text } });
           await loadState();
         }
+        block.dataset.sent = "1";  // (Its words went: none to keep once it goes.)
         toast(`Sent to ${part.name}: ${shorten(text, 80)}`);
         scheduleRefresh();
       } catch (failure) {
-        error.textContent = failure.message;
+        // Refused: said in its box, or its box gone meanwhile, where its words are kept.
+        delete block.dataset.sending;
+        if (block.isConnected) error.textContent = failure.message;
+        else if (!setAside(block, failure.message)) toast(failure.message, "error");
       }
     });
   if (ask.why) block.append(el("p", { class: "why", text: ask.why }));
@@ -677,7 +758,7 @@ function partRow(model, view, part) {
   const kind = ts.needKind(part.marker);
   let primary = null;
   if (part.state === "needs" && kind === "review" && !st.done) primary = el("button", { type: "button", class: view.review === part.id ? "secondary" : "", text: "Review", "aria-expanded": String(view.review === part.id), onclick: (event) => { event.stopPropagation(); openReview(part.id); } });
-  else if (part.state === "needs" && ask && brief.part?.id !== part.id) primary = el("button", { type: "button", text: "Answer", "aria-expanded": String(view.answering === part.id), onclick: (event) => { event.stopPropagation(); view.answering = view.answering === part.id ? "" : part.id; view.opening = view.answering; renderTeam(); } });
+  else if (part.state === "needs" && ask && brief.part?.id !== part.id) primary = el("button", { type: "button", text: "Answer", "aria-expanded": String(view.answering === part.id), onclick: (event) => { event.stopPropagation(); dropBoxes("#timeline .tp-ask [data-keep]"); view.answering = view.answering === part.id ? "" : part.id; view.opening = view.answering; renderTeam(); } });
   else if (part.state === "needs" && brief.part?.id !== part.id && !joined) [primary] = stuckActions(part);
   else if (part.state === "blocked" && part.held?.minutes >= ts.BLOCKING_MINUTES && brief.part?.id !== part.id) primary = nudgeButton(part.held, st.parts.find((one) => one.id === part.held.to)?.name || "");
   const outs = (model.made || []).filter((item) => item.part === part.id).slice(0, 3);
@@ -702,7 +783,7 @@ function partRow(model, view, part) {
   );
   const after = [];
   if (view.review === part.id && part.state === "needs" && kind === "review") after.push(reviewDrawer(model, part));
-  else if (view.answering === part.id && ask) after.push(el("div", { class: "tp-review tp-ask card decision" }, el("p", { class: "lead", text: ask.text }), answerBlock(part, ask)));
+  else if (view.answering === part.id && ask) after.push(el("div", { class: "tp-review tp-ask card decision" }, el("p", { class: "lead", text: ask.text }), answerBlock(part, ask, "row")));
   else if (view.open === part.id) after.push(detail(model, part));
   // Opened just now: it rises in (not at every redraw while open).
   if (view.opening === part.id && moving()) after.forEach((node) => node.classList.add("rise"));
@@ -715,6 +796,7 @@ function toggleOpen(id) {
   renderTeam();
 }
 function openReview(id) {
+  dropBoxes("#timeline .tp-changes");  // (Closed by the owner: what was in it goes with it.)
   page.review = page.review === id ? "" : id;
   page.opening = page.review;
   page.changes = false;
@@ -808,7 +890,7 @@ function ticked(model, now = Date.now()) {
   const took = document.querySelector("#tp-brief .tp-bar-words .took");
   if (took) took.textContent = tookWords(model, now);
   const waited = document.querySelector("#tp-brief .waited");
-  const brief = ts.briefOf(model.team, model.st, now);
+  const brief = ts.briefOf(model.team, model.st, now, page?.answeringBrief);
   if (waited && brief.kind === "need") waited.textContent = `It has waited ${ts.duration(brief.waited)}. `;
 }
 // A part's worker moved on (a session event: a step began or ended, its turn did): its open
@@ -843,20 +925,29 @@ function reviewDrawer(model, part) {
     send.addEventListener("click", async () => {
       if (!field.value.trim()) return field.focus();
       send.disabled = true;
+      const block = send.closest("[data-keep]");
+      if (block) block.dataset.sending = "1";
       try {
         await api(`/api/tasks/${encodeURIComponent(part.task)}/request-changes`, { method: "POST", body: { text: field.value.trim() } });
+        if (block) block.dataset.sent = "1";
         page.review = "";
         page.changes = false;
         toast(`${part.name} is told what to change; it goes back to work.`);
         await loadState();
         scheduleRefresh();
       } catch (failure) {
+        if (block) delete block.dataset.sending;
+        if (block && !block.isConnected) {
+          if (!setAside(block, failure.message)) toast(failure.message, "error");
+          return;
+        }
         error.textContent = failure.message;
         send.disabled = false;
       }
     });
-    box.append(field, el("div", { class: "acts" }, send, el("button", { type: "button", class: "link", text: "Cancel", onclick: () => { page.changes = false; renderTeam(); } }), error));
-    requestAnimationFrame(() => field.focus());
+    // (By its part and task: the same box while asking these, kept as the owner has it.)
+    box.append(el("div", { class: "tp-changes", "data-keep": `changes:${part.id}:${part.task}`, "data-part": part.id, "data-name": part.name }, field, el("div", { class: "acts" }, send, el("button", { type: "button", class: "link", text: "Cancel", onclick: () => { dropBoxes("#timeline .tp-changes"); page.changes = false; renderTeam(); } }), error)));
+    requestAnimationFrame(() => field.isConnected && field.focus());
   } else {
     const accept = el("button", { type: "button", text: "Accept" });
     accept.addEventListener("click", async () => {
@@ -1001,10 +1092,14 @@ function composer(model, view) {
     if (names.length) names.push(el("span", { class: "to-word", text: "·", "aria-hidden": "true" }));
     names.push(el("span", { class: "rcpt off" }, el("span", { class: "name", text: part.name }), el("span", { class: "later", text: "(can't be told now)" })));
   }
+  // Drawn again, what had the keyboard's focus here has it again (a box ticked, Change ▾).
+  const focused = document.activeElement;
+  const again = !focused || !form.contains(focused) ? "" : focused.matches("#composer-to .change") ? "#composer-to .change" : focused.dataset.part ? `.tp-to-menu input[data-part="${CSS.escape(focused.dataset.part)}"]` : focused.matches(".tp-to-menu .reset") ? ".tp-to-menu .reset" : "";
   to.replaceChildren(el("span", { class: "to-word", text: "To" }), ...(parts.length || off.length ? names : [el("span", { class: "later", text: "nobody yet" })]), change);
   to.hidden = false;
   form.querySelector(".tp-to-menu")?.remove();
   if (view.toOpen) form.append(toMenu(model, view, parts));
+  if (again) form.querySelector(again)?.focus({ preventScroll: true });
 }
 function toMenu(model, view, chosen) {
   const ids = new Set(chosen.map((part) => part.id));
@@ -1012,7 +1107,7 @@ function toMenu(model, view, chosen) {
   const off = new Set(untellable(model, view).map((part) => part.id));
   const rows = model.st.parts.map((part) => {
     const [how, words] = ts.tellHow(model.team, model.st, part);
-    const box = el("input", { type: "checkbox", checked: ids.has(part.id) || off.has(part.id) || undefined, disabled: (!how && !off.has(part.id)) || undefined });
+    const box = el("input", { type: "checkbox", "data-part": part.id, checked: ids.has(part.id) || off.has(part.id) || undefined, disabled: (!how && !off.has(part.id)) || undefined });
     box.addEventListener("change", () => {
       const next = new Set(chosenTo(view) ?? recipients(model, view).map((one) => one.id));
       if (box.checked) next.add(part.id);
