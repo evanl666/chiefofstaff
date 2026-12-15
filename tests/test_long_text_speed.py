@@ -961,6 +961,9 @@ LINE_SHAPES = {
     # (RC4-2's: a wrapper each word, read past one at a time, the words after it copied each time:
     # the command's record and a read-only checkout's reading, 2.4 s at 200,000.)
     "a run of prefix words": lambda n: repeated("env ", n - 4) + "true",
+    # (0.1.73 RC6, QA's RC6-4: gh's switches in a row, the rest of the word copied at each of
+    # them: a review of 450,000 characters, 5.8 s on the real path.)
+    "a cluster of gh's switches": lambda n: "gh pr review 7 -b x -" + repeated("cr", n - 21),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)

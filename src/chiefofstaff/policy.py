@@ -6575,6 +6575,12 @@ class GhFlags:
         return bool(given) and given[-1] == "true"
 
 
+@functools.lru_cache(maxsize=32)
+def switch_run(letters: frozenset[str]) -> re.Pattern[str] | None:
+    """A run of these switches' letters, as a regex (gh_flags)."""
+    return re.compile("[" + re.escape("".join(sorted(letters))) + "]+") if letters else None
+
+
 def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
     """A gh command's flags among its words, as gh (spf13/pflag) reads them: `--name=value`;
     a switch alone, `--web`, or `=` one of strconv's words for true and false; a value is the
@@ -6584,6 +6590,7 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
     values: dict[str, list[str]] = {}
     certain = True
     letters = {letter: name for name, (letter, _) in flags.items() if letter}
+    switches = switch_run(frozenset(key for key, name in letters.items() if not flags[name][1]))
 
     def put(name: str, value: str, given: str) -> bool:
         """Its value kept, of its word's kind (`given`: Said, Unpaired, Expanding, words_refusal
@@ -6629,20 +6636,29 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
             continue  # (A word of its own: the PR's or the issue's.)
         index = 1
         while index < len(word):
+            # (A run of switches at once, each on, but the last before an `=`, read with it
+            # below: letter by letter, the rest of the word copied at each, a long one took
+            # seconds, RC6-4.)
+            if switches and (run := switches.match(word, index)):
+                end = run.end() - (word[run.end() : run.end() + 1] == "=")
+                for letter in dict.fromkeys(word[index:end]):
+                    put(letters[letter], "true", word)
+                index = end
+                if index >= len(word):
+                    break
             name = letters.get(word[index])
             if name is None:
                 certain = False
                 break
-            after = word[index + 1 :]
-            if after[:1] == "=" and len(after) > 1:  # (`-w=false`, `-b=x`.)
-                certain = put(name, after[1:], word) and certain
+            if word[index + 1 : index + 2] == "=" and index + 2 < len(word):
+                certain = put(name, word[index + 2 :], word) and certain  # (`-w=false`, `-b=x`.)
                 break
             if not flags[name][1]:
                 put(name, "true", word)
                 index += 1
                 continue
-            if after:  # (`-bhi`: its value, the rest of the word.)
-                certain = put(name, after, word) and certain
+            if index + 1 < len(word):  # (`-bhi`: its value, the rest of the word.)
+                certain = put(name, word[index + 1 :], word) and certain
             elif at < len(words):
                 certain = put(name, words[at], words[at]) and certain
                 at += 1
