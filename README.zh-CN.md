@@ -20,6 +20,8 @@
 
 <p align="center"><a href="https://github.com/evanl666/chiefofstaff/blob/main/README.md">English</a> · <b>简体中文</b></p>
 
+<p align="center"><a href="https://chiefofstaff-agent.com/zh/">官网</a> · <a href="https://chiefofstaff-agent.com/install/">开始使用（英文）</a> · <a href="https://chiefofstaff-agent.com/guides/">使用场景（英文）</a></p>
+
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/evanl666/chiefofstaff/main/docs/images/hero.png">

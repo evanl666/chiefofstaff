@@ -1,4 +1,4 @@
-"""Builds the share links viewer for GitHub Pages: site/ as it is, with Home's own files the
+"""Builds the product pages and share links viewer for GitHub Pages, with Home's own files the
 viewer draws with copied into s/ (the card's renderer sharecard.js, style.css, mascot.css and
 the favicon), so the viewer's card is Home's card, and the captain inlined into s/index.html (no
 script writes markup there: Trusted Types allow none).
@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import marketing_site
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
@@ -36,6 +38,7 @@ def captain() -> str:
 
 
 def build(out: Path) -> Path:
+    """Build the public site and the independent, unchanged share viewer into out."""
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(SITE, out)
@@ -46,6 +49,7 @@ def build(out: Path) -> Path:
     if html.count(CAPTAIN) != 2:
         raise SystemExit("s/index.html: expected two places for the captain")
     page.write_text(html.replace(CAPTAIN, captain()))
+    marketing_site.build(out)
     return out
 
 

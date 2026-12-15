@@ -1,0 +1,15 @@
+In the chief-first-task repository in my code folder, fix the empty-cart shipping bug.
+
+Run `python3 -m unittest -v` before making changes so the failure is observed.
+Fix cart.py. Do not change test_cart.py or the expected results.
+Run the same tests again. Work in your own git worktree, commit the fix on your own branch,
+and do not push or open a PR.
+
+Done when:
+- The empty-cart test is observed failing on the original version.
+- All three tests pass after the fix.
+- test_cart.py is unchanged.
+- The report includes the before/after commands, exit codes, diff and commit.
+
+When the result arrives, open it in Chief. Look at what is verified versus only claimed.
+Inspect the diff before accepting it. This is a training exercise, not a live shop.

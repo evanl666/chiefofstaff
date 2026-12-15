@@ -42,7 +42,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/evanl666/chiefofstaff"
+Homepage = "https://chiefofstaff-agent.com/"
 Source = "https://github.com/evanl666/chiefofstaff"
 Documentation = "https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md"
 Changelog = "https://github.com/evanl666/chiefofstaff/blob/main/CHANGELOG.md"

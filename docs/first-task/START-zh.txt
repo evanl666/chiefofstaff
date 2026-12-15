@@ -1,0 +1,15 @@
+Chief 首次真实任务体验包
+
+场景：购物车没有商品，却收了 5 美元运费。三条测试，一条是红的。
+这只是刻意放入一个 bug 的练习，不是真实商城，不联网，也不需要私有项目或第三方库。
+
+1. 解压 chief-first-task.zip，在 chief-first-task 文件夹打开终端。
+2. 按 README.txt 第 2 步初始化本地 Git 仓库，无需 GitHub 账号。
+3. python3 -m unittest -v 应当先有一条失败，这是练习预期。
+4. 启动 Chief，用一个已经登录的 Copilot、Codex 或 Claude 即可。
+5. 在 Chief 里把代码目录选为 chief-first-task 的上一级目录，粘贴 PROMPT.txt。
+6. 查看结果中的命令、退出码、测试、diff、commit，再决定是否接受。
+
+这个包里的测试已用一个已知最小修复核实，但还没有宣称通过某次真实 Chief/model 运行。
+真正让 agent 做这件事，会使用你自己的 agent 计划额度，不是免费脚本演示。
+体验后可以自愿反馈：安装卡在哪里、是否拿到可用结果、一周后会不会再用。
