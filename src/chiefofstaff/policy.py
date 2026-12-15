@@ -7349,23 +7349,27 @@ def names_unread(
             literal = all(not UNSETTLED.search(value) for value in values)
             known[words[1]] = values if literal else []
             continue
-        if not rest or program_of(rest[0]) in {"export", "declare", "typeset", "readonly"}:
+        program = program_of(rest[0]) if rest else ""
+        if not rest or program in {"export", "declare", "typeset", "readonly"}:
             for name, value in assigned(words if not rest else rest[1:]).items():
                 known[name] = [] if UNSETTLED.search(value) else [value]
             continue
-        if any(a == "command" and b in {"-v", "-V"} for a, b in itertools.pairwise(words)):
+        if "command" in words and any(
+            a == "command" and b in {"-v", "-V"} for a, b in itertools.pairwise(words)
+        ):
             continue  # (`command -v $X`: a lookup, nothing run.)
         if reason := name_refusal(rest[0], rest[1:], known, check):
             return reason
-        program = program_of(rest[0])
         if program in TEXT_ONLY or program in {"gh", "git"}:
             continue  # (gh's and git's own words are read as theirs.)
-        for at in runs_at(rest):
+        for at in runs_at(rest, program):
             if reason := name_refusal(rest[at], rest[at + 1 :], known, check):
                 return reason
-        for at, word in enumerate(
-            rest[1:], 1
-        ):  # (`caffeinate $G push`: a program a variable names.)
+        # (`caffeinate $G push`: a program a variable names; a word with no `$` or substitution
+        # names none, so a command's words are looked through once first.)
+        if not UNSETTLED.search("".join(rest[1:])):
+            continue
+        for at, word in enumerate(rest[1:], 1):
             if NAME_VARIABLE.fullmatch(word) and (
                 reason := maybe_tool(list(rest[at + 1 :]), named=False)
             ):
@@ -7436,9 +7440,10 @@ def with_values(name: str, known: dict[str, list[str]]) -> list[str] | None:
     return [(each.split() or [""])[0] if split else each for each in names]
 
 
-def runs_at(rest: tuple[str, ...]) -> list[int]:
-    """Where a command a runner runs is named in its words (COMMAND_RUNNERS, RUN_FIRST)."""
-    program = program_of(rest[0])
+def runs_at(rest: tuple[str, ...], program: str | None = None) -> list[int]:
+    """Where a command a runner runs is named in its words (COMMAND_RUNNERS, RUN_FIRST);
+    `program`: program_of its name, when the caller has it."""
+    program = program_of(rest[0]) if program is None else program
     if program in RUN_FIRST:  # (Past its options and their values: `uvx --from x[a] x`.)
         at = 1
         while at < len(rest) and rest[at][:1] == "-":
@@ -7525,11 +7530,14 @@ def assigned(words: Iterable[str]) -> dict[str, str]:
 
 
 @functools.lru_cache(maxsize=4)
-def installed_tools(path: str, minute: int) -> tuple[tuple[str, str, tuple[int, int], int], ...]:
+def installed_tools(
+    path: str, minute: int
+) -> tuple[tuple[str, str, tuple[int, int], int, str], ...]:
     """gh and git as a PATH finds them (read again each `minute`: an update moves them): each
-    one's name, real file, file id and size. Not one
-    another name in its folder runs too (macOS's /usr/bin/git: one stub of Xcode's tools for
-    git, python3, make…, which runs the tool its name says: under another, not git)."""
+    one's name, real file, file id, size and place. Whether another name in its folder runs too
+    (shared_stub, a look through all of the folder) is asked only of one a file is (tool_of):
+    on a runner whose /usr/bin holds gh, git and thousands more, each check of a line naming
+    another program looked through it twice (0.1.73 RC5's CI, a line of finds)."""
     found = []
     for folder in path.split(os.pathsep):
         for tool in ("gh", "git"):
@@ -7538,10 +7546,22 @@ def installed_tools(path: str, minute: int) -> tuple[tuple[str, str, tuple[int, 
                 status = place.stat()
             except OSError:
                 continue
-            if stat.S_ISREG(status.st_mode) and not shared_stub(place, tool, status):
+            if stat.S_ISREG(status.st_mode):
                 identity = (status.st_dev, status.st_ino)
-                found.append((tool, os.path.realpath(place), identity, status.st_size))
+                found.append((tool, os.path.realpath(place), identity, status.st_size, str(place)))
     return tuple(found)
+
+
+@functools.lru_cache(maxsize=8)
+def stub_of(place: str, tool: str, minute: int) -> bool:
+    """Whether gh or git found at `place` is a stub another name in its folder runs too
+    (macOS's /usr/bin/git: one stub of Xcode's tools for git, python3, make…, which runs the
+    tool its name says: under another, not git), asked again each `minute`."""
+    try:
+        status = Path(place).stat()
+    except OSError:
+        return False
+    return shared_stub(Path(place), tool, status)
 
 
 def shared_stub(place: Path, tool: str, status: os.stat_result) -> bool:
@@ -7589,15 +7609,17 @@ def tool_of(place: str) -> str | None:
     if not stat.S_ISREG(status.st_mode):
         return None
     real, identity = os.path.realpath(place), (status.st_dev, status.st_ino)
-    tools = installed_tools(os.environ.get("PATH", ""), int(time.monotonic() // 60))
-    for tool, tool_real, tool_identity, size in tools:
-        if real == tool_real or identity == tool_identity:
-            return tool
-        if size == status.st_size and size:
+    minute = int(time.monotonic() // 60)
+    for tool, tool_real, tool_identity, size, found in installed_tools(
+        os.environ.get("PATH", ""), minute
+    ):
+        same = real == tool_real or identity == tool_identity
+        if not same and size == status.st_size and size:
             changed = Path(tool_real).stat().st_mtime_ns
             mine = file_digest(real, identity, size, status.st_mtime_ns)
-            if mine == file_digest(tool_real, tool_identity, size, changed):
-                return tool
+            same = mine == file_digest(tool_real, tool_identity, size, changed)
+        if same and not stub_of(found, tool, minute):
+            return tool
     return None
 
 
@@ -7647,9 +7669,11 @@ def renamed_or_unfound(
     unread = False
     places: dict[tuple[str, tuple[str, ...] | None], str | None] = {}
     tools: dict[str, str | None] = {}
+    skipped: dict[str, bool] = {}  # (Each name's own reading once: a line of thousands.)
     for words, rest in commands:
-        given = assigned(words[: len(words) - len(rest)])
-        if not rest or program_of(rest[0]) in {"export", "declare", "typeset", "readonly"}:
+        given = assigned(words[: len(words) - len(rest)]) if len(words) > len(rest) else {}
+        program = program_of(rest[0]) if rest else ""
+        if not rest or program in {"export", "declare", "typeset", "readonly"}:
             given |= assigned(rest[1:])
             if "PATH" in given:
                 folders = path_folders(given["PATH"], cwd)
@@ -7660,10 +7684,14 @@ def renamed_or_unfound(
             here = path_folders(given["PATH"], cwd)
             unknown = here is None
         name = rest[0]
-        if made_up(name) or (name in BUILTINS and "/" not in name):
+        if (skip := skipped.get(name)) is None:
+            skip = skipped[name] = (
+                made_up(name)
+                or (name in BUILTINS and "/" not in name)
+                or program in {"gh", "git"}  # (Read as gh and git are.)
+            )
+        if skip:
             continue
-        if program_of(name) in {"gh", "git"}:
-            continue  # (Read as gh and git are.)
         key = (name, None if here is None else tuple(here))
         if key not in places:
             places[key] = found_as(name, cwd, here)
@@ -7988,17 +8016,20 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
     get`) or the keychain (`security` printing a GitHub item's password: KEYCHAIN_SECRETS with
     `-w`; `dump-keychain -d`, `export`), itself or through a runner (`uv run`, `xargs`)."""
     for _, rest in commands:
-        for at in [0, *runs_at(rest)] if rest else []:
-            program, given = program_of(rest[at]), list(rest[at + 1 :])
+        if not rest:
+            continue
+        first = program_of(rest[0])
+        for at in [0, *runs_at(rest, first)]:
+            program = first if at == 0 else program_of(rest[at])
             if program.startswith("git-credential"):
                 return GIT_CREDENTIALS
             if program == "git":
-                command = git_subcommand(given)
+                command = git_subcommand(list(rest[at + 1 :]))
                 if command[:1] and (
                     command[0].startswith("credential-") or command[0] == "credential"
                 ):
                     return GIT_CREDENTIALS
-            if program == "security" and given and keychain_secret(given):
+            if program == "security" and rest[at + 1 :] and keychain_secret(list(rest[at + 1 :])):
                 return GIT_CREDENTIALS
     return None
 

@@ -495,6 +495,37 @@ def test_gh_under_another_name_is_read_as_gh(tmp_path, monkeypatch):
     assert policy.GH_RENAMED not in tool, "gh, as gh"
 
 
+def test_a_program_not_gh_nor_git_has_the_paths_folders_looked_through_never(tmp_path, monkeypatch):
+    """0.1.73 RC5's CI (ubuntu): a line of `find`s took the floor 5.5 times what plain words did.
+    To tell a stub other names run (macOS's /usr/bin/git: Xcode's, for git, make, python3…),
+    each check looked through every folder of the PATH holding gh or git, all of its entries
+    (a runner's /usr/bin holds both, among thousands). Only for a file that is gh's or git's
+    now, with the same answers: a copy of a stub is not git; a copy of a lone gh is gh."""
+    tree, own = teammate_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, text in (("gh", "a stand-in gh"), ("git", "a stub"), ("make", "a stub"),
+                       ("find", "a stand-in find, of another size")):  # fmt: skip
+        (bin_dir / name).write_text(f"#!/bin/sh\n# {text}\nexit 0\n")
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    policy.installed_tools.cache_clear()
+    looked: list[Path] = []
+    iterdir = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda self: looked.append(self) or iterdir(self))
+    assert floor(tree, own, "; ".join(["find . -name x"] * 50)) is None
+    assert bin_dir not in looked, "nothing of the PATH looked through"
+    copies = tmp_path / "copies"
+    copies.mkdir()
+    for name in ("g", "h"):
+        source = bin_dir / ("git" if name == "g" else "gh")
+        (copies / name).write_bytes(source.read_bytes())
+        (copies / name).chmod(0o755)
+    assert policy.tool_of(str(copies / "g")) is None, "git's file is a stub make runs too"
+    assert policy.tool_of(str(copies / "h")) == "gh"
+    assert bin_dir in looked, "looked through for a file that is one of them"
+
+
 @pytest.mark.parametrize(
     "command",
     [

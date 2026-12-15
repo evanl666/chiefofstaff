@@ -1045,3 +1045,28 @@ def test_a_workers_command_line_at_200k_and_450k(shape):
     """At 20,000 and 200,000 characters, then 45,000 and 450,000 (a line may hold 500,000)."""
     for tier in (LINE_200K, LINE_450K):
         lines_read_in_time(shape, tier)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    os.environ.get("CHIEFOFSTAFF_TEST_SLOW") != "1",
+    reason="Makes a folder of 20,000: set CHIEFOFSTAFF_TEST_SLOW=1 (Long texts at full size).",
+)
+def test_a_line_of_finds_is_read_in_time_whatever_the_paths_folders_hold(tmp_path, monkeypatch):
+    """0.1.73 RC5's CI (ubuntu, the newest SDK's job): a line of finds took the floor 5.5 times
+    what plain words did. To tell a stub other names run (macOS's /usr/bin/git), each check
+    looked through every folder of the PATH holding gh or git, all of its entries: a runner's
+    /usr/bin holds both, among thousands. As QUICK, with gh and git first on the PATH in a
+    folder of 20,000 more (links of one file; making them takes seconds, so with the full-size
+    reads: test_floor_branches has the quick check of what changed)."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for tool in ("gh", "git"):
+        (folder / tool).write_text(f"#!/bin/sh\n# a stand-in {tool}\nexit 0\n")
+        (folder / tool).chmod(0o755)
+    one = tmp_path / "tool"
+    one.write_text("#!/bin/sh\nexit 0\n")
+    for at in range(20_000):
+        os.link(one, folder / f"tool{at}")
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
+    lines_read_in_time("a line of finds", QUICK)
