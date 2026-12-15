@@ -110,6 +110,15 @@ REPLACES = (
     "a failed task again in its own worker, message_session it with task='continue' and its "
     "task_id instead"
 )
+# A later task that is more of a team's request (owner report, Dec 14 23:03: a worker started
+# later for a team's work never joined it).
+PART_OF = (
+    "The task id (t…) or worker id of a part of a team (list_sessions().tasks: its `team`) when "
+    "this task is more of that same request: the owner asks later for more of that work (“also "
+    "have Codex add tests for that”), a part asks for a helper, or the owner's word to the team "
+    "asks for more. The task joins that team, on Home and on its page. Empty for a new request "
+    "of the owner's, also one that waits on or works with a part"
+)
 WHY_NEW_WORDS = (
     "The owner reads it after “new because”, so a short phrase that goes on from there, said "
     "to them (“a different repository”, “you asked for a separate PR”), never your reasoning "
@@ -257,6 +266,7 @@ class SpawnWorker(BaseModel):
         default_factory=list,
         description=REPLACES,
     )
+    part_of: str = Field(default="", description=PART_OF)
 
 
 class AskWorkspace(BaseModel):
@@ -541,6 +551,9 @@ class MessageSession(BaseModel):
     )
     replaces: list[str] = Field(
         default_factory=list, description=f"For task='new': {REPLACES[0].lower()}{REPLACES[1:]}"
+    )
+    part_of: str = Field(
+        default="", description=f"For task='new': {PART_OF[0].lower()}{PART_OF[1:]}"
     )
     why_new: str = Field(
         default="",
@@ -2329,19 +2342,50 @@ class Tools:
 
     def request_followed(self, params) -> str:
         """A task made in a turn on no message of the owner's (an event: a worker's report)
-        that waits on tasks of one of their requests (`after`), or works with them by id: a
-        later part of that request (Teams lite's `req:`, passive). Only when every task it names
-        so is of that one request; else none, as before."""
-        names = [*(getattr(params, "after", None) or [])]
-        names += [name for name in getattr(params, "works_with", None) or [] if T_ID.match(name)]
+        that waits on tasks of one of their requests (`after`), or works with them by id, by
+        worker or by title (a helper a part asked for: owner report, Dec 14 23:03): a later part
+        of that request (Teams lite's `req:`, passive). Only when every task it names so is of
+        that one request; else none, as before. A title no task open has yet (one started in
+        this same turn) names none."""
         found = set()
-        for name in names:
+        for name in getattr(params, "after", None) or []:
             try:
                 task = self.runtime.task_actions.task_for(name.strip().removeprefix("worker:"))
             except ValueError:
                 return ""
             found.add(self.store.get(f"req:{task['id']}") or "")
+        for name in getattr(params, "works_with", None) or []:
+            name = " ".join(name.split()).removeprefix("worker:")
+            try:
+                task = self.runtime.task_actions.task_for(name)
+            except ValueError:
+                if T_ID.match(name):
+                    return ""
+                named = [t for t in self.tasks.listed() if self.runtime.teams_lite.named(name, t)]
+                if len(named) != 1:
+                    continue
+                task = named[0]
+            found.add(self.store.get(f"req:{task['id']}") or "")
         return found.pop() if len(found) == 1 and "" not in found else ""
+
+    def team_join(self, request: str, part_of: str, replaces: list[str]) -> tuple[str, str]:
+        """The request a new task is filed under, and the part it joins ("" for none): the
+        Router's `part_of` (more of that part's request: it joins its team), else what it
+        `replaces`, when all of that is of one request (a replacement goes on in its part's
+        team, also from a message that asks for more besides), else `request` as it was."""
+        if part_of := " ".join(part_of.split()).removeprefix("worker:"):
+            part = self.runtime.task_actions.task_for(part_of)
+            row = self.store.session(part["session_id"])
+            if row["role"] != WORKER or self.runtime.special(row):
+                raise ValueError(f"{part_of} is not a worker's task: part_of names a team's part.")
+            return self.store.get(f"req:{part['id']}") or request, part["id"]
+        pieces = set()
+        for reference in replaces:
+            found = self.tasks.find(reference.strip())
+            pieces.add((self.store.get(f"req:{found['id']}") or "") if found else "")
+        if len(pieces) == 1 and (joined := pieces.pop()):
+            return joined, ""
+        return request, ""
 
     def caller(self, session_id: str, *roles: str) -> dict:
         row = self.store.session(session_id)
@@ -2507,6 +2551,11 @@ class Tools:
         request = "" if special else self.request_of(request)
         if not request and not special and not replay:
             request = self.request_followed(params)
+        joins = ""
+        if not special:
+            request, joins = self.team_join(
+                request, getattr(params, "part_of", "") or "", params.replaces
+            )
         if (fork_of := getattr(params, "fork_of", "")) and not special and not fork:
             return await self.spawn_fork_of(params, caller, fork_of, request)
         if not special and not agent and not fork and (compared := self.compared(params, caller)):
@@ -2787,6 +2836,8 @@ class Tools:
         )
         if request and params.works_with:
             self.runtime.teams_lite.record_with(task["id"], request, params.works_with)
+        if joins:
+            self.runtime.teams_lite.record_part_of(task["id"], request, joins)
         self.runtime.autopilot.given(task["id"], refs)  # (Its scope, while ticked: basis.py.)
         if params.review:
             self.store.set(f"reviewreq:{task['id']}", "1")
@@ -3237,6 +3288,13 @@ class Tools:
                 "replaces goes with task='new'. To try a failed task again in its own worker: "
                 "task='continue' with its task_id."
             )
+        if params.part_of.strip() and params.task != "new":
+            raise ValueError(
+                "part_of goes with task='new' (a new task that is more of a team's request)."
+            )
+        joins = ""
+        if params.task == "new" and target["role"] == WORKER:
+            request, joins = self.team_join(request, params.part_of, params.replaces)
         if target["role"] == WORKER and (asked := risky(params.text)):
             raise ValueError(
                 f"Not sent: workers never do this for the owner ({asked.group(0)!r}). A merge of "
@@ -3446,6 +3504,8 @@ class Tools:
                 criteria=criteria,
                 request=request,
             )
+            if joins:
+                self.runtime.teams_lite.record_part_of(task["id"], request, joins)
             if params.review:
                 self.store.set(f"reviewreq:{task['id']}", "1")
             self.states[caller].turn_tasks.append(task["id"])  # (Before anything awaits.)
@@ -3779,6 +3839,7 @@ class Tools:
             follow=params.follow,
             why_new=why_new,
             replaces=params.replaces,
+            part_of=params.part_of,
         )
         return await self.start_second(
             target, spawn, caller, title, request=request, busy=busy, why=why
@@ -4301,6 +4362,12 @@ class Tools:
                     **(
                         {"after": after}
                         if (after := [d["id"] for d in self.tasks.deps(task["id"])])
+                        else {}
+                    ),
+                    # A part of a team: more of its request joins it (part_of).
+                    **(
+                        {"team": team}
+                        if (team := self.runtime.teams_lite.team_line(task["id"]))
                         else {}
                     ),
                 }

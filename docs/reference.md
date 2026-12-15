@@ -378,10 +378,15 @@ When the Router splits one request into parts that work together (or one that st
 others are done), those parts are a **team**, named in your own words for what the request asks
 (*Ship checkout v2 for acme-shop*; never only where, as *In the shop repo*). Only tasks made for that one message and linked on purpose (works
 with, waits on, or replaces another) make one; workers that only talk, or work on another
-request, never do. A part the Router replaces when it re-plans stays in its team, and one it
-starts later that waits on or works with the request's parts joins it. Parts have short whole
-names (*Login page*, *Token writer*; a word every part shares stays, *Glossary draft*), never cut
-inside a word.
+request, never do. What grows out of a part stays in its team: a worker that does it instead
+(the Router replaces it, *Continue with…*), work split off it, a helper started for it. A worker
+the Router starts later for more of the same request joins it too: one for more you asked of it
+(*also have Codex add tests for that*: the Router says it's that team's), or one that waits on
+or works with its parts when no new request of yours started it (a part's report, an event). A
+team that was done isn't done any more once a part joins it: it comes back under *Teams*. A new
+request of yours is its own, even one that waits on a part. Parts have short whole names (*Login
+page*, *Token writer*; a word every part shares stays, *Glossary draft*), never cut inside a
+word.
 
 *Teams*, above *Running*, has a row per team: its request, a bar with a segment per part, what
 needs you (*Waiting on you · answer UI*), else the newest change (*Email answered Order page · 3

@@ -4086,10 +4086,17 @@ class TaskActions:
         earlier, latest, moving = self.split_parts(task)
         # Finished work split in two: what its worker is on now stays its current task.
         current = self.store.value("SELECT task_id FROM sessions WHERE id=?", (task["session_id"],))
-        # No request: a split is another deliverable, never a part of a team.
+        # Another deliverable, of the request its task was made for: a part of its own in that
+        # task's team (owner report, Dec 14 23:03: work that grew out of a part left its team).
+        request = self.store.get(f"req:{task_id}") or ""
         made = self.tasks.create(
-            task["session_id"], title, f"Split off task {task_id}.", status=task["status"]
+            task["session_id"],
+            title,
+            f"Split off task {task_id}.",
+            status=task["status"],
+            request=request,
         )
+        self.runtime.teams_lite.record_part_of(made["id"], request, task_id)
         self.store.execute(
             "UPDATE sessions SET task_id=? WHERE id=?", (current, task["session_id"])
         )
@@ -4335,6 +4342,7 @@ class TaskActions:
                 )
         for key in ("taskbase", "taskend", "taskends", "touched", "editsat"):
             self.store.delete(f"{key}:{task_id}")
+        self.runtime.teams_lite.forget(task_id)  # No part of its team any more.
         self.store.execute("DELETE FROM runs WHERE task_id=?", (task_id,))
         self.store.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         restored = self.tasks.update(original, result=found.get("result") or made["result"])
@@ -4438,10 +4446,17 @@ class TaskActions:
             asked = self.asked_apart(task)
             since = asked[0]["created_at"] if asked else ""
             base = self.asked_base(task, since) if since else {}
-        # No request: work split off is another deliverable, never a part of a team.
+        # Another deliverable, of the request its task was made for: a part of its own in that
+        # task's team (owner report, Dec 14 23:03).
+        request = self.store.get(f"req:{task['id']}") or ""
         made = self.tasks.create(
-            task["session_id"], title, f"Split off task {task['id']}.", status="running"
+            task["session_id"],
+            title,
+            f"Split off task {task['id']}.",
+            status="running",
+            request=request,
         )
+        self.runtime.teams_lite.record_part_of(made["id"], request, task["id"])
         self.store.set(f"splitoff:{task['id']}", made["id"])
         self.store.set(f"started:{made['id']}", "1")  # Taken up: it started where `base` says.
         if base:

@@ -121,7 +121,9 @@ More: [Reference → Home](reference.md#home),
 ### Teams
 
 When one request becomes parts that work together, those parts are a **team**, named after the
-request.
+request. Work for it that comes later joins it: what you ask for more of it (*also have Codex add
+tests for that*), a helper a part asks for, work split off a part, a worker that does a part
+instead.
 
 - Workers in a team **tell and ask each other** what the other needs, directly, without a Router
   turn. A worker waiting for another's message goes on when it arrives; when one finishes, the

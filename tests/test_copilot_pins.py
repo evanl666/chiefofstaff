@@ -331,16 +331,17 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # 0.1.73: never a worker's merge of a PR it didn't open (one its task opened, it merges).
     # 0.1.73 RC2: the yes in a worker's chat that allows its command is a bare yes, never an
     # answer to its question.
+    # 0.1.73 (owner report, Dec 14 23:03): part_of, for more of a team's request.
     "router with Slack, created": (
-        33918,
-        "cb27350542c9d51176e24ba66883e424e8f3e1358ba91a178ecb042b99b7052c",
+        34469,
+        "7f473c3c03008efcc5b5c424879fbbb7e49e775aab7e0bfca093a4f298785742",
     ),
     "router with Slack, resumed": (
-        33882,
-        "e7d7e919f176ebf71763a8f549f1f0ae981051023908988788b51a48983e2a10",
+        34433,
+        "482b724f06f9e331b2857b20aa31e21f5abbbf3cab2fb735b3fc1ea9440cf0a9",
     ),
-    "router, created": (33918, "9c762e1222e8bd4e13959a4913cb8d09b67d47d864a7c5fe83405de271fd7cd5"),
-    "router, resumed": (33882, "eebe87d6dedb4847ce63215deb9abd317b1b6f8eff85f62d5300dca34279027b"),
+    "router, created": (34469, "4cdef43c5a1c9e972f44ea989d04fe9a4698a041641c0111722bac963ddc49f8"),
+    "router, resumed": (34433, "6f723e36c6aa472291071f9bbcc8d09c3ce6d36e5a862f6e82c0e82de784557d"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
@@ -432,7 +433,8 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "find_sessions": (700, "7818ee46d8cd971b3b7d05afe1ce7f1c53dd73444c9c421924337ab09406e8f5"),
     "follow_thread": (622, "6ff7fbb6dd8bcea55d7cd7a0b529f9ffc63659a71f2bd64809750072d192778d"),
     "list_sessions": (387, "1a7cd32acbf4370d535391cf0fcc777f7cb70dc682395dc77ff675e1e994e939"),
-    "message_session": (4916, "00aef08d0df88bc964fb278275469b698f923de8d15f2327e3b4895e16369891"),
+    # 0.1.73 (owner report, Dec 14 23:03): part_of, with task='new'.
+    "message_session": (5462, "b71f1607490a290573cc1ce8706564e4a3122465666cc991bd7dd587499a9fab"),
     "notify_owner": (932, "226014f3937727081727ba9cc2e3f7159b4a863bbef8e7133aabfac71e9b4801"),
     "propose_answer": (2322, "65b62b6ed4da9d400f84c4b631a2cff2875afa9111ca5e2e448e946ac2a5a406"),
     "propose_checks": (1633, "bc0fff0cc551ca97236f4c657864d62089afac9a23654017ed11cb143f2fb153"),
@@ -469,7 +471,8 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     ),
     # Its Slack ack goes out immediately only in the owner's own thread. 0.1.66 (live QA B1):
     # in_place only at the owner's word; confirm_in_place has them confirm it on a card.
-    "spawn_worker": (7757, "b9fb10f0d051b2a9602a856a2840e73e5cd10a1e0eb7e5048fa8fe29f99a6eeb"),
+    # 0.1.73 (owner report, Dec 14 23:03): part_of, more of a team's request.
+    "spawn_worker": (8287, "773818d07c2caffcd65e63555a3bc750eded3aab46df7b6d8a149f4ea63d614b"),
     "split_task": (752, "6501cb51d7f895cb168b16561e04a5a95f226d8eef72f6efe38ab3113a89233d"),
     "stop_following": (1066, "dc8a7dfa8d265d7c10a47e6ccc054bb3a490074a3dcff0e3ce206c39baa51987"),
     "stop_worker": (697, "f0f6bbf65ce2804ce4434cbff704516cc9feb28227982e9289ff3afe66320d9f"),

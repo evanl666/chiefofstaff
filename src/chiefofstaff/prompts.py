@@ -89,6 +89,12 @@ How to route:
   The worker reports in the language of the owner's latest message (its task carries it), and
   the owner reads that report as written. Do not invent requirements, plans or checklists; workers
   investigate and decide how.
+- More of a team's work: the tasks of one request that work together are a team
+  (list_sessions().tasks give each part's `team`). When later work is more of that same request
+  (the owner asks for more of it: "also have Codex add tests for that"; a part asks for a helper;
+  the owner's word to the team asks for more), pass part_of with one of its parts' task ids
+  (spawn_worker, or message_session with task='new'): the new task joins that team. A new request
+  of the owner's gets no part_of, even one that waits on or works with a part.
 - done_when: for a task that changes code or produces something checkable, give 1-4 acceptance
   criteria from what the owner asked: observable checks a worker can run (a test passes, a
   command's output, a request and its response), never "the code looks right". For a bug fix,

@@ -6891,7 +6891,8 @@ async def main():
                           round_team_page_keeps_what_you_type,
                           round_team_part_status_line,
                           round_team_page_reload,
-                          round_team_timeline_other_day):  # fmt: skip
+                          round_team_timeline_other_day,
+                          round_team_grows):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -26805,6 +26806,89 @@ async def round_team_timeline_other_day(runtime, browser, failures: list[str]):
         await detail.screenshot(path=SHOTS / f"team-timeline-other-day-{width}-light.png")
         await context.close()
     log("Team page: a part's timeline keeps another day's time on one line, its words aligned")
+
+
+async def round_team_grows(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 23:03 (0.1.71, the same in 0.1.73's candidate): a team was started,
+    and a worker started later for more of its work never joined it: the team stayed the workers
+    it began with. The Router says so (part_of): the new part shows at once on the team's open
+    page and on Home's row, and after a reload; work a part's worker splits off joins too. A done
+    team that gets a new part is not done any more: back under Teams (it was dismissed), its
+    count and segments with the new part, its page no longer done."""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    found = await teams_scene.invoice_pair(runtime, "v5")
+    team = found["team"]
+    tabs = []
+    for _ in range(2):
+        context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+        tab = await context.new_page()
+        tab.on("pageerror", lambda error: failures.append(str(error)))
+        await tab.goto(f"{BASE}/#token={TOKEN}")
+        tabs.append((context, tab))
+    page, home = tabs[0][1], tabs[1][1]
+    await (await team_row(page, team)).click()
+    parts = page.locator("#timeline .tp-part")
+    count = page.locator("#timeline .tp-plan .tp-h .count")
+    await expect(parts).to_have_count(2, timeout=15000)
+    row = await team_row(home, team)
+    await expect(row.locator(".segs i")).to_have_count(2, timeout=15000)
+    # Later, on Home: "also have Codex add tests for that".
+    teams_scene.owner_request(runtime, "Also have Codex add tests for that.")
+    _, tests_task = await teams_scene.spawned(
+        runtime, "Invoice tests: the v5 flow end to end",
+        after=[found["api_task"], found["pdf_task"]], part_of=found["api_task"],
+    )  # fmt: skip
+    runtime.states[router].turn_request = ""
+    await expect(parts).to_have_count(3, timeout=10000)
+    await expect(page.locator(f'#timeline .tp-part[data-part="{tests_task}"]')).to_be_visible()
+    await expect(count).to_have_text("0 of 3 done")
+    await expect(row.locator(".segs i")).to_have_count(3, timeout=10000)
+    await expect(row.locator(".frac")).to_have_text("0/3")
+    # The PDF's worker files work apart from its task: a part of its own, at once.
+    await call_tool(runtime, "report", found["pdf"], status="done",
+                    summary="The invoice fonts are embedded.",
+                    new_task_title="Embed the v5 invoice fonts")  # fmt: skip
+    await settle(runtime)
+    await expect(parts).to_have_count(4, timeout=10000)
+    await expect(row.locator(".segs i")).to_have_count(4, timeout=10000)
+    await page.reload()
+    await home.reload()
+    await expect(parts).to_have_count(4, timeout=15000)
+    await expect(count).to_have_text("0 of 4 done")
+    row = await team_row(home, team)
+    await expect(row.locator(".segs i")).to_have_count(4, timeout=15000)
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-grows-1440-light.png")
+    # A done team, dismissed: more for it later brings it back under Teams, not done.
+    done = await teams_scene.invoice_pair(runtime, "v6")
+    for worker, task in ((done["api"], done["api_task"]), (done["pdf"], done["pdf_task"])):
+        await call_tool(runtime, "report", worker, status="done", summary="It is in.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+    runtime.publish_state()
+    wrap = home.locator("#tasks-teams .team2-wrap").filter(
+        has=home.locator(f'.team2-row[data-team="{done["team"]}"]')
+    )
+    await expect(wrap).to_have_class(re.compile(r"\bdone\b"), timeout=10000)
+    await wrap.locator("button.dismiss").click()
+    await expect(wrap).to_have_count(0, timeout=10000)
+    teams_scene.owner_request(runtime, "Also keep a year of invoices in an archive for that.")
+    await teams_scene.spawned(runtime, "Invoice archive: keep a year", part_of=done["pdf_task"])
+    runtime.states[router].turn_request = ""
+    await expect(wrap).to_have_count(1, timeout=10000)
+    await expect(wrap).not_to_have_class(re.compile(r"\bdone\b"))
+    back = await team_row(home, done["team"])
+    await expect(back.locator(".frac")).to_have_text("2/3")
+    await expect(back.locator(".segs i")).to_have_count(3)
+    await back.click()
+    await expect(home.locator("#timeline .tp-part")).to_have_count(3, timeout=15000)
+    await expect(home.locator("#timeline .tp-plan .tp-h .count")).to_have_text("2 of 3 done")
+    await expect(home.locator("#timeline .tp-plan-fold")).to_have_count(0)
+    for context, _ in tabs:
+        await context.close()
+    log("Team page: a part started later for its work joins the team, live and after a reload")
 
 
 if __name__ == "__main__":

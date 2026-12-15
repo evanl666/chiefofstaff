@@ -521,3 +521,29 @@ async def referral_team(runtime) -> dict:
     team = next(t for t in runtime.snapshot()["teams"] if t["request"]["id"] == request)
     return {"team": team["id"], "rules": rules, "page": page, "mails": mails,
             "rules_task": rules_task, "page_task": page_task, "mails_task": mails_task}  # fmt: skip
+
+
+async def invoice_pair(runtime, version: str) -> dict:
+    """A team of two at work, which the owner adds to later (owner report, Dec 14 23:03): the
+    invoices API and their PDF side by side, each having taken up its task."""
+    store = runtime.store
+    router = store.get("router_id")
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+    request = owner_request(
+        runtime, f"Ship invoices {version}: the API and the PDF side by side.", minutes_ago=10
+    )
+    api, api_task = await spawned(runtime, f"Invoices API: the {version} endpoints")
+    pdf, pdf_task = await spawned(
+        runtime, f"Invoice PDF: the {version} layout", works_with=[api_task]
+    )
+    runtime.states[router].turn_request = ""
+    for worker in (api, pdf):
+        session = runtime.states.handle(worker)
+        session.emit("user.message", content=session.sent[-1])
+        session.emit("assistant.turn_start")
+    await settle(runtime)
+    runtime.teams_lite.memo = None
+    runtime.publish_state()
+    team = next(t for t in runtime.snapshot()["teams"] if t["request"]["id"] == request)
+    return {"team": team["id"], "api": api, "pdf": pdf, "api_task": api_task,
+            "pdf_task": pdf_task}  # fmt: skip

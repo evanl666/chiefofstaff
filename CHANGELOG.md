@@ -240,6 +240,15 @@
 - **A team part's timeline keeps its times on one line.** A time from another day (*Dec 13,
   9:00 PM*) took two lines of the timeline's narrow time column; the column now fits it, with
   every line's words starting at the same place.
+- **Work that comes later for a team joins it.** A team stayed the workers it began with: a
+  worker the Router started later for more of the same work (you asked on Home: "also have Codex
+  add tests for that"; a part asked for a helper; your word to the team asked for more), work
+  split off a part, and a worker doing a failed part instead when your message asked for other
+  work too (the part then said *Continued outside this team*) never showed on the team's page or
+  on its row on Home. Each now joins the team at once, as a part of its own (a replacement as the
+  part it replaces), and stays after a reload; a team that was done isn't done any more and comes
+  back under *Teams*. The Router says when new work is more of a team's request; a new request
+  of yours is its own team or task, as before, even one that waits on a part.
 
 ## 0.1.72 (2026-12-12)
 

@@ -28,6 +28,27 @@ ADDED_META = {"from_task", "to_task", "agent"}
 # its chat ("reply": never given to anyone, no prompt), and an intro note that names the worker
 # without its id where the owner reads it (its prompt, what the worker is given, is unchanged).
 OWNER_ONLY_KINDS = {"reply"}
+# What 0.1.73 changes for the Router, on purpose (owner report, Dec 14 23:03: a worker started
+# later for a team's work never joined it): the part done instead by another worker, in a turn on
+# a message of the owner's that asked for other work too, joins its part's team (it had moved out
+# of it), so that worker is named as its part, everywhere (bug bash WK5): in the Router's digest,
+# read_team_thread and its team's name.
+JOINED = (
+    ("\u201cCheckout tests on Linux\u201d (<id28>)", "\u201cCheckout tests\u201d (<id28>)"),
+    ("<id28> \u201cCheckout tests on Linux\u201d", "<id28> \u201cCheckout tests\u201d"),
+    ('"<id18>": "Checkout tests on Linux"', '"<id18>": "Checkout tests"'),
+    ('"Checkout API, Checkout UI +4"', '"Checkout API, Checkout UI +3"'),
+)
+
+
+def joined_now(expected: dict) -> dict:
+    text = json.dumps(expected, ensure_ascii=False, sort_keys=True)
+    for was, now in JOINED:
+        assert was in text, was
+        text = text.replace(was, now)
+    return json.loads(text)
+
+
 SHOWN_ID = re.compile(r" \((?:worker:[^)]*|<id\d+>)\)")  # (As recorded: ids normalized.)
 
 
@@ -209,18 +230,23 @@ async def test_a_day_of_teams_is_what_the_workers_and_the_router_had_in_0_1_56(h
     expected = recorded(found)
     if expected is None:
         return
+    expected = joined_now(expected)
     found["messages"] = owner_view(found["messages"])
     expected["messages"] = owner_view(expected["messages"])
     for part in expected:
         assert found[part] == expected[part], part
     assert found == expected
-    # What the owner sees of it: the first request's team (the part done instead by a task of
-    # another request has moved out); the second's workers asking it make no team.
+    # What the owner sees of it: the first request's team, the part done instead by another
+    # worker in it (0.1.73: it had moved out); the second's workers asking it make no team.
     tasks = {t["title"]: t["id"] for t in harness.store.all("SELECT id, title FROM tasks")}
     [team] = harness.runtime.snapshot()["teams"]
     assert [m["task"] for m in team["members"]] == [
         tasks["Checkout API: the v2 endpoints"],
         tasks["Checkout UI: the v2 pages"],
-        tasks["Checkout tests: end to end"],
+        tasks["Checkout tests on Linux"],
     ]
-    assert team["members"][2]["moved_out"]["task"] == tasks["Checkout tests on Linux"]
+    tests = team["members"][2]
+    assert tests["moved_out"] is None and tests["tasks"] == [
+        tasks["Checkout tests: end to end"],
+        tasks["Checkout tests on Linux"],
+    ]
