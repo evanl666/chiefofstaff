@@ -335,16 +335,18 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # comment or reply as the owner wait on its card.
     # 0.1.74: a request the owner wrote in their Slack self-DM, verified (Requests from me), is
     # theirs to act on; the rule that ignores what they wrote is not for it.
+    # 0.1.75: a review request is never the Router's to start (Pull requests', one worker per
+    # PR).
     "router with Slack, created": (
-        34986,
-        "389f4bb6878bf32e03949c96785b7d83e65b520b04fa81d1ed539be1d8a5f440",
+        35061,
+        "a836f029f4d7275ba4e5301d36cb1dfc882a713785af7f4fbb9711b7d6132303",
     ),
     "router with Slack, resumed": (
-        34950,
-        "3f204c77034a791b8786466975cb2d1aabfe993f5b988a60dd97cad361f2c5c0",
+        35025,
+        "a9da985150c0f2f1e1136c7012a8ff175245ba7a60ff2bc10901737c6b4c8838",
     ),
-    "router, created": (34986, "d2628982f4f7eb4d2dac0d1764c592c4e92f7620f2a93cbb257c55e0b89b7b41"),
-    "router, resumed": (34950, "b7f66852ad584c104764ddf709448f29944025ff7960a7064615c8a7eb3a17f7"),
+    "router, created": (35061, "3f69476bc1ad33b46c6d43addd2419cb18c47358c460e0876eaea2064798a2d6"),
+    "router, resumed": (35025, "e8c266807626b14ebfeddd0295c0a5f228e81b5abc1c10ac88e12f40af86f841"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (
