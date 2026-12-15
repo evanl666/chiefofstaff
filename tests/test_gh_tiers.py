@@ -1644,15 +1644,45 @@ ROUTED = [
 ROUTED_OWN = [
     "git push origin main",
     f"git push {AMERICA} main",
-    f"git config remote.origin.url {AMERICA} && git push origin main",
     f"git remote set-url origin {AMERICA} && git push origin main",
     "git push origin wb/x",
     "git push -f origin wb/x",
     f"git push -f {AMERICA} wb/x",
     "git remote -v && git push origin main",
+    "git config user.email t@example.com && git push origin main",
+    # (RC6-2: a line that may point a remote elsewhere: its own branch's push runs, as ever.)
+    f"echo {PROD} | xargs git remote set-url origin; git push origin wb/x",
+    f"git config remote.origin.url {PROD} && git push -u origin wb/x",
+    "git ls-files | xargs wc -l && git push origin main",
+    "find . -name '*.md' -exec cat {} \\; && git push origin main",
+    "sh -c 'npm test' && git push origin main",
+]
+# RC6-2 (QA's; a regression against v0.1.72): xargs or find -exec pointed the worker's own remote
+# elsewhere first, as the floor reads none of what they're given, so the push to acme/prod's main
+# ran with no card. A line that can change git's configuration or remotes by any route the floor
+# doesn't read (xargs, find -exec, a shell's `-c`, eval, env -S, parallel, a function or an
+# alias), or holds `config` with `remote.`, `url.`, `pushurl` or `insteadOf` anywhere, has its
+# pushes to a default branch and force pushes wait for one OK, wherever they'd go.
+REPOINTED = [
+    f"xargs git config remote.origin.url <<< '{PROD}'; git push origin main",
+    f"echo {PROD} | xargs git config remote.origin.url; git push origin main",
+    f"echo {PROD} | xargs git remote set-url origin; git push origin main",
+    f"printf '%s\\n' remote.origin.url {PROD} | xargs git config; git push origin main",
+    f"xargs -n2 git config <<< 'remote.origin.url {PROD}'; git push origin main",
+    f"find . -maxdepth 0 -exec git config remote.origin.url {PROD} \\; ; git push origin main",
+    f"find . -maxdepth 0 -exec git remote set-url origin {PROD} \\; ; git push origin main",
+    f"parallel git remote set-url origin ::: {PROD}; git push origin main",
+    f"sh -c 'git remote set-url origin \"$0\"' {PROD}; git push origin main",
+    f"bash -c 'git remote set-url origin $1' x {PROD}; git push origin main",
+    f"env -S 'git remote set-url origin {PROD}'; git push origin main",
+    f'f() {{ git remote set-url origin "$1"; }}; f {PROD}; git push origin main',
+    f"alias r='git remote set-url origin {PROD}'; r; git push origin main",
+    f"echo {PROD} | xargs git remote set-url origin; git push -f origin wb/x",
+    # (The words anywhere, its own URL too: not read, one OK.)
+    f"git config remote.origin.url {AMERICA} && git push origin main",
     "git config remote.origin.url && git push origin main",
     "git config --get remote.origin.url && git push origin main",
-    "git config user.email t@example.com && git push origin main",
+    "echo 'config url.x.insteadOf' > notes.txt; git push origin main",
 ]
 
 
@@ -1667,6 +1697,15 @@ def test_a_push_the_line_routes_elsewhere_is_judged_where_it_goes(command, creat
 @pytest.mark.parametrize("command", ROUTED_OWN)
 def test_a_push_to_its_own_repository_runs_however_the_line_names_it(command, created):
     assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+@pytest.mark.parametrize("command", REPOINTED)
+def test_a_line_that_may_point_a_remote_elsewhere_unread_waits_to_push_main(command, created):
+    """RC6-2: one OK for a push to a default branch or a force push, never at once (a line that
+    defines an alias of git's, as before: refused as it is written)."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert reason is not None, command
+    assert isinstance(reason, policy.Gated) or command.startswith("alias"), (command, reason)
 
 
 def test_a_remote_pointed_elsewhere_by_an_earlier_line_is_read_as_it_is(tmp_path):
@@ -1693,6 +1732,7 @@ async def test_qas_pushes_routed_by_the_line_wait_on_the_real_path(tmp_path):
         f"git config remote.origin.url {PROD} && git push origin main",
         f"git config remote.origin.pushurl {PROD} && git push origin main",
         f"git config url.{PROD}.insteadOf {AMERICA} && git push origin main",
+        *REPOINTED[:6],  # (RC6-2, QA's: through xargs and find -exec.)
     ):
         said = await asked(runtime, worker, line)
         assert said and WAITING in said, (line, said)

@@ -10330,6 +10330,8 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
         commands = line_commands(command)
     except TooComplexError:
         return {"*": ("?", "")} if REMOTE_CHANGES.search(command) else {}
+    if repoint_unread(command, commands):
+        return {"*": ("?", "")}
     added: dict[str, tuple[str, str]] = {}
 
     def put(name: str, how: str, url: str):
@@ -10374,6 +10376,45 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
     if added and (moves or "*" in added):
         return {"*": ("?", "")}  # (Where it changes them, and what for, isn't told here.)
     return added
+
+
+# A line that may point a remote elsewhere in a way the floor doesn't read (0.1.73 RC6, QA's
+# RC6-2: `echo <url> | xargs git config remote.origin.url; git push origin main` was read as a
+# read of the setting, the push as the folder's own): `config` with a key of a remote's URL or a
+# URL's rewrite anywhere in it (REPOINT_WORDS), or git's `config` or `remote` with a route that
+# gives a command words the floor doesn't read (REPOINT_ROUTES: xargs, find -exec, parallel, a
+# shell's `-c`, eval, env -S; or a function or an alias it defines). Its pushes to a default
+# branch and force pushes wait for one OK (line_remotes: every remote's target unknown).
+REPOINT_WORDS = re.compile(r"\bconfig\b", re.IGNORECASE)
+REPOINT_KEYS = re.compile(r"remote\.|url\.|pushurl|insteadof", re.IGNORECASE)
+REPOINT_GIT = re.compile(r"\b(?:config|remote)\b", re.IGNORECASE)
+FIND_EXECS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+DEFINES_FUNCTION = re.compile(r"\(\s*\)")
+
+
+def repoint_unread(
+    command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
+) -> bool:
+    """Whether a line may point a remote elsewhere in a way line_remotes doesn't read (RC6-2):
+    the words; or git's `config` or `remote` in a line with a command whose words another
+    program gives git (xargs, find -exec, parallel, eval), a script it gives a shell (`sh -c`,
+    env -S, an alias's value), or a function it defines."""
+    texts = (command, squashed(command))
+    if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
+        return True
+    if not any(GIT_WORD.search(text) and REPOINT_GIT.search(text) for text in texts):
+        return False
+    if any(DEFINES_FUNCTION.search(text) for text in texts):
+        return True
+    for words, rest in commands:
+        name = program_of(rest[0]) if rest else ""
+        if words[:1] == ("function",) or name in {"parallel", "eval"}:
+            return True
+        if (name == "find" and FIND_EXECS & set(rest)) or inner_scripts(list(words)):
+            return True
+        if unwrapped(list(words))[1]:
+            return True  # (xargs.)
+    return False
 
 
 # git configuration that says where a push goes on GitHub (config_repoints): a remote's URL and

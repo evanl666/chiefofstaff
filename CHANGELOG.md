@@ -21,6 +21,13 @@
   told how to write it: words from a file, standard input or an editor (`--body-file`, a heredoc or
   here-string fed to gh), a pipe or a redirection into gh or another descriptor, a function or an
   alias in the line, or gh run by another program.
+- **A push from a line that may point a remote elsewhere waits for you.** A worker in its task's own
+  repository could push to another repository's `main` with no card by pointing its remote there in
+  a way the check didn't read (`echo <url> | xargs git config remote.origin.url; git push origin
+  main`, or `find . -exec git config …`); 0.1.72 refused every push to a default branch. Now a push
+  to any default branch, or a force push, in a line that may point a remote elsewhere in a way the
+  check doesn't read (`xargs`, `find -exec`, a shell's `-c`, a function; `config` and a remote's URL
+  key anywhere in it) waits for your one click. A push of the worker's own branch runs as before.
 
 ## 0.1.73 (2026-12-14)
 
