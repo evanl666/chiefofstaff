@@ -515,20 +515,35 @@ function morph(live, fresh, gone) {
 }
 // Boxes the owner closes themselves (Cancel, a drawer folded): what is in them goes with them.
 const dropBoxes = (selector) => document.querySelectorAll(selector).forEach((box) => (box.dataset.dropped = "1"));
+// Where a box's words are kept: with its own team, whichever page is shown.
+const keptAt = (team) => (state.selected === TEAM + team ? "above the box" : "on its team's page");
 // A box gone with the owner's words in it (never one whose words went, or are on their way):
 // kept above the Tell-the-team box as Not sent, to put back there (addressed to that part) or
 // delete, as the composer keeps a message its worker can't take; said once. `refused`: why its
-// own send failed, once it had gone. Whether there were words to keep.
-function setAside(box, refused = "") {
+// own send failed, once it had gone; `team`: the team it was on (another may be shown by the time
+// its send settles). Whether there were words to keep.
+function setAside(box, refused = "", team = page?.id) {
   const words = [...box.querySelectorAll("input, textarea")].map((field) => field.value.trim()).filter(Boolean).join("\n");
-  if (box.dataset.sent || box.dataset.sending || box.dataset.dropped || !words || !page) return false;
+  if (box.dataset.sent || box.dataset.sending || box.dataset.dropped || !words || !team) return false;
   const name = box.dataset.name || "a part";
   const why = refused || (box.dataset.keep.startsWith("changes:") ? `${name}'s result changed before you sent this` : `${name}'s question was answered or closed before you sent this`);
   const id = newId();
-  recordSend({ id, kind: "team", chat: TEAM + page.id, lookup: null, words, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [{ id: box.dataset.part, name }], images: 0 });
+  recordSend({ id, kind: "team", chat: TEAM + team, lookup: null, words, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [{ id: box.dataset.part, name }], images: 0 });
   settleSend(id, { state: "refused", reason: why });
-  toast(`Not sent: ${why.replace(/\.$/, "")}. Your words are above the box.`);
+  toast(`Not sent: ${why.replace(/\.$/, "")}. Your words are ${keptAt(team)}.`);
   return true;
+}
+// What was sent from a box whose answer never came (the connection cut off on its way back: the
+// server may have taken it): Not confirmed, as the composer says it, its words above its team's
+// Tell the team box with Put back a copy; never left in its box, where Enter would tell the part
+// the same words again without saying so (QA HC9-1: set aside as Not sent, Put back sent them
+// twice).
+function notConfirmed(box, words, what, team) {
+  for (const field of box.querySelectorAll("input, textarea")) if (field.value.trim() === words) field.value = "";
+  const id = newId();
+  recordSend({ id, kind: "team", chat: TEAM + team, lookup: null, words, to: null, agent: null, agents: [], card: null, team_to: null, team_sent: [{ id: box.dataset.part, name: box.dataset.name || "a part" }], images: 0 });
+  settleSend(id, { state: "unconfirmed" });
+  toast(`Not confirmed: ${what} may have been sent. Your words are ${keptAt(team)}.`);
 }
 
 // 1 · The brief: where the request stands, and the one thing that moves it.
@@ -656,23 +671,27 @@ function answerBlock(part, ask, where) {
       if (!text.trim()) return;
       error.textContent = "";
       block.dataset.sending = "1";  // (Gone meanwhile, its words are not set aside: they went.)
+      const team = page.id;  // (Its own, whichever is shown when it settles.)
+      let result;
       try {
-        if (ask.kind === "decision") {
-          const result = await api(`/api/drafts/${ask.draft.id}`, { method: "POST", body: { action: "answer", text } });
-          applyDraft(result?.id === ask.draft.id && result.status ? result : { ...ask.draft, status: "answered" });
-        } else {
-          await api(`/api/questions/${encodeURIComponent(ask.question.id)}/answer`, { method: "POST", body: { text } });
-          await loadState();
-        }
-        block.dataset.sent = "1";  // (Its words went: none to keep once it goes.)
-        toast(`Sent to ${part.name}: ${shorten(text, 80)}`);
-        scheduleRefresh();
+        if (ask.kind === "decision") result = await api(`/api/drafts/${ask.draft.id}`, { method: "POST", body: { action: "answer", text } });
+        else await api(`/api/questions/${encodeURIComponent(ask.question.id)}/answer`, { method: "POST", body: { text } });
       } catch (failure) {
-        // Refused: said in its box, or its box gone meanwhile, where its words are kept.
         delete block.dataset.sending;
+        // No answer came: it may have gone (QA HC9-1).
+        if (!failure.answered) return notConfirmed(block, text.trim(), `your answer to ${part.name}`, team);
+        // Refused: said in its box, or its box gone meanwhile, where its words are kept.
         if (block.isConnected) error.textContent = failure.message;
-        else if (!setAside(block, failure.message)) toast(failure.message, "error");
+        else if (!setAside(block, failure.message, team)) toast(failure.message, "error");
+        return;
       }
+      // Taken: its words went, none to keep once it goes; at once, not once the page's state was
+      // read again (QA HC9-1: a read that failed set them aside as Not sent).
+      block.dataset.sent = "1";
+      if (ask.kind === "decision") applyDraft(result?.id === ask.draft.id && result.status ? result : { ...ask.draft, status: "answered" });
+      toast(`Sent to ${part.name}: ${shorten(text, 80)}`);
+      if (ask.kind !== "decision") await loadState().catch(() => {});  // (A read that fails: its events bring it.)
+      scheduleRefresh();
     });
   if (ask.why) block.append(el("p", { class: "why", text: ask.why }));
   const lowered = ask.recommendation.toLowerCase();
@@ -1093,24 +1112,29 @@ function reviewDrawer(model, part) {
       if (!field.value.trim()) return field.focus();
       send.disabled = true;
       const block = send.closest("[data-keep]");
+      const words = field.value.trim();
+      const team = page.id;
       if (block) block.dataset.sending = "1";
       try {
-        await api(`/api/tasks/${encodeURIComponent(part.task)}/request-changes`, { method: "POST", body: { text: field.value.trim() } });
-        if (block) block.dataset.sent = "1";
-        page.review = "";
-        page.changes = false;
-        toast(`${part.name} is told what to change; it goes back to work.`);
-        await loadState();
-        scheduleRefresh();
+        await api(`/api/tasks/${encodeURIComponent(part.task)}/request-changes`, { method: "POST", body: { text: words } });
       } catch (failure) {
         if (block) delete block.dataset.sending;
+        send.disabled = false;
+        // No answer came: it may have gone (QA HC9-1).
+        if (!failure.answered && block) return notConfirmed(block, words, `what you asked ${part.name} to change`, team);
         if (block && !block.isConnected) {
-          if (!setAside(block, failure.message)) toast(failure.message, "error");
+          if (!setAside(block, failure.message, team)) toast(failure.message, "error");
           return;
         }
         error.textContent = failure.message;
-        send.disabled = false;
+        return;
       }
+      if (block) block.dataset.sent = "1";  // Taken (QA HC9-1: at once).
+      page.review = "";
+      page.changes = false;
+      toast(`${part.name} is told what to change; it goes back to work.`);
+      await loadState().catch(() => {});  // (A read that fails: its events bring it.)
+      scheduleRefresh();
     });
     // (By its part and task: the same box while asking these, kept as the owner has it.)
     box.append(el("div", { class: "tp-changes", "data-keep": `changes:${part.id}:${part.task}`, "data-part": part.id, "data-name": part.name }, field, el("div", { class: "acts" }, send, el("button", { type: "button", class: "link", text: "Cancel", onclick: () => { dropBoxes("#timeline .tp-changes"); page.changes = false; renderTeam(); } }), error)));

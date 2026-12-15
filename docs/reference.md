@@ -438,7 +438,10 @@ happens (a result travels down the rail, a changed line brightens), and nothing 
 part, the changes you ask for, *Tell the team*) stays as it is while the page changes, and the
 brief stays on the question you are answering. An answer box whose question was answered
 elsewhere (another tab, Home) goes, and your words wait above the *Tell the team* box as *Not
-sent*, to *Put back* (addressed to that part) or *Delete*.
+sent*, to *Put back* (addressed to that part) or *Delete*. An answer whose reply was lost on its
+way back (the part may have it) waits there as *Not confirmed*, with *Put back a copy*, as the
+composer's messages do. Either waits on its own team's page, even if you have opened another
+team since.
 
 **Short names, faces and the worker's tabs.** Workers are named in the Router's lines and each
 other's chats by one short name: a team's worker by its part's name on the team page, another

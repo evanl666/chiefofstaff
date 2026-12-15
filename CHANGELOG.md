@@ -257,7 +257,10 @@
   input method's word in the making. Each box now stays as you left it while what it's for is the
   same, and the brief stays on the question you're answering while your words are in its box. A
   box whose question was answered elsewhere (another tab, Home) goes, and your words wait above
-  the *Tell the team* box as *Not sent*, to *Put back* (to that part) or *Delete*.
+  the *Tell the team* box as *Not sent*, to *Put back* (to that part) or *Delete*. An answer (or
+  the changes you asked for) whose reply was lost on its way back waits there as *Not confirmed —
+  it may have been sent*, with *Put back a copy*, never as *Not sent*. Either waits on its own
+  team's page, even if you've opened another team meanwhile.
 - **A team part's line says what it does now.** On a team's page, the line under a part at work
   was its latest progress report, however old: while its worker ran a step, after it asked you
   and after your answer, it still said what it had reported before. It now says what the top of

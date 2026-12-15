@@ -6898,7 +6898,10 @@ async def main():
                           round_team_page_reload,
                           round_team_timeline_other_day,
                           round_team_grows,
-                          round_team_page_reading_stays_put):  # fmt: skip
+                          round_team_page_reading_stays_put,
+                          round_team_answer_reply_lost,
+                          round_team_answer_state_read_fails,
+                          round_team_answer_settled_elsewhere):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -28368,6 +28371,191 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
         await runtime.workers.close(worker)
     runtime.publish_state()
     log("Team page: a line read stays where it is as the page is drawn again, and after a reload")
+
+
+async def team_brief(runtime, browser, failures: list[str]):
+    """A referral team (its rules ask the owner) and its page, with the brief's answer box."""
+    import teams_scene
+
+    found = await teams_scene.referral_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#tp-brief input.own")).to_be_visible(timeout=15000)
+    return found, context, page
+
+
+def told_part(runtime, session: str, words: str) -> int:
+    """How many times a part's worker was told these words by the owner."""
+    return sum(words in m["text"] for m in runtime.store.messages(session) if m["kind"] == "owner")
+
+
+async def round_team_answer_reply_lost(runtime, browser, failures: list[str]):
+    """QA HC9-1 (RC5), (a): an answer the server took said "Not sent" above the Tell-the-team box
+    when its reply was lost after the page drew the brief anew, and Put back then Enter told the
+    part the same words again. One whose reply never came is Not confirmed (it may have been
+    sent), with Put back a copy, as the composer says it: never Not sent, never left in its box
+    for a silent second send. Request changes the same."""
+    found, context, page = await team_brief(runtime, browser, failures)
+    answer = "#tp-brief input.own"
+    box = page.locator("#tp-brief .tp-answer")
+    items = page.locator("#composer-items .composer-item")
+    unconfirmed = page.locator("#composer-items .composer-item.unconfirmed")
+
+    async def taken_then_lost(route):
+        await route.fetch()  # (The server takes it.)
+        await expect(box).to_have_count(0, timeout=10000)
+        await route.abort()
+
+    await page.route("**/api/questions/*/answer", taken_then_lost)
+    await page.locator(answer).fill("Twenty dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(items).to_have_count(1, timeout=10000)
+    await expect(page.locator("#composer-items .composer-item.refused")).to_have_count(0)
+    await expect(unconfirmed.locator(".said")).to_have_text(
+        "Not confirmed \u2014 it may have been sent"
+    )
+    await expect(unconfirmed.locator(".words")).to_have_text("Twenty dollars.")
+    await expect(unconfirmed.locator('[data-act="put"]')).to_have_text("Put back a copy")
+    assert told_part(runtime, found["rules"], "Twenty dollars.") == 1, "the part got it once"
+    await page.unroute("**/api/questions/*/answer", taken_then_lost)
+    # Request changes: taken, its reply lost once the review drawer closed.
+    session = runtime.states.handle(found["mails"])
+    for _ in range(4):
+        said = await call_tool(runtime, "report", found["mails"], status="done",
+                               summary="The referral invite email.")  # fmt: skip
+        await settle(runtime)
+        if not said.text_result_for_llm.startswith("Error: Not reported yet"):
+            break
+        session.emit("session.idle")
+        await settle(runtime)
+    mails_row = page.locator(f'#timeline .tp-part[data-part="{found["mails_task"]}"]')
+    await mails_row.locator(".act button", has_text="Review").click(timeout=10000)
+    await page.locator("#timeline .tp-review button", has_text="Request changes").click()
+    changes = page.locator("#timeline .tp-review textarea")
+    await changes.fill("Use the brand's blue.")
+
+    async def changes_lost(route):
+        await route.fetch()
+        await expect(changes).to_have_count(0, timeout=10000)
+        await route.abort()
+
+    await page.route("**/api/tasks/*/request-changes", changes_lost)
+    await page.locator("#timeline .tp-review button", has_text="Send to").click()
+    await expect(items).to_have_count(2, timeout=10000)
+    await expect(page.locator("#composer-items .composer-item.refused")).to_have_count(0)
+    await expect(unconfirmed.nth(1).locator(".words")).to_have_text("Use the brand's blue.")
+    assert told_part(runtime, found["mails"], "Use the brand's blue.") == 1, "it was asked once"
+    await page.unroute("**/api/tasks/*/request-changes", changes_lost)
+    await page.mouse.move(0, 0)
+    await page.evaluate(
+        "() => document.querySelectorAll('.toast').forEach((toast) => toast.remove())"
+    )
+    await (
+        page.locator("#composer-items")
+        .locator("xpath=..")
+        .screenshot(path=SHOTS / "team-not-confirmed-1440-light.png")
+    )
+    await context.close()
+    log(
+        "Team page: an answer the server took whose reply was lost is Not confirmed, never Not sent"
+    )
+
+
+async def round_team_answer_state_read_fails(runtime, browser, failures: list[str]):
+    """QA HC9-1 (RC5), (b): an answer the server took and answered said "Not sent — … answered or
+    closed before you sent this" when the page's next state read failed once. It is sent once the
+    server takes it: nothing set aside, no error, the part told once."""
+    found, context, page = await team_brief(runtime, browser, failures)
+    answer = "#tp-brief input.own"
+    posted, failed = [], []
+
+    async def answered(route):
+        response = await route.fetch()
+        posted.append(route.request.url)
+        await route.fulfill(response=response)
+
+    async def state_fails_once(route):
+        if posted and not failed and route.request.method == "GET":
+            failed.append(route.request.url)
+            await route.fulfill(status=503, content_type="application/json",
+                                body=json.dumps({"detail": "Busy, try again."}))  # fmt: skip
+            return
+        await route.continue_()
+
+    state_read = re.compile(r"/api/state(\?|$)")
+    await page.route("**/api/questions/*/answer", answered)
+    await page.route(state_read, state_fails_once)
+    await page.locator(answer).fill("Twenty dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(page.locator(".toast", has_text="Sent to")).to_be_visible(timeout=10000)
+    for _ in range(50):
+        if failed:
+            break
+        await page.wait_for_timeout(100)
+    assert failed, "the state read after it failed"
+    await page.wait_for_timeout(1000)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(0)
+    await expect(page.locator(".toast.error")).to_have_count(0)
+    await expect(page.locator("#tp-brief .tp-answer .error")).to_have_count(0)
+    assert told_part(runtime, found["rules"], "Twenty dollars.") == 1, "the part got it once"
+    await page.unroute(state_read, state_fails_once)
+    await page.unroute("**/api/questions/*/answer", answered)
+    await context.close()
+    log("Team page: an answer taken while the page's state read failed is sent, nothing set aside")
+
+
+async def round_team_answer_settled_elsewhere(runtime, browser, failures: list[str]):
+    """QA HC9-1's lines, the owner on another team's page by the time the answer's reply was lost
+    (Not confirmed) or refused (Not sent): each is kept with its own team, where its part is, not
+    on the page shown then."""
+    import teams_scene
+
+    other = await teams_scene.referral_team(runtime)
+    found, context, page = await team_brief(runtime, browser, failures)
+    answer = "#tp-brief input.own"
+    items = page.locator("#composer-items .composer-item")
+
+    async def open_team(team: str):
+        await page.locator("#back-home").click()
+        await (await team_row(page, team)).click()
+        await expect(page.locator("#timeline .tp-part")).to_have_count(3, timeout=15000)
+
+    async def lost_elsewhere(route):
+        await route.fetch()  # (The server takes it.)
+        await open_team(other["team"])
+        await route.abort()
+
+    await page.route("**/api/questions/*/answer", lost_elsewhere)
+    await page.locator(answer).fill("Thirty dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(page.locator(".toast", has_text="Not confirmed")).to_be_visible(timeout=15000)
+    await expect(items).to_have_count(0)
+    await page.unroute("**/api/questions/*/answer", lost_elsewhere)
+
+    async def refused_elsewhere(route):
+        await open_team(found["team"])
+        await route.fulfill(status=409, content_type="application/json",
+                            body=json.dumps({"detail": "Answered already."}))  # fmt: skip
+
+    await page.route("**/api/questions/*/answer", refused_elsewhere)
+    await page.locator(answer).fill("Ten dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(page.locator(".toast", has_text="Not sent")).to_be_visible(timeout=15000)
+    await expect(items).to_have_count(1)
+    await expect(items.locator(".words")).to_have_text("Thirty dollars.")
+    await expect(items.locator(".said")).to_have_text("Not confirmed \u2014 it may have been sent")
+    await page.unroute("**/api/questions/*/answer", refused_elsewhere)
+    await open_team(other["team"])
+    await expect(items).to_have_count(1, timeout=10000)
+    await expect(items.locator(".words")).to_have_text("Ten dollars.")
+    await expect(items.locator(".said")).to_have_text("Not sent \u2014 Answered already.")
+    assert told_part(runtime, found["rules"], "Thirty dollars.") == 1, "the part got it once"
+    assert told_part(runtime, other["rules"], "Ten dollars.") == 0, "refused: never sent"
+    await context.close()
+    log("Team page: an answer's Not confirmed or Not sent stays with its own team, wherever you go")
 
 
 if __name__ == "__main__":
