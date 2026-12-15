@@ -1,6 +1,10 @@
 # Public product pages
 
-Version 2 — 2026-12-14, custom-domain rollout (owner's local date).
+Version 3 — 2026-12-14, first-real-task onboarding (owner's local date).
+
+Changelog v3: installation now links a downloadable, intentionally buggy training repository.
+Its three standard-library tests and the known fix are checked in a separate temporary Git
+worktree before deployment. This is not a claim that an actual model run has been verified.
 
 Changelog: the owner selected `chiefofstaff-agent.com`. Canonicals, discovery files, README
 and package links now use that domain. Root-hosted checks are the default; the old project
@@ -21,6 +25,7 @@ work without JavaScript. No analytics or third-party assets are loaded.
 ```bash
 uv sync --locked --extra dev
 uv run python scripts/build_site.py _site
+uv run python scripts/first_task_check.py --site _site
 uv run --with playwright python -m playwright install chromium
 uv run --with playwright python scripts/marketing_check.py --site _site
 uv run --extra dev --with playwright python scripts/viewer_check.py --site _site
@@ -41,6 +46,8 @@ check too. Building locally does not publish, update PyPI, or request search ind
 The build creates:
 
 - Seven public pages: English and Chinese Home, install, a guide index and three practical guides.
+- A first-task ZIP from the reviewed sources in `docs/first-task/`. No private project, GitHub
+  account or external test dependencies are needed. Real agent work still uses the user's plan.
 - A sitemap of public pages only. Shared reports and the viewer are excluded. The viewer keeps
   its own `noindex, nofollow` and its existing CSP.
 - Canonical URLs, reciprocal Home language links, social metadata and versioned SoftwareApplication
@@ -83,6 +90,9 @@ Sources: [GitHub custom domains](https://docs.github.com/en/pages/configuring-a-
 [Google URL migrations](https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes).
 
 ## Review responses
+
+- Continue improving adoption: give new users a reproducible first real task after the scripted
+  demo. The archive starts red intentionally, and instructions make that explicit.
 
 - Domain supplied by the owner: adopted it as the canonical domain; DNS and HTTPS are still pending.
 - Emphasize Chief, not competitors: existing stories and seven pages retained without comparison pages.

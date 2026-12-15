@@ -16,6 +16,7 @@ import pathlib
 import shutil
 import tomllib
 import xml.etree.ElementTree as ET
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASE_URL = "https://chiefofstaff-agent.com/"
@@ -203,6 +204,15 @@ Keep that link to yourself. Choose the folder containing your repositories, then
 to research feature-flag services.</blockquote>
 <p>Use agent names only if you have those agents ready, or simply ask for the work and let Chief
 use the agent you have. Follow the team on Home; decisions, drafts and results appear in <em>Needs you</em>.</p>
+<h3>Try a real agent without using a private project</h3>
+<p><a href="@/downloads/chief-first-task.zip" download>Download the tiny first-task exercise (ZIP)</a>:
+an empty shopping cart is charged shipping. Three standard-library tests, one deliberately red.</p>
+<p>Extract it, initialize its local Git repository using the included README, choose its parent
+as Chief's code folder, and paste PROMPT.txt into Chief. Ask it to show the failing test,
+fix the code without changing the tests, and return the passing checks and diff.</p>
+<p>This is a training repository, not a real shop. Its checks have been verified with a known fix;
+your actual agent run is still yours to evaluate and uses your agent plan. No external test packages,
+GitHub account or private repository are required for the exercise.</p>
 <h2>Optional connections</h2><p>Use <code>gh auth login</code> for GitHub PR work.
 <a href="@/guides/slack/">Connect Slack</a> to delegate by reaction and receive updates there.
 Neither is needed for the scripted demo.</p>
@@ -506,3 +516,17 @@ def build(out: pathlib.Path) -> None:
         f"User-agent: *\nAllow: /\n\nSitemap: {BASE_URL}sitemap.xml\n", encoding="utf-8"
     )
     (out / ".nojekyll").touch()
+    downloads = out / "downloads"
+    downloads.mkdir(exist_ok=True)
+    lab_files = (
+        "cart.py",
+        "test_cart.py",
+        "PROMPT.txt",
+        "README.txt",
+        "START-zh.txt",
+        ".gitignore",
+        "LICENSE.txt",
+    )
+    with zipfile.ZipFile(downloads / "chief-first-task.zip", "w", zipfile.ZIP_DEFLATED) as bundle:
+        for name in lab_files:
+            bundle.write(ROOT / "docs" / "first-task" / name, "chief-first-task/" + name)

@@ -186,6 +186,8 @@ jobs:
         run: uv run --extra dev --with playwright python scripts/live_share.py
       - name: Build the public site for both browser checks
         run: uv run --locked python scripts/build_site.py _site
+      - name: Check the downloadable first task
+        run: uv run --locked python scripts/first_task_check.py --site _site
       - name: The share links viewer (site/), as Pages would serve it
         run: uv run --extra dev --with playwright python scripts/viewer_check.py --site _site
       - name: Product pages, with no JavaScript and at mobile sizes

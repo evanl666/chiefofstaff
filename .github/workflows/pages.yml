@@ -19,6 +19,8 @@ on:
       - "scripts/build_site.py"
       - "scripts/marketing_site.py"
       - "scripts/marketing_check.py"
+      - "scripts/first_task_check.py"
+      - "docs/first-task/**"
       - "docs/images/hero.png"
       - "docs/images/hero.mp4"
       - "docs/images/tour-team.png"
@@ -61,6 +63,8 @@ jobs:
         run: uv run --locked python scripts/build_site.py _site
       - name: Check the viewer as built
         run: uv run --locked --extra dev --with playwright python scripts/viewer_check.py --site _site
+      - name: Check the downloadable first task
+        run: uv run --locked python scripts/first_task_check.py --site _site
       - name: Check product pages as built
         run: uv run --locked --extra dev --with playwright python scripts/marketing_check.py --site _site
       - name: Pages on, from GitHub Actions?
