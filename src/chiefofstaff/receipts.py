@@ -329,40 +329,46 @@ def shell_script(words: list[str]) -> str | None:
     return None
 
 
-def skip_options(words: list[str]) -> list[str]:
-    while words and words[0].startswith("-"):
-        option = words.pop(0)
+def skip_options(words: list[str], at: int) -> int:
+    """Where a command's words go on past the options from `at` (and an option's value)."""
+    while at < len(words) and words[at].startswith("-"):
+        option = words[at]
+        at += 1
         if option == "--":
             break
-        if option in VALUE_OPTIONS and words:
-            words.pop(0)
-    return words
+        if option in VALUE_OPTIONS and at < len(words):
+            at += 1
+    return at
+
+
+ASSIGNED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 
 
 def program(words: list[str]) -> str:
-    """A simple command from the program it runs on, without the wrappers that run it."""
-    words = list(words)
-    while words:
-        first = words[0].rsplit("/", 1)[-1]
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or first in PREFIXES:
-            words = skip_options(words[1:])
+    """A simple command from the program it runs on, without the wrappers that run it: read
+    from its first word on, once (0.1.73 RC4-2: `env env … true`, each wrapper copying the words
+    after it, took 2.4 s at 200,000 characters)."""
+    at = 0
+    while at < len(words):
+        first = words[at].rsplit("/", 1)[-1]
+        if ASSIGNED.fullmatch(words[at]) or first in PREFIXES:
+            at = skip_options(words, at + 1)
         elif first == "timeout":
-            words = skip_options(words[1:])[1:]
-        elif len(words) > 1 and words[1] in RUNNERS.get(first, ()):
-            words = skip_options(words[2:])
+            at = skip_options(words, at + 1) + 1
+        elif at + 1 < len(words) and words[at + 1] in RUNNERS.get(first, ()):
+            at = skip_options(words, at + 2)
         elif first in LAUNCHERS:
-            words = skip_options(words[1:])
-        elif re.fullmatch(r"python[\d.]*|py", first) and "-m" in words[1:3]:
-            words = words[words.index("-m") + 1 :]
+            at = skip_options(words, at + 1)
+        elif re.fullmatch(r"python[\d.]*|py", first) and "-m" in words[at + 1 : at + 3]:
+            at = words.index("-m", at + 1) + 1
         elif first == "git":
             # git's own options come before its subcommand: git -C dir -c a=b commit.
-            words = ["git", *skip_options(words[1:])]
-            break
+            return " ".join(["git", *words[skip_options(words, at + 1) :]])
         else:
             break
-    if not words:
+    if at >= len(words):
         return ""
-    return " ".join([words[0].rsplit("/", 1)[-1], *words[1:]])
+    return " ".join([words[at].rsplit("/", 1)[-1], *words[at + 1 :]])
 
 
 def piped(command: str, depth: int = 0) -> bool:

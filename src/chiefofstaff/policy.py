@@ -5067,29 +5067,30 @@ class CheckoutWrites:
         for target in targets:
             self.writes(target, folder)
         name, start = command_name(words)
-        rest = list(words[start:])
+        unread = collections.deque(words[start:])  # (Read from the front: RC4-2's `env env …`.)
         fed = False  # Its files come from its input (xargs).
         base = name.rsplit("/", 1)[-1]
         while base in CHECKOUT_WRAPPERS and "/" not in name:
             if base == "env":
-                while rest and (rest[0].startswith("-") or ASSIGNMENT.match(rest[0])):
-                    option = rest.pop(0)
-                    if option in {"-C", "--chdir"} and rest:
-                        folder = self.moved(folder, rest.pop(0))
-                    elif option in {"-u", "--unset", "-S", "--split-string"} and rest:
-                        rest.pop(0)
+                while unread and (unread[0].startswith("-") or ASSIGNMENT.match(unread[0])):
+                    option = unread.popleft()
+                    if option in {"-C", "--chdir"} and unread:
+                        folder = self.moved(folder, unread.popleft())
+                    elif option in {"-u", "--unset", "-S", "--split-string"} and unread:
+                        unread.popleft()
             else:
                 fed = fed or base == "xargs"
-                while rest and rest[0].startswith("-") and rest[0] != "-":
-                    option = rest.pop(0)
-                    if option in CHECKOUT_WRAPPER_VALUED and rest:
-                        rest.pop(0)
-                if base == "timeout" and rest:
-                    rest.pop(0)  # (Its duration.)
-            if not rest:
+                while unread and unread[0].startswith("-") and unread[0] != "-":
+                    option = unread.popleft()
+                    if option in CHECKOUT_WRAPPER_VALUED and unread:
+                        unread.popleft()
+                if base == "timeout" and unread:
+                    unread.popleft()  # (Its duration.)
+            if not unread:
                 return []
-            name, rest = rest[0], rest[1:]
+            name = unread.popleft()
             base = name.rsplit("/", 1)[-1]
+        rest = list(unread)
         if not name or (words[:1] and words[0] in {"for", "select", "case"}):
             return []  # (A loop's or a case's words: what it runs comes after `do`, `)`.)
         scripts = inner_scripts([name, *rest]) + evaluated([name, *rest])[0]

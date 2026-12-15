@@ -33,6 +33,7 @@ import re
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -957,8 +958,12 @@ LINE_SHAPES = {
     "eight parts, the last waiting for the OK": lambda n: "; ".join(
         ["echo " + repeated("ab ", n // 8 - 7)] * 7 + ["gh repo delete acme/prod --yes"]
     ),
+    # (RC4-2's: a wrapper each word, read past one at a time, the words after it copied each time:
+    # the command's record and a read-only checkout's reading, 2.4 s at 200,000.)
+    "a run of prefix words": lambda n: repeated("env ", n - 4) + "true",
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
+KEPT = str(Path(__file__).resolve().parent)
 POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]
 
 
@@ -985,6 +990,8 @@ LINE_SCANS = {
         )
     ),
     "the command's kind": receipts.kind,
+    # (A worker given the owner's checkout to read: what its line would write there.)
+    "a read-only checkout's writes": anew(lambda line: policy.checkout_write(line, KEPT, (KEPT,))),
 }
 # Plain words as a read reads them: credential_files reads only a line that may name such a file
 # (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them).

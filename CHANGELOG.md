@@ -202,10 +202,11 @@
   decision in the list, or after a card moved, a click from a mouse that hasn't moved does nothing
   there. Enter and Space work as before, as does a click once the mouse has moved.
 - **A worker's long command lines are read in time.** A command line of 200,000 to 500,000
-  characters held the app up to three seconds as it was checked (a long run of `*` or `?`, in this
-  release's first candidates; thousands of commands, each looked up on disk again, in earlier
-  releases too) and recorded (one long word, in earlier releases too); each is now read about as
-  fast as plain words, with the same answers.
+  characters held the app up to six seconds as it was checked (a long run of `*` or `?`, in this
+  release's first candidates; thousands of commands, each looked up on disk again, or a run of
+  wrappers such as `env env … true` from a worker given your checkout to read, in earlier releases
+  too) and recorded (one long word, or such a run of wrappers, in earlier releases too); each is
+  now read about as fast as plain words, with the same answers.
 
 ## 0.1.72 (2026-12-12)
 
