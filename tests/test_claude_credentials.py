@@ -20,15 +20,17 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Claude workers 
 
 def test_chief_of_staffs_source_names_no_credential_of_claudes():
     """No source file names where Claude keeps its sign-in, nor the keychain's command that
-    prints a password. The one exception is policy.py's KEYCHAIN_SECRETS (with the comment above
-    it): the floor names those commands to refuse them to workers (a GitHub token gh keeps in
-    the keychain), and policy.py never runs `security` itself (the test below)."""
+    prints a password. The exceptions are policy.py's KEYCHAIN_SECRETS and CREDENTIAL_PLACES
+    (each with the comment above it): the floor names those commands and places to refuse them
+    to workers (a GitHub token gh keeps in the keychain; 0.1.73 RC3-3: Claude Code's and Codex's
+    sign-in files however a line reaches them), and policy.py never runs `security` itself (the
+    test below)."""
     for path in SOURCE.rglob("*.py"):
         text = path.read_text()
-        assert ".credentials.json" not in text, path
-        assert "Claude Code-credentials" not in text, path
         if path == SOURCE / "policy.py":
             text = without_keychain_secrets(text)
+        assert ".credentials.json" not in text, path
+        assert "Claude Code-credentials" not in text, path
         assert "find-generic-password" not in text, path
         if "keyring" in text:
             # Its own keychain entry (the Slack token), under its own service only.
@@ -37,22 +39,31 @@ def test_chief_of_staffs_source_names_no_credential_of_claudes():
 
 
 def without_keychain_secrets(text: str) -> str:
-    """policy.py without KEYCHAIN_SECRETS's definition (exactly those two commands) and the
-    comment just above it."""
-    lines = text.splitlines()
-    [node] = [
-        node
+    """policy.py without the definitions of KEYCHAIN_SECRETS (exactly those two commands) and of
+    CREDENTIAL_PLACES (exactly those places), each with the comment just above it."""
+    nodes = {
+        node.targets[0].id: node
         for node in ast.parse(text).body
-        if isinstance(node, ast.Assign)
-        and [getattr(target, "id", "") for target in node.targets] == ["KEYCHAIN_SECRETS"]
-    ]
-    assert isinstance(node.value, ast.Call) and node.value.args
-    named = ast.literal_eval(node.value.args[0])
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+    }
+    secrets, places = nodes["KEYCHAIN_SECRETS"], nodes["CREDENTIAL_PLACES"]
+    assert isinstance(secrets.value, ast.Call) and secrets.value.args
+    named = ast.literal_eval(secrets.value.args[0])
     assert named == {"find-generic-password", "find-internet-password"}, named
-    start = node.lineno - 1
-    while start and lines[start - 1].lstrip().startswith("#"):
-        start -= 1
-    return "\n".join(lines[:start] + lines[node.end_lineno or node.lineno :])
+    assert ast.literal_eval(places.value) == (
+        (".config", "gh"),
+        (".config", "gh", "hosts.yml"),
+        (".config", "gh", "hosts.yaml"),
+        (".codex", "auth.json"),
+        (".claude", ".credentials.json"),
+    )
+    lines = text.splitlines()
+    for node in sorted((secrets, places), key=lambda node: -node.lineno):
+        start = node.lineno - 1
+        while start and lines[start - 1].lstrip().startswith("#"):
+            start -= 1
+        lines = lines[:start] + lines[node.end_lineno or node.lineno :]
+    return "\n".join(lines)
 
 
 # What starts a process, by module: none of policy.py's may be `security`.

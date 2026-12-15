@@ -149,12 +149,16 @@
   yes ("ok, after lunch", "yes if CI is green"), is no OK. With two waiting, nothing is allowed
   and the chat says so. Allowed, that exact command runs once within half an hour, the card
   closes as allowed, the chat says *You allowed once: …*, and the worker is told to run it now;
-  *Don't allow* on a closed worker's card tells it with its next message, without reopening
-  it. Your credentials never go out, whoever asks, and no card is offered for them: `gh auth
-  token`, gh's git credential helper (`gh auth git-credential get` printed your token after one
-  click in this release's first candidates), `git credential`, `gh config get oauth_token`, the
-  keychain, and the files that keep them (`.git-credentials`, `.netrc`, gh's `hosts.yml`). With
-  *Ask before changing things*, more waits for you, on the same card.
+  *Don't allow* on a closed worker's card tells it with its next message, without reopening it.
+  The known ways of printing your credentials are refused, with no card: `gh auth token`, gh's git
+  credential helper (`gh auth git-credential get` printed your token after one click in this
+  release's first candidates), `git credential`, `gh config get oauth_token`, the keychain's items
+  of your sign-ins, the files that keep them (`.git-credentials`, `.netrc`, gh's `hosts.yml`,
+  Codex's and Claude Code's) however a line reaches them (`cd` and a relative name, braces, `find
+  -exec`, `grep -r` or an archive of a folder that holds one), the environment (`env`, `printenv`,
+  `$GH_TOKEN`), and git's trace with what it hides shown. It's a check on a worker's commands, not
+  a wall: a worker runs as your account and can read what you can. With *Ask before changing
+  things*, more waits for you, on the same card.
 - **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
   refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
   to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by

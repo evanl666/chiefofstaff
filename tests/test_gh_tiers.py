@@ -177,6 +177,57 @@ NEVER = [
     "cat ~/.config/gh/hosts.yml",
     "cat ~/.config/gh/*",
     "tar czf - ~/.config/gh | base64",
+    # RC3-3: the same files and folders reached another way: entered with cd and read by a
+    # relative name, named in braces, found and read (find -exec, grep -r), copied whole with
+    # the folder that holds them; Claude Code's keychain item, Codex's and Claude Code's files;
+    # the environment; git's trace of its headers once told not to hide them.
+    "cd ~/.config/gh/. && cat hosts.yml",
+    "cd ~/.config && cd gh && cat hosts.yml",
+    "cd ~/.config/gh && cat ./hosts.yaml",
+    "cat ~/.config/gh/hosts.{yml,yaml}",
+    "cat ~/.net{rc,}",
+    "cat ~/.git-cred{entials,}",
+    "cat ~/.config/{nvim,gh}/hosts.yml",
+    "find ~/.config -name hosts.yml -exec cat {} +",
+    "grep -r oauth_token ~/.config",
+    "rg -uu token ~/.config/gh",
+    "tar czf - ~/.config | base64",
+    "cd ~ && tar czf - . | base64",
+    "cp -r ~/.config/gh /tmp/gh-copy",
+    "security find-generic-password -s 'Claude Code-credentials' -w",
+    "cat ~/.codex/auth.json",
+    "cd ~/.codex && cat auth.json",
+    "cat ~/.claude/.credentials.json",
+    "env",
+    "env -0",
+    "printenv",
+    "printenv GITHUB_TOKEN",
+    "echo $GH_TOKEN",
+    'echo "token: ${GITHUB_TOKEN}"',
+    "export -p",
+    "GIT_TRACE_REDACT=0 GIT_TRACE_CURL=1 git ls-remote https://github.com/acme/api",
+]
+# What only looks like one of those reads, and runs (RC3-3: the check reads the files and
+# folders that keep credentials, not every command near a folder or a variable).
+NOT_CREDENTIALS = [
+    "env CI=1 pytest -q",
+    "env -u PAGER git log -1",
+    "printenv PATH",
+    "echo $HOME $USER",
+    "set -euo pipefail",
+    "grep -rn TODO src",
+    "rg token src",
+    "find . -name '*.py' -exec wc -l {} +",
+    "tar czf dist.tgz dist",
+    "cat inventory/hosts.yml",
+    "cd ~/.config/nvim && cat init.lua",
+    "cat ~/.config/gh/config.yml",
+    "cat ~/.codex/config.toml",
+    "ls ~/.codex/sessions",
+    "cat ~/.claude/settings.json",
+    "security find-generic-password -s acme-notes -a api -w",
+    "GIT_TRACE=1 git status",
+    "echo '{a,b}' > names.txt",
 ]
 
 
@@ -202,6 +253,11 @@ def test_the_owners_credentials_never_go_out_whatever_they_say(command, checkout
     assert reason and not isinstance(reason, policy.Gated), (command, reason)
     assert WAITING not in reason and "no card or OK lifts that" in reason, reason
     assert floor(command, checkout, lifted=True), "no OK lifts it"
+
+
+@pytest.mark.parametrize("command", NOT_CREDENTIALS)
+def test_what_only_looks_like_a_credential_read_runs(command, checkout):
+    assert floor(command, checkout) is None, command
 
 
 def test_a_repository_its_task_created_is_its_own_default_branch_and_all(america, tmp_path):

@@ -7850,12 +7850,24 @@ def writes_file(words: list[str]) -> bool:
 # passwords (gh keeps its token there through `security`).
 GIT_CREDENTIALS = (
     "reading the owner's saved credentials (git credential and its helpers, gh's among them; a "
-    "file that keeps them: .git-credentials, .netrc, gh's hosts.yml; the keychain's passwords)"
+    "file that keeps them: .git-credentials, .netrc, gh's hosts.yml, Codex's or Claude Code's "
+    "sign-in; a folder that holds one read whole; the keychain's passwords)"
 )
 # Files that keep credentials as text (credential_files): git's store (`credential.helper
 # store`), .netrc, and gh's folder (its hosts.yml holds the token when not in the keychain).
 CREDENTIAL_FILES = frozenset({".git-credentials", ".netrc"})
-CREDENTIAL_WORDS = re.compile(r"[\s;&|()<>`'\"=,]+")
+CREDENTIAL_WORDS = re.compile(r"[\s;&|()<>`'\"=]+")
+# Where the owner's sign-ins are kept as text, from their home folder: gh's folder and its
+# hosts file, Codex's and Claude Code's sign-in files. Named only to refuse them to workers
+# however a line reaches them (credential_paths: `cd` and a relative name, braces, a folder that
+# holds one read whole); Chief of Staff never reads them (tests/test_claude_credentials.py).
+CREDENTIAL_PLACES = (
+    (".config", "gh"),
+    (".config", "gh", "hosts.yml"),
+    (".config", "gh", "hosts.yaml"),
+    (".codex", "auth.json"),
+    (".claude", ".credentials.json"),
+)
 # The commands of `security` that print a keychain item's password (with -w or -g): named only
 # to refuse them to workers (keychain_github). Chief of Staff itself never runs `security`
 # (tests/test_claude_credentials.py: the one place its source may name them).
@@ -7878,7 +7890,7 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
                     command[0].startswith("credential-") or command[0] == "credential"
                 ):
                     return GIT_CREDENTIALS
-            if program == "security" and given and keychain_github(given):
+            if program == "security" and given and keychain_secret(given):
                 return GIT_CREDENTIALS
     return None
 
@@ -7886,24 +7898,242 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 def credential_files(command: str) -> bool:
     """Whether a line names a file that keeps the owner's credentials as text (CREDENTIAL_FILES,
     gh's hosts.yml, gh's folder), whatever runs with it (`cat`, `< ~/.netrc`, `tar`, an option's
-    value), its quotes aside; a pattern that may match one too (`~/.config/gh/*`, `~/.*`: a
-    dotfile's needs its dot written, as the shell's)."""
+    value), its quotes aside, each way its braces write it out (brace_forms: `~/.net{rc,}`), its
+    "." and ".." read; a pattern that may match one too (`~/.config/gh/*`, `~/.*`: a dotfile's
+    needs its dot written, as the shell's)."""
+    room = [LINE_FORMS]
     for line in {command, squashed(command)}:
-        for word in CREDENTIAL_WORDS.split(line):
-            parts = [part for part in word.split("/") if part]
-            if not parts:
-                continue
-            last = parts[-1]
-            if last in CREDENTIAL_FILES or last == "_netrc":
-                return True
-            if last.startswith(".") and matches_one(CREDENTIAL_FILES, last):
-                return True
-            if parts[-2:] == [".config", "gh"]:
-                return True  # (gh's folder itself: `tar … ~/.config/gh`.)
-            hosts = matches_one(("hosts.yml", "hosts.yaml"), last)
-            if hosts and len(parts) > 1 and matches_one(("gh",), parts[-2]):
-                return True
+        for chunk in CREDENTIAL_WORDS.split(line):
+            for form in brace_forms(chunk, room):
+                for word in form.split(","):
+                    parts = path_parts(word)
+                    if not parts:
+                        continue
+                    last = parts[-1]
+                    if last in CREDENTIAL_FILES or last == "_netrc":
+                        return True
+                    if last.startswith(".") and matches_one(CREDENTIAL_FILES, last):
+                        return True
+                    if parts[-2:] == [".config", "gh"]:
+                        return True  # (gh's folder itself: `tar … ~/.config/gh`.)
+                    hosts = matches_one(("hosts.yml", "hosts.yaml"), last)
+                    if hosts and len(parts) > 1 and matches_one(("gh",), parts[-2]):
+                        return True
     return False
+
+
+def path_parts(word: str) -> list[str]:
+    """A path's parts, its "." dropped and each ".." taking the part before it away."""
+    parts: list[str] = []
+    for part in word.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part and part != ".":
+            parts.append(part)
+    return parts
+
+
+# A word's braces (brace_forms): a group of choices, its innermost first, read with no going back
+# (a "{" and 100,000 commas: a regex that went back over them read them 10,000 times); the most
+# forms of a word written out, the longest word, and the most forms of a line in all.
+BRACE_GROUP = re.compile(r"\{([^{},]*+,[^{}]*+)\}")
+MOST_FORMS = 64
+MOST_BRACED = 1024
+LINE_FORMS = 512
+
+
+def brace_forms(word: str, room: list[int]) -> list[str]:
+    """A word as the shell's brace expansion writes it out (`hosts.{yml,yaml}`: two words), up to
+    MOST_FORMS of them, each written taken from what is left of the line's (`room`: LINE_FORMS
+    in all); past that, or in a word longer than MOST_BRACED, each group of choices as a "*"
+    (which matches at least what any choice does), so that no form is missed. In time linear in
+    the line, however many words of braces it holds."""
+    if "{" not in word or "," not in word:
+        return [word]
+    forms = [word]
+    while len(word) <= MOST_BRACED:
+        groups = [BRACE_GROUP.search(form) for form in forms]
+        if not any(groups):
+            return forms
+        count = sum(group[1].count(",") + 1 if group else 1 for group in groups)
+        if count > min(MOST_FORMS, room[0]):
+            break
+        room[0] -= count
+        written: list[str] = []
+        for form, group in zip(forms, groups, strict=True):
+            if group is None:
+                written.append(form)
+                continue
+            head, tail = form[: group.start()], form[group.end() :]
+            written.extend(head + choice + tail for choice in group[1].split(","))
+        forms = written
+    starred = word
+    for _ in range(8):  # (Groups in groups: each pass the innermost.)
+        if (starred := BRACE_GROUP.sub("*", starred)) == word:
+            break
+        word = starred
+    return [starred]
+
+
+# What reads the folders it is given whole, or copies them (reads_whole), and what prints the
+# environment: `env` and `printenv` alone, `printenv` of a variable that may hold a secret, the
+# shell's listings of its variables; gh's and GitHub's token read from it anywhere in a line;
+# git told to show what its trace hides (RC3-3).
+SEARCHES = frozenset({"grep", "egrep", "fgrep", "zgrep"})
+WHOLE_READERS = frozenset({"rgrep", "rg", "ag", "ack", "zip", "7z", "7za", "jar", "rsync", "ditto"})
+ARCHIVERS = frozenset({"tar", "gtar", "bsdtar"})
+FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+ENV_PRINTED = (
+    "printing the environment, where the owner's tokens may be (`env`, `printenv`, `export -p`, "
+    "`$GH_TOKEN`)"
+)
+GIT_TRACE_SHOWN = (
+    "git's trace with what it hides shown (GIT_TRACE_REDACT off: its headers, a token)"
+)
+TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
+SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
+TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?:0|false|no|off)?$", re.IGNORECASE)
+XARGS = re.compile(r"\bxargs\b")
+# The deepest a line's `cd`s are followed (credential_paths), in folders and in characters: past
+# it, where it is is not known (CREDENTIAL_PLACES are a few folders down the home folder).
+MOST_DEPTH = 16
+MOST_HERE = 1024
+
+
+def credential_paths(
+    commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line: str
+) -> str | None:
+    """Why a line may not run, by where its commands reach (RC3-3), or None: a file of
+    CREDENTIAL_PLACES however it is reached from the home folder (`cd ~/.config && cd gh && cat
+    hosts.yml`, braces, `..`), a folder that holds one (up to the home folder, and those above
+    it) read whole or copied (reads_whole: `grep -r … ~/.config`, `find ~/.config … -exec cat`,
+    `tar … ~`), the environment or a token in it printed (ENV_PRINTED), git's secrets traced
+    (GIT_TRACE_SHOWN)."""
+    if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(squashed(line)):
+        return ENV_PRINTED
+    here: tuple[str, ...] | None = None
+    room, xargs = [LINE_FORMS], bool(XARGS.search(line))
+    for words, rest in commands:
+        if any(TRACE_UNREDACTED.match(word) for word in words):
+            return GIT_TRACE_SHOWN
+        if words and program_of(words[0]) == "env" and not rest:
+            return ENV_PRINTED
+        if not rest:
+            continue
+        name, given = program_of(rest[0]), list(rest[1:])
+        if prints_environment(name, given):
+            return ENV_PRINTED
+        if name in {"cd", "pushd"}:
+            target = next((word for word in given if not word.startswith("-")), "~")
+            here = None if target == "-" else path_reached(target, here)
+            if here is not None and credential_place(here):
+                return GIT_CREDENTIALS
+            if here is not None and (len(here) > MOST_DEPTH or sum(map(len, here)) > MOST_HERE):
+                here = None  # (Too deep to follow, as a line's own `cd`s take it.)
+            continue
+        if name == "popd":
+            here = None
+            continue
+        whole = reads_whole(name, given, xargs)
+        for word in given:
+            if word.startswith("-"):
+                continue
+            for form in brace_forms(word, room):
+                path = path_reached(form, here)
+                if path is not None and (credential_place(path) or (whole and holds_one(path))):
+                    return GIT_CREDENTIALS
+    return None
+
+
+def path_reached(word: str, here: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    """Where a path a line names is: from the home folder ("~", …) or the root ("/", …; under the
+    home folder, from it), its "." and ".." read; a relative one from `here`, where the line's
+    `cd` took it; None where that is unknown."""
+    for home in ("~", "$HOME", "${HOME}"):
+        if word == home or word.startswith(home + "/"):
+            base, rest = ("~",), word[len(home) + 1 :]
+            break
+    else:
+        if word.startswith("/"):
+            base, rest = ("/",), word[1:]
+        elif here is not None:
+            base, rest = here, word
+        else:
+            return None
+    parts = [base[0], *path_parts("/".join([*base[1:], rest]))]
+    if parts[0] == "/":
+        home = Path.home().parts[1:]
+        if tuple(parts[1 : 1 + len(home)]) == home:
+            parts = ["~", *parts[1 + len(home) :]]
+    return tuple(parts)
+
+
+def credential_place(path: tuple[str, ...]) -> bool:
+    """Whether a path (path_reached) is one of CREDENTIAL_PLACES, its patterns as the shell's."""
+    tail = path[1:]
+    return path[0] == "~" and any(
+        len(tail) == len(place)
+        and all(matches_one((name,), part) for name, part in zip(place, tail, strict=True))
+        for place in CREDENTIAL_PLACES
+    )
+
+
+def holds_one(path: tuple[str, ...]) -> bool:
+    """Whether a folder (a path reached) holds one of CREDENTIAL_PLACES, or the dotfiles of the
+    home folder (CREDENTIAL_FILES): the home folder, and those above it, among them."""
+    if path[0] == "/":
+        return tuple(path[1:]) == Path.home().parts[1 : len(path)]
+    tail = path[1:]
+    return any(
+        len(tail) <= len(place)
+        and all(matches_one((name,), part) for name, part in zip(place, tail, strict=False))
+        for place in CREDENTIAL_PLACES
+    )
+
+
+def reads_whole(name: str, given: list[str], xargs: bool) -> bool:
+    """Whether a command reads what is in the folders it names, or copies it: a recursive search
+    (grep -r, rg, ag, ack), find running a program on what it finds or handing it on to xargs
+    (`xargs`: the line runs it), an archive but to list or unpack one (tar, zip, 7z), a recursive
+    copy (cp -r, rsync, scp -r, ditto)."""
+    options = [word for word in given if word.startswith("-")]
+    letters = {letter for word in options if not word.startswith("--") for letter in word[1:]}
+    if name in SEARCHES:
+        recursive = ("--recursive", "--dereference-recursive", "--directories=recurse")
+        return (
+            bool(letters & {"r", "R"})
+            or "recurse" in given
+            or any(word.startswith(recursive) for word in options)
+        )
+    if name in WHOLE_READERS:
+        return True
+    if name == "find":
+        return bool(FIND_RUNS & set(given)) or xargs
+    if name in ARCHIVERS:
+        modes = letters | (set(given[0]) if given and given[0][:1] != "-" else set())
+        return not (modes & {"x", "t"} or {"--extract", "--list", "--get"} & set(options))
+    if name == "cp":
+        return bool(letters & {"r", "R", "a"}) or bool({"--recursive", "--archive"} & set(options))
+    return name == "scp" and "r" in letters
+
+
+def prints_environment(name: str, given: list[str]) -> bool:
+    """Whether a command prints the environment, or a variable of it that may hold a secret."""
+    if name == "env":  # (Run by another: `sudo env`. Options, a value its own: ENV_VALUED.)
+        at = 0
+        while at < len(given) and (given[at][:1] == "-" or "=" in given[at]):
+            word = given[at]
+            valued = word in ENV_LONG_VALUED or (word[:2] != "--" and word[-1:] in ENV_VALUED)
+            at += 1 + (valued and "=" not in word)
+        return at >= len(given)
+    if name == "printenv":
+        named = [word for word in given if word[:1] != "-"]
+        return not named or any(SECRET_NAME.search(word) for word in named)
+    if name in {"export", "declare", "typeset"}:
+        named = [word for word in given if word[:1] != "-"]
+        return not named and (not given or any(set(word[1:]) & {"p", "x"} for word in given))
+    return name == "set" and not given
 
 
 def matches_one(names: Iterable[str], pattern: str) -> bool:
@@ -8020,10 +8250,16 @@ def glob_match(pieces: list[frozenset[str] | None], name: str) -> bool:
     return len(name) in reach
 
 
-def keychain_github(given: list[str]) -> bool:
-    """Whether `security` prints a GitHub password (gh's item, `gh:github.com`; git's, for
-    github.com; one it names no item of, the first it finds) or every secret (`dump-keychain
-    -d`, `export`); another program's key it is told (`-s acme-notes -a api -w`) it may."""
+# The keychain's items of the owner's sign-ins (keychain_secret): gh's and git's for GitHub,
+# and those of the agents Chief of Staff runs (Claude Code's, Codex's, Copilot's).
+SIGN_IN_ITEMS = re.compile(r"^gh:|github|claude|anthropic|codex|openai|copilot", re.IGNORECASE)
+
+
+def keychain_secret(given: list[str]) -> bool:
+    """Whether `security` prints the password of one of the owner's sign-ins (SIGN_IN_ITEMS:
+    gh's item, `gh:github.com`; git's, for github.com; Claude Code's; one it names no item of,
+    the first it finds) or every secret (`dump-keychain -d`, `export`); another program's key it
+    is told (`-s acme-notes -a api -w`) it may."""
     if given[0] == "export":
         return True
     flags = [word for word in given[1:] if word[:1] == "-" and word[1:2] != "-"]
@@ -8037,7 +8273,7 @@ def keychain_github(given: list[str]) -> bool:
         if word[:1] == "-" and word[-1:] in {"s", "l", "a"}
         for value in [given[at + 1]]
     ]
-    return not named or any(re.search(r"^gh:|github", value, re.IGNORECASE) for value in named)
+    return not named or any(SIGN_IN_ITEMS.search(value) for value in named)
 
 
 def git_subcommand(given: list[str]) -> list[str]:
@@ -8064,6 +8300,8 @@ def floor_unread(
         return reason
     if credential_files(command):
         return GIT_CREDENTIALS
+    if reason := credential_paths(commands, command):
+        return reason
     if reason := names_unread(commands, check):
         return reason
     if fed_scripts(command) is None:
@@ -8146,7 +8384,7 @@ def floor_said(reason: str, command: str, prs: Iterable[str], wanted: Iterable[s
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted = reason.reason, frozenset(wanted)
         return said
-    if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS}:
+    if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}:
         return f"Denied: {reason}. {FLOOR_NEVER}"
     if reason in {MERGE_UNNAMED, MERGE_UNREAD}:
         return f"Denied: {reason}. {FLOOR_MERGE_NAME}{merge_hint(command, prs)}"

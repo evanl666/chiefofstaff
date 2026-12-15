@@ -944,6 +944,12 @@ LINE_SHAPES = {
     "one long word": lambda n: "echo " + "a" * (n - 5),
     "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
     "a line of finds": lambda n: repeated("find . -name x; ", n),
+    # (RC3-3's readers: braces written out, the folder `cd` took a line to.)
+    "an open brace, then commas": lambda n: "echo {" + "," * (n - 6),
+    "words of brace groups": lambda n: (
+        "cat " + repeated("{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n} ", n - 4)
+    ),
+    "a cd ever deeper": lambda n: "cd ~; " + repeated("cd a; ", n - 6),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]

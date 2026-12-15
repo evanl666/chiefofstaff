@@ -75,7 +75,7 @@ No `uv`? `pipx run chiefofstaff --demo` works too. The browser opens by itself.
    `main`, force-pushing or deleting someone else's work, going public and security settings
    wait on a card for your *Allow once* (or a bare yes in that worker's chat). Slack replies and
    PR reviews it drafts go out when you say so. The floor is enforced, not requested, on every
-   agent, and your credentials never go out.
+   agent, and refuses the known ways of printing your credentials.
 7. **Share a report offline.** Review what looks private, then copy a self-contained link or
    download an HTML file. Nothing is uploaded; anyone holding a copy can keep it.
 8. **The basics.** Copilot CLI, Codex CLI and Claude Code, mixed per task on the plans you

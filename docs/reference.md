@@ -2016,16 +2016,24 @@ hour. This tier is:
   protection and rulesets, webhooks, deploy keys, SSH and GPG keys, gh's own sign-in and settings,
   extensions and aliases; any other write gh or its API can make that isn't listed above.
 
-**Never, whoever says so:** printing or handing on your credentials: `gh auth token` (but as
-below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git credential helper
-(`gh auth git-credential`, whatever it is asked), `git credential` and git's credential helpers
-run themselves, the keychain's GitHub passwords, and the files that keep credentials as text
-(`.git-credentials`, `.netrc`, gh's `hosts.yml` and its folder), whatever reads them. Such a part
-in a line makes the whole line never run, with no card. A token can't be taken back once it is in
-a conversation, so no card or yes lifts this. For your other GitHub account, a worker's gh gets
-that account's token the way Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user
-<account>) gh …`), for gh's own commands only, and for git only in a repository the same line
-clones.
+**Never, with no card:** the known ways of printing or handing on your credentials: `gh auth
+token` (but as below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git
+credential helper (`gh auth git-credential`, whatever it is asked), `git credential` and git's
+credential helpers run themselves, the keychain's items of your sign-ins (GitHub's, Claude
+Code's, Codex's, Copilot's), and the files that keep credentials as text (`.git-credentials`,
+`.netrc`, gh's `hosts.yml` and its folder, Codex's `auth.json`, Claude Code's sign-in file),
+whatever reads them and however the line reaches them: by a `cd` and a relative name, with
+braces (`hosts.{yml,yaml}`), or reading whole a folder that holds one, up to your home folder
+(`grep -r`, `rg`, `find … -exec` or `| xargs`, an archive, a recursive copy). So is printing the
+environment (`env` or `printenv` alone, `printenv` of a token's name, `export -p`, `set`) or a
+token in it (`$GH_TOKEN`, `$GITHUB_TOKEN`), and git's trace with its redaction off
+(`GIT_TRACE_REDACT=0`). Such a part in a line makes the whole line never run, with no card. A
+token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a
+check on the worker's commands, not a wall: a worker runs as your account and can read what you
+can, so a way to print a credential the check doesn't know runs. For your other GitHub account,
+a worker's gh gets that account's token the way Chief of Staff tells it (`GH_TOKEN=$(gh auth
+token --user <account>) gh …`), for gh's own commands only, and for git only in a repository the
+same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a merge that doesn't name its PR, a command name the shell makes as it runs,
