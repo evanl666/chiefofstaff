@@ -82,10 +82,12 @@ from chiefofstaff.policy import (
     code_of,
     command_name,
     credential_place,
+    defined_values,
     env_run,
     flag_on,
     floor_git,
     floor_unread,
+    function_heads,
     gated,
     gh_command,
     gh_inside,
@@ -206,7 +208,7 @@ def shell_words(text: str) -> list[str]:
         # (`B=(x)`: an array, no assignment of a word.)
         array = assignment and index < size and text[index] == "(" and text[index - 1] == "="
         words.append(made_word(word, at, assignment and not array, splits, quoted))
-    return words
+    return function_heads(words)  # (RC6-3, as the policy's.)
 
 
 def shell_commands(
@@ -263,8 +265,8 @@ def shell_commands(
 def inner_scripts(words: list[str]) -> list[str]:
     """The scripts a simple command's words give a shell, wherever its name stands in them
     (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), and
-    what `env -S` is given: in one pass."""
-    scripts: list[str] = []
+    what `env -S` is given: in one pass. The code it defines first (RC6-3, as the policy's)."""
+    scripts: list[str] = defined_values(words)
     shell = env = script_next = skip = False
     for word in words:
         if skip:
@@ -422,6 +424,9 @@ def gh_refusal(
         rest, xargs = unwrapped(words)
         if not rest:
             known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
+            for text in defined_values(words):  # (RC6-3, as the policy's.)
+                if reason := gh_refusal(text, own, depth + 1, known):
+                    return reason
             continue
         name = program_of(rest[0])
         if name == "gh":

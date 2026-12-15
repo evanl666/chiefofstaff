@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -859,14 +859,23 @@ STRETCH_STOPS = re.compile(r"[\\'\"]|[" + re.escape(SEPARATORS) + "]+")
 
 @functools.lru_cache(maxsize=16)
 def text_words(text: str) -> tuple[str, ...]:
-    """shell_words' words of a text, kept."""
+    """shell_words' words of a text, kept, each function's head parted from its body
+    (function_heads)."""
+    words = words_of(text)
+    if "function" in text or ")" in text:
+        return tuple(function_heads(words))
+    return tuple(words)
+
+
+def words_of(text: str) -> list[str]:
+    """text_words' reading of a text: a long one a stretch at a time."""
     spaces = text.count(" ") + text.count("\t") + text.count("\r")
     if (
         len(text) < STRETCH_FROM
         or spaces + 2 * sum(map(text.count, SEPARATORS)) >= MOST_TOKENS
         or (("=(" in text or "[" in text) and ACROSS.search(text))
     ):
-        return tuple(words_read(text))
+        return words_read(text)
     words: list[str] = []
     for stretch, run in stretches(text):
         if len(stretch) >= STRETCH_FROM:
@@ -875,7 +884,45 @@ def text_words(text: str) -> tuple[str, ...]:
             words += words_read(stretch)
         if run:
             words.append(Separator(run))
-    return tuple(words)
+    return words
+
+
+# What a function's body starts with after its head's names (`function f { … }`; bash takes `{`,
+# zsh a compound command, or the command after a `;`): function_heads.
+BODY_OPENERS = frozenset({"{", "[[", "if", "for", "while", "until", "case", "select", "repeat"})
+
+
+def function_heads(words: Sequence[str]) -> list[str]:
+    """A text's words with each function's head parted from its body by a `()`, as `function f()
+    { … }` writes it (0.1.73 RC6-3: `function f { gh auth token; }` was read as words of a
+    command named `function`, its body's first command among them): `function` where a command
+    starts and its names (zsh's `function f g { … }`, its `function { … } args` run at once), up
+    to the body (BODY_OPENERS); and a brace against the body's first word after `()` parted from
+    it (zsh's `f(){gh …; }`)."""
+    out: list[str] = []
+    start, head, body = True, False, False
+    for word in words:
+        if isinstance(word, Separator):
+            start, head, body = True, False, "()" in word
+            out.append(word)
+            continue
+        if body and word[:1] == "{" and len(word) > 1 and not isinstance(word, Redirecting):
+            out.append("{")
+            word = type(word)(word[1:])
+        body = False
+        if head:
+            if word not in BODY_OPENERS:
+                out.append(word)  # (A name.)
+                continue
+            out.append(Separator("()"))
+            head = False
+        elif start and word == "function":
+            out.append(word)
+            start, head = False, True
+            continue
+        start = start and word in KEYWORDS
+        out.append(word)
+    return out
 
 
 def stretches(text: str) -> list[tuple[str, str]]:
@@ -3683,11 +3730,52 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
 
 def inner_scripts(words: list[str]) -> list[str]:
     """The scripts a simple command's words give a shell, wherever its name stands in them
-    (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), and
-    what `env -S` is given: in one pass, once a long command's (MOST_WORDS_READ)."""
+    (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), what
+    `env -S` is given, and the code they define (an alias's value, zsh's `functions[f]=…`:
+    defined_values): in one pass, once a long command's (MOST_WORDS_READ)."""
     if len(words) < MOST_WORDS_READ:
         return words_scripts(words)
     return [words[at] if isinstance(at, int) else at for at in long_scripts(tuple(words))]
+
+
+# The code a command defines for the shell to run later, read as what runs (0.1.73 RC6-3): an
+# alias's value (`alias x='…'`), and what bash's BASH_ALIASES and zsh's aliases (galiases,
+# saliases) and functions are set to (`functions[f]='gh auth token'; f`).
+DEFINING = re.compile(r"(?:BASH_ALIASES|[gs]?aliases|functions)\[")
+DEFINED_UNREAD = (
+    "a function's body or an alias's value the floor can't read whole (an unclosed quote in it): "
+    "what it runs can't be checked"
+)
+
+
+def defined_values(words: Sequence[str]) -> list[str]:
+    """The code a simple command's words define (DEFINING), as text: each assignment's before its
+    name, an alias's after `alias` (its options aside)."""
+    found: list[str] = []
+    for word in words:
+        if word in KEYWORDS:
+            continue
+        if not isinstance(word, Assignment):
+            break
+        if DEFINING.match(word):
+            found.append(word.partition("=")[2])
+    name, start = command_name(list(words))
+    if name.rsplit("/", 1)[-1] == "alias":
+        found += [word.partition("=")[2] for word in words[start:] if "=" in word[1:]]
+    return found
+
+
+def definitions_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+    """Whether a line defines code the floor can't read whole (defined_values: one that doesn't
+    parse, which a later line may end): it fails closed."""
+    for words, _ in commands:
+        for value in defined_values(words):
+            try:
+                if shell_commands(marked(value)) is None:
+                    return True
+            except TooComplexError:
+                return True
+    return False
 
 
 # A command's words this many or more are read once (inner_scripts) or at once when they can't
@@ -3706,8 +3794,9 @@ def long_scripts(words: tuple[str, ...]) -> tuple[int | str, ...]:
 
 def words_scripts(words: Iterable[str], places: bool = False) -> list[Any]:
     """inner_scripts' reading of a command's words (`places`: a script that is a word as where
-    it is in them)."""
-    scripts: list[Any] = []
+    it is in them); the code it defines for the shell to run later first (defined_values)."""
+    words = list(words)
+    scripts: list[Any] = list(defined_values(words))
     shell = env = script_next = skip = False
     for at, word in enumerate(words):
         if skip:
@@ -7467,6 +7556,9 @@ def gh_refusal(
         rest, xargs = unwrapped(words)
         if not rest:
             known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
+            for text in defined_values(words):  # (`functions[f]='gh …'`: RC6-3.)
+                if reason := gh_refusal(text, own, depth + 1, known):
+                    return reason
             continue
         name = program_of(rest[0])
         if name == "gh":
@@ -8872,6 +8964,8 @@ def floor_unread(
         return GIT_CREDENTIALS
     if reason := credential_paths(home_read(command, commands), command):
         return reason
+    if definitions_unread(commands):
+        return DEFINED_UNREAD
     if reason := names_unread(commands, check):
         return reason
     if fed_scripts(command) is None:

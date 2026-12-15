@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.74 (unreleased)
+
+- **What a line defines is checked as what runs.** The check read `function f { …; }` as words of
+  a command named `function`, so its body's first command went unread: `function f { gh "$1"
+  token; }; f auth` printed your token with no card, and the same way could delete a repository or
+  force-push `main` (in earlier releases too). Now each function's body and each alias's value a
+  line defines is read as the commands it runs, by every check, however bash or zsh writes it (`f()
+  { … }`, `f() ( … )`, `function f { … }`, `function f() …`, zsh's `function f g { … }`,
+  `function { … }` and `f(){gh …; }`, `alias x='…'`, and `BASH_ALIASES`, zsh's `aliases` and
+  `functions` set to code); one it can't read whole is refused.
+
 ## 0.1.73 (2026-12-14)
 
 - **What you write stays with whom it's for, and an answer never changes it.** On Home, the

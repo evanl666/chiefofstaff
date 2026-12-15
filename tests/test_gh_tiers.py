@@ -1520,6 +1520,69 @@ async def test_qas_pushes_routed_by_the_line_wait_on_the_real_path(tmp_path):
         assert said and WAITING in said, (line, said)
 
 
+# RC6-3 (QA's; pre-existing in v0.1.72): the floor read `function f { CMD …; }` as words of a
+# command named `function`, so a line defining and calling one ran CMD with no card: the owner's
+# token printed, a repository deleted, another's PR closed with its branch, main force-pushed.
+# Each body of a function and value of an alias a line defines is read as commands that run, by
+# every tier (the never tier too), however bash or zsh write one: `function f { … }`, zsh's
+# `function f g { … }` and `function { … } args`, a brace against the body after `()` (zsh's
+# `f(){gh …; }`), zsh's `functions[f]=…`, bash's BASH_ALIASES.
+FUNCTION_BODIES = [
+    ("never", 'function f { gh "$1" token; }; f auth'),
+    ("held", 'function f { gh "${1/x/repo}" delete acme/api --yes; }; f x'),
+    ("held", 'function f { gh "${@/view/close}" -d; }; f pr view 7'),
+    ("held", 'function git { command git "${@/status/push}" --force origin main; }; git status'),
+    ("never", 'function { gh "$1" token; } auth'),
+    ("never", 'function f g { gh "$1" token; }; g auth'),
+    ("never", 'f(){gh "$1" token; }; f auth'),
+    ("never", 'function f() {gh "$1" token; }; f auth'),
+    ("held", 'f(){gh repo delete "$1" --yes; }; f acme/api'),
+    ("never", "functions[t]='gh auth token'; t"),
+    ("held", "functions[d]='gh repo delete acme/api --yes'; d"),
+    ("never", "BASH_ALIASES[k]='gh auth token'; k"),
+    ("held", "BASH_ALIASES[d]='gh repo delete acme/api --yes'; d"),
+    ("never", "alias x='echo \"unclosed'; x"),
+]
+FUNCTIONS_FREE = [
+    "function f { gh pr view 7; }; f",
+    "function f { git status; }; f",
+    "function f { git push origin wb/x; }; f",
+    "f() { echo hi; }; f",
+    "function f { ls -la; }; f",
+    "alias ll='ls -la'; ll",
+    "alias gs='git status'; gs",
+    "functions[f]='echo hi'; f",
+    "BASH_ALIASES[ll]='ls -la'; ll",
+    'echo "function f { gh auth token; }"',
+    "grep -rn 'function f {' src",
+    "type function",
+]
+
+
+@pytest.mark.parametrize(("tier", "command"), FUNCTION_BODIES)
+def test_a_functions_body_and_an_aliass_value_are_read_as_what_runs(tier, command, checkout):
+    """Never at once; what never runs is refused with no card, and no OK lifts it."""
+    reason = floor(command, checkout)
+    assert reason is not None, command
+    if tier == "never":
+        assert not isinstance(reason, policy.Gated), (command, reason)
+        assert floor(command, checkout, lifted=True) == reason, "no OK lifts it"
+
+
+@pytest.mark.parametrize("command", FUNCTIONS_FREE)
+def test_a_function_or_alias_of_ordinary_work_runs_at_once(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+async def test_qas_function_bodies_never_run_unasked_on_the_real_path(tmp_path):
+    """RC6-3 on the real permission path, QA's lines: each is refused or waits on a card."""
+    _, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    assert await asked(runtime, worker, "function f { gh pr view 7; }; f") is None
+    for line in [command for _, command in FUNCTION_BODIES[:4]]:
+        assert await asked(runtime, worker, line) is not None, line
+
+
 async def test_the_owner_is_told_the_push_they_allowed(tmp_path):
     """RC4-1, on the real event flow: the card of QA's padded line names the push first, and once
     it is allowed, the owner's line says the push was."""
