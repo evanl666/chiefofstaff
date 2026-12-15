@@ -257,6 +257,11 @@
   work, as one that joins a team later often does, was listed under *Then* on the team's page, as
   if it waited for the others. It now stands side by side with them; *Then* is for a part that
   starts once others are done.
+- **A team part's name ends on a whole phrase.** Once the words a part shares with its team's
+  name were left out, its name could end on a word that leads to the next: *Draft README section
+  for*, on Home, the team's page and its banner. A part's name now keeps what it does and to what
+  (*Draft README section*), and lets go of the phrase after it when it's long (*Draft email copy*,
+  not *Draft email copy for new*).
 
 ## 0.1.72 (2026-12-12)
 

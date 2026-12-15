@@ -89,6 +89,9 @@ DANGLING = re.compile(
     re.IGNORECASE,
 )
 FROM = re.compile(r"\s+from\s+(?!.*\sfrom\s)", re.IGNORECASE)
+# Where a part's name may end: what is done and to what, before whom or where it is for ("Draft
+# email copy for new users": Draft email copy).
+TAIL = re.compile(r"\s+(?:on|for|in|with|from|to|at)\s+")
 # Each " from " (fit reads FROM's match from them, in one spaced text).
 FROM_AT = re.compile(r"\sfrom(?=\s)", re.IGNORECASE)
 # What a Chinese part's name starts with when it says what is done ("更新过时的文档页面" keeps its
@@ -201,6 +204,23 @@ def fit(text: str, most: int) -> str:
         if last + wides[last] <= most and space[last] >= 0:
             return text[:last]
     return ""
+
+
+def undangled(text: str) -> str:
+    """Without the words at its end that may not end a name, however many ("Fix flaky login
+    test in the" once "auth service" went: Fix flaky login test), and the marks before them; ""
+    when nothing else is left."""
+    text = text.strip()
+    while (shorter := TRAILING.sub("", DANGLING.sub("", " " + text)).strip()) != text:
+        text = shorter
+    return text
+
+
+def without_tail(text: str) -> str:
+    """A long part's name without the phrase after its object (TAIL), when what is left reads
+    (4 columns at least) and fits."""
+    head = TAIL.split(text, maxsplit=1)[0]
+    return head if 4 <= columns(head) <= PART_COLUMNS else text
 
 
 def cut(text: str, most: int) -> str:
@@ -403,7 +423,7 @@ def part_names(titles: list[str], goal: str) -> list[str]:
             and columns(stripped) - columns(common) >= 2
             and at_edge(stripped, common)
         ):
-            without = DANGLING.sub("", " " + rest.replace(common, " ", 1).strip()).strip()
+            without = undangled(rest.replace(common, " ", 1))
             without = LEADING.sub("", without).strip()
             left = PART_HEAD.split(without)[0].strip()
             if (
@@ -420,11 +440,11 @@ def part_names(titles: list[str], goal: str) -> list[str]:
         rest = PART_HEAD.split(rest)[0].strip() or rest
         rest = " ".join(rest.split())
         if columns(rest) > PART_COLUMNS:
-            first = re.split(r"\s+(?:on|for|in|with|from|to|at)\s+", rest, maxsplit=1)[0]
-            if 4 <= columns(first) <= PART_COLUMNS:
-                rest = first
+            rest = without_tail(rest)
         if columns(rest) > PART_COLUMNS and goal and not wide(rest[0]):
-            # Still long: the goal's words from its middle, as whole words ("the missing days").
+            # Still long: the goal's words from its middle, as whole words ("the missing days"),
+            # never leaving a word that led to one of them at its end (live 0.1.73 run: "Draft
+            # README section for"); still long, the phrase after its object goes.
             for word in sorted(set(goal.casefold().split()), key=len, reverse=True):
                 if len(word) >= 4 and columns(rest) > PART_COLUMNS:
                     shorter = re.sub(
@@ -432,6 +452,9 @@ def part_names(titles: list[str], goal: str) -> list[str]:
                     )
                     if len(shorter.split()) >= 2:
                         rest = " ".join(shorter.split())
+            rest = undangled(LEADING.sub("", rest)) or rest
+            if columns(rest) > PART_COLUMNS:
+                rest = without_tail(rest)
         if (
             columns(rest) > PART_COLUMNS
             and rest[0] in "为给对"
@@ -447,7 +470,7 @@ def part_names(titles: list[str], goal: str) -> list[str]:
             if columns(after) >= 6 and not LONE.match(after):
                 rest = after
         # A word in capitals as it is written ("iOS", "eBay"); a plain one starts in capitals.
-        rest = PLAIN.sub(lambda found: found.group(0).upper(), rest)
+        rest = PLAIN.sub(lambda found: found.group(0).upper(), undangled(rest) or rest)
         names.append(fit(rest, PART_COLUMNS) or cut(rest or title, PART_COLUMNS))
     return numbered(names)
 

@@ -386,7 +386,7 @@ or works with its parts when no new request of yours started it (a part's report
 team that was done isn't done any more once a part joins it: it comes back under *Teams*. A new
 request of yours is its own, even one that waits on a part. Parts have short whole names (*Login
 page*, *Token writer*; a word every part shares stays, *Glossary draft*), never cut inside a
-word.
+word nor ended on one that leads to the next (*Draft README section*, not *… section for*).
 
 *Teams*, above *Running*, has a row per team: its request, a bar with a segment per part, what
 needs you (*Waiting on you · answer UI*), else the newest change (*Email answered Order page · 3
