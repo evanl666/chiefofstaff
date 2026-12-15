@@ -299,7 +299,7 @@ export function renderStatusLine() {
     );
   }
   // Why reviews of others' PRs can't be looked for (Settings → General → Pull requests).
-  const reviews = snap.settings.proactive ? snap.shepherd?.reviews?.problem : "";
+  const reviews = snap.settings.proactive && !snap.settings.paused ? snap.shepherd?.reviews?.problem : "";
   if (reviews) nodes.push(el("div", { class: "bad" }, `Reviews: ${reviews} `, el("button", { type: "button", class: "link", text: "Settings", onclick: () => openSettings("proactive") })));
   // An account Watch for you could not use, not connected yet (E116): its card is on Home.
   const connection = snap.connector?.connection_needed;

@@ -454,7 +454,8 @@ async def reviews(shepherd: Shepherd, listing: bool = True):
     listed: list[str] = []
     if settings.pr_review_scope == "every" and listing:
         listed = await every_new(shepherd, repos, mine, found)
-    state = json.loads(store.get(REVIEWS_STATE) or "{}")
+    before = store.get(REVIEWS_STATE) or "{}"
+    state = json.loads(before)
     waiting = {"requested": [], "listed": []}
     day = time.strftime("%Y-%m-%d")
     counted = json.loads(store.get(f"prreviews:{day}") or "0")
@@ -476,8 +477,9 @@ async def reviews(shepherd: Shepherd, listing: bool = True):
     elif listing:
         state["listed"] = {"waiting": waiting["listed"], "problems": listed}
     state["signed_in"] = bool(mine)
-    store.set(REVIEWS_STATE, json.dumps(state))
-    shepherd.publish()
+    if json.dumps(state) != before:
+        store.set(REVIEWS_STATE, json.dumps(state))
+        shepherd.publish()
 
 
 async def every_new(shepherd: Shepherd, repos: list[str], mine: set[str], found: dict) -> list[str]:
