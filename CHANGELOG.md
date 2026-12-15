@@ -70,7 +70,12 @@
   a question's card under *Needs you*); and with the focus left on a card you had clicked, Home
   scrolled back up to that card whenever it was sorted again. What you read, with your mouse on
   it (or the keyboard's focus in it), now stays where it is on the screen, read where you were;
-  the focus goes back to its card without scrolling.
+  the focus goes back to its card without scrolling. On a team's page the same: a line you read
+  in a part's timeline moved as the brief above it grew or shrank (a part asking, a decision
+  answered), as a part joined above it or a new line came above it in its timeline, and a reload
+  opened the page at its top with the part folded. It stays where it is: the line under your
+  mouse, else what has the keyboard's focus, else the line in the middle of the page. A reload
+  opens the part you had open, the line where it was.
 - **Usage says which worker spent what no task did.** The *No task* line in Usage's *Most used*
   named only kinds of spender (*Workers between tasks, Watchdog, Learn how you work*): when one
   worker used most of it, in its chat after its task reported, nothing said which. Under *No

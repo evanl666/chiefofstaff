@@ -396,8 +396,11 @@ min ago*, stronger until you look) and, once all parts are done, the outcome (*D
 merged · 1 h 13 min*). A done team's row stays until you've seen it, then leaves ten minutes later
 (at once with its ×); *Past teams · N* lists earlier ones. Under the mouse, Teams holds still (a
 team that comes meanwhile is added at the end until the pointer leaves). A team's page is where you
-run it (a reload opens it again; a team that is gone, or whose page can't be read as it opens,
-opens Home with a short note):
+run it (a reload opens it again, with the part you had open and what you read where it was; a team
+that is gone, or whose page can't be read as it opens, opens Home with a short note). What you read
+on it (the line under your mouse, else what has the keyboard's focus, else the line in the middle)
+stays where it is on the screen as what is above it changes (the brief, a part's question or
+answer, a part joining, a new line in a timeline). On it:
 
 - **The brief**: where the request stands in a sentence and the one thing that moves it, done
   right there: a part's question with its options, *Review* with *Accept* and *Request changes*,

@@ -6897,7 +6897,8 @@ async def main():
                           round_team_part_status_line,
                           round_team_page_reload,
                           round_team_timeline_other_day,
-                          round_team_grows):  # fmt: skip
+                          round_team_grows,
+                          round_team_page_reading_stays_put):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -28178,6 +28179,195 @@ async def round_team_grows(runtime, browser, failures: list[str]):
     for context, _ in tabs:
         await context.close()
     log("Team page: a part started later for its work joins the team, live and after a reload")
+
+
+# Where a line read on a team's page is on the screen.
+LINE_TOP = "(node) => Math.round(node.getBoundingClientRect().top)"
+# The line nearest the middle of a team's page (where the eyes are, the mouse away): its words.
+MIDDLE_LINE = """() => {
+  const area = document.querySelector("#scroller").getBoundingClientRect();
+  const middle = area.top + area.height / 2;
+  const away = (node) => {
+    const box = node.getBoundingClientRect();
+    return Math.abs((box.top + box.bottom) / 2 - middle);
+  };
+  const lines = [...document.querySelectorAll("#timeline li, #timeline .tp-part, #timeline p")]
+    .filter((node) => node.getClientRects().length);
+  return lines.sort((a, b) => away(a) - away(b))[0]?.textContent.trim() || "";
+}"""
+
+
+async def round_team_page_reading_stays_put(runtime, browser, failures: list[str]):
+    """0.1.73 RC5's QA (HC9-2) and the owner's report of Dec 15: a line read on a team's page
+    moved by itself. The page was drawn anew at each of its parts' events and put back at the
+    same scroll from its top, so whatever grew or shrank above the line moved it: 77 px up as a
+    decision was answered (the brief shrank), down as another part asked (the brief grew), as
+    its own part reported or was answered (a line above it in its timeline), as a part joined
+    above it (80 px); and a reload opened the page at its top, the part folded. What is read
+    stays where it is on the screen: the line under a resting mouse, else the keyboard's focus,
+    else the line in the middle of the page; after a reload its part is open again and the line
+    where it was."""
+    import teams_scene
+
+    from chiefofstaff.models import DraftDecision
+
+    router = runtime.store.get("router_id")
+    found = await teams_scene.refund_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 700})
+    await context.clock.install()
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    brief = page.locator("#timeline #tp-brief")
+    await expect(brief).to_be_visible(timeout=15000)
+    parts = page.locator("#timeline .tp-part")
+
+    def lines(task: str):
+        return page.locator(f'#timeline .tp-item:has(.tp-part[data-part="{task}"]) .tp-detail li')
+
+    async def opened(task: str):
+        await page.locator(f'#timeline .tp-part[data-part="{task}"] .tp-head').click()
+        await expect(lines(task).last).to_be_visible(timeout=10000)
+
+    async def resting_on(line) -> int:
+        """The owner reads `line`, the mouse resting on it: where it is."""
+        await line.scroll_into_view_if_needed()
+        box = await line.bounding_box()
+        await page.mouse.move(box["x"] + 60, box["y"] + box["height"] / 2)
+        await page.wait_for_timeout(200)
+        return await line.evaluate(LINE_TOP)
+
+    async def joins(title: str) -> tuple[str, str]:
+        teams_scene.owner_request(runtime, f"Also: {title}.")
+        session, task = await teams_scene.spawned(runtime, title, part_of=found["api_task"])
+        runtime.states[router].turn_request = ""
+        await settle(runtime)
+        return session, task
+
+    seen: dict[str, int | str] = {}
+    # The done API part's timeline, its first line read (HC9-2), the page read down nearly to its
+    # end (what shrinks above it can be scrolled for).
+    await opened(found["api_task"])
+    await page.locator("#scroller").evaluate(
+        "(node) => { node.scrollTop = node.scrollHeight - node.clientHeight - 30; }"
+    )
+    read = lines(found["api_task"]).last
+    before = await resting_on(read)
+    for draft in runtime.store.drafts("pending"):
+        if draft["kind"] == "decision" and draft["session_id"] == found["ui"]:
+            await runtime.drafts.resolve(
+                draft["id"], DraftDecision(action="answer", text="支持部分退款")
+            )
+    await settle(runtime)
+    await expect(brief).not_to_contain_text("部分退款要支持吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["a decision answered: the brief shrinks above"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    asked = "邮件里要写退款到账的时间吗？银行卡 3 到 5 天，余额即时。"  # noqa: RUF001
+    await call_tool(runtime, "report", found["mail"], status="question", summary=asked)
+    await settle(runtime)
+    await expect(brief).to_contain_text("邮件里要写退款到账的时间吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["another part asks: the brief grows above"] = await read.evaluate(LINE_TOP) - before
+    # The mail part's timeline (after the API's, one stage down), its first line read.
+    await opened(found["mail_task"])
+    read = lines(found["mail_task"]).last
+    before = await resting_on(read)
+    await runtime.task_actions.follow_up(found["mail_task"], "写上：银行卡 3 到 5 天，余额即时。")  # noqa: RUF001
+    await settle(runtime)
+    answered = lines(found["mail_task"]).filter(has_text="写上：银行卡")  # noqa: RUF001
+    await expect(answered).to_have_count(1, timeout=10000)
+    await expect(brief).not_to_contain_text("邮件里要写退款到账的时间吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["its question answered: a line above in its timeline, the brief shrinks"] = (
+        await read.evaluate(LINE_TOP) - before
+    )
+    before = await resting_on(read)
+    await call_tool(runtime, "report", found["mail"], status="progress",
+                    summary="到账时间写进了第二段，测试补上了。")  # noqa: RUF001  # fmt: skip
+    await settle(runtime)
+    reported = lines(found["mail_task"]).filter(has_text="到账时间写进了第二段")
+    await expect(reported).to_have_count(1, timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["its part reports: a line above in its timeline"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    rows = await parts.count()
+    faq, _faq_task = await joins("退款 FAQ：常见问题")  # noqa: RUF001
+    await expect(parts).to_have_count(rows + 1, timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["a part joins above"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    question = "FAQ 里要写 30 天的退款期限吗，还是只链接到条款页？"  # noqa: RUF001
+    await call_tool(runtime, "report", faq, status="question", summary=question)
+    await settle(runtime)
+    await expect(brief).to_contain_text("FAQ 里要写 30 天的退款期限吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["the part that joined asks: the brief grows above"] = (
+        await read.evaluate(LINE_TOP) - before
+    )
+    before = await resting_on(read)
+    await page.clock.run_for(61000)
+    await page.wait_for_timeout(300)
+    seen["a minute on"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    runtime.publish_state()
+    await page.wait_for_timeout(1500)
+    seen["the page reads its state again"] = await read.evaluate(LINE_TOP) - before
+    # Its question answered elsewhere: the brief as it was.
+    await runtime.task_actions.follow_up(runtime.tasks.current(faq)["id"], "只链接到条款页。")
+    await settle(runtime)
+    await expect(brief).not_to_contain_text("FAQ 里要写 30 天的退款期限吗", timeout=10000)
+    # The mouse away: what has the keyboard's focus (the mail part's line) stays where it is.
+    head = page.locator(f'#timeline .tp-part[data-part="{found["mail_task"]}"] .tp-head')
+    await head.focus()
+    await page.mouse.move(5, 5)
+    before = await head.evaluate(LINE_TOP)
+    rows = await parts.count()
+    sheet, _sheet_task = await joins("退款对账表：每日汇总")  # noqa: RUF001
+    await expect(parts).to_have_count(rows + 1, timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["the focus, the mouse away: a part joins above"] = await head.evaluate(LINE_TOP) - before
+    # Neither: the line in the middle of the page (where the eyes are) stays where it is.
+    await page.evaluate("() => document.activeElement?.blur()")
+    middle = await page.evaluate(MIDDLE_LINE)
+    assert middle, "a line in the middle"
+    eyes = (
+        page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle).last
+    )
+    before = await eyes.evaluate(LINE_TOP)
+    await call_tool(runtime, "report", sheet, status="question",
+                    summary="对账表按自然日还是按结算日汇总？")  # noqa: RUF001  # fmt: skip
+    await settle(runtime)
+    await expect(brief).to_contain_text("对账表按自然日还是按结算日汇总", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["the eyes, no mouse or focus: a part asks, the brief grows above"] = (
+        await eyes.evaluate(LINE_TOP) - before
+    )
+    # A reload: the mail part open again, the line read where it was.
+    before = await resting_on(read)
+    await page.reload()
+    await expect(brief).to_be_visible(timeout=15000)
+    try:
+        await expect(read).to_be_visible(timeout=5000)
+        await page.wait_for_timeout(500)
+        seen["a reload"] = await read.evaluate(LINE_TOP) - before
+    except AssertionError:
+        seen["a reload"] = "its part folded"
+    seen = {name: 0 if isinstance(moved, int) and abs(moved) <= 1 else moved
+            for name, moved in seen.items()}  # fmt: skip
+    want = dict.fromkeys(seen, 0)
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for worker in (found["api"], found["ui"], found["mail"], found["e2e"], faq, sheet):
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] not in {"done", "cancelled"}:
+                runtime.tasks.move(task["id"], "cancelled")
+        await runtime.workers.close(worker)
+    runtime.publish_state()
+    log("Team page: a line read stays where it is as the page is drawn again, and after a reload")
 
 
 if __name__ == "__main__":

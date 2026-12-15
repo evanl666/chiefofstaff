@@ -51,6 +51,7 @@ export async function showTeam(teamId) {
   actions.replaceChildren();
   watchRails();
   page = { id: teamId, data: null, items: [], next: "", loadingMore: false, open: "", review: "", answering: "", changes: false, toOpen: false, prev: null, since: null, asked: false };
+  placedFor(page);
   const composer = $("#composer");
   composer.hidden = false;
   composer.classList.add("tp-composer");
@@ -282,9 +283,139 @@ function teamMenu(model) {
   actions.replaceChildren(moreMenu([copy, link, dismiss], "Copy summary, copy link", "⋯", "Team actions"));
 }
 
+// ---------- what the owner reads stays where it is ----------
+
+// What the owner reads on a team's page stays where it is on the screen as the page is drawn
+// again (QA HC9-2: a line read in a part's timeline moved 44 px as another part asked and the
+// brief above it grew; a part joining or reporting above it moved it too): the page was put back
+// at the same scroll from its top. Now what is read is: the line under a resting mouse, else what
+// has the keyboard's focus, else the line nearest the middle of the page (where the eyes are);
+// found again in the page drawn anew by where it is (its part, its kind, its words) and the page
+// scrolled the difference. A reload opens the page with what was open, that line where it was.
+const pointer = { x: -1, y: -1 };
+document.addEventListener("pointermove", (event) => Object.assign(pointer, { x: event.clientX, y: event.clientY }), { capture: true, passive: true });
+const LINES = "li, p, .tp-part, h2, summary";
+const wordsOf = (node) => node.textContent.trim().slice(0, 160);
+// A key that names its element (a box's ask, an id, a part, a stage) needs no words besides.
+const named = (key) => key.startsWith("#") || key.includes(":");
+// Where `node` is on the page: each element from the page down to it, by its key, its words
+// (when its key does not name it) and its place among its siblings like it; and its top.
+function placeOf(root, node) {
+  const path = [];
+  for (let at = node; at !== root; at = at.parentElement) {
+    if (!at?.parentElement) return null;
+    const key = pairKey(at);
+    const words = named(key) ? "" : wordsOf(at);
+    const like = [...at.parentElement.children].filter((child) => pairKey(child) === key);
+    path.unshift({ key, words, nth: like.indexOf(at), same: like.filter((child) => !words || wordsOf(child) === words).indexOf(at), top: at.getBoundingClientRect().top });
+  }
+  return path;
+}
+// The element at that place in the page as it is now (as deep as it still is), with the top the
+// one it stands for had.
+function findPlace(root, path) {
+  let parent = root;
+  let found = null;
+  for (const level of path) {
+    const like = [...parent.children].filter((child) => pairKey(child) === level.key);
+    const same = level.words ? like.filter((child) => wordsOf(child) === level.words) : [];
+    const node = (same.length ? same[Math.min(level.same, same.length - 1)] : null) || like[level.nth];
+    if (!node) break;
+    found = { node, top: level.top };
+    parent = node;
+  }
+  return found;
+}
+// What the owner reads now, as a place on the page (null: no team's page shown).
+function readingNow() {
+  const root = $("#timeline > .team-page");
+  if (!root || !isTeamView()) return null;
+  const scroller = $("#scroller");
+  const inPage = (node) => (node && node !== root && root.contains(node) ? node : null);
+  let node = scroller.matches(":hover") ? inPage(document.elementFromPoint(pointer.x, pointer.y)) : null;
+  const area = scroller.getBoundingClientRect();
+  const shown = (one) => {
+    const box = one.getBoundingClientRect();
+    return box.height > 0 && box.bottom > area.top && box.top < area.bottom;
+  };
+  if (!node && inPage(document.activeElement) && shown(document.activeElement)) node = document.activeElement;
+  if (!node) {
+    const middle = area.top + area.height / 2;
+    const away = (one) => {
+      const box = one.getBoundingClientRect();
+      return Math.abs((box.top + box.bottom) / 2 - middle);
+    };
+    node = [...root.querySelectorAll(LINES)].filter(shown).sort((a, b) => away(a) - away(b))[0] || null;
+  }
+  return node ? placeOf(root, node) : null;
+}
+// `change` (the page drawn again, a timeline in place), what is read where it was on the screen.
+function keepingPlace(change) {
+  const scroller = $("#scroller");
+  const reading = readingNow();
+  if (!reading) return change();
+  // (Not the browser's own anchoring as well: the scroll is set once, here.)
+  scroller.style.overflowAnchor = "none";
+  try {
+    change();
+  } finally {
+    putBack(reading);
+    scroller.style.removeProperty("overflow-anchor");
+  }
+}
+// The page scrolled so that what stands for `path` is where it was (`fromTop`: its tops were
+// taken from the page's top, not the window's).
+function putBack(path, fromTop = false) {
+  const root = $("#timeline > .team-page");
+  const found = root && path ? findPlace(root, path) : null;
+  if (!found) return;
+  const scroller = $("#scroller");
+  const moved = found.node.getBoundingClientRect().top - (fromTop ? scroller.getBoundingClientRect().top : 0) - found.top;
+  if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+}
+// Across a reload of this tab: what was read, and what was open (a part's timeline, the folds),
+// kept as the page goes and taken back once, by the same team's page as this tab opens it again
+// (a reload, Back to it); its next page load takes it, whatever it opens.
+const PLACE = "cos.teamPlace";
+let placed = null;
+try {
+  placed = JSON.parse(window.sessionStorage.getItem(PLACE) || "null");
+  window.sessionStorage.removeItem(PLACE);
+} catch {
+  placed = null;
+}
+window.addEventListener("pagehide", () => {
+  const view = page;
+  const reading = view?.data ? readingNow() : null;
+  if (!reading) return;
+  const top = $("#scroller").getBoundingClientRect().top;
+  const path = reading.map((level) => ({ ...level, top: level.top - top }));
+  try {
+    window.sessionStorage.setItem(PLACE, JSON.stringify({ team: view.id, open: view.open, planOpen: Boolean(view.planOpen), notesOpen: Boolean(view.notesOpen), alsoOpen: Boolean(view.alsoOpen), path }));
+  } catch {
+    // (Storage full or off: the page opens at its top, as before.)
+  }
+});
+// The page for `teamId` just opened: as it was before the reload, if it was this one.
+function placedFor(view) {
+  if (placed?.team !== view.id) return;
+  const { open, planOpen, notesOpen, alsoOpen, path } = placed;
+  placed = null;
+  Object.assign(view, { open: open || "", planOpen, notesOpen, alsoOpen, restore: path });
+}
+
 export function renderTeam() {
   const view = page;
   if (!view?.data) return;
+  keepingPlace(() => drawTeam(view));
+  // Opened again by a reload: what was read where it was.
+  if (view.restore) {
+    const path = view.restore;
+    delete view.restore;
+    putBack(path, true);
+  }
+}
+function drawTeam(view) {
   // The question the owner is answering in the brief (words in its box, or its focus) stays the
   // brief's while it is asked, whatever else comes to need them meanwhile.
   const held = document.querySelector("#tp-brief [data-keep]");
@@ -892,12 +1023,13 @@ function detail(model, part) {
   const [how] = ts.tellHow(model.team, model.st, part);
   return el("div", { class: "tp-detail", "data-part": part.id }, body, el("div", { class: "links" }, el("button", { type: "button", class: "link", text: "Open its chat", onclick: () => openChat(part) }), how ? el("button", { type: "button", class: "link", text: part.finished ? `Follow up on ${part.name}…` : `Tell ${part.name}…`, onclick: () => tellOnly(part.id) }) : null));
 }
-// An open part's timeline drawn again in place, as it is now (only when it reads otherwise).
+// An open part's timeline drawn again in place, as it is now (only when it reads otherwise),
+// what is read on the page where it was.
 function redrawDetail(model, part) {
   const old = document.querySelector(`#timeline .tp-detail[data-part="${CSS.escape(part.id)}"]`);
   if (!old) return;
   const fresh = detail(model, part);
-  if (fresh.textContent !== old.textContent) old.replaceWith(fresh);
+  if (fresh.textContent !== old.textContent) keepingPlace(() => old.replaceWith(fresh));
 }
 // Each minute: the parts' times, the open timeline, the brief's wait and the bar's, in place.
 function ticked(model, now = Date.now()) {
