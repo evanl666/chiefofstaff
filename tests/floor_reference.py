@@ -59,6 +59,7 @@ from chiefofstaff.policy import (
     REWRITE,
     SEARCHES,
     SEPARATORS,
+    SIGN_IN_FILES,
     TEXT_ONLY,
     TEXT_SINKS,
     TOKEN_VARIABLE,
@@ -80,6 +81,7 @@ from chiefofstaff.policy import (
     code_of,
     command_name,
     credential_place,
+    env_run,
     flag_on,
     floor_git,
     floor_unread,
@@ -88,6 +90,7 @@ from chiefofstaff.policy import (
     gh_inside,
     gh_path,
     git_code_words,
+    git_subcommand,
     heredocs,
     holds_one,
     leading_options,
@@ -613,6 +616,11 @@ def credential_files(command: str) -> bool:
                     hosts = matches_one(("hosts.yml", "hosts.yaml"), last)
                     if hosts and len(parts) > 1 and matches_one(("gh",), parts[-2]):
                         return True
+                    if len(parts) > 1 and any(  # (RC4-3, as the policy reads it now.)
+                        matches_one((name,), last) and matches_one((folder,), parts[-2])
+                        for folder, name in SIGN_IN_FILES
+                    ):
+                        return True
     return False
 
 
@@ -632,11 +640,13 @@ def credential_paths(
     for words, rest in commands:
         if any(TRACE_UNREDACTED.match(word) for word in words):
             return GIT_TRACE_SHOWN
-        if words and program_of(words[0]) == "env" and not rest:
+        if not rest and env_run(words):  # (RC4-3, as the policy reads it now.)
             return ENV_PRINTED
         if not rest:
             continue
         name, given = program_of(rest[0]), list(rest[1:])
+        if name == "builtin" and given[:1] in (["cd"], ["pushd"], ["popd"]):
+            name, given = given[0], given[1:]
         if prints_environment(name, given):
             return ENV_PRINTED
         if name in {"cd", "pushd"}:
@@ -684,6 +694,11 @@ def reads_whole(name: str, given: list[str], xargs: bool) -> bool:
         return not (modes & {"x", "t"} or {"--extract", "--list", "--get"} & set(options))
     if name == "cp":
         return bool(letters & {"r", "R", "a"}) or bool({"--recursive", "--archive"} & set(options))
+    if name == "pax":  # (RC4-3, as the policy reads it now.)
+        return "w" in letters
+    if name == "git":
+        command = git_subcommand(given)
+        return command[:1] == ["grep"] and "--no-index" in command
     return name == "scp" and "r" in letters
 
 

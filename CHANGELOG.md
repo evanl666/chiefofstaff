@@ -153,13 +153,17 @@
   worker's card tells it with its next message, without reopening it. The known ways of printing
   your credentials are refused, with no card: `gh auth token`, gh's git credential helper (`gh
   auth git-credential get` printed your token after one click in this release's first candidates),
-  `git credential`, `gh config get oauth_token`, the keychain's items of your sign-ins, the files
-  that keep them (`.git-credentials`, `.netrc`, gh's `hosts.yml`, Codex's and Claude Code's)
-  however a line reaches them (`cd` and a relative name, braces, `find -exec`, `grep -r` or an
-  archive of a folder that holds one), the environment (`env`, `printenv`, `$GH_TOKEN`), and git's
-  trace with what it hides shown. It's a check on a worker's commands, not a wall: a worker runs
-  as your account and can read what you can. With *Ask before changing things*, more waits for
-  you, on the same card.
+  `git credential`, `gh config get oauth_token`, the keychain's items of your sign-ins (or one
+  named by its account alone), the files that keep them (`.git-credentials`, `.netrc`, gh's
+  `hosts.yml`, Codex's and Claude Code's) where a line names them (by a redirection, in an option
+  such as curl's `@file`, in braces or a pattern, by a relative name after a `cd` there) or reads
+  whole a folder that holds one (`grep -r`, `git grep --no-index`, `find -exec`, an archive), the
+  environment (`env`, `printenv`, behind `nice` or `sudo` too; `$GH_TOKEN`), and git's trace with
+  its redaction set to anything but on. It's a check on the text of a worker's commands, not a
+  wall: a worker runs as your account and can read what you can, and a path the line makes as it
+  runs, a `cd` it can't follow, or a program that finds the file itself isn't caught (the
+  reference lists the known gaps). With *Ask before changing things*, more waits for you, on the
+  same card.
 - **A worker merges the PRs it opened.** A worker's `gh pr merge` of a PR it had just opened was
   refused, and when it asked you in chat, your answer couldn't let it through; it then pointed you
   to a Ready to merge card that wasn't there. Now a worker merges a PR its own task opened (by

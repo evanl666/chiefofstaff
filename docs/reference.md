@@ -2027,24 +2027,34 @@ half an hour. This tier is:
   protection and rulesets, webhooks, deploy keys, SSH and GPG keys, gh's own sign-in and settings,
   extensions and aliases; any other write gh or its API can make that isn't listed above.
 
-**Never, with no card:** the known ways of printing or handing on your credentials: `gh auth
-token` (but as below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git
-credential helper (`gh auth git-credential`, whatever it is asked), `git credential` and git's
-credential helpers run themselves, the keychain's items of your sign-ins (GitHub's, Claude
-Code's, Codex's, Copilot's), and the files that keep credentials as text (`.git-credentials`,
-`.netrc`, gh's `hosts.yml` and its folder, Codex's `auth.json`, Claude Code's sign-in file),
-whatever reads them and however the line reaches them: by a `cd` and a relative name, with
-braces (`hosts.{yml,yaml}`), or reading whole a folder that holds one, up to your home folder
-(`grep -r`, `rg`, `find … -exec` or `| xargs`, an archive, a recursive copy). So is printing the
-environment (`env` or `printenv` alone, `printenv` of a token's name, `export -p`, `set`) or a
-token in it (`$GH_TOKEN`, `$GITHUB_TOKEN`), and git's trace with its redaction off
-(`GIT_TRACE_REDACT=0`). Such a part in a line makes the whole line never run, with no card. A
-token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a
-check on the worker's commands, not a wall: a worker runs as your account and can read what you
-can, so a way to print a credential the check doesn't know runs. For your other GitHub account,
-a worker's gh gets that account's token the way Chief of Staff tells it (`GH_TOKEN=$(gh auth
-token --user <account>) gh …`), for gh's own commands only, and for git only in a repository the
-same line clones.
+**Never, with no card:** the known ways of printing or handing on your credentials: `gh auth token`
+(but as below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git credential
+helper (`gh auth git-credential`, whatever it is asked), `git credential` and git's credential
+helpers run themselves, the keychain's password of an item of your sign-ins (GitHub's, Claude
+Code's, Codex's, Copilot's) or of one it names by no service or label (`security
+find-generic-password -a <login> -w`), and the files that keep credentials as text
+(`.git-credentials`, `.netrc`, gh's `hosts.yml` and its folder, Codex's `auth.json`, Claude Code's
+sign-in file). Those files are caught as the line names them: a word that names one, with its folder
+for gh's, Codex's and Claude Code's, whatever it is given to (`cat`, a redirection such as `cat <
+~/.codex/auth.json`, an option such as curl's `-F f=@$HOME/…`, a script's text), braces and patterns
+written out (`hosts.{yml,yaml}`, `~/.config/gh/*`); a path from your home folder (`~`, `$HOME`,
+`${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and a relative name; a folder that holds one, up
+to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find … -exec` or `find`
+piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).
+So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup`, `sudo`, `timeout`
+and the like too, `printenv` of a token's name, `export -p`, `set`) or a token in it (`$GH_TOKEN`,
+`$GITHUB_TOKEN`), and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
+`on`. Such a part in a line makes the whole line never run, with no card. A token can't be taken
+back once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
+worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
+print a credential the check doesn't know runs. Known gaps: a path the line makes as it runs (a
+variable, a substitution, a link it makes, `CDPATH`), a relative name after a `cd` it can't follow
+or that climbs from the worker's own folder (`cd ../../..`), a relative name read by a redirection
+after a `cd`, a tool that reads a folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell
+loop over what `find` prints), and a program or script that finds the file itself. For your other
+GitHub account, a worker's gh gets that account's token the way Chief of Staff tells it
+(`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
+a repository the same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a merge that doesn't name its PR, a command name the shell makes as it runs,
