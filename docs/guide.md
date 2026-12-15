@@ -272,11 +272,12 @@ conversation](reference.md#the-thread-is-your-conversation).
 
 ### GitHub reviews
 
-Turn on Settings → Connections → *GitHub reviews* and list repositories (`owner/name`): each
-review requested of you starts a worker that drafts the review. Or just ask: "review
-checkout-service PR #1529". A draft has a verdict (approve, request changes or comment) and
-comments on lines of the diff. It is published only when you approve it, and only if the PR
-hasn't changed since. More: [Reference → GitHub reviews](reference.md#github-reviews).
+List repositories under Settings → General → *Pull requests* → *Review others' PRs in*: each
+review requested of you there (or, with *Every new PR*, each new PR) gets a worker that drafts the
+review, one worker per PR. Or just ask: "review checkout-service PR #1529". A draft has a verdict
+(approve, request changes or comment) and comments on lines of the diff. It is published only when
+you approve it (or by itself with *Automatic*, never an approval), and only if the PR hasn't
+changed since. More: [Reference → GitHub reviews](reference.md#github-reviews).
 
 <a id="prepared-for-you-keeping-your-prs-moving"></a>
 
@@ -295,9 +296,12 @@ to main, and it never merges. Fixes need Copilot for now.
   AI.
 - **PRs you reviewed**: when new commits come, *Prepared for you* on Home says how many of your
   comments are addressed, with *Draft follow-up*.
-- **Also review others' PRs in**: list repositories (`owner/name` or a link), and new or updated
-  PRs there by others get a review drafted, waiting for your OK (*Confirm first*) or posted
-  (*Automatic*). It never approves or merges on its own: an approval always waits for you.
+- **Review others' PRs in**: one list of repositories (`owner/name` or a link), then *When your
+  review is requested* (the default) or *Every new PR* (new and updated PRs by others there, and
+  any you're asked to review): each gets a review drafted by one worker per PR, waiting for your OK
+  (*Confirm first*) or posted (*Automatic*). It never approves or merges on its own: an approval
+  always waits for you. (Before 0.1.74, review requests were Connections → *GitHub reviews*: moved
+  here by itself.)
 
 What it spends is capped (100 credits a day) and shown in *Usage*. More: [Reference → Pull
 requests](reference.md#pull-requests-keeping-your-prs-moving).
@@ -492,7 +496,7 @@ Settings (the gear at the bottom of the sidebar) has four pages.
 | --- | --- |
 | **General** | *Code folder*; *Workers at once*; *Workers*: *Act on their own* or *Ask before changing things*, with the *Sandbox* under *Advanced* (see [Safety](#safety-and-privacy)); *On its own*: *Pull requests*; *Autopilot*; *Daily summary*; desktop notifications. Under *More*: when finished workers close, *Overdue after*, where your other sessions stand, update notices, other project folders, where task folders go |
 | **Agents & models** | Each agent's status, sign-in, plan meter and *Use*; *Who does the work*; what happens when an agent can't run, and how close to a plan's limit new work moves on |
-| **Connections** | *Slack*, *GitHub reviews*, *Watches*, *When you're away*, *Skills, plugins and MCP servers* (plugins are Copilot's), *Send to Chief from the command line*, and *Pause watching* to stop all of them at once |
+| **Connections** | *Slack*, *Watches*, *When you're away*, *Skills, plugins and MCP servers* (plugins are Copilot's), *Send to Chief from the command line*, and *Pause watching* to stop all of them at once |
 | **You** | *Learn from what I write*, *Learn now*, checks from mistakes; what was learned (writing styles, habits, checks, your profile); *Shared links* |
 
 **Usage** (the chart icon) shows each agent's plan now, then for a range Copilot's credits, other

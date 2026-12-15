@@ -38,7 +38,8 @@ except where a section says otherwise.
   conversation](#the-thread-is-your-conversation), [watch only these
   channels](#watch-only-these-channels)
 - [GitHub reviews](#github-reviews) · [Pull requests: keeping your PRs
-  moving](#pull-requests-keeping-your-prs-moving)
+  moving](#pull-requests-keeping-your-prs-moving): [reviews of others'
+  PRs](#review-others-prs-in)
 - [Watches: what to look out for](#watches-what-to-look-out-for) · [When you are
   away](#when-you-are-away)
 - [Send to Chief](#send-to-chief): [from a hotkey](#from-a-hotkey)
@@ -1487,9 +1488,9 @@ mismatches are not guessed. A recovered link is for the task's receipts, not aut
 
 ## GitHub reviews
 
-Enable *Watch review requests* (Settings → Connections → *GitHub reviews*) and list repositories
-(`owner/name`). Chief of Staff checks `gh search prs --review-requested=@me` with your signed-in
-`gh`, and the Router starts a worker per request. Or just ask: "review checkout-service PR
+List repositories under Settings → General → *Pull requests* → [*Review others' PRs
+in*](#review-others-prs-in), with *When your review is requested* or *Every new PR*: a worker
+drafts your review of each PR there (one worker per PR). Or just ask: "review checkout-service PR
 #1529". A worker drafts reviews on a PR its task names (URL, or repository and number), one it
 opened, follows or was given, or one GitHub asks you to review.
 
@@ -1532,9 +1533,9 @@ PR*. Analyses and research need no branch at all.
 ## Pull requests: keeping your PRs moving
 
 On by default: Settings → General → *Pull requests*. Its line says what it does; while it is on,
-two choices sit under it: *Changes and replies on your PRs* and *Also review others' PRs in*, each
-*Confirm first* (the default) or *Automatic*. Turned off, nothing of it runs or shows, and what it
-had ready is withdrawn.
+two choices sit under it: *Changes and replies on your PRs* and *Review others' PRs in*, each
+*Confirm first* (the default) or *Automatic*. Turned off, nothing of it runs or shows (reviews of
+PRs where your review is requested included), and what it had ready is withdrawn.
 
 Coming from 0.1.64, where it was *Keep my PRs moving* and off unless you turned it on: never used,
 it is on now; turned off after use, it stays off. If it was on, it stays on, at *Confirm first*
@@ -1543,7 +1544,7 @@ turned part of it off (your own PRs, your workers' PRs, or a kind of fix), it is
 Router's chat says so.
 
 **Your PRs.** It looks after the PRs your workers opened and your own open PRs in the repositories
-you work in (your projects', and those in Connections → *GitHub reviews*). When CI fails or a
+you work in (your projects', and those in *Review others' PRs in*). When CI fails or a
 reviewer leaves comments, the PR's worker fixes it in a restricted turn (below), the fix is checked,
 and its replies are drafted. What goes out on the PR (the fix, edits of the PR, the replies) is one
 batch, as *Changes and replies on your PRs* says:
@@ -1594,17 +1595,47 @@ follow-up* has a worker check each comment against the new commits and draft you
 review; *Dismiss* hides the line until the next commits. The follow-up is posted as you chose for
 reviews (below).
 
-**Also review others' PRs in.** List repositories, one per line (`owner/name` or its GitHub link).
-Each PR someone else opens there after you add it, and each one that gets new commits (at most
-once a day each), gets a worker that drafts your review: line comments on the diff and a verdict.
-Drafts and dependency bots' PRs are left out, and at most ten reviews start a day.
+<a id="review-others-prs-in"></a>
 
-- *Confirm first* (the default): the review waits on its card for your OK.
-- *Automatic*: it is posted as you (one that reads like an assistant, holds a secret or names a
-  file on this computer waits all the same).
+**Review others' PRs in.** One list of repositories, one per line (`owner/name` or its GitHub
+link; at most 40), then which PRs there:
+
+- *When your review is requested* (the default): each PR there that asks for your review (`gh
+  search prs --review-requested=@me`, every two minutes, as each owner's account) gets a worker
+  that drafts your review: line comments on the diff and a verdict.
+- *Every new PR*: those, and each PR someone else opens there after you add it, and each one
+  that gets new commits (at most once a day each).
+
+Then *Confirm first* (the default: the review waits on its card for your OK) or *Automatic* (it
+is posted as you; one that reads like an assistant, holds a secret or names a file on this
+computer waits all the same). Drafts, dependency bots' PRs and your own are left out. At most ten
+reviews of new PRs start a day; one where your review is requested isn't held back by that, only
+by the day's credits (below). Under the list, Settings says what keeps reviews from being looked
+for (*GitHub isn't signed in here…*, a repository none of your accounts can read, a search that
+failed) and how many wait for room.
+
+**One PR, one worker.** Each PR gets one worker, however it comes: a review request, a new PR, a
+review you asked the Router for (in chat, in Slack, with `chiefofstaff send --url`). New commits
+or a new request later, and *Draft follow-up*, are new tasks for that worker once it is free, never
+a second worker; the Router is told which worker has it. A request at a new commit is reviewed at
+once; the same commit, not again.
 
 It never approves or merges on its own: a review comments or requests changes, and an approval
 always waits for your OK.
+
+Coming from 0.1.73, where review requests came from Settings → Connections → *GitHub reviews*
+(through the Router, a worker each) and *Also review others' PRs in* reviewed every new PR: both
+lists become this one, never reviewing more than before nor posting more by itself, and the
+Router's chat says once what changed. The same repositories in both: *Every new PR*, as you had
+it. Only *GitHub reviews*, or lists that differ: *When your review is requested*, at *Confirm
+first* (requested reviews always waited for your OK). *GitHub reviews* listed with its watch off:
+not carried over (the Router's chat names them). With *Pull requests* off, requested reviews
+don't run until you turn it on. Settings are saved so that 0.1.73 still reads them as it
+understood them (*When your review is requested* as its GitHub reviews, its first ten
+repositories; *Every new PR* as its own list), so a downgrade never reviews a PR twice. The API
+keeps `github_enabled` and `github_repos` in what it returns, as 0.1.73 would read them; a page or
+script that changes them is refused (*GitHub reviews moved to Settings → General → Pull
+requests…*): set `pr_review_repos` and `pr_review_scope` (`requested` or `every`) instead.
 
 **Credits.** What it starts on its own (fix attempts nobody clicked, reviews of others' PRs, your
 PRs it takes on) spends at most 100 credits a day; each attempt stops at 25, and a PR gets at most
@@ -1723,7 +1754,7 @@ does.
 Under the list, *Ready-made watches* offers the ones you don't have yet; a first run's Home offers
 two, *Unreviewed agent work* and *Standup*, and *Replies you owe* once Slack is connected. One
 click adds one with the words,
-hours or time below, and a repository it knows from your work (GitHub reviews' list, then the PRs
+hours or time below, and a repository it knows from your work (the review list, then the PRs
 your workers made or followed); with none known, it selects *owner/name* for you to fill in before
 *Save*. Each row then says in one line when it runs and what it does, with its last run, *Run
 now* (or *Check now*) and its switch; *Details* holds what it checks, does and needs, its time or

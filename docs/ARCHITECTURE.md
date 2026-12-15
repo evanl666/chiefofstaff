@@ -169,8 +169,9 @@ by themselves: a fix only once its frozen runs show it works test by test (`inte
   reaction hands a message over; `conversations.py` makes that thread the owner's conversation
   with Chief of Staff (ack, questions settled through each card's own path, the outcome), read
   every 12 seconds while active.
-- **GitHub** (`sources/github.py`): `gh` reads review requests and every PR a task follows (CI,
-  reviews, merge state). News goes straight to the worker that made or follows the PR
+- **GitHub** (`sources/github.py`): `gh` reads every PR a task follows (CI, reviews, merge state),
+  and the review requests in the repositories chosen for reviews, for `prwork.py` (one worker per
+  PR, never through the Router). News goes straight to the worker that made or follows the PR
   (`subscriptions`), not to the Router.
 - **Watches** (`connector.py`): *Watch for you*, a sandboxed helper, runs the owner's watches on
   a schedule with its agent's own tools and hands findings to the Router as untrusted events. It
