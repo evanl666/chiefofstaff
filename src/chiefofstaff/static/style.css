@@ -1796,10 +1796,12 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
    to it, newest first, when it started), its links. */
 .tp-detail { position: relative; z-index: 3; margin: -2px 0 6px 58px; padding: 8px 12px 10px; border-left: 2px solid var(--line); font-size: var(--small); color: var(--soft); }
 .tp-detail p { margin: 0; }
-.tp-detail ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
-.tp-detail li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+/* Its times in one column, on one line each: as wide as the widest (another day's has its date). */
+.tp-detail ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 4px 8px; }
+.tp-detail li { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 8px; }
+@supports (grid-template-columns: subgrid) { .tp-detail li { grid-template-columns: subgrid; } }
 .tp-detail li > span { overflow-wrap: anywhere; }
-.tp-detail li time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tp-detail li time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tp-detail li b { font-weight: 600; color: var(--text); }
 .tp-detail li.now > span { color: var(--text); }
 .tp-detail li.now .since, .tp-detail li.start > span { color: var(--muted); }

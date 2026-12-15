@@ -237,6 +237,9 @@
   opens the same team, and a new tab opens there too, as it does a chat. A team that is gone, or
   whose page can't be read as it opens, opens Home with a short note saying so; a page that
   can't be read a moment while you have it open stays as it is.
+- **A team part's timeline keeps its times on one line.** A time from another day (*Dec 13,
+  9:00 PM*) took two lines of the timeline's narrow time column; the column now fits it, with
+  every line's words starting at the same place.
 
 ## 0.1.72 (2026-12-12)
 

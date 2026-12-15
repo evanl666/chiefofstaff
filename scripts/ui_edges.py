@@ -6890,7 +6890,8 @@ async def main():
                           round_team_page_answers, round_team_part_timeline,
                           round_team_page_keeps_what_you_type,
                           round_team_part_status_line,
-                          round_team_page_reload):  # fmt: skip
+                          round_team_page_reload,
+                          round_team_timeline_other_day):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -26760,6 +26761,50 @@ async def round_team_page_reload(runtime, browser, failures: list[str]):
     await page.unroute(page_api, refused)
     await context.close()
     log("Team page: a reload opens it again; gone or not read, Home with a word why")
+
+
+# Each line of an open part's timeline: how many lines its time takes, where its words begin.
+TIMELINE_LINES = """(items) => items.map((li) => {
+  const time = li.querySelector(":scope > time");
+  const range = document.createRange();
+  range.selectNodeContents(time);
+  return { time: time.textContent, lines: time.textContent ? range.getClientRects().length : 0,
+           words: Math.round(li.querySelector(":scope > span").getBoundingClientRect().left) };
+})"""
+
+
+async def round_team_timeline_other_day(runtime, browser, failures: list[str]):
+    """A part's timeline keeps each time on one line, one from another day too (its date with it,
+    *Dec 13, 9:00 PM*: in 0.1.73's candidate it took two lines of its 64 px column), its words
+    beginning at one place on every line, at 800 and 1440 px."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    task = found["pdf_task"]
+    await call_tool(runtime, "report", found["pdf"], status="progress", summary="Layout drafted.")
+    yesterday = (datetime.now(UTC) - timedelta(days=1, minutes=5)).isoformat()
+    runtime.store.execute("UPDATE runs SET started_at=? WHERE task_id=?", (yesterday, task))
+    runtime.teams_lite.memo = None
+    runtime.publish_state()
+    for width in (1440, 800):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 1000}, reduced_motion="reduce"
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        await (await team_row(page, found["team"])).click()
+        await page.locator(f'#timeline .tp-part[data-part="{task}"] .tp-head').click()
+        detail = page.locator(f'#timeline .tp-detail[data-part="{task}"]')
+        await expect(detail.locator("li.start time")).to_contain_text(",", timeout=10000)
+        lines = await detail.locator("li").evaluate_all(TIMELINE_LINES)
+        assert len(lines) >= 2 and all(line["lines"] <= 1 for line in lines), (width, lines)
+        assert len({line["words"] for line in lines}) == 1, (width, lines)
+        await detail.screenshot(path=SHOTS / f"team-timeline-other-day-{width}-light.png")
+        await context.close()
+    log("Team page: a part's timeline keeps another day's time on one line, its words aligned")
 
 
 if __name__ == "__main__":
