@@ -1166,6 +1166,11 @@ FEATURES["proactive"] = Feature(
         ),
         Allow("reviews of others' PRs: Confirm first", setting="pr_reviews", value="confirm"),
         Allow("no repository whose PRs it reviews", setting="pr_review_repos", value=[]),
+        Allow(
+            "which PRs it reviews: When your review is requested (0.1.74)",
+            setting="pr_review_scope",
+            value="requested",
+        ),
         Allow("its upgrade's mark, once at start", data=r"\.db\.kv\.pullrequests:upgraded$"),
         Allow(
             "its line in Settings → General (Pull requests, what it does)",
@@ -1179,7 +1184,7 @@ FEATURES["proactive"] = Feature(
         ),
         Allow(
             "its choices' fields in Settings → General",
-            data=r"^page\.settings\.fields\.(?:pr_changes|pr_reviews|pr_review_repos)$",
+            data=r"^page\.settings\.fields\.(?:pr_changes|pr_reviews|pr_review_repos|pr_review_scope)$",
         ),
     ],
     allow_on=[
@@ -1195,7 +1200,7 @@ FEATURES["proactive"] = Feature(
         ),
         Allow(
             "its choices' fields in Settings → General",
-            data=r"^page\.settings\.fields\.(?:pr_changes|pr_reviews|pr_review_repos)$",
+            data=r"^page\.settings\.fields\.(?:pr_changes|pr_reviews|pr_review_repos|pr_review_scope)$",
         ),
         Allow("its part of the state", data=r"\./api/state\.shepherd$"),
         Allow("its tables", data=rf"\.db\.{SHEPHERD_TABLES}$"),
@@ -1205,8 +1210,8 @@ FEATURES["proactive"] = Feature(
         ),
         Allow("the day its old plans were last pruned", data=r"\.db\.kv\.proactive:pruned$"),
         Allow(
-            "its scans' marks (the PRs the owner reviewed: none here)",
-            data=r"\.db\.kv\.(?:prwork:read|prfollow:rows)$",
+            "its scans' marks (the PRs the owner reviewed, review requests: none here)",
+            data=r"\.db\.kv\.(?:prwork:read|prwork:requests|prfollow:rows)$",
         ),
         Allow(
             "its look for the PRs the owner reviewed asks gh who is signed in (no one here)",

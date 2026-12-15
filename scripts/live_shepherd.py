@@ -2227,7 +2227,11 @@ async def sy13_downgrade(ctx: Ctx):
 
 
 async def sz1_hand(ctx: Ctx):
-    await ctx.turn_on(proactive_my_prs=True, github_repos=[ctx.repo.name.lower()])
+    # The repository among those whose PRs it reviews (GitHub reviews' list before 0.1.74): in
+    # discovery's scope, as the owner's other PRs there are.
+    await ctx.turn_on(
+        proactive_my_prs=True, pr_review_repos=[ctx.repo.name.lower()], pr_review_scope="requested"
+    )
     ctx.repo.branch("sz1", {"app/timeouts.py": BROKEN}, "Hand-written")
     number = ctx.repo.open_pr("sz1", "Hand-written PR")
     head = ctx.repo.pr(number)["head"]["sha"]
