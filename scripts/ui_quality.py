@@ -57,8 +57,9 @@ ASK = (
     "Fix the flaky login test in acme-api, then add rate limiting to login attempts. "
     "Also compare a few feature-flag services for us."
 )
-# Settings → Connections' rows (settings-v2.md §5), each opening its details.
-CONNECTIONS = ("slack", "github", "watches", "away", "tools", "send")
+# Settings → Connections' rows (settings-v2.md §5), each opening its details. (GitHub reviews is
+# Pull requests' review list in General since 0.1.74.)
+CONNECTIONS = ("slack", "watches", "away", "tools", "send")
 FIX, COMPARE, LIMIT = (
     "Fix the flaky login test",
     "Compare feature-flag services",
@@ -2394,8 +2395,8 @@ async def shepherd_views(runtime, browser, quality: Quality):
 # Home as the views before leave it (KNOWN_HOME_FINDINGS), with a shared card's PR chip from the
 # share views (SHARED_PR_CHIP): neither is Autopilot's.
 async def paused_views(runtime, browser, quality: Quality):
-    """Settings → Connections with Pause watching saved (bug bash SET-07): Slack, GitHub, the
-    watches and away notices say Paused, no Scan now; 390, 800 and 1440 px, light and dark
+    """Settings → Connections with Pause watching saved (bug bash SET-07): Slack, the watches
+    and away notices say Paused, no Scan now; 390, 800 and 1440 px, light and dark
     (browser-shots/paused/). The server's state as the page reads it, patched: nothing runs."""
     from chiefofstaff.models import Watch
     from chiefofstaff.store import now
@@ -2404,11 +2405,9 @@ async def paused_views(runtime, browser, quality: Quality):
     folder.mkdir(exist_ok=True)
     at = now()
     patch = {
-        "settings": {"paused": True, "slack_enabled": True, "github_enabled": True,
-                     "github_repos": ["acme/app"], "away_notify": True,
+        "settings": {"paused": True, "slack_enabled": True, "away_notify": True,
                      "watches": [Watch(what="Mail from Acme legal").model_dump()]},
         "slack": {"connected": True, "token_saved": True, "error": "", "last_checked": at},
-        "github": {"connected": True, "error": "", "last_checked": at},
         "connector": {"scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
                       "connection_needed": None, "scanning": False},
     }  # fmt: skip

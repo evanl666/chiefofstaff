@@ -190,11 +190,17 @@
                     <select id="pr-changes" name="pr_changes" aria-describedby="pr-changes-help"><option value="confirm">Confirm first</option><option value="automatic">Automatic</option></select>
                     <small class="help" id="pr-changes-help"></small>
                   </div>
-                  <div class="prs-choice">
-                    <label class="name" for="pr-review-repos">Also review others' PRs in</label>
-                    <select id="pr-reviews" name="pr_reviews" aria-label="Reviews of others' PRs" aria-describedby="pr-reviews-help"><option value="confirm">Confirm first</option><option value="automatic">Automatic</option></select>
-                    <textarea id="pr-review-repos" name="pr_review_repos" rows="2" placeholder="owner/name or its GitHub link, one per line" aria-describedby="pr-reviews-help"></textarea>
+                  <!-- Reviews of others' PRs (prwork.py): one list (Connections → GitHub reviews before
+                       0.1.74), which PRs there, and whether reviews post. -->
+                  <div class="prs-choice prs-reviews">
+                    <label class="name" for="pr-review-repos">Review others' PRs in</label>
+                    <textarea id="pr-review-repos" name="pr_review_repos" rows="2" placeholder="owner/name or its GitHub link, one per line" aria-describedby="pr-reviews-help pr-reviews-state"></textarea>
+                    <div class="prs-modes">
+                      <select id="pr-review-scope" name="pr_review_scope" aria-label="Which PRs to review" aria-describedby="pr-reviews-help"><option value="requested">When your review is requested</option><option value="every">Every new PR</option></select>
+                      <select id="pr-reviews" name="pr_reviews" aria-label="Reviews of others' PRs" aria-describedby="pr-reviews-help"><option value="confirm">Confirm first</option><option value="automatic">Automatic</option></select>
+                    </div>
                     <small class="help" id="pr-reviews-help"></small>
+                    <small class="help warn" id="pr-reviews-state" hidden></small>
                   </div>
                 </div>
                 <div class="line-row check-line" id="autopilot-line">
@@ -269,7 +275,6 @@
               <div class="page-head"><h3>Connections</h3><p>What Chief of Staff watches for you, and the tools your workers get.</p></div>
               <div class="box" role="list" aria-label="Connections">
                 <div class="conn" role="listitem" data-conn="slack"><button type="button" class="conn-open"><span class="words"><span class="name">Slack</span><span class="state" id="slack-summary"></span></span></button><span class="go"><button type="button" class="secondary conn-act" hidden></button><span class="chev" aria-hidden="true">›</span></span></div>
-                <div class="conn" role="listitem" data-conn="github"><button type="button" class="conn-open"><span class="words"><span class="name">GitHub reviews</span><span class="state" id="github-summary"></span></span></button><span class="go"><button type="button" class="secondary conn-act" hidden></button><span class="chev" aria-hidden="true">›</span></span></div>
                 <div class="conn" role="listitem" data-conn="watches"><button type="button" class="conn-open"><span class="words"><span class="name">Watches</span><span class="state" id="watches-summary"></span></span></button><span class="go"><button type="button" class="secondary conn-act" hidden></button><span class="chev" aria-hidden="true">›</span></span></div>
                 <div class="conn" role="listitem" data-conn="away"><button type="button" class="conn-open"><span class="words"><span class="name">When you're away</span><span class="state" id="away-summary"></span></span></button><span class="go"><button type="button" class="secondary conn-act" hidden></button><span class="chev" aria-hidden="true">›</span></span></div>
                 <div class="conn" role="listitem" data-conn="tools"><button type="button" class="conn-open"><span class="words"><span class="name">Skills, plugins and MCP servers</span><span class="state" id="abilities-summary"></span></span></button><span class="go"><button type="button" class="secondary conn-act" hidden></button><span class="chev" aria-hidden="true">›</span></span></div>
@@ -325,19 +330,6 @@
                   </label>
                 </details>
                 <div><button id="slack-activity" type="button" class="link quiet" hidden>View activity</button></div>
-              </div>
-            </section>
-
-            <section class="conn-detail" id="conn-github" data-conn-detail="github" aria-labelledby="conn-github-title" hidden>
-              <button type="button" class="back-link" data-back>‹ Connections</button>
-              <div class="detail-head"><h3 id="conn-github-title" tabindex="-1">GitHub reviews</h3><span class="state" data-conn-state="github"></span></div>
-              <div class="conn-fields">
-                <label class="check"><input name="github_enabled" type="checkbox" /> Watch review requests</label>
-                <label>
-                  <span>Repositories</span>
-                  <textarea name="github_repos" rows="2" placeholder="owner/name — one per line"></textarea>
-                </label>
-                <small id="github-status"></small>
               </div>
             </section>
 

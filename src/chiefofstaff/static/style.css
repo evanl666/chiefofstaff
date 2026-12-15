@@ -1115,9 +1115,13 @@ label.hours input { width: 118px; }
 #settings-pane .prs-choices { gap: 16px; }
 .prs-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; }
 .prs-choice > .name { font-weight: 500; }
-.prs-choice > textarea, .prs-choice > .help { grid-column: 1 / -1; }
+.prs-choice > textarea, .prs-choice > .help, .prs-choice > .prs-modes { grid-column: 1 / -1; }
+/* Reviews of others' PRs: which PRs, then whether they post, side by side under the list. */
+.prs-choice > .prs-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.prs-choice > .prs-modes select { width: auto; max-width: 100%; }
 .prs-choice > textarea { margin-top: 4px; }
 .prs-choice > .help { color: var(--muted); font-size: var(--small); line-height: 1.5; }
+.prs-choice > .help.warn { color: var(--amber); }
 .learn-line .learn-run { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 #settings-pane details.section .count { margin-left: 6px; color: var(--muted); font-weight: 400; font-size: var(--small); }
 #settings-pane details.section > summary small.preview { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

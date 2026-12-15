@@ -27,9 +27,11 @@ const PLACES = {
   connections: { tab: "connections" },
   you: { tab: "you" },
 };
-const CONNECTIONS = ["slack", "github", "watches", "away", "tools", "send"];
+const CONNECTIONS = ["slack", "watches", "away", "tools", "send"];
 export function settingsPlace(name = "") {
   const [head, row] = String(name || "").split("/");
+  // GitHub reviews (a connection before 0.1.74) is Pull requests' review list now.
+  if (head === "connections" && row === "github") return PLACES.proactive;
   if (head === "connections" && CONNECTIONS.includes(row)) return { tab: "connections", connection: row };
   return PLACES[head] || { tab: "general" };
 }
@@ -731,6 +733,7 @@ export function fillSettings() {
   form.proactive.checked = Boolean(settings.proactive);
   form.pr_changes.value = settings.pr_changes === "automatic" ? "automatic" : "confirm";
   form.pr_reviews.value = settings.pr_reviews === "automatic" ? "automatic" : "confirm";
+  form.pr_review_scope.value = settings.pr_review_scope === "every" ? "every" : "requested";
   form.pr_review_repos.value = (settings.pr_review_repos || []).join("\n");
   showPrsLine();
   // Every Options and More folded again, as each opening starts; Advanced too, unless the
@@ -757,8 +760,6 @@ export function fillSettings() {
   showSlackThreads();
   form.slack_header.value = settings.slack_header || "auto";
   showSlackChannels();
-  form.github_enabled.checked = settings.github_enabled;
-  form.github_repos.value = settings.github_repos.join("\n");
   // Agents & models: Copilot's row (its workers' model, effort and limit, its command), each
   // other agent's, and Chief of Staff's own sessions.
   renderAgentsPage();
@@ -795,8 +796,6 @@ export function fillSettings() {
   renderSendLine();
   renderConnections();
   showSlackToken();
-  const github = state.snapshot.github;
-  $("#github-status").textContent = github.error || (github.connected ? `Watching${github.last_checked ? `, checked ${since(github.last_checked)}` : ""}.` : "");
   $("#data-directory").textContent = state.snapshot.data_directory;
   $("#settings-error").hidden = true;
 }
@@ -1327,16 +1326,6 @@ export function connectionStatus(key, snap, { written, unsaved: drafts = false }
     if (slack.connected) return { text: `Watching${slack.last_checked ? ` · checked ${since(slack.last_checked)}` : ""}`, tone: "ok" };
     return { text: "On" };
   }
-  if (key === "github") {
-    const github = snap.github || {};
-    const repos = (settings.github_repos || []).length;
-    const listed = repos ? `${repos} ${repos === 1 ? "repository" : "repositories"}` : "";
-    if (!settings.github_enabled) return { text: ["Off", listed ? `${listed} listed` : ""].filter(Boolean).join(" · ") };
-    if (github.error) return { text: `Problem: ${github.error}`, tone: "bad" };
-    if (paused) return { text: ["Paused", listed].filter(Boolean).join(" · ") };
-    if (github.connected) return { text: `Watching ${listed || "no repositories"}${github.last_checked ? ` · checked ${since(github.last_checked)}` : ""}`, tone: "ok" };
-    return { text: ["On", listed].filter(Boolean).join(" · ") };
-  }
   if (key === "watches") {
     const watches = written || settings.watches || [];
     if (!watches.length) return { text: "None" };
@@ -1404,7 +1393,7 @@ function unsaved(key, written) {
 function savedNow(selector) {
   for (const input of document.querySelectorAll(selector)) delete input.dataset.dirty;
 }
-const CONNECTION_NAMES = { slack: "Slack", github: "GitHub reviews", watches: "Watches", away: "When you're away", tools: "Skills, plugins and MCP servers", send: "Send to Chief from the command line" };
+const CONNECTION_NAMES = { slack: "Slack", watches: "Watches", away: "When you're away", tools: "Skills, plugins and MCP servers", send: "Send to Chief from the command line" };
 export function renderConnectionList() {
   const snap = state.snapshot;
   if (!snap || !$("#conn-list")) return;
@@ -1690,8 +1679,6 @@ export function settingsBody() {
     slack_threads: form.slack_threads.checked,
     slack_header: form.slack_header.value || "auto",
     slack_channels: form.slack_channels.disabled ? settings.slack_channels || [] : form.slack_channels.value.split(/[\s,]+/).filter(Boolean),
-    github_enabled: form.github_enabled.checked,
-    github_repos: lines(form.github_repos.value),
     copilot_command: named("copilot_command") ? named("copilot_command").value.trim() : settings.copilot_command,
     model: kept("model", settings.model),
     role_models: Object.fromEntries(ROLES.map((role) => [role, kept(`model_${role}`, settings.role_models[role] || "")]).filter(([, value]) => value)),
@@ -1943,7 +1930,7 @@ function generalWords() {
 
 // Pull requests (shepherd.py): its switch, its line, and while it is on its two choices: how
 // changes and replies on the owner's PRs go out (one decision for each PR's batch), and others'
-// PRs to review (where, and whether reviews post).
+// PRs to review (one list: where, which PRs there, and whether reviews post).
 // Off, the choices fold away, what was written in them kept.
 function showPrsLine() {
   const form = $("#settings-form");
@@ -1952,6 +1939,12 @@ function showPrsLine() {
   const steps = on ? state.snapshot.shepherd?.steps_here || "" : "";
   $("#proactive-steps").textContent = steps;
   $("#proactive-steps").hidden = !steps;
+  // Why reviews can't be looked for (in amber), or how many wait for room.
+  const reviews = on ? state.snapshot.shepherd?.reviews || {} : {};
+  const said = reviews.problem || reviews.state || "";
+  $("#pr-reviews-state").textContent = said;
+  $("#pr-reviews-state").classList.toggle("warn", Boolean(reviews.problem));
+  $("#pr-reviews-state").hidden = !said;
   generalWords();
 }
 // What it does, in its line; what each choice means, under it, as the draft has them.
@@ -1961,8 +1954,23 @@ function prsWords() {
   // under it says why they can't be, as for any other reason.)
   const copilot = agentsOn().includes("copilot") ? "" : " Needs Copilot, which is off.";
   $("#pr-changes-help").textContent = form.pr_changes.value === "automatic" ? "Sent for you: a fix once its tests show it works, then its replies." : "Each fix waits with its replies for your OK: one OK sends them.";
-  $("#pr-reviews-help").textContent = `${form.pr_reviews.value === "automatic" ? "Posted for you." : "Each waits for your OK."} It never approves or merges on its own.`;
-  return `Fixes failing CI and review comments on your PRs. Never pushes to main; never merges.${copilot}`;
+  $("#pr-reviews-help").textContent = reviewsWords(form);
+  const repos = lines(form.pr_review_repos.value);
+  const where = repos.length === 1 ? repos[0] : `${repos.length} repositories`;
+  const reviews = !repos.length ? "" : form.pr_review_scope.value === "every" ? `, and reviews others' new PRs in ${where}` : `, and drafts the reviews you're asked for in ${where}`;
+  return `Fixes failing CI and review comments on your PRs${reviews}. Never pushes to main; never merges.${copilot}`;
+}
+// What the review choices mean, as the draft has them.
+export function reviewsWords(form) {
+  if (!lines(form.pr_review_repos.value).length) return "List repositories to have PRs there reviewed for you.";
+  const automatic = form.pr_reviews.value === "automatic";
+  const never = "It never approves or merges on its own.";
+  if (form.pr_review_scope.value === "every") {
+    const each = "Each new PR there gets a review drafted, and so does any you're asked to review; again after new commits, once a day.";
+    return `${each} ${automatic ? "Posted for you." : "Each waits for your OK."} ${never}`;
+  }
+  const asked = automatic ? "When someone asks for your review there, a worker drafts it and posts it for you." : "When someone asks for your review there, a worker drafts it. It waits for your OK.";
+  return `${asked} ${never}`;
 }
 // Autopilot (autopilot.md §8): its line says what it does, and while it is ticked its Options
 // hold its credits a day, where it acts, and its record. Made the first time it is ticked (from
@@ -2030,7 +2038,7 @@ function prFields() {
   const form = $("#settings-form");
   // Off, its choices stay as saved.
   if (!form.proactive.checked) return {};
-  return { pr_changes: form.pr_changes.value, pr_reviews: form.pr_reviews.value, pr_review_repos: lines(form.pr_review_repos.value) };
+  return { pr_changes: form.pr_changes.value, pr_reviews: form.pr_reviews.value, pr_review_scope: form.pr_review_scope.value, pr_review_repos: lines(form.pr_review_repos.value) };
 }
 
 // You: each list folded with its count (Habits always there, to add one); the profile with its

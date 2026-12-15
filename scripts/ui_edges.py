@@ -73,8 +73,9 @@ SETTINGS_FIELDS |= {
     "send_to_chief", "update_notice", "slack_delegate_reply",
 }  # fmt: skip
 # (With Copilot alone, as here: other agents' fields are made only where one is installed or on.)
-# Pull requests: its switch, publication choices and optional repositories in General.
-SETTINGS_FIELDS |= {"proactive", "pr_changes", "pr_reviews", "pr_review_repos"}
+# Pull requests: its switch, publication choices and the repositories whose PRs it reviews (which
+# PRs there) in General: one list since 0.1.74, which took in Connections → GitHub reviews.
+SETTINGS_FIELDS |= {"proactive", "pr_changes", "pr_reviews", "pr_review_repos", "pr_review_scope"}
 # Autopilot: its line in General (its group's fields come only while it is ticked).
 SETTINGS_FIELDS |= {"autopilot"}
 # Slack thread conversations: their line, the header's menu, Watch only these channels.
@@ -82,6 +83,9 @@ SETTINGS_FIELDS |= {"slack_threads", "slack_header", "slack_channels"}
 # (Workers' one choice is worker_yolo: Act on their own, or Ask before changing things.)
 FORM_NAMES = SETTINGS_FIELDS - {
     "role_models", "role_efforts", "watches", "watch_hours", "worker_yolo", "model",
+    # GitHub reviews' fields, before 0.1.74: posted as they are (an earlier version reads them),
+    # no field of their own.
+    "github_enabled", "github_repos",
 } | {
     "workers_act", "slack_token", "profile", "setup_notes", "report_footer",
     *(f"{kind}_{role}" for kind in ("model", "effort")
@@ -17028,8 +17032,9 @@ async def round_stacked_merge(runtime, browser, failures: list[str]):
 
 async def round_shepherd(runtime, browser, failures: list[str]):
     """Pull requests (shepherd.py): on by default, one calm section in Settings → General (its
-    line, Changes and replies on your PRs, Also review others' PRs in and its choice; nothing
-    else; both at Confirm first),
+    line, Changes and replies on your PRs, Review others' PRs in with which PRs and its choice;
+    nothing else; both at Confirm first, When your review is requested), no GitHub reviews in
+    Connections,
     its choices saved and a wrong repository said at its field; Home's section with the PRs the
     owner reviewed (Draft follow-up, Dismiss) and three of theirs, All found with why not, Fix
     it; a worker PR's row: a fix that waits (Request changes… and back, Push), its line after,
@@ -17059,13 +17064,19 @@ async def round_shepherd(runtime, browser, failures: list[str]):
     await expect(page.locator("#proactive-help")).to_have_text(PRS_LINE)
     pane = page.locator("#prs-more")
     await expect(pane).to_be_visible()
-    await expect(pane.locator("select")).to_have_count(2)
+    await expect(pane.locator("select")).to_have_count(3)
     await expect(pane.locator("textarea")).to_have_count(1)
     await expect(pane.locator("input")).to_have_count(0)
     await expect(page.locator("#prs-options, #settings-tabs [data-tab=proactive]")).to_have_count(0)
-    changes, reviews = (
+    changes, reviews, which = (
         pane.locator("select[name=pr_changes]"),
         pane.locator("select[name=pr_reviews]"),
+        pane.locator("select[name=pr_review_scope]"),
+    )
+    await expect(pane.locator("label[for=pr-review-repos]")).to_have_text("Review others' PRs in")
+    await expect(which).to_have_value("requested")
+    await expect(which.locator("option")).to_have_text(
+        ["When your review is requested", "Every new PR"]
     )
     await expect(pane.locator("label[for=pr-changes]")).to_have_text(
         "Changes and replies on your PRs"
@@ -17077,8 +17088,9 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         "Each fix waits with its replies for your OK: one OK sends them."
     )
     await expect(page.locator("#pr-reviews-help")).to_have_text(
-        "Each waits for your OK. It never approves or merges on its own."
+        "List repositories to have PRs there reviewed for you."
     )
+    await expect(page.locator("#pr-reviews-state")).to_be_hidden()
     # Unticked, its choices fold away; ticked again, they are as they were.
     await line.locator("input").uncheck()
     await expect(pane).to_be_hidden()
@@ -17090,10 +17102,21 @@ async def round_shepherd(runtime, browser, failures: list[str]):
     await expect(page.locator("#pr-changes-help")).to_have_text(
         "Sent for you: a fix once its tests show it works, then its replies."
     )
-    await expect(page.locator("#pr-reviews-help")).to_have_text(
-        "Posted for you. It never approves or merges on its own."
-    )
     repos = pane.locator("textarea[name=pr_review_repos]")
+    await repos.fill("acme/web")
+    await expect(page.locator("#pr-reviews-help")).to_have_text(
+        "When someone asks for your review there, a worker drafts it and posts it for you. It "
+        "never approves or merges on its own."
+    )
+    await expect(page.locator("#proactive-help")).to_have_text(
+        "Fixes failing CI and review comments on your PRs, and drafts the reviews you're asked "
+        "for in acme/web. Never pushes to main; never merges."
+    )
+    await which.select_option("every")
+    await expect(page.locator("#pr-reviews-help")).to_have_text(
+        "Each new PR there gets a review drafted, and so does any you're asked to review; again "
+        "after new commits, once a day. Posted for you. It never approves or merges on its own."
+    )
     await repos.fill("https://github.com/Acme/Web\nnot a repository")
     await page.locator("#settings-form footer button[type=submit]").click()
     await expect(page.locator("#settings-error")).to_contain_text("not a repository")
@@ -17105,18 +17128,34 @@ async def round_shepherd(runtime, browser, failures: list[str]):
     )
     settings = runtime.store.settings()
     assert (settings.pr_changes, settings.pr_reviews) == ("automatic", "automatic"), settings
+    assert settings.pr_review_scope == "every", settings
     await expect(page.locator("#settings-dialog")).not_to_be_visible()
     await page.locator("#settings-button").click()
     await page.locator("#settings-tabs [data-tab=general]").click()
     await expect(repos).to_have_value("acme/web\nacme/billing")
     await expect(changes).to_have_value("automatic")
+    await expect(which).to_have_value("every")
+    # GitHub reviews is no connection now (0.1.74): its old link opens the review list.
+    await page.locator("#settings-tabs [data-tab=connections]").click()
+    await expect(page.locator("#conn-list .conn")).to_have_count(5)
+    await expect(page.locator("[data-conn=github], [data-conn-detail=github]")).to_have_count(0)
+    await expect(page.locator("[name=github_enabled], [name=github_repos]")).to_have_count(0)
+    await page.locator("#settings-cancel").click()
+    await page.evaluate(
+        "async () => (await import('/static/settings.js')).openSettings('connections/github')"
+    )
+    await expect(page.locator("#settings-tabs [data-tab=general]")).to_have_attribute(
+        "aria-selected", "true"
+    )
+    await expect(page.locator("#proactive-line")).to_be_in_viewport()
     await page.locator("#settings-cancel").click()
     back = runtime.store.settings().model_copy(
-        update={"pr_changes": "confirm", "pr_reviews": "confirm", "pr_review_repos": []}
-    )
+        update={"pr_changes": "confirm", "pr_reviews": "confirm", "pr_review_repos": [],
+                "pr_review_scope": "requested"}
+    )  # fmt: skip
     runtime.store.save_settings(back)
     await context.close()
-    log("Pull requests: on, one line and its two choices; saved; a wrong repository said")
+    log("Pull requests: on, one line, its choices and one review list; saved; no GitHub reviews")
 
     root = Path(tempfile.mkdtemp(prefix="cos-ui-shepherd-", dir=runtime.store.directory.parent))
     seeded = await seed_page(runtime, root)
@@ -21471,10 +21510,8 @@ async def round_paused_rows(runtime, browser, failures: list[str]):
     at = now()
     watch = Watch(what="Fresh: mail from Acme legal").model_dump()
     on = {
-        "settings": {"slack_enabled": True, "github_enabled": True, "github_repos": ["acme/app"],
-                     "away_notify": True, "watches": [watch]},
+        "settings": {"slack_enabled": True, "away_notify": True, "watches": [watch]},
         "slack": {"connected": True, "token_saved": True, "error": "", "last_checked": at},
-        "github": {"connected": True, "error": "", "last_checked": at},
         "connector": {
             "scanned_at": at, "last": {"found": 0}, "waiting": {}, "failed": None,
             "connection_needed": None, "scanning": False,
@@ -21482,9 +21519,9 @@ async def round_paused_rows(runtime, browser, failures: list[str]):
         },
     }  # fmt: skip
     for paused, words in (
-        (False, ["Watching · checked just now", "Watching 1 repository · checked just now",
-                 "1 on · scanned just now · 0 found", "On · Slack DM to you"]),
-        (True, ["Paused", "Paused · 1 repository", "1 on · paused", "Paused"]),
+        (False, ["Watching · checked just now", "1 on · scanned just now · 0 found",
+                 "On · Slack DM to you"]),
+        (True, ["Paused", "1 on · paused", "Paused"]),
     ):  # fmt: skip
         context = await browser.new_context(viewport={"width": 1280, "height": 900})
         page = await context.new_page()
@@ -21496,13 +21533,13 @@ async def round_paused_rows(runtime, browser, failures: list[str]):
         await expect(page.locator("#application")).to_be_visible()
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=connections]").click()
-        for key, said in zip(("slack", "github", "watches", "away"), words, strict=True):
+        for key, said in zip(("slack", "watches", "away"), words, strict=True):
             await expect(page.locator(f".conn[data-conn={key}] .state")).to_have_text(said)
         scan = page.locator(".conn[data-conn=watches] .conn-act")
         await (expect(scan).to_be_hidden() if paused else expect(scan).to_have_text("Scan now"))
         assert not errors, errors
         await context.close()
-    log("SET-07: Pause watching saved, Connections says Paused (Slack, GitHub, Watches, away)")
+    log("SET-07: Pause watching saved, Connections says Paused (Slack, Watches, away)")
 
 
 async def round_back_past_gone(runtime, browser, failures: list[str]):

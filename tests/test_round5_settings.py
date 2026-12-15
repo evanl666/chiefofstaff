@@ -292,8 +292,10 @@ def test_settings_opens_each_name_old_or_new_where_it_is_now():
         "you": {"tab": "you"},
         **{
             f"connections/{row}": {"tab": "connections", "connection": row}
-            for row in ("slack", "github", "watches", "away", "tools", "send")
+            for row in ("slack", "watches", "away", "tools", "send")
         },
+        # GitHub reviews (a connection before 0.1.74) is Pull requests' review list now.
+        "connections/github": {"tab": "general", "unfold": "prs"},
         "connections/nope": {"tab": "connections"},
         "abilities": {"tab": "general"},
         "": {"tab": "general"},
@@ -306,10 +308,9 @@ def test_each_connection_says_where_it_stands_in_one_line_with_one_action_at_mos
     found = run_ui(
         """
         const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
-        const base = { settings: { slack_enabled: false, github_enabled: false, github_repos: [],
-          watches: [], away_notify: false, mcp_servers: {}, mcp_servers_off: {}, plugins: [],
-          send_to_chief: false }, slack: {}, github: {}, connector: {}, abilities: { skills: [],
-          plugins: {} } };
+        const base = { settings: { slack_enabled: false, watches: [], away_notify: false,
+          mcp_servers: {}, mcp_servers_off: {}, plugins: [], send_to_chief: false }, slack: {},
+          connector: {}, abilities: { skills: [], plugins: {} } };
         const at = (key, change = {}, settingsChange = {}, extra = {}) => settings.connectionStatus(
           key, { ...base, ...change, settings: { ...base.settings, ...settingsChange } }, extra);
         const watches = [{ what: "a", how: "", enabled: true }, { what: "b", how: "", enabled: false }];
@@ -319,9 +320,7 @@ def test_each_connection_says_where_it_stands_in_one_line_with_one_action_at_mos
           slackEnv: at("slack", { slack: { token_source: "env", connected: true } }, { slack_enabled: true }),
           slackOn: at("slack", { slack: { token_saved: true, connected: true, last_checked: ago(120) } }, { slack_enabled: true }),
           slackBad: at("slack", { slack: { token_saved: true, error: "invalid_auth" } }, { slack_enabled: true }),
-          githubOff: at("github", {}, { github_repos: ["acme/api", "acme/web"] }),
-          githubOn: at("github", { github: { connected: true } }, { github_enabled: true, github_repos: ["acme/api"] }),
-          githubBad: at("github", { github: { error: "gh: not signed in" } }, { github_enabled: true }),
+          github: at("github"),
           watchesNone: at("watches"),
           watches: at("watches", { connector: { scanned_at: ago(180), last: { found: 1 } } }, { watches }),
           watchesDraft: at("watches", {}, {}, { written: watches, unsaved: true }),
@@ -348,9 +347,7 @@ def test_each_connection_says_where_it_stands_in_one_line_with_one_action_at_mos
         "slackEnv": ("Watching", "ok", ""),
         "slackOn": ("Watching · checked 2m ago", "ok", ""),
         "slackBad": ("Problem: invalid_auth", "bad", ""),
-        "githubOff": ("Off · 2 repositories listed", "", ""),
-        "githubOn": ("Watching 1 repository", "ok", ""),
-        "githubBad": ("Problem: gh: not signed in", "bad", ""),
+        "github": ("", "", ""),  # No such connection: reviews are in General (0.1.74).
         "watchesNone": ("None", "", ""),
         "watches": ("1 on · scanned 3m ago · 1 found", "ok", "Scan now"),
         "watchesDraft": ("1 on", "", "Scan now"),
@@ -368,6 +365,37 @@ def test_each_connection_says_where_it_stands_in_one_line_with_one_action_at_mos
         "sendOn": ("On", "ok", ""),
         "sendBad": ("Problem: socket in use", "bad", ""),
     }
+
+
+def test_the_review_choices_say_what_they_do_as_chosen():
+    """Settings → General → Pull requests: one list of repositories, which PRs there, and
+    whether reviews post; its help says it as the draft has it."""
+    said = run_ui(
+        """
+        const form = (repos, scope, mode) => ({ pr_review_repos: { value: repos },
+          pr_review_scope: { value: scope }, pr_reviews: { value: mode } });
+        return [
+          settings.reviewsWords(form("", "requested", "confirm")),
+          settings.reviewsWords(form("acme/web", "requested", "confirm")),
+          settings.reviewsWords(form("acme/web\\nacme/api", "requested", "automatic")),
+          settings.reviewsWords(form("acme/web", "every", "confirm")),
+          settings.reviewsWords(form("acme/web", "every", "automatic")),
+        ];
+        """
+    )
+    never = "It never approves or merges on its own."
+    every = (
+        "Each new PR there gets a review drafted, and so does any you're asked to review; again "
+        "after new commits, once a day."
+    )
+    assert said == [
+        "List repositories to have PRs there reviewed for you.",
+        f"When someone asks for your review there, a worker drafts it. It waits for your OK. {never}",
+        "When someone asks for your review there, a worker drafts it and posts it for you. "
+        + never,
+        f"{every} Each waits for your OK. {never}",
+        f"{every} Posted for you. {never}",
+    ]
 
 
 def test_an_agents_meter_shows_its_most_used_window_amber_from_80_red_at_100():

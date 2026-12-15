@@ -1224,7 +1224,7 @@ export function welcomeCard() {
   const examples = [
     "Fix the flaky login test in the api repo and open a PR",
     "Research how other teams use feature flags and summarize the options",
-    "Watch for review requests on my repos and draft reviews for me",
+    "Review my teammate's PR and draft my comments",
   ];
   return el(
     "div",
