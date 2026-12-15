@@ -5068,13 +5068,18 @@ class CheckoutWrites:
         )
         self.found = ""
         self.links: dict[str, str] = {}  # Links the line makes (`ln -s`): where to, what.
+        self.real: dict[str, str] = {}  # Folders and files looked up on disk, once a reading.
 
     def inside(self, path: str, real: bool = False) -> bool:
         if any(path == place or path.startswith(place + "/") for place in self.places):
             return True
         if not real:
             return False
-        resolved = os.path.realpath(path)  # (A link into it: where the system writes.)
+        # (A link into it: where the system writes. Each path once: each command of a line asks
+        # of the folder it runs in, and a line of thousands of them, each a function's head or
+        # an alias's value, took a second on the app's loop, 0.1.73 Round 9.)
+        if (resolved := self.real.get(path)) is None:
+            resolved = self.real[path] = os.path.realpath(path)
         return any(resolved == place or resolved.startswith(place + "/") for place in self.places)
 
     def there(self, folder: str | None) -> bool:

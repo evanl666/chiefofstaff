@@ -964,9 +964,14 @@ LINE_SHAPES = {
     # (0.1.73 RC6, QA's RC6-4: gh's switches in a row, the rest of the word copied at each of
     # them: a review of 450,000 characters, 5.8 s on the real path.)
     "a cluster of gh's switches": lambda n: "gh pr review 7 -b x -" + repeated("cr", n - 21),
+    # (RC6-3's: each function's head and each alias's value a command of its own, each looked up
+    # on disk again where a checkout is read-only: 0.9 s on the real path at 200,000.)
+    "a run of functions defined": lambda n: repeated("function f { ls; }; ", n - 1) + "f",
+    "an alias of aliases": lambda n: "alias a='" + repeated("alias b=x; ", n - 10) + "'",
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
+OWN_FOLDER = str(Path(__file__).resolve().parent.parent / "src")
 POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]
 
 
@@ -993,8 +998,13 @@ LINE_SCANS = {
         )
     ),
     "the command's kind": receipts.kind,
-    # (A worker given the owner's checkout to read: what its line would write there.)
+    # (A worker given the owner's checkout to read: what its line would write there, run in the
+    # checkout, and from a folder of its own, where each folder a command runs in is looked up on
+    # disk to tell whether it's in the checkout: 0.1.73 Round 9.)
     "a read-only checkout's writes": anew(lambda line: policy.checkout_write(line, KEPT, (KEPT,))),
+    "a read-only checkout's writes, from a folder of its own": anew(
+        lambda line: policy.checkout_write(line, OWN_FOLDER, (KEPT,))
+    ),
 }
 # Plain words as a read reads them: credential_files reads only a line that may name such a file
 # (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them).
