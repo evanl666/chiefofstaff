@@ -2138,9 +2138,10 @@ rest of this tier.
 
 **Its own branches** it pushes to as it likes: the `chief/…` ones, one it made itself in its own
 folder and pushed, or one the same line makes (`gh repo clone … && cd repo && git checkout -b x &&
-git push -u origin x`); never one it only checked out, made from the remote's branch of that
-name, or that you made. The same tiers hold on Codex (whose ChatGPT apps are off for that reason)
-and Claude Code.
+git push -u origin x`); never one it only checked out, made from the remote's branch of that name,
+or that you made; and in the repositories its folder's remotes point to (or one its tasks created):
+one the line points elsewhere, or a URL, is judged where it goes. The same tiers hold on Codex
+(whose ChatGPT apps are off for that reason) and Claude Code.
 
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
 card: any force push or push to the default branch, `sudo`, system-level destructive commands,
@@ -2652,11 +2653,14 @@ the model.
   GitHub's word that it was created while that create ran (`createdAt`, two minutes' skew either
   way) by an account gh is signed in with (kept: asked once; until then its default branch waits
   for your OK). On another host than github.com (`GH_HOST`, `gh api --hostname`) none is known.
-- **A repository is the worker's own** by that record, or, for one you made, by GitHub's word
-  that it has no branch but the worker's own when its push to main is checked (asked once a minute
-  at most; when GitHub can't say, the push waits for your OK). Which repository a push goes to is
-  read from the remote's URL in git's configuration (and a remote the same line adds), as git
-  rewrites it; one it can't tell waits for your OK.
+- **A repository is the worker's own** by that record, or, for one you made, by GitHub's word that
+  it has no branch but the worker's own when its push to main is checked (asked once a minute at
+  most; when GitHub can't say, the push waits for your OK). Which repository a push goes to is read
+  from the remote's URL in git's configuration, as git rewrites it, and as the same line points it
+  elsewhere first (`git remote add` or `set-url`, `git config` of a remote's URL or push URL in any
+  scope, a URL's rewrite, `-c`; a push to a URL by that URL); one it can't tell (a rewrite, a value
+  in a variable, a line that changes a remote and may work elsewhere) waits for your OK, a force
+  push of its own branch there too.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
   and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a

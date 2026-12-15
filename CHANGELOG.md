@@ -137,45 +137,44 @@
   Needs you until you switch its model, leave it out, or it answers. After two blocked Router
   replies in a row, updates wait ("Holding 4 updates until you switch model or write"); your own
   messages always go, and the held ones follow in order.
-- **Workers do GitHub work without asking; what still needs you is one click.** Workers were
-  refused ordinary GitHub work as you (merging a PR, re-running CI, an issue, a private repository
-  of their own, its `main`), and your yes in chat couldn't let them go on: a worker you told to
-  create a private repository and push was refused anyway, then pushed a branch of its own that
-  GitHub made the default, and asked you to fix that yourself. Now ordinary work runs at once: PRs
-  (open, edit, ready, close, reopen, labels, reviewers, updating a PR's branch, merging: below),
-  issues and labels, a private repository and anything of one its task created (its `main`, its
-  default branch; an empty one you made becomes its own with its first push), forks, CI, all of it
-  (a workflow's runs started, re-run, cancelled, watched, downloaded or deleted, a workflow turned
-  on or off, its caches listed or deleted; by `gh run`, `gh workflow`, `gh cache`, the REST API,
-  GraphQL or GitHub's MCP tools), releases in a private repository, and `gh api` writes of those
-  kinds; Actions' secrets, variables and permissions stay security settings. What still needs you
+- **Workers do GitHub work without asking; what still needs you is one click.** Workers were refused
+  ordinary GitHub work as you (merging a PR, re-running CI, an issue, a private repository of their
+  own, its `main`), and your yes in chat couldn't let them go on: a worker you told to create a
+  private repository and push was refused anyway, then pushed a branch of its own that GitHub made
+  the default, and asked you to fix that yourself. Now ordinary work runs at once: PRs (open, edit,
+  ready, close, reopen, labels, reviewers, updating a PR's branch, merging: below), issues and
+  labels, a private repository and anything of one its task created (its `main`, its default branch;
+  an empty one you made becomes its own with its first push), forks, CI, all of it (a workflow's
+  runs started, re-run, cancelled, watched, downloaded or deleted, a workflow turned on or off, its
+  caches listed or deleted; by `gh run`, `gh workflow`, `gh cache`, the REST API, GraphQL or
+  GitHub's MCP tools), releases in a private repository, and `gh api` writes of those kinds;
+  Actions' secrets, variables and permissions stay security settings. What still needs you
   (approving a PR, a comment, reply or review as you, pushing to `main` of another repository,
-  force-pushing or deleting someone else's branch, closing another's PR with its branch, deleting
-  a repository, release or label, going public, security settings) puts a card under *Needs you*
-  and in the worker's chat at once:
-  the exact command, never cut (first the part of it that needs your OK when that part is in a
-  longer line; long, folded with *Show all*; what draws nothing or turns text around shown as an
-  escape, such as `\u202E`), what it does, **Allow once** and **Don't allow**. A bare yes in its
-  chat counts too (the whole message 允许, 可以, 同意, 好的, 行, yes, ok, sure, go ahead, allow
-  it…; from Home's @worker too) while that is the only command waiting and the worker asks you
-  nothing; your answer to one of its questions, or more words than the yes ("ok, after lunch",
-  "yes if CI is green"), is no OK. With two waiting, nothing is allowed and the chat says so.
-  Allowed, that exact command runs once within half an hour, the card closes as allowed, the chat
-  says *You allowed once: …*, and the worker is told to run it now; *Don't allow* on a closed
-  worker's card tells it with its next message, without reopening it. The known ways of printing
-  your credentials are refused, with no card: `gh auth token`, gh's git credential helper (`gh
-  auth git-credential get` printed your token after one click in this release's first candidates),
-  `git credential`, `gh config get oauth_token`, the keychain's items of your sign-ins (or one
-  named by its account alone), the files that keep them (`.git-credentials`, `.netrc`, gh's
+  however the line routes it there (`git config` of a remote's URL or a URL's rewrite, `git remote`,
+  a URL given to push), force-pushing or deleting someone else's branch, closing another's PR with
+  its branch, deleting a repository, release or label, going public, security settings) puts a card
+  under *Needs you* and in the worker's chat at once: the exact command, never cut (first the part
+  of it that needs your OK when that part is in a longer line; long, folded with *Show all*; what
+  draws nothing or turns text around shown as an escape, such as `\u202E`), what it does, **Allow
+  once** and **Don't allow**. A bare yes in its chat counts too (the whole message 允许, 可以, 同意, 好的,
+  行, yes, ok, sure, go ahead, allow it…; from Home's @worker too) while that is the only command
+  waiting and the worker asks you nothing; your answer to one of its questions, or more words than
+  the yes ("ok, after lunch", "yes if CI is green"), is no OK. With two waiting, nothing is allowed
+  and the chat says so. Allowed, that exact command runs once within half an hour, the card closes
+  as allowed, the chat says *You allowed once: …*, and the worker is told to run it now; *Don't
+  allow* on a closed worker's card tells it with its next message, without reopening it. The known
+  ways of printing your credentials are refused, with no card: `gh auth token`, gh's git credential
+  helper (`gh auth git-credential get` printed your token after one click in this release's first
+  candidates), `git credential`, `gh config get oauth_token`, the keychain's items of your sign-ins
+  (or one named by its account alone), the files that keep them (`.git-credentials`, `.netrc`, gh's
   `hosts.yml`, Codex's and Claude Code's) where a line names them (by a redirection, in an option
   such as curl's `@file`, in braces or a pattern, by a relative name after a `cd` there) or reads
   whole a folder that holds one (`grep -r`, `git grep --no-index`, `find -exec`, an archive), the
   environment (`env`, `printenv`, behind `nice` or `sudo` too; `$GH_TOKEN`), and git's trace with
-  its redaction set to anything but on. It's a check on the text of a worker's commands, not a
-  wall: a worker runs as your account and can read what you can, and a path the line makes as it
-  runs, a `cd` it can't follow, or a program that finds the file itself isn't caught (the
-  reference lists the known gaps). With *Ask before changing things*, more waits for you, on the
-  same card.
+  its redaction set to anything but on. It's a check on the text of a worker's commands, not a wall:
+  a worker runs as your account and can read what you can, and a path the line makes as it runs, a
+  `cd` it can't follow, or a program that finds the file itself isn't caught (the reference lists
+  the known gaps). With *Ask before changing things*, more waits for you, on the same card.
 - **A worker merges PRs; approving one and speaking as you wait for your click.** A worker's `gh pr
   merge` of a PR it had just opened was refused, and when it asked you in chat, your answer couldn't
   let it through; it then pointed you to a Ready to merge card that wasn't there. Now a worker

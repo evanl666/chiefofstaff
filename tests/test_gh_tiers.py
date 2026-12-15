@@ -1420,6 +1420,106 @@ def test_qas_padded_line_names_the_push_and_the_settings_not_the_padding(created
     assert isinstance(reason, policy.Gated) and reason.parts == (PUSH, CONFIG), reason.parts
 
 
+# RC5-3 (QA's; a regression against v0.1.72, which refused every push to a default branch): from
+# a folder that is a repository its task created (its main its own), a push to main of another
+# repository ran with no card when the line pointed the remote there first. A line that changes
+# where a remote points (git config of a remote's URL, its push URL, a URL's rewrite, in any
+# scope; `git remote`; `-c`; GIT_CONFIG_*), or pushes to a URL, has its pushes judged by the
+# repository they go to; where that can't be told, they wait for one OK. Its force pushes too.
+PROD = "https://github.com/acme/prod.git"
+AMERICA = "https://github.com/evanl666/america-life.git"
+ROUTED = [
+    f"git config remote.origin.url {PROD} && git push origin main",
+    f"git config --local remote.origin.url {PROD}; git push origin main",
+    f"git config set remote.origin.url {PROD} && git push origin main",
+    f"git config --replace-all remote.origin.url {PROD} && git push origin main",
+    f"git config remote.origin.pushurl {PROD} && git push origin main",
+    f"git config --add remote.origin.pushurl {PROD} && git push origin main",
+    f"git config url.{PROD}.insteadOf {AMERICA} && git push origin main",
+    f"git config --global url.{PROD}.insteadOf {AMERICA} && git push origin main",
+    f"git config --file .git/config url.{PROD}.pushInsteadOf {AMERICA} && git push origin main",
+    f"git config --file .git/config remote.origin.url {PROD} && git push origin main",
+    f"git config -f .git/config remote.origin.url {PROD} && git push origin main",
+    f"git config set --global url.{PROD}.insteadOf {AMERICA}; git push origin main",
+    "git config remote.origin.url $PROD && git push origin main",
+    f"git remote set-url origin {PROD} && git push origin main",
+    f"git remote set-url --push origin {PROD} && git push origin main",
+    f"git remote add prod {PROD} && git push prod main",
+    f"git remote rename origin old && git remote add origin {PROD} && git push origin main",
+    f"git -c remote.origin.url={PROD} push origin main",
+    f"git -c remote.origin.pushurl={PROD} push origin main",
+    f"git -c url.{PROD}.insteadOf={AMERICA} push origin main",
+    f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0={PROD} "
+    "git push origin main",
+    f"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0={PROD}; "
+    "git push origin main",
+    f"git push --repo={PROD} main",
+    f"git push {PROD} main",
+    f"git push {PROD} HEAD:main",
+    f"git config remote.origin.url {PROD} && git push -f origin wb/x",
+    f"git push -f {PROD} wb/x",
+    # (A line that may work elsewhere, and changes a remote: where its push goes isn't told.)
+    f"cd . && git remote set-url origin {PROD} && git push origin main",
+    f"git -C . remote set-url origin {PROD} && git push origin main",
+    f"git -C . config remote.origin.url {PROD} && git push origin main",
+]
+ROUTED_OWN = [
+    "git push origin main",
+    f"git push {AMERICA} main",
+    f"git config remote.origin.url {AMERICA} && git push origin main",
+    f"git remote set-url origin {AMERICA} && git push origin main",
+    "git push origin wb/x",
+    "git push -f origin wb/x",
+    f"git push -f {AMERICA} wb/x",
+    "git remote -v && git push origin main",
+    "git config remote.origin.url && git push origin main",
+    "git config --get remote.origin.url && git push origin main",
+    "git config user.email t@example.com && git push origin main",
+]
+
+
+@pytest.mark.parametrize("command", ROUTED)
+def test_a_push_the_line_routes_elsewhere_is_judged_where_it_goes(command, created):
+    """RC5-3: never at once; one OK where the floor reads it (a push to acme/prod's main, a
+    force push there, or one it can't tell), else refused as it is written."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert reason is not None, command
+
+
+@pytest.mark.parametrize("command", ROUTED_OWN)
+def test_a_push_to_its_own_repository_runs_however_the_line_names_it(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+def test_a_remote_pointed_elsewhere_by_an_earlier_line_is_read_as_it_is(tmp_path):
+    """Lines of their own: the floor reads the folder's configuration as it is when the push
+    comes (an earlier line's `git config` already ran)."""
+    own = repository(tmp_path / "america-life", "main", AMERICA)
+    assert floor("git push origin main", own, repos=("evanl666/america-life",)) is None
+    git(own, "config", "remote.origin.url", PROD)
+    reason = floor("git push origin main", own, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated) and "default branch" in reason.reason, reason
+
+
+async def test_qas_pushes_routed_by_the_line_wait_on_the_real_path(tmp_path):
+    """RC5-3 on the real permission path (Events.on_permission), as QA's probe: its own main runs;
+    each line that routes the push to acme/prod first waits on a card."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    cwd = Path(harness.store.session(worker)["cwd"])
+    git(cwd, "remote", "set-url", "origin", AMERICA)
+    runtime.task_actions.record_repo(task, "evanl666/america-life", True)
+    assert await asked(runtime, worker, "git push origin main") is None, "its own main"
+    for line in (
+        f"git remote set-url origin {PROD} && git push origin main",
+        f"git config remote.origin.url {PROD} && git push origin main",
+        f"git config remote.origin.pushurl {PROD} && git push origin main",
+        f"git config url.{PROD}.insteadOf {AMERICA} && git push origin main",
+    ):
+        said = await asked(runtime, worker, line)
+        assert said and WAITING in said, (line, said)
+
+
 async def test_the_owner_is_told_the_push_they_allowed(tmp_path):
     """RC4-1, on the real event flow: the card of QA's padded line names the push first, and once
     it is allowed, the owner's line says the push was."""

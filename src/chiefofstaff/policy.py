@@ -9890,22 +9890,25 @@ def remotes_of(folder: str) -> "Remotes | None":
 
 def line_remotes(command: str) -> dict[str, tuple[str, str]]:
     """The remotes a line adds or points elsewhere in its own folder (`git remote add <name>
-    <url>`, `git remote set-url <name> <url>`, `gh repo create <owner/repo> --source . --remote
-    <name>`): by name, how ("add": only where there is none of that name yet; "set") and the URL
-    ("" for one changed in a way not read here). None read for a line that may work elsewhere
-    (`cd`, `-C`, `--git-dir`, GIT_DIR, another source folder): its pushes are judged as the
-    folder's configuration has them."""
-    if LINE_MOVES.search(command) or LINE_MOVES.search(squashed(command)):
-        return {}
+    <url>`, `git remote set-url [--push] <name> <url>`, `git config` of a remote's URL or push
+    URL in any scope, `gh repo create <owner/repo> --source . --remote <name>`): by name, how
+    ("add": only where there is none of that name yet; "url"; "pushurl"; "?": changed in a way
+    not read here, several URLs) and the URL ("" for none read). "*" for every remote: a URL's
+    rewrite (`insteadOf`, `pushInsteadOf`), a key the floor can't read, or any change of a
+    remote in a line that may work elsewhere (`cd`, `-C`, `--git-dir`, GIT_DIR): its pushes
+    can't be told where they go (0.1.73 RC5, QA's RC5-3: `git config remote.origin.url <other>
+    && git push origin main` was read as the folder's own). A line that may work elsewhere and
+    changes no remote: its pushes are judged as the folder's configuration has them."""
+    moves = LINE_MOVES.search(command) or LINE_MOVES.search(squashed(command))
     try:
         commands = line_commands(command)
     except TooComplexError:
-        return {}
+        return {"*": ("?", "")} if REMOTE_CHANGES.search(command) else {}
     added: dict[str, tuple[str, str]] = {}
 
     def put(name: str, how: str, url: str):
         known = added.get(name)
-        added[name] = (how, url) if known is None or known == (how, url) else ("set", "")
+        added[name] = (how, url) if known is None or known == (how, url) else ("?", "")
 
     for _, rest in commands:
         if not rest:
@@ -9913,13 +9916,18 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
         program = program_of(rest[0])
         if program == "git":
             given = git_subcommand(list(rest[1:]))
+            if given[:1] == ["config"]:
+                for name, how, url in config_repoints(given[1:]):
+                    put(name, how, url)
+                continue
             if given[:1] != ["remote"] or len(given) < 2:
                 continue
             named = option_free(given[2:], {"-t", "-m", "--track", "--master"})
             if given[1] in {"add", "set-url"} and len(named) >= 2 and "--delete" not in given:
-                put(named[0], "add" if given[1] == "add" else "set", named[1])
+                how = "add" if given[1] == "add" else "pushurl" if "--push" in given else "url"
+                put(named[0], "?" if "--add" in given[2:] else how, named[1])
             for name in named[:2] if given[1] not in {"add", "set-url"} else ():
-                put(name, "set", "")  # (Renamed, removed: not read here.)
+                put(name, "?", "")  # (Renamed, removed: not read here.)
         elif program == "gh":
             path, after = gh_path(list(rest[1:]))
             words = [*leading_options(list(rest[1 : len(rest) - len(after)])), *after]
@@ -9937,7 +9945,66 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
                 if source.rstrip("/") not in {".", "./"}:
                     repo = ""  # (Another folder's remote.)
                 put(remote or "origin", "add", f"https://github.com/{repo}.git" if repo else "")
+    if added and (moves or "*" in added):
+        return {"*": ("?", "")}  # (Where it changes them, and what for, isn't told here.)
     return added
+
+
+# git configuration that says where a push goes on GitHub (config_repoints): a remote's URL and
+# push URL; a URL's rewrite, which may route any remote elsewhere.
+REMOTE_URL_KEY = re.compile(r"remote\.(.+)\.(url|pushurl)", re.IGNORECASE | re.DOTALL)
+URL_REWRITE_KEY = re.compile(r"url\..+\.(?:insteadof|pushinsteadof)", re.IGNORECASE | re.DOTALL)
+# What may change a remote's URL, as a line too complex to read says it (line_remotes).
+REMOTE_CHANGES = re.compile(r"\bremote\b|insteadof|pushurl|\.url\b", re.IGNORECASE)
+
+
+def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
+    """What `git config <words>` changes of where pushes go on GitHub (line_remotes), in any
+    scope (`--global`, `--file …`) and either syntax (`git config set`): each remote whose URL or
+    push URL it sets, with how ("url", "pushurl"; "?" where it adds one, unsets or renames, sets
+    one of several, or by a value it can't read) and the URL; "*" for every remote (a URL's
+    rewrite, a section of them, an editor, a key it can't read). Reading changes nothing."""
+    positional, options, at = [], set(), 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word.startswith("-") and len(word) > 1:
+            name = word.partition("=")[0]
+            options.add(name)
+            at += name in CONFIG_VALUED and "=" not in word
+            continue
+        positional.append(word)
+    action = positional[0] if positional[:1] and positional[0] in CONFIG_ACTIONS else ""
+    positional = positional[1:] if action else positional
+    if action in {"list", "get"} or options & CONFIG_READS:
+        return []
+    if action == "edit" or options & {"-e", "--edit"}:
+        return [("*", "?", "")]
+    sections = action.endswith("-section") or bool(
+        options & {"--rename-section", "--remove-section"}
+    )
+    if not action and not options & CONFIG_CHANGES and len(positional) < 2:
+        return []  # (`git config NAME`: it reads it.)
+    unsets = action == "unset" or bool(options & {"--unset", "--unset-all"})
+    several = bool(options & {"--add", "--append", "--value"}) or len(positional) > 2
+    found: list[tuple[str, str, str]] = []
+    for key in positional[: 2 if sections else 1]:
+        if RUNTIME_MADE.search(key):
+            return [("*", "?", "")]
+        lower = key.lower()
+        if sections:
+            if lower in {"remote", "url"} or lower.startswith("url."):
+                found.append(("*", "?", ""))
+            elif lower.startswith("remote."):
+                found.append((key[7:], "?", ""))
+            continue
+        if URL_REWRITE_KEY.fullmatch(lower):
+            found.append(("*", "?", ""))
+        elif remote := REMOTE_URL_KEY.fullmatch(key):
+            value = "" if unsets else (positional[1] if len(positional) > 1 else "")
+            plain = bool(value) and not several and not RUNTIME_MADE.search(value)
+            found.append((remote[1], remote[2].lower() if plain else "?", value if plain else ""))
+    return found
 
 
 # What a worker's line made on GitHub, by Chief of Staff's record (0.1.73, RC1-1): the PR its task
@@ -10171,18 +10238,47 @@ def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
     if UNSETTLED.search(push.remote) or UNSETTLED.search(push.folder or "$"):
         return ""
     seen = remotes_of(push.folder)
-    if seen is None:
+    if seen is None or "*" in added:
         return ""
     names = {push.remote} if push.remote else seen.bare()
     repos = set()
     for name in names or {""}:
         how, url = added.get(name, ("", ""))
-        if how == "set" or (how == "add" and name not in seen.urls):
+        if how == "?" or (how == "url" and len(seen.urls.get(name, [])) > 1):
+            return ""  # (Changed in a way not read here; one of several, which git won't set.)
+        if how == "pushurl":
+            urls = [rewritten(url, seen.insteadof)] if url else []
+        elif (how == "url" and name not in seen.pushurls) or (
+            how == "add" and name not in seen.urls
+        ):
             urls = [rewritten(url, seen.pushinsteadof or seen.insteadof)] if url else []
-        else:
-            urls = seen.push_urls(name)  # (Added where one is already: git refuses the add.)
+        else:  # (A push URL goes before a URL; an add where one is already: git refuses it.)
+            urls = seen.push_urls(name)
         repos |= {remote_repo(url) for url in urls} or {""}
     return repos.pop() if len(repos) == 1 else ""
+
+
+def pushes_home(push: Push, added: dict[str, tuple[str, str]]) -> bool:
+    """Whether a push goes where the worker's own branches are: a remote the line leaves as its
+    folder's configuration has it (as before), or one the line points elsewhere, or a URL, whose
+    repository is one its folder's remotes point to, or one its tasks created (0.1.73 RC5-3: a
+    force push of its own branch, routed to another repository, is not its own)."""
+    remote = push.remote or ""
+    if "*" not in added and remote not in added and "/" not in remote and ":" not in remote:
+        return True
+    target = push_repo(push, added)
+    if not target:
+        return False
+    seen = remotes_of(push.folder)
+    home = {
+        remote_repo(url)
+        for urls in [
+            *(seen.urls.values() if seen else ()),
+            *(seen.pushurls.values() if seen else ()),
+        ]
+        for url in urls
+    }
+    return target in home or repo_is_own(target)
 
 
 def here_repo() -> str:
@@ -10341,8 +10437,11 @@ def forced_elsewhere(
     if not forced:
         return says(command) and not found
     checked = checked_branches(found)
+    added = line_remotes(command)
     for push in forced:
         if push.unknown or push.anonymous or push.branches is None:
+            return True
+        if not pushes_home(push, added):
             return True
         branches = set(push.branches)
         if push.bare_in is not None:
