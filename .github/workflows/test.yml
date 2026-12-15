@@ -184,8 +184,10 @@ jobs:
       - run: uv run --with playwright python scripts/demo_smoke.py
       - name: Offline exports, Home consent and legacy links (mock GitHub)
         run: uv run --extra dev --with playwright python scripts/live_share.py
+      - name: Build the public site for both browser checks
+        run: uv run --locked python scripts/build_site.py _site
       - name: The share links viewer (site/), as Pages would serve it
-        run: uv run --extra dev --with playwright python scripts/viewer_check.py
+        run: uv run --extra dev --with playwright python scripts/viewer_check.py --site _site
       - name: Product pages, with no JavaScript and at mobile sizes
         run: uv run --extra dev --with playwright python scripts/marketing_check.py --site _site
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
