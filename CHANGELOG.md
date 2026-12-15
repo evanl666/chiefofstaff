@@ -197,10 +197,12 @@
 - **A double-click decides one card.** Under *Needs you*, a card you decided left at once and the
   next one moved up under the pointer, so a double-click's second click decided that one too: an
   *Allow once* could allow a `gh repo delete` you never looked at (a question's answer did it in
-  0.1.72 too). Now a decided card keeps its place a moment, as tall, saying what came of it
-  (*Allowed once ✓*, *Not allowed*), before the list closes up; and for half a second after a
-  decision in the list, or after a card moved, a click from a mouse that hasn't moved does nothing
-  there. Enter and Space work as before, as does a click once the mouse has moved.
+  0.1.72 too), and a card that came in under a resting pointer took its click the same way (a
+  new command's *Allow once*, a note's *Got it*, a *Merge*). Now a decided card keeps its place a
+  moment, as tall, saying what came of it (*Allowed once ✓*, *Not allowed*), before the list
+  closes up; and for half a second after a card came, moved or changed under a mouse that hasn't
+  moved, a click from it does nothing there. Enter and Space work as before, as does a click once
+  the mouse has moved, on a card that stayed where it was, or on one you scrolled to.
 - **A worker's long command lines are read in time.** A command line of 200,000 to 500,000
   characters held the app up to six seconds as it was checked (a long run of `*` or `?`, in this
   release's first candidates; thousands of commands, each looked up on disk again, or a run of

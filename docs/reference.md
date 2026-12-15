@@ -941,8 +941,9 @@ browser, with nothing to install or sign in to.
 
 Sessions ask instead of guessing. Each ask is a card under *Needs you*, with a desktop
 notification. A card you decide keeps its place a moment, saying what came of it, before the list
-closes up; for half a second after a decision there, or after a card moved, a click of a mouse
-that hasn't moved lands on nothing, so a double-click decides one card (Enter and Space act at
+closes up; for half a second after a card came, moved or changed under a mouse that hasn't moved
+(not as you scroll), a click of it lands on nothing there, so a double-click decides one card and
+a card that just came in never takes a click meant for what was there (Enter and Space act at
 once).
 
 - **Decisions**: a choice that is yours (scope, a trade-off, a risky change such as a

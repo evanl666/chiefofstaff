@@ -6882,7 +6882,8 @@ async def main():
                           round_usage_calendar_days, round_credit_help_focus,
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
-                          round_needs_double_click, round_long_command_card,
+                          round_needs_double_click, round_needs_new_card_under_pointer,
+                          round_needs_hold_off_what_moved, round_long_command_card,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS,
                           round_report_open_waits,
@@ -21900,6 +21901,481 @@ async def round_needs_double_click(runtime, browser, failures: list[str]):
     log("Needs you: a double click decides one card, which stays a moment saying so; Enter too")
 
 
+# What is under a point of the page: the words of its control ("" for none), and whether it is
+# in what `selector` finds.
+UNDER_POINT = """([x, y, selector]) => {
+  const hit = document.elementFromPoint(x, y);
+  const control = hit?.closest("button, a, summary");
+  return [control?.textContent.trim() || "", Boolean(hit?.closest(selector))];
+}"""
+
+
+async def round_needs_new_card_under_pointer(runtime, browser, failures: list[str]):
+    """0.1.73 HC8-2: a card that newly came in under Needs you took the click of a mouse resting
+    where it was drawn: a result waited, a worker's command was gated, and its card, drawn above
+    the result, had its Allow once where the mouse rested (on Running's title): a click 150 ms
+    later allowed it, a command the owner never saw. A Router note's Got it and Your OK's Merge
+    the same. Now a click of that mouse in the half second after does nothing there; one after
+    it, or once the mouse moved 10 px (back there, even), acts as before. A card drawn again with
+    the same id (a decision its worker asked again, its options now the other way round) holds
+    off the same way. Fails on a4f99970."""
+    store = runtime.store
+    router = store.get("router_id")
+    # (A turn of the Router's own, not its reply to the owner: its notes are shown.)
+    runtime.states[router].owner_reply = False
+    gated = await fresh_started(runtime, "Drop the old site")
+    merger = await fresh_started(runtime, "Ship the login fix")
+    asker = await fresh_started(runtime, "Old exports")
+    counter = await fresh_started(runtime, "Count the export rows")
+    result = runtime.tasks.current(counter)["id"]
+    await call_tool(runtime, "report", counter, task_id=result, status="done",
+                    summary="There are 512 rows.")  # fmt: skip
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    posts: list[str] = []
+    page.on("request", lambda sent: posts.append(sent.url) if sent.method == "POST" else None)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    waiting = page.locator(f'#needs > .items > [data-key^="task:{result}:"]')
+    await expect(waiting).to_be_visible(timeout=10000)
+    numbered = itertools.count()
+
+    async def center(locator) -> list[float]:
+        box = await locator.bounding_box()
+        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+    def posted(path: str) -> bool:
+        return any(url.split("?")[0].endswith(path) for url in posts)
+
+    async def soon(check, seconds: float = 3) -> bool:
+        with contextlib.suppress(AssertionError):
+            await until(check, seconds)
+            return True
+        return False
+
+    async def command() -> tuple[str, str]:
+        line = f"gh repo delete acme/unseen-{next(numbered):02d} --yes"
+        request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+        refused = await runtime.events.on_permission(request, {"session_id": gated})
+        assert refused.kind == "reject", refused
+        [card] = [
+            draft["id"]
+            for draft in store.drafts("pending")
+            if draft["kind"] == "command" and draft["target"]["command"] == line
+        ]
+        return card, f'#needs .card.draft[data-id="{card}"]'
+
+    async def drop_command(card: str):
+        if store.draft(card)["status"] == "pending":
+            await runtime.drafts.resolve(card, DraftDecision(action="reject"))
+        await settle(runtime)
+
+    async def note() -> tuple[str, str]:
+        text = f"The nightly export to the archive failed again (run {next(numbered)}): look today."
+        said = await call_tool(runtime, "notify_owner", router, needs_action=True, text=text)
+        assert not said.text_result_for_llm.startswith("Not "), said.text_result_for_llm
+        [found] = [
+            message["id"]
+            for message in store.messages(router)
+            if message["kind"] == "update" and message["text"] == text
+        ]
+        return str(found), f'#needs > .items > [data-key="update:{found}"]'
+
+    async def seen(found: str):
+        if not store.get(f"updateseen:{found}"):
+            runtime.update_seen(int(found))
+
+    async def merge() -> tuple[str, str]:
+        number = 100 + next(numbered)
+        draft = store.create_draft(merger, "merge", {
+            "label": f"acme/app#{number}", "repo": "acme/app", "number": number,
+            "title": "Fix login", "url": f"https://github.com/acme/app/pull/{number}",
+            "head": "abc1234def", "review": "APPROVED",
+            "task_id": runtime.tasks.current(merger)["id"],
+        }, "Fix login")  # fmt: skip
+        runtime.bus.publish("draft", store.draft(draft["id"]))
+        return draft["id"], f'#needs .card.your-ok .ok-row[data-id="{draft["id"]}"]'
+
+    async def came(make, button: str, words: str, clear, went: str, moved: bool) -> list[bool]:
+        """Where `button` of a card `make()` brings lands is read on one such card, then it is
+        cleared (a click on its words first: Needs you keeps its own order, not one held for the
+        mouse over it); the mouse rests there as another comes in, drawn under it. Clicked 150 ms
+        after it was drawn, then 600 ms after; or (`moved`) once the mouse moved 10 px and back.
+        Whether each click reached it (a POST to `went`, its id in it)."""
+        await page.mouse.move(5, 5)
+        like, node = await make()
+        control = page.locator(node).get_by_role("button", name=button, exact=True)
+        await expect(control).to_be_visible(timeout=10000)
+        # (In sight, whatever earlier rounds left waiting above it.)
+        await control.scroll_into_view_if_needed()
+        spot = await center(control)
+        await page.locator(node).locator(words).first.click()
+        await clear(like)
+        await expect(page.locator(node)).to_have_count(0, timeout=10000)
+        await page.mouse.move(*spot)
+        rested = await page.evaluate(UNDER_POINT, [*spot, "#needs > .items"])
+        await page.wait_for_timeout(700)
+        card, node = await make()
+        # (Looked for each frame: clicked 150 ms after it was drawn, not after a poll saw it.)
+        await page.wait_for_function(
+            f"() => document.querySelector({json.dumps(node)})", polling="raf", timeout=10000
+        )
+        under = await page.evaluate(UNDER_POINT, [*spot, node])
+        assert under == [button, True], (button, rested, under)
+        took = []
+        if moved:
+            await page.wait_for_timeout(100)
+            await page.mouse.move(spot[0] + 10, spot[1])
+            await page.mouse.move(*spot)  # (Back where it was: still a mouse that moved.)
+            await page.mouse.click(*spot)
+            took.append(await soon(lambda: posted(went.format(card))))
+        else:
+            await page.wait_for_timeout(150)
+            await page.mouse.click(*spot)
+            await page.wait_for_timeout(400)
+            took.append(posted(went.format(card)))
+            await page.wait_for_timeout(200)
+            await page.mouse.click(*spot)
+            took.append(await soon(lambda: posted(went.format(card))))
+        await clear(card)
+        await expect(page.locator(node)).to_have_count(0, timeout=10000)
+        log(f"  {button}: under the resting mouse before {rested}; clicked: {took}")
+        return took
+
+    # The blocker first: Allow once on a command card drawn above the result that waits; then a
+    # Router note's Got it and Your OK's Merge, drawn above it too.
+    outcomes: dict[str, list[bool]] = {}
+    for kind in (
+        (command, "Allow once", "pre.command", drop_command, "/api/drafts/{}"),
+        (note, "Got it", ".said", seen, "/api/messages/{}/seen"),
+        (merge, "Merge", ".ok-text", drop_command, "/api/drafts/{}"),
+    ):
+        for moved in (False, True):
+            outcomes[f"{kind[1]}{' (moved)' if moved else ''}"] = await came(*kind, moved)
+    granted = [grant for grant in runtime.approvals.grants(gated) if grant["allowed"]]
+    # Drawn again with the same id: a decision asked again, its options the other way round.
+    question = "Archive the 2019 exports to cold storage, or delete them?"
+    why = "They take 40 GB and nobody has read them since 2021."
+    choices = [{"choice": "Archive them"}, {"choice": "Delete them"}]
+    await call_tool(runtime, "ask_decision", asker, question=question, why=why,
+                    options=choices, distinct=True)  # fmt: skip
+    [decision] = [
+        draft["id"]
+        for draft in store.drafts("pending")
+        if draft["kind"] == "decision" and draft["session_id"] == asker
+    ]
+    node = f'#needs .card.draft[data-id="{decision}"]'
+    first = page.locator(node).locator(".options button.option").first
+    await expect(first).to_contain_text("Archive them", timeout=10000)
+    await first.scroll_into_view_if_needed()
+    spot = await center(first)
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(700)
+    await call_tool(runtime, "ask_decision", asker, question=question, why=why,
+                    options=choices[::-1], same_as=decision)  # fmt: skip
+    await page.wait_for_function(
+        f"() => document.querySelector({json.dumps(node + ' .options .option .choice')})"
+        "?.textContent === 'Delete them'",
+        polling="raf",
+        timeout=10000,
+    )
+    under = await page.evaluate(UNDER_POINT, [*spot, node])
+    await page.wait_for_timeout(150)
+    await page.mouse.click(*spot)
+    await page.wait_for_timeout(400)
+    took = [posted(f"/api/drafts/{decision}")]
+    await page.wait_for_timeout(200)
+    await page.mouse.click(*spot)
+    took.append(await soon(lambda: store.draft(decision)["status"] == "answered"))
+    outcomes["a decision drawn again"] = took
+    answered = store.draft(decision)
+    if answered["status"] == "pending":
+        await runtime.drafts.resolve(decision, DraftDecision(action="reject"))
+    runtime.task_actions.accept(result)
+    await settle(runtime)
+    await context.close()
+    for worker in (gated, merger, asker, counter):
+        await runtime.workers.close(worker)
+    # Held off at 150 ms, taken at 600 ms; taken at once once the mouse moved.
+    expected = {name: [True] if name.endswith("(moved)") else [False, True] for name in outcomes}
+    assert outcomes == expected, outcomes
+    assert len(granted) == 2, granted  # (The click 600 ms after, and the moved one's.)
+    assert under[0] == "Delete them" and answered["outcome"] == "Delete them", (under, answered)
+    log(
+        "Needs you: a card drawn under a resting mouse holds off its click a moment (Allow "
+        "once, Got it, Merge, a decision drawn again); later, or the mouse moved, it acts"
+    )
+
+
+# The panel scrolled so that a card's top, and all above it, is 20 px out of sight.
+CUT_TOP = """(selector) => {
+  const panel = document.querySelector("#panel");
+  const top = document.querySelector(selector).getBoundingClientRect().top;
+  panel.scrollTop += top - panel.getBoundingClientRect().top + 20;
+}"""
+# The middle of the gap between two cards of a list, as [x, y].
+GAP = """([upper, lower]) => {
+  const above = document.querySelector(upper).getBoundingClientRect();
+  const below = document.querySelector(lower).getBoundingClientRect();
+  return [above.left + above.width / 2, (above.bottom + below.top) / 2];
+}"""
+# Whether the first of two things is before the second in the page.
+BEFORE = """([first, second]) => Boolean(document.querySelector(first)
+  .compareDocumentPosition(document.querySelector(second)) & Node.DOCUMENT_POSITION_FOLLOWING)"""
+
+
+async def round_needs_hold_off_what_moved(runtime, browser, failures: list[str]):
+    """0.1.73 HC8-1: the moment that holds off a mouse at rest (HC7-2) held off a click on any card
+    after a decision anywhere in the list, and on any card whose place in the list changed, even
+    one that stayed where it was on the screen, so the owner's first click was lost (a second
+    worked): (a) on A's Allow once, the mouse resting there, as C below it was decided with
+    Enter; (b) on A, held where it was on the screen (the panel scrolled: scroll anchoring) as a
+    note of the Router's came in above it. Only what changed under the mouse is held off now:
+    both take their click at once; and (c) so does a card the owner scrolled under the mouse,
+    the page changing in that moment too. HC7-2 still holds: a double click, or a triple click,
+    on Allow once decides one card; the next, moved up under the mouse as the list closes up,
+    takes no click at once, then a deliberate one; a double click on a line of Your OK sends
+    that line only. Fails on a4f99970 ((a) and (b))."""
+    store = runtime.store
+    router = store.get("router_id")
+    # (A turn of the Router's own, not its reply to the owner: its notes are shown.)
+    runtime.states[router].owner_reply = False
+    worker = await fresh_started(runtime, "Tidy the old buckets")
+    merger = await fresh_started(runtime, "Ship the signup fix")
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    posts: list[str] = []
+    page.on("request", lambda sent: posts.append(sent.url) if sent.method == "POST" else None)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    numbered = itertools.count()
+
+    def selector(draft: str) -> str:
+        return f'#needs .card.draft[data-id="{draft}"]'
+
+    def allow(draft: str):
+        return page.locator(selector(draft)).get_by_role("button", name="Allow once", exact=True)
+
+    def status(draft: str) -> str:
+        return store.draft(draft)["status"]
+
+    async def center(locator) -> list[float]:
+        box = await locator.bounding_box()
+        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+    async def stayed(locator, spot: list[float]) -> bool:
+        # (Scroll anchoring may leave it a fraction of a pixel off.)
+        now = await center(locator)
+        return all(abs(new - old) <= 1 for new, old in zip(now, spot, strict=True))
+
+    async def soon(check, seconds: float = 2) -> bool:
+        with contextlib.suppress(AssertionError):
+            await until(check, seconds)
+            return True
+        return False
+
+    async def commands() -> list[str]:
+        made = []
+        for _ in range(3):
+            line = f"gh repo delete acme/kept-{next(numbered):02d} --yes"
+            request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+            refused = await runtime.events.on_permission(request, {"session_id": worker})
+            assert refused.kind == "reject", refused
+            [card] = [
+                draft["id"]
+                for draft in store.drafts("pending")
+                if draft["kind"] == "command" and draft["target"]["command"] == line
+            ]
+            made.append(card)
+        for card in made:
+            await expect(page.locator(selector(card))).to_be_visible(timeout=10000)
+        await page.wait_for_timeout(800)  # (Past the moment cards that came in hold off a click.)
+        return await page.evaluate(
+            "(ids) => [...document.querySelectorAll('#needs .card.draft')]"
+            ".map((c) => c.dataset.id).filter((id) => ids.includes(id))",
+            made,
+        )
+
+    async def tidy(drafts: list[str]):
+        for draft in drafts:
+            if status(draft) == "pending":
+                await runtime.drafts.resolve(draft, DraftDecision(action="reject"))
+        await settle(runtime)
+        for draft in drafts:
+            await expect(page.locator(selector(draft))).to_have_count(0, timeout=10000)
+        await page.evaluate("() => { document.querySelector('#panel').scrollTop = 0; }")
+
+    outcomes: dict[str, list] = {}
+    # (a) C, below A, decided with Enter as the mouse rests on A's Allow once: A stays put.
+    a, b, c = await commands()
+    await allow(a).scroll_into_view_if_needed()
+    spot = await center(allow(a))
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(700)
+    decline = page.locator(selector(c)).get_by_role("button", name="Don't allow", exact=True)
+    await decline.evaluate("(button) => button.focus({ preventScroll: true })")
+    await page.keyboard.press("Enter")
+    await page.wait_for_timeout(150)
+    unmoved = await stayed(allow(a), spot)
+    await page.mouse.click(*spot)
+    outcomes["(a) A clicked just after C was decided with Enter"] = [
+        unmoved,
+        await soon(lambda: status(a) == "answered"),
+    ]
+    await until(lambda: status(c) == "rejected")
+    await tidy([a, b, c])
+
+    # (b) The panel scrolled, A's top out of sight: a note of the Router's comes in above A, and
+    # scroll anchoring holds A where it was on the screen. (A click in the list first, between
+    # A and B: Needs you keeps its own order a moment, the note on top, not after the cards as
+    # for a mouse resting over the list.)
+    a, b, c = await commands()
+    await page.evaluate(CUT_TOP, selector(a))
+    spot = await center(allow(a))
+    await page.mouse.click(*await page.evaluate(GAP, [selector(a), selector(b)]))
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(600)
+    text = "The archive bucket's lifecycle rule was removed by someone: look at it today."
+    said = await call_tool(runtime, "notify_owner", router, needs_action=True, text=text)
+    assert not said.text_result_for_llm.startswith("Not "), said.text_result_for_llm
+    [found] = [
+        message["id"]
+        for message in store.messages(router)
+        if message["kind"] == "update" and message["text"] == text
+    ]
+    note = f'#needs > .items > [data-key="update:{found}"]'
+    await page.wait_for_function(
+        f"() => document.querySelector({json.dumps(note)})", polling="raf", timeout=10000
+    )
+    above = await page.evaluate(BEFORE, [note, selector(a)])
+    unmoved = await stayed(allow(a), spot)
+    await page.wait_for_timeout(100)
+    await page.mouse.click(*spot)
+    outcomes["(b) A clicked as a note came in above it, A held in place"] = [
+        above,
+        unmoved,
+        await soon(lambda: status(a) == "answered"),
+    ]
+    runtime.update_seen(found)
+    await tidy([a, b, c])
+
+    # (c) What the owner scrolls under the resting mouse is theirs (here at once, as Playwright's
+    # click scrolls what it clicks into sight), even as the page changes in that moment, before
+    # the scroll's own event: Running's list, held for the mouse over it, lets go as it leaves.
+    a, b, c = await commands()
+    await allow(a).scroll_into_view_if_needed()
+    spot = await center(allow(a))
+    running = "#tasks-running > .items"
+    top = await page.evaluate(
+        """([y, row]) => {
+          const panel = document.querySelector("#panel");
+          const top = panel.scrollTop;
+          const box = document.querySelector(row).getBoundingClientRect();
+          panel.scrollTop = top + box.top + box.height / 2 - y;
+          return top;
+        }""",
+        [spot[1], f"{running} > *"],
+    )
+    await page.mouse.move(*spot)
+    over = await page.evaluate(UNDER_POINT, [*spot, running])
+    runtime.publish_state()  # (Drawn again with the mouse over Running: its rows held.)
+    await expect(page.locator(f"{running}[data-held]")).to_have_count(1, timeout=10000)
+    await page.evaluate(
+        """([top, list]) => {
+          document.querySelector("#panel").scrollTop = top;
+          document.querySelector(list).dispatchEvent(new MouseEvent("mouseleave"));
+        }""",
+        [top, running],
+    )
+    under = await page.evaluate(UNDER_POINT, [*spot, selector(a)])
+    await page.mouse.click(*spot)
+    outcomes["(c) A scrolled under the mouse as the page changed"] = [
+        over[1],
+        under,
+        await soon(lambda: status(a) == "answered"),
+    ]
+    await tidy([a, b, c])
+
+    # HC7-2: a double click, a triple click: one card; the next, moved up under the mouse as the
+    # list closes up, takes no click at once, and a deliberate one 700 ms later.
+    for clicks in (2, 3):
+        a, b, c = await commands()
+        await allow(a).scroll_into_view_if_needed()
+        spot = await center(allow(a))
+        await page.mouse.move(*spot)
+        await page.wait_for_timeout(600)
+        await page.mouse.click(*spot, click_count=clicks)
+        settled = page.locator(selector(a)).locator(".settled-outcome")
+        await expect(settled).to_contain_text("Allowed once", timeout=5000)
+        await page.wait_for_function(
+            f"() => !document.querySelector({json.dumps(selector(a))})",
+            polling="raf",
+            timeout=10000,
+        )
+        under = await page.evaluate(UNDER_POINT, [*spot, selector(b)])
+        await page.mouse.click(*spot)
+        await page.wait_for_timeout(400)
+        at_once = [status(draft) for draft in (a, b, c)]
+        await page.wait_for_timeout(300)
+        await page.mouse.click(*spot)
+        outcomes[f"(d) {clicks} clicks on Allow once"] = [
+            at_once,
+            under,
+            await soon(lambda b=b: status(b) == "answered"),
+        ]
+        await tidy([a, b, c])
+
+    # A double click on a line of Your OK: that line's Merge only, the next line moved up under
+    # the mouse held off. (gh is the stand-in: nothing is merged.)
+    lines = []
+    for number in (201, 202):
+        merge = store.create_draft(merger, "merge", {
+            "label": f"acme/app#{number}", "repo": "acme/app", "number": number,
+            "title": "Fix signup", "url": f"https://github.com/acme/app/pull/{number}",
+            "head": "abc1234def", "review": "APPROVED",
+            "task_id": runtime.tasks.current(merger)["id"],
+        }, "Fix signup")  # fmt: skip
+        runtime.bus.publish("draft", store.draft(merge["id"]))
+        lines.append(merge["id"])
+    rows = [page.locator(f'#needs .card.your-ok .ok-row[data-id="{line}"]') for line in lines]
+    for row in rows:
+        await expect(row).to_be_visible(timeout=10000)
+    await rows[0].get_by_role("button", name="Merge", exact=True).scroll_into_view_if_needed()
+    spot = await center(rows[0].get_by_role("button", name="Merge", exact=True))
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(800)
+    posts.clear()
+    await page.mouse.dblclick(*spot)
+    await page.wait_for_timeout(1500)
+    outcomes["(e) a double click on a line of Your OK"] = [
+        url.rsplit("/", 1)[-1] for url in posts if "/api/drafts/" in url
+    ]
+    for line in lines:
+        if status(line) == "pending":
+            await runtime.drafts.resolve(line, DraftDecision(action="reject"))
+    await settle(runtime)
+    await expect(page.locator("#needs .card.your-ok")).to_have_count(0, timeout=10000)
+    await context.close()
+    await runtime.workers.close(worker)
+    await runtime.workers.close(merger)
+    held = ["answered", "pending", "pending"]
+    assert outcomes == {
+        "(a) A clicked just after C was decided with Enter": [True, True],
+        "(b) A clicked as a note came in above it, A held in place": [True, True, True],
+        "(c) A scrolled under the mouse as the page changed": [True, ["Allow once", True], True],
+        "(d) 2 clicks on Allow once": [held, ["Allow once", True], True],
+        "(d) 3 clicks on Allow once": [held, ["Allow once", True], True],
+        "(e) a double click on a line of Your OK": [lines[0]],
+    }, outcomes
+    log(
+        "Needs you: a card that stayed where it was under the mouse takes its click at once; a "
+        "double or triple click still decides one card, one line of Your OK"
+    )
+
+
 async def round_long_command_card(runtime, browser, failures: list[str]):
     """0.1.73 HC7-1: a long command's card cut it at 4,000 characters, with no way to see the
     rest, so what needed the OK could be past the cut (800 zero-width spaces before a `gh repo
@@ -21964,6 +22440,9 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     for line in ("echo '" + "a" * 199_950 + "'; gh repo delete acme/big --yes",
                  "echo '" + "\u200b" * 199_950 + "'; gh repo delete acme/big --yes"):  # fmt: skip
         await page.evaluate(WATCH_LONG_TASKS)
+        # (The mouse away as it comes in: a card drawn under a mouse at rest, where the last Show
+        # all was, holds off its click a moment, HC8-2.)
+        await page.mouse.move(0, 0)
         big = await raised(line)
         node = page.locator(f'#needs .card.draft.command[data-id="{big["id"]}"]')
         await expect(node.locator(".needs-ok pre.command")).to_have_text(

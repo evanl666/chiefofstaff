@@ -336,7 +336,6 @@ function renderPanel() {
   const needList = needs.querySelector(".items");
   reconcile(needList, withSettled(needList, steady(needs, needItems)), editing);
   withoutRedrawn(needList);
-  markMoves(needList);
   for (const node of needList.children) withSubject(node, subjectOf.get(node.dataset.key));
   handledLine(needs);
 
@@ -394,44 +393,67 @@ function renderPanel() {
 }
 const FINISHED_PAGE = 30;
 // A card decided under Needs you keeps its place a moment, as tall, saying what came of it,
-// before the list closes up; and a moment after anything in the list was decided, or a card
-// moved, a click of a mouse that hasn't moved lands on nothing there (0.1.73 HC7-2: a double
-// click decided the card that moved up under it too, as each decided one left at once). The
-// keyboard's Enter and Space act as before; a mouse moved to what it clicks, too.
+// before the list closes up; and a moment after what is under a mouse that hasn't moved changed
+// (a card drawn there, moved or grown, its buttons drawn again), a click of that mouse lands on
+// nothing there (0.1.73 HC7-2: a double click decided the card that moved up under it too, as
+// each decided one left at once; HC8-2: a card that came in under the mouse took the click meant
+// for what was there). A card that stayed where it was on the screen takes its click at once
+// (HC8-1); the keyboard's Enter and Space act as before; a mouse moved to what it clicks, too.
 const SETTLE_MS = 1500;
 const HOLD_OFF_MS = 500;
 const STILL_PX = 4;
+const CONTROL = "button, a, summary, input, select, label, [role=button], [role=menuitem]";
 const pointer = { x: -1, y: -1 };
-let decided = { at: 0, x: -1, y: -1 };
+// The panel's control under the mouse (null: none) and where it is on the screen, the panel's
+// scroll and height then; when the page last changed what is there, the mouse then at `x`, `y`.
+const under = { node: null, rect: null, scroll: 0, height: 0, at: 0, x: -1, y: -1 };
 function watchNeeds(needs) {
-  const seen = (event) => Object.assign(pointer, { x: event.clientX, y: event.clientY });
+  const panel = $("#panel");
+  const seen = (event) => {
+    Object.assign(pointer, { x: event.clientX, y: event.clientY });
+    // (Moved from where the page changed under it: what it clicks now, even back there, it went to.)
+    if (!still(under, event)) under.at = 0;
+    look(false);
+  };
   document.addEventListener("pointermove", seen, true);
   document.addEventListener("pointerdown", seen, true);
+  // (Scrolled by the owner: what is under the mouse moves as they move it.)
+  panel.addEventListener("scroll", () => look(false), true);
   needs.addEventListener("click", holdOff, true);
   new MutationObserver(leavingChanged).observe(needs, { subtree: true, attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+  // Whatever is drawn or changed in the panel, as it is laid out then: a card scroll anchoring
+  // holds in its place stays; one a list below that shrank scrolled down has moved.
+  new MutationObserver(() => look(true)).observe(panel, { subtree: true, childList: true, attributes: true, characterData: true });
+}
+// The panel's control under the mouse now; `changed`: the page changed, not the mouse, so another
+// control there, or this one moved or resized, holds off a click of the mouse from there a moment.
+// Not when the panel scrolled and nothing in it grew or shrank: scrolled by the owner (or for
+// them, to what they asked for), what is there moved as they did. (Scroll anchoring, or a list
+// below that shrank, scrolls it as its height changes: compared as ever.)
+function look(changed) {
+  const node = document.elementFromPoint(pointer.x, pointer.y)?.closest(`#panel :is(${CONTROL})`) || null;
+  const rect = node?.getBoundingClientRect() || null;
+  const { scrollTop, scrollHeight } = $("#panel");
+  const moved = node !== under.node || (rect && ["x", "y", "width", "height"].some((side) => Math.abs(rect[side] - under.rect[side]) > 1));
+  const scrolled = scrollTop !== under.scroll && scrollHeight === under.height;
+  if (changed && moved && !scrolled) Object.assign(under, { at: performance.now(), x: pointer.x, y: pointer.y });
+  Object.assign(under, { node, rect, scroll: scrollTop, height: scrollHeight });
 }
 const still = (at, event) => Math.abs(event.clientX - at.x) <= STILL_PX && Math.abs(event.clientY - at.y) <= STILL_PX;
 function holdOff(event) {
-  if (event.detail === 0) return; // (Enter and Space: as before.)
-  const control = event.target.closest?.("button, a, summary, input, select, label, [role=button], [role=menuitem]");
-  const item = control?.closest("#needs > .items > *");
-  if (!item) return;
-  const now = performance.now();
-  const moved = { at: Number(item.dataset.movedAt || 0), x: Number(item.dataset.movedX ?? -1), y: Number(item.dataset.movedY ?? -1) };
-  if ((now - decided.at < HOLD_OFF_MS && still(decided, event)) || (now - moved.at < HOLD_OFF_MS && still(moved, event))) {
+  if (event.detail === 0 || !event.target.closest?.(CONTROL)) return; // (Enter and Space: as before.)
+  if (performance.now() - under.at < HOLD_OFF_MS && still(under, event)) {
     event.preventDefault();
     event.stopImmediatePropagation();
   }
 }
-// A card (or a line of one) set leaving is the owner's decision: what moves after it holds off
-// the mouse a moment; a card of the list itself settles in its place till its thing is gone.
+// A card of the list set leaving (the owner's decision) settles in its place till its thing is
+// gone.
 function leavingChanged(records) {
   for (const { target, oldValue } of records) {
     const was = ` ${oldValue || ""} `.includes(" leaving ");
     const is = target.classList.contains("leaving");
-    if (is === was) continue;
-    if (is) decided = { at: performance.now(), ...pointer };
-    if (!target.matches("#needs > .items > *")) continue;
+    if (is === was || !target.matches("#needs > .items > *")) continue;
     if (is) settle(target);
     else if (!target.dataset.settleUntil) unsettle(target);
     else {
@@ -503,16 +525,6 @@ function withoutRedrawn(list) {
   const settled = [...list.children].filter((node) => node.dataset.settleUntil && node.dataset.id);
   for (const node of settled) {
     if ([...list.children].some((other) => other !== node && other.dataset.id === node.dataset.id)) node.remove();
-  }
-}
-// Where each card of the list is: one that moved since it was last drawn holds off a click of
-// the mouse that hasn't moved since, a moment (holdOff).
-function markMoves(list) {
-  const now = String(performance.now());
-  for (const node of list.children) {
-    const top = String(node.offsetTop);
-    if (node.dataset.top !== undefined && node.dataset.top !== top) Object.assign(node.dataset, { movedAt: now, movedX: String(pointer.x), movedY: String(pointer.y) });
-    node.dataset.top = top;
   }
 }
 // An item one choice's other asks fold into (E158): who asked it, what each asked, what the
