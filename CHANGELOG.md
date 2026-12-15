@@ -207,6 +207,19 @@
   wrappers such as `env env … true` from a worker given your checkout to read, in earlier releases
   too) and recorded (one long word, or such a run of wrappers, in earlier releases too); each is
   now read about as fast as plain words, with the same answers.
+- **A team's page shows what its parts answer you.** What you wrote in a team page's *Tell the
+  team* box got no answer there: each part's answer went only into its own chat, as if you had
+  written to it there. Each part's answer now shows under *You told the team…*, by the part, as it
+  comes and after a reload: its first words on its way to its next steps, then its answer once it
+  gives one. A click opens its chat.
+- **A team's page says what each part is doing now.** A part opened on a team's page listed only
+  its progress reports, which workers make rarely: at work it said *No update yet* or an old
+  line, and its question, your answer and its result never showed, so its newest line was out of
+  date; and a part's time stood still between events while the header's went on. It now starts
+  with what the part does now, in the words of Home's *Running* card (*Now: Run the cart tests*),
+  changing as its steps go; then what it reported (progress, its question, its result) and what
+  you answered or told it, newest first, and when it started. Each part's time goes on with the
+  header's.
 
 ## 0.1.72 (2026-12-12)
 

@@ -13,9 +13,9 @@ import { renderSidebar } from "./sidebar.js";
 import { needsYou, scheduleHome, steady } from "./inbox.js";
 import { deliverablesOf } from "./artifacts.js";
 import { duration, latestOf, pendingFor, rowWords, teamState } from "./teamstate.js";
-import { refreshTeam, showTeam } from "./teampage.js";
+import { refreshTeam, showTeam, teamHeard, teamWorker } from "./teampage.js";
 
-export { refreshTeam, showTeam };
+export { refreshTeam, showTeam, teamHeard, teamWorker };
 
 // A color per worker: the server gives each its own in turn (`face`: those started together
 // never share one); one it does not know of, from its id. The same on every page.

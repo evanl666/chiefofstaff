@@ -6,7 +6,7 @@ import { renderOthers, renderSidebar } from "./sidebar.js";
 import { appendMessages, PAGE, refreshChips, renderHeader, replaceMessage, select, showDeliveries, showRouterChat, updateDraftRecords, updateWorkingLine } from "./session.js";
 import { scheduleHome } from "./inbox.js";
 import { upsertTask } from "./tasks.js";
-import { isTeamView, scheduleTeam } from "./team.js";
+import { isTeamView, scheduleTeam, teamHeard, teamWorker } from "./team.js";
 import { scheduleWorkerMap } from "./workermap.js";
 import { isRecordView } from "./autopilot.js";
 import { refreshPrSpend, refreshUsageLink, renderConnections, renderLearning, settingsStateChanged, setupChanged } from "./settings.js";
@@ -370,6 +370,8 @@ function handleEvent({ type, data }) {
       scheduleHome();
       if (isTeamView()) scheduleTeam();
     }
+    // A part's answer to what the owner told its team: on the team's page too.
+    if (isTeamView()) teamHeard(data);
     if (data.amended) {
       // While its chat loads, kept for after it: a message held meanwhile is not on the page yet.
       if (state.loading?.id === data.session_id) state.loading.held.push(data);
@@ -390,6 +392,8 @@ function handleEvent({ type, data }) {
   } else if (type === "session") {
     upsertSession(data);
     scheduleWorkerMap();
+    // What a team's part does now, in its open timeline on the team's page.
+    if (isTeamView()) teamWorker(data);
     // Credits change as sessions work: refresh today's total at most every 5 seconds.
     state.usageTimer ||= setTimeout(() => {
       state.usageTimer = null;

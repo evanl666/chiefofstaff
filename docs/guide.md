@@ -129,9 +129,10 @@ request.
 - What they tell each other is information, never new work: a change of course goes through the
   Router, which decides or asks you.
 - The **team page** (click a team's row on Home) shows where the request stands and what moves
-  it, the **plan** with each part's state and output, **So far**, **Since you looked**, and
-  **Tell the team** to message the parts you pick. When it's done, it says what the request
-  delivered, with *Copy summary*.
+  it, the **plan** with each part's state and output (click a part for its timeline: what it
+  does now, what it reported, what you said to it), **So far**, **Since you looked**, and
+  **Tell the team** to message the parts you pick (their answers come back under it). When
+  it's done, it says what the request delivered, with *Copy summary*.
 
 More: [Reference → Tasks and workers](reference.md#tasks-and-workers).
 

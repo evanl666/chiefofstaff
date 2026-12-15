@@ -1792,12 +1792,17 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
 .tp-part.just .pa .tick { animation: rise-in 0.45s var(--ease) both; }
 .tp-part.is-done.just .ring { border: 2px solid var(--green); animation: tp-ripple 0.9s var(--ease) both; }
 @keyframes tp-ripple { from { opacity: 0.9; transform: scale(0.9); } to { opacity: 0; transform: scale(1.5); } }
-/* Under a part when opened: its latest updates, its links. */
+/* Under a part when opened: its timeline (what it does now, what it reported and what you said
+   to it, newest first, when it started), its links. */
 .tp-detail { position: relative; z-index: 3; margin: -2px 0 6px 58px; padding: 8px 12px 10px; border-left: 2px solid var(--line); font-size: var(--small); color: var(--soft); }
 .tp-detail p { margin: 0; }
 .tp-detail ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .tp-detail li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+.tp-detail li > span { overflow-wrap: anywhere; }
 .tp-detail li time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tp-detail li b { font-weight: 600; color: var(--text); }
+.tp-detail li.now > span { color: var(--text); }
+.tp-detail li.now .since, .tp-detail li.start > span { color: var(--muted); }
 .tp-detail .links { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .tp-detail .links button.link { font-size: var(--small); padding: 0 6px 0 0; color: var(--accent); }
 /* Review, in place: what it says it did, its PR, Accept or ask for changes. */
@@ -1849,6 +1854,16 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
 .tp-sent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--small); color: var(--muted); }
 .tp-sent .got { color: var(--green); }
 .tp-sent .bad { color: var(--red); }
+/* What each part answered what you told the team: a line each, opening its chat. */
+.tp-replies { display: grid; gap: 2px; margin-top: -6px; }
+.tp-reply { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; align-items: start; column-gap: 8px; width: 100%; min-width: 0; padding: 4px 6px; border-radius: var(--radius); background: none; color: var(--text); font-size: var(--small); font-weight: 400; text-align: left; }
+.tp-reply:not(:disabled):hover { background: var(--hover); opacity: 1; }
+.tp-reply .pa { width: 20px; height: 20px; font-size: 11px; }
+.tp-reply .pa .ring { display: none; }
+.tp-reply .who { font-weight: 600; white-space: nowrap; }
+.tp-reply .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.tp-reply.on-the-way .said { color: var(--soft); }
+.tp-reply time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 dialog.tp-confirm { width: min(440px, calc(100vw - 32px)); }
 dialog.tp-confirm p { margin: 0; font-size: var(--small); }
 dialog.tp-confirm .row { display: flex; justify-content: flex-end; gap: 8px; }

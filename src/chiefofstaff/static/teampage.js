@@ -18,7 +18,7 @@ import { closeMentions } from "./mention.js";
 import { bare, boxOf, editBox, moveChat, sendsOf } from "./box.js";
 import { markOf } from "./agentpick.js";
 import { needsYou } from "./inbox.js";
-import { reopenTask } from "./tasks.js";
+import { reopenTask, stepText } from "./tasks.js";
 import { deliverablesOf } from "./artifacts.js";
 import { duck, setMood } from "./mascot.js";
 import * as ts from "./teamstate.js";
@@ -184,9 +184,14 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("focus", considerLook);
 window.addEventListener("blur", () => clearTimeout(lookTimer));
-// The header's time ticks (a minute at a time).
+// The page's times tick (a minute at a time): the header's, each part's, its open timeline's and
+// the brief's, in place (owner report, Dec 14: a part's time stood still between events while
+// the header's went on). Nothing else is drawn again: what the owner types stays.
 setInterval(() => {
-  if (page?.data && isTeamView()) header(page.model);
+  if (page?.data && isTeamView()) {
+    header(page.model);
+    ticked(page.model);
+  }
 }, 30000);
 window.matchMedia("(min-width: 1100px)").addEventListener("change", () => {
   if (page?.data && isTeamView()) renderTeam();
@@ -202,7 +207,7 @@ function modelOf(view) {
   const views = new Map((data.views || []).map((task) => [task.id, task]));
   for (const row of data.tasks) {
     const known = ctx.tasks.get(row.id) || views.get(row.id);
-    ctx.tasks.set(row.id, { ...row, ...(known || {}), started_at: row.started_at, lead: row.lead, rest: row.rest });
+    ctx.tasks.set(row.id, { ...row, ...(known || {}), started_at: row.started_at, lead: row.lead, rest: row.rest, timeline: row.timeline || [] });
   }
   const st = ts.teamState(team, ctx);
   // The card or question each part asks the owner: parts asking one card are one need.
@@ -299,8 +304,7 @@ export function renderTeam() {
     root.append(fold);
   } else {
     root.append(planCard(model, view));
-    const told = toldLine(model, view);
-    if (told) root.append(told);
+    root.append(...toldLines(model));
     if (!wide()) root.append(soFarCard(model));
   }
   root.append(talkFold(model, view));
@@ -319,12 +323,12 @@ export function renderTeam() {
 }
 
 // 1 · The brief: where the request stands, and the one thing that moves it.
+const tookWords = ({ st, team }, now = Date.now()) => (st.done && st.endedAt ? `took ${ts.duration(ts.minutesSince(team.request.at, Date.parse(st.endedAt)))}` : `${ts.duration(ts.minutesSince(team.request.at, now))} since your request at ${clock(team.request.at)}`);
 function bar(model) {
-  const { st, team } = model;
-  const took = st.done && st.endedAt ? `took ${ts.duration(ts.minutesSince(team.request.at, Date.parse(st.endedAt)))}` : `${ts.duration(ts.minutesSince(team.request.at, Date.now()))} since your request at ${clock(team.request.at)}`;
+  const { st } = model;
   return [
     el("div", { class: "tp-bar", "aria-hidden": "true" }, ...st.segments.map((segment, index) => el("i", { class: segment, "data-part": st.parts[index].id }))),
-    el("div", { class: "tp-bar-words" }, el("span", { text: `${st.finished} of ${st.total} parts done` }), el("span", { text: took })),
+    el("div", { class: "tp-bar-words" }, el("span", { text: `${st.finished} of ${st.total} parts done` }), el("span", { class: "took", text: tookWords(model) })),
   ];
 }
 // The decision card or question a part waits on the owner for (Home's own), when there is one.
@@ -370,7 +374,7 @@ function briefCard(model, view) {
     else if (brief.need === "ask") put(say, who, ...asks, ask?.text ? `: ${firstSentence(ask.text)}` : " something.");
     else if (part.marker === "failed") put(say, who, " failed.");
     else put(say, who, ` needs you: ${part.phase?.why || ts.needsWords(part.marker, part.name)}.`);
-    const waited = brief.need === "review" ? "" : `It has waited ${ts.duration(brief.waited)}. `;
+    const waited = brief.need === "review" ? "" : el("span", { class: "waited", text: `It has waited ${ts.duration(brief.waited)}. ` });
     put(then, waited, ...boldNames(brief.unblocks, st), brief.also ? ` ${brief.also}` : "");
     put(node, el("span", { class: "captain" }, captain("needs")), say, then.textContent.trim() ? then : null);
     if (ask) {
@@ -754,14 +758,77 @@ function confirmCancel(part) {
   document.body.append(dialog);
   dialog.showModal();
 }
-// What it is doing now, under a part when opened: its latest updates, its links.
+// What a part at work does now, as Home's Running card says it (tasks.js activityLine): the step
+// its worker is in and for how long, else "Thinking…"; nothing once it is not at work.
+function nowOf(part, now = Date.now()) {
+  const worker = workerOf(part.session);
+  if (part.state !== "working" || worker?.status !== "working") return null;
+  if (!worker.step) return { text: "Thinking…", since: "" };
+  const minutes = worker.step_since ? ts.minutesSince(worker.step_since, now) : 0;
+  return { text: `Now: ${stepText(worker.step, worker.cwd)}`, since: minutes ? ts.duration(minutes) : "" };
+}
+// A timeline line's lead, by what it is: its report's kind, or the owner's words to it.
+const SAID = { question: "Asked you", blocked: "Blocked", done: "Result", failed: "Failed", answer: "Answered", you: "You", team: "You told the team" };
+const timelineLine = (at, text, { cls = "", lead = "", tip = "" } = {}) => el("li", { class: cls }, el("time", { text: at ? clock(at) : "" }), el("span", { title: tip || undefined }, lead ? el("b", { text: `${lead}: ` }) : null, text));
+// Its timeline, under a part when opened (owner report, Dec 14: its progress reports alone, rare,
+// were late and left an old line as its newest): what it does now, then what it reported on its
+// task (progress, its question, its result) and what you said to it, newest first, then when it
+// started; its links.
 function detail(model, part) {
-  const updates = part.row?.progress_updates || [];
-  const body = updates.length
-    ? el("ol", {}, ...updates.slice(0, 5).map((update) => el("li", {}, el("time", { text: update.at ? clock(update.at) : "" }), el("span", { text: String(update.text || "").split("\n")[0] }))))
-    : el("p", { text: part.finished ? part.row?.lead || "Nothing more to show here." : part.state === "watching" && part.next ? `Not started. ${ts.startsWords(model.team, model.st, part)}.` : part.row?.progress || "No update yet." });
+  const row = part.row || {};
+  const lines = [];
+  const now = nowOf(part);
+  if (now) lines.push(el("li", { class: "now" }, el("time"), el("span", {}, now.text, now.since ? el("span", { class: "since", text: ` · ${now.since}` }) : null)));
+  if (part.state === "watching" && part.next) lines.push(timelineLine("", `Not started. ${ts.startsWords(model.team, model.st, part)}.`));
+  const said = row.timeline || [];
+  for (const item of said.slice(0, 6)) {
+    const text = String(item.text || "");
+    lines.push(timelineLine(item.at, text.split("\n")[0], { cls: `said ${item.kind}`, lead: SAID[item.kind] || "", tip: text }));
+  }
+  if (row.started_at && !(part.state === "watching" && part.next)) lines.push(timelineLine(row.started_at, "Started", { cls: "start" }));
+  const body = lines.length ? el("ol", {}, ...lines) : el("p", { text: part.finished ? row.lead || "Nothing more to show here." : row.progress || "No update yet." });
   const [how] = ts.tellHow(model.team, model.st, part);
-  return el("div", { class: "tp-detail" }, body, el("div", { class: "links" }, el("button", { type: "button", class: "link", text: "Open its chat", onclick: () => openChat(part) }), how ? el("button", { type: "button", class: "link", text: part.finished ? `Follow up on ${part.name}…` : `Tell ${part.name}…`, onclick: () => tellOnly(part.id) }) : null));
+  return el("div", { class: "tp-detail", "data-part": part.id }, body, el("div", { class: "links" }, el("button", { type: "button", class: "link", text: "Open its chat", onclick: () => openChat(part) }), how ? el("button", { type: "button", class: "link", text: part.finished ? `Follow up on ${part.name}…` : `Tell ${part.name}…`, onclick: () => tellOnly(part.id) }) : null));
+}
+// An open part's timeline drawn again in place, as it is now (only when it reads otherwise).
+function redrawDetail(model, part) {
+  const old = document.querySelector(`#timeline .tp-detail[data-part="${CSS.escape(part.id)}"]`);
+  if (!old) return;
+  const fresh = detail(model, part);
+  if (fresh.textContent !== old.textContent) old.replaceWith(fresh);
+}
+// Each minute: the parts' times, the open timeline, the brief's wait and the bar's, in place.
+function ticked(model, now = Date.now()) {
+  for (const part of model.st.parts) {
+    const time = document.querySelector(`#timeline .tp-part[data-part="${CSS.escape(part.id)}"] > .time`);
+    const words = ts.partTime(part, now);
+    if (time && time.textContent !== words) time.textContent = words;
+    if (page?.open === part.id) redrawDetail(model, part);
+  }
+  const took = document.querySelector("#tp-brief .tp-bar-words .took");
+  if (took) took.textContent = tookWords(model, now);
+  const waited = document.querySelector("#tp-brief .waited");
+  const brief = ts.briefOf(model.team, model.st, now);
+  if (waited && brief.kind === "need") waited.textContent = `It has waited ${ts.duration(brief.waited)}. `;
+}
+// A part's worker moved on (a session event: a step began or ended, its turn did): its open
+// timeline says what it does now, in place; nothing else is drawn again.
+export function teamWorker(session) {
+  const view = page;
+  if (!view?.model || state.selected !== TEAM + view.id || !view.open) return;
+  const part = view.model.st.parts.find((one) => one.id === view.open && one.session === session.id);
+  if (part) redrawDetail(view.model, part);
+}
+// A part's worker said something (a message event): its answer to what the owner told the team
+// comes on the page a moment later. Drawn again at most twice a part (what it first said on its
+// way, then its answer), not at each of its steps: the owner may be typing in the brief.
+export function teamHeard(message) {
+  const view = page;
+  if (!view?.data || state.selected !== TEAM + view.id || !["assistant", "report"].includes(message.kind)) return;
+  const told = (view.data.tells || []).at(-1);
+  if (!told || Date.now() - Date.parse(told.at) > TOLD_HOURS * 3600000) return;
+  const answers = message.kind === "report" || !message.meta?.narration;
+  if (told.to.some((item) => item.session === message.session_id && (!item.reply || (!item.reply.final && answers)))) scheduleRefresh();
 }
 // Review, in place: what it says it did, its PR, Accept or ask for changes.
 function reviewDrawer(model, part) {
@@ -1019,13 +1086,16 @@ export async function toldTeam(told, parts) {
   if (page) page.toOpen = false;
   await refreshTeam();
 }
-// After Send, one quiet line under the plan: who has read it, who gets it when it starts.
+// After Send, one quiet line under the plan: who has read it, who gets it when it starts; then
+// what each part answered (owner report, Dec 14: no answer came back here, only to its own
+// chat), each opening that chat.
 const READ = new Set(["received", "processed"]);
-function toldLine(model) {
+function toldLines(model) {
   const told = (page.data.tells || []).at(-1);
-  if (!told || Date.now() - Date.parse(told.at) > TOLD_HOURS * 3600000) return null;
-  const name = (id) => model.st.parts.find((part) => part.id === id)?.name || "";
-  return el(
+  if (!told || Date.now() - Date.parse(told.at) > TOLD_HOURS * 3600000) return [];
+  const partOf = (id) => model.st.parts.find((part) => part.id === id);
+  const name = (id) => partOf(id)?.name || "";
+  const sent = el(
     "div",
     { class: "tp-sent", role: "status" },
     el("span", { text: `You told the team at ${clock(told.at)}: “${shorten(told.text, 48)}”` }),
@@ -1036,6 +1106,26 @@ function toldLine(model) {
       return el("span", { class: words && item.delivery !== "start" ? "bad" : "", text: words ? `${who}${words}` : `${who} …` });
     }),
   );
+  const answered = told.to.filter((item) => item.reply && partOf(item.part));
+  if (!answered.length) return [sent];
+  const replies = el(
+    "div",
+    { class: "tp-replies", role: "group", "aria-label": "What they answered" },
+    ...answered.map((item) => {
+      const part = partOf(item.part);
+      const { text, at, final } = item.reply;
+      const tip = `${text}\n\n${final ? "" : "Said on its way to its next steps. "}Open ${part.name}'s chat`;
+      return el(
+        "button",
+        { type: "button", class: `tp-reply${final ? "" : " on-the-way"}`, "data-part": part.id, title: tip, onclick: () => openChat(part) },
+        partAvatar(part),
+        el("span", { class: "who", text: part.name }),
+        el("span", { class: "said", text: shorten(text.replace(/\s+/g, " ").trim(), 400) }),
+        el("time", { text: clock(at), datetime: at }),
+      );
+    }),
+  );
+  return [sent, replies];
 }
 
 // Copy summary: the PRs, the decisions, a line per part, as Markdown.

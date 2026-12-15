@@ -1001,8 +1001,8 @@ function wholeResult(text, taskId) {
   return wrapper;
 }
 // A step as a line on a card: what it is for (a command's description, when it gave one), or
-// the command without the "cd" into its own folder.
-function stepText(text, cwd) {
+// the command without the "cd" into its own folder (a team's page says it so too).
+export function stepText(text, cwd) {
   let line = text.replace(/^(bash|shell|powershell|zsh) /, "$ ");
   if (cwd) line = line.replace(`cd ${cwd} && `, "").replace(`cd "${cwd}" && `, "");
   return compactPaths(line, cwd);

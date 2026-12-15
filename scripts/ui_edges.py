@@ -6886,7 +6886,8 @@ async def main():
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS,
                           round_report_open_waits,
-                          round_report_open_waits_drawn_again):  # fmt: skip
+                          round_report_open_waits_drawn_again,
+                          round_team_page_answers, round_team_part_timeline):  # fmt: skip
                 if not only or check.__name__ in only:
                     try:
                         await check(runtime, browser, failures)
@@ -26364,6 +26365,118 @@ FOLD_ROUNDS = (
     round_fold_sent_message,
     round_fold_draft_context,
 )  # fmt: skip
+
+
+async def round_team_page_answers(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 (0.1.71, the same in 0.1.73's candidate): what they wrote in a team
+    page's box got no answer there: each part's answer was in its own chat only. Each part's
+    answer comes under what they told the team, by the part, live and after a reload: its words
+    on its way to its steps at first, its answer once it gives one; a click opens its chat."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline .tp-brief")).to_be_visible(timeout=15000)
+    told = "Amounts in cents everywhere: the API, the PDF and the tests."
+    await page.locator("#composer-input").fill(told)
+    await page.locator("#composer-input").press("Enter")
+    await expect(page.locator("#timeline .tp-sent")).to_contain_text(
+        "You told the team at", timeout=10000
+    )
+    api, pdf = (runtime.states.handle(found[name]) for name in ("api", "pdf"))
+    # The PDF part reads it at its next step and says so on its way; the API part answers it.
+    pdf.emit("user.message", content=next(p for p in reversed(pdf.sent) if told in p))
+    pdf.emit("assistant.message", content="On it: switching the totals to cents.",
+             tool_requests=[{"name": "edit"}])  # fmt: skip
+    api.emit("user.message", content=next(p for p in reversed(api.sent) if told in p))
+    api.emit("assistant.message", content="The API sends cents already: nothing to change.")
+    await settle(runtime)
+    replies = page.locator("#timeline .tp-reply")
+    await expect(replies).to_have_count(2, timeout=10000)
+    answered = page.locator(f'#timeline .tp-reply[data-part="{found["api_task"]}"]')
+    await expect(answered.locator(".who")).to_have_text("API")
+    await expect(answered).to_contain_text("The API sends cents already: nothing to change.")
+    on_the_way = page.locator(f'#timeline .tp-reply[data-part="{found["pdf_task"]}"]')
+    await expect(on_the_way).to_contain_text("On it: switching the totals to cents.")
+    await expect(on_the_way).to_have_class(re.compile(r"\bon-the-way\b"))
+    # Its answer once it gives one, in place of its words on the way.
+    pdf.emit("assistant.message", content="Totals are in cents now; the PDF formats them.")
+    await settle(runtime)
+    await expect(on_the_way).to_contain_text("Totals are in cents now", timeout=10000)
+    await expect(on_the_way).not_to_have_class(re.compile(r"\bon-the-way\b"))
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-answers-1440-light.png")
+    # After a reload, the same; a click opens that part's chat.
+    await page.reload()
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline .tp-reply")).to_have_count(2, timeout=15000)
+    await answered.click()
+    await expect(page.locator("#session-title")).to_contain_text("Invoices API", timeout=10000)
+    await context.close()
+    log("Team page: each part's answer to what you told the team, live and after a reload")
+
+
+async def round_team_part_timeline(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 (0.1.71, the same in 0.1.73's candidate): a part's timeline on its
+    team's page was wrong, inaccurate and late. It held only its progress reports (rare): never
+    what it does now, its question, the owner's answer or its result, so an old line stood as
+    its newest; and a part's time stood still between events while the header's went on. Its
+    timeline says what it does now as its steps go (Home's words), then what it reported and
+    what the owner said to it, newest first; its time goes on with the header's."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    task = found["pdf_task"]
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.clock.install()
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline .tp-brief")).to_be_visible(timeout=15000)
+    part = page.locator(f'#timeline .tp-part[data-part="{task}"]')
+    await part.locator(".tp-head").click()
+    timeline = page.locator(f'#timeline .tp-item:has(.tp-part[data-part="{task}"]) .tp-detail li')
+    worker = runtime.states.handle(found["pdf"])
+    worker.emit("tool.execution_start", tool_call_id="pdf-1", tool_name="bash",
+                arguments={"command": "npm run render -- sample.pdf",
+                           "description": "Render a sample invoice"})  # fmt: skip
+    await expect(timeline.first).to_have_text("Now: Render a sample invoice", timeout=5000)
+    worker.emit("tool.execution_complete", tool_call_id="pdf-1", success=True,
+                result=SimpleNamespace(content="Wrote sample.pdf"))  # fmt: skip
+    await expect(timeline.first).to_have_text("Thinking…", timeout=5000)
+    # Five minutes on with nothing new: its time goes on with the header's.
+    await expect(part.locator(".time")).to_have_text("0 min")
+    await page.clock.run_for(5 * 60 * 1000)
+    await expect(part.locator(".time")).to_have_text("5 min", timeout=5000)
+    # Its question, the owner's answer, its result: in its timeline, newest first.
+    await call_tool(runtime, "report", found["pdf"], status="question",
+                    summary="Show a tax line on zero-tax invoices?")  # fmt: skip
+    await expect(timeline.first).to_contain_text(
+        "Asked you: Show a tax line on zero-tax invoices?", timeout=10000
+    )
+    answer = page.locator("#tp-brief input.own")
+    await answer.fill("No: leave it out.")
+    await answer.press("Enter")
+    await expect(timeline.filter(has_text="You: No: leave it out.")).to_have_count(1, timeout=10000)
+    worker.emit("user.message", content=worker.sent[-1])
+    worker.emit("assistant.turn_start")
+    await settle(runtime)
+    result = "The v3 invoice PDF: cents formatted, no tax line at zero."
+    await call_tool(runtime, "report", found["pdf"], status="done", summary=result)
+    await expect(timeline.first).to_contain_text("Result: The v3 invoice PDF", timeout=10000)
+    said = [" ".join(text.split()) for text in await timeline.all_inner_texts()]
+    leads = [next((lead for lead in ("Result:", "You:", "Asked you:", "Started")
+                   if lead in text), text) for text in said]  # fmt: skip
+    assert leads == ["Result:", "You:", "Asked you:", "Started"], said
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-part-timeline-1440-light.png")
+    await context.close()
+    log("Team page: a part's timeline as it works, asks, is answered and reports; times tick")
 
 
 if __name__ == "__main__":

@@ -845,6 +845,9 @@ class Events:
         state.echoes = True
         state.awaiting = None  # It took up what it was sent.
         taken = self.delivery.echoed(row["id"], getattr(event.data, "content", "") or "")
+        if row["role"] == WORKER and taken:
+            # The owner's word from a team page among them: read from here (its answer after).
+            self.runtime.teams_lite.read_in(row["id"], taken)
         # What its turn took up (a turn that fails is given it again: turn_again); a message
         # steered into the turn is that turn's too, as what it ran in it before (turn_tools).
         joined = getattr(getattr(event.data, "delivery", None), "value", "") == "steering"

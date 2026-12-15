@@ -454,3 +454,32 @@ async def refund_done(runtime, found: dict):
     await finish(found["e2e"], found["e2e_task"],
                  "退款的端到端测试：9 个流程在 staging 全部通过。", 417, "退款端到端测试")  # fmt: skip
     runtime.publish_state()
+
+
+INVOICES = (
+    "Ship invoices v3 for acme-books: the API and the PDF side by side, then end-to-end tests "
+    "once both are in."
+)
+
+
+async def invoice_team(runtime) -> dict:
+    """A team at work, for its page's answers and timeline (owner report, Dec 14): the API and
+    the PDF side by side, each at work on its task, the end-to-end tests up next (after both)."""
+    store = runtime.store
+    router = store.get("router_id")
+    store.save_settings(store.settings().model_copy(update={"max_workers": 1000}))
+    request = owner_request(runtime, INVOICES, minutes_ago=20)
+    api, api_task = await spawned(runtime, "Invoices API: the v3 endpoints")
+    pdf, pdf_task = await spawned(runtime, "Invoice PDF: the v3 layout", works_with=[api_task])
+    e2e, e2e_task = await spawned(runtime, "Invoice tests: end to end", after=[api_task, pdf_task])
+    runtime.states[router].turn_request = ""
+    for worker in (api, pdf):
+        session = runtime.states.handle(worker)
+        session.emit("user.message", content=session.sent[-1])
+        session.emit("assistant.turn_start")
+    await settle(runtime)
+    runtime.teams_lite.memo = None
+    runtime.publish_state()
+    team = next(t for t in runtime.snapshot()["teams"] if t["request"]["id"] == request)
+    return {"team": team["id"], "api": api, "pdf": pdf, "e2e": e2e, "api_task": api_task,
+            "pdf_task": pdf_task, "e2e_task": e2e_task}  # fmt: skip

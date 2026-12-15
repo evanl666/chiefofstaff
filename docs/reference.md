@@ -401,7 +401,9 @@ run it:
   avatar, its state in plain words, how long, what it made, one action and **⋯** (*Tell it…*,
   *Open its chat*, *Stop*, *Follow up…*, *Cancel this part…*). A part continued outside the team
   says *Continued in “…” outside this team*; one waiting on such a task, *Waiting on “…” (outside
-  this team)*.
+  this team)*. Click a part for its timeline: what it does now, in Home's *Running* words (*Now:
+  Run the cart tests · 3 min*, as its steps go), then what it reported (progress, its question,
+  its result) and what you answered or told it, newest first, and when it started.
 - **So far**: what the team made, what was decided for this request (an older decision a part
   relies on is under *Also applies*, folded) and what to watch (a question holding a part up, a
   result that won't come, a change a part hasn't confirmed). From 1100 px wide it takes Home's
@@ -411,7 +413,9 @@ run it:
   reopens as a follow-up). A part you chose that can't be told any more (cancelled since) is
   said at *Send*: untick it under *Change ▾*, where *Back to the default* also undoes your
   choice. Each is told who else got it; the Router keeps one copy for its next turn. The line
-  under the plan says where each has it (*✓ read*, *when it starts*).
+  under the plan says where each has it (*✓ read*, *when it starts*), and each part's answer
+  comes under it, by the part (its first words on its way to its next steps, then its answer);
+  a click opens its chat.
 - **Delivered**: when done, the brief says what it came to (*Done in 1 h 13 min: 3 PRs merged and
   2 decisions kept.*), with *Copy summary* (Markdown).
 - What the parts told each other is folded at the bottom (*API → UI · note*).
