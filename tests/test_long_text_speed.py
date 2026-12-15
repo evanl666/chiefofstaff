@@ -23,14 +23,17 @@ and seeded random ones, at 20,000 and 200,000 (FULL) are read with CHIEFOFSTAFF_
 most 40,000 characters there) and what a worker writes (WORDS: a report holds 30,000), in every
 run for the shapes of their rules, at full size for every shape."""
 
+import fnmatch
 import gc
 import json
 import math
 import os
 import random
+import re
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -915,8 +918,105 @@ async def test_a_workers_words_of_any_shape_grow_with_them(tmp_path, shape):
 
 
 def external():
-    from types import SimpleNamespace
-
     return SimpleNamespace(session_id="ext-9", summary="Read the log", is_remote=False,
                            modified_time=datetime(2026, 12, 1, tzinfo=UTC),
                            context=None)  # fmt: skip
+
+
+# A worker's command line, as the app reads it on its loop at each of its commands (0.1.73 RC3
+# QA): the floor's check for files that keep credentials gave each word with a glob to fnmatch,
+# which compiled a regex of the whole word, about 4 µs a character, and kept it (RC3-1: a line
+# of `*.` held the loop 1.28 s at 200,000 characters, 3.2 s at 450,000); the command's record
+# read it with shlex, which copies a word at each of its characters (RC3-2: one word of 450,000,
+# 1.5 s); the floor looked each of a line's commands up on disk again (thousands of `find`s). A
+# line may hold policy.MOST_LINE characters. Each read grows with the line (RATIO), never passes
+# the tier's ceiling, and takes at most LINE_COST times what plain words as long take (each word
+# read once; a regex made of a word takes a hundred times more).
+LINE_SHAPES = {
+    "plain words": lambda n: "echo " + repeated("ab ", n - 5),
+    "globs, a quote at its end": lambda n: "echo " + repeated("*.", n - 8) + "'b'",
+    "a dot, then globs of a letter": lambda n: "echo ." + repeated("*n", n - 6),
+    "globs of any character": lambda n: "echo " + repeated("*?", n - 5),
+    "globs of a letter": lambda n: "echo " + repeated("*a", n - 5),
+    "open square brackets": lambda n: "echo " + "[" * (n - 5),
+    "a dotfile's stars": lambda n: "cat ~/." + "*" * (n - 12) + "netrc",
+    "a set of ranges": lambda n: "cat ~/.n[" + repeated("a-e", n - 13) + "]trc",
+    "one long word": lambda n: "echo " + "a" * (n - 5),
+    "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
+    "a line of finds": lambda n: repeated("find . -name x; ", n),
+}
+WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
+POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]
+
+
+def anew(read):
+    """`read`, each time as of a line never read before, as a worker's next line is: the floor
+    keeps its last readings of a line, and fnmatch and re each regex made (RC3-1: of a word of
+    200,000 characters, 12 MB), so that a read again looked fast."""
+
+    def reading(line: str):
+        for cached in POLICY_CACHES:
+            cached.cache_clear()
+        fnmatch._compile_pattern.cache_clear()
+        re.purge()
+        return read(line)
+
+    return reading
+
+
+LINE_SCANS = {
+    "a file that keeps credentials": anew(policy.credential_files),
+    "the floor": anew(
+        lambda line: policy.floor_denial(
+            WORKER_ROW, SimpleNamespace(kind="shell", full_command_text=line)
+        )
+    ),
+    "the command's kind": receipts.kind,
+}
+LINE_COST = 5
+LINE_200K = Tier(20_000, 200_000, 0.02, 2.0, 0.1, 3.0)
+LINE_450K = Tier(45_000, 450_000, 0.02, 2.0, 0.1, 3.0)
+
+
+def lines_read_in_time(shape: str, tier: Tier):
+    """Each read of a worker's line of this shape, as scans_stay_linear reads the owner's words
+    (its growth past the tier's floor, its ceiling), and past the floor at most LINE_COST times
+    the least of three reads of plain words as long."""
+    small, large = LINE_SHAPES[shape](tier.small), LINE_SHAPES[shape](tier.size)
+    plain = LINE_SHAPES["plain words"](tier.size)
+    times = tier.size // tier.small
+    grew, costly = {}, {}
+    for name, scan in LINE_SCANS.items():
+        once = cpu_time(lambda scan=scan: scan(small))
+        assert once * times <= tier.scan_ceiling, (shape, name, tier.small, round(once, 3))
+        most = least = math.inf
+        for _ in range(5):
+            took = cpu_time(lambda scan=scan: scan(large))
+            assert took <= tier.scan_ceiling, (shape, name, tier.size, round(took, 3))
+            most = min(most, took)
+            if most <= tier.scan_floor:
+                break
+            many = cpu_time(lambda scan=scan: [scan(small) for _ in range(times)])
+            least = min(least, took * times / max(many, 1e-6))
+            if least <= RATIO:
+                break
+        if most > tier.scan_floor and least > RATIO:
+            grew[name] = (round(least, 1), round(most, 4))
+        if most > tier.scan_floor:
+            base = min(cpu_time(lambda scan=scan: scan(plain)) for _ in range(3))
+            if most > LINE_COST * base:
+                costly[name] = (round(most, 4), round(base, 4))
+    assert not grew and not costly, (shape, grew, costly)
+
+
+@pytest.mark.parametrize("shape", LINE_SHAPES)
+def test_a_workers_command_line_is_read_in_time(shape):
+    """Every run: at 5,000 and 50,000 characters (QUICK)."""
+    lines_read_in_time(shape, QUICK)
+
+
+@pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])
+def test_a_workers_command_line_at_200k_and_450k(shape):
+    """At 20,000 and 200,000 characters, then 45,000 and 450,000 (a line may hold 500,000)."""
+    for tier in (LINE_200K, LINE_450K):
+        lines_read_in_time(shape, tier)

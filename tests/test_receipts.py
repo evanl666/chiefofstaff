@@ -1011,3 +1011,36 @@ async def test_a_command_a_message_moved_to_the_background_runs_on_until_it_ends
     await settle(runtime)
     ran = harness.store.one("SELECT * FROM commands WHERE call_id='c1'")
     assert ran["ended_at"] and ran["exit_code"] == 0
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_words_of_a_command_are_shlexs(seed):
+    """0.1.73 RC3 QA, RC3-2: receipts.tokens read a worker's command line, as each command
+    starts, with shlex, which adds to a word a character at a time (copying it): one word of
+    200,000 characters held the app's loop 0.32 s, of 450,000 1.5 s. shlex_words reads as
+    shlex.shlex(text, posix=True, punctuation_chars=True) with whitespace_split does: the same
+    words, or the same error, on random texts of quotes, escapes, comments and separators."""
+    import shlex
+
+    def shlexs(text):
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            return list(lexer)
+        except ValueError as error:
+            return str(error)
+
+    def ours(text):
+        try:
+            return receipts.shlex_words(text)
+        except ValueError as error:
+            return str(error)
+
+    chance = random.Random(seed)  # noqa: S311  (a fixed sample, not a secret)
+    letters = [
+        *"ab \t\r\n'\"\\;&|()<>#=-.é\f\v\x00", "git", "  ", "\\\n", "\u2028", "\xa0", "''", '""',
+        "\\'", '\\"', "&&", "||", ";;", "#x\n", "$(", "`",
+    ]  # fmt: skip
+    for _ in range(30_000):
+        text = "".join(chance.choices(letters, k=chance.randint(0, 24)))
+        assert ours(text) == shlexs(text), repr(text)

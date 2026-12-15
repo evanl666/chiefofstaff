@@ -185,6 +185,11 @@
   (a tab reloading as workers resumed after an update, say) showed in that tab only after a
   reload, and the worker waited meanwhile. The page now reads again when anything came in
   between, and only then, so a page that missed nothing isn't drawn again as you start using it.
+- **A worker's long command lines are read in time.** A command line of 200,000 to 500,000
+  characters held the app up to three seconds as it was checked (a long run of `*` or `?`, in this
+  release's first candidates; thousands of commands, each looked up on disk again, in earlier
+  releases too) and recorded (one long word, in earlier releases too); each is now read about as
+  fast as plain words, with the same answers.
 
 ## 0.1.72 (2026-12-12)
 

@@ -199,12 +199,104 @@ def tokens(command: str) -> list[str]:
     quotes respected."""
     # A comment ends at its line: each line is its own command (not swallowed by one).
     lines = drop_heredocs(command.replace("\\\n", " ")).replace("\n", " ;\n; ")
-    lexer = shlex.shlex(lines, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
     try:
-        return list(lexer)
+        return shlex_words(lines)
     except ValueError:  # Unbalanced quotes: a rough split is better than nothing.
         return re.sub(r"(&&|\|\||[;|&()])", r" \1 ", command).split()
+
+
+# What shlex.shlex(…, posix=True, punctuation_chars=True) reads with whitespace_split, as its
+# defaults have it: its whitespace, its punctuation (a run of it one word), its comments ("#" to
+# the line's end), and what a word holds between them.
+SHLEX_SPACES = " \t\r\n"
+SHLEX_PUNCTUATION = "();<>|&"
+SHLEX_PUNCTUATION_RUN = re.compile(r"[();<>|&]+")
+SHLEX_WORD_RUN = re.compile(r"[^ \t\r\n();<>|&#'\"\\]+")
+SHLEX_DOUBLE_QUOTED = re.compile(r'[^"\\]+')
+
+
+def shlex_words(text: str) -> list[str]:
+    """`text`'s words as shlex.shlex(text, posix=True, punctuation_chars=True) reads them with
+    whitespace_split: quotes and backslashes resolved, a comment dropped to its line's end, a run
+    of punctuation one word. The same words, or the same ValueError, in time as the text grows
+    (shlex adds to a word a character at a time, copying it: one of 450,000 characters, read as
+    a worker's command starts, held the app's loop 1.5 s; 0.1.73 RC3 QA, RC3-2)."""
+    words: list[str] = []
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char in SHLEX_SPACES:
+            index += 1
+            continue
+        if char == "#":
+            index = skip_line(text, index)
+            continue
+        if char in SHLEX_PUNCTUATION:
+            run = SHLEX_PUNCTUATION_RUN.match(text, index)
+            end = run.end() if run else index + 1
+            words.append(text[index:end])
+            index = end
+            continue
+        parts: list[str] = []
+        quoted = False
+        while index < size:
+            char = text[index]
+            if char in SHLEX_SPACES or char in SHLEX_PUNCTUATION:
+                break
+            if char == "#":  # (A comment in a word ends it, and its line.)
+                index = skip_line(text, index)
+                break
+            if char == "\\":
+                if index + 1 == size:
+                    raise ValueError("No escaped character")
+                parts.append(text[index + 1])
+                index += 2
+            elif char == "'":
+                quoted = True
+                end = text.find("'", index + 1)
+                if end < 0:
+                    raise ValueError("No closing quotation")
+                parts.append(text[index + 1 : end])
+                index = end + 1
+            elif char == '"':
+                quoted = True
+                index = double_quoted(text, index + 1, parts)
+            else:
+                run = SHLEX_WORD_RUN.match(text, index)
+                end = run.end() if run else index + 1
+                parts.append(text[index:end])
+                index = end
+        word = "".join(parts)
+        if word or quoted:
+            words.append(word)
+    return words
+
+
+def skip_line(text: str, index: int) -> int:
+    """Past the end of the line `index` is on (shlex's readline: its newline too)."""
+    end = text.find("\n", index)
+    return len(text) if end < 0 else end + 1
+
+
+def double_quoted(text: str, index: int, parts: list[str]) -> int:
+    """What a double-quoted part of a word holds, from `index` (past its opening quote) to its
+    closing one, put in `parts`: a backslash keeps what follows but a quote or a backslash as it
+    is, and goes itself before those. Where the word goes on."""
+    size = len(text)
+    while True:
+        if index >= size:
+            raise ValueError("No closing quotation")
+        if run := SHLEX_DOUBLE_QUOTED.match(text, index):
+            parts.append(run.group())
+            index = run.end()
+            continue
+        if text[index] == '"':
+            return index + 1
+        if index + 1 >= size:
+            raise ValueError("No escaped character")
+        escaped = text[index + 1]
+        parts.append(escaped if escaped in '"\\' else "\\" + escaped)
+        index += 2
 
 
 def simple_commands(command: str, depth: int = 0) -> list[list[str]]:

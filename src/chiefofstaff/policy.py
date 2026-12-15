@@ -11,7 +11,6 @@ import bisect
 import collections
 import contextlib
 import contextvars
-import fnmatch
 import functools
 import hashlib
 import itertools
@@ -3991,9 +3990,7 @@ def configured_refspec(pushing: Pushing, value: str | None):
         pushing.unknown = True
     elif "*" in target:
         pattern = pushed_branch(target)
-        pushing.every = pushing.every or any(
-            fnmatch.fnmatchcase(name, pattern) for name in DEFAULT_BRANCHES
-        )
+        pushing.every = pushing.every or matches_one(DEFAULT_BRANCHES, pattern)
     elif not target.startswith("refs/") or target.startswith("refs/heads/"):
         pushing.refspecs.add(pushed_branch(target))
 
@@ -7544,9 +7541,12 @@ def renamed_or_unfound(
     """gh or git found under another name (a link, a copy: tool_of), read as such (gh's words
     by gh_command; git's refused). A command on a PATH the line gives that the floor can't
     read (a variable in it), or that isn't found on it, may be either: read by what it is given
-    (maybe_tool)."""
+    (maybe_tool). Each name is looked up once a PATH, each file once (a line of thousands of
+    `find`s)."""
     folders: list[str] | None = None
     unread = False
+    places: dict[tuple[str, tuple[str, ...] | None], str | None] = {}
+    tools: dict[str, str | None] = {}
     for words, rest in commands:
         given = assigned(words[: len(words) - len(rest)])
         if not rest or program_of(rest[0]) in {"export", "declare", "typeset", "readonly"}:
@@ -7564,7 +7564,10 @@ def renamed_or_unfound(
             continue
         if program_of(name) in {"gh", "git"}:
             continue  # (Read as gh and git are.)
-        place = found_as(name, cwd, here)
+        key = (name, None if here is None else tuple(here))
+        if key not in places:
+            places[key] = found_as(name, cwd, here)
+        place = places[key]
         if place is None or ("/" not in name and unknown):
             if (here is not None or unknown) and (
                 reason := maybe_tool(list(rest[1:]), named=False)
@@ -7572,7 +7575,9 @@ def renamed_or_unfound(
                 return reason
             if place is None:
                 continue
-        tool = tool_of(place)
+        if place not in tools:
+            tools[place] = tool_of(place)
+        tool = tools[place]
         if tool == "gh" and (reason := gh_command(list(rest[1:]), own)):
             return reason
         if tool == "git":
@@ -7902,16 +7907,117 @@ def credential_files(command: str) -> bool:
 
 
 def matches_one(names: Iterable[str], pattern: str) -> bool:
-    """Whether a word, read as the shell's pattern, matches one of these names, none of which
-    holds a "[" (credential_files), as fnmatch reads it, in time however long the word: one
-    with no "*", "?" or "[" is only itself (fnmatch made a regex of it first, as long as the
-    word); one with a "[" that no "]" follows matches none, as that "[" stands for itself
-    (fnmatch reads each such "[" to the word's end: 20,000 of them, 3.5 s on the app's loop)."""
+    """Whether a word, read as the shell's pattern, matches one of these names (short ones:
+    credential_files' and DEFAULT_BRANCHES), as fnmatch.fnmatchcase answers, in time however
+    long the word and with no regex made of it: fnmatch compiled one of the whole word, about 4
+    µs a character, and kept it, as re did (`echo` and 200,000 characters of `*.`: 1.28 s of the
+    app's loop, and 12 MB; 0.1.73 RC3 QA, RC3-1). One with no "*", "?" or "[" is only itself;
+    any other is read piece by piece (glob_pieces), each name matched against those
+    (glob_match)."""
+    names = tuple(names)
     if "*" not in pattern and "?" not in pattern and "[" not in pattern:
         return pattern in names
-    if "[" in pattern[pattern.rfind("]") + 1 :]:
-        return False
-    return any(fnmatch.fnmatchcase(name, pattern) for name in names)
+    pieces = glob_pieces(pattern, names)
+    return pieces is not None and any(glob_match(pieces, name) for name in names)
+
+
+STARS = re.compile(r"\*+")
+
+
+def glob_pieces(pattern: str, names: tuple[str, ...]) -> list[frozenset[str] | None] | None:
+    """A pattern as fnmatch.translate reads it, for these names: in order, None for each run of
+    "*", and for each other piece the characters of the names one of theirs may be there ("?"
+    any, a "[…]" set those it holds: set_members, any other character itself). A "[" that no
+    "]" closes stands for itself; once one finds none after it, none after it does (each read
+    once). None when none of the names can match it, read only that far: more pieces than the
+    longest has characters, a piece none of their characters is, or no name as long as it
+    needs."""
+    alphabet = frozenset("".join(names))
+    most = max(map(len, names), default=0)
+    pieces: list[frozenset[str] | None] = []
+    count, index, size, closing = 0, 0, len(pattern), True
+    while index < size:
+        char = pattern[index]
+        if char == "*":
+            stars = STARS.match(pattern, index)
+            index = stars.end() if stars else index + 1
+            if not pieces or pieces[-1] is not None:
+                pieces.append(None)
+            continue
+        count += 1
+        if count > most:
+            return None
+        index += 1
+        if char == "?":
+            piece = alphabet
+        elif char == "[" and closing:
+            end = index + (pattern[index : index + 1] == "!")
+            end = pattern.find("]", end + (pattern[end : end + 1] == "]"))
+            if end < 0:
+                closing, piece = False, alphabet & {"["}
+            else:
+                piece, index = set_members(pattern[index:end], alphabet), end + 1
+        else:
+            piece = alphabet & {char}
+        if not piece:
+            return None
+        pieces.append(piece)
+    starred = None in pieces
+    if not any(len(name) == count or (starred and len(name) > count) for name in names):
+        return None
+    return pieces
+
+
+def set_members(content: str, alphabet: frozenset[str]) -> frozenset[str]:
+    """The characters of `alphabet` a pattern's "[…]" set holds, as fnmatch.translate reads what
+    is between its brackets: a "!" first negates it; "a-z" is a range, and a range whose ends
+    are reversed is dropped, its ends with it (as fnmatch drops them); a "-" right after a
+    range's end, or last, stands for itself, as does any other character."""
+    if "-" not in content:
+        chunks = [content]
+    else:
+        chunks = []
+        start, at = 0, 2 if content[0] == "!" else 1
+        while (at := content.find("-", at)) >= 0:
+            chunks.append(content[start:at])
+            start, at = at + 1, at + 3
+        if rest := content[start:]:
+            chunks.append(rest)
+        else:
+            chunks[-1] += "-"
+        for at in range(len(chunks) - 1, 0, -1):
+            if chunks[at - 1][-1] > chunks[at][0]:
+                chunks[at - 1] = chunks[at - 1][:-1] + chunks[at][1:]
+                del chunks[at]
+    joined = "-".join(chunks)
+    if not joined:
+        return frozenset()  # (Nothing in it: it matches nothing.)
+    if joined == "!":
+        return alphabet  # (A negated one of nothing: any character.)
+    negated = joined[0] == "!"
+    held = "".join(chunks)[negated:]
+    order = sorted(alphabet)
+    inside = {char for char in order if char in held}
+    for at in range(1, len(chunks)):
+        if len(inside) == len(order):
+            break
+        low, high = chunks[at - 1][-1], chunks[at][0]
+        inside.update(order[bisect.bisect_left(order, low) : bisect.bisect_right(order, high)])
+    return alphabet - inside if negated else frozenset(inside)
+
+
+def glob_match(pieces: list[frozenset[str] | None], name: str) -> bool:
+    """Whether `name` matches these pieces (glob_pieces): each set one character of it, each None
+    any run of them."""
+    reach = {0}
+    for piece in pieces:
+        if piece is None:
+            reach = set(range(min(reach), len(name) + 1))
+        else:
+            reach = {at + 1 for at in reach if at < len(name) and name[at] in piece}
+        if not reach:
+            return False
+    return len(name) in reach
 
 
 def keychain_github(given: list[str]) -> bool:

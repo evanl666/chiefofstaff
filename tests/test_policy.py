@@ -3213,3 +3213,64 @@ def test_the_floor_refuses_slack_mcp_writes_under_any_name_in_any_mode(feature):
     assert mcp("acme-slack", "slack_search_public", read_only=True) is None
     assert mcp("notes", "write_note") is None
     assert mcp("acme-slack", "slack_send_message", role="router") is None
+
+
+# 0.1.73 RC3 QA, RC3-1: the check for files that keep credentials gave every word holding a
+# "*", "?" or "[" to fnmatch, which compiles a regex of the whole word (about 4 µs a character,
+# twice when a quote makes the line's unquoted reading differ) and keeps it in its cache (12 MB
+# for one of 200,000): `echo` and 200,000 characters of `*.` held the app's loop 1.28 s, 450,000
+# up to 3.2 s. Each name to match is short: a word needing more characters than the longest
+# holds, or one none of them holds, matches none, and no word is made a regex.
+GLOB_NAMES = [
+    tuple(sorted(policy.CREDENTIAL_FILES)),
+    ("hosts.yml", "hosts.yaml"),
+    ("gh",),
+    tuple(sorted(policy.DEFAULT_BRANCHES)),  # (A push refspec's glob, configured_refspec.)
+]
+
+
+def test_a_long_glob_word_is_read_with_no_regex_made_of_it(monkeypatch):
+    import fnmatch
+
+    asked: list[str] = []
+    real = fnmatch.fnmatchcase
+    monkeypatch.setattr(
+        fnmatch, "fnmatchcase", lambda name, pattern: asked.append(pattern) or real(name, pattern)
+    )
+    cached = fnmatch._compile_pattern.cache_info().currsize
+    for line in (
+        "echo " + "*." * 5_000 + "'b'",
+        "echo ." + "*n" * 5_000,
+        "echo " + "*?" * 5_000,
+        "echo " + "*a" * 5_000,
+        "cat ~/" + "*" * 10_000 + "hosts.yaml",
+        "echo [" + "a-c" * 3_000 + "]",
+    ):
+        assert not policy.credential_files(line), line[:40]
+    assert all(len(pattern) <= 64 for pattern in asked), [len(pattern) for pattern in asked]
+    assert fnmatch._compile_pattern.cache_info().currsize - cached <= len(asked)
+    # (What a long word does match, it still matches: a run of stars, a set of ranges.)
+    assert policy.credential_files("cat ~/." + "*" * 10_000 + "netrc")
+    assert policy.credential_files("cat ~/.n[" + "a-e" * 3_000 + "]trc")
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_word_is_matched_as_fnmatch_matches_it(seed):
+    """matches_one answers as fnmatch.fnmatchcase does, on random words of the names' own
+    characters, globs, sets with ranges (reversed ones too), negations, escapes and the
+    characters fnmatch escapes in a set."""
+    import fnmatch
+    import random
+
+    chance = random.Random(seed)  # noqa: S311  (a fixed sample, not a secret)
+    pieces = [
+        "*", "**", "?", "[", "]", "!", "^", "-", "\\", "&", "~", "|", "[!", "[]", "[!]", "[^",
+        "a-z", "z-a", "--", "-]", "[a-z]", "[!a-c]", "[]-]", "[!]]", "[.-h]", "[s-y]", "[h-]",
+        ".", "_", "/", "é", "x", "A", "0", *sorted(set("".join(map("".join, GLOB_NAMES)))),
+        *(name for names in GLOB_NAMES for name in names),
+    ]  # fmt: skip
+    for _ in range(40_000):
+        word = "".join(chance.choices(pieces, k=chance.randint(0, 12)))
+        for names in GLOB_NAMES:
+            expected = any(fnmatch.fnmatchcase(name, word) for name in names)
+            assert policy.matches_one(names, word) == expected, (names, word)
