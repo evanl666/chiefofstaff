@@ -132,11 +132,12 @@ def visible(text: str) -> str:
 
 
 def named(target: dict) -> str:
-    """What a card's command is called in the owner's chat: the part that needs their OK when it
-    is part of a longer line (HC7-1: its card shows that first), else the whole."""
-    return first_line(
-        "\n".join(target.get("parts") or []) or target.get("shown") or target["command"]
-    )
+    """What a card's command is called in the owner's chat: the parts that need their OK when
+    they are part of a longer line (HC7-1: its card shows them first), each of them (RC4-1: the
+    second, a push, was left out), else the whole."""
+    if parts := target.get("parts"):
+        return "; ".join(first_line(part) for part in parts)
+    return first_line(target.get("shown") or target["command"])
 
 
 def first_line(command: str) -> str:
@@ -292,8 +293,9 @@ class Approvals:
             row["id"], "draft", said, {"draft_id": draft["id"], "label": LABEL}
         )
         self.bus.publish("draft", draft)
+        heading = named(target) if parts else said.splitlines()[0] if said else ""
         self.runtime.alert(
-            f"{refusal.reason}: {said.splitlines()[0][:200] if said else ''}",
+            f"{refusal.reason}: {heading[:200]}",
             session_id=row["id"],
             needs_action=True,
             title=f"{LABEL} · {self.runtime.display_title(row)}",

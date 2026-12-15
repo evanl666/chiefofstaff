@@ -1,6 +1,7 @@
 """The floor's readers as 0.1.73 RC4 (a4f99970) wrote them, before they were made fast: the
 reference the fast ones must answer as, line for line (tests/test_floor_reference.py builds a
-copy of chiefofstaff.policy with these in place of its own). Only for that test."""
+copy of chiefofstaff.policy with these in place of its own). Only for that test. gated_parts is
+the policy's own since RC4-1 changed what it names (read here by these readers)."""
 
 import re
 from collections.abc import Iterable
@@ -46,8 +47,6 @@ from chiefofstaff.policy import (
     MOST_HERE,
     MOST_LINE,
     MOST_NESTED,
-    MOST_PARTS,
-    MOST_PARTS_READ,
     MOST_TOKENS,
     OWN_BRANCHES,
     PLAIN_NAME,
@@ -71,7 +70,6 @@ from chiefofstaff.policy import (
     WHOLE_READERS,
     XARGS,
     Assignment,
-    Gated,
     Redirecting,
     Separator,
     TooComplexError,
@@ -93,7 +91,6 @@ from chiefofstaff.policy import (
     heredocs,
     holds_one,
     leading_options,
-    line_parts,
     made_word,
     matches_one,
     merge_refusal,
@@ -688,29 +685,6 @@ def reads_whole(name: str, given: list[str], xargs: bool) -> bool:
     if name == "cp":
         return bool(letters & {"r", "R", "a"}) or bool({"--recursive", "--archive"} & set(options))
     return name == "scp" and "r" in letters
-
-
-def gated_parts(
-    command: str, cwd: str, own: frozenset[str], request: Any, folders: Iterable[str]
-) -> tuple[str, ...]:
-    """The parts of a line the floor holds for the owner's OK, as the line writes them (what its
-    card shows first, before the whole: HC7-1): each of its top-level commands (line_parts) the
-    floor holds, read after those before it that it doesn't (a `cd`, a variable, a function; in
-    a line longer than MOST_PARTS_READ, alone); the whole line when it is one part, or more than
-    MOST_PARTS, or none can be told apart."""
-    parts = line_parts(command)
-    whole = (command.strip(),)
-    if parts is None or len(parts) < 2 or len(parts) > MOST_PARTS:
-        return whole
-    alone = len(command) > MOST_PARTS_READ
-    found, kept = [], ""
-    for text, joiner in parts:
-        read = text if alone else kept + text
-        if isinstance(floor_line(read, cwd, own, request, 0, folders), Gated):
-            found.append(text)
-        else:
-            kept += "" if alone else text + joiner
-    return tuple(found) or whole
 
 
 def top_quote_end(line: str, index: int) -> int:

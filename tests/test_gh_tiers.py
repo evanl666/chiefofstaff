@@ -789,6 +789,105 @@ def test_the_floor_names_the_parts_of_a_line_that_wait_for_the_ok(checkout):
         assert reason.parts == parts, (line, reason.parts)
 
 
+# RC4-1: the parts a card shows first could leave out the one that needs the OK. Past
+# MOST_PARTS_READ (16,384 characters) each part was read alone, its `cd` aside; and a held part's
+# own `cd` was left out of what the parts after it were read after. The worker's folder is a
+# repository its task created (its main its own); acme/prod's checkout beside it is not.
+CONFIG = "gh config set editor vim"
+PUSH = "git push origin main"
+PAD = "; echo " + "x" * 17_000
+
+
+def padded_to(line: str, size: int) -> str:
+    return line + "; echo " + "x" * (size - len(line) - len("; echo "))
+
+
+ELSEWHERE = {
+    # QA's two.
+    "a cd, then a push, padded": (f"cd ../prod && {PUSH}; {CONFIG}{PAD}", PUSH),
+    "a held part that moves the line": (f"cd $({CONFIG} >/dev/null; echo ../prod) && {PUSH}", PUSH),
+    "pushd": (f"{CONFIG}; pushd ../prod; {PUSH}{PAD}", PUSH),
+    "pushd, popd, pushd": (f"pushd ../prod; popd; {CONFIG}; pushd ../prod && {PUSH}{PAD}", PUSH),
+    "cd -, cd -": (f"cd ../prod; cd -; cd -; {CONFIG}; {PUSH}{PAD}", PUSH),
+    "a cd in { }": (f"{{ cd ../prod; }}; {CONFIG}; {PUSH}{PAD}", PUSH),
+    "&&": (f"cd ../prod && {CONFIG} && {PUSH}{PAD}", PUSH),
+    ";": (f"cd ../prod; {CONFIG}; {PUSH}{PAD}", PUSH),
+    "||": (f"cd ../prod || exit 1; {CONFIG}; {PUSH}{PAD}", PUSH),
+    "sh -c": (f"{CONFIG}; sh -c 'cd ../prod && {PUSH}'{PAD}", "sh -c"),
+    "bash -c": (f"{CONFIG}; bash -c 'cd ../prod && {PUSH}'{PAD}", "bash -c"),
+    "eval": (f"{CONFIG}; eval 'cd ../prod && {PUSH}'{PAD}", "eval"),
+    "git -C": (f"{CONFIG}; git -C ../prod push origin main{PAD}", "git -C ../prod push"),
+    "a cd, the settings, a push, padded": (f"cd ../prod && {CONFIG}; {PUSH}{PAD}", PUSH),
+    "a held part that moves the line, padded": (
+        f"cd $({CONFIG} >/dev/null; echo ../prod) && {PUSH}{PAD}",
+        PUSH,
+    ),
+    "just under 16,384": (padded_to(f"cd ../prod && {PUSH}; {CONFIG}", 16_384), PUSH),
+    "just over 16,384": (padded_to(f"cd ../prod && {PUSH}; {CONFIG}", 16_385), PUSH),
+}
+# What only looks like those: a push to the task's own repository, to a branch it made, after a
+# `cd` a subshell keeps to itself, or after a `cd -` back: not named.
+OWN_PUSHES = {
+    "its own repository": f"cd . && {PUSH}; {CONFIG}{PAD}",
+    "a branch its line made": f"git checkout -b feat && git push origin feat; {CONFIG}{PAD}",
+    "a subshell's cd": f"( cd ../prod ); {CONFIG}; {PUSH}{PAD}",
+    "a cd - back": f"cd ../prod; cd -; {CONFIG}; {PUSH}{PAD}",
+    "short, its own repository": f"cd . && {PUSH}; {CONFIG}",
+}
+
+
+@pytest.fixture(scope="module")
+def created(tmp_path_factory):
+    """The worker's folder, a repository its task created, and acme/prod's checkout beside it."""
+    base = tmp_path_factory.mktemp("created")
+    own = repository(base / "america-life", "main", "https://github.com/evanl666/america-life.git")
+    repository(base / "prod", "main", "https://github.com/acme/prod.git")
+    return own
+
+
+@pytest.mark.parametrize("name", ELSEWHERE)
+def test_a_cards_parts_name_what_needs_the_ok_where_it_runs(created, name):
+    """RC4-1: each part that needs the OK where it runs is among the parts the card shows first
+    (or the card shows the whole), whatever moved the line there and however long it is."""
+    line, needle = ELSEWHERE[name]
+    reason = floor(line, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), (name, reason)
+    parts = reason.parts
+    assert parts == (line.strip(),) or any(needle in part for part in parts), (name, parts)
+
+
+@pytest.mark.parametrize("name", OWN_PUSHES)
+def test_a_push_of_its_own_is_not_named_beside_what_needs_the_ok(created, name):
+    reason = floor(OWN_PUSHES[name], created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated) and reason.parts == (CONFIG,), (name, reason)
+
+
+def test_qas_padded_line_names_the_push_and_the_settings_not_the_padding(created):
+    reason = floor(
+        ELSEWHERE["a cd, then a push, padded"][0], created, repos=("evanl666/america-life",)
+    )
+    assert isinstance(reason, policy.Gated) and reason.parts == (PUSH, CONFIG), reason.parts
+
+
+async def test_the_owner_is_told_the_push_they_allowed(tmp_path):
+    """RC4-1, on the real event flow: the card of QA's padded line names the push first, and once
+    it is allowed, the owner's line says the push was."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    cwd = Path(harness.store.session(worker)["cwd"])
+    git(cwd, "remote", "set-url", "origin", "https://github.com/evanl666/america-life.git")
+    runtime.task_actions.record_repo(task, "evanl666/america-life", True)
+    prod = repository(tmp_path / "prod", "main", "https://github.com/acme/prod.git")
+    assert await asked(runtime, worker, PUSH) is None, "its own repository's main"
+    line = f"cd {prod} && {PUSH}; {CONFIG}{PAD}"
+    assert WAITING in (await asked(runtime, worker, line) or "")
+    [card] = cards(harness, worker)
+    assert card["target"]["parts"] == [PUSH, CONFIG], card["target"].get("parts")
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    assert f"You allowed once: `{PUSH}; {CONFIG}`" in owners_lines(harness, worker)
+
+
 async def test_dont_allow_on_a_closed_workers_card_leaves_it_closed(tmp_path):
     """HC6-I1: Don't allow on the card of a worker closed meanwhile reopened it, only to say no.
     The answer is kept (the same command asks no more), its chat says so, and the worker hears it

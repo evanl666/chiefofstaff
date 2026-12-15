@@ -1,10 +1,11 @@
 """The floor's readers made fast (0.1.73 RC4's follow-up: a line with a part that needs the OK read
 in time, CI's full-size job) answer as they did, line for line: line_parts, gated_parts and
-floor_denial (its words, its parts, what it would ask GitHub) against a copy of
-chiefofstaff.policy with RC4's readers in place (floor_reference.py), over QA's lines and random
-ones of every construct the readers know: quotes, escapes, substitutions, subshells, groups,
-heredocs, comments, the joiners, words that need the OK anywhere, and stretches long enough to
-be read once (policy.STRETCH_FROM) or a line long enough to read its parts alone."""
+floor_denial (its words, its parts, what it would ask GitHub) against a copy of chiefofstaff.policy
+with RC4's readers in place (floor_reference.py; gated_parts its own, as RC4-1 made it), over QA's
+lines and random ones of every construct the readers know: quotes, escapes, substitutions,
+subshells, groups, heredocs, comments, the joiners, words that need the OK anywhere, and stretches
+long enough to be read once (policy.STRETCH_FROM) or a line long enough to read its parts past a
+`cd`."""
 
 import importlib.util
 import random

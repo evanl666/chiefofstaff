@@ -8587,8 +8587,9 @@ def floor_denial(
 
 
 # The most top-level commands of a line read one by one for those that need the OK (gated_parts):
-# each is a reading of the line up to it; past MOST_PARTS_READ characters, of itself alone (its
-# `cd`s and variables aside: reading the line up to each would read it up to MOST_PARTS times).
+# each read after those before it that it doesn't hold, as they run there (a `cd`, a variable, a
+# function); past MOST_PARTS_READ characters, after those of them that may change how it is read
+# (part_moves), as reading the line up to each would read it up to MOST_PARTS times.
 MOST_PARTS = 8
 MOST_PARTS_READ = 16_384
 
@@ -8598,24 +8599,106 @@ def gated_parts(
 ) -> tuple[str, ...]:
     """The parts of a line the floor holds for the owner's OK, as the line writes them (what its
     card shows first, before the whole: HC7-1): each of its top-level commands (line_parts) the
-    floor holds, read after those before it that it doesn't (a `cd`, a variable, a function; in
-    a line longer than MOST_PARTS_READ, alone); the whole line when it is one part, or more than
-    MOST_PARTS, or none can be told apart."""
+    floor holds where it runs, read after those before it it doesn't hold (in a line longer
+    than MOST_PARTS_READ, those that may change how it is read: part_moves, up to that many
+    characters). Every part after one held that may change how the rest is read, or one held
+    as no OK lets run, is named too (RC4-1: `cd $(gh config set …) && git push origin main`).
+    The line with the parts named made `true` (those it ends with, left out) must need nothing
+    more, else the whole is named: the whole too when the line is one part, or more than
+    MOST_PARTS, or none is held."""
     parts = line_parts(command)
     whole = (command.strip(),)
     if parts is None or len(parts) < 2 or len(parts) > MOST_PARTS:
         return whole
     alone = len(command) > MOST_PARTS_READ
-    found, kept, held = [], "", {}
-    for text, joiner in parts:
-        read = text if alone else kept + text
-        if read not in held:  # (A part read alone as one before it was: its answer.)
-            held[read] = isinstance(floor_line(read, cwd, own, request, 0, folders), Gated)
-        if held[read]:
-            found.append(text)
-        else:
-            kept += "" if alone else text + joiner
-    return tuple(found) or whole
+    named: list[int] = []
+    kept, held, blind = "", {}, False
+    for at, (text, joiner) in enumerate(parts):
+        if blind:
+            named.append(at)
+            continue
+        read = kept + text
+        if read not in held:  # (A part read as one before it was: its answer.)
+            held[read] = floor_line(read, cwd, own, request, 0, folders)
+        if reason := held[read]:
+            named.append(at)
+            blind = not isinstance(reason, Gated) or part_moves(text)
+        elif not alone or part_moves(text):
+            kept += text + joiner
+            blind = len(kept) > MOST_PARTS_READ
+    if not named:
+        return whole
+    free = [at for at in range(len(parts)) if at not in named]
+    if free:  # (Up to the last part not named: one read already when it is the first.)
+        rest = "".join(
+            ("true" if at in named else text) + joiner
+            for at, (text, joiner) in enumerate(parts[: free[-1]])
+        )
+        rest += parts[free[-1]][0]
+        if rest not in held:
+            held[rest] = floor_line(rest, cwd, own, request, 0, folders)
+        if held[rest]:
+            return whole  # (What else of it the floor holds, its parts can't tell.)
+    return tuple(parts[at][0] for at in named)
+
+
+# What a part of a line may change for those after it (part_moves): a variable set in an
+# expansion or arithmetic, a function's definition, CDPATH; the shell's commands that may set,
+# define or go elsewhere (SETTING_COMMANDS, zsh's); git's commands but those that change nothing
+# a later one is read by (GIT_STILL; a push that sets no upstream); gh's that change what git or
+# gh find after them (a default repository, a clone, a checkout, an alias, a sign-in).
+PART_SETS = re.compile(r"\$\{[^}]*=|\(\(|\(\s*\)|\bCDPATH\b")
+PART_MOVES = SETTING_COMMANDS | {"setopt", "unsetopt", "chdir", "vared", "integer", "float",
+                                 "functions", "autoload", "zmodload", "noglob", "rehash",
+                                 "unhash"}  # fmt: skip
+GIT_STILL = frozenset({"push", "status", "log", "diff", "show", "fetch", "add", "commit",
+                       "rev-parse", "ls-files", "ls-remote", "grep", "blame", "describe",
+                       "shortlog", "ls-tree", "cat-file", "merge-base", "rev-list", "show-ref",
+                       "for-each-ref", "help", "version"})  # fmt: skip
+PUSH_UPSTREAM = re.compile(r"--set-upstream$|-[^-]*u")
+GH_MOVES = frozenset({"alias", "auth", "extension", "ext", "codespace", "cs"})
+GH_MOVES_COMMANDS = frozenset({("repo", "set-default"), ("repo", "clone"), ("repo", "fork"),
+                               ("repo", "create"), ("repo", "new"), ("repo", "rename"),
+                               ("repo", "sync"), ("pr", "checkout"),
+                               ("gist", "clone")})  # fmt: skip
+
+
+@functools.lru_cache(maxsize=64)
+def part_moves(text: str) -> bool:
+    """Whether a part of a line (line_parts) may change how the floor reads the parts after it:
+    what PART_SETS finds; a line it can't read; of the commands it runs itself (not those of a
+    substitution or `sh -c`, run by another shell), a loop's, an assignment alone, a name the
+    line makes up, one of PART_MOVES (`eval`, `source`; `printf` only with `-v`), git but
+    GIT_STILL's commands, gh's of GH_MOVES or one it doesn't know (an alias, an extension)."""
+    if PART_SETS.search(text):
+        return True
+    try:
+        parsed = shell_commands(marked(text))
+    except TooComplexError:
+        return True
+    for _, words in parsed[0] if parsed else ():
+        rest = unwrapped(words)[0]
+        if not rest or words[:1] in (["for"], ["select"]) or made_up(rest[0]):
+            return True
+        name, given = program_of(rest[0]), list(rest[1:])
+        if name == "printf":
+            if any(word.startswith("-v") for word in given):
+                return True
+        elif name in PART_MOVES:
+            return True
+        elif name == "git":
+            command = git_subcommand(given)
+            if not command or command[0] not in GIT_STILL:
+                return True
+            if command[0] == "push" and any(PUSH_UPSTREAM.match(word) for word in command):
+                return True
+        elif name == "gh":
+            path, _ = gh_path(given)
+            if not path or path[0] in GH_MOVES or path[0] not in GH_GROUPS:
+                return True
+            if tuple(path[:2]) in GH_MOVES_COMMANDS:
+                return True
+    return False
 
 
 # What a line's top level is read by (line_parts): a run of what is none of these, a heredoc's

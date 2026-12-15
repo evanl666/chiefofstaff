@@ -1990,10 +1990,12 @@ once the same instructions reach 45 minutes.
 *Needs you* and in the worker's chat: the exact command, never cut, what it does in plain words,
 where it runs, **Allow once** and **Don't allow**. When what needs your OK is part of a longer
 line (`echo …; gh repo delete …`, a heredoc of release notes, then `gh release create`), that
-part shows first, as the line writes it (each of them, when several need it), then the whole
-command below it, folded when long (*Show all*, kept open as the page draws it again). A
-character that draws nothing or turns text around shows as an escape (`\u202E`; every default
-ignorable one, `\u034F` and the variation selectors among them). Your chat's line names that
+part shows first, as the line writes it (each of them, when several need it, each read where it
+runs: after the `cd`, `pushd` or variable before it; one after a part that needs your OK and moves
+the line elsewhere, such as `cd $(…)`, shows too; when the parts can't be told apart, the whole line
+shows), then the whole command below it, folded when long (*Show all*, kept open as the page draws
+it again). A character that draws nothing or turns text around shows as an escape (`\u202E`; every
+default ignorable one, `\u034F` and the variation selectors among them). Your chat's line names each
 part, as *You allowed once: …* does. A bare yes in that worker's chat (or to it from Home's
 @worker) counts too: a message that is only 允许, 可以, 同意, 好, 好的, 行, yes, y, ok, okay,
 sure, go ahead, allow, allow it or approved (any case, end punctuation aside), while exactly that
