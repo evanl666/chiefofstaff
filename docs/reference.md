@@ -2047,11 +2047,14 @@ half an hour. This tier is:
   GraphQL document as GraphQL's spec, and GitHub, read it (a comment ends at any line's end, a
   carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
-  its text on the card. The card shows that part with what it will say (a body read from a file
-  shows the file's name: `--body-file`, `-F body=@reply.md`; submitting a review left pending shows
-  the submit, not the text written into it before). What a worker drafts with `draft_github_review`
-  is posted by Chief of Staff as *Pull requests* says instead (Automatic at once, Confirm first on
-  its card), never twice;
+  its text on the card. The card shows that part with exactly what it will say, so the words must be
+  in the command: `--body '…'`, `-f body='…'`, or a heredoc or here-string written in the line that
+  expands nothing; one whose words are read as it runs (`--body-file note.md`, `-F body=@reply.md`,
+  `--input`, standard input from a pipe or a file, an editor, `$(…)` or a variable) is refused at
+  once, with no card, telling the worker how to write it, and no OK lifts that (submitting a review
+  left pending shows the submit, not the text written into it before). What a worker drafts with
+  `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
+  once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,

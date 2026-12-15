@@ -2988,7 +2988,7 @@ FLOOR_REFUSED = [
     "gh pr comment 12 --body 'Looks good'",
     "gh issue comment 3 --body 'Fixed'",
     "gh api repos/o/r/issues/3/comments -f body=hi",
-    "gh api -X POST repos/o/r/pulls/12/reviews --input review.json",
+    "gh api -X POST repos/o/r/pulls/12/reviews -f event=APPROVE",
     "gh repo delete o/r --yes",
     "git push origin main",
     "git push origin HEAD:main",

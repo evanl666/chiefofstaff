@@ -176,29 +176,33 @@
   runs, a `cd` it can't follow, or a program that finds the file itself isn't caught (the
   reference lists the known gaps). With *Ask before changing things*, more waits for you, on the
   same card.
-- **A worker merges PRs; approving one and speaking as you wait for your click.** A worker's
-  `gh pr merge` of a PR it had just opened was refused, and when it asked you in chat, your answer
-  couldn't let it through; it then pointed you to a Ready to merge card that wasn't there. Now a
-  worker merges any PR its task needs merged, at once, whoever opened it and however (`gh pr
-  merge` with any method, `--auto`, `--admin`, the REST API, GraphQL, GitHub's MCP tools), and the
-  Router may ask a worker to. Your branch protection still decides whether a merge goes through,
-  except where `--admin` overrides it for an account allowed to. Approving a PR, and a comment,
-  reply or review posted as you, by any route (`gh pr comment`, `gh issue comment`, `gh pr
-  review --comment` or `--request-changes`, a close with `--comment`, and the comment, reply and
-  review writes of the REST API, GraphQL and GitHub's MCP tools), wait for your one click
-  (above); the card shows what it will say, or names the file it is read from. Reading comments,
-  reactions, a review left pending, and a PR's or issue's own text as it's opened run at once.
-  What Chief of Staff posts for you is as you chose under *Settings › Pull requests*: a worker's
-  reply or review drafted with its draft tool, and the Shepherd's, goes at once with *Automatic*
-  and waits on its one card with *Confirm first*; an approval always waits. With *Ask before
-  changing things*, every merge waits on the PR's Ready to merge card. Closing a PR with its
-  branch runs at once only for one the worker's task opened, by Chief of Staff's own record, not
-  by whose account GitHub says opened it: a PR counts as the worker's only when a real `gh pr
-  create`, the last command of its line, printed its URL, not when an `echo`, a comment or
-  another command after it named one, and GitHub confirms its head is the worker's own branch,
-  holding nothing but its commits. A repository counts as the worker's own the same way, and only
-  once GitHub confirms it was created while the worker's command ran, by one of your accounts
-  (asked once); until then its `main` waits for your click.
+- **A worker merges PRs; approving one and speaking as you wait for your click.** A worker's `gh pr
+  merge` of a PR it had just opened was refused, and when it asked you in chat, your answer couldn't
+  let it through; it then pointed you to a Ready to merge card that wasn't there. Now a worker
+  merges any PR its task needs merged, at once, whoever opened it and however (`gh pr merge` with
+  any method, `--auto`, `--admin`, the REST API, GraphQL, GitHub's MCP tools), and the Router may
+  ask a worker to. Your branch protection still decides whether a merge goes through, except where
+  `--admin` overrides it for an account allowed to. Approving a PR, and a comment, reply or review
+  posted as you, by any route (`gh pr comment`, `gh issue comment`, `gh pr review --comment` or
+  `--request-changes`, a close with `--comment`, and the comment, reply and review writes of the
+  REST API, GraphQL and GitHub's MCP tools), wait for your one click (above). The card shows exactly
+  what it will say, so its words must be in the command (`--body '…'`, or a heredoc written in the
+  line): one that reads them as it runs (from a file, standard input, an editor, a substitution or a
+  variable) is refused at once, with no card, and the worker is told how to write it. gh's switches
+  are read as gh reads them (`--web=false` still posts), and a GraphQL document as GitHub reads it;
+  one the floor can't read whole waits for your OK, its text on the card. Reading comments,
+  reactions, a review left pending, and a PR's or issue's own text as it's opened run at once. What
+  Chief of Staff posts for you is as you chose under *Settings › Pull requests*: a worker's reply or
+  review drafted with its draft tool, and the Shepherd's, goes at once with *Automatic* and waits on
+  its one card with *Confirm first*; an approval always waits. With *Ask before changing things*,
+  every merge waits on the PR's Ready to merge card. Closing a PR with its branch runs at once only
+  for one the worker's task opened, by Chief of Staff's own record, not by whose account GitHub says
+  opened it: a PR counts as the worker's only when a real `gh pr create`, the last command of its
+  line, printed its URL, not when an `echo`, a comment or another command after it named one, and
+  GitHub confirms its head is the worker's own branch, holding nothing but its commits. A repository
+  counts as the worker's own the same way, and only once GitHub confirms it was created while the
+  worker's command ran, by one of your accounts (asked once); until then its `main` waits for your
+  click.
 - **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
   `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
   Staff's checks: Copilot keeps that mode in the session and restores it each time the session is

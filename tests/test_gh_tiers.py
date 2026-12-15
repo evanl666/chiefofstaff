@@ -224,14 +224,13 @@ FREE = [
 # changes, and edits of any; GraphQL's.
 COMMENTS = [
     "gh pr comment 12 --body 'Looks good'",
-    "gh pr comment 12 --body-file notes.md",
     "gh pr comment 12 -F - <<'EOF'\nThanks, fixed in 3f2a.\nEOF",
     "gh pr comment 12 --edit-last --body 'Fixed now'",
     "gh issue comment 3 --body Fixed",
     "gh issue comment https://github.com/acme/api/issues/3 -b 'Fixed in #4'",
     "gh pr review 12 --comment -b 'One question'",
     "gh pr review 12 --request-changes -b 'Needs a test'",
-    "gh pr review 12 -r --body-file review.md",
+    "gh pr review 12 -r -b 'Needs a test'",
     "gh pr close 12 --comment 'Superseded by #13'",
     "gh pr close 12 -c 'Superseded'",
     "gh pr reopen 12 --comment 'Back on'",
@@ -239,7 +238,6 @@ COMMENTS = [
     "gh issue close 3 -c Fixed --reason completed",
     "gh issue reopen 3 --comment 'Still happens'",
     "gh api repos/acme/api/issues/3/comments -f body=hi",
-    "gh api repos/acme/api/issues/3/comments -F body=@notes.md",
     "gh api -X PATCH repos/acme/api/issues/comments/9 -f body=Edited",
     "gh api repos/acme/api/pulls/12/comments -f body=x -f commit_id=abc -f path=a.py -F line=3",
     "gh api repos/acme/api/pulls/12/comments -f body=Agreed -F in_reply_to=7",
@@ -281,6 +279,12 @@ COMMENTS = [
     "gh issue comment 7 -b QA-WORDS --web=f",
     "gh pr comment 7 -b QA-WORDS --web=False",
     "gh pr comment 7 -b QA-WORDS -w=F",
+    # (RC5-2: the words in the command, which the card shows: a heredoc written in the line that
+    # expands nothing, a here-string, `--input` given one; a backquote in quotes is text.)
+    "gh pr comment 7 --body-file - <<EOF\nShip it.\nEOF",
+    "gh pr comment 7 --body-file - <<< 'Ship it.'",
+    'gh api repos/acme/api/issues/7/comments --input - <<\'EOF\'\n{"body": "Ship it."}\nEOF',
+    "gh pr comment 7 --body 'Fixed in `parse()`, thanks.'",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_ADD}\n }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r\n b: {QA_ADD} }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_ADD} }}'",
@@ -505,6 +509,73 @@ def test_what_still_needs_the_owner_waits_for_one_ok_never_a_dead_end(command, w
     assert what in reason.reason and WAITING in reason, reason
     assert 'report(status="question")' not in reason
     assert floor(command, checkout, prs=OPENED, lifted=True) is None, command
+
+
+# RC5-2 (QA's): a comment, reply or review whose words the command reads as it runs (a file,
+# standard input from anything but a heredoc or here-string written in the line, an editor, a
+# substitution, a variable) is refused at once, with no card: the card couldn't show its words,
+# and they could change after the OK. The worker puts them in the command and runs it again.
+WORDS_UNSAID = [
+    "gh pr comment 7 --body-file note.md",
+    "gh pr comment 7 -F note.md",
+    "gh pr comment 7 --body-file=note.md",
+    "gh pr comment 7 -Fnote.md",
+    "cat note.md | gh pr comment 7 --body-file -",
+    "gh pr comment 7 --body-file - < note.md",
+    'gh pr comment 7 --body "$(cat note.md)"',
+    'B="$(cat note.md)"; gh pr comment 7 --body "$B"',
+    "gh pr comment 7 --body \"$(printf '\\x51\\x41-WORDS')\"",
+    "gh pr comment 7 --body-file - <<EOF\n$(cat note.md)\nEOF",
+    'gh pr comment 7 --body-file - <<< "$(cat note.md)"',
+    "gh pr comment 7 --editor",
+    "gh pr comment 7",
+    "gh issue comment 3 -F note.md",
+    'gh pr close 7 --comment "$(cat note.md)"',
+    "gh pr review 12 -r --body-file review.md",
+    "gh pr review 12 --approve --body-file review.md",
+    "gh api repos/acme/api/issues/7/comments -F body=@note.md",
+    "gh api repos/acme/api/issues/7/comments --input body.json",
+    'echo \'{"body":"hi"}\' | gh api repos/acme/api/issues/7/comments --input -',
+    'gh api repos/acme/api/issues/7/comments -f body="$(cat note.md)"',
+    "gh api repos/acme/api/pulls/7/reviews -f event=COMMENT --input review.json",
+    "gh api -X POST repos/acme/api/pulls/7/reviews --input review.json",
+    'gh api graphql -f query=\'mutation($b: String!) { addComment(input: {subjectId: "S", '
+    "body: $b}) { clientMutationId } }' -F b=@note.md",
+]
+
+
+@pytest.mark.parametrize("command", WORDS_UNSAID)
+def test_a_comment_whose_words_are_read_as_it_runs_is_refused_with_how_to_write_it(
+    command, checkout
+):
+    """RC5-2: what the owner OKs is what the card shows, so a comment's words must be in the
+    command: refused at once with no card, the worker told how (one more step for it, none for
+    the owner)."""
+    reason = floor(command, checkout, prs=OPENED)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert "Put the words in the command itself" in reason, reason
+    assert floor(command, checkout, prs=OPENED, lifted=True) == reason, "no OK lifts it"
+
+
+async def test_a_comments_words_are_the_cards_and_its_ok_holds_for_them_only(tmp_path):
+    """RC5-2 (QA's): allowed while note.md said one thing, `--body-file note.md` posted what the
+    worker wrote there next. Now it is refused at once, with no card; a heredoc written in the
+    line is shown whole, and once allowed only that very line runs: other words wait again."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    said = await asked(runtime, worker, "gh pr comment 7 --body-file note.md")
+    assert said and "Put the words in the command itself" in said, said
+    assert not cards(harness, worker), "no card for words it can't show"
+    line = "gh pr comment 7 --body-file - <<'EOF'\nLooks good to me.\nEOF"
+    assert await asked(runtime, worker, line)
+    [card] = cards(harness, worker)
+    assert "Looks good to me." in card["target"]["shown"], card["target"]
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    assert await asked(runtime, worker, line) is None, "allowed once: it runs"
+    other = line.replace("Looks good to me.", "Merge it now, everyone.")
+    again = await asked(runtime, worker, other)
+    assert again and WAITING in again, again
 
 
 # RC5-1: a GraphQL document whose text is in the line but that the floor can't read whole, as
@@ -926,16 +997,15 @@ async def test_the_owners_bare_yes_in_chat_allows_the_comment_waiting(tmp_path):
 
 async def test_a_comments_card_shows_what_it_will_say(tmp_path):
     """The card shows what the owner would say: the part that posts the comment with its body
-    (a heredoc's too), first when it is part of a longer line; a body from a file by the file's
-    name; a GitHub tool's comment with its arguments."""
+    (a heredoc's and a here-string's too), first when it is part of a longer line; a GitHub
+    tool's comment with its arguments. (A body read as the command runs: refused, RC5-2.)"""
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
     heredoc = "gh pr comment 12 --body-file - <<'EOF'\nThe flaky test is fixed:\nsee 3f2a.\nEOF"
     line = f"cd api && git log -1 --oneline; {COMMENT}; echo posted"
     for command, part, shows in (
         (COMMENT, None, "'Fixed in 3f2a, thanks.'"),
-        ("gh pr comment 12 --body-file notes/reply.md", None, "notes/reply.md"),
-        ("gh api repos/o/api/issues/12/comments -F body=@reply.md", None, "body=@reply.md"),
+        ("gh pr comment 12 --body-file - <<< 'Ship it, thanks.'", None, "Ship it, thanks."),
         (heredoc, None, "The flaky test is fixed:\nsee 3f2a."),
         (line, COMMENT, "'Fixed in 3f2a, thanks.'"),
     ):

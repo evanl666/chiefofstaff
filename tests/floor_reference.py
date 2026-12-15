@@ -34,6 +34,7 @@ from chiefofstaff.policy import (
     GH_HOST_NAMED,
     GH_HOST_READ,
     GH_LOOKUP,
+    GH_STDIN,
     GH_TEXT,
     GH_UNCHECKED,
     GH_WORD,
@@ -93,6 +94,7 @@ from chiefofstaff.policy import (
     git_subcommand,
     heredocs,
     holds_one,
+    inputs_plain,
     leading_options,
     made_word,
     matches_one,
@@ -411,7 +413,8 @@ def gh_refusal(
         return GH_UNCHECKED
     commands, inside = parsed
     unquoted = squashed(command)
-    for _, words in commands:
+    plain = inputs_plain(command) if "<" in command else []  # (RC5-2: what gh reads, GH_STDIN.)
+    for index, (_, words) in enumerate(commands):
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             if all(PLAIN_VALUE.fullmatch(value) for value in words[3:]):
                 known[words[1]] = words[3] if words[3:] else ""  # (`for j in 1 2; do … $j`.)
@@ -422,7 +425,12 @@ def gh_refusal(
             continue
         name = program_of(rest[0])
         if name == "gh":
-            if reason := gh_command(settled(rest[1:], known), own):
+            given = GH_STDIN.set(lambda at=index: at < len(plain) and plain[at])
+            try:
+                reason = gh_command(settled(rest[1:], known), own)
+            finally:
+                GH_STDIN.reset(given)
+            if reason:
                 return reason
         elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
             return GH_UNCHECKED  # (`$G repo delete`, `$(echo gh) repo delete`.)
@@ -863,9 +871,9 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     remotes = REMOTES.set({})
     try:
         if GH_WORD.search(command) or GH_WORD.search(unquoted):
-            if approves(said) and (reason := gated(APPROVING)):
-                return reason
             if reason := gh_refusal(command, own):  # (No merge refused since Dec 15.)
+                return reason  # (Before an approval's OK: its words read as it runs, RC5-2.)
+            if approves(said) and (reason := gated(APPROVING)):
                 return reason
         if not re.search(r"\bgit\b", command) and not re.search(r"\bgit\b", unquoted):
             return None

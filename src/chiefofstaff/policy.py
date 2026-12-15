@@ -5927,6 +5927,11 @@ UNVERIFIED_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
 HOST_ELSEWHERE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "HOST_ELSEWHERE", default=False
 )
+# Whether the gh command read gets its input from text the line holds plainly (inputs_plain: a
+# heredoc that expands nothing, a here-string of plain words), asked of gh_refusal's line.
+GH_STDIN: contextvars.ContextVar[Callable[[], bool]] = contextvars.ContextVar(
+    "GH_STDIN", default=lambda: False
+)
 # An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, so the
 # owner's OK first, whatever the worker opened (approves).
 GH_REVIEW = re.compile(r"\bgh\s+pr\s+review\b")
@@ -5937,9 +5942,29 @@ APPROVING = "approving a PR as the owner"
 # A comment as the owner (Dec 15: "approve pr/reply comment需要user 同意"): what they would say on
 # GitHub, by any route (gh, its API, GraphQL, its MCP server): a comment, a reply, a review that
 # comments or asks for changes, new words in one of theirs. Its card shows the part of the line
-# that says it, its words with it (a body read from a file, by the file's name). Reading
+# that says it, its words with it: they must be in the command (WORDS_UNSAID). Reading
 # comments, reactions, a PR's or an issue's own text and a pending review no one sees yet run.
 COMMENTING = "posting a comment, reply or review on GitHub as the owner"
+# A comment, reply or review whose words the command reads as it runs (0.1.73 RC5, QA's RC5-2:
+# allowed while note.md said one thing, `--body-file note.md` posted what the worker wrote there
+# next): its card can't show them, and they could change after the OK. Refused at once, with no
+# card: the worker puts them in the command (words_unsaid), which the card shows whole.
+WORDS_UNSAID = (
+    "a comment, reply or review as the owner whose words the command reads as it runs (from a "
+    "file, standard input, an editor, a substitution or a variable), which the owner's card "
+    "can't show"
+)
+FLOOR_WORDS_IN = (
+    "Put the words in the command itself (`--body '…'`, `-f body='…'`, or a heredoc written in "
+    "the line: `--body-file - <<'EOF'` … `EOF`) and run it again: it then waits for the owner's "
+    "OK on a card that shows exactly those words."
+)
+# Made as a command runs: a variable's or an expansion's `$`, a substitution (MADE_UP), `${…}`
+# and `$'…'` (marked); a backquote left in a word is text (its substitutions are MADE_UP).
+RUNTIME_MADE = re.compile("[$\x00\x02]")
+# A heredoc's body the shell expands (its word unquoted): a variable, a substitution or an
+# escape in it makes its text as it runs.
+HEREDOC_EXPANDS = re.compile(r"[$`\\]")
 # What the worker is told with it: this one stays on its one card (drafted again it would ask
 # twice, or, allowed, be posted twice), and the way its next reply or review follows the owner's
 # Pull requests settings (Chief of Staff posts it, never a worker's gh: prwork.publication).
@@ -6230,9 +6255,20 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         flags = gh_flags(words, REVIEW_FLAGS)
         if flags.certain and flags.on("--help"):
             return None  # (gh's help: nothing posted.)
+        if words_unsaid(flags, approving=flags.on("--approve")):
+            return WORDS_UNSAID
         approving = flags.on("--approve") if flags.certain else review_approves(words)
         return gated(APPROVING if approving else f"`gh pr review`: {COMMENTING}")
     if group in {"pr", "issue"} and gh_comments(group, command, words):
+        flags = gh_flags(words, GH_POST_FLAGS[(group, command)])
+        if command != "comment":
+            return (
+                WORDS_UNSAID
+                if not flags.certain
+                else gated(f"`gh {group} {command}`: {COMMENTING}")
+            )
+        if words_unsaid(flags):
+            return WORDS_UNSAID
         return gated(f"`gh {group} {command}`: {COMMENTING}")
     if (group, command) == ("pr", "close") and (label := branch_touched(words)) is not None:
         return own_pr_or(label, BRANCH_DELETED)
@@ -6308,18 +6344,20 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
     letters = {letter: name for name, (letter, _) in flags.items() if letter}
 
     def put(name: str, value: str) -> bool:
+        """Its value kept; False where it isn't read for certain: a switch's word it doesn't
+        take, a value made as it runs (`--body "$(cat note.md)"`)."""
         if not flags[name][1]:
             if value not in PFLAG_TRUE and value not in PFLAG_FALSE:
                 return False
             value = "true" if value in PFLAG_TRUE else "false"
         values.setdefault(name, []).append(value)
-        return True
+        return not RUNTIME_MADE.search(value)
 
     at = 0
     while at < len(words):
         word = words[at]
         at += 1
-        if isinstance(word, Splitting) or UNSETTLED.search(word) or "\x02" in word:
+        if isinstance(word, Splitting) or RUNTIME_MADE.search(word):
             certain = False  # (What it is to gh is known only as it runs.)
             continue
         if word == "--":
@@ -6355,14 +6393,27 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
                 index += 1
                 continue
             if after:  # (`-bhi`: its value, the rest of the word.)
-                put(name, after)
+                certain = put(name, after) and certain
             elif at < len(words):
-                put(name, words[at])
+                certain = put(name, words[at]) and certain
                 at += 1
             else:
                 certain = False
             break
     return GhFlags(values, certain)
+
+
+def words_unsaid(flags: GhFlags, approving: bool = False) -> bool:
+    """Whether a gh comment's or review's words (gh_flags) aren't all in the command, which its
+    card shows (0.1.73 RC5, QA's RC5-2): read from a file, from standard input that isn't text
+    the line holds plainly (GH_STDIN), from an editor, or not given at all (gh would ask; an
+    approval needs none); or what gh is given isn't read for certain."""
+    if not flags.certain or flags.on("--editor"):
+        return True
+    files = flags.values.get("--body-file", [])
+    if any(file != "-" for file in files) or (files and not GH_STDIN.get()()):
+        return True
+    return not (files or flags.values.get("--body") or approving)
 
 
 def gh_comments(group: str, command: str, words: list[str]) -> bool:
@@ -6700,6 +6751,8 @@ def gh_api_refusal(words: list[str]) -> str | None:
     mutations its query names (graphql_refusal). Options as gh reads them: `-XPOST`, `-fname=x`,
     `-if name=x`, `--field=x`."""
     method, endpoint, fields, body, host = "", "", [], False, ""
+    typed: list[str] = []  # (`-F`'s: `@file` reads a file, `@-` the input.)
+    inputs: list[str] = []
     at = 0
     while at < len(words):
         word = words[at]
@@ -6725,8 +6778,10 @@ def gh_api_refusal(words: list[str]) -> str | None:
             method = value
         elif name in GH_API_FIELDS:
             fields.append(value)
+            typed += [value] if name in {"-F", "--field"} else []
         elif name == "--input":
             body = True
+            inputs.append(value)
         elif name == "--hostname":
             host = value
     if method and method.upper() in GH_API_READS:
@@ -6738,15 +6793,30 @@ def gh_api_refusal(words: list[str]) -> str | None:
     elsewhere = bool(host) and host.lower() not in GITHUB_HOSTS | GITHUB_API_HOSTS
     token = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or elsewhere)
     try:
+        unsaid = api_words_unsaid(fields, typed, inputs)
         if path == "graphql":
-            return graphql_refusal(fields, body)
+            return graphql_refusal(fields, body, unsaid)
         if not method and not fields and not body:
             return None
         if UNSETTLED.search(method) or UNSETTLED.search(endpoint):
             return gated(GH_API_WRITE.format(what="its method or endpoint in a variable"))
-        return api_write_refusal((method or "POST").upper(), path, fields, body)
+        return api_write_refusal((method or "POST").upper(), path, fields, body, unsaid)
     finally:
         HOST_ELSEWHERE.reset(token)
+
+
+def api_words_unsaid(fields: list[str], typed: list[str], inputs: list[str]) -> bool:
+    """Whether what `gh api` sends isn't all in its command (0.1.73 RC5-2: a comment's or a
+    review's words): a field's value made as it runs (a variable, a substitution), one `-F` reads
+    from a file (`@file`), or from the input (`@-`), or a body `--input` reads, unless the input
+    is text the line holds plainly (GH_STDIN: a heredoc, a here-string)."""
+    if any(RUNTIME_MADE.search(field.partition("=")[2]) for field in fields):
+        return True
+    stdin = [field.partition("=")[2] for field in typed if field.partition("=")[2][:1] == "@"]
+    stdin += inputs
+    if any(value not in {"@-", "-"} for value in stdin):
+        return True
+    return bool(stdin) and not GH_STDIN.get()()
 
 
 # Where `gh api` sends a request: its endpoint, past GitHub's hosts and a query.
@@ -6952,28 +7022,38 @@ def api_fields(fields: list[str]) -> dict[str, str | None]:
     return found
 
 
-def api_write_refusal(method: str, path: str, fields: list[str], body: bool) -> str | None:
+def api_write_refusal(
+    method: str, path: str, fields: list[str], body: bool, unsaid: bool = False
+) -> str | None:
     """A `gh api` write by its endpoint: ordinary work (API_KINDS) runs, as its fields say
-    (api_kind_refusal); the rest waits for the owner's OK (API_SAYS, else said as it is)."""
+    (api_kind_refusal); the rest waits for the owner's OK (API_SAYS, else said as it is).
+    `unsaid`: what it sends isn't all in the command (api_words_unsaid)."""
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
-            return api_kind_refusal(kind, path, api_fields(fields), body)
+            return api_kind_refusal(kind, path, api_fields(fields), body, unsaid)
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
             return gated(said)
     return gated(GH_API_WRITE.format(what=f"{method} {path or '/'}"))
 
 
-def api_kind_refusal(kind: str, path: str, fields: dict[str, str | None], body: bool) -> str | None:
+def api_kind_refusal(
+    kind: str, path: str, fields: dict[str, str | None], body: bool, unsaid: bool = False
+) -> str | None:
     """What an ordinary write's fields decide: a comment as the owner, an approval or what else a
     review says (none: a pending review, seen by no one until it is submitted), a repository's
     visibility and settings, a commit to a default branch, a release where it may be public. A
-    body from a file (`--input`) says nothing the floor can read."""
+    body from a file (`--input`) says nothing the floor can read. A comment or a review that
+    says something whose words aren't all in the command (`unsaid`) is refused (RC5-2)."""
     repo = api_repo(path)
     if kind == "comment":
-        return gated(COMMENTING)
+        return WORDS_UNSAID if unsaid else gated(COMMENTING)
     if kind in {"review", "review-submit"}:
         event = fields.get("event", "")
+        if kind == "review" and event == "" and not body:
+            return None  # (A pending review: seen by no one until it is submitted.)
+        if unsaid:
+            return WORDS_UNSAID
         if body or event is None:
             return gated(API_REVIEW_UNREAD)
         if event.upper() == "APPROVE":
@@ -7030,11 +7110,13 @@ def api_repo(path: str) -> str:
     return github_name(f"{parts[1]}/{parts[2]}")
 
 
-def graphql_refusal(fields: list[str], body: bool) -> str | None:
+def graphql_refusal(fields: list[str], body: bool, unsaid: bool = False) -> str | None:
     """`gh api graphql`: a query runs (one read plainly: no mutation, none read from a file or a
     variable); a mutation of ordinary work too (GQL_FREE: not an approval, a private
-    repository); any other waits for the owner's OK; one the floor can't read is refused as it
-    is written."""
+    repository); any other waits for the owner's OK, as does a document in the line the floor
+    can't read whole (its card shows it). One read from a file, a variable or `--input`, and a
+    comment, review or approval whose words aren't all in the command (RC5-2), are refused,
+    saying how to write them."""
     if body:
         return GH_API_UNREAD
     named = any(field.partition("=")[0] == "operationName" for field in fields)
@@ -7056,12 +7138,19 @@ def graphql_refusal(fields: list[str], body: bool) -> str | None:
         if UNSETTLED.search(query) and (named or not GH_QUERY_START.match(query)):
             return GH_API_UNREAD  # ($name: a GraphQL variable, or the shell's.)
         return None
-    if UNSETTLED.search(query):
-        return gated(GQL_VARIABLES)
     # (A review's event, in the query or given a variable of it.)
     values = [each.partition("=")[2] for each in fields]
     approving = bool(API_APPROVE.search(query)) or any(map(API_APPROVE.fullmatch, values))
     saying = bool(GQL_SAYING.search(query)) or any(map(GQL_SAYING.fullmatch, values))
+    says = any(
+        name in GQL_COMMENTS
+        or (name in {"addPullRequestReview", "submitPullRequestReview"} and (approving or saying))
+        for name in found
+    )
+    if says and (unsaid or RUNTIME_MADE.search(query)):
+        return WORDS_UNSAID  # (Its words in a variable, a file: not on its card. RC5-2.)
+    if UNSETTLED.search(query):
+        return gated(GQL_VARIABLES)
     for name in found:
         if name in {"addPullRequestReview", "submitPullRequestReview"} and approving:
             return gated(APPROVING)
@@ -7299,6 +7388,50 @@ def settled(words: list[str], known: dict[str, str]) -> list[str]:
     return out
 
 
+def inputs_plain(command: str) -> list[bool]:
+    """For each simple command of a line (shell_commands' order), whether what it reads on its
+    input is text the line holds plainly, as its card shows it: a heredoc written in the line
+    whose body expands nothing (its word quoted, or no `$`, backquote or backslash in it), or a
+    here-string of plain words; its last redirection of the input counting, as the shell's. Not
+    a pipe's, a file's, or none. Where the line's heredocs can't be told apart (one in a
+    substitution: its body read for another's), none is."""
+    try:
+        parsed = shell_commands(command, True)
+    except TooComplexError:
+        return []
+    if parsed is None:
+        return []
+    _, bodies = heredocs(command)
+    opened = sum(
+        1
+        for _, words in parsed[0]
+        for word in words
+        if isinstance(word, Redirecting)
+        and word[word.at :].startswith("<<")
+        and not word[word.at :].startswith("<<<")
+    )
+    if opened != len(bodies):
+        return []
+    order = iter(bodies)
+    found: list[bool] = []
+    for _, words in parsed[0]:
+        plain = False
+        for at, word in enumerate(words):
+            if not isinstance(word, Redirecting) or not word[word.at :].startswith("<"):
+                continue
+            given = word[word.at :]
+            if given.startswith("<<<"):
+                said = given[3:] or (words[at + 1] if at + 1 < len(words) else "")
+                plain = bool(said) and not RUNTIME_MADE.search(said)
+            elif given.startswith("<<"):
+                body, quoted = next(order)
+                plain = quoted or not HEREDOC_EXPANDS.search(body)
+            else:
+                plain = False  # (A file's: `< note.md`.)
+        found.append(plain)
+    return found
+
+
 def gh_refusal(
     command: str, own: frozenset[str], depth: int = 0, known: dict[str, str] | None = None
 ) -> str | None:
@@ -7319,7 +7452,14 @@ def gh_refusal(
         return GH_UNCHECKED
     commands, inside = parsed
     unquoted = squashed(command)
-    for _, words in commands:
+    inputs: list[list[bool]] = []
+
+    def plain_input(at: int) -> bool:
+        if not inputs:
+            inputs.append(inputs_plain(command) if "<" in command else [])
+        return at < len(inputs[0]) and inputs[0][at]
+
+    for index, (_, words) in enumerate(commands):
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             if all(PLAIN_VALUE.fullmatch(value) for value in words[3:]):
                 known[words[1]] = words[3] if words[3:] else ""  # (`for j in 1 2; do … $j`.)
@@ -7330,7 +7470,12 @@ def gh_refusal(
             continue
         name = program_of(rest[0])
         if name == "gh":
-            if reason := gh_command(settled(rest[1:], known), own):
+            given = GH_STDIN.set(lambda at=index: plain_input(at))
+            try:
+                reason = gh_command(settled(rest[1:], known), own)
+            finally:
+                GH_STDIN.reset(given)
+            if reason:
                 return reason
         elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
             return GH_UNCHECKED  # (`$G repo delete`, `$(echo gh) repo delete`.)
@@ -9055,6 +9200,8 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         return said
     if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}:
         return f"Denied: {reason}. {FLOOR_NEVER}"
+    if reason == WORDS_UNSAID:
+        return f"Denied: {reason}. {FLOOR_WORDS_IN}"
     return f"Denied: {reason}. {FLOOR_PLAIN}"
 
 
@@ -10132,9 +10279,9 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     remotes = REMOTES.set({})
     try:
         if "gh" in unquoted and (GH_WORD.search(command) or GH_WORD.search(unquoted)):
-            if approves(said) and (reason := gated(APPROVING)):
-                return reason
             if reason := gh_refusal(command, own):
+                return reason  # (An approval's words read as it runs too: RC5-2.)
+            if approves(said) and (reason := gated(APPROVING)):
                 return reason
         if not re.search(r"\bgit\b", command) and not re.search(r"\bgit\b", unquoted):
             return None
