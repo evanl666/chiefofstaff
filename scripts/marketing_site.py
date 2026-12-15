@@ -18,7 +18,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BASE_URL = "https://evanl666.github.io/chiefofstaff/"
+BASE_URL = "https://chiefofstaff-agent.com/"
 REPO_URL = "https://github.com/evanl666/chiefofstaff"
 GUIDE_URL = f"{REPO_URL}/blob/main/docs/guide.md"
 ASSETS = ("hero.png", "hero.mp4", "tour-team.png", "tour-receipts.png", "tour-slack.png")
@@ -502,4 +502,7 @@ def build(out: pathlib.Path) -> None:
         ]
     )
     (out / "llms.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "robots.txt").write_text(
+        f"User-agent: *\nAllow: /\n\nSitemap: {BASE_URL}sitemap.xml\n", encoding="utf-8"
+    )
     (out / ".nojekyll").touch()

@@ -1,5 +1,11 @@
 # Public product pages
 
+Version 2 — 2026-12-14, custom-domain rollout (owner's local date).
+
+Changelog: the owner selected `chiefofstaff-agent.com`. Canonicals, discovery files, README
+and package links now use that domain. Root-hosted checks are the default; the old project
+prefix is also testable. Publication still requires DNS, Pages binding and HTTPS verification.
+
 The product site and the offline report viewer share GitHub Pages, but have separate styles
 and security policies. The product pages are static HTML: headings, copy, navigation and FAQs
 work without JavaScript. No analytics or third-party assets are loaded.
@@ -20,7 +26,8 @@ uv run --with playwright python scripts/marketing_check.py --site _site
 uv run --extra dev --with playwright python scripts/viewer_check.py --site _site
 ```
 
-The marketing check serves under `/chiefofstaff/`, matching the real project prefix. It checks
+The marketing check serves at the domain root by default. Add `--prefix /chiefofstaff` to
+exercise the previous project-prefix layout. It checks
 all public pages at desktop and small-phone sizes, light/dark, with JavaScript disabled;
 resolves local links and fragments; verifies metadata; exercises keyboard navigation and FAQs;
 and rejects third-party requests. Screenshots are in `browser-shots/marketing/`.
@@ -41,10 +48,45 @@ The build creates:
 - A small `llms.txt` index for clients that choose to read it. It is optional, not an indexing
   mechanism or a promise of AI recommendations.
 
-The default public URL is defined once as `BASE_URL`. GitHub Pages is sufficient; a custom
-domain is optional. A move requires updating that URL, README links and the package Homepage.
-Do not add a project-path `robots.txt` and assume it controls crawlers: robots rules are read
-from the host root, which this project Pages deployment does not own.
+The canonical public URL is `https://chiefofstaff-agent.com/`, defined as `BASE_URL`. The build
+also emits root `robots.txt` with a sitemap URL and normal crawl access. On a project-path
+preview that file is not the host's robots policy. Shared reports retain their page-level
+noindex; do not disallow `/s/` and prevent crawlers seeing that directive.
+
+## Connect the domain
+
+The domain uses Cloudflare nameservers. At the initial check it had no apex A/AAAA record,
+no www CNAME, and HTTPS could not resolve. The existing Pages site had no custom-domain binding.
+
+Prepare a coordinated change after the site branch is deployed. In GitHub repository Settings
+→ Pages, set the custom domain to `chiefofstaff-agent.com`; then configure Cloudflare DNS:
+
+| Type | Name | Target | Proxy |
+| --- | --- | --- | --- |
+| A | @ | 185.199.108.153 | DNS only |
+| A | @ | 185.199.109.153 | DNS only |
+| A | @ | 185.199.110.153 | DNS only |
+| A | @ | 185.199.111.153 | DNS only |
+| CNAME | www | evanl666.github.io | DNS only |
+
+TTL may stay Auto. These are GitHub's documented Pages addresses, not a private server.
+Custom Actions deployment uses the Pages domain setting; a CNAME file is not required and
+would not configure that setting. The owner must provide access to DNS or apply the records.
+
+Do not bind Pages prematurely: this site also serves existing share links. After the coordinated
+DNS change, confirm both apex and www HTTPS, enable Enforce HTTPS when the certificate is ready,
+and verify the old GitHub Pages `/chiefofstaff/s/` link still reaches the viewer with its URL
+fragment preserved. Keep the viewer's noindex and encryption checks. Confirm each old public page
+permanently redirects to its corresponding new URL; do not assume redirects work from local tests.
+
+Sources: [GitHub custom domains](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site),
+[Google URL migrations](https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes).
+
+## Review responses
+
+- Domain supplied by the owner: adopted it as the canonical domain; DNS and HTTPS are still pending.
+- Emphasize Chief, not competitors: existing stories and seven pages retained without comparison pages.
+- Keep existing functionality: share viewer remains separate; check old live links during cutover.
 
 ## After publication
 
@@ -66,4 +108,6 @@ from the host root, which this project Pages deployment does not own.
 5. Publish a useful new guide when real questions recur. Keep competitor research internal;
    this site tells Chief's story and makes no competitor rankings or exclusivity claims.
 
-No paid SEO/GEO service, custom domain or application telemetry is needed for this first phase.
+No paid SEO/GEO service or application telemetry is needed. The domain is already owned;
+Search Console's Domain property can be verified with its real Google-issued TXT record in Cloudflare.
+Do not make up verification strings or treat an unresolvable domain as indexed.

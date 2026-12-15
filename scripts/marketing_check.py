@@ -29,7 +29,7 @@ MEDIA_START_TIMEOUT_MS = 10_000
 
 
 @contextlib.contextmanager
-def serve(folder: pathlib.Path) -> collections.abc.Iterator[str]:
+def serve(folder: pathlib.Path, prefix: str = "") -> collections.abc.Iterator[str]:
     """Serve the built files on a free loopback port for the duration of the checks."""
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -40,14 +40,14 @@ def serve(folder: pathlib.Path) -> collections.abc.Iterator[str]:
 
         def translate_path(self, path: str) -> str:
             """Exercise the same project-prefix paths used by GitHub Pages."""
-            return super().translate_path(path.removeprefix("/chiefofstaff"))
+            return super().translate_path(path.removeprefix(prefix) if prefix else path)
 
     handler = functools.partial(Quiet, directory=str(folder))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/chiefofstaff"
+        yield f"http://127.0.0.1:{server.server_address[1]}{prefix}"
     finally:
         server.shutdown()
         server.server_close()
@@ -63,7 +63,9 @@ def check_links(page: playwright.sync_api.Page, folder: pathlib.Path, origin: st
         url = urllib.parse.urlsplit(link)
         if not link.startswith(origin + "/"):
             continue
-        target = folder / urllib.parse.unquote(url.path).removeprefix("/chiefofstaff/")
+        prefix = urllib.parse.urlsplit(origin).path
+        relative = urllib.parse.unquote(url.path).removeprefix(prefix).lstrip("/")
+        target = folder / relative
         if target.is_dir():
             target /= "index.html"
         assert target.is_file(), f"Broken local link on {page.url}: {link}"
@@ -73,16 +75,17 @@ def check_links(page: playwright.sync_api.Page, folder: pathlib.Path, origin: st
             assert f'id="{fragment}"' in target.read_text(), f"Missing fragment: {link}"
 
 
-def check(folder: pathlib.Path) -> None:
+def check(folder: pathlib.Path, prefix: str = "") -> None:
     """Check a built site; assert on failures and save representative visual evidence."""
     SHOTS.mkdir(parents=True, exist_ok=True)
     sitemap = ET.parse(folder / "sitemap.xml")  # noqa: S314 — locally generated XML
     urls = {element.text for element in sitemap.iter() if element.tag.endswith("}loc")}
     expected = {marketing_site.BASE_URL + page.path for page in marketing_site.PAGES}
     assert urls == expected, "Sitemap must include public pages, not shared reports"
+    assert f"Sitemap: {marketing_site.BASE_URL}sitemap.xml" in (folder / "robots.txt").read_text()
     assert "noindex" in (folder / "s" / "index.html").read_text()
     assert (folder / "llms.txt").read_text().count("https://") >= len(expected)
-    with serve(folder) as origin, playwright.sync_api.sync_playwright() as browser_tool:
+    with serve(folder, prefix) as origin, playwright.sync_api.sync_playwright() as browser_tool:
         browser = browser_tool.chromium.launch()
         count = 0
         for width, scheme in VIEWPORTS:
@@ -184,4 +187,6 @@ def check(folder: pathlib.Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=pathlib.Path, default=ROOT / "_site")
-    check(parser.parse_args().site.resolve())
+    parser.add_argument("--prefix", choices=("", "/chiefofstaff"), default="")
+    args = parser.parse_args()
+    check(args.site.resolve(), args.prefix)
