@@ -6899,6 +6899,7 @@ async def main():
                           round_team_timeline_other_day,
                           round_team_grows,
                           round_team_page_reading_stays_put,
+                          round_team_page_focus_kept,
                           round_team_answer_reply_lost,
                           round_team_answer_state_read_fails,
                           round_team_answer_settled_elsewhere):  # fmt: skip
@@ -28371,6 +28372,155 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
         await runtime.workers.close(worker)
     runtime.publish_state()
     log("Team page: a line read stays where it is as the page is drawn again, and after a reload")
+
+
+# Whether an element has the keyboard's focus ("kept"), else what has it.
+HAS_FOCUS = """(node) => node === document.activeElement ? "kept"
+  : `on ${document.activeElement?.tagName || "nothing"}`"""
+# Whether the focus's ring is shown on it.
+RING = "(node) => node.matches(':focus-visible') ? 'shown' : 'none'"
+
+
+async def round_team_page_focus_kept(runtime, browser, failures: list[str]):
+    """RC6's full run, the machine loaded: a part's line with the keyboard's focus, the mouse
+    away, moved 351 px up as a part joined above it. The page drawn anew kept the line where it
+    was, but drawn anew it was another element and the focus fell to the page's body; the next
+    drawing (the same event's second, or the next event's) kept the line in the middle of the
+    page where it was instead, so what changed between the two moved the line with the focus.
+    What has the keyboard's focus on a team's page has it again once the page is drawn anew (a
+    part's line, a button of its timeline, a link in So far), and the page is not scrolled to it;
+    each drawing after keeps it where it is. Its ring is shown as it was: for the keyboard, not
+    after a click. (A box the owner types in keeps its focus as it did:
+    round_team_page_keeps_what_you_type.)"""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    found = await teams_scene.refund_team(runtime)
+    # (A page longer than its window, its part's line can be read near its top.)
+    context = await browser.new_context(viewport={"width": 1440, "height": 600})
+    await context.clock.install()
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline #tp-brief")).to_be_visible(timeout=15000)
+    scroller = page.locator("#scroller")
+    parts = page.locator("#timeline .tp-part")
+    head = page.locator(f'#timeline .tp-part[data-part="{found["mail_task"]}"] .tp-head')
+    timeline = page.locator(f'#timeline .tp-detail[data-part="{found["mail_task"]}"]')
+    chat = timeline.get_by_role("button", name="Open its chat")
+    doc = page.locator("#panel .tp-sofar-panel a", has_text="docs/refunds/api.md")
+    seen: dict[str, object] = {}
+    joined: list[str] = []
+
+    async def joins(title: str):
+        rows = await parts.count()
+        teams_scene.owner_request(runtime, f"Also: {title}.")
+        session, _task = await teams_scene.spawned(runtime, title, part_of=found["api_task"])
+        joined.append(session)
+        runtime.states[router].turn_request = ""
+        await settle(runtime)
+        await expect(parts).to_have_count(rows + 1, timeout=10000)
+
+    async def reports(words: str):
+        await call_tool(runtime, "report", found["mail"], status="progress", summary=words)
+        await settle(runtime)
+        await expect(timeline.locator("li", has_text=words)).to_have_count(1, timeout=10000)
+
+    async def drawn_again():
+        """The page reads its state again: drawn anew (its plan another element)."""
+        await page.evaluate("() => { window.plan = document.querySelector('#timeline .tp-plan'); }")
+        runtime.publish_state()
+        await page.wait_for_function(
+            "() => document.querySelector('#timeline .tp-plan') !== window.plan", timeout=10000
+        )
+
+    async def kept(name: str, node, change, eyes=None):
+        """`node` has the focus, the mouse away: after `change`, how far it (or the line where
+        the eyes are, `eyes`) moved, and whether it has the focus still."""
+        read = eyes or node
+        before = await read.evaluate(LINE_TOP)
+        await change()
+        await page.wait_for_timeout(300)
+        moved = await read.evaluate(LINE_TOP) - before
+        seen[name] = (0 if abs(moved) <= 1 else moved, await node.evaluate(HAS_FOCUS))
+
+    async def near_top(node, gap: int = 24):
+        top = await node.evaluate(LINE_TOP) - await scroller.evaluate(LINE_TOP)
+        await scroller.evaluate(f"(node) => {{ node.scrollTop += {top - gap}; }}")
+
+    async def opens():
+        await page.keyboard.press("Enter")
+        await expect(chat).to_be_visible(timeout=10000)
+
+    # The keyboard opens the mail part's timeline: its line keeps the focus.
+    await head.focus()
+    await kept("Enter opens its timeline", head, opens)
+    seen["Enter: its ring"] = await head.evaluate(RING)
+    # Its line near the top of the page, its timeline under it to the middle of the page, the
+    # mouse away: two drawings in a row, a part joining above it, then its own part reporting
+    # (a line between it and the middle of the page).
+    await near_top(head)
+    await page.mouse.move(5, 5)
+    await head.focus()
+    await kept("a part joins above", head, lambda: joins("退款审计日志：谁在何时退了多少"))  # noqa: RUF001
+    middle = await page.evaluate(MIDDLE_LINE)
+    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    under = await timeline.locator("li").nth(1).evaluate(LINE_TOP)
+    assert await eyes.last.evaluate(LINE_TOP) >= under, f"the middle of the page: {middle}"
+    await kept("then its part reports, a line under it", head,
+               lambda: reports("发送队列接好了，正在补重试。"))  # noqa: RUF001  # fmt: skip
+    await kept("then the page reads its state again", head, drawn_again)
+    # A button of its timeline; a link in So far.
+    await chat.focus()
+    await kept("its timeline's button: its part reports", chat,
+               lambda: reports("重试三次后转人工，补了测试。"))  # noqa: RUF001  # fmt: skip
+    worker = runtime.states.handle(found["mail"])
+
+    async def step():
+        render = {"command": "npm test -- mail", "description": "Run the mail tests"}
+        worker.emit("tool.execution_start", tool_call_id="mail-1", tool_name="bash",
+                    arguments=render)  # fmt: skip
+        await expect(timeline).to_contain_text("Run the mail tests", timeout=5000)
+
+    await kept("its timeline's button: its part takes a step", chat, step)
+    await doc.focus()
+    await kept("a link in So far: the page reads its state again", doc, drawn_again)
+    # Its line has the focus out of sight: the page drawn anew is not scrolled to it, what the
+    # eyes are on stays where it is.
+    await head.focus()
+    await scroller.evaluate("(node) => { node.scrollTop = 0; }")
+    middle = await page.evaluate(MIDDLE_LINE)
+    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    title = "退款报表：按天汇总"  # noqa: RUF001
+    await kept("out of sight: a part joins above", head, lambda: joins(title), eyes.last)
+    # Folded by the keyboard, a click opens its timeline again (its focus the click's): its focus
+    # kept, no ring.
+    await head.focus()
+    await page.keyboard.press("Enter")
+    await expect(chat).to_have_count(0, timeout=10000)
+    await page.evaluate("() => document.activeElement?.blur()")
+    await head.scroll_into_view_if_needed()
+
+    async def clicked():
+        await head.click()
+        await expect(chat).to_be_visible(timeout=10000)
+
+    await kept("a click opens its timeline", head, clicked)
+    seen["a click: its ring"] = await head.evaluate(RING)
+    rings = {"Enter: its ring": "shown", "a click: its ring": "none"}
+    want = dict.fromkeys(seen, (0, "kept")) | rings
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for worker_id in (found["api"], found["ui"], found["mail"], found["e2e"], *joined):
+        for task in runtime.tasks.for_session(worker_id):
+            if task["status"] not in {"done", "cancelled"}:
+                runtime.tasks.move(task["id"], "cancelled")
+        await runtime.workers.close(worker_id)
+    runtime.publish_state()
+    log("Team page: what has the keyboard's focus has it again as the page is drawn anew")
 
 
 async def team_brief(runtime, browser, failures: list[str]):

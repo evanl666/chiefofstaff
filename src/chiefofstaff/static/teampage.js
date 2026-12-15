@@ -311,16 +311,16 @@ function placeOf(root, node) {
   }
   return path;
 }
-// The element at that place in the page as it is now (as deep as it still is), with the top the
-// one it stands for had.
-function findPlace(root, path) {
+// The element at that place in the page as it is now (as deep as it still is; with `whole`, only
+// the place itself, else null), with the top the one it stands for had.
+function findPlace(root, path, whole = false) {
   let parent = root;
   let found = null;
   for (const level of path) {
     const like = [...parent.children].filter((child) => pairKey(child) === level.key);
     const same = level.words ? like.filter((child) => wordsOf(child) === level.words) : [];
     const node = (same.length ? same[Math.min(level.same, same.length - 1)] : null) || like[level.nth];
-    if (!node) break;
+    if (!node) return whole ? null : found;
     found = { node, top: level.top };
     parent = node;
   }
@@ -349,19 +349,48 @@ function readingNow() {
   }
   return node ? placeOf(root, node) : null;
 }
-// `change` (the page drawn again, a timeline in place), what is read where it was on the screen.
+// `change` (the page drawn again, a timeline in place), what is read where it was on the screen,
+// and what had the keyboard's focus with it still.
 function keepingPlace(change) {
   const scroller = $("#scroller");
   const reading = readingNow();
-  if (!reading) return change();
+  const focused = focusedNow();
+  if (!reading) {
+    change();
+    return focusAgain(focused);
+  }
   // (Not the browser's own anchoring as well: the scroll is set once, here.)
   scroller.style.overflowAnchor = "none";
   try {
     change();
   } finally {
+    focusAgain(focused);
     putBack(reading);
     scroller.style.removeProperty("overflow-anchor");
   }
+}
+// What has the keyboard's focus on a team's page (in the page, or in its So far panel), and where.
+const FOCUS_IN = ["#timeline > .team-page", "#panel > .tp-sofar-panel"];
+function focusedNow() {
+  const node = document.activeElement;
+  for (const within of FOCUS_IN) {
+    const root = $(within);
+    if (root && root !== node && root.contains(node)) return { node, within, path: placeOf(root, node) };
+  }
+  return null;
+}
+// Drawn anew, what had the focus has it again (RC6: a part's line with the focus was another
+// element once the page was drawn anew, the focus fell to the page's body, and the next drawing
+// kept the line in the middle of the page where it was instead, so what changed between the two
+// moved the line with the focus): the very element if it is still there (a box the owner types
+// in, kept as it is), else the one drawn in its place; the page not scrolled to it. Not when the
+// focus went on to something else meanwhile (a box opened to type in, the composer).
+function focusAgain(focused) {
+  const now = document.activeElement;
+  if (!focused || now === focused.node || (now && now !== document.body)) return;
+  const root = $(focused.within);
+  const node = focused.node.isConnected ? focused.node : root && focused.path ? findPlace(root, focused.path, true)?.node : null;
+  node?.focus({ preventScroll: true });
 }
 // The page scrolled so that what stands for `path` is where it was (`fromTop`: its tops were
 // taken from the page's top, not the window's).

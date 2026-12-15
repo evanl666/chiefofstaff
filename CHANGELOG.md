@@ -75,7 +75,9 @@
   answered), as a part joined above it or a new line came above it in its timeline, and a reload
   opened the page at its top with the part folded. It stays where it is: the line under your
   mouse, else what has the keyboard's focus, else the line in the middle of the page. A reload
-  opens the part you had open, the line where it was.
+  opens the part you had open, the line where it was. What has the keyboard's focus there now
+  keeps it as the page is drawn again: the focus was lost at each drawing (on a part's line you
+  had opened with *Enter*, say), so the next change could move that line after all.
 - **Usage says which worker spent what no task did.** The *No task* line in Usage's *Most used*
   named only kinds of spender (*Workers between tasks, Watchdog, Learn how you work*): when one
   worker used most of it, in its chat after its task reported, nothing said which. Under *No

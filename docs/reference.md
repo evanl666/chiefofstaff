@@ -400,7 +400,8 @@ run it (a reload opens it again, with the part you had open and what you read wh
 that is gone, or whose page can't be read as it opens, opens Home with a short note). What you read
 on it (the line under your mouse, else what has the keyboard's focus, else the line in the middle)
 stays where it is on the screen as what is above it changes (the brief, a part's question or
-answer, a part joining, a new line in a timeline). On it:
+answer, a part joining, a new line in a timeline), and what has the keyboard's focus keeps it as
+the page is drawn again. On it:
 
 - **The brief**: where the request stands in a sentence and the one thing that moves it, done
   right there: a part's question with its options, *Review* with *Accept* and *Request changes*,
