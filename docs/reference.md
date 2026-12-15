@@ -930,7 +930,10 @@ browser, with nothing to install or sign in to.
   whole secret: a private key's block, an AWS key with its secret, the password in a link) or
   *Keep* each; all exports wait until all are decided. Paths are shortened. Never shared: the
   worker's conversation, the changes themselves, cost and Slack threads. A card is shared as it is
-  now: from an earlier report, the dialog says it shares the latest result.
+  now. *Share…* on a report shares that report: the card while the report is its result; once its
+  task is at work again, has a newer result or is gone, the report as it was filed (its words,
+  title and time, none of the card's checks, criteria or PRs), and the dialog says so. A progress
+  note or a question has no *Share…*.
 - **Offline link:** paste it into a browser address bar. No app, sign-in or web host needed.
   **Link for Chief of Staff:** click it with 0.1.65 or later running locally on port 8765.
   **Download HTML file:** a script-free copy, also usable when a link would be too large.

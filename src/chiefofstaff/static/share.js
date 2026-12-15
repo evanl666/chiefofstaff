@@ -11,8 +11,13 @@ const LEFT_OUT = "Not shared: the worker's conversation, the changes themselves,
 const REVOKE_ASK = "Revoke this link? It stops working at once, for everyone. What people have already seen, copied or opened in their own Chief stays with them.";
 const LOCAL = "http://127.0.0.1:8765/s/";
 const OFFLINE_HINT = "Paste the whole offline link into the browser’s address bar. Chat and email may not make it clickable. Only open data links from people you trust.";
-// Share… on a report its card has a newer result than: the card is shared as it is now.
-const OLDER_REPORT = "This shares the card as it is now: its latest result.";
+// Share… on a report its card no longer has as its result (its task at work again, a newer
+// result since, its task gone): that report, as it was filed, and the dialog says so.
+function asFiled({ at, since }) {
+  const filed = `This shares the report as it was filed (${dayTime(at)})`;
+  if (since === "at_work") return `${filed}. Its task is at work again; what it does now is not shared.`;
+  return since === "newer" ? `${filed}, not its task's newer result.` : `${filed}.`;
+}
 
 // One dialog, its content redrawn in place as the owner decides (no flash, the focus kept on
 // the control that had it: each has a data-key).
@@ -55,13 +60,14 @@ async function copyText(text) {
   }
 }
 
-// The preview of a task's card; from a report in a chat (`task.fromReport`), whether the card has
-// a newer result than that report.
+// The preview of a task's card; from a report in a chat (`task.fromReport`), of that report: its
+// card while it is its result, else the report as it was filed (`as_filed`). Its exports name the
+// report too (`message`), so they are what the preview showed.
 const previewOf = (task) => api(`/api/tasks/${task.id}/share${task.fromReport ? `?message=${encodeURIComponent(task.fromReport)}` : ""}`);
+const exported = (task, data, decisions) => ({ decisions, digest: data.digest, ...(task.fromReport ? { message: task.fromReport } : {}) });
 
-// Share… on a finished card, or on a finished report in a chat (`message`: that report, whose
-// task's card it shares, as the card's own Share… does): its live link if it has one, else the
-// preview.
+// Share… on a finished card, or on a finished report in a chat (`message`: that report): its
+// live link if it has one (an older version's, of the card), else the preview.
 export async function openShare(task, { message } = {}) {
   let data;
   try {
@@ -141,7 +147,7 @@ function preview(task, data, decisions = {}) {
   const footer = el("footer", {}, download, el("span", { class: "spacer" }), why, cancel, create);
   const scrolled = document.querySelector("dialog.share-dialog .share-preview")?.scrollTop || 0;
   const header = head(`Share “${card.title}”`, "Review what to include. The offline link, the link for Chief of Staff, and the HTML file contain the report itself. Nothing is uploaded. Anyone with a copy can read it; copies do not expire and cannot be revoked.");
-  if (data.older_report) header.append(el("p", { class: "hint share-older", role: "note", text: OLDER_REPORT }));
+  if (data.as_filed) header.append(el("p", { class: "hint share-as-filed", role: "note", text: asFiled(data.as_filed) }));
   const node = dialog(header, flags, holder, leftOut, errorLine(), footer);
   holder.scrollTop = scrolled;
   return node;
@@ -151,7 +157,7 @@ async function createLinks(task, data, decisions, node) {
   const buttons = [...node.querySelectorAll("footer button")];
   for (const button of buttons) button.disabled = true;
   try {
-    const made = await api(`/api/tasks/${task.id}/share`, { method: "POST", body: { decisions, digest: data.digest } });
+    const made = await api(`/api/tasks/${task.id}/share`, { method: "POST", body: exported(task, data, decisions) });
     const row = (label, hint, link) => el("section", {},
       el("h3", { text: label }), el("p", { class: "hint", text: hint }),
       el("div", { class: "share-link" },
@@ -247,7 +253,7 @@ export function fileHtml(card, css, now = new Date()) {
 }
 async function exportFile(task, data, decisions, node) {
   try {
-    const made = await api(`/api/tasks/${task.id}/share-snapshot`, { method: "POST", body: { decisions, digest: data.digest } });
+    const made = await api(`/api/tasks/${task.id}/share-snapshot`, { method: "POST", body: exported(task, data, decisions) });
     const sheet = [...document.styleSheets].find((item) => item.href === new URL("/static/style.css", location.origin).href);
     const css = sheet ? [...sheet.cssRules].map((rule) => rule.cssText).join("\n") : "";
     const address = URL.createObjectURL(new Blob([fileHtml(made.card, css)], { type: "text/html" }));

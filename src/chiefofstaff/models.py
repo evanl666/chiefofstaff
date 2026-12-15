@@ -1239,12 +1239,13 @@ class WatchRun(StrictModel):
 
 class ShareFile(StrictModel):
     """What Share…'s preview showed (its digest) and the owner's word on each thing that looked
-    private (its hit id: remove or keep)."""
+    private (its hit id: remove or keep); from a report in a chat, that report (`message`)."""
 
     decisions: dict[Annotated[str, Field(max_length=16)], Literal["remove", "keep"]] = Field(
         default_factory=dict, max_length=500
     )
     digest: str = Field(default="", max_length=64)
+    message: int | None = Field(default=None, ge=1)
 
 
 class SharedLink(StrictModel):

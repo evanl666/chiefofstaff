@@ -9076,7 +9076,7 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
     card's own Share… does: a quiet Share… on each done report of a task in its worker's chat,
     and on its line on Home; none on a progress report or a report of no task, none while its
     task is not finished. From a report its card has a newer result than, the dialog says it
-    shares the card as it is now (its latest result)."""
+    shares that report as it was filed, and does (0.1.74): never the newer result."""
     from share_world import (
         SHARE_REPORT_SECOND,
         SHARE_REPORT_TITLE,
@@ -9090,7 +9090,10 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
     fake = FakeGitHub()
     raw, runtime.github.raw = runtime.github.raw, fake
     stood_in = runtime.github.__dict__.pop("signed_in", None)
-    older = "This shares the card as it is now: its latest result."
+    older = re.compile(
+        r"^This shares the report as it was filed \(.+\), not its task's newer result\.$"
+    )
+    note = ".share-as-filed"
     share = "Share…"
     try:
         context = await browser.new_context(viewport={"width": 1440, "height": 900})
@@ -9123,15 +9126,15 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
         await latest.get_by_role("button", name=share).click()
         await expect(heading).to_be_visible()
         await expect(dialog.locator(".share-preview")).to_contain_text("one streaming query")
-        await expect(dialog.get_by_text(older)).to_have_count(0)
+        await expect(dialog.locator(note)).to_have_count(0)
         await dialog.get_by_role("button", name="Cancel").click()
         await expect(dialog).to_have_count(0)
-        # From the earlier one (folded, Show more): the card as it is now, and the dialog says so.
+        # From the earlier one (folded, Show more): that report as it was filed, said so.
         await expect(first.get_by_role("button", name="Show more")).to_be_visible()
         await first.get_by_role("button", name=share).click()
-        await expect(dialog.get_by_text(older)).to_be_visible()
-        await expect(dialog.locator(".share-preview")).to_contain_text("one streaming query")
-        await expect(dialog.locator(".share-preview")).not_to_contain_text("batching its")
+        await expect(dialog.locator(note)).to_have_text(older)
+        await expect(dialog.locator(".share-preview")).to_contain_text("batching its queries")
+        await expect(dialog.locator(".share-preview")).not_to_contain_text("one streaming query")
         await page.wait_for_timeout(300)
         await page.screenshot(path=shots / "older-1440-light.png", animations="disabled")
         await dialog.get_by_role("button", name="Cancel").click()
@@ -9142,7 +9145,7 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
         await expect(line.get_by_role("button", name="View")).to_be_visible()
         await line.get_by_role("button", name=share).click()
         await expect(heading).to_be_visible()
-        await expect(dialog.get_by_text(older)).to_have_count(0)
+        await expect(dialog.locator(note)).to_have_count(0)
         await dialog.get_by_role("button", name="Cancel").click()
         # Its task at work again (a follow-up): no Share… until it is finished again.
         runtime.tasks.move(seeded["task"], "running")
@@ -9156,7 +9159,7 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
         runtime.github.raw = raw
         if stood_in:
             runtime.github.signed_in = stood_in
-    log("a finished report in a chat (its worker's, its line on Home): Share…, its card as it is")
+    log("a finished report in a chat (its worker's, its line on Home): Share…, it as filed")
 
 
 async def round_sidebar_flat(runtime, browser, failures: list[str]):

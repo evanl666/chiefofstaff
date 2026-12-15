@@ -17,6 +17,7 @@ import httpx
 from . import offline, sharing
 from .envelope import UNTRUSTED, wrap
 from .sendsocket import fenced
+from .tasks import FINISHED, OPEN
 from .tools import clip_report, owner_words
 from .updates import installed
 
@@ -157,7 +158,10 @@ class Shares:
             (*values.values(), share_id),
         )
 
-    # Preview: the card as it would be shared, and what looks private in it.
+    # Preview: the card as it would be shared, and what looks private in it. Share… on a done
+    # report in a chat (its worker's, its line on Home) shares that report: while it is its
+    # card's result, the card as it is now (as the card's own Share… does); once it is not (its
+    # task at work again, a newer result since, its task gone), the report as it was filed.
 
     def finished(self, task_id: str) -> dict:
         task = self.runtime.tasks.get(task_id)
@@ -165,9 +169,51 @@ class Shares:
             raise ValueError(FINISHED_ONLY)
         return task
 
-    def roots(self, task: dict) -> list[str]:
+    def as_filed(self, task_id: str, message_id: int | None) -> dict | None:
+        """The done report `message_id` of task `task_id` when Share… on it shares it as it was
+        filed, its card no longer having it as its result: when, why (`since`: its task at work
+        again, a newer result, or ""), its words as the owner reads them, its title and its
+        worker. None for none (no such report, not done, another task's) or its card's result.
+        Owner report (0.1.73): Share… went from every report of a task at work again."""
+        if not message_id:
+            return None
+        try:
+            message = self.store.message(message_id)
+        except LookupError:
+            return None
+        meta = message["meta"] or {}
+        home = message["kind"] == "inbound" and bool(meta.get("from"))
+        if message["kind"] != "report" and not home:
+            return None
+        if meta.get("status") != "done" or meta.get("task_id") != task_id:
+            return None
+        words = said = message["text"] or ""
+        if home:
+            # Home's line has the worker's words as sent; its report, as the owner reads them.
+            drafts = self.store.all("SELECT id FROM drafts WHERE session_id=?", (meta["from"],))
+            said = owner_words(words, {row["id"] for row in drafts})
+        task = self.store.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        if task and task["status"] in sharing.STATUS_WORDS:
+            result = (task["result"] or "").strip()
+            if result and result in {clip_report(text).strip() for text in (words, said)}:
+                return None
+        worker = meta["from"] if home else message["session_id"]
+        status = task["status"] if task else ""
+        return {
+            "at": message["created_at"],
+            "since": "at_work" if status in OPEN else "newer" if status in FINISHED else "",
+            "said": said,
+            "title": (task or {}).get("title")
+            or meta.get("title")
+            or (self.store.find_session(worker) or {}).get("title")
+            or "",
+            "worker": worker,
+            "task": task,
+        }
+
+    def roots(self, session_id: str) -> list[str]:
         """The folders whose paths become relative: the worker's checkouts and its folder."""
-        row = self.store.find_session(task["session_id"]) or {}
+        row = self.store.find_session(session_id) or {}
         found = [row.get("cwd") or ""]
         if row:
             workspaces = self.runtime.workspaces
@@ -177,64 +223,70 @@ class Shares:
                 found.append(str(workspaces.workspace(row)))
         return [path for path in found if path]
 
-    def prepared(self, task: dict) -> tuple[dict, list[dict], list[dict], str, bool]:
+    def prepared(
+        self, task: dict | None, filed: dict | None = None
+    ) -> tuple[dict, list[dict], list[dict], str, bool]:
         """(card, the paths it shortened, its hits, the digest of what is shown, whether its
-        result was cut)."""
-        view = self.runtime.task_actions.view(task)
-        ended = self.store.value("SELECT max(ended_at) FROM runs WHERE task_id=?", (task["id"],))
+        result was cut): of a finished task, or of a report as it was filed (`filed`)."""
+        if filed:
+            # Its words, its title and when it was filed: none of its card's verdict, criteria,
+            # checks or PRs, which are its task's as it is now.
+            view = {"title": filed["title"], "status": "done", "result": clip_report(filed["said"])}
+            finished, worker = filed["at"], filed["worker"]
+        elif task:
+            view = self.runtime.task_actions.view(task)
+            ended = self.store.value(
+                "SELECT max(ended_at) FROM runs WHERE task_id=?", (task["id"],)
+            )
+            finished, worker = (
+                ended or task.get("ended_at") or task["updated_at"],
+                task["session_id"],
+            )
+        else:
+            raise ValueError(FINISHED_ONLY)
         found = environment()
         raw = sharing.snapshot(
-            view,
-            ended or task.get("ended_at") or task["updated_at"],
-            [*found, self.launch_key] if self.launch_key else found,
+            view, finished, [*found, self.launch_key] if self.launch_key else found
         )
         sharing.remove_launch_keys(raw, self.launch_key)
         cut = raw["result"].endswith(sharing.CUT_NOTE)
-        card, shortened = sharing.shorten(raw, self.roots(task))
+        card, shortened = sharing.shorten(raw, self.roots(worker))
         hits = sharing.scan(card, found)
         return card, shortened, hits, sharing.digest(card, hits), cut
 
+    def source(self, task_id: str, message_id: int | None) -> tuple[dict | None, dict | None]:
+        """What Share… shares: (the finished task, for its card as it is now; or None) and (the
+        report as it was filed; or None). `message_id`: Share… on a report in a chat."""
+        if filed := self.as_filed(task_id, message_id):
+            return None, filed
+        return self.finished(task_id), None
+
     async def preview(self, task_id: str, message_id: int | None = None) -> dict:
-        """`message_id`: Share… on a report in a chat (its task's card, as it is now)."""
-        task = self.finished(task_id)
-        card, shortened, hits, digest, cut = self.prepared(task)
+        task, filed = self.source(task_id, message_id)
+        card, shortened, hits, digest, cut = self.prepared(task, filed)
+        whose = filed["task"] if filed else task
         return {
             "card": card,
             "hits": hits,
             "digest": digest,
             "shortened": [item["to"] for item in shortened],
             "cut": cut,
-            "live": self.live_for(task_id),
-            "started_from": self.started_from(task),
-            "older_report": bool(message_id) and self.older_report(task, message_id),
+            # An older version's gist link is of the card, never of an earlier report.
+            "live": None if filed else self.live_for(task_id),
+            "started_from": self.started_from(whose) if whose else None,
+            "as_filed": {"at": filed["at"], "since": filed["since"]} if filed else None,
         }
 
-    def older_report(self, task: dict, message_id: int) -> bool:
-        """A report in a chat (its worker's, or its line on Home) that is not the card's result
-        any more: a newer one replaced it. Share… there shares the card as it is now, its latest
-        result with the checks, criteria and verdict that go with it, and says so."""
-        try:
-            message = self.store.message(message_id)
-        except LookupError:
-            return False
-        meta = message["meta"] or {}
-        result = (task.get("result") or "").strip()
-        if message["kind"] not in {"report", "inbound"} or meta.get("task_id") != task["id"]:
-            return False
-        if not result:
-            return False
-        said = [message["text"] or ""]
-        if message["kind"] == "inbound" and meta.get("from"):
-            # Home's line has the worker's words as sent; its report, as the owner reads them.
-            drafts = self.store.all("SELECT id FROM drafts WHERE session_id=?", (meta["from"],))
-            said.append(owner_words(said[0], {row["id"] for row in drafts}))
-        return all(clip_report(text).strip() != result for text in said)
-
-    def checked(self, task_id: str, decisions: Mapping[str, str], digest: str):
+    def checked(
+        self,
+        task_id: str,
+        decisions: Mapping[str, str],
+        digest: str,
+        message_id: int | None = None,
+    ):
         """The card with the owner's decisions applied, when it is still what the preview
         showed and every hit is decided."""
-        task = self.finished(task_id)
-        card, _, hits, now, _ = self.prepared(task)
+        card, _, hits, now, _ = self.prepared(*self.source(task_id, message_id))
         if now != digest:
             raise ChangedError(CHANGED)
         if sharing.undecided(hits, decisions):
@@ -244,14 +296,27 @@ class Shares:
             raise ValueError("This card contains the private launch key and cannot be shared.")
         return shared
 
-    def file(self, task_id: str, decisions: Mapping[str, str], digest: str) -> dict:
+    def file(
+        self,
+        task_id: str,
+        decisions: Mapping[str, str],
+        digest: str,
+        message_id: int | None = None,
+    ) -> dict:
         """The card for Download HTML file: no gist, no gh, nothing to revoke."""
-        card = self.checked(task_id, decisions, digest)
+        card = self.checked(task_id, decisions, digest, message_id)
         # Named for the card as shared: the task's own title may hold what was removed (U9).
         return {"card": card, "name": slug(card["title"])}
 
-    def links(self, task_id: str, decisions: Mapping[str, str], digest: str) -> dict:
-        return offline.links(self.checked(task_id, decisions, digest), stamp(self.clock()))
+    def links(
+        self,
+        task_id: str,
+        decisions: Mapping[str, str],
+        digest: str,
+        message_id: int | None = None,
+    ) -> dict:
+        card = self.checked(task_id, decisions, digest, message_id)
+        return offline.links(card, stamp(self.clock()))
 
     def lock(self, key: str) -> asyncio.Lock:
         return self.locks.setdefault(key, asyncio.Lock())

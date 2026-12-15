@@ -2057,8 +2057,8 @@ async def secret_views(runtime, browser, quality: Quality):
 async def report_share_views(runtime, browser, quality: Quality):
     """Share… from a finished report in a chat (0.1.60): a worker's chat with its reports (Share…
     on each done one of its task, quiet until the report is hovered), the dialog opened from the
-    earlier one (its card as it is now, said so), Home's line with Share… beside View; 1440 and
-    800 px, light and dark (browser-shots/share/report-*). On a fake gh."""
+    earlier one (that report as it was filed, said so: 0.1.74), Home's line with Share… beside
+    View; 1440 and 800 px, light and dark (browser-shots/share/report-*). On a fake gh."""
     from share_world import SHARE_REPORT_TITLE, FakeGitHub, share_report_seeded
 
     folder = SHOTS / "share"
@@ -2102,8 +2102,10 @@ async def report_share_views(runtime, browser, quality: Quality):
                 await quality.contrast(page, f"{where} chat", "#timeline")
                 await first.get_by_role("button", name="Share…").click()
                 dialog = page.locator("dialog.share-dialog")
-                await expect(dialog.locator(".share-older")).to_have_text(
-                    "This shares the card as it is now: its latest result."
+                await expect(dialog.locator(".share-as-filed")).to_have_text(
+                    re.compile(
+                        r"^This shares the report as it was filed \(.+\), not its task's newer result\.$"
+                    )
                 )
                 await page.wait_for_timeout(250)
                 await shot("dialog")

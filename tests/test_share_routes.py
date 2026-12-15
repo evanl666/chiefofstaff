@@ -7,7 +7,13 @@ import random
 import zlib
 
 import pytest
-from share_world import RESULT, TOKEN, finished_task
+from share_world import (
+    RESULT,
+    SHARE_REPORT_FIRST,
+    TOKEN,
+    finished_task,
+    share_report_seeded,
+)
 from test_share_import import CARD, ORIGIN, client, router_prompts, world  # noqa: F401
 from test_share_remove import GH, KEY_ID, KEY_SECRET, block
 
@@ -59,13 +65,124 @@ async def test_new_exports_never_need_github(world, managed):  # noqa: F811
     assert not shares.exists() and shares.timer is None
 
 
-async def test_older_report_and_file_only_fallback(world):  # noqa: F811
-    task = await finished_task(world)
-    report = world.runtime.add_message(
-        task["session_id"], "report", "First result", {"task_id": task["id"]}
+def done_reports(store, task_id: str) -> list[dict]:
+    """A task's done reports: in its worker's chat, and their lines on Home (the Router's)."""
+    return store.all(
+        "SELECT id, session_id, kind, created_at FROM messages WHERE kind IN ('report','inbound') "
+        "AND json_extract(meta, '$.status')='done' AND json_extract(meta, '$.task_id')=? "
+        "ORDER BY id",
+        (task_id,),
     )
-    p = await world.shares.preview(task["id"], report["id"])
-    assert p["older_report"] and p["card"]["result"] == RESULT
+
+
+async def test_a_done_report_shares_as_filed_whatever_its_task_does_since(world):  # noqa: F811
+    """Owner report (0.1.73, "为什么这些reports都没有share link"): a done report whose task is at
+    work again (the owner followed it up) is shared as it was filed: its words, its title, when
+    it was filed; not the task's newer state, nor its card's verdict, criteria or checks, which
+    are the task's as it is now. So is an earlier report once the task has a newer result, and
+    one whose task is gone. A report that is still its card's result shares the card, as the
+    card's Share… does. Its line on Home (the Router's copy) shares the same. Nothing reaches
+    GitHub."""
+    from conftest import call_tool, settle
+
+    runtime, shares, store = world.runtime, world.shares, world.store
+    task = await finished_task(world)
+    worker, before = task["session_id"], list(world.fake.calls)
+    chat, home = done_reports(store, task["id"])
+    assert (chat["session_id"], home["session_id"]) == (worker, world.router_id)
+    # Still its card's result: the card as it is now, with its verdict and criteria.
+    card = await shares.preview(task["id"], chat["id"])
+    assert not card.get("as_filed") and card["card"]["result"] == RESULT
+    assert card["card"]["verdict"] == "verified" and card["card"]["criteria"]
+    # The owner follows it up: at work again.
+    await runtime.task_actions.follow_up(task["id"], "Also cover the token refresh path.")
+    assert runtime.tasks.get(task["id"])["status"] == "running"
+    filed = await shares.preview(task["id"], chat["id"])
+    assert filed["as_filed"] == {"at": chat["created_at"], "since": "at_work"}
+    assert filed["card"]["result"] == RESULT and filed["card"]["title"] == task["title"]
+    assert filed["card"]["status"] == "done" and filed["card"]["status_words"] == "Done"
+    assert filed["card"]["finished_at"] == sharing.zulu(chat["created_at"])
+    receipts = ("verdict", "criteria", "checks", "prs", "flags")
+    assert not any(filed["card"][key] for key in receipts) and not filed["live"]
+    assert filed["hits"] and {h["value"] for h in filed["hits"]} <= {
+        h["value"] for h in card["hits"]
+    }
+    on_home = await shares.preview(task["id"], home["id"])
+    assert on_home["card"] == filed["card"] and on_home["digest"] == filed["digest"]
+    # What the task does now is not in it.
+    runtime.tasks.update(task["id"], progress="Half way: the refresh path is next.")
+    assert (await shares.preview(task["id"], chat["id"]))["digest"] == filed["digest"]
+    # The card's own Share… (no report) still shares only a finished card.
+    with pytest.raises(ValueError, match="Only a finished card"):
+        await shares.preview(task["id"])
+    decisions = {hit["id"]: "remove" for hit in filed["hits"]}
+    with pytest.raises(ValueError, match="Only a finished card"):
+        shares.links(task["id"], decisions, filed["digest"])
+    with pytest.raises(ChangedError):
+        shares.file(task["id"], decisions, card["digest"], message_id=chat["id"])
+    made = shares.links(task["id"], decisions, filed["digest"], message_id=home["id"])
+    saved = shares.file(task["id"], decisions, filed["digest"], message_id=chat["id"])
+    assert saved["card"]["result"] == RESULT.replace(TOKEN, "[removed]").replace(
+        "http://10.20.4.17:8080/login", "[removed]"
+    ).replace("maya.chen@example.com", "[removed]")
+    opened = await shares.open_link(made["offline"])
+    assert opened["message"]["meta"]["shared"]["card"] == saved["card"]
+    # It finishes again, with a newer result: the earlier report is still shared as filed.
+    newer = "Fixed the flaky login test and the token refresh path; all tests pass."
+    said = await call_tool(
+        runtime, "report", worker, status="done", summary=newer, task_id=task["id"]
+    )
+    assert said.result_type == "success", said.text_result_for_llm
+    await settle(runtime)
+    assert runtime.tasks.get(task["id"])["status"] == "review"
+    again = await shares.preview(task["id"], chat["id"])
+    assert again["as_filed"] == {"at": chat["created_at"], "since": "newer"}
+    assert again["card"] == filed["card"] and newer not in repr(again)
+    latest = [found for found in done_reports(store, task["id"]) if found["kind"] == "report"][-1]
+    assert latest["id"] > home["id"]
+    now = await shares.preview(task["id"], latest["id"])
+    assert not now["as_filed"] and now["card"]["result"] == newer and now["card"]["criteria"]
+    # Its task gone: the report, as filed, under the title its line on Home has (in its
+    # worker's chat, its worker's).
+    store.execute("DELETE FROM tasks WHERE id=?", (task["id"],))
+    gone = await shares.preview(task["id"], home["id"])
+    assert gone["as_filed"] == {"at": home["created_at"], "since": ""}
+    assert gone["card"]["result"] == RESULT and gone["card"]["title"] == task["title"]
+    named = (await shares.preview(task["id"], chat["id"]))["card"]["title"]
+    assert named == store.session(worker)["title"]
+    with pytest.raises(LookupError):
+        await shares.preview(task["id"])
+    assert world.fake.calls == before and not world.fake.gists
+
+
+async def test_only_a_done_report_of_its_own_task_is_shared_as_filed(world):  # noqa: F811
+    """A progress note (or a question) has no Share…: the format has no unfinished card. Its id
+    with a finished task's Share… is no report to share: the card as it is now, nothing said;
+    with a task at work, nothing to share. Another task's report neither."""
+    from conftest import settle
+
+    runtime, shares = world.runtime, world.shares
+    task = await finished_task(world)
+    other = await finished_task(world, title="Tidy the release notes", result="Tidied them.")
+    note = runtime.add_message(
+        task["session_id"],
+        "report",
+        "Profiling the login test first.",
+        {"status": "progress", "task_id": task["id"]},
+    )
+    elsewhere = done_reports(world.store, other["id"])[0]
+    for message in (note, elsewhere):
+        p = await shares.preview(task["id"], message["id"])
+        assert not p.get("as_filed") and p["card"]["result"] == RESULT
+    await runtime.task_actions.follow_up(task["id"], "Also cover the token refresh path.")
+    await settle(runtime)
+    for message in (note, elsewhere):
+        with pytest.raises(ValueError, match="Only a finished card"):
+            await shares.preview(task["id"], message["id"])
+
+
+async def test_file_only_fallback(world):  # noqa: F811
+    task = await finished_task(world)
     # High-entropy text fits a file but not a 30K address.
     result = base64.b64encode(random.Random(165).randbytes(24_000)).decode()  # noqa: S311
     world.runtime.tasks.move(task["id"], "review", result=result)
@@ -122,6 +239,29 @@ def test_viewer_is_public_but_saving_and_exporting_require_authentication(client
         assert client.post(path, headers=ORIGIN, json={}).status_code == 401
         assert client.post(path, headers={"X-Chief-Key": key}, json={}).status_code == 403
     assert not client.runtime.shares.exists("shared_cards")
+
+
+def test_api_shares_a_report_as_filed_by_its_message(client):  # noqa: F811
+    """Share… on a report: the preview and both exports name the report (`message`), so its
+    exports are the report as filed while its task is at work again."""
+    rt = client.runtime
+    seeded = share_report_seeded(rt)
+    first = done_reports(rt.store, seeded["task"])[0]
+    rt.tasks.move(seeded["task"], "running")
+    path = f"/api/tasks/{seeded['task']}/share"
+    previewed = client.get(path, params={"message": first["id"]})
+    assert previewed.status_code == 200, previewed.text
+    p = previewed.json()
+    assert p["as_filed"]["since"] == "at_work" and p["card"]["result"] == SHARE_REPORT_FIRST
+    body = {"decisions": {h["id"]: "keep" for h in p["hits"]}, "digest": p["digest"]}
+    refused = client.post(path, json=body, headers=ORIGIN)
+    assert refused.status_code == 400 and "Only a finished card" in refused.json()["detail"]
+    made = client.post(path, json={**body, "message": first["id"]}, headers=ORIGIN).json()
+    filed = client.post(
+        path + "-snapshot", json={**body, "message": first["id"]}, headers=ORIGIN
+    ).json()
+    assert filed["card"]["result"] == SHARE_REPORT_FIRST and filed["card"]["status"] == "done"
+    assert offline.unpack(made["offline"])[0]["card"] == filed["card"]
 
 
 def test_api_creates_both_links_and_never_exports_the_launch_key(client):  # noqa: F811

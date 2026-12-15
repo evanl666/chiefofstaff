@@ -864,15 +864,15 @@ def create_app(
         return {"markdown": runtime.task_actions.report_markdown(task_id)}
 
     # Share links (shares.py): a finished card's preview, its link, the HTML file; the links.
+    # `message`: Share… on a report in a chat (once it is not its card's result, it as filed).
     @app.get("/api/tasks/{task_id}/share")
     async def share_preview(task_id: str, message: int | None = None):
-        # `message`: Share… on a report in a chat (says when the card has a newer result).
         return await runtime.shares.preview(task_id, message)
 
     @app.post("/api/tasks/{task_id}/share")
     async def share_create(task_id: str, payload: ShareFile):
         try:
-            return runtime.shares.links(task_id, payload.decisions, payload.digest)
+            return runtime.shares.links(task_id, payload.decisions, payload.digest, payload.message)
         except offline.FileOnlyError as exc:
             raise HTTPException(413, str(exc)) from exc
         except ChangedError as exc:
@@ -881,7 +881,7 @@ def create_app(
     @app.post("/api/tasks/{task_id}/share-snapshot")
     async def share_file(task_id: str, payload: ShareFile):
         try:
-            return runtime.shares.file(task_id, payload.decisions, payload.digest)
+            return runtime.shares.file(task_id, payload.decisions, payload.digest, payload.message)
         except ChangedError as exc:
             return JSONResponse({"detail": str(exc), "changed": True}, status_code=409)
 
