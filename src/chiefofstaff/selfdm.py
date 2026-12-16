@@ -35,6 +35,9 @@ TS = re.compile(r"([0-9]{10})\.?([0-9]{6})", re.ASCII)
 # A finding's key or link is read only this long (no Slack link is longer): past it, it names no
 # message, so its request doesn't start (RC2 QA: a model can be steered to write a long one).
 MOST_LINK = 2048
+# What a Home line keeps of a request that didn't start, to open to (a Slack message holds 40,000
+# characters at most; a request worth starting, far fewer).
+TEXT_MOST = 4000
 
 
 class LinkTooLongError(Exception):

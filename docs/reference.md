@@ -1808,7 +1808,8 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   with Send to Chief; one over that doesn't, and Home says so. A key or link past 2,048
   characters isn't read (Home says its link was too long to read); a report reads 64 KiB of its
   requests' keys and links at most, and one past that is read on the next scan, which searches
-  the watch's window again (Home says so; a finding read before isn't counted again).
+  the watch's window again (Home says so; a finding read before isn't counted again). Each such
+  line opens to the request whole.
 - **It trusts the watch.** Chief of Staff doesn't check a request beyond its prefix (not where
   its message was, nor who wrote it): it starts what *Watch for you* hands over. A message that
   fools the watch (someone else's, written to be reported as yours) can start work as yours, and

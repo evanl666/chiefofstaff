@@ -330,6 +330,23 @@ async def test_a_request_past_the_reports_budget_is_read_next_scan(tmp_path, mon
     assert len(lines(harness, "A request from your watch")) == 1
 
 
+async def test_a_quiet_line_cuts_a_request_with_an_ellipsis_and_keeps_it_whole(tmp_path):
+    """HC12-1 and HC12-I1: a line on a request that didn't start cuts a long one at 300
+    characters with "…", and keeps it whole for Home to open (a touch screen has no tooltip);
+    a short one is whole on the line, with no "…"."""
+    harness, _, connector = await scanning(tmp_path)
+    words = "research the pi agent\nand " + "compare it with ours, " * 20
+    long = {"key": "no link", "source": "slack", "watch": 1, "text": f"chiefofstaff: {words}"}
+    short = {**long, "key": "no link either", "text": "chiefofstaff: research X"}
+    await report(harness, connector, long, short)
+    first, second = [n for n in notices(harness) if n["text"].startswith("A request from")]
+    flat = " ".join(words.split())
+    assert first["text"].endswith(f": “{flat[:300]}…”"), first["text"]
+    assert first["meta"]["selfdm_note"] == {"request": words.strip()}
+    assert second["text"].endswith(": “research X”")
+    assert second["meta"]["selfdm_note"] == {"request": "research X"}
+
+
 async def test_without_its_message_it_never_starts_and_home_says_so_once(tmp_path):
     """No message to know it by (no ts in its key or link): it goes on as any finding, and Home
     says once that it wasn't started; a key and link naming two messages, the same."""

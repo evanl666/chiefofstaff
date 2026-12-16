@@ -19524,9 +19524,11 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         receipts = timeline.locator(".event.sent", has_text="from your Slack self-DM")
         await expect(receipts).to_have_count(1, timeout=15000)
         # One with no message to know it by (no ts in its key or link): never started; Home
-        # says so, once.
+        # says so, once. Its line cuts a long request with "…" and opens to it whole, wrapped,
+        # at 390 px too (HC12-1: a touch screen has no tooltip).
+        words = "summarize the launch thread, " + "and what each team still owes it, " * 12
         bare = {"key": "a request without its link", "source": "slack", "sender": "Evan",
-                "watch": 1, "text": "chiefofstaff: summarize the launch thread"}  # fmt: skip
+                "watch": 1, "text": f"chiefofstaff: {words}"}  # fmt: skip
         for _ in range(2):
             said = await call_tool(runtime, "report_found", connector, items=[bare])
             assert "started as theirs" not in said.text_result_for_llm, said
@@ -19535,13 +19537,27 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             ".event", has_text="A request from your watch had no message link, so it wasn't started"
         )
         await expect(unplaced).to_have_count(1, timeout=10000)
-        await expect(unplaced).to_contain_text("“summarize the launch thread”")
+        await expect(unplaced.locator(".what")).to_contain_text("“summarize the launch thread")
+        await expect(unplaced.locator(".what")).to_contain_text("…”")
+        await unplaced.locator("button.line").click()
+        whole = unplaced.locator(".sent-note")
+        await expect(whole).to_have_text(words.strip())
+        for width in (1280, 390):
+            for scheme in ("light", "dark"):
+                await page.emulate_media(color_scheme=scheme)
+                await shoot(page, "watch-requests-unplaced", scheme, width, focus=unplaced)
+            await expect(whole).to_be_visible()
+            box = await whole.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+        await page.emulate_media(color_scheme="light")
+        await page.set_viewport_size({"width": 1280, "height": 900})
         await expect(receipts).to_have_count(1)
         assert not errors, errors
         log(
             "home: a request the watch handed over starts as yours, its receipt its words first "
             "(“…” · from your Slack self-DM, the link on those words, whole at 390 px); handed "
-            "over again, nothing more; one with no message link never starts, and Home says so"
+            "over again, nothing more; one with no message link never starts, and Home says so, "
+            "its line opening to the request whole (390 and 1280 px)"
         )
     finally:
         await context.close()

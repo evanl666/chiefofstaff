@@ -1150,6 +1150,7 @@ function homeEntry(message) {
       if (meta.blocked) return blockedLine(message, time, true);
       // Requests from me learned the owner's self-DM: said once, quietly, with Change (on the
       // settings as they are now: the one learned is in them, even right after this line came).
+      if (meta.selfdm_note) return selfDmNote(text, meta.selfdm_note, time);
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
       if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
@@ -1183,6 +1184,13 @@ function selfDmEntry({ request = "", link = "" }, time) {
   const where = "from your Slack self-DM";
   const from = /^(?:https?|slack):\/\//i.test(link) ? el("a", { href: link, title: link, target: "_blank", rel: "noreferrer", text: where }) : where;
   return eventLine({ mark: "↘", kind: "sent", text: `“${firstLine(request)}”`, time, content, share: el("span", { class: "selfdm-from" }, "· ", from) });
+}
+// A request of Requests from me's that didn't start (connector.py): its line says why, the
+// request cut where it must be; it opens to the request whole, wrapped (a touch screen has no
+// tooltip to show the rest).
+function selfDmNote(text, { request = "" }, time) {
+  const content = el("div", { class: "markdown sent" }, el("p", { class: "sent-note", text: request }));
+  return eventLine({ text, time, content, kind: "selfdm-note" });
 }
 // Sent with Send to Chief: one line, cut as the others are (in full in its tooltip): the note's
 // first line, else what it passed along. It opens to the note only when the line does not show

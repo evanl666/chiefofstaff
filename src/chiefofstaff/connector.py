@@ -525,6 +525,13 @@ def epoch(when: str) -> float:
     return moment.timestamp()
 
 
+def on_a_line(request: str) -> str:
+    """A request on a quiet Home line: its words on one line, cut at 300 characters with "…"
+    (the line opens to it whole: its selfdm_note)."""
+    flat = " ".join(request.split())
+    return f"“{flat[:300]}…”" if len(flat) > 300 else f"“{flat}”"
+
+
 def read_mark(item: FoundItem) -> str:
     """A Requests from me finding as it was handed over: its key and link (Connector.unread)."""
     return hashlib.sha256(f"{item.key}\n{item.link}".encode()).hexdigest()[:24]
@@ -2130,8 +2137,9 @@ class Connector:
             self.runtime.add_message(
                 self.runtime.router_id(),
                 "notice",
-                f"Not started, {limited}: “{' '.join(request.split())[:300]}”, from your watch "
-                f"{REQUESTS}. Ask here if you want it done.",
+                f"Not started, {limited}: {on_a_line(request)}, from your watch {REQUESTS}. "
+                "Ask here if you want it done.",
+                {"selfdm_note": {"request": request[: selfdm.TEXT_MOST]}},
             )
             return "limited"
         return "started" if taken.get("taken") else "seen"
@@ -2152,7 +2160,8 @@ class Connector:
             self.runtime.add_message(
                 self.runtime.router_id(),
                 "notice",
-                f"A request from your watch {why}: “{' '.join(request.split())[:300]}”",
+                f"A request from your watch {why}: {on_a_line(request)}",
+                {"selfdm_note": {"request": request[: selfdm.TEXT_MOST]}},
             )
 
     def handled(self, item: FoundItem, stamp: str) -> bool:

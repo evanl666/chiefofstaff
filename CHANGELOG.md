@@ -17,6 +17,11 @@
   request a report truly can't fit isn't lost: Home says *it wasn't read this scan; it will be
   read next scan*, nothing marks it seen, its watch's window stays open, and the next scan reads
   it (findings read before aren't charged again).
+- **A request that didn't start shows whole on Home.** Its quiet line (no message link, a link
+  too long to read, not read this scan, over the rates) cut the request off, the rest only in a
+  tooltip, which a touch screen can't open. Now the line opens, as Home's other lines do, to the
+  request whole and wrapped, at any width, and a request cut at 300 characters on the line ends
+  with "…".
 
 ## 0.1.74 (2026-12-15)
 
