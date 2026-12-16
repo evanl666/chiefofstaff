@@ -48,8 +48,21 @@ MIGRATION = {
             "pr_reviews": "automatic",
         },
         (["acme/web", "acme/app"], "requested", "confirm"),
-        "New PRs in acme/web are no longer reviewed unless you're asked; choose Every new PR to "
-        "have them all. Reviews wait for your OK now.",
+        "New PRs in acme/web are no longer reviewed for being new. Reviews wait for your OK now. "
+        "As in 0.1.74, a review request in acme/web starts no review by itself: to have those "
+        "reviewed too, choose Every new PR or change the list.",
+    ),
+    "github reviews in fewer repositories": (
+        {
+            "github_enabled": True,
+            "github_repos": ["acme/web"],
+            "pr_review_repos": ["acme/web", "acme/api"],
+            "pr_reviews": "automatic",
+        },
+        (["acme/web", "acme/api"], "every", "automatic"),
+        "acme/web was in both lists, so each PR there now gets one review, not two. As in 0.1.74, "
+        "a review request in acme/api starts no review by itself: to have those reviewed too, "
+        "choose When your review is requested or change the list.",
     ),
     "github reviews only": (
         {"github_enabled": True, "github_repos": ["acme/app"]},
@@ -65,7 +78,8 @@ MIGRATION = {
     "review list only": (
         {"pr_review_repos": ["acme/web"], "pr_reviews": "automatic"},
         (["acme/web"], "every", "automatic"),
-        "",
+        "As in 0.1.74, a review request in acme/web starts no review by itself: to have those "
+        "reviewed too, choose When your review is requested or change the list.",
     ),
     "github reviews listed, off": (
         {"github_repos": ["acme/app"]},

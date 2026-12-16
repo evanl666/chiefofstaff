@@ -444,3 +444,126 @@ async def test_the_next_worker_s_review_replaces_the_card_of_the_one_closed_befo
     newer = await drafted(runtime, harness, second, body="It still never ends.")
     assert [draft["id"] for draft in harness.store.drafts("pending")] == [newer["id"]]
     assert harness.store.draft(older["id"])["outcome"] == "Replaced by a newer review of this PR."
+
+
+# Carried over from 0.1.74 (QA B1): no review starts, or posts by itself, where 0.1.74 started
+# none. Its Also review others' PRs in reviewed new PRs and new commits; a review request reached
+# only GitHub reviews' repositories.
+
+OTHER = "acme/api"
+
+
+async def upgraded(tmp_path, **values):
+    """Settings as 0.1.74 saved them (no pr_review_scope), carried over as 0.1.75's start does;
+    maya's acme/web#9 there since before the repository was added, her request of the owner's
+    review on it."""
+    harness = Harness(tmp_path / "data")
+    saved = json.loads(Settings().model_dump_json(context={"stored": True}))
+    for key in ("pr_review_scope", "pr_review_list"):
+        saved.pop(key, None)
+    saved |= {"github_enabled": False, "github_repos": [], "pr_review_repos": [],
+              "pr_reviews": "confirm", "proactive": True, **values}  # fmt: skip
+    harness.store.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(saved),))
+    harness.store.cached = None
+    runtime = await harness.connect()
+    runtime.shepherd.upgrade_reviews(saved)
+    runtime.shepherd.tell_reviews_moved()
+    runtime.shepherd.tell_reviews_moved()
+    fake_github(harness, pulls=[pull(created_at="1999-01-01T00:00:00Z")])
+    harness.store.set(f"prwatch:{REPO}", "2000-01-01T00:00:00Z")
+    return harness, runtime
+
+
+async def rounds(runtime):
+    for _ in range(2):
+        await runtime.github.poll_once()
+        await settle(runtime)
+        await prwork.scan(runtime.shepherd, force=True)
+        await settle(runtime)
+
+
+def told(harness, words) -> list[str]:
+    return [m["text"] for m in harness.store.messages(harness.router_id) if words in m["text"]]
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_a_review_list_alone_carried_over_starts_no_review_at_a_request(tmp_path, marked):
+    """QA B1: 0.1.74's Also review others' PRs in alone (GitHub reviews off), Automatic. Its PR from
+    before the repository was added, head unchanged (marked as 0.1.74's first scan left it, or
+    never listed), asks for the owner's review: 0.1.74 started nothing for it. Before: a worker,
+    and its review posted as the owner, unsaid."""
+    harness, runtime = await upgraded(
+        tmp_path, pr_review_repos=[REPO], pr_reviews="automatic"
+    )  # fmt: skip
+    if marked:
+        harness.store.set(f"prreviewed:{TARGET}", json.dumps({"head": SHA, "at": 0}))
+    await rounds(runtime)
+    assert reviewers(harness) == [] and not posted(harness)
+    words = f"As in 0.1.74, a review request in {REPO} starts no review by itself"
+    assert len(told(harness, words)) == 1, "said once in the Router's chat"
+    assert words in runtime.shepherd.snapshot()["reviews"]["state"], "and under the list"
+    # The owner changes Pull requests' review choice: it applies as Settings shows it.
+    old = harness.store.settings()
+    new = old.model_copy(update={"pr_review_scope": "requested"})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    await rounds(runtime)
+    assert len(reviewers(harness)) == 1
+    assert words not in (runtime.shepherd.snapshot()["reviews"].get("state") or "")
+
+
+async def test_a_request_where_github_reviews_watched_less_starts_no_review_after_the_upgrade(
+    tmp_path,
+):
+    """QA B1, the subset case: GitHub reviews watched acme/web, Also review others' PRs in listed
+    acme/web and acme/api (carried as Every new PR). A request in acme/web is reviewed, as 0.1.74's
+    GitHub reviews did; one in acme/api, of a PR Every new PR doesn't review, starts nothing."""
+    harness, runtime = await upgraded(
+        tmp_path, github_enabled=True, github_repos=[REPO], pr_review_repos=[REPO, OTHER],
+        pr_reviews="automatic",
+    )  # fmt: skip
+    other = {**pull(5, created_at="1999-01-01T00:00:00Z"), "html_url": f"{OTHER}/pull/5"}
+    replies = harness.gh_replies
+    replies[f"api repos/{OTHER}/pulls?state=open"] = json.dumps([other])
+    replies[f"api repos/{OTHER}/pulls/5"] = json.dumps(other)
+    replies["search prs"] = json.dumps(
+        [asked(), {**asked(5), "repository": {"nameWithOwner": OTHER}}]
+    )
+    harness.store.set(f"prwatch:{OTHER}", "2000-01-01T00:00:00Z")
+    await rounds(runtime)
+    assert len(reviewers(harness)) == 1, "acme/web: GitHub reviews watched it"
+    assert reviewers(harness, f"github:{OTHER}#5") == []
+    assert len(told(harness, f"a review request in {OTHER} starts no review by itself")) == 1
+
+
+@pytest.mark.parametrize("new", [False, True])
+async def test_under_every_new_pr_a_review_only_a_request_started_waits_once_it_is_withdrawn(
+    tmp_path, new
+):
+    """QA B1, related (b8327d32). Fresh 0.1.75 settings, Every new PR and Automatic: a PR that asks
+    for the owner's review is reviewed (a control: requests count where the owner chose Every new
+    PR). Withdrawn before its worker drafts: a review only the request started (a PR from before
+    the repository was added) waits for the owner's OK; a new PR's, Every new PR's own, still posts.
+    Before: both posted."""
+    every = {"pr_review_repos": [REPO], "pr_review_scope": "every", "pr_reviews": "automatic"}
+    harness, runtime = await world(tmp_path, **every)
+    fake_github(harness, pulls=[pull(created_at=("2999" if new else "1999") + "-01-01T00:00:00Z")])
+    if not new:
+        harness.store.set(f"prreviewed:{TARGET}", json.dumps({"head": SHA, "at": 0}))
+    await prwork.scan(runtime.shepherd, force=True)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    harness.gh_replies["search prs"] = "[]"
+    harness.gh_replies[f"api repos/{REPO}/pulls/{NUMBER}/reviews"] = json.dumps(
+        {"html_url": f"{URL}#pullrequestreview-1"}
+    )
+    await call_tool(
+        runtime, "draft_github_review", worker, repo=REPO, number=NUMBER,
+        body="The retry loop never ends.", verdict="request_changes",
+    )  # fmt: skip
+    if new:
+        assert len(posted(harness)) == 1 and not harness.store.drafts("pending")
+        return
+    [card] = harness.store.drafts("pending")
+    assert card["outcome"] == "Not posted for you: your review isn't requested on it anymore."
+    assert not posted(harness)

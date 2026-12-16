@@ -646,9 +646,20 @@ class Shepherd(Keeping, Steps):
         saved = self.store.saved_values() if saved is None else saved
         if not saved or "pr_review_scope" in saved:
             return
+        from .models import repository_names
+        from .prwork import UNWATCHED
+
         settings = self.store.settings()
         self.store.save_settings(settings)
-        if words := reviews_moved_words(saved):
+        # Where its review requests weren't watched (GitHub reviews off, or without the
+        # repository), a request alone starts no review until the owner changes the choice.
+        watched = repository_names(saved.get("github_repos")) if saved.get("github_enabled") else []
+        unwatched = [repo for repo in settings.pr_review_repos if repo not in watched]
+        if unwatched:
+            self.store.set(UNWATCHED, json.dumps(unwatched))
+        else:
+            self.store.delete(UNWATCHED)
+        if words := reviews_moved_words(saved, unwatched, settings.pr_review_scope):
             self.store.set("prreviews:told", words)
 
     def tell_reviews_moved(self):
@@ -660,6 +671,18 @@ class Shepherd(Keeping, Steps):
         self.runtime.add_message(
             self.runtime.router_id(), "notice", words, {"settings": "proactive"}
         )
+
+    def reviews_chosen(self, old: Any, new: Any):
+        """A change of the review list, which PRs it reviews or how their reviews are posted ends
+        what was carried over from 0.1.74 (prwork.UNWATCHED): the owner's choice applies as
+        Settings shows it."""
+        from .prwork import UNWATCHED
+
+        if (old.pr_review_repos, old.pr_review_scope, old.pr_reviews) != (
+            new.pr_review_repos, new.pr_review_scope, new.pr_reviews,
+        ) and self.store.get(UNWATCHED):  # fmt: skip
+            self.store.delete(UNWATCHED)
+            self.publish()
 
     async def settings_changed(self, old: Any, new: Any) -> list[str]:
         """On: its tables (once), and a first look. Off or paused: drained (nothing it began goes
@@ -1470,33 +1493,43 @@ def named(repos: list[str]) -> str:
     return f"{repos[0]}, {repos[1]} and {len(repos) - 2} more"
 
 
-def reviews_moved_words(saved: dict) -> str:
+def reviews_moved_words(saved: dict, unwatched: list[str] | None = None, scope: str = "") -> str:
     """What carrying an earlier version's review lists over changed (models.carried_reviews), for
-    the Router's chat: "" where nothing did for the owner (GitHub reviews never used, or Also
-    review others' PRs in alone, which stays as it was)."""
+    the Router's chat: "" where nothing did for the owner (GitHub reviews never used, nothing
+    listed). `unwatched`: the carried list's repositories whose review requests it didn't watch
+    (prwork.UNWATCHED), said with how to have them reviewed under the carried `scope`."""
     from .models import repository_names
+    from .prwork import carried_words
 
     watched = repository_names(saved.get("github_repos"))
     every = repository_names(saved.get("pr_review_repos"))
     where = "Settings → General → Pull requests."
+    carried = f" {carried_words(unwatched, scope)}" if unwatched else ""
     if not watched:
-        return ""
+        return f"{carried.strip()} See {where}" if carried else ""
     if not saved.get("github_enabled"):
+        if carried:
+            return (
+                f"Your GitHub reviews list ({named(watched)}; watching was off) wasn't carried "
+                f"over: add its repositories to the list to have PRs there reviewed.{carried} See "
+                f"{where}"
+            )
         return (
             f"Your GitHub reviews list ({named(watched)}; watching was off) wasn't carried over. "
             f"To have PRs there reviewed, add them in {where}"
         )
     if saved.get("proactive") is False:
-        return (
+        off = (
             f"Review requests in {named(watched)} aren't reviewed now: GitHub reviews moved under "
             "Pull requests, which is off. Turn it on to have them reviewed (it then looks after "
-            f"your own PRs too): {where}"
+            "your own PRs too)"
         )
+        return f"{off}.{carried} See {where}" if carried else f"{off}: {where}"
     if set(watched) <= set(every):
         were = "was" if len(watched) == 1 else "were"
         return (
             f"GitHub reviews moved under Pull requests: {named(watched)} {were} in both lists, so "
-            f"each PR there now gets one review, not two. See {where}"
+            f"each PR there now gets one review, not two.{carried} See {where}"
         )
     if not every:
         return (
@@ -1504,10 +1537,15 @@ def reviews_moved_words(saved: dict) -> str:
             f"requests now, one worker per PR. See {where}"
         )
     waits = " Reviews wait for your OK now." if saved.get("pr_reviews") == "automatic" else ""
+    new = (
+        "are no longer reviewed for being new."
+        if carried
+        else "are no longer reviewed unless you're asked; choose Every new PR to have them all."
+    )
     return (
         "GitHub reviews moved under Pull requests, and one choice now covers all your "
-        f"repositories: When your review is requested. New PRs in {named(every)} are no longer "
-        f"reviewed unless you're asked; choose Every new PR to have them all.{waits} See {where}"
+        f"repositories: When your review is requested. New PRs in {named(every)} {new}{waits}"
+        f"{carried} See {where}"
     )
 
 

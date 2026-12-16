@@ -71,6 +71,11 @@ BOTS = re.compile(r"\[bot\]$|^(?:dependabot|renovate)\b", re.IGNORECASE)
 TASK_PREFIX = "prtask:"
 # What the last reads of reviews could not do, and what waits for room (for Settings).
 REVIEWS_STATE = "prwork:reviews"
+# The review list's repositories where a review request starts no review by itself, as in 0.1.74
+# (its GitHub reviews didn't watch them: Shepherd.upgrade_reviews); Every new PR's own reviews
+# run there. Until the owner changes the list, which PRs it reviews or how their reviews are
+# posted (Shepherd.settings_changed): their choice then applies as Settings shows it.
+UNWATCHED = "prwork:unwatched"
 WHY_NEW = "A pull request for you (Settings → Pull requests)"
 # A task's statuses while its worker is at it (or it waits its turn).
 AT_WORK = frozenset({"queued", "running", "waiting"})
@@ -149,8 +154,8 @@ async def publication(
         return "confirm", why
     mark = task_mark(runtime.store, task_id) if review and task_id else {}
     if (
-        settings.pr_review_scope == "requested"
-        and mark.get("kind") == "review"
+        mark.get("kind") == "review"
+        and mark.get("asked")
         and mark.get("target") == target
         and (why := await unrequested(github, repo, int(number)))
     ):
@@ -159,8 +164,8 @@ async def publication(
 
 
 async def unrequested(github: Any, repo: str, number: int) -> str:
-    """Why a review started at the owner's review request (When your review is requested) doesn't
-    go out by itself now: the request was withdrawn, or couldn't be checked. "" while it holds."""
+    """Why a review only the owner's review request started (whichever PRs they chose) doesn't go
+    out by itself now: the request was withdrawn, or couldn't be checked. "" while it holds."""
     rows, problems = await github.review_requests([repo])
     if any(int(row.get("number") or 0) == number for row in rows):
         return ""
@@ -390,8 +395,9 @@ async def draft_followup(shepherd: Shepherd, target: str) -> dict:
 
 
 async def start_worker(
-    shepherd: Shepherd, target: str, title: str, instructions: str, *, kind: str, itself: bool
-) -> dict:
+    shepherd: Shepherd, target: str, title: str, instructions: str, *, kind: str, itself: bool,
+    asked: bool = False,
+) -> dict:  # fmt: skip
     """A worker for a PR that isn't the owner's (a review, a follow-up): in its repository's
     project when the owner has it here (a worktree of its own), else in a folder of its own.
     Marked (`prtask:`) for how its drafts post, and, started on its own, for the day's cap."""
@@ -407,13 +413,13 @@ async def start_worker(
     router = shepherd.runtime.router_id()
     started = await shepherd.runtime.toolset.t_spawn_worker(params, router)
     task = shepherd.runtime.tasks.get(started["task_id"])
-    mark_task(shepherd, task["id"], target, kind, itself)
+    mark_task(shepherd, task["id"], target, kind, itself, asked)
     return task
 
 
 async def give_task(
     shepherd: Shepherd, holder: str, target: str, title: str, instructions: str, *, kind: str,
-    itself: bool,
+    itself: bool, asked: bool = False,
 ) -> dict:  # fmt: skip
     """A new task on the PR for the worker on it (one PR, one worker), never a second worker
     for it (same_worker: a busy one would be forked); marked as start_worker marks its own."""
@@ -427,15 +433,21 @@ async def give_task(
     if not (found := re.search(r"\(task (t[0-9a-z]+)\)", str(said))):
         raise RuntimeError(f"{target} not given to its worker: {said}")
     task = shepherd.runtime.tasks.get(found.group(1))
-    mark_task(shepherd, task["id"], target, kind, itself)
+    mark_task(shepherd, task["id"], target, kind, itself, asked)
     return task
 
 
-def mark_task(shepherd: Shepherd, task_id: str, target: str, kind: str, itself: bool):
+def mark_task(
+    shepherd: Shepherd, task_id: str, target: str, kind: str, itself: bool, asked: bool = False
+):
+    """`asked`: a review only the owner's review request started (Every new PR wouldn't have):
+    one that waits for their OK once the request is withdrawn (publication)."""
     shepherd.store.set(
         f"{TASK_PREFIX}{task_id}",
-        json.dumps({"target": target, "kind": kind, "itself": itself, "at": time.time()}),
-    )
+        json.dumps({
+            "target": target, "kind": kind, "itself": itself, "asked": asked, "at": time.time(),
+        }),
+    )  # fmt: skip
 
 
 def task_mark(store: Any, task_id: str) -> dict:
@@ -461,7 +473,14 @@ async def reviews(shepherd: Shepherd, listing: bool = True):
         return
     mine = await github.logins()
     found: dict[str, tuple[dict, str]] = {}
-    rows, problems = await github.review_requests(repos)
+    # Not in a repository whose review requests 0.1.74 didn't watch (UNWATCHED): Every new PR's
+    # own rule still reviews its PRs there.
+    skipped = set(unwatched(store))
+    if asked_in := [repo for repo in repos if repo not in skipped]:
+        rows, problems = await github.review_requests(asked_in)
+    else:
+        rows, problems = [], []
+    every = settings.pr_review_scope == "every"
     for row in rows:
         repo = ((row.get("repository") or {}).get("nameWithOwner") or "").lower()
         author = ((row.get("author") or {}).get("login") or "").lower()
@@ -480,7 +499,12 @@ async def reviews(shepherd: Shepherd, listing: bool = True):
         if pull.get("state") != "open" or pull.get("draft"):
             continue
         head = (pull.get("head") or {}).get("sha") or ""
-        found[target] = ({**pull, "author": author, "head_sha": head, "seen": seen}, "requested")
+        # Every new PR reviews it too (`listed`): then not a review only its request started.
+        also = every and bool(listed_why(store, repo, pull, mark))
+        found[target] = (
+            {**pull, "author": author, "head_sha": head, "seen": seen, "listed": also},
+            "requested",
+        )
     listed: list[str] = []
     if settings.pr_review_scope == "every" and listing:
         listed = await every_new(shepherd, repos, mine, found)
@@ -530,7 +554,6 @@ async def every_new(shepherd: Shepherd, repos: list[str], mine: set[str], found:
             logger.info("Could not list %s's open PRs.", repo, exc_info=True)
             problems.append(unread(repo, exc))
             continue
-        since = store.get(f"prwatch:{repo}") or ""
         for pr in listed:
             author = ((pr.get("user") or {}).get("login") or "").lower()
             if not author or author in mine or BOTS.search(author) or pr.get("draft"):
@@ -540,21 +563,29 @@ async def every_new(shepherd: Shepherd, repos: list[str], mine: set[str], found:
                 continue
             head = (pr.get("head") or {}).get("sha") or ""
             mark = ledger(store, target)
-            if not mark:
-                if first or (pr.get("created_at") or "") < since:
+            if not (why := "" if first and not mark else listed_why(store, repo, pr, mark)):
+                if not mark:
                     # There before the repository was added: reviewed once it changes.
                     mark = {"head": head, "at": 0, "checked": time.time()}
                     store.set(f"prreviewed:{target}", json.dumps(mark))
-                    continue
-            elif mark.get("head") == head or (
-                time.time() - float(mark.get("at") or 0) < REVIEW_AGAIN_SECONDS
-            ):
                 continue
-            found[target] = (
-                {**pr, "author": author, "head_sha": head},
-                "commits" if mark else "new",
-            )
+            found[target] = ({**pr, "author": author, "head_sha": head}, why)
     return problems
+
+
+def listed_why(store: Any, repo: str, pr: dict, mark: dict) -> str:
+    """Why Every new PR reviews this PR now (its ledger `mark`): "new", opened since its
+    repository was added; "commits", new commits since its review, a day after it at least.
+    "" when it doesn't."""
+    head = (pr.get("head") or {}).get("sha") or ""
+    if not mark:
+        since = store.get(f"prwatch:{repo}") or ""
+        return "new" if since and (pr.get("created_at") or "") >= since else ""
+    if mark.get("head") != head and (
+        time.time() - float(mark.get("at") or 0) >= REVIEW_AGAIN_SECONDS
+    ):
+        return "commits"
+    return ""
 
 
 async def ended(shepherd: Shepherd):
@@ -702,12 +733,15 @@ async def consider(shepherd: Shepherd, target: str, pr: dict, why: str, counted:
     repo, number = target.removeprefix("github:").rsplit("#", 1)
     instructions = review_instructions(repo, number, pr, why, again)
     title = f"Review {repo}#{number}" + (" again" if again else "")
+    asked = why == "requested" and not pr.get("listed")
     if holder:
         task = await give_task(
-            shepherd, holder, target, title, instructions, kind="review", itself=True
+            shepherd, holder, target, title, instructions, kind="review", itself=True, asked=asked
         )
     else:
-        task = await start_worker(shepherd, target, title, instructions, kind="review", itself=True)
+        task = await start_worker(
+            shepherd, target, title, instructions, kind="review", itself=True, asked=asked
+        )
     store.set(key, json.dumps({
         "head": head, "at": time.time(), "task": task["id"], "session": task["session_id"],
         "why": why, "seen": seen,
@@ -759,7 +793,36 @@ def reviews_state(shepherd: Shepherd) -> dict:
             f"{count} wait{'s' if count == 1 else ''} for tomorrow: today's {REVIEWS_A_DAY} "
             "reviews are done."
         )
-    return {"problem": problem, "waiting": count, "state": state} if problem or count else {}
+    settings = shepherd.store.settings()
+    if carried := [repo for repo in unwatched(shepherd.store) if repo in settings.pr_review_repos]:
+        state = " ".join(filter(None, [state, carried_words(carried, settings.pr_review_scope)]))
+    return (
+        {"problem": problem, "waiting": count, "state": state}
+        if problem or count or carried
+        else {}
+    )
+
+
+def unwatched(store: Any) -> list[str]:
+    """UNWATCHED's repositories ([] once the owner changed the review choice, or for one never
+    carried over from 0.1.74)."""
+    try:
+        found = json.loads(store.get(UNWATCHED) or "[]")
+    except ValueError:
+        return []
+    return [repo for repo in found if isinstance(repo, str)] if isinstance(found, list) else []
+
+
+def carried_words(repos: list[str], scope: str) -> str:
+    """What Settings (under the list) and the Router's chat (once) say of UNWATCHED's
+    repositories, and how to have their requests reviewed."""
+    from .shepherd import named
+
+    how = "Every new PR" if scope == "requested" else "When your review is requested"
+    return (
+        f"As in 0.1.74, a review request in {named(repos)} starts no review by itself: to have "
+        f"those reviewed too, choose {how} or change the list."
+    )
 
 
 def prune(shepherd: Shepherd):

@@ -935,7 +935,7 @@ async def test_new_and_updated_prs_in_a_chosen_repository_get_a_review(harness, 
     monkeypatch.setattr(runtime.github, "gh", gh)
     started = []
 
-    async def start_worker(shepherd, target, title, instructions, *, kind, itself):
+    async def start_worker(shepherd, target, title, instructions, *, kind, itself, asked=False):
         started.append((target, title, kind, itself))
         return {"id": f"t{len(started)}", "session_id": "s"}
 

@@ -15002,6 +15002,7 @@ class Runtime:
             self.connector.unstick()
         if (old.proactive, old.paused) != (new.proactive, new.paused):
             await self.shepherd.settings_changed(old, new)
+        self.shepherd.reviews_chosen(old, new)
         if old.proactive != new.proactive:
             await self.refresh(ROUTER)  # Its one rule and its tools' shepherd field.
         if old.autopilot or new.autopilot:

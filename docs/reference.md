@@ -1608,7 +1608,7 @@ link; at most 40), then which PRs there:
 
 Then *Confirm first* (the default: the review waits on its card for your OK) or *Automatic* (it
 is posted as you; one that reads like an assistant, holds a secret or names a file on this
-computer waits all the same, as does one started at your review request once that request is
+computer waits all the same, as does one only your review request started, once that request is
 withdrawn). Drafts, dependency bots' PRs and your own are left out. At most ten
 reviews of new PRs start a day; one where your review is requested isn't held back by that, only
 by the day's credits (below). Under the list, Settings says what keeps reviews from being looked
@@ -1631,7 +1631,10 @@ Coming from 0.1.74, where review requests came from Settings → Connections →
 lists become this one, never reviewing more than before nor posting more by itself, and the
 Router's chat says once what changed. The same repositories in both: *Every new PR*, as you had
 it. Only *GitHub reviews*, or lists that differ: *When your review is requested*, at *Confirm
-first* (requested reviews always waited for your OK). *GitHub reviews* listed with its watch off:
+first* (requested reviews always waited for your OK). In a repository *GitHub reviews* didn't
+watch, a review request still starts no review by itself, as in 0.1.74 (Settings says so under
+the list), until you change the list, which PRs it reviews or how they're posted: your choice
+then applies as shown. *GitHub reviews* listed with its watch off:
 not carried over (the Router's chat names them). With *Pull requests* off, requested reviews
 don't run until you turn it on. Settings are saved so that 0.1.74 still reads them as it
 understood them (*When your review is requested* as its GitHub reviews, its first ten
