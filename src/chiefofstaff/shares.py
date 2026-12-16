@@ -63,6 +63,8 @@ MOST_READ = 1024 * 1024
 # How recent the owner's message with a shared card must be for a task the Router starts after
 # it to have started from that card (its preview says so).
 STARTED_FROM_MINUTES = 15
+# A split-off task's first earlier title (TaskActions.split, split_off): where it came from.
+SPLIT_FROM = "split from \u201c"
 
 
 class ChangedError(ValueError):
@@ -203,13 +205,40 @@ class Shares:
             "at": message["created_at"],
             "since": "at_work" if status in OPEN else "newer" if status in FINISHED else "",
             "said": said,
-            "title": (task or {}).get("title")
-            or meta.get("title")
-            or (self.store.find_session(worker) or {}).get("title")
-            or "",
+            "title": self.filed_title(task_id, task, message, worker),
             "worker": worker,
             "task": task,
         }
+
+    def filed_title(self, task_id: str, task: dict | None, message: dict, worker: str) -> str:
+        """The title a report was filed under, never its task's newer one (QA L3). Its line on
+        Home has it (the Router heard of the report under it). A report in its worker's chat has
+        none: its task's title then, from its renames (each keeps the title it replaced and when;
+        a rename is the only way a title changes) and its title now. Its task gone and not
+        renamed since: the title a later line of it on Home has; else its worker's."""
+        meta = message["meta"] or {}
+        if message["kind"] == "inbound" and meta.get("title"):
+            return meta["title"]
+        renames = json.loads(self.store.get(f"titles:{task_id}") or "[]")
+        after = [
+            item
+            for item in renames
+            if str(item.get("at") or "") > message["created_at"]
+            and not str(item.get("title") or "").startswith(SPLIT_FROM)
+        ]
+        if after:
+            return str(min(after, key=lambda item: str(item["at"]))["title"])
+        if task:
+            return task["title"]
+        line = self.store.one(
+            "SELECT meta FROM messages WHERE session_id=? AND kind='inbound' AND id>? "
+            "AND json_extract(meta, '$.task_id')=? AND json_extract(meta, '$.title') IS NOT NULL "
+            "ORDER BY id LIMIT 1",
+            (self.runtime.router_id(), message["id"], task_id),
+        )
+        if line and (title := json.loads(line["meta"] or "{}").get("title")):
+            return str(title)
+        return (self.store.find_session(worker) or {}).get("title") or ""
 
     def roots(self, session_id: str) -> list[str]:
         """The folders whose paths become relative: the worker's checkouts and its folder."""

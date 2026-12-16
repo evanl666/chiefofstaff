@@ -18,7 +18,7 @@ from test_share_import import CARD, ORIGIN, client, router_prompts, world  # noq
 from test_share_remove import GH, KEY_ID, KEY_SECRET, block
 
 from chiefofstaff import offline, sharing
-from chiefofstaff.shares import ChangedError
+from chiefofstaff.shares import ChangedError, slug
 from chiefofstaff.sources.github import GitHubError
 
 
@@ -143,16 +143,82 @@ async def test_a_done_report_shares_as_filed_whatever_its_task_does_since(world)
     now = await shares.preview(task["id"], latest["id"])
     assert not now["as_filed"] and now["card"]["result"] == newer and now["card"]["criteria"]
     # Its task gone: the report, as filed, under the title its line on Home has (in its
-    # worker's chat, its worker's).
+    # worker's chat too: the title it was filed under, as its line on Home has it).
     store.execute("DELETE FROM tasks WHERE id=?", (task["id"],))
+    store.execute("UPDATE sessions SET title='Login fixes' WHERE id=?", (worker,))
     gone = await shares.preview(task["id"], home["id"])
     assert gone["as_filed"] == {"at": home["created_at"], "since": ""}
     assert gone["card"]["result"] == RESULT and gone["card"]["title"] == task["title"]
     named = (await shares.preview(task["id"], chat["id"]))["card"]["title"]
-    assert named == store.session(worker)["title"]
+    assert named == task["title"]
     with pytest.raises(LookupError):
         await shares.preview(task["id"])
     assert world.fake.calls == before and not world.fake.gists
+
+
+async def test_a_report_as_filed_keeps_the_title_it_was_filed_under(world):  # noqa: F811
+    """QA L3 (0.1.75): renamed after a report, its task's newest title went into that report as
+    filed (its preview, its HTML file and the file's name, its links). A report as filed is
+    shared under the title it was filed under, in its worker's chat and on its line on Home,
+    however often its task is renamed since; while it is its card's result, the card's title
+    now. Its task gone, the title too."""
+    from conftest import call_tool, settle
+
+    runtime, shares, store = world.runtime, world.shares, world.store
+    task = await finished_task(world)
+    first = done_reports(store, task["id"])
+    later = "Fix the login test for Acme's private beta"
+    beta = "Fix the login test for the beta"
+
+    async def shared(message: dict) -> list[str]:
+        """Its title in the preview, the HTML file (and its name), both links and a copy opened
+        from one; none of a newer title anywhere in them."""
+        p = await shares.preview(task["id"], message["id"])
+        decisions = {hit["id"]: "remove" for hit in p["hits"]}
+        saved = shares.file(task["id"], decisions, p["digest"], message_id=message["id"])
+        made = shares.links(task["id"], decisions, p["digest"], message_id=message["id"])
+        cards = [offline.unpack(link)[0]["card"] for link in made.values()]
+        opened = await shares.open_link(made["offline"])
+        found = [p["card"], saved["card"], *cards, opened["message"]["meta"]["shared"]["card"]]
+        titles = [card["title"] for card in found]
+        assert saved["name"] == slug(titles[0]), saved["name"]
+        newer = {later, beta} - set(titles[:1])
+        assert not any(title in json.dumps([p, saved, made]) for title in newer), titles[0]
+        return titles
+
+    await runtime.task_actions.follow_up(task["id"], "Also cover the token refresh path.")
+    await settle(runtime)
+    runtime.task_actions.rename(task["id"], later)
+    for message in first:
+        assert await shared(message) == [task["title"]] * 5, message["kind"]
+    # Filed again under its new title, then renamed: its result is the card, with its title now;
+    # at work again, that report under the title it was filed under.
+    said = await call_tool(
+        runtime,
+        "report",
+        task["session_id"],
+        status="done",
+        summary="Fixed the refresh path too.",
+        task_id=task["id"],
+    )
+    assert said.result_type == "success", said.text_result_for_llm
+    await settle(runtime)
+    second = done_reports(store, task["id"])[len(first) :]
+    assert [found["kind"] for found in second] == ["report", "inbound"]
+    runtime.task_actions.rename(task["id"], beta)
+    assert {
+        (await shares.preview(task["id"], found["id"]))["card"]["title"] for found in second
+    } == {beta}
+    await runtime.task_actions.follow_up(task["id"], "And the remember-me path.")
+    await settle(runtime)
+    for message in second:
+        assert await shared(message) == [later] * 5, message["kind"]
+    for message in first:
+        assert (await shares.preview(task["id"], message["id"]))["card"]["title"] == task["title"]
+    # Its task gone: the same titles.
+    store.execute("DELETE FROM tasks WHERE id=?", (task["id"],))
+    for message, title in ((first[0], task["title"]), (second[0], later)):
+        assert (await shares.preview(task["id"], message["id"]))["card"]["title"] == title
 
 
 async def test_only_a_done_report_of_its_own_task_is_shared_as_filed(world):  # noqa: F811
