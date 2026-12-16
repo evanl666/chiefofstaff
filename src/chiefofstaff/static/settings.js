@@ -836,6 +836,7 @@ function templateRow(watch, template) {
   // work runs from the record, whatever they say.
   const words = el("label", { class: "words", hidden: template.kind === "record" || undefined }, template.kind === "scan" ? "Looks out for" : "Reports on", el("input", { class: "what", value: watch.what, "aria-label": `${template.name}: what it looks out for` }));
   const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
+  const requests = watch.template === "requests" ? requestFields(watch, template) : null;
   const row = el(
     "li",
     { class: `templated ${template.kind}`, "data-template": watch.template, "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "", "data-saved": watch.what, "data-kept": Object.keys(watch.kept || {}).length ? JSON.stringify(watch.kept) : undefined },
@@ -859,6 +860,7 @@ function templateRow(watch, template) {
           el("p", { text: `Does: ${template.does}` }),
           template.needs ? el("p", { text: `Needs: ${template.needs}` }) : null,
           when,
+          requests,
           words,
           // Not for ready-made watches: their template says how they look.
           el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
@@ -873,6 +875,25 @@ function templateRow(watch, template) {
     row.querySelector(".watch-line").textContent = watchLine(rowWatch(row), settings);
   });
   return row;
+}
+// Requests from me's own fields: the self-DM it reads (required), the owner's Slack user id
+// (optional) and the prefix; how each request is checked, and what happens when one can't be.
+function requestFields(watch, template) {
+  const field = (label, name, value, placeholder, hint) => el(
+    "label",
+    { class: "when request-field" },
+    label,
+    el("input", { class: name, value: value || "", placeholder, spellcheck: "false", autocomplete: "off", "aria-label": `${template.name}: ${label}` }),
+    hint ? el("span", { class: "muted", text: hint }) : null,
+  );
+  return el(
+    "div",
+    { class: "request-fields" },
+    field("Your self-DM's channel id", "channel", watch.channel, "D0123ABCDEF", "In Slack, your own DM's details: it starts with D"),
+    field("Your Slack user id", "user", watch.user, "U0123ABCDEF", "Optional: your profile's ⋯ → Copy member ID"),
+    field("Prefix", "prefix", watch.prefix || "chiefofstaff:", "chiefofstaff:", "Any case; chiefofstaff: or @chiefofstaff work alike"),
+    el("p", { class: "muted request-note", text: "How it's checked: Chief of Staff starts a request only once it finds the message itself in what Watch for you's Slack tool returned: in this self-DM, starting with the prefix, new, written by you (when the tool names who wrote it). The watch's own words never count. One it can't find that way waits for you on Home, with its words and Start it." }),
+  );
 }
 // A watch of a kind a newer version made: it waits here, nothing of it runs; kept as it is.
 function newerRow(watch) {
@@ -899,6 +920,9 @@ function rowWatch(row) {
   const waited = row.querySelector(".waited");
   const at = row.querySelector(".at");
   const kept = Number(row.dataset.waited || 0);
+  const own = row.dataset.template === "requests"
+    ? Object.fromEntries(["channel", "user", "prefix"].map((name) => [name, row.querySelector(`input.${name}`).value.trim()]))
+    : {};
   return {
     what: row.querySelector(".what").value.trim(),
     how: row.querySelector(".how").value.trim(),
@@ -906,6 +930,7 @@ function rowWatch(row) {
     template: row.dataset.template,
     waited: waited ? numberField(waited, kept) : kept,
     at: at ? at.value : row.dataset.at || "",
+    ...own,
     ...keptOf(row),
   };
 }
@@ -993,6 +1018,13 @@ async function addTemplate(name, button) {
   renderConnectionList();
   const what = row.querySelector(".what");
   const place = watch.what.indexOf(REPO_PLACEHOLDER);
+  if (name === "requests") {
+    // Its self-DM is the owner's to name, then they save.
+    row.querySelector(".watch-details").open = true;
+    row.querySelector("input.channel").focus();
+    toast("Paste your self-DM's channel id (it starts with D), then Save.");
+    return;
+  }
   if (place >= 0) {
     // No repository known here: the owner names it, then saves.
     row.querySelector(".watch-details").open = true;
@@ -1740,7 +1772,7 @@ let shown = {};
 function savedHere(fields) {
   shown = { ...shown, ...Object.fromEntries(Object.keys(fields).map((key) => [key, state.snapshot.settings[key]])) };
 }
-const watchParts = ({ what, how, enabled, template, waited, at, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", JSON.stringify(kept || {})];
+const watchParts = ({ what, how, enabled, template, waited, at, channel, user, prefix, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", channel || "", user || "", prefix || "", JSON.stringify(kept || {})];
 const sameWatches = (a, b) => JSON.stringify(a.map(watchParts)) === JSON.stringify(b.map(watchParts));
 // Only the watches, saved: the rest of the form stays as the owner left it, unsaved.
 async function saveAway() {

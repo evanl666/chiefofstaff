@@ -34,6 +34,14 @@ export const WATCH_TEMPLATES = {
     does: "Posts a short readiness report to you here. Never comments, merges or tags.",
     needs: "gh, signed in, that can read the repository.",
   },
+  requests: {
+    name: "Requests from me",
+    kind: "scan",
+    short: "your requests written in your Slack self-DM, started for you",
+    checks: "Messages you write in your own Slack self-DM that start with your prefix (chiefofstaff: …), read with whatever Slack tool Watch for you has: no Slack token needed.",
+    does: "Starts each as your request, as if you asked here, once Chief of Staff finds the message itself in what that tool returned. The approvals your work always needs still hold.",
+    needs: "A Slack tool here that returns each message's channel id and ts (an MCP server); your self-DM's channel id.",
+  },
   issues: {
     name: "New issues on your repos",
     kind: "scan",
@@ -43,7 +51,7 @@ export const WATCH_TEMPLATES = {
     needs: "gh, signed in, that can read them.",
   },
 };
-export const TEMPLATE_ORDER = ["replies", "unreviewed", "standup", "release", "issues"];
+export const TEMPLATE_ORDER = ["replies", "unreviewed", "standup", "release", "issues", "requests"];
 // Slack connected here, as the server reads it (SlackSource.configured): on, with a token.
 export const slackConnected = (snap) => Boolean(snap?.settings?.slack_enabled && (snap.slack?.token_saved || snap.slack?.token_source === "env"));
 // What a watch that waits needs, and where to get it (connector.NEED_WORDS).
@@ -59,6 +67,7 @@ const DOING = {
   standup: () => "writes your standup for you to post",
   release: (watch) => `checks ${reposIn(watch.what) || "a repository"}'s open PRs, CI and changelog`,
   issues: (watch) => `brings you new issues by others on ${reposIn(watch.what) || "your repositories"}`,
+  requests: (watch) => `starts what you write after ${watch.prefix || "chiefofstaff:"} in your self-DM`,
 };
 // A ready-made watch in one line: when it runs, and what it does ("Weekdays at 10:15 AM ·
 // writes your standup for you to post").

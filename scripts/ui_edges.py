@@ -6860,7 +6860,7 @@ async def main():
                           round_reconnecting, round_self_handle,
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
-                          round_slack_threads, round_watch_templates,
+                          round_slack_threads, round_watch_templates, round_watch_requests,
                           round_usage_plans, round_meter_after_a_reset,
                           round_meter_newer_figures, round_meter_late_look,
                           round_settings_after_save, round_fresh_values,
@@ -19174,7 +19174,7 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await expect(row.locator("input.at")).to_have_value("09:30")
     await expect(row.locator("input.how")).to_be_hidden()  # A custom watch's, not a template's.
     picker = dialog.locator("#watch-template-list li button")
-    await expect(picker).to_have_count(4)
+    await expect(picker).to_have_count(5)
     await expect(dialog.locator("#watch-scan")).to_be_hidden()  # Nothing here scans.
     # Replies you owe without Slack: it waits, unscanned, saying what it needs (SET-01).
     await picker.filter(has_text="Replies you owe").click()
@@ -19189,7 +19189,7 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await expect(dialog.locator("#watches-summary")).to_contain_text("needs Slack")
     assert runtime.connector.interval() == 0 and not runtime.connector.due()
     await replies.locator(".remove").click()
-    await expect(picker).to_have_count(4)
+    await expect(picker).to_have_count(5)
     await picker.filter(has_text="Unreviewed agent work").click()
     await expect(page.locator(".toast", has_text="Added Unreviewed agent work")).to_be_visible()
     unreviewed = dialog.locator("#watch-list li.templated", has_text="Unreviewed agent work")
@@ -19350,6 +19350,146 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await runtime.settings_changed(store.settings(), back)
     del runtime.connector.clock
     log("a watch of a kind a newer version made waits, saying so; Save keeps it as it was")
+
+
+async def round_watch_requests(runtime, browser, failures: list[str]):
+    """0.1.74 (the owner's request): Requests from me. Settings → Watches adds it with its
+    self-DM's channel id (required, checked as a DM's), the owner's Slack user id (optional) and
+    its prefix, and says how a request is checked. A request a scan found in what Watch for
+    you's tool returned starts as the owner's, its receipt on Home (From you (Slack self-DM));
+    one that couldn't be verified waits on Home with its words and Start it, which starts it
+    once. Light and dark."""
+    store = runtime.store
+    if row := runtime.connector.session():
+        runtime.update_session(row["id"], status="idle", activity="")
+    old = store.settings()
+    empty = old.model_copy(update={"watches": []})
+    store.save_settings(empty)
+    await runtime.settings_changed(old, empty)
+    await settle(runtime)
+    shots = SHOTS / "watch-requests"
+    shots.mkdir(parents=True, exist_ok=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        await dialog.locator("#watch-template-list li button", has_text="Requests from me").click()
+        toast = page.locator(".toast", has_text="Paste your self-DM's channel id")
+        await expect(toast).to_be_visible()
+        row = dialog.locator("#watch-list li.templated", has_text="Requests from me")
+        channel = row.locator("input.channel")
+        await expect(channel).to_be_focused()
+        await expect(row.locator(".watch-details")).to_have_attribute("open", "")
+        await expect(row.locator(".watch-line")).to_have_text(
+            "Every 5 min in work hours · starts what you write after chiefofstaff: in your self-DM"
+        )
+        await expect(row.locator("input.prefix")).to_have_value("chiefofstaff:")
+        await expect(row.locator("input.user")).to_have_value("")
+        await expect(row.locator(".request-note")).to_contain_text(
+            "only once it finds the message itself in what Watch for you's Slack tool returned"
+        )
+        await expect(row.locator(".request-note")).to_contain_text("waits for you on Home")
+        submit = page.locator("#settings-form footer button[type=submit]")
+        # Its self-DM is required, and must be a DM's.
+        await submit.click()
+        await expect(dialog.locator("#settings-error")).to_contain_text("self-DM's channel id")
+        await channel.fill("C0GENERAL12")
+        await submit.click()
+        await expect(dialog.locator("#settings-error")).to_contain_text("not a DM's channel id")
+        assert not [w for w in store.settings().watches if w.template == "requests"]
+        await channel.fill("d0self12345")
+        await row.locator("input.user").fill("U0OWNER1234")
+        for scheme in ("light", "dark"):
+            await page.emulate_media(color_scheme=scheme)
+            await shoot(page, "watch-requests", scheme, 1280, focus=row.locator(".watch-details"))
+        await page.emulate_media(color_scheme="light")
+        await submit.click()
+        await expect(dialog).to_be_hidden()
+        [watch] = [w for w in store.settings().watches if w.template == "requests"]
+        assert (watch.channel, watch.user, watch.prefix) == (
+            "D0SELF12345", "U0OWNER1234", "chiefofstaff:",
+        ), watch  # fmt: skip
+        log("settings: Requests from me takes its self-DM (checked), your Slack id and prefix, "
+            "and says how a request is checked")  # fmt: skip
+
+        # A scan: one request is in what its tool returned (started as yours), one isn't.
+        await runtime.connector.scan(by_owner=True)
+        await settle(runtime)
+        connector = (runtime.connector.session() or {})["id"]
+        session = runtime.backend.sessions[runtime.copilot_id(connector)]
+        stamp, missing = f"{time.time() + 1:.6f}", f"{time.time() + 2:.6f}"
+
+        def link(ts: str) -> str:
+            return f"https://acme.slack.com/archives/D0SELF12345/p{ts.replace('.', '')}"
+
+        found = {"messages": {"matches": [{
+            "channel": {"id": "D0SELF12345"}, "user": "U0OWNER1234", "ts": stamp,
+            "text": "chiefofstaff: research pi agents", "permalink": link(stamp)}]}}  # fmt: skip
+        session.emit("tool.execution_start", tool_call_id="sd1",
+                     tool_name="acme-search-search_messages", arguments={"query": "chiefofstaff"},
+                     mcp_server_name="acme-search", mcp_config_server_name="acme-search",
+                     mcp_tool_name="search_messages")  # fmt: skip
+        session.emit("tool.execution_complete", tool_call_id="sd1", success=True,
+                     result=SimpleNamespace(content=json.dumps(found)))  # fmt: skip
+        await settle(runtime)
+        items = [
+            {"key": link(ts), "link": link(ts), "source": "slack", "sender": "Evan", "text": text}
+            for ts, text in ((stamp, "chiefofstaff: research pi agents"),
+                             (missing, "chiefofstaff: summarize the launch thread"))
+        ]  # fmt: skip
+        said = await call_tool(runtime, "report_found", connector, items=items)
+        assert "1 request(s) from the owner's self-DM started" in said.text_result_for_llm, said
+        await settle(runtime)
+        timeline = page.locator("#timeline")
+        receipt = timeline.locator(".event.sent", has_text="From you (Slack self-DM): research pi")
+        await expect(receipt).to_have_count(1, timeout=10000)
+        await receipt.locator("button.line").click()
+        await expect(receipt.locator("a")).to_have_attribute("href", link(stamp))
+        offer = timeline.locator(".event.selfdm-offer")
+        await expect(offer).to_have_count(1)
+        await expect(offer.locator(".what")).to_have_text(
+            "A request in your self-DM couldn't be verified as yours, so it wasn't started."
+        )
+        await offer.locator("button.line").click()
+        await expect(offer.locator("pre")).to_have_text("chiefofstaff: summarize the launch thread")
+        await expect(offer).to_contain_text("Why: its message isn't in what Watch for you's")
+        for scheme in ("light", "dark"):
+            await page.emulate_media(color_scheme=scheme)
+            await shoot(page, "watch-requests-home", scheme, 1280, focus=offer)
+        await page.emulate_media(color_scheme="light")
+        await offer.get_by_role("button", name="Start it").click()
+        await expect(page.locator(".toast", has_text="Started as your request.")).to_be_visible()
+        await expect(offer.get_by_role("button", name="Start it")).to_have_count(0, timeout=10000)
+        await expect(offer.locator(".what")).to_contain_text("You started it.")
+        started = timeline.locator(".event.sent", has_text="From you (Slack self-DM): summarize")
+        await expect(started).to_have_count(1, timeout=10000)
+        await page.reload()  # Read again: as it is.
+        await expect(timeline.locator(".event.selfdm-offer .what")).to_contain_text(
+            "You started it.", timeout=15000
+        )
+        receipts = timeline.locator(".event.sent", has_text="From you (Slack self-DM)")
+        await expect(receipts).to_have_count(2)
+        assert not errors, errors
+        log(
+            "home: a verified request's receipt, From you (Slack self-DM), with its link; one "
+            "that couldn't be verified waits with its words; Start it starts it once"
+        )
+    finally:
+        await context.close()
+        if row := runtime.connector.session():
+            runtime.update_session(row["id"], status="idle", activity="")
+        current = store.settings()
+        back = current.model_copy(update={"watches": old.watches})
+        store.save_settings(back)
+        await runtime.settings_changed(current, back)
+        await settle(runtime)
 
 
 async def round_settings_after_save(runtime, browser, failures: list[str]):

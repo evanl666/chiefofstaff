@@ -2756,7 +2756,7 @@ async def watch_template_views(runtime, browser, quality: Quality):
         dialog = page.locator("#settings-dialog")
         await dialog.locator("#settings-tabs [data-tab=connections]").click()
         await dialog.locator(".conn[data-conn=watches] .conn-open").click()
-        await expect(dialog.locator("#watch-list li.templated")).to_have_count(5)
+        await expect(dialog.locator("#watch-list li.templated")).to_have_count(6)
         # As the owner finds them (Details folded), then Standup's Details open.
         for opened in (False, True):
             if opened:
