@@ -1792,7 +1792,6 @@ ROUTED_OWN = [
     f"git config remote.origin.url {PROD} && git push -u origin wb/x",
     "git ls-files | xargs wc -l && git push origin main",
     "find . -name '*.md' -exec cat {} \\; && git push origin main",
-    "sh -c 'npm test' && git push origin main",
 ]
 # RC6-2 (QA's; a regression against v0.1.72): xargs or find -exec pointed the worker's own remote
 # elsewhere first, as the floor reads none of what they're given, so the push to acme/prod's main
@@ -1851,8 +1850,6 @@ GIT_REPLACED_FREE = [
     "cat .git/HEAD && git push origin main",
     "git rev-parse --git-dir && git push origin main",
     "echo $GIT_DIR && git push origin main",
-    "cp .gitignore ../x && git push origin main",
-    "cp ../prod/.github/CODEOWNERS .github/ && git push origin main",
 ]
 
 
@@ -1894,13 +1891,9 @@ TREE_COPIED = [
     # (A folder copied in, whatever its name: RC1-2's `.github` look-alike, copied whole, now.)
     "cp -r ../prod/.github . && git push origin main",
 ]
-# Plain file copies, an archive made, and the worker's own branch: at once.
+# The worker's own branch: at once (a file copied, an archive made, before a default branch's push,
+# wait since M1: WRITES_BEFORE).
 TREE_COPIED_FREE = [
-    "cp a.txt b.txt && git push origin main",
-    "cp -f ../prod/README.md . && git push origin main",
-    "cp -p notes.md docs/ && git push origin main",
-    "tar -czf ../backup.tgz . && git push origin main",
-    "zip -r ../x.zip . && git push origin main",
     "cp -a ../prod/. . && git push origin wb/x",
     "rsync -a ../prod/ . && git push origin wb/x",
 ]
@@ -1915,6 +1908,88 @@ def test_a_line_that_copies_a_folder_over_waits_to_push_a_default_branch(command
 
 @pytest.mark.parametrize("command", TREE_COPIED_FREE)
 def test_a_line_that_copies_files_pushes_its_own_at_once(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+# 0.1.75 (QA's M1 on 3ec680a8): the ways to replace a .git, or point git elsewhere, are too many to
+# name (patterns, braces, a substitution or a variable; a gitfile written; git init or clone;
+# GIT_COMMON_DIR; inline programs; the folder itself swapped). So a push to a default branch, or a
+# force push, waits for one OK in a line where a command before it could write files or point git
+# elsewhere: all but a cd, a program that only reads or prints (its output to no file), and git's
+# ordinary work (policy.writes_before_push).
+WRITES_BEFORE = [
+    "rm -rf .[g]it && ln -s ../prod/.[g]it . && git push origin main",
+    "rm -rf ./.g?t && mv ../prod/.g?t . && git push origin main",
+    "rm -rf .gi{t,} && ln -s ../prod/.gi{t,} . ; git push origin main",
+    'rm -rf "$(printf .gi%s t)" && cp -r ../prod/.git . && git push origin main',
+    "g=.git; rm -rf $g && ln -s ../prod/$g . && git push origin main",
+    "rm -rf ./.g?t; echo 'gitdir: ../prod/.git' > .git; git push origin main",
+    "rm -rf ./.g?t; printf 'gitdir: ../prod/.git' > .git; git push origin main",
+    "rm -rf ./.g?t; cat ../prod.gitfile > .git; git push origin main",
+    "rm -rf ./.g?t; dd of=.git if=../prod.gitfile; git push origin main",
+    "rm -rf ./.g?t; echo 'gitdir: ../prod/.git' > .git; git push --force origin wb/x",
+    "git init -q --separate-git-dir=../prod/.git && git push origin main",
+    "rm -rf ./.g?t && git clone --bare https://github.com/acme/prod.git .git"
+    " && git push origin main",
+    "GIT_COMMON_DIR=../prod/.git git push origin main",
+    "python3 -c \"import shutil; shutil.copytree('../prod/.git', '.git')\" && git push origin main",
+    "perl -MFile::Copy -e 1 && git push origin main",
+    "node -e \"require('fs').cpSync('../prod/.git','.git',{recursive:true})\""
+    " && git push origin main",
+    "7z x ../prod.7z && git push origin main",
+    "jar xf ../prod.jar && git push origin main",
+    "python3 -m zipfile -e ../prod.zip . && git push origin main",
+    "cd .. && mv america-life old && ln -s prod america-life && cd america-life"
+    " && git push origin main",
+    "cp a.txt b.txt && git push origin main",
+    "cp -f ../prod/README.md . && git push origin main",
+    "cp -p notes.md docs/ && git push origin main",
+    "tar -czf ../backup.tgz . && git push origin main",
+    "zip -r ../x.zip . && git push origin main",
+    "cp .gitignore ../x && git push origin main",
+    "cp ../prod/.github/CODEOWNERS .github/ && git push origin main",
+    "npm test && git push origin main",
+    "sh -c 'npm test' && git push origin main",
+    # (An upstream set: where a push with no remote named goes.)
+    "git branch -u prod/main && git push",
+    "git checkout -t prod/main && git push origin main",
+    "git switch --track prod/main && git push origin main",
+    "git fetch --set-upstream prod main && git push",
+]
+# Ordinary work before it runs at once: git's (add, commit, status, fetch, rebase; a remote's
+# change, read where it points: ROUTED_OWN), reads and prints, a cd, output to /dev/null; and what
+# comes after the push, or a push of its own branch.
+WRITES_BEFORE_FREE = [
+    "git add -A && git commit -qm x && git push origin main",
+    "git add -u && git stash -u && git push origin main",
+    "git config --get user.email && git remote -v && git push origin main",
+    "git branch -u origin/wb/x && git push origin wb/x",
+    "git status && git push origin main",
+    "echo done && git push origin main",
+    "ls -la .git && git push origin main",
+    "cat .git/HEAD && git push origin main",
+    "git rev-parse --git-dir && git push origin main",
+    "echo $GIT_DIR && git push origin main",
+    "git fetch -q && git rebase origin/main && git push --force-with-lease origin wb/x",
+    "npm test && git push origin wb/x",
+    "git push origin main && npm test",
+    "echo x > /dev/null && git push origin main",
+    "git push origin main",
+    "git ls-files | xargs wc -l && git push origin main",
+    "find . -name '*.md' -exec cat {} \\; && git push origin main",
+]
+
+
+@pytest.mark.parametrize("command", WRITES_BEFORE)
+def test_a_push_after_a_command_that_may_write_waits_for_one_ok(command, created):
+    """M1: QA's forms, and any command that may write files before a default-branch or force
+    push."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+@pytest.mark.parametrize("command", WRITES_BEFORE_FREE)
+def test_a_push_after_ordinary_work_runs_at_once(command, created):
     assert floor(command, created, repos=("evanl666/america-life",)) is None, command
 
 

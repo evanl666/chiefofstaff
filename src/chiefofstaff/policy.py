@@ -10670,6 +10670,133 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
     return False
 
 
+# 0.1.75 (QA's M1 on 3ec680a8): the forms that replace a .git, or point git elsewhere, are too many
+# to name (a pattern, a variable, a gitfile written, git init or clone, GIT_COMMON_DIR, inline
+# programs, the folder itself swapped). So a push to a default branch, or a force push, waits for
+# one OK in a line where a command before it could write files or point git elsewhere: anything
+# but a `cd`, a program that only reads or prints (WRITES_NOTHING, none of its output to a file),
+# and git's ordinary work (GIT_WORK, no upstream set: a remote's or its URL's change is read where
+# it points, line_remotes, or waits, REPOINT_WORDS); a substitution, a compound, an assignment of
+# PATH, HOME, XDG_… or GIT_…, or a GIT_… prefix on the push itself too (writes_before_push).
+WRITES_NOTHING = frozenset(
+    "cd pushd popd echo printf true false : test [ [[ ls cat head tail grep egrep fgrep rg wc pwd "
+    "date sleep which type stat file du tree diff cmp basename dirname realpath readlink uname "
+    "whoami id".split()
+)
+GIT_WORK = frozenset(
+    "add commit status log diff show fetch pull checkout switch restore reset rm mv stash tag "
+    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config".split()
+)
+# Options that set where a branch pushes or pulls (another remote's branch, as `git push` with no
+# remote named goes): per command, long ones and short letters.
+UPSTREAM_SETS = {
+    "push": ({"--set-upstream"}, "u"),
+    "branch": ({"--set-upstream-to", "--track"}, "ut"),
+    "checkout": ({"--track"}, "t"),
+    "switch": ({"--track"}, "t"),
+    "fetch": ({"--set-upstream"}, ""),
+    "pull": ({"--set-upstream"}, ""),
+}
+OUTPUT_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"})
+GIT_ELSEWHERE_NAMES = re.compile(
+    r"(?:PATH|path|fpath|FPATH|HOME|ZDOTDIR|BASH_ENV|ENV|XDG_\w*|GIT_\w*)="
+)
+
+
+def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str]]:
+    """git's command among its words (past its options before it), the options it was given
+    (`-c`, `--git-dir`…) and the command's own words."""
+    at, given = 1, []
+    while at < len(rest) and rest[at].startswith("-"):
+        given.append(rest[at].partition("=")[0])
+        at += 2 if rest[at] in GIT_GLOBAL_VALUED else 1
+    return (rest[at] if at < len(rest) else ""), given, rest[at + 1 :]
+
+
+def writes_to_file(words: Sequence[str]) -> bool:
+    """Whether a command's redirections write to a file (not /dev/null, nor a descriptor)."""
+    for at, word in enumerate(words):
+        if not isinstance(word, Redirecting) or ">" not in word[word.at :]:
+            continue
+        target = word[word.at :].lstrip("<>&|")
+        if not target:
+            target = words[at + 1] if at + 1 < len(words) else ""
+        if target not in OUTPUT_SINKS and not target.isdigit() and target != "-":
+            return True
+    return False
+
+
+def writes_before_push(command: str) -> bool:
+    """Whether a command before a line's last push could write files or point git elsewhere (M1:
+    see WRITES_NOTHING), or the push sets GIT_… or runs a substitution itself; fails closed where
+    the line doesn't parse."""
+    parsed = shell_commands(command, True)
+    if parsed is None:
+        return True
+    commands = [words for _, words in parsed[0]]
+    pushes = [
+        at
+        for at, words in enumerate(commands)
+        if (rest := unwrapped(list(words))[0])
+        and program_of(rest[0]) == "git"
+        and git_command_given(rest)[0] in {"push", "send-pack"}
+    ]
+    if not pushes:
+        return False
+    for at, words in enumerate(commands[: pushes[-1] + 1]):
+        if not words:
+            continue
+        if any(MADE_UP in word for word in words):
+            return True
+        name, after = command_name(list(words))
+        if any(GIT_ELSEWHERE_NAMES.match(word) for word in words[: max(after - 1, 0)]):
+            return True  # (PATH, HOME, GIT_… set: another git, or its configuration elsewhere.)
+        if at in pushes:
+            if any(word.startswith("GIT_") and "=" in word for word in words):
+                return True  # (`GIT_COMMON_DIR=… git push`, `env GIT_DIR=… git push`.)
+            continue  # (Its own output to a file is opened as it starts: no other .git.)
+        if not name:
+            continue  # (An assignment alone, of no name above.)
+        if writes_to_file(words) or not writes_nothing(unwrapped(list(words))[0]):
+            return True
+    return False
+
+
+# find's actions that write a file, and those that run a command (read as it is: writes_nothing).
+FIND_WRITES = frozenset({"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
+
+
+def writes_nothing(rest: Sequence[str]) -> bool:
+    """Whether a command (past env, nice, xargs…) can't write files or point git elsewhere (M1):
+    WRITES_NOTHING, but printf's `-v`; git's ordinary work (GIT_WORK) without `-c`, another
+    repository, a rebase that runs commands, or an upstream set (UPSTREAM_SETS); find whose
+    actions only read and run such commands."""
+    if not rest:
+        return True
+    program = program_of(rest[0])
+    if program == "git":
+        sub, given, own = git_command_given(rest)
+        if sub not in GIT_WORK or {"-c", "--git-dir", "--work-tree", "--namespace"} & set(given):
+            return False
+        long, short = UPSTREAM_SETS.get(sub, (set(), ""))
+        for word in own:
+            if word.partition("=")[0] in long or (
+                short and word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & set(short)
+            ):
+                return False
+        return not (
+            sub == "rebase" and any(w in {"-x", "--exec"} or w.startswith("--exec") for w in own)
+        )
+    if program == "find":
+        if FIND_WRITES & set(rest):
+            return False
+        for at, word in enumerate(rest):
+            if word in FIND_EXECS and not writes_nothing(rest[at + 1 : at + 2]):
+                return False
+        return True
+    return program in WRITES_NOTHING and not (program == "printf" and "-v" in rest)
+
+
 def repoint_unread(
     command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 ) -> bool:
@@ -10681,6 +10808,8 @@ def repoint_unread(
     texts = (command, squashed(command))
     if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
         return True
+    if writes_before_push(command):
+        return True  # (M1: whatever it writes, a .git among it maybe.)
     commands = list(commands)
     if any(git_folder_elsewhere(words, rest) for words, rest in commands):
         return True  # (RC1-2: a .git replaced, or another repository's.)

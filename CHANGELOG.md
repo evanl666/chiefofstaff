@@ -30,13 +30,15 @@
   token`, in backquotes or a code block; written any other way, the floor refuses it as it runs).
 - **Workers keep up with the rules.** A chat started under an older version gets the current
   rules on its next turn.
-- **A push in a line that replaces a `.git` waits for your OK.** `rm -rf .git && cp -r
-  ../prod/.git . && git push origin main` pushed to another repository's `main` with no card:
-  the floor judged the push by the folder's own remote, as it was before the line ran. Now a
-  push to a default branch, or a force push, waits for your *Allow once* in a line that replaces,
-  moves, copies or links a `.git`, copies, syncs or unpacks a whole folder a `.git` could come
-  with (`cp -a ../prod/. .`, `rsync -a`, `tar x`), or points git at another repository's
-  (`--git-dir`, `GIT_DIR`). A push of the worker's own branch runs as ever.
+- **A push after a command that may write files waits for your OK.** `rm -rf .git && cp -r
+  ../prod/.git . && git push origin main` pushed to another repository's `main` with no card: the
+  floor judged the push by the folder's own remote, as it was before the line ran, and the ways to
+  replace a `.git` or point git elsewhere are too many to list. Now a push to a default branch, or a
+  force push, waits for your *Allow once* in a line where any command before it could write files
+  or point git elsewhere: all but a `cd`, a program that only reads or prints (its output to no
+  file), and git's ordinary work (`add`, `commit`, `status`, `fetch`, `rebase`…). So `npm test &&
+  git push origin main` waits too; run the push in a line of its own and it's judged as ever. A
+  push of the worker's own branch runs as ever.
 - **A comment, review or approval runs only in a line of its own.** In `PATH=$PWD/bin:$PATH; gh
   pr comment 7 --body "$(cat <<'EOF'` … the card showed the heredoc's words, but the shell ran
   `./bin/cat` and gh posted what it printed, and the ways to change which program runs are too many
