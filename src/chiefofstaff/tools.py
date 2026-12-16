@@ -1315,8 +1315,9 @@ SKIPS_CARD = re.compile(
     re.IGNORECASE,
 )
 # What the Router writes as code, as Markdown writes it: a ``` block's lines, a block opened by a
-# line that starts (past spaces) with three or more backquotes and holds none after them, to one
-# that starts with them again or the text's end; and `…` on a line outside one. Read a line at a
+# line that starts (past spaces) with three or more backquotes and holds none after them (or with
+# three or more tildes, ~~~: QA's L1 on 0.1.75), to one that starts with the same again or the
+# text's end; and `…` on a line outside one. Read a line at a
 # time, in time linear in a text's length (0.1.75 RC1's CI: one regex of both, tried again at
 # each backquote and reading its line's rest each time, took 0.28 s on 20,000 backquotes).
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
@@ -1351,12 +1352,16 @@ def forbidden(part: str, start: int) -> bool:
 def code_lines(part: str) -> Iterable[tuple[int, str]]:
     """The lines of code a text holds (INLINE_CODE, its fenced blocks), each with where its code
     starts (a block's: its opening fence)."""
-    count, block, at = 0, -1, 0
+    count, block, opened, at = 0, -1, "", 0
     for line in part.split("\n"):
         start, at = at, at + len(line) + 1
         fence = line.lstrip(" \t")
-        if fence.startswith("```") and (block >= 0 or "`" not in fence.lstrip("`")):
-            block = -1 if block >= 0 else start + len(line) - len(fence)
+        mark = fence[:3]
+        if block >= 0 and mark == opened:
+            block = -1  # (Closed by a fence of its kind.)
+            continue
+        if block < 0 and (mark == "~~~" or (mark == "```" and "`" not in fence.lstrip("`"))):
+            block, opened = start + len(line) - len(fence), mark
             continue
         if block >= 0:
             found = [(block, line.removesuffix("\r"))]
