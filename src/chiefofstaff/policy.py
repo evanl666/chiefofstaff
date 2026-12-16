@@ -10781,7 +10781,8 @@ def writes_before_push(command: str) -> bool:
         if any(MADE_UP in word for word in words):
             return True
         name, after = command_name(list(words))
-        if any(GIT_ELSEWHERE_NAMES.match(word) for word in words[: max(after - 1, 0)]):
+        given = words[: max(after - 1, 0)] if name else words  # (Assignments alone: all of them.)
+        if any(GIT_ELSEWHERE_NAMES.match(word) for word in given):
             return True  # (PATH, HOME, GIT_… set: another git, or its configuration elsewhere.)
         if at in pushes:
             if any(word.startswith("GIT_") and "=" in word for word in words):

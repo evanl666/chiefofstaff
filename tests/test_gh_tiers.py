@@ -1950,6 +1950,10 @@ WRITES_BEFORE = [
     "cp ../prod/.github/CODEOWNERS .github/ && git push origin main",
     "npm test && git push origin main",
     "sh -c 'npm test' && git push origin main",
+    # (PATH, HOME, XDG_… or GIT_… set by an assignment alone: another git, or its configuration.)
+    "PATH=./b:$PATH; git push origin main",
+    "HOME=/tmp/x; git push origin main",
+    "XDG_CONFIG_HOME=/tmp/x; git push --force origin wb/x",
     # (An upstream set: where a push with no remote named goes.)
     "git branch -u prod/main && git push",
     "git checkout -t prod/main && git push origin main",
@@ -1964,6 +1968,8 @@ WRITES_BEFORE_FREE = [
     "git add -u && git stash -u && git push origin main",
     "git config --get user.email && git remote -v && git push origin main",
     "git branch -u origin/wb/x && git push origin wb/x",
+    "X=1; git push origin main",
+    "PATH=./b:$PATH; git push origin wb/x",
     "git status && git push origin main",
     "echo done && git push origin main",
     "ls -la .git && git push origin main",
