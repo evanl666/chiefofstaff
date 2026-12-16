@@ -8482,25 +8482,32 @@ def renamed_or_unfound(
     """gh or git found under another name (a link, a copy: tool_of), read as such (gh's words
     by gh_command; git's refused). A command on a PATH the line gives that the floor can't
     read (a variable in it), or that isn't found on it, may be either: read by what it is given
-    (maybe_tool). Each name is looked up once a PATH, each file once (a line of thousands of
-    `find`s)."""
+    (maybe_tool). Each name is looked up once a PATH, each file once, each PATH given read once
+    (a line of thousands of `find`s, or of `PATH=/x:$PATH;`: 0.1.75 QA's M3)."""
     folders: list[str] | None = None
     unread = False
     places: dict[tuple[str, tuple[str, ...] | None], str | None] = {}
     tools: dict[str, str | None] = {}
     skipped: dict[str, bool] = {}  # (Each name's own reading once: a line of thousands.)
+    paths: dict[str, list[str] | None] = {}
+
+    def folders_given(value: str) -> list[str] | None:
+        if value not in paths:
+            paths[value] = path_folders(value, cwd)
+        return paths[value]
+
     for words, rest in commands:
         given = assigned(words[: len(words) - len(rest)]) if len(words) > len(rest) else {}
         program = program_of(rest[0]) if rest else ""
         if not rest or program in {"export", "declare", "typeset", "readonly"}:
             given |= assigned(rest[1:])
             if "PATH" in given:
-                folders = path_folders(given["PATH"], cwd)
+                folders = folders_given(given["PATH"])
                 unread = folders is None
             continue
         here, unknown = folders, unread
         if "PATH" in given:
-            here = path_folders(given["PATH"], cwd)
+            here = folders_given(given["PATH"])
             unknown = here is None
         name = rest[0]
         if (skip := skipped.get(name)) is None:

@@ -982,6 +982,11 @@ LINE_SHAPES = {
     # on disk again where a checkout is read-only: 0.9 s on the real path at 200,000.)
     "a run of functions defined": lambda n: repeated("function f { ls; }; ", n - 1) + "f",
     "an alias of aliases": lambda n: "alias a='" + repeated("alias b=x; ", n - 10) + "'",
+    # (0.1.75, QA's M3 on 3ec680a8: each PATH a command gives read anew, its folders made each
+    # time: 30,000 `PATH=/x:$PATH;` and a comment, 1.78 s at 450,000.)
+    "a PATH set again and again": lambda n: (
+        "PATH=/x:$PATH; " * ((n - 26) // 15) + "gh pr comment 7 --body 'x'"
+    ),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
