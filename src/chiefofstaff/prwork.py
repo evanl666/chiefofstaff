@@ -239,7 +239,8 @@ def followup_of(details: dict, mine: set[str], mark: dict) -> tuple[dict | None,
 
 async def scan(shepherd: Shepherd, force: bool = False):
     """Follow-ups and reviews of others' PRs while Pull requests is on: review requests every
-    REQUESTS_SECONDS (as GitHub reviews read them before 0.1.75), the rest every SCAN_SECONDS."""
+    REQUESTS_SECONDS (as GitHub reviews read them before 0.1.75), the rest every SCAN_SECONDS,
+    with the cards of reviews whose PR was closed since (ended)."""
     store = shepherd.store
     moment = time.time()
     full = force or moment - float(store.get("prwork:read") or 0) >= SCAN_SECONDS
@@ -252,6 +253,9 @@ async def scan(shepherd: Shepherd, force: bool = False):
             await followups(shepherd)
     with suppress(Exception):
         await reviews(shepherd, listing=full)
+    if full:
+        with suppress(Exception):
+            await ended(shepherd)
 
 
 async def followups(shepherd: Shepherd):
@@ -524,6 +528,31 @@ async def every_new(shepherd: Shepherd, repos: list[str], mine: set[str], found:
                 "commits" if mark else "new",
             )
     return problems
+
+
+async def ended(shepherd: Shepherd):
+    """Reviews of others' PRs that wait for the owner on a card, of a PR one of its workers
+    reviews (its ledger) that was closed or merged since: withdrawn (Drafts.review_ended)."""
+    store, github = shepherd.store, shepherd.runtime.github
+    waiting: dict[str, tuple[str, int]] = {}
+    for draft in store.drafts("pending"):
+        target = draft["target"] or {}
+        if draft["kind"] != "github" or target.get("in_reply_to") or target.get("reply_to_comment"):
+            continue
+        with suppress(ValueError, TypeError):
+            repo, number = str(target.get("repo") or "").lower(), int(target.get("number") or 0)
+            key = threads.normalize(f"github:{repo}#{number}")
+            if repo and number and ledger(store, key):
+                waiting[key] = (repo, number)
+    for key, (repo, number) in waiting.items():
+        try:
+            pull = await github.pull(repo, number)
+        except Exception:
+            logger.info("Could not read %s for its review's card.", key, exc_info=True)
+            continue
+        if pull.get("state") != "open":
+            merged = bool(pull.get("merged") or pull.get("merged_at"))
+            await shepherd.runtime.drafts.review_ended(repo, number, merged)
 
 
 def unread(repo: str, exc: Exception) -> str:

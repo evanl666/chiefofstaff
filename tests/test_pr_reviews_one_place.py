@@ -341,3 +341,34 @@ async def test_why_reviews_cant_be_looked_for_is_said(tmp_path):
     state = runtime.shepherd.snapshot()["reviews"]
     signed_out = "GitHub isn't signed in here: run gh auth login to have PRs reviewed."
     assert state["problem"] == signed_out
+
+
+# What waits for the owner once its PR, its request or its worker is gone.
+
+
+async def drafted(runtime, harness, session_id, body="The retry loop never ends.") -> dict:
+    """The worker drafts its review (Confirm first: a card for the owner)."""
+    await call_tool(
+        runtime, "draft_github_review", session_id, repo=REPO, number=NUMBER, body=body,
+        verdict="request_changes",
+    )  # fmt: skip
+    return harness.store.drafts("pending")[-1]
+
+
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_review_waiting_for_the_owner_is_withdrawn_once_its_pr_is_closed(tmp_path, merged):
+    """Before: its card stayed after the PR was closed or merged, to send a review of a PR
+    that is gone."""
+    harness, runtime = await world(tmp_path, **REQUESTED)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    card = await drafted(runtime, harness, worker)
+    fake_github(harness, requested=(), pulls=[pull(state="closed", merged=merged)])
+    harness.gh_replies[f"api repos/{REPO}/pulls?state=open"] = "[]"
+    await prwork.scan(runtime.shepherd, force=True)
+    await settle(runtime)
+    how = "merged" if merged else "closed"
+    assert harness.store.drafts("pending") == []
+    assert harness.store.draft(card["id"])["outcome"] == f"Withdrawn: the PR was {how}."
+    assert not posted(harness)

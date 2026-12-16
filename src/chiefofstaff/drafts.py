@@ -1999,6 +1999,36 @@ class Drafts:
             )
         return gone
 
+    async def review_ended(self, repo: str, number: int, merged: bool) -> list[str]:
+        """Another's PR was closed or merged (prwork.ended): the reviews of it still waiting for
+        the owner are withdrawn, but one they edited (their words leave only by their hand).
+        The withdrawn drafts' ids."""
+        why = f"Withdrawn: the PR was {'merged' if merged else 'closed'}."
+        label = f"{repo}#{number}".lower()
+        gone = []
+        async with self.draft_lock:
+            for draft in self.store.drafts("pending"):
+                target = draft["target"] or {}
+                if (
+                    draft["kind"] != "github"
+                    or target.get("in_reply_to")
+                    or target.get("reply_to_comment")
+                    or f"{target.get('repo')}#{target.get('number')}".lower() != label
+                    or self.owner_edited(draft)
+                ):
+                    continue
+                gone.append(
+                    self.store.update_draft(
+                        draft["id"], status="rejected", outcome=why, resolved_at=now()
+                    )
+                )
+        for draft in gone:
+            self.bus.publish("draft", draft)
+            self.tell_router(draft, why, display=why.removesuffix("."))
+        if gone:
+            self.link_reviews()
+        return [draft["id"] for draft in gone]
+
     async def resolve_conversation(self, draft: dict) -> str:
         """After a reply on a line: its conversation resolved, as the owner chose. The reply is
         posted either way: a failure here is said, not raised."""

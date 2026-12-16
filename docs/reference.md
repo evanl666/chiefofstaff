@@ -1618,7 +1618,8 @@ failed) and how many wait for room.
 review you asked the Router for (in chat, in Slack, with `chiefofstaff send --url`). New commits
 or a new request later, and *Draft follow-up*, are new tasks for that worker once it is free, never
 a second worker; the Router is told which worker has it. A request at a new commit is reviewed at
-once; the same commit, not again.
+once; the same commit, not again. A review waiting for your OK goes once its PR is closed or
+merged (not one you edited).
 
 It never approves or merges on its own: a review comments or requests changes, and an approval
 always waits for your OK.
