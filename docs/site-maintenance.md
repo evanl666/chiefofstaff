@@ -1,6 +1,12 @@
 # Public product pages
 
-Version 4 — 2026-12-15, acquisition and first-task flow (owner's local date).
+Version 5 — 2026-12-16, align permission copy with the updated main branch.
+
+Changelog v5: merge the current main before publication. Website permission descriptions now
+match its README, worker prompts and policy: ordinary GitHub work can include merges; replies
+and PR reviews still wait for approval, with additional prompts in ask-before-changing mode.
+Historical model-run records remain explicitly tied to 0.1.73; page metadata uses the current
+package version automatically.
 
 Changelog v4: 14 public pages, Chinese installation/first-task guides, paired language links,
 shared-decision case with a real model-run summary, PR follow-up guides, public opt-in feedback,
@@ -111,6 +117,8 @@ Sources: [GitHub custom domains](https://docs.github.com/en/pages/configuring-a-
 - Emphasize Chief, not competitors: original stories and seven pages retained, now expanded to
   14 pages without comparison pages. Original homepage sections and eight highlights remain.
 - Keep existing functionality: share viewer remains separate; check old live links during cutover.
+- Review after main advanced: remove outdated promises that every merge requires an approval
+  card or that every push to main/master is categorically refused; link to current SECURITY.md.
 - Owner asks to proceed with all growth work: implement the next content/onboarding pass;
   prepare distribution drafts, with no public posts or outreach sent as the owner.
 

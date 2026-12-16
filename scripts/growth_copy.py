@@ -35,7 +35,7 @@ chiefofstaff</code></pre><p>已使用 pipx？可运行 <code>pipx install chiefo
 <details><summary>已安装 agent，但 Chief 还不能用？</summary><p>在终端确认对应 CLI 已登录，在 Chief 的设置中检查所选 agent 和命令路径。先让一个 agent 可用，再考虑混用。</p></details>
 <details><summary>浏览器没打开，或者关闭后任务停了吗？</summary><p>打开终端打印的私有链接。关闭浏览器不会停止 Chief；终端按 Ctrl+C 才会停止。重启后可继续会话。远程接收 Slack、PR 更新时，Chief 要保持运行并联网。</p></details>
 <details><summary>怎样更新？</summary><p>用侧栏的 Update and restart，或对未固定版本的 uv 安装运行 <code>uv tool upgrade chiefofstaff</code>。uvx 命令保留 <code>@latest</code>，避免误用旧缓存。</p></details>
-<h2>隐私与可选连接</h2><p>Chief 数据留在本机，没有 Chief 云端或遥测；提示和代码仍会发送给你选的 agent。GitHub PR 工作需要 <code>gh auth login</code>；Slack 连接是可选的，<a href="@/guides/slack/">配置指南为英文</a>。回复别人和 PR 操作仍按应用中的批准流程执行。</p>
+<h2>隐私与可选连接</h2><p>Chief 数据留在本机，没有 Chief 云端或遥测；提示和代码仍会发送给你选的 agent。GitHub PR 工作需要 <code>gh auth login</code>；Slack 连接是可选的，<a href="@/guides/slack/">配置指南为英文</a>。回复别人和 PR review 等你批准，其他 GitHub 操作按 worker 权限和仓库规则执行。</p>
 <p>卸载：<code>uv tool uninstall chiefofstaff</code> 只移除工具，不会删除保存的数据。更多排错和清理方式见<a href="https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md#troubleshooting">完整指南（英文）</a>。</p>
 """
 
@@ -93,7 +93,7 @@ PR_FOLLOW_UP = """
 <blockquote>Follow [full PR URL]. Investigate failing checks and review comments as they arrive. Keep fixes in your own worktree, return the failing and passing commands and diff, and ask before publishing anything in my name.</blockquote>
 <p>Replace the brackets with your actual PR URL. This page is a workflow guide, not a claim that a real remote CI failure was induced for this article.</p>
 <h2>What Chief follows</h2><ol><li>A worker follows the PR thread and retains the task's context.</li><li>New check failures and review comments reach that worker as events.</li><li>The worker investigates and prepares the next fix or review reply.</li><li>You inspect the updated result and its <a href="@/guides/verified-agent-results/">execution evidence</a>, then approve the relevant action in Chief.</li></ol>
-<h2>Your approval stays part of the workflow</h2><p>Following a PR is not permission to merge it, post reviews or reply as you. Those actions use Chief's approval cards. Workers cannot push to main or master. Branch protections and required reviews still apply.</p>
+<h2>Know what runs on its own</h2><p>Ordinary GitHub work, including PR merges, can run automatically under worker permissions. Repository rules and required reviews still apply. Posting reviews and replies as you waits for approval; ask-before-changing mode adds approval prompts for GitHub writes. The <a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">security model</a> explains which actions run, wait or are refused.</p>
 <h2>Long runs and interrupted work</h2><p>For a job without a followed thread, the worker can schedule a check-back. The Watchdog nudges stalled work. Neither mechanism guarantees that an external job will succeed; availability and provider limits still matter.</p>
 <h2>Check it on a small PR first</h2><p>Confirm the PR appears in the task, leave Chief running, and check that a subsequent event returns to the same worker. Read its updated evidence before accepting. If nothing arrives, verify GitHub access and whether Chief stayed online, then report the version and a redacted example.</p>
 <p>Implementation and reproducible coverage: <a href="https://github.com/evanl666/chiefofstaff/blob/main/tests/test_round11_pr.py">PR flow tests</a> and <a href="https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md">daily-use guide</a>.</p>
@@ -107,7 +107,7 @@ ZH_PR_FOLLOW_UP = """
 <blockquote>跟进 [完整 PR 链接]。有失败检查和 review 意见时继续调查。修改放在自己的 worktree，返回失败与通过的命令及 diff；以我的名义发布内容前等我批准。</blockquote>
 <p>替换为真实 PR 链接。这是一份操作指南，没有声称为本文在远端制造并修复了一次真实 CI 故障。</p>
 <h2>完整流程</h2><ol><li>Worker 关注 PR，保留任务上下文。</li><li>新的失败检查和 review 意见作为事件回到它。</li><li>Worker 调查并准备修复或回复草稿。</li><li>你检查更新后的结果、代码与执行证据，再按卡片批准相应操作。</li></ol>
-<h2>你的批准仍然有效</h2><p>“关注 PR”不是批准合并、发 review 或替你回复。Worker 不能推送 main/master，仓库分支保护和 review 要求仍需满足。</p>
+<h2>哪些会自动执行？</h2><p>普通 GitHub 工作（包括合并 PR）可按 worker 权限自动执行，仓库规则与必要 review 仍然适用。以你的名义发 review 和回复要等批准；先询问模式还会为 GitHub 写操作增加批准提示。完整的允许、询问与拒绝边界见<a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">安全说明</a>。</p>
 <h2>长任务与卡住的工作</h2><p>没有可关注线程的长任务可以安排 check-back；Watchdog 会提醒停滞的 worker。它们不能保证外部任务成功，仍受网络和服务配额影响。</p>
 <h2>先用一个小 PR 验证</h2><p>确认 PR 出现在对应任务里，保持 Chief 在线，检查后续事件是否回到同一个 worker。验收前看更新后的证据。如果没收到消息，先检查 GitHub 权限和运行状态，再提供去掉敏感内容的错误与版本。</p>
 <p>可查看<a href="https://github.com/evanl666/chiefofstaff/blob/main/tests/test_round11_pr.py">PR 流程测试</a>与<a href="https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md">完整指南（英文）</a>。</p><p><a class="button" href="@/zh/first-task/">从一个小修复开始 →</a></p>
