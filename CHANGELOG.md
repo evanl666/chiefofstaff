@@ -4,22 +4,29 @@
 
 - **Requests from me: hand Chief of Staff tasks from your Slack self-DM, with no Slack token.**
   A new ready-made watch (Settings → Connections → *Watches*) reads your own Slack self-DM
-  through whatever Slack tool *Watch for you* has here (another connector, a company search:
-  no `xoxp` token needed). Each message there that starts with your prefix (`chiefofstaff:` by
-  default, in any case; `chiefofstaff research X` and `@chiefofstaff` work too) starts as your
-  request within one scan, as if you had asked on Home, the prefix taken off, and Home shows its
-  receipt, *From you (Slack self-DM)*, with its link. Before, such a watch's finds reached the
-  Router as events it ignored as messages you wrote. Give the watch your self-DM's channel id
-  (`D…`, required) and, if you like, your Slack user id. Chief of Staff starts a request only
-  once it finds the message itself in what that Slack tool returned, never on the watch's word:
-  in that self-DM, starting with the prefix, newer than the watch's set-up and its last scan,
-  never started before (a restart changes nothing), and written by you when the tool names its
-  author and you gave your id. A message elsewhere that asks to be reported as yours starts
-  nothing. The same words again within 10 minutes start nothing more, and at most 10 requests a
-  minute and 300 a day start, as with Send to Chief. One that can't be verified that way (the
-  tool returned no channel or ts for it, say) goes on as any watch's find, and waits on Home with
-  its words and *Start it*. The work that follows asks for your OK wherever your work always
-  does.
+  through whatever Slack tool *Watch for you* has here (Glean, another connector: no `xoxp`
+  token needed). Each message there that starts with your prefix (`chiefofstaff:` by default, in
+  any case; `chiefofstaff research X` and `@chiefofstaff` work too) starts as your request within
+  one scan, as if you had asked on Home, the prefix taken off, and Home shows its receipt, *From
+  you (Slack self-DM)*, with its link. Before, such a watch's finds reached the Router as events
+  it ignored as messages you wrote. Chief of Staff starts a request only once it finds the
+  message itself in what that Slack tool returned (its JSON, CSV or, as Glean's search answers,
+  TOON), never on the watch's word: in your self-DM, starting with the prefix, newer than the
+  watch's set-up and its last scan, never started before (a restart changes nothing), and
+  written by you when the tool names its author and you gave your Slack user id. A message
+  elsewhere that asks to be reported as yours starts nothing. The same words again within 10
+  minutes start nothing more, and at most 10 requests a minute and 300 a day start, as with Send
+  to Chief. One that can't be verified goes on as any watch's find, and waits on Home with its
+  words and *Start it*. The work that follows asks for your OK wherever your work always does.
+- **Its self-DM and its tool, as you have them.** The self-DM's channel id is optional: left
+  blank, the first request found in a direct message whose record shows you wrote it (your
+  Slack user id, or the tool's own word on who it is signed in as; never a name alone) sets it,
+  and Home says *Using D… as your Slack self-DM for Requests from me*, with *Change*; every
+  request there must still show you wrote it. *Read Slack with* names the tools that read your
+  Slack ("Glean search", "Acme search or Slack MCP"): only their results count, and one that
+  matches no tool here says so on the watch. A watch you wrote yourself for this says it can't
+  start tasks and offers to become Requests from me in its place, keeping its words and tool;
+  nothing it handed over before runs.
 - **What a line defines is checked as what runs.** The check read `function f { …; }` as words of
   a command named `function`, so its body's first command went unread: `function f { gh "$1"
   token; }; f auth` printed your token with no card, and the same way could delete a repository or
