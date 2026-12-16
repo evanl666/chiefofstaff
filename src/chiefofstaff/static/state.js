@@ -1,6 +1,6 @@
 // What the page knows, and the server events that keep it current.
 
-import { $, api, toast, withKey, writes } from "./dom.js";
+import { $, api, keptWords, toast, withKey, writes } from "./dom.js";
 import { firstLine, shorten } from "./text.js";
 import { renderOthers, renderSidebar } from "./sidebar.js";
 import { appendMessages, PAGE, refreshChips, renderHeader, replaceMessage, select, showDeliveries, showRouterChat, updateDraftRecords, updateWorkingLine } from "./session.js";
@@ -483,10 +483,17 @@ export function applyDraft(data) {
   placeDraft(data);
   keepOverRead(() => placeDraft(data));
   if (data.status !== "pending" && data.status !== "uncertain") {
+    // Withdrawn or replaced meanwhile (its PR closed, the next worker's review), not by the
+    // owner's own decision: what they were writing there stays to copy, and nothing goes.
+    const left = /^(Withdrawn|Replaced by)/.test(data.outcome || "") && !state.leaving.has(`draft:${data.id}`);
+    const typed = left ? document.querySelector(`.card[data-id="${CSS.escape(String(data.id))}"] .actions input`)?.value.trim() : "";
     state.leaving.delete(`draft:${data.id}`);
     document.querySelector(`#toasts .toast[data-draft="${CSS.escape(String(data.id))}"]`)?.remove();
-    // Its review view, if one was opened, goes with it.
-    document.querySelector(`.review-dialog[data-draft="${data.id}"]`)?.remove();
+    // Its review view, if one was opened, goes with it (open as it left: kept, to copy from).
+    const view = document.querySelector(`.review-dialog[data-draft="${data.id}"]`);
+    if (left && view?.open && view.keep) view.keep(data.outcome);
+    else view?.remove();
+    if (typed) keptWords(data.outcome, typed);
     if (/^(Withdrawn|Replaced by)/.test(data.outcome || "")) state.draftOutcomes.set(data.id, data.outcome);
   }
   renderSidebar();

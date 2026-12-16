@@ -17395,6 +17395,50 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         log("a Slack reply whose review was withdrawn (its PR merged): its card says so at once, "
             "not Waits for…, and after a reload")  # fmt: skip
 
+        # Words the owner is writing on a review card that leaves meanwhile (P75-2): withdrawn
+        # as its PR is merged, the open review view keeps them, says why and posts nothing; a
+        # reason typed in its card's Reject… form opens kept, to copy.
+        viewed, rejected = (
+            runtime.store.create_draft(
+                teller, "github",
+                {**pr, "number": n, "url": f"https://github.com/acme/web/pull/{n}"},
+                "The retry loop never ends.",
+            )
+            for n in (67, 68)
+        )  # fmt: skip
+        for made in (viewed, rejected):
+            runtime.bus.publish("draft", runtime.store.draft(made["id"]))
+        card = page.locator(f'#needs .card[data-id="{viewed["id"]}"]')
+        await card.get_by_role("button", name="Review…").click()
+        view = page.locator(f'.review-dialog[data-draft="{viewed["id"]}"]')
+        await expect(view).to_be_visible()
+        summary = view.locator("textarea").first
+        await summary.fill("My own words: the loop never ends.")
+        await runtime.drafts.review_ended("acme/web", 67, merged=True)
+        await expect(view.locator(".review-left")).to_have_text(
+            "Withdrawn: the PR was merged. Nothing was posted: what you wrote stays here to copy."
+        )
+        await expect(summary).to_have_value("My own words: the loop never ends.")
+        await expect(view.locator("footer button.send")).to_have_count(0)
+        await view.locator("footer").get_by_role("button", name="Close").click()
+        await expect(view).to_have_count(0)
+        other = page.locator(f'#needs .card[data-id="{rejected["id"]}"]')
+        await other.locator(".more-button").click()
+        await page.get_by_role("menuitem", name="Reject…").click()
+        await other.locator(".actions input").fill("Too harsh on the tests.")
+        await runtime.drafts.review_ended("acme/web", 68, merged=True)
+        kept = page.locator("dialog.kept-words")
+        await expect(kept).to_be_visible()
+        await expect(kept).to_contain_text("Withdrawn: the PR was merged. Nothing was sent")
+        await expect(kept.locator(".kept-text")).to_have_value("Too harsh on the tests.")
+        await kept.get_by_role("button", name="Close").click()
+        await expect(kept).to_have_count(0)
+        assert {runtime.store.draft(made["id"])["status"] for made in (viewed, rejected)} == {
+            "rejected"
+        }
+        log("words written on a review card that left (its PR merged): the open view keeps them "
+            "and posts nothing; a reason in Reject… opens kept, to copy")  # fmt: skip
+
         # Off: its section and its words on rows go.
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=general]").click()

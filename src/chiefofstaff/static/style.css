@@ -2984,3 +2984,8 @@ ul.memory.shared-links li.confirming .confirm p { margin: 0; flex: 1 1 280px; li
 .autopilot-filters .filter[aria-checked="true"] { background: var(--active); color: var(--text); font-weight: 600; }
 .autopilot-accepted { display: flex; align-items: baseline; gap: 8px; color: var(--muted); font-size: var(--small); }
 .autopilot-accepted .link.quiet { padding: 0; font-size: inherit; color: var(--accent); }
+/* What the owner was writing on a card that left meanwhile (dom.js keptWords; a review view's
+   kept footer): their words, to copy. */
+.kept-words { width: min(520px, calc(100vw - 32px)); }
+.kept-words .kept-text, .review-dialog footer .kept-text { width: 100%; resize: vertical; }
+.kept-words footer { display: flex; gap: 8px; margin-top: 12px; }

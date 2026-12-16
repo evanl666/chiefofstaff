@@ -532,6 +532,31 @@ export async function startFresh(sessionId, done = () => {}, button = null) {
   }
 }
 // `action`: { text, onclick }, a button in it (Undo), and a little longer to reach it.
+// What the owner was writing on a card that left meanwhile (withdrawn as its PR closed,
+// replaced by the next worker's review: state.js applyDraft): kept on screen to copy, with why
+// it went; nothing is sent from here.
+export function keptWords(outcome, words) {
+  const text = el("textarea", { class: "kept-text", readonly: true, rows: 4, "aria-label": "What you wrote" });
+  text.value = words;
+  const copy = el("button", { type: "button", class: "secondary", text: "Copy" });
+  const close = el("button", { type: "button", text: "Close" });
+  const dialog = el(
+    "dialog",
+    { class: "kept-words", "aria-label": "What you wrote" },
+    el("p", { class: "note warn-note", text: `${outcome} Nothing was sent: what you wrote is kept here to copy.` }),
+    text,
+    el("footer", {}, el("span", { class: "spacer" }), copy, close),
+  );
+  copy.addEventListener("click", () => {
+    navigator.clipboard?.writeText(words).then(() => (copy.textContent = "Copied"), () => {});
+  });
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  text.select();
+  return dialog;
+}
 export function toast(text, kind = "", sessionId = null, action = null) {
   const node = el("div", {
     class: `toast ${kind}`,

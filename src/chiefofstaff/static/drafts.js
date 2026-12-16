@@ -1151,6 +1151,8 @@ function diffContext(context) {
 // comment with the code it is about (remove one, with Undo), the verdict; sent from here.
 function reviewView(draft, review, { decide, refresh }) {
   const target = draft.target;
+  // Its draft gone meanwhile, the view kept to copy from (keep, below).
+  let left = false;
   const summary = fitting(review.summary, { label: "Summary", max: 14 });
   // What leaving it empty posts says what is there: the line comments, or the approval alone.
   const changed = () => {
@@ -1217,6 +1219,7 @@ function reviewView(draft, review, { decide, refresh }) {
   });
   const sendIt = async () => {
     error.textContent = "";
+    if (left) return;
     const kept = review.comments.some((comment) => !comment.removed && comment.text.trim());
     if (!review.summary.trim() && !kept && review.verdict !== "approve") {
       error.textContent = "Nothing to post: write a summary or keep a line comment.";
@@ -1241,6 +1244,7 @@ function reviewView(draft, review, { decide, refresh }) {
       send.focus();
     };
     const go = async () => {
+      if (left) return;
       if (!reason.value.trim()) {
         error.textContent = "Say what should change.";
         reason.setAttribute("aria-invalid", "true");
@@ -1266,6 +1270,21 @@ function reviewView(draft, review, { decide, refresh }) {
   }
   send.addEventListener("click", sendIt);
   close.addEventListener("click", () => dialog.close());
+  // Its draft left while the owner was in it (withdrawn as its PR closed, replaced by the next
+  // worker's review: state.js applyDraft): what they wrote stays, to copy; nothing posts from it.
+  dialog.keep = (outcome) => {
+    left = true;
+    const reason = footer.querySelector("input")?.value.trim();
+    const typed = reason ? el("textarea", { class: "kept-text", readonly: true, rows: 2, "aria-label": "What should change" }) : null;
+    if (typed) typed.value = reason;
+    footer.replaceChildren(
+      el("p", { class: "note warn-note review-left", text: `${outcome} Nothing was posted: what you wrote stays here to copy.` }),
+      typed,
+      el("span", { class: "spacer" }),
+      el("button", { type: "button", text: "Close", onclick: () => dialog.close() }),
+    );
+  };
+  dialog.addEventListener("close", () => left && dialog.remove());
   actions();
   document.body.append(dialog);
   return {
