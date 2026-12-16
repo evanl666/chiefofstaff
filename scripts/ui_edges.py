@@ -23460,7 +23460,7 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await settle(runtime)
 
     comment = "gh pr comment 12 --body 'Fixed in 3f2a, thanks.'"
-    said = await raised(f"git log -1 --oneline; {comment}; echo posted")
+    said = await raised(f"cd api && {comment}")
     node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
     await expect(node.locator(".needs-ok pre.command")).to_have_text(comment)
     await expect(node.locator("pre.command.whole")).to_contain_text("Fixed in 3f2a, thanks.")

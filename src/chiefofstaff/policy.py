@@ -6127,23 +6127,23 @@ FLOOR_WORDS_PAIRED = (
 )
 # (0.1.75, QA's RC1-3 of 0.1.74: `PATH=$PWD/bin:$PATH; gh pr comment 7 --body "$(cat <<'EOF'` …
 # ran ./bin/cat, and gh posted what it printed; a PATH on gh's own command runs another gh.)
-WORDS_PROGRAMS = (
-    "a comment, reply, review or approval as the owner in a line that first changes which program "
-    "a name runs (PATH or zsh's path set, `hash` given a path, a builtin loaded, a script sourced "
-    "or evaluated): the gh, or the cat of its words, that runs may not be the one the owner's card "
-    "shows"
+WORDS_ALONE = (
+    "a comment, reply, review or approval as the owner in a line with other commands than a `cd …"
+    " &&` before it (any of them may change which gh, or which cat of its words, runs: PATH set, "
+    "`hash`, a function, a script), or with PATH set on its own gh: the owner's card can't show "
+    "what will be posted"
 )
 FLOOR_WORDS_ALONE = (
-    "Run the gh command in a line of its own, with nothing before it that sets PATH, hashes a "
-    "path, loads a builtin or sources or evaluates a script: `gh pr comment 7 --body 'Looks good'`"
-    " (for words with `$` or a backquote, `--body \"$(cat <<'EOF'` … one line `EOF`, then `)\"`). "
-    "Then it waits for the owner's OK on a card that marks exactly those words."
+    "Run the gh command in a line of its own, with nothing before it but a `cd … &&` and nothing "
+    "after it: `gh pr comment 7 --body 'Looks good'` (for words with `$` or a backquote, `--body "
+    "\"$(cat <<'EOF'` … one line `EOF`, then `)\"`). Then it waits for the owner's OK on a card "
+    "that marks exactly those words."
 )
 WORDS_SAID = {
     WORDS_UNSAID: FLOOR_WORDS_IN,
     WORDS_EXPANDED: FLOOR_WORDS_EXPANDED,
     WORDS_UNPAIRED: FLOOR_WORDS_PAIRED,
-    WORDS_PROGRAMS: FLOOR_WORDS_ALONE,
+    WORDS_ALONE: FLOOR_WORDS_ALONE,
 }
 # Made as a command runs: a variable's or an expansion's `$`, a substitution (MADE_UP), `${…}`
 # and `$'…'` (marked); a backquote left in a word is text (its substitutions are MADE_UP).
@@ -7769,14 +7769,15 @@ def gh_standing(command: str, index: int) -> str:
     of its own, as a comment's, review's or approval's card needs (RC6-1): WORDS_UNSAID when
     something gives it input (a pipe into it, a redirection of its input or of a descriptor but
     its output's and errors': line_standing), or anything does to every gh command of the line;
-    WORDS_PROGRAMS when a command before it, or its own, may change which program its gh or a
-    cat runs (RC1-3: programs_changed); "" when it stands so."""
-    reason, given, size, changed = line_standing(command)
+    WORDS_ALONE when it isn't the line's last command with only a `cd … &&` before it (0.1.75,
+    QA's M2: any command before it may change which program its gh or a cat runs), or its own
+    words set PATH (programs_changed); "" when it stands so."""
+    reason, given, size, changed, alone = line_standing(command)
     if reason:
         return reason
-    if index in changed:
-        return WORDS_PROGRAMS
-    return WORDS_UNSAID if index in given or index >= size else ""
+    if index in given or index >= size:
+        return WORDS_UNSAID
+    return WORDS_ALONE if index in changed or index not in alone else ""
 
 
 # What may change which program a name runs (0.1.75, QA's RC1-3 of 0.1.74), for the commands after
@@ -7808,33 +7809,51 @@ def programs_changed(words: Sequence[str]) -> str:
 
 
 @functools.lru_cache(maxsize=16)
-def line_standing(command: str) -> tuple[str, frozenset[int], int, frozenset[int]]:
+def line_standing(command: str) -> tuple[str, frozenset[int], int, frozenset[int], frozenset[int]]:
     """gh_standing's reading of a line, once: why no gh command of it stands as its own (a pipe
     or a redirection into a group or loop of it, a function or an alias it defines, which may
     stand for gh or run it with other words, a backslash ending a line in single quotes, which
     the floor's words join: not what's posted; or ""), the commands given input of their own,
-    how many commands it has, and those whose programs may be others (programs_changed: after a
-    command that changes which program a name runs, or one that does so for its own)."""
+    how many commands it has, those whose programs may be others (programs_changed: after a
+    command that changes which program a name runs, or one that does so for its own), and the
+    one that stands alone: the last, with only a `cd …` before it and `&&` between (alone_at)."""
     parsed = shell_commands(command, True)
     if parsed is None or quoted_continuation(command):
-        return WORDS_UNSAID, frozenset(), 0, frozenset()
+        return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()
     given_at: set[int] = set()
     changed_at: set[int] = set()
     changed = False
     for at, (joiner, words) in enumerate(parsed[0]):
         piped = "|" in joiner.replace("||", "")
         if "()" in joiner.replace(" ", "") or words[:1] == ["function"] or defined_values(words):
-            return WORDS_UNSAID, frozenset(), 0, frozenset()  # (A function, an alias: RC6-3.)
+            return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()  # (Functions: RC6-3.)
         given = any(input_given(word) for word in words if isinstance(word, Redirecting))
         if (given or piped) and (not words or words[0] in COMPOUNDS or ")" in joiner):
-            return WORDS_UNSAID, frozenset(), 0, frozenset()
+            return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()
         if given or piped:
             given_at.add(at)
         change = programs_changed(words)
         if changed or change == "own":
             changed_at.add(at)
         changed = changed or change == "line"
-    return "", frozenset(given_at), len(parsed[0]), frozenset(changed_at)
+    return "", frozenset(given_at), len(parsed[0]), frozenset(changed_at), alone_at(parsed[0])
+
+
+def alone_at(commands: list[tuple[str, list[str]]]) -> frozenset[int]:
+    """The command of a line that stands alone (0.1.75, QA's M2): its last with words, every one
+    before it a `cd` its words make nothing in (no substitution), each joined to the next by
+    `&&`; none when another runs before or after it."""
+    full = [at for at, (_, words) in enumerate(commands) if words]
+    if not full:
+        return frozenset()
+    *before, last = full
+    for at in before:
+        words = commands[at][1]
+        if words[0] != "cd" or any(MADE_UP in word for word in words):
+            return frozenset()
+    if any(commands[at][0].strip() != "&&" for at in full[1:]):
+        return frozenset()
+    return frozenset({last})
 
 
 def input_given(word: Redirecting) -> bool:

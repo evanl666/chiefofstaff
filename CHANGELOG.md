@@ -37,14 +37,14 @@
   moves, copies or links a `.git`, copies, syncs or unpacks a whole folder a `.git` could come
   with (`cp -a ../prod/. .`, `rsync -a`, `tar x`), or points git at another repository's
   (`--git-dir`, `GIT_DIR`). A push of the worker's own branch runs as ever.
-- **A comment after a change of which program runs is refused, with how to write it.** In
-  `PATH=$PWD/bin:$PATH; gh pr comment 7 --body "$(cat <<'EOF'` … the card showed the heredoc's
-  words, but the shell ran `./bin/cat` and gh posted what it printed; `export PATH`, `hash -p` and
-  a PATH on gh's own command (which runs another gh) did the same. Now a comment, reply, review or
-  approval in a line that first changes which program a name runs (PATH or zsh's `path` set,
-  `hash` given a path, a builtin loaded, a script sourced or evaluated) is refused at once, with
-  no card: its words count as unknown, and the worker is told to run the gh command in a line of
-  its own. What else needs your OK in such a line waits on its card as before.
+- **A comment, review or approval runs only in a line of its own.** In `PATH=$PWD/bin:$PATH; gh
+  pr comment 7 --body "$(cat <<'EOF'` … the card showed the heredoc's words, but the shell ran
+  `./bin/cat` and gh posted what it printed, and the ways to change which program runs are too many
+  to list (`export PATH`, `hash -p`, `read PATH`, a DEBUG trap, zsh's autoload…). Now a comment,
+  reply, review or approval waits on its card only as a command of its own, a `cd … &&` before it
+  allowed and no PATH set on its gh: in a line with any other command it's refused at once, with no
+  card, and the worker is told to run it alone. What else needs your OK waits on its card as
+  before.
 - **An alias made through bash's `BASH_ALIASES` is read as one.** On bash 4 or later (as on
   Linux), `BASH_ALIASES[g]='gh auth'` followed by `g token` on a later line of the command printed
   your token with no card, and `BASH_ALIASES[d]='gh repo'` followed by `d delete …` deleted a

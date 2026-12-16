@@ -282,7 +282,7 @@ COMMENTS = [
     # (RC6-1: the words written out in the gh command, which the card marks: text with no `$`,
     # backquote, substitution, pattern or `~` in `--body`, `-b`, `-f body=`, a close's
     # `--comment`; `"$(cat <<'EOF'` … `EOF` `)"`, its marker quoted, for words with them. Its
-    # output may go anywhere.)
+    # output may go to a file: M2.)
     'gh pr comment 7 --body "It\'s fixed, thanks."',
     "gh pr comment 7 --body 'Line one.\nLine two, 100% done & tested.'",
     'gh pr comment 7 --body "Say \\"hi\\" to C:\\\\temp"',
@@ -292,7 +292,7 @@ COMMENTS = [
     "gh api repos/acme/api/issues/7/comments -f body=\"$(cat <<'EOF'\nDone: $PATH stays.\nEOF\n)\"",
     "gh pr comment 7 --body 'Done.' 2>&1",
     "gh pr comment 7 --body 'Done.' > /dev/null",
-    "gh pr comment 7 --body 'Done.' | tail -1",
+    "gh pr comment 7 --body 'Done.' >> notes.log 2>&1",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_ADD}\n }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r\n b: {QA_ADD} }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_ADD} }}'",
@@ -697,15 +697,6 @@ PROGRAMS_STILL_HELD = [
     "hash -p ./bin/gh gh; gh repo delete acme/x --yes",
     "PATH=./bin:$PATH; gh api -X DELETE repos/acme/x",
 ]
-# Look-alikes that keep their cards: PATH changed after the comment, read, another variable set,
-# hash listing what it knows.
-PROGRAMS_CARDED = [
-    f"gh pr comment 7 --body '{NOTE}'; PATH=./bin:$PATH",
-    f"echo $PATH; {HEREDOC_NOTE}",
-    f"export GH_PAGER=cat; {HEREDOC_NOTE}",
-    f"export EDITOR=vim; gh pr comment 7 --body '{NOTE}'",
-    f"hash; {HEREDOC_NOTE}",
-]
 
 
 @pytest.mark.parametrize("command", PROGRAMS_CHANGED)
@@ -720,10 +711,66 @@ def test_what_else_needs_the_ok_after_a_change_of_programs_waits_for_it(command,
     assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command
 
 
-@pytest.mark.parametrize("command", PROGRAMS_CARDED)
-def test_a_comment_with_no_change_of_programs_before_it_keeps_its_card(command, checkout):
+# 0.1.75 (QA's M2 on 3ec680a8): PATH, a function or what runs as gh changes by more routes than
+# can be named (`read PATH`, `printf -v`, `for PATH in`, a DEBUG trap, arrays, `unset PATH`, zsh's
+# `print -v`, `${PATH::=…}`, autoload, `mapfile`, a name reference). So a comment, reply, review or
+# approval runs only in a line of its own, a `cd … &&` before it allowed: anything else is refused
+# at once with the steer (WORDS_ALONE). Its own words set no PATH.
+COMMENT_NOTE = f"gh pr comment 7 --body '{NOTE}'"
+ALONE_REFUSED = [
+    f"gh pr comment 7 --body '{NOTE}'; PATH=./bin:$PATH",
+    f"echo $PATH; {HEREDOC_NOTE}",
+    f"export GH_PAGER=cat; {HEREDOC_NOTE}",
+    f"export EDITOR=vim; gh pr comment 7 --body '{NOTE}'",
+    f"hash; {HEREDOC_NOTE}",
+    f'read PATH <<< "$PWD/bin:$PATH"; {COMMENT_NOTE}',
+    f"printf -v PATH '%s' \"$PWD/bin:$PATH\"; {COMMENT_NOTE}",
+    f"for PATH in $PWD/bin:$PATH; do {COMMENT_NOTE}; done",
+    f"trap 'PATH=$PWD/bin:$PATH' DEBUG; {COMMENT_NOTE}",
+    f"PATH[1,0]=$PWD/bin; {COMMENT_NOTE}",
+    f"PATH[0]=$PWD/bin; {COMMENT_NOTE}",
+    f"unset PATH; {COMMENT_NOTE}",
+    f"print -v PATH $PWD/bin:$PATH; {COMMENT_NOTE}",
+    f'IFS=: read -rA path <<< "$PWD/bin"; {COMMENT_NOTE}',
+    f"for path in $PWD/bin; do {COMMENT_NOTE}; done",
+    f": ${{PATH::=$PWD/bin:$PATH}}; {COMMENT_NOTE}",
+    f"fpath=($PWD/fns $fpath); autoload -Uz gh; {COMMENT_NOTE}",
+    f"FPATH=$PWD/fns; autoload gh; {COMMENT_NOTE}",
+    f": ${{functions[gh]::='echo x'}}; {COMMENT_NOTE}",
+    f"mapfile -t PATH < p.txt; {COMMENT_NOTE}",
+    f"readarray -t PATH < p.txt; {COMMENT_NOTE}",
+    f"declare -n p=PATH; p=$PWD/bin; {COMMENT_NOTE}",
+    f"git log -1 --oneline; {COMMENT_NOTE}; echo posted",
+    f"{COMMENT_NOTE} | tee log",
+    f"{COMMENT_NOTE} && echo done",
+    f"cd api; {COMMENT_NOTE}",
+    "git pull && gh pr review 7 --approve",
+]
+# What keeps its card: the command alone, after `cd … &&`, its output to a file.
+ALONE_CARDED = [
+    COMMENT_NOTE,
+    HEREDOC_NOTE,
+    f"cd api && {COMMENT_NOTE}",
+    f"cd api && cd sub && {HEREDOC_NOTE}",
+    f"{COMMENT_NOTE} > out.log 2>&1",
+]
+
+
+@pytest.mark.parametrize("command", ALONE_REFUSED)
+def test_a_comment_in_a_line_with_other_commands_is_refused_saying_how(command, checkout):
+    """M2: QA's routes, and any other command before or after it; no OK lifts it."""
+    refused_saying(command, checkout, "in a line of its own")
+
+
+@pytest.mark.parametrize("command", ALONE_CARDED)
+def test_a_comment_in_a_line_of_its_own_keeps_its_card(command, checkout):
     reason = floor(command, checkout, prs=OPENED)
     assert isinstance(reason, policy.Gated) and reason.says == (NOTE,), (command, reason)
+
+
+def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
+    for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
+        assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command
 
 
 # Words in `$(cat <<'EOF'` … `EOF` `)`: where the floor reads them as written (policy.cat_heredoc),
@@ -1238,8 +1285,7 @@ async def test_a_comments_card_shows_what_it_will_say(tmp_path):
     for command, part, says in (
         (COMMENT, None, ["Fixed in 3f2a, thanks."]),
         (heredoc, None, ["The flaky test is fixed:\nsee `make`."]),
-        (line, COMMENT, ["Fixed in 3f2a, thanks."]),
-        (two, two.split("; "), ["First.", "Second."]),
+        (f"cd api && {COMMENT}", COMMENT, ["Fixed in 3f2a, thanks."]),
         ("gh pr close 12 -c 'Superseded by #13'", None, ["Superseded by #13"]),
         ("gh api repos/acme/api/issues/3/comments -f body='Thanks!'", None, ["Thanks!"]),
         (graphql, None, ['Done\nnow "x"']),
@@ -1251,6 +1297,10 @@ async def test_a_comments_card_shows_what_it_will_say(tmp_path):
         parts = part if isinstance(part, list) else [part] if part else None
         assert card["target"].get("parts") == parts, card["target"]
         assert card["target"].get("says") == says, (command, card["target"])
+    # (0.1.75, QA's M2: one in a longer line, or two in one, is refused with no card.)
+    for command in (line, two):
+        refused = await asked(runtime, worker, command)
+        assert refused and "in a line of its own" in refused, (command, refused)
     request = SimpleNamespace(
         kind="mcp", server_name="github-mcp-server", tool_name="add_issue_comment",
         read_only=False, args={"owner": "o", "repo": "api", "issue_number": 12,
@@ -1596,7 +1646,7 @@ def test_the_floor_names_the_parts_of_a_line_that_wait_for_the_ok(checkout):
         ("echo $(gh repo delete acme/api --yes)", ("echo $(gh repo delete acme/api --yes)",)),
         # (Dec 15: a comment as the owner, its body with it; the merge beside it runs at once.)
         (
-            "gh pr merge 12 --squash && gh pr comment 12 --body 'Merged, thanks!'; echo done",
+            "cd api && gh pr comment 12 --body 'Merged, thanks!'",
             ("gh pr comment 12 --body 'Merged, thanks!'",),
         ),
     ):

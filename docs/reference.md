@@ -2161,9 +2161,9 @@ half an hour. This tier is:
   not given (gh would ask), a pipe or a redirection into gh or of a descriptor but its output's and
   errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given input, a function or an alias the
   line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), a line
-  that first changes which program a name runs (PATH or zsh's `path` set, on gh's own command too;
-  `hash` given a path; a builtin loaded; a script sourced or evaluated), which may run another
-  `cat` or gh, and words with what the shell expands (submitting a review left pending shows the
+  with any other command than a `cd … &&` before it (any may change which gh or `cat` runs: PATH,
+  `hash`, a function, a script) or a PATH set on its gh: a comment, review or approval runs only in
+  a line of its own; and words with what the shell expands (submitting a review left pending shows the
   submit, not the text written into it before). What a worker drafts with
   `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
   once, Confirm first on its card), never twice;
