@@ -48,7 +48,7 @@ def github_repository(value: object) -> object:
 
 
 Repository = Annotated[str, BeforeValidator(github_repository)]
-# What an earlier version saved for reviews of others' PRs (before 0.1.74): Connections → GitHub
+# What an earlier version saved for reviews of others' PRs (before 0.1.75): Connections → GitHub
 # reviews (review requests, through the Router) and Also review others' PRs in (every new PR).
 REVIEW_KEYS = frozenset({"github_enabled", "github_repos", "pr_review_repos"})
 
@@ -67,7 +67,7 @@ def repository_names(value: object) -> list[str]:
 
 
 def carried_reviews(values: dict) -> dict:
-    """An earlier version's two lists as one (0.1.74), never reviewing more than before nor posting
+    """An earlier version's two lists as one (0.1.75), never reviewing more than before nor posting
     more by itself: Every new PR where only Also review others' PRs in watched (or where all of
     GitHub reviews' repositories were in it too); When your review is requested where GitHub
     reviews watched one it didn't, each review waiting for the owner's OK (those always did).
@@ -585,7 +585,7 @@ class Settings(StrictModel):
     # Watch only these Slack conversations (ids: C…, G…, D…); empty: all of Slack. Nothing is
     # read, handed over or posted anywhere else (but the owner's own DM).
     slack_channels: list[SlackChannel] = Field(default_factory=list, max_length=20)
-    # Connections → GitHub reviews, before 0.1.74 (review requests in these repositories went to
+    # Connections → GitHub reviews, before 0.1.75 (review requests in these repositories went to
     # the Router): kept for an earlier version, which reads them (its settings model forbids
     # unknown keys). Always as the review list says now (reviews_mirrored): never read here but
     # to carry an earlier version's settings over (carried_reviews).
@@ -675,7 +675,7 @@ class Settings(StrictModel):
     # any where their review is requested ("every"); one worker for each PR. The reviews (and a
     # follow-up of the owner's own review) wait for their OK ("confirm"), or Chief of Staff posts
     # them ("automatic"). An approval always waits for the owner; nothing is ever merged. One list
-    # since 0.1.74: 40 holds what both of 0.1.73's lists did (10 and 30).
+    # since 0.1.75: 40 holds what both of 0.1.74's lists did (10 and 30).
     pr_review_repos: list[Repository] = Field(default_factory=list, max_length=40)
     pr_reviews: PrMode = "confirm"
     pr_review_scope: Literal["requested", "every"] = "requested"
@@ -763,7 +763,7 @@ class Settings(StrictModel):
         enabled), a ready-made one's own fields beside them in `watch_kinds`, which such a
         version leaves out alone (Store.read_settings keeps what is valid): a downgrade keeps
         every watch, the ready-made ones as words to look out for. The review list likewise:
-        whole in `pr_review_list`, and as 0.1.73 reads it beside (When your review is
+        whole in `pr_review_list`, and as 0.1.74 reads it beside (When your review is
         requested as its GitHub reviews, Every new PR as its own list; never both, so a
         downgrade never reviews a PR twice), within its limits."""
         data = handler(self)

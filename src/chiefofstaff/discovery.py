@@ -32,7 +32,7 @@ GITHUB_REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re
 
 async def scope(shepherd: Shepherd) -> set[str]:
     """The repositories it looks in: those whose PRs it reviews (Settings → Pull requests; GitHub
-    reviews' before 0.1.74), and those of the owner's projects (by their origin on GitHub)."""
+    reviews' before 0.1.75), and those of the owner's projects (by their origin on GitHub)."""
     settings = shepherd.store.settings()
     found = {repo.lower() for repo in settings.pr_review_repos}
     for project in shepherd.runtime.workspaces.projects()[:100]:

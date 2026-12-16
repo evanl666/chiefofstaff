@@ -1254,7 +1254,7 @@ class Runtime:
         self.task_actions.settle_reports()
         # An earlier version's settings: Pull requests on by default now (but where turned off).
         self.shepherd.upgrade_settings()
-        # And its two review lists as one (0.1.74).
+        # And its two review lists as one (0.1.75).
         self.shepherd.upgrade_reviews(earlier)
         # At work when it stopped: reconnecting until each is resumed, never seen as working.
         self.mark_resuming()

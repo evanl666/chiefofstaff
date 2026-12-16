@@ -58,7 +58,7 @@ ASK = (
     "Also compare a few feature-flag services for us."
 )
 # Settings → Connections' rows (settings-v2.md §5), each opening its details. (GitHub reviews is
-# Pull requests' review list in General since 0.1.74.)
+# Pull requests' review list in General since 0.1.75.)
 CONNECTIONS = ("slack", "watches", "away", "tools", "send")
 FIX, COMPARE, LIMIT = (
     "Fix the flaky login test",

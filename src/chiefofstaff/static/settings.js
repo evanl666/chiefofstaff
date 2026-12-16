@@ -30,7 +30,7 @@ const PLACES = {
 const CONNECTIONS = ["slack", "watches", "away", "tools", "send"];
 export function settingsPlace(name = "") {
   const [head, row] = String(name || "").split("/");
-  // GitHub reviews (a connection before 0.1.74) is Pull requests' review list now.
+  // GitHub reviews (a connection before 0.1.75) is Pull requests' review list now.
   if (head === "connections" && row === "github") return PLACES.proactive;
   if (head === "connections" && CONNECTIONS.includes(row)) return { tab: "connections", connection: row };
   return PLACES[head] || { tab: "general" };

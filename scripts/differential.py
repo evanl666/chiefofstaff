@@ -1167,7 +1167,7 @@ FEATURES["proactive"] = Feature(
         Allow("reviews of others' PRs: Confirm first", setting="pr_reviews", value="confirm"),
         Allow("no repository whose PRs it reviews", setting="pr_review_repos", value=[]),
         Allow(
-            "which PRs it reviews: When your review is requested (0.1.74)",
+            "which PRs it reviews: When your review is requested (0.1.75)",
             setting="pr_review_scope",
             value="requested",
         ),

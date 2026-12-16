@@ -74,7 +74,7 @@ SETTINGS_FIELDS |= {
 }  # fmt: skip
 # (With Copilot alone, as here: other agents' fields are made only where one is installed or on.)
 # Pull requests: its switch, publication choices and the repositories whose PRs it reviews (which
-# PRs there) in General: one list since 0.1.74, which took in Connections → GitHub reviews.
+# PRs there) in General: one list since 0.1.75, which took in Connections → GitHub reviews.
 SETTINGS_FIELDS |= {"proactive", "pr_changes", "pr_reviews", "pr_review_repos", "pr_review_scope"}
 # Autopilot: its line in General (its group's fields come only while it is ticked).
 SETTINGS_FIELDS |= {"autopilot"}
@@ -83,7 +83,7 @@ SETTINGS_FIELDS |= {"slack_threads", "slack_header", "slack_channels"}
 # (Workers' one choice is worker_yolo: Act on their own, or Ask before changing things.)
 FORM_NAMES = SETTINGS_FIELDS - {
     "role_models", "role_efforts", "watches", "watch_hours", "worker_yolo", "model",
-    # GitHub reviews' fields, before 0.1.74: posted as they are (an earlier version reads them),
+    # GitHub reviews' fields, before 0.1.75: posted as they are (an earlier version reads them),
     # no field of their own.
     "github_enabled", "github_repos",
 } | {
@@ -17135,7 +17135,7 @@ async def round_shepherd(runtime, browser, failures: list[str]):
     await expect(repos).to_have_value("acme/web\nacme/billing")
     await expect(changes).to_have_value("automatic")
     await expect(which).to_have_value("every")
-    # GitHub reviews is no connection now (0.1.74): its old link opens the review list.
+    # GitHub reviews is no connection now (0.1.75): its old link opens the review list.
     await page.locator("#settings-tabs [data-tab=connections]").click()
     await expect(page.locator("#conn-list .conn")).to_have_count(5)
     await expect(page.locator("[data-conn=github], [data-conn-detail=github]")).to_have_count(0)

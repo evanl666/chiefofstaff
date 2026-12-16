@@ -294,7 +294,7 @@ def test_settings_opens_each_name_old_or_new_where_it_is_now():
             f"connections/{row}": {"tab": "connections", "connection": row}
             for row in ("slack", "watches", "away", "tools", "send")
         },
-        # GitHub reviews (a connection before 0.1.74) is Pull requests' review list now.
+        # GitHub reviews (a connection before 0.1.75) is Pull requests' review list now.
         "connections/github": {"tab": "general", "unfold": "prs"},
         "connections/nope": {"tab": "connections"},
         "abilities": {"tab": "general"},
@@ -347,7 +347,7 @@ def test_each_connection_says_where_it_stands_in_one_line_with_one_action_at_mos
         "slackEnv": ("Watching", "ok", ""),
         "slackOn": ("Watching · checked 2m ago", "ok", ""),
         "slackBad": ("Problem: invalid_auth", "bad", ""),
-        "github": ("", "", ""),  # No such connection: reviews are in General (0.1.74).
+        "github": ("", "", ""),  # No such connection: reviews are in General (0.1.75).
         "watchesNone": ("None", "", ""),
         "watches": ("1 on · scanned 3m ago · 1 found", "ok", "Scan now"),
         "watchesDraft": ("1 on", "", "Scan now"),

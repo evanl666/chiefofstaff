@@ -638,7 +638,7 @@ class Shepherd(Keeping, Steps):
         )  # fmt: skip
 
     def upgrade_reviews(self, saved: dict | None = None):
-        """Settings an earlier version saved (no `pr_review_scope`: before 0.1.74), read as one
+        """Settings an earlier version saved (no `pr_review_scope`: before 0.1.75), read as one
         review list (models.carried_reviews), saved so; what that changed is said once in the
         Router's chat (tell_reviews_moved). `saved`: the settings as this start found them,
         before anything saved them again (the store's now, when not given). Keyed on that field,

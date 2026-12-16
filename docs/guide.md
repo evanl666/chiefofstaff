@@ -300,7 +300,7 @@ to main, and it never merges. Fixes need Copilot for now.
   review is requested* (the default) or *Every new PR* (new and updated PRs by others there, and
   any you're asked to review): each gets a review drafted by one worker per PR, waiting for your OK
   (*Confirm first*) or posted (*Automatic*). It never approves or merges on its own: an approval
-  always waits for you. (Before 0.1.74, review requests were Connections → *GitHub reviews*: moved
+  always waits for you. (Before 0.1.75, review requests were Connections → *GitHub reviews*: moved
   here by itself.)
 
 What it spends is capped (100 credits a day) and shown in *Usage*. More: [Reference → Pull

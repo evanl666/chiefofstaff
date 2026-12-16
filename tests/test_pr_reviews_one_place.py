@@ -1,4 +1,4 @@
-"""PR reviews in one place (0.1.74; Settings → General → Pull requests): one list of repositories,
+"""PR reviews in one place (0.1.75; Settings → General → Pull requests): one list of repositories,
 reviews of the PRs where the owner's review is requested or of every new PR, Confirm first or
 Automatic. Connections → GitHub reviews is gone and its settings are carried over; review requests
 no longer go to the Router. One PR gets one worker, whichever reader finds it first.
@@ -22,7 +22,7 @@ from chiefofstaff.models import Settings
 REPO, NUMBER, SHA, SHA2 = "acme/web", 9, "c0ffee1234567890", "beef00987654321"
 TARGET = f"github:{REPO}#{NUMBER}"
 URL = f"https://github.com/{REPO}/pull/{NUMBER}"
-# As 0.1.73 saved them: the repository in both lists (GitHub reviews, and Also review others'
+# As 0.1.74 saved them: the repository in both lists (GitHub reviews, and Also review others'
 # PRs in); in GitHub reviews only; in Also review others' PRs in only.
 BOTH = {"github_enabled": True, "github_repos": [REPO], "pr_review_repos": [REPO]}
 REQUESTED = {"github_enabled": True, "github_repos": [REPO]}

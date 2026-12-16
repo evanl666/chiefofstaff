@@ -436,7 +436,7 @@ async def test_gh_missing_from_this_computer_lets_no_pr_go(tmp_path):
 
 
 async def test_review_requests_are_not_the_polls_news_for_a_follower(tmp_path):
-    """Before 0.1.74 the poll searched review requests and told the PR's follower "New commits
+    """Before 0.1.75 the poll searched review requests and told the PR's follower "New commits
     on … (head …); the owner's review is requested again." when neither was true. Review
     requests are Pull requests' to read now (prwork.reviews): the poll reads followed PRs only."""
     store = Store(tmp_path / "data")

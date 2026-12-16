@@ -1623,17 +1623,17 @@ once; the same commit, not again.
 It never approves or merges on its own: a review comments or requests changes, and an approval
 always waits for your OK.
 
-Coming from 0.1.73, where review requests came from Settings → Connections → *GitHub reviews*
+Coming from 0.1.74, where review requests came from Settings → Connections → *GitHub reviews*
 (through the Router, a worker each) and *Also review others' PRs in* reviewed every new PR: both
 lists become this one, never reviewing more than before nor posting more by itself, and the
 Router's chat says once what changed. The same repositories in both: *Every new PR*, as you had
 it. Only *GitHub reviews*, or lists that differ: *When your review is requested*, at *Confirm
 first* (requested reviews always waited for your OK). *GitHub reviews* listed with its watch off:
 not carried over (the Router's chat names them). With *Pull requests* off, requested reviews
-don't run until you turn it on. Settings are saved so that 0.1.73 still reads them as it
+don't run until you turn it on. Settings are saved so that 0.1.74 still reads them as it
 understood them (*When your review is requested* as its GitHub reviews, its first ten
 repositories; *Every new PR* as its own list), so a downgrade never reviews a PR twice. The API
-keeps `github_enabled` and `github_repos` in what it returns, as 0.1.73 would read them; a page or
+keeps `github_enabled` and `github_repos` in what it returns, as 0.1.74 would read them; a page or
 script that changes them is refused (*GitHub reviews moved to Settings → General → Pull
 requests…*): set `pr_review_repos` and `pr_review_scope` (`requested` or `every`) instead.
 

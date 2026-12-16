@@ -5,7 +5,7 @@
   on changed since: GitHub marks them outdated), in one line under Prepared for you on Home, with
   *Draft follow-up* (a worker checks each comment against the new commits and drafts the owner's
   follow-up review) and *Dismiss* (until the next commits). Read on GitHub: no credits.
-- **Reviews of others' PRs** in the repositories the owner chose (one list since 0.1.74, which
+- **Reviews of others' PRs** in the repositories the owner chose (one list since 0.1.75, which
   took in Connections → GitHub reviews): each PR where their review is requested, or with Every
   new PR also each PR someone else opens there and each one with new commits since it was last
   reviewed (once a day at most), gets a worker that drafts the owner's review. One worker for
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # How often PRs the owner reviewed, and the repositories they chose, are read; and the PRs where
-# their review is requested there (as GitHub reviews read them, before 0.1.74).
+# their review is requested there (as GitHub reviews read them, before 0.1.75).
 SCAN_SECONDS = 900
 REQUESTS_SECONDS = 120
 # At most this many PRs read in a scan.
@@ -239,7 +239,7 @@ def followup_of(details: dict, mine: set[str], mark: dict) -> tuple[dict | None,
 
 async def scan(shepherd: Shepherd, force: bool = False):
     """Follow-ups and reviews of others' PRs while Pull requests is on: review requests every
-    REQUESTS_SECONDS (as GitHub reviews read them before 0.1.74), the rest every SCAN_SECONDS."""
+    REQUESTS_SECONDS (as GitHub reviews read them before 0.1.75), the rest every SCAN_SECONDS."""
     store = shepherd.store
     moment = time.time()
     full = force or moment - float(store.get("prwork:read") or 0) >= SCAN_SECONDS

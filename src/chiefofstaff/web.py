@@ -137,7 +137,7 @@ def in_words(problem: Any) -> Any:
     return problem
 
 
-# Connections → GitHub reviews, before 0.1.74: what an earlier version reads, as the review list
+# Connections → GitHub reviews, before 0.1.75: what an earlier version reads, as the review list
 # says them now (Settings.reviews_mirrored), never set on their own.
 MOVED = frozenset({"github_enabled", "github_repos"})
 MOVED_WORDS = (

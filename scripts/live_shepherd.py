@@ -2227,7 +2227,7 @@ async def sy13_downgrade(ctx: Ctx):
 
 
 async def sz1_hand(ctx: Ctx):
-    # The repository among those whose PRs it reviews (GitHub reviews' list before 0.1.74): in
+    # The repository among those whose PRs it reviews (GitHub reviews' list before 0.1.75): in
     # discovery's scope, as the owner's other PRs there are.
     await ctx.turn_on(
         proactive_my_prs=True, pr_review_repos=[ctx.repo.name.lower()], pr_review_scope="requested"

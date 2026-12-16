@@ -1,7 +1,7 @@
-"""Reviews of others' PRs in one place (0.1.74; Settings → General → Pull requests): settings an
+"""Reviews of others' PRs in one place (0.1.75; Settings → General → Pull requests): settings an
 earlier version saved, GitHub reviews (Connections) and Also review others' PRs in, carried into
 one list and a choice of When your review is requested or Every new PR, never reviewing more than
-before nor posting more by itself, and saying once what changed; saved so that 0.1.73 reads them
+before nor posting more by itself, and saying once what changed; saved so that 0.1.74 reads them
 as it understood them; the old fields from an older page or script, saved as before or refused
 in words."""
 
@@ -15,7 +15,7 @@ from chiefofstaff.models import AS_SAVED, Settings
 
 
 def earlier(store, **values) -> dict:
-    """Settings as 0.1.73 saved them (no pr_review_scope, no pr_review_list)."""
+    """Settings as 0.1.74 saved them (no pr_review_scope, no pr_review_list)."""
     saved = json.loads(Settings().model_dump_json(context={"stored": True}))
     for key in ("pr_review_scope", "pr_review_list"):
         saved.pop(key, None)
@@ -99,8 +99,8 @@ async def test_an_upgrade_carries_both_lists_into_one(tmp_path, case):
     assert len([m for m in again if m["text"] in said]) == len(said)
 
 
-def test_settings_saved_now_read_the_same_here_and_in_0_1_73():
-    """0.1.73 forbids fields it doesn't know: it drops the new ones (Store.read_settings keeps
+def test_settings_saved_now_read_the_same_here_and_in_0_1_74():
+    """0.1.74 forbids fields it doesn't know: it drops the new ones (Store.read_settings keeps
     what is valid) and reads its own as it understood them: When your review is requested as its
     review-request watch, Every new PR as its own list. Never both, so never two reviews."""
     repos = [f"acme/r{n}" for n in range(12)]
@@ -114,8 +114,8 @@ def test_settings_saved_now_read_the_same_here_and_in_0_1_73():
         assert (stored["pr_review_list"], stored["pr_review_scope"]) == (repos, which)
         back = Settings.model_validate(stored, context=AS_SAVED)
         assert (back.pr_review_repos, back.pr_review_scope) == (repos, which)
-        # As 0.1.73 saves them again (the new fields dropped): the same choice comes back, for
-        # as many repositories as 0.1.73 keeps (10 for review requests).
+        # As 0.1.74 saves them again (the new fields dropped): the same choice comes back, for
+        # as many repositories as 0.1.74 keeps (10 for review requests).
         older = {k: v for k, v in stored.items() if k not in {"pr_review_list", "pr_review_scope"}}
         back = Settings.model_validate(older, context=AS_SAVED)
         kept = repos[:10] if which == "requested" else repos

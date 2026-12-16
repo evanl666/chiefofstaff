@@ -878,7 +878,7 @@ class GitHubSource:
             self.store.set(f"ghby:{key}", target["task_id"])
 
     async def poll_once(self):
-        """The PRs tasks follow, read. (Review requests are Pull requests' to read, since 0.1.74:
+        """The PRs tasks follow, read. (Review requests are Pull requests' to read, since 0.1.75:
         prwork.reviews, review_requests.)"""
         settings = self.store.settings()
         if settings.paused:
