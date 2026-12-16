@@ -253,8 +253,21 @@ McpName = Annotated[str, AfterValidator(mcp_name)]
 HourRange = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")]
 # The ready-made watches (watchtemplates.py), and the words a repository's place holds in one
 # until the owner names it.
-WatchTemplate = Literal["replies", "unreviewed", "release", "standup", "issues"]
+WatchTemplate = Literal["replies", "unreviewed", "release", "standup", "issues", "requests"]
 REPO_PLACEHOLDER = "owner/name"
+# Requests from me (selfdm.py): the owner's self-DM, by its Slack id (a DM's starts with D); their
+# own Slack user id (U…, or W… on Enterprise Grid); a prefix's word, the prefix as they write it.
+DM_CHANNEL = re.compile(r"D[A-Z0-9]{8,14}")
+SLACK_USER = re.compile(r"[UW][A-Z0-9]{8,14}")
+PREFIX_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,38}")
+DEFAULT_PREFIX = "chiefofstaff:"
+
+
+def prefix_word(prefix: str) -> str:
+    """A request prefix's word ("chiefofstaff" of "chiefofstaff:" or "@chiefofstaff")."""
+    return prefix.strip().removeprefix("@").rstrip(":\uff1a").strip()
+
+
 # Validating settings as they were saved (by this version or an earlier one): see mcp_off,
 # copilot_minimum and validate_paths.
 AS_SAVED = {"mcp_saved": True, "saved": True}
@@ -325,6 +338,11 @@ class Watch(StrictModel):
     waited: int = Field(default=0, ge=0, le=720)
     # When a report runs on weekdays (Standup, Release readiness); "": only on Run now.
     at: str = Field(default="", pattern=r"^(|([01]\d|2[0-3]):[0-5]\d)$")
+    # Requests from me only: the owner's self-DM (its channel id), their Slack user id (optional)
+    # and the prefix their requests start with.
+    channel: str = Field(default="", max_length=40)
+    user: str = Field(default="", max_length=40)
+    prefix: str = Field(default="", max_length=60)
     # What a newer version saved of its kind that this one doesn't know (a field, or the whole
     # kind of a template it lacks: the watch then waits for an update, see with_kind), kept as
     # it was so that saving keeps it.
@@ -339,6 +357,32 @@ class Watch(StrictModel):
             )
         if not self.template:
             self.waited, self.at = 0, ""
+        if self.template != "requests":
+            self.channel = self.user = self.prefix = ""
+            return self
+        name = "Requests from me"
+        self.channel, self.user = self.channel.strip().upper(), self.user.strip().upper()
+        self.prefix = " ".join(self.prefix.split()) or DEFAULT_PREFIX
+        if not self.channel:
+            raise ValueError(
+                f"{name}: write your self-DM's channel id (in Slack, your own DM's details: it "
+                "starts with D, like D0123ABCDEF)."
+            )
+        if not DM_CHANNEL.fullmatch(self.channel):
+            raise ValueError(
+                f"{name}: {self.channel} is not a DM's channel id. Your self-DM's starts with D, "
+                "like D0123ABCDEF."
+            )
+        if self.user and not SLACK_USER.fullmatch(self.user):
+            raise ValueError(
+                f"{name}: {self.user} is not a Slack user id. Yours starts with U (or W), like "
+                "U0123ABCDEF, or leave it empty."
+            )
+        if not PREFIX_WORD.fullmatch(prefix_word(self.prefix)):
+            raise ValueError(
+                f"{name}: the prefix is one word, like chiefofstaff: (letters, digits, ., - and "
+                "_; an @ before it or a colon after it is fine)."
+            )
         return self
 
     @model_serializer(mode="wrap")
@@ -348,13 +392,18 @@ class Watch(StrictModel):
         if not self.template:
             for key in TEMPLATE_FIELDS:
                 data.pop(key, None)
+        elif self.template != "requests":
+            for key in REQUEST_FIELDS:
+                data.pop(key, None)
         if not self.kept:
             data.pop("kept", None)
         return data
 
 
 # A ready-made watch's own fields (Watch): kept beside the watches when saved (Settings.stored).
-TEMPLATE_FIELDS = ("template", "waited", "at")
+# Requests from me's own are kept there too: an earlier version keeps that kind whole, unrun.
+REQUEST_FIELDS = ("channel", "user", "prefix")
+TEMPLATE_FIELDS = ("template", "waited", "at", *REQUEST_FIELDS)
 
 
 def with_kind(watch: Any, own: Any) -> Any:

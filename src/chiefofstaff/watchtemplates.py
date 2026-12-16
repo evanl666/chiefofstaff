@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
-from .models import REPO_PLACEHOLDER, Watch
+from .models import DEFAULT_PREFIX, REPO_PLACEHOLDER, Watch
 
 if TYPE_CHECKING:
     from .runtime import Runtime
@@ -96,6 +96,13 @@ TEMPLATES = {
             "invent work. It is for the owner to read and post themself.",
         ),
         Template(
+            "requests",
+            "Requests from me",
+            "scan",
+            "My requests to Chief of Staff, written in my own Slack self-DM",
+            # How it runs names the owner's self-DM and prefix: Connector.request_hint.
+        ),
+        Template(
             "issues",
             "New issues on your repos",
             "scan",
@@ -150,9 +157,10 @@ def filled(template: Template, store: Store) -> Watch:
     what = template.what.replace("{repos}", ", ".join(repos) or REPO_PLACEHOLDER).replace(
         "{repo}", repos[0] if repos else REPO_PLACEHOLDER
     )
+    requests = template.id == "requests"
     return Watch.model_construct(
         what=what, how="", enabled=True, template=template.id, waited=template.waited,
-        at=template.at,
+        at=template.at, channel="", user="", prefix=DEFAULT_PREFIX if requests else "",
     )  # fmt: skip
 
 
