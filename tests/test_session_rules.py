@@ -16,7 +16,7 @@ import json
 import sys
 
 import pytest
-from conftest import Harness, call_tool
+from conftest import Harness, call_tool, settle
 from test_backend_codex import turn_over
 from test_restart_safe import restarted, started_with
 from test_roles import saved, until
@@ -199,5 +199,59 @@ async def test_a_codex_thread_rewound_past_its_updated_rules_is_given_them_again
         after = turns()[2:]
         assert noted(after) == [True] + [False] * (len(after) - 1), "left out with that turn"
         assert NEW_RULE in after[0]
+    finally:
+        await runtime.stop()
+
+
+# Copilot: each resume gives a session the system message it runs with
+
+
+async def test_a_copilot_session_resumed_after_an_upgrade_runs_with_its_current_rules(
+    harness, monkeypatch
+):
+    runtime = await harness.connect()
+    router = harness.router_id
+    worker = await spawned(runtime, harness, "Port it.")
+    await settle(runtime)
+    harness.session(worker).emit("session.idle")
+    await settle(runtime)
+    await runtime.stop()
+    upgraded(monkeypatch, "worker")
+    upgraded(monkeypatch, "router")
+    again = Harness(harness.store.directory, client=harness.client)
+    runtime = await again.connect()
+    try:
+        await runtime.owner_send(worker, "Merge it now.")
+        await runtime.owner_send(router, "How is it going?")
+        await settle(runtime)
+        for session_id in (worker, router):
+            resumed = again.session(session_id)
+            assert NEW_RULE in resumed.options["system_message"]["content"]
+            assert resumed.sent and not any(UPDATED in text for text in resumed.sent)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_copilot_session_opened_again_in_the_same_runtime_runs_with_its_current_rules(
+    harness, monkeypatch
+):
+    runtime = await harness.connect()
+    router = harness.router_id
+    worker = await spawned(runtime, harness, "Port it.")
+    await settle(runtime)
+    harness.session(worker).emit("session.idle")
+    await settle(runtime)
+    upgraded(monkeypatch, "worker")
+    upgraded(monkeypatch, "router")
+    try:
+        for session_id in (worker, router):
+            await runtime.detach(session_id)  # Its next use resumes it, with its options now.
+        await runtime.owner_send(worker, "Merge it now.")
+        await runtime.owner_send(router, "How is it going?")
+        await settle(runtime)
+        for session_id in (worker, router):
+            resumed = harness.session(session_id)
+            assert NEW_RULE in resumed.options["system_message"]["content"]
+            assert resumed.sent and not any(UPDATED in text for text in resumed.sent)
     finally:
         await runtime.stop()
