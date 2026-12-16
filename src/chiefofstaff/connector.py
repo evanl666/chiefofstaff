@@ -92,6 +92,9 @@ NEED_WORDS = {
 REQUESTS = "Requests from me"
 # A link the owner can open (its receipt's): a web or a slack:// one.
 URL = re.compile(r"(?:https?|slack)://", re.IGNORECASE)
+# What one report_found reads of its Requests from me findings' keys and links, at most
+# (characters): past it, a finding names no message (selfdm.MOST_LINK each).
+REPORT_LINKS = 65_536
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -1869,11 +1872,12 @@ class Connector:
         owed: list[FoundItem] = []
         requests = self.scan_requests(scanned)
         started = 0
+        budget = [REPORT_LINKS]
         for item in params.items:
             if watch := self.request_watch(item, scanned, requests):
                 # Requests from me: the owner trusts it, so what it hands over with the prefix
                 # is their own request (take_request); else as any finding (untrusted).
-                outcome = await self.take_request(item, watch)
+                outcome = await self.take_request(item, watch, budget)
                 started += outcome == "started"
                 if outcome in {"started", "seen", "limited"}:
                     continue
@@ -2031,7 +2035,7 @@ class Connector:
                 }
         return found
 
-    async def take_request(self, item: FoundItem, watch: Watch) -> str:
+    async def take_request(self, item: FoundItem, watch: Watch, budget: list[int]) -> str:
         """A finding of a Requests from me watch. The owner trusts it: one whose words start
         with the prefix is their own request, delegated to the Router as theirs (nothing more is
         checked: a message that fools the watch can start work, and risky steps still ask them).
@@ -2039,12 +2043,19 @@ class Connector:
         writes one: selfdm.message_of): "started"; "seen" (started before, or handed over as a
         finding); "limited" (over SENT_RATES: said on Home, never started); "old" (its message,
         or its `when`, is from before the watch took requests), "unplaced" (no one message to
-        know it by: said on Home once) or "none" (no prefix): as any finding."""
+        know it by, or its key or link past what is read of them, selfdm.MOST_LINK and the
+        report's `budget`: said on Home once) or "none" (no prefix): as any finding."""
         request = selfdm.request_of(item.text, watch.prefix)
         if not request:
             return "none"
+        size = len(item.key) + len(item.link)
+        if size > budget[0]:
+            return self.unplaced(item, request, "had a message link too long to read")
+        budget[0] -= size
         try:
             place = selfdm.message_of(item.key, item.link)
+        except selfdm.LinkTooLongError:
+            return self.unplaced(item, request, "had a message link too long to read")
         except ValueError:
             return self.unplaced(item, request, "named two different messages")
         if place is None:
@@ -2075,7 +2086,9 @@ class Connector:
     def unplaced(self, item: FoundItem, request: str, why: str) -> str:
         """A request with no one message to know it by: never started (no once, no watermark
         would hold it), a finding as any other; Home says so, once."""
-        said = f"{item.key.strip()}\n{item.link.strip()}\n{selfdm.same_words(request)}"
+        said = (
+            f"{item.key[:4096].strip()}\n{item.link[:4096].strip()}\n{selfdm.same_words(request)}"
+        )
         mark = "selfdmnote:" + hashlib.sha256(said.encode()).hexdigest()[:24]
         if self.store.add_trigger("watch", mark, why):
             self.runtime.add_message(

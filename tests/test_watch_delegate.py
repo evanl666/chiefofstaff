@@ -263,6 +263,33 @@ async def test_each_form_of_a_message_starts_it_once(tmp_path, form):
     assert requests_of(harness) == ["research X"]
 
 
+@pytest.mark.parametrize("digits", ["\u0660\u0661\u0662", "\uff10\uff11\uff12"])
+async def test_a_ts_in_other_digits_is_no_message(tmp_path, digits):
+    """QA RC2-2: only ASCII digits make a ts. The same message with its ts's last digits written
+    in Arabic-Indic or full-width digits names no message: nothing more starts."""
+    harness, _, connector = await scanning(tmp_path)
+    ts = stamp(1)
+    await report(harness, connector, item("chiefofstaff: research X", ts))
+    past_window(harness)
+    other = link(SELF, ts)[:-3] + digits
+    again = item("chiefofstaff: research X", ts)
+    again["key"] = again["link"] = other
+    await report(harness, connector, again)
+    assert requests_of(harness) == ["research X"]
+    assert lines(harness, "A request from your watch had no message link")
+
+
+async def test_a_key_or_link_past_its_length_names_no_message(tmp_path):
+    """QA RC2-1: a key or link longer than any Slack link (MOST_LINK) isn't read at all: its
+    request doesn't start, and Home says so."""
+    harness, _, connector = await scanning(tmp_path)
+    long = item("chiefofstaff: research X", stamp(1))
+    long["key"] = long["link"] + "/client/T1/C1234567" * 200
+    await report(harness, connector, long)
+    assert not delegated(harness)
+    assert lines(harness, "A request from your watch had a message link too long to read")
+
+
 async def test_without_its_message_it_never_starts_and_home_says_so_once(tmp_path):
     """No message to know it by (no ts in its key or link): it goes on as any finding, and Home
     says once that it wasn't started; a key and link naming two messages, the same."""

@@ -14,19 +14,31 @@ from .models import prefix_word
 
 # A Slack message's place, in the forms a watch may hand it over in (any host, any case): a
 # permalink (/archives/<C>/p<ts>, a ?thread_ts= query aside), Slack's app URL
-# (/client/<T>/<C>/…p<ts>, or …/thread/<C>-<ts>), a slack:// link (id=<C>&message=<ts>), any of
-# them wrapped in another link (Glean's url=…, encoded), or a bare <ts> or <C>:<ts>.
-CHANNEL = r"[CDG][A-Z0-9]{6,}"
+# (/client/<T>/<C>/…p<ts>, at most four short path segments between, or …/thread/<C>-<ts>), a
+# slack:// link (id=<C>&message=<ts>), any of them wrapped in another link (Glean's url=…,
+# encoded), or a bare <ts> or <C>:<ts>. ASCII digits and letters only (re.ASCII: another script's
+# digits make no ts), and every run bounded, so each is read in time that grows with the text.
+FLAGS = re.ASCII | re.IGNORECASE
+CHANNEL = r"[CDG][A-Z0-9]{6,32}"
 PLACES = (
-    re.compile(rf"/archives/({CHANNEL})/p(\d{{10}})(\d{{6}})(?!\d)", re.IGNORECASE),
+    re.compile(rf"/archives/({CHANNEL})/p([0-9]{{10}})([0-9]{{6}})(?![0-9])", FLAGS),
     re.compile(
-        rf"/client/[A-Z0-9]+/({CHANNEL})/(?:[^\s?#]*/)?p(\d{{10}})(\d{{6}})(?!\d)", re.IGNORECASE
+        rf"/client/[A-Z0-9]{{1,32}}/({CHANNEL})(?:/[A-Z0-9_.-]{{1,64}}){{0,4}}"
+        r"/p([0-9]{10})([0-9]{6})(?![0-9])",
+        FLAGS,
     ),
-    re.compile(rf"/thread/({CHANNEL})-(\d{{10}})\.?(\d{{6}})(?!\d)", re.IGNORECASE),
+    re.compile(rf"/thread/({CHANNEL})-([0-9]{{10}})\.?([0-9]{{6}})(?![0-9])", FLAGS),
 )
-DEEP_LINK = re.compile(r"slack://channel\?([^\s#]*)", re.IGNORECASE)
-BARE = re.compile(rf"(?:({CHANNEL}):)?(\d{{10}})\.(\d{{6}})", re.IGNORECASE)
-TS = re.compile(r"(\d{10})\.?(\d{6})")
+DEEP_LINK = re.compile(r"slack://channel\?([^\s#]*)", FLAGS)
+BARE = re.compile(rf"(?:({CHANNEL}):)?([0-9]{{10}})\.([0-9]{{6}})", FLAGS)
+TS = re.compile(r"([0-9]{10})\.?([0-9]{6})", re.ASCII)
+# A finding's key or link is read only this long (no Slack link is longer): past it, it names no
+# message, so its request doesn't start (RC2 QA: a model can be steered to write a long one).
+MOST_LINK = 2048
+
+
+class LinkTooLongError(Exception):
+    """A finding's key or link past MOST_LINK: not read."""
 
 
 def request_of(text: str, prefix: str) -> str | None:
@@ -70,7 +82,7 @@ def places_in(text: str) -> set[tuple[str, str]]:
             fields = parse_qs(query)
             channel = (fields.get("id") or [""])[0]
             stamp = TS.fullmatch((fields.get("message") or [""])[0])
-            if stamp and re.fullmatch(CHANNEL, channel, re.IGNORECASE):
+            if stamp and re.fullmatch(CHANNEL, channel, FLAGS):
                 found.add((channel.upper(), f"{stamp[1]}.{stamp[2]}"))
     return found
 
@@ -78,7 +90,9 @@ def places_in(text: str) -> set[tuple[str, str]]:
 def message_of(key: str, link: str) -> tuple[str, str] | None:
     """The one Slack message a finding is, by its key and its link: (CHANNEL, ts), the channel
     "" when only a bare ts names it; None when neither names one. ValueError when they name two
-    (another ts, another channel)."""
+    (another ts, another channel); LinkTooLongError, unread, when either is past MOST_LINK."""
+    if len(key) > MOST_LINK or len(link) > MOST_LINK:
+        raise LinkTooLongError
     found = places_in(key) | places_in(link)
     if not found:
         return None
