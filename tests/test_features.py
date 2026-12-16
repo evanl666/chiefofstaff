@@ -966,13 +966,21 @@ def test_a_step_reads_as_what_it_is_for():
 
 async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
     """Settings → Workers said that, yolo or not, nothing is force-pushed, pushed to main or
-    posted as the owner without their OK, and a yolo worker's commands were not checked at all.
+    posted as the owner without their OK, and a yolo worker's commands were not checked at all
+    (0.1.73: ordinary GitHub work runs at once; what still needs them waits on a card).
     The floor holds either way now (policy.floor_denial), and the line says it: under Ask first
     in Settings → General, always shown (settings-v2.md §7.2); since 0.1.65 under Workers' one
     choice (Act on their own, Ask before changing things), in calmer words."""
     runtime = await harness.connect()
     worker = (await spawn(runtime, harness.router_id, "Ship"))["session_id"]
-    lines = ("git push --force origin chief/ship", "git push origin main", "gh pr comment 7 -b ok")
+    lines = (
+        "git push --force origin chief/ship",
+        "git push origin main",
+        "gh pr comment 7 -b ok",
+        "gh pr merge 7 --squash",
+    )
+    # (Dec 15: a comment as the owner waits for their OK either way; a merge of any PR is ordinary
+    # work, at once acting on its own; with Ask first it waits on its Ready to merge card.)
 
     async def allowed(command: str) -> bool:
         request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
@@ -980,9 +988,9 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
         return type(decision).__name__ == "PermissionDecisionApproveOnce"
 
     assert runtime.yolo(harness.store.session(worker)), "on by default"
-    assert [await allowed(line) for line in lines] == [False, False, False]
+    assert [await allowed(line) for line in lines] == [False, False, False, True]
     await runtime.set_session_yolo(worker, "off")
-    assert [await allowed(line) for line in lines] == [False, False, False]
+    assert [await allowed(line) for line in lines] == [False, False, False, False]
     page = (Path(__file__).parent.parent / "src/chiefofstaff/static/index.html").read_text()
     found = re.search(
         r'name="workers_act" type="radio" value="ask".*?id="workers-floor">(.*?)</small>',
@@ -990,6 +998,7 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
         re.DOTALL,
     )
     assert found and found.group(1) == (
-        "Either way, workers never post, review or merge on GitHub as you, push to main, or "
-        "force-push someone else's branch."
+        "Either way, ordinary GitHub work runs at once, merging PRs too; approving a PR, a "
+        "comment or reply as you, pushing to main, force-pushing someone else's branch, deleting, "
+        "going public and security settings wait for your OK on a card."
     ), found and found.group(1)

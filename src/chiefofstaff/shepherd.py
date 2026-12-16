@@ -62,6 +62,7 @@ from .control import (
     QUEUED,
     RUNNING,
     STEPPING,
+    TODAYS_ATTEMPTS,
     Control,
     today,
 )
@@ -998,6 +999,20 @@ class Shepherd(Keeping, Steps):
             self.runtime.task_actions.publish(task)
         return self.control.claim(target)
 
+    def read_now(self, target: str, eligible: bool = False):
+        """Read a kept PR at once, not at the next round (CI on it ended, its worker merged,
+        closed or reopened it): its row says how it stands now. Read again at the next round
+        should this read fail. `eligible`: its worker made it ready or reopened it, so one not
+        kept for being a draft or closed is looked at again at the next round, not a day later."""
+        if not self.active():
+            return
+        claim = self.control.claim(target)
+        if claim and claim["state"] not in {CLAIM_ENDED, HANDING}:
+            self.read_at[target] = 0
+            self.runtime.background(self.read(target))
+        elif not claim and eligible:
+            self.store.delete(f"noteligible:{target}")
+
     def learn_flaky(self, target: str, details: dict):
         """A check that failed at a head (an attempt or a rerun was made for it, with the
         failure's fingerprint) and passes now at that same head is known flaky in its
@@ -1049,6 +1064,11 @@ class Shepherd(Keeping, Steps):
         self.drop_step_logs(claim["target"])
         for prefix in TARGET_KEYS:
             self.store.delete(f"{prefix}:{claim['target']}")
+        keeping = self.runtime.tasks.find(claim["holder"] or claim["origin_task"] or "")
+        if how == "merged" and keeping:
+            # Its task's result says so, as the PR's news of its merge has it say: that news may
+            # never come (owner report 0.1.72: none came of a PR its worker merged itself).
+            self.runtime.task_actions.note_merged(keeping, claim["target"].removeprefix("github:"))
         self.over_lately(claim)
 
     def drop_step_logs(self, target: str):
@@ -1176,6 +1196,11 @@ class Shepherd(Keeping, Steps):
         if any(key.startswith(("github:head:", "github:state:")) for key in keys):
             self.read_at[thread] = 0  # Read at the next round: who moved the head.
         ci = [key for key in keys if re.search(r"^github:ci:.*:failed-", key)]
+        if not ci and any(key.startswith("github:ci:") for key in keys):
+            # CI ended on it with no failure (passed, maybe when run again on the same commit):
+            # read now, so its row no longer says what an attempt at a failure met (owner report
+            # 0.1.72).
+            self.read_now(thread)
         reviews = [
             key for key in keys if key.startswith(("github:review:", "github:reviewcomment:"))
         ]
@@ -1277,14 +1302,21 @@ class Shepherd(Keeping, Steps):
             said = [ask["last"] for ask in asks]
         if why := self.control.cap_reached(target, kind, print_, head, threads_asked,
                                            clicked=clicked, said=said):  # fmt: skip
+            if why == TODAYS_ATTEMPTS and self.loop_stop(target, kind, print_, signal):
+                # Held for today, it would stop once it may try: stopped now, so that its row
+                # never says it tries again tomorrow when it won't.
+                return None
             logger.info("No attempt on %s (%s): %s.", target, kind, why)
-            self.store.set(f"capped:{target}", json.dumps({"kind": kind, "why": why, "head": head}))
+            # Kept with the day and what it was for: its row says it, while that holds.
+            held = {"kind": kind, "why": why, "day": today(), **signal_kept(signal)}
+            self.store.set(f"capped:{target}", json.dumps(held))
             self.runtime.task_actions.publish(task)
             return None
-        if self.loop_stop(target, kind, print_):
+        if self.loop_stop(target, kind, print_, signal):
             return None
         if open_step and open_step["state"] in {QUEUED, PREPARED}:
             self.stale_plans(target, "A newer signal came.")
+        self.store.delete(f"capped:{target}")  # An attempt for it: none is held now.
         return self.control.add_step(
             target, kind, level, session_id=task["session_id"], task_id=task["id"],
             holder=claim["holder"], generation=claim["generation"],
@@ -1307,7 +1339,7 @@ class Shepherd(Keeping, Steps):
                 return f"{name} is known to fail this way and pass when run again"
         return ""
 
-    def loop_stop(self, target: str, kind: str, print_: str) -> bool:
+    def loop_stop(self, target: str, kind: str, print_: str, signal: dict) -> bool:
         """The shepherd stops and hands the PR to the owner: a failure back after its own fix,
         or two attempts in a row with no progress."""
         tried = [
@@ -1318,19 +1350,22 @@ class Shepherd(Keeping, Steps):
         if print_ and any(
             step["fingerprint"] == print_ and step["state"] == "published" for step in tried
         ):
-            self.loop_stopped(target, kind, "the same failure came back after its fix")
+            self.loop_stopped(target, kind, "the same failure came back after its fix", signal)
             return True
         last = tried[-2:]
         if len(last) == 2 and all(
             step["state"] in {"nothing", "failed", "diagnosis"} and step["level"] == "prepare"
             for step in last
         ):
-            self.loop_stopped(target, kind, "two attempts in a row made no progress")
+            self.loop_stopped(target, kind, "two attempts in a row made no progress", signal)
             return True
         return False
 
-    def loop_stopped(self, target: str, kind: str, why: str):
-        self.store.set(f"stopped:{target}", json.dumps({"kind": kind, "why": why, "at": now()}))
+    def loop_stopped(self, target: str, kind: str, why: str, signal: dict):
+        # With what it stopped for (its commit, its checks or threads): its row says it stopped
+        # only while that holds (keeping.still_current).
+        stopped = {"kind": kind, "why": why, "at": now(), **signal_kept(signal)}
+        self.store.set(f"stopped:{target}", json.dumps(stopped))
 
     def rerun_plan(self, claim: dict, task: dict, signal: dict, details: dict, runs: list[dict],
                    why: str, print_: str) -> dict | None:  # fmt: skip
@@ -1359,6 +1394,7 @@ class Shepherd(Keeping, Steps):
         }
         if not plan["runs"]:
             return None
+        self.store.delete(f"capped:{target}")
         step = self.control.add_step(
             target, "fix-ci", "prepare", state=PREPARED, session_id=task["session_id"],
             task_id=task["id"], holder=claim["holder"], generation=claim["generation"],
@@ -1370,6 +1406,18 @@ class Shepherd(Keeping, Steps):
 
             self.runtime.background(on_its_own(self, step["id"]))  # Run again, by itself.
         return step
+
+
+def signal_kept(signal: dict) -> dict:
+    """What a signal was, kept with what was decided of it (a stop, a hold): its commit, and its
+    checks or the threads it asks of (not its news, nor what was said there)."""
+    return {
+        "head": signal.get("head") or "",
+        "signal": {
+            "checks": signal.get("checks") or [],
+            "threads": [{"thread": ask["thread"]} for ask in signal.get("threads") or []],
+        },
+    }
 
 
 def _hours_ago(hours: float) -> str:

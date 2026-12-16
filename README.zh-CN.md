@@ -55,7 +55,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 3. **每件事跟到底。** 帮你推着 PR 往前走：CI 挂了或有人留了 review 意见，同一个 worker 准备好修复或回复，等你点头。它跟着的讨论和 PR 有新动静直接交给对应的 worker，长时间的任务会定时回来看，Watchdog 会推一把卡住的工作。
 4. **在哪都能找到它。** 在 Slack 消息上点 🤖，这个讨论串就成了你和它的对话：它先说一声在办，用带编号的选项问你，最后把结果贴在那里。只认你自己的表情和回复。在任何 app 里按快捷键就能发任务；你不在电脑前时，需要你的事会送到你那里（比如 Slack 私信）。
 5. **只有决定来找你。** 一个问题，一张卡片，答一次，问过的 agent 都收到。每个结果都附带证据，而不是自述：它跑了哪些命令、退出码、diff。要走开一会儿？打开 *Autopilot*：它只根据你已经说过的话作答，并且要自己离线重跑一遍检查，才验收结果。
-6. **没有你点头，从不代表你。** Slack 回复和 PR review 用你的口吻起草，你说发才发。底线写在代码里，不靠嘱咐：在任何 agent 上，任何 worker 都不能以你的身份在 GitHub 上评论、review、合并或关闭，不能推到 `main`，也不能强推或删除别人的分支。
+6. **需要你的，只等你点一下。** 日常的 GitHub 工作（PR、issue、私有仓库）worker 以你的身份直接做；批准 PR、合并不是它开的 PR、推到 `main`、强推或删除别人的东西、公开发布和安全设置，会在卡片上等你点 *Allow once*（或在那个 worker 的对话里回一句“可以”）。它起草的 Slack 回复和 PR review，你说发才发。底线写在代码里，不靠嘱咐，在每个 agent 上都一样；你的凭据从不外泄。
 7. **离线分享报告。** 先确认哪些私密内容要移除，再复制自包含链接或下载 HTML 文件。无需账号，不上传；收到副本的人可以一直保留它。
 8. **基本面。** Copilot CLI、Codex CLI、Claude Code 按任务混着用，用你已有的订阅；某个 agent 用到上限时，新任务在下一个上开始。能接着做你在终端里开的 session。跑在你自己的电脑上，开源（MIT）。
 
@@ -92,10 +92,9 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 | 自己就会做 | 需要你点头 | 绝不：任何模式下，任何 worker 都不能 |
 | --- | --- | --- |
-| 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发 Slack 回复、发 PR review | 以你的身份评论、review、合并或关闭 PR，改 issue，或通过 `gh` 写任何东西 |
-| 跑测试和构建；推送自己的 `chief/…` 分支、开 PR | 合并 PR（在卡片上点一下） | 推到 `main` 或 `master` |
-| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具 | 启用它学到的检查或个人简介，或你说过不到三次的习惯 | 强推或删除不属于它的分支 |
-| 不确定就问你，不瞎猜 | 选 *Ask before changing things* 后：写到自己文件夹之外、`sudo`、任何强推 | 拿到你的 Slack token（任何 agent 都拿不到） |
+| 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发它起草的 Slack 回复、PR review | 打印或交出你的 GitHub 凭据（`gh auth token`、git 的 credential helper） |
+| 跑测试和构建；推送自己的 `chief/…` 分支；开 PR、改 PR、评论、关闭 PR 和 issue；建私有仓库（包括它的 `main`）；任务需要时合并它自己开的 PR（仍由你的分支保护规则把关） | 批准 PR、合并不是它开的 PR 或用 `--admin`、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、改安全设置：在卡片上点一次 *Allow once*，或在它的对话里回一句“可以” | 拿到你的 Slack token（任何 agent 都拿不到） |
+| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选 *Ask before changing things* 后，更多事要等你（任何强推、`sudo`、GitHub 写操作）；写到自己文件夹之外会被拒绝 | 运行底线读不懂的命令行（它会改写成清楚的命令） |
 
 除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 选 *Ask before changing things*，或打开系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
 
@@ -146,7 +145,7 @@ uv tool install chiefofstaff && chiefofstaff
 
 **要花钱吗？** 它本身不收费。每个 agent 的用量算在你在那边的订阅里：Home 上显示每个任务用了多少 Copilot credits，Usage 里有每个 agent 的用量。
 
-**它会以我的名义发消息或合并吗？** 只在你同意时。回复、review 和合并都要你在卡片上点头才会发生；任何 worker 自己都做不了，在哪个 agent 上都一样，Autopilot 也从不以你的名义发任何东西。有一种同意是用手势给的：在 Slack 消息上点 🤖，就是让它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
+**它会以我的名义发消息或合并吗？** 日常的 GitHub 工作会：worker 以你的身份评论、开关 PR 和 issue，并按你的分支保护规则合并它自己开的 PR（需要你批准的，等你批准后才会合并）。批准 PR、合并不是它开的 PR、删除、公开发布或推到 `main`，要等你在卡片上点 *Allow once*，或在它的对话里回一句“可以”。它起草的回复和 review 要你在卡片上点头才会发出，Autopilot 也从不以你的名义发任何东西。有一种同意是用手势给的：在 Slack 消息上点 🤖，就是让它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
 
 **三个 agent 都要装吗？** 不用，任意一个就够。更多的可以在 Settings → Agents & models 里加，单个任务用 `@codex` 或 `@claude` 指定。
 

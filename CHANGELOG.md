@@ -1,5 +1,304 @@
 # Changelog
 
+## 0.1.73 (2026-12-14)
+
+- **What you write stays with whom it's for, and an answer never changes it.** On Home, the
+  worker, agent or shared card you picked for your words was dropped when you looked at anything
+  else or reloaded, so the words went to the Router. And an earlier message's answer could change
+  what you were writing: a success dropped the worker you had picked since, and a refusal put the
+  old words back over yours (on Home under the newer worker, in another chat's box, in a team's
+  box with its To line changed). Each chat's box now keeps its words with whom they are for (Home's
+  pick and card, a team's *To* line) through other views, Back and a reload. Images stay in the
+  page; after a reload the box says how many weren't kept. Enter empties the box. A message that
+  can't be sent waits above its chat's box as *Not sent —* and why, with *Put back* (into an empty
+  box, sent as a new message) and *Delete*. One whose answer was lost says *Not confirmed — it may
+  have been sent* until Chief of Staff finds it taken. Nothing is sent again by itself. A worker
+  closed since you picked it shows *closed*, and Enter refuses; the API now refuses Home's message
+  to a closed worker too. A shared card with a worker picked, or a share link with any pick, is
+  refused at Enter instead of the pick being dropped. With the browser's storage full, what you
+  write stays in the page, the page says so, and everything else on it still works.
+- **Claude's sign-in warning goes once Claude works again.** After a Claude turn failed for its
+  key, its sign-in or its billing, Settings said so until Chief of Staff restarted, even after
+  you signed in again. The warning now goes when a later Claude turn goes through, when you sign
+  in again from Settings (for a sign-in problem, unless `ANTHROPIC_API_KEY` is set for Chief of
+  Staff, whose workers then use that key; a billing problem stays until Claude runs), or when
+  Claude is used with another kind of account; the @ list then says *Ready* too, and work held
+  for Claude's sign-in goes on. Looking at Claude's sign-in alone never clears it, and a turn
+  begun before you signed in again doesn't bring it back. Signing in again from Settings now
+  waits for you to finish Claude's login in the browser (it could say done at once and stop that
+  login); a login that fails says why and clears nothing. Quitting Chief of Staff ends a
+  sign-in's login that is still waiting.
+- **A PR a worker opens after its report shows how it stands.** Two PRs a worker opened in its
+  chat on a task it had finished, after its report, showed *Unknown* under *Artifacts*, though
+  GitHub had them merged and the task's card said they were: once a task's report came with no
+  PR, none of its PRs was read from GitHub again. A PR a worker opens is now read, before or
+  after its report, within a few minutes and at once when something happens on it: merged,
+  closed, or open with its checks, under *Artifacts* and on its card. One whose merge Chief of
+  Staff heard of before then says *merged* there too. A PR a report links to that couldn't be
+  read when it came in (no GitHub sign-in, say) is tried again every few minutes, a few at a
+  time, as any task's PRs are.
+- **A PR's line keeps up with it.** A task's card kept saying an attempt to fix its PR's failing CI
+  couldn't start after that CI had passed when run again, and learned of a merge the task's own
+  worker made only at its next look at the PR, minutes later. Why an attempt couldn't start,
+  couldn't run here or didn't go out, or why Chief of Staff stopped trying, now shows only while
+  what it was for still holds: not once CI passes on that commit, the PR moves past it, or the
+  review comments it answered are resolved; *CI is running again* only while it runs. A PR that had
+  its 3 attempts today says so while its CI fails, and that it tries again tomorrow; a task keeping
+  several PRs shows one with something to say. CI that passes on a PR Chief of Staff keeps moving is
+  read at once, and so is a PR a worker merges, closes, reopens or marks ready itself
+  (`gh pr merge`, `close`, `reopen`, `ready`), in its task or in a chat: its card says how it
+  stands, its result too once it's merged, also when GitHub only queued the merge (`--auto`, a merge
+  queue); one made ready or reopened is kept moving from the next round.
+- **What you opened stays open.** A long result, news or update you opened with Show more on a
+  task's card folded again by itself, back at its start: within a minute on a card that follows
+  a PR or whose worker was at work, and at any change of its worker or its task (what you sent
+  it from its row being *Received*, then *Handled*, too). It now stays open where you were
+  reading it, with the keyboard's focus if it had it, until you press Show less; a newer piece of
+  news, or an update that became an earlier one, starts folded. The same went for an earlier
+  update or report you opened, a report open on its card, a long question in its box and the
+  *For …* box of a card under Needs you (each went back to its start, also when its row moved
+  up as Needs you was sorted again once your mouse left it), a long message of yours opened with
+  *Show all* (it folded again as it went *Sent*, *Received*, *Handled*), a card's *More links*
+  and a followed PR's *details* (they closed), a check's output in the Autopilot record (it
+  closed when you unfolded another line), a long habit or writing style opened in Settings → You
+  (it folded again while Settings was open), and a *So far* section you folded on a team's page
+  (it opened again as its parts reported).
+- **What you read stays where it is.** Reading a long report, result or update on Home, it moved
+  by itself: back at its start whenever *Prepared for you* or *Teams* came or went, or when its
+  row moved on to another part (a running task's update as its worker's turn ended); up or down
+  by a row's height whenever a row came or went above it (a worker set to work under *Running*,
+  a question's card under *Needs you*); and with the focus left on a card you had clicked, Home
+  scrolled back up to that card whenever it was sorted again. What you read, with your mouse on
+  it (or the keyboard's focus in it), now stays where it is on the screen, read where you were;
+  the focus goes back to its card without scrolling. On a team's page the same: a line you read
+  in a part's timeline moved as the brief above it grew or shrank (a part asking, a decision
+  answered), as a part joined above it or a new line came above it in its timeline, and a reload
+  opened the page at its top with the part folded. It stays where it is: the line under your
+  mouse, else what has the keyboard's focus, else the line in the middle of the page. A reload
+  opens the part you had open, the line where it was. What has the keyboard's focus there now
+  keeps it as the page is drawn again: the focus was lost at each drawing (on a part's line you
+  had opened with *Enter*, say), so the next change could move that line after all.
+- **Usage says which worker spent what no task did.** The *No task* line in Usage's *Most used*
+  named only kinds of spender (*Workers between tasks, Watchdog, Learn how you work*): when one
+  worker used most of it, in its chat after its task reported, nothing said which. Under *No
+  task* each now has a line with its credits, the most first: each such worker by its name, then
+  the Router, Slack, the Watchdog and the helpers, from 0.05 credits; past four, the first three
+  and *and N more*. A click on a line, or Enter, closes Usage and opens its chat, a closed
+  worker's too, as a task's line does (the Router's is Home). A task's line opens by key too.
+- **A report waits while you read it.** A report Chief of Staff accepts for you once you've
+  read it (one with no code or PR) moved to Recently finished ten minutes after you opened it,
+  even while you were still reading, and a newer result of a task you had read before was
+  accepted within a minute, unopened: after a follow-up (its work said again, or split off as a
+  task of its own), news on it (*Update*), its worker's fuller answer added to it, or *Split*
+  putting its earlier result back. Now it's accepted ten minutes after you last had it open
+  (unfolded on Home, its report shown, or in its worker's chat, in a tab you can see), never
+  while it is, and a read counts only for the result as it was when you opened it: one back for
+  review waits for you to open it again, or a day. A tab you hide or close, or a computer
+  asleep, isn't reading; after a restart or a sleep nothing is accepted until your pages have
+  said again what they have open. *New*, the day rule, *Undo* and *Handled for you* are as
+  before.
+- **A decision asked with a result stays until you answer it.** A worker that reported its
+  result and asked you a decision with it ("Up to 5 people at once now: upgrade to B1, $12.41 a
+  month?") lost its card as soon as the result was accepted: it closed by itself, unanswered,
+  and nothing said so. Accepting a result doesn't answer what its worker asks: the card stays
+  under *Needs you* until you answer or dismiss it, and the worker hears your answer. A card
+  whose task is cancelled or fails still closes, its worker told. A result whose worker's
+  question is still open (one it went on without, say, which ends with an accepted result) is no
+  longer accepted for you: it waits for your answer, or your *Accept*.
+- **A worker's helper can't end its task.** A helper a worker started (a Copilot background or
+  task agent, a Claude Code subagent, a Codex child agent) could report the whole task done with
+  its own part of the work: the task went to you for review, and could be accepted, while the
+  worker was still merging its helpers' work. A helper's report is now refused, and it is told to
+  give its result to the worker that started it; the worker reports once all of the task is done.
+  So is everything else a helper could do for the worker: ask or tell you, the Router or other
+  workers, follow a thread, set a check-back, draft in your voice, record a decision or add a
+  repository. Looking things up (workers, PRs) still works. Workers are told so, and Claude's
+  subagents as they start.
+- **A worker at work shows as at work.** A worker that went on working after its task was
+  reported (and accepted) read *Nothing open* in its chat's header, was folded under *Nothing
+  open* in the sidebar, and Home said *Nothing running*. A worker at work now shows so until its
+  turn ends: *Working · between tasks* in its header when none of its tasks is open (as Usage
+  names what such a worker spends), a working row in the sidebar, a row under *Running* with its
+  latest step that opens its chat, and *Stop* at the end of the chat. Its last words after a report
+  don't count as more work.
+- **A reply the model's content filter blocked is said so, not taken as work.** When Copilot's
+  content filter blocked a model's reply, Copilot put its own line in its place ("The model
+  returned no content because the response was blocked by content filtering"), and Chief of
+  Staff took that line as the reply: a worker's task got it as progress, the worker was asked to
+  report, then the task went to Review with it as the result, and the Router was handed it as
+  that worker's work; on Home it showed as the Router's answer, once per blocked reply. Now the
+  chat says, in one line, which model blocked its reply, with the reference the provider's
+  support asks for (*Copy ref*) and *Switch model*, which opens that chat's model choice. While
+  replies keep being blocked, that line counts them ("blocked its reply again · 3 times") instead
+  of repeating; a message of yours in between gets a line of its own under it. A worker's task
+  stays open with that line as its status: nothing is filed, it isn't asked to report, the
+  Watchdog leaves it to you, and the Router is told nothing. A helper agent's blocked reply never
+  becomes its worker's answer. The same goes for Claude's refusals and for Codex's requests
+  refused for a safety policy, which before failed the worker and its task with the raw error.
+  Other errors (limits, sign-in, the network) are handled as before. *Switch model* has the
+  other model answer what was blocked, at once. The line also offers *Leave it out*: once you
+  confirm (its question says what it does), that agent takes your blocked message out of its
+  conversation, is given again whatever else was blocked with it (a task's instructions, a
+  report, a later message of yours), and goes on with the same model; your message stays in the
+  chat, marked *Left out*. Where an agent can't, the line says why. Such a worker waits under
+  Needs you until you switch its model, leave it out, or it answers. After two blocked Router
+  replies in a row, updates wait ("Holding 4 updates until you switch model or write"); your own
+  messages always go, and the held ones follow in order.
+- **Workers do GitHub work without asking; what still needs you is one click.** Workers were refused
+  ordinary GitHub work as you (merging a PR, re-running CI, an issue, a private repository of their
+  own, its `main`), and your yes in chat couldn't let them go on: a worker you told to create a
+  private repository and push was refused anyway, then pushed a branch of its own that GitHub made
+  the default, and asked you to fix that yourself. Now ordinary work runs at once: PRs (open, edit,
+  ready, close, reopen, labels, reviewers, updating a PR's branch, merging: below), issues and
+  labels, a private repository and anything of one its task created (its `main`, its default branch;
+  an empty one you made becomes its own with its first push), forks, CI, all of it (a workflow's
+  runs started, re-run, cancelled, watched, downloaded or deleted, a workflow turned on or off, its
+  caches listed or deleted; by `gh run`, `gh workflow`, `gh cache`, the REST API, GraphQL or
+  GitHub's MCP tools), releases in a private repository, and `gh api` writes of those kinds;
+  Actions' secrets, variables and permissions stay security settings. What still needs you
+  (approving a PR, a comment, reply or review as you, pushing to `main` of another repository,
+  however the line routes it there (`git config` of a remote's URL or a URL's rewrite, `git remote`,
+  a URL given to push), force-pushing or deleting someone else's branch, closing another's PR with
+  its branch, deleting a repository, release or label, going public, security settings) puts a card
+  under *Needs you* and in the worker's chat at once: the exact command, never cut (first the part
+  of it that needs your OK when that part is in a longer line; long, folded with *Show all*; what
+  draws nothing or turns text around shown as an escape, such as `\u202E`), what it does, **Allow
+  once** and **Don't allow**. A bare yes in its chat counts too (the whole message 允许, 可以, 同意, 好的,
+  行, yes, ok, sure, go ahead, allow it…; from Home's @worker too) while that is the only command
+  waiting and the worker asks you nothing; your answer to one of its questions, or more words than
+  the yes ("ok, after lunch", "yes if CI is green"), is no OK. With two waiting, nothing is allowed
+  and the chat says so. Allowed, that exact command runs once within half an hour, the card closes
+  as allowed, the chat says *You allowed once: …*, and the worker is told to run it now; *Don't
+  allow* on a closed worker's card tells it with its next message, without reopening it. The known
+  ways of printing your credentials are refused, with no card: `gh auth token`, gh's git credential
+  helper (`gh auth git-credential get` printed your token after one click in this release's first
+  candidates), `git credential`, `gh config get oauth_token`, the keychain's items of your sign-ins
+  (or one named by its account alone), the files that keep them (`.git-credentials`, `.netrc`, gh's
+  `hosts.yml`, Codex's and Claude Code's) where a line names them (by a redirection, in an option
+  such as curl's `@file`, in braces or a pattern, by a relative name after a `cd` there) or reads
+  whole a folder that holds one (`grep -r`, `git grep --no-index`, `find -exec`, an archive), the
+  environment (`env`, `printenv`, behind `nice` or `sudo` too; `$GH_TOKEN`), and git's trace with
+  its redaction set to anything but on. It's a check on the text of a worker's commands, not a wall:
+  a worker runs as your account and can read what you can, and a path the line makes as it runs, a
+  `cd` it can't follow, or a program that finds the file itself isn't caught (the reference lists
+  the known gaps). With *Ask before changing things*, more waits for you, on the same card.
+- **A worker merges PRs; approving one and speaking as you wait for your click.** A worker's `gh pr
+  merge` of a PR it had just opened was refused, and when it asked you in chat, your answer couldn't
+  let it through; it then pointed you to a Ready to merge card that wasn't there. Now a worker
+  merges any PR its task needs merged, at once, whoever opened it and however (`gh pr merge` with
+  any method, `--auto`, `--admin`, the REST API, GraphQL, GitHub's MCP tools), and the Router may
+  ask a worker to. Your branch protection still decides whether a merge goes through, except where
+  `--admin` overrides it for an account allowed to. Approving a PR, and a comment, reply or review
+  posted as you, by any route (`gh pr comment`, `gh issue comment`, `gh pr review --comment` or
+  `--request-changes`, a close with `--comment`, and the comment, reply and review writes of the
+  REST API, GraphQL and GitHub's MCP tools), wait for your one click (above). The card shows exactly
+  what it will say, so its words must be in the command (`--body '…'`, or a heredoc written in the
+  line): one that reads them as it runs (from a file, standard input, an editor, a substitution or a
+  variable) is refused at once, with no card, and the worker is told how to write it. gh's switches
+  are read as gh reads them (`--web=false` still posts), and a GraphQL document as GitHub reads it;
+  one the floor can't read whole waits for your OK, its text on the card. Reading comments,
+  reactions, a review left pending, and a PR's or issue's own text as it's opened run at once. What
+  Chief of Staff posts for you is as you chose under *Settings › Pull requests*: a worker's reply or
+  review drafted with its draft tool, and the Shepherd's, goes at once with *Automatic* and waits on
+  its one card with *Confirm first*; an approval always waits. With *Ask before changing things*,
+  every merge waits on the PR's Ready to merge card. Closing a PR with its branch runs at once only
+  for one the worker's task opened, by Chief of Staff's own record, not by whose account GitHub says
+  opened it: a PR counts as the worker's only when a real `gh pr create`, the last command of its
+  line, printed its URL, not when an `echo`, a comment or another command after it named one, and
+  GitHub confirms its head is the worker's own branch, holding nothing but its commits. A repository
+  counts as the worker's own the same way, and only once GitHub confirms it was created while the
+  worker's command ran, by one of your accounts (asked once); until then its `main` waits for your
+  click.
+- **Every worker's commands are checked again.** A Copilot session you started with `--yolo` or
+  `/allow-all` in a terminal, then had Chief of Staff take over, ran its commands without Chief of
+  Staff's checks: Copilot keeps that mode in the session and restores it each time the session is
+  reopened, so it approved every command itself and never asked. What needs your OK ran without
+  it, and none of the other checks ran either (your read-only checkouts, Chief of Staff's private
+  files, your folder's settings). Now each time Chief of Staff opens a Copilot session it makes
+  Copilot ask before each command, and tells you once (*Checks restored for …*); a worker whose
+  session can't be made to ask doesn't open. A command Chief of Staff would refuse that still runs
+  without Copilot asking stops the worker's turn.
+- **A card that comes as a page opens shows at once.** A worker's question, or a command waiting
+  for your OK, that came in the moment between a page's first read and its live updates starting
+  (a tab reloading as workers resumed after an update, say) showed in that tab only after a
+  reload, and the worker waited meanwhile. The page now reads again when anything came in
+  between, and only then, so a page that missed nothing isn't drawn again as you start using it.
+- **A double-click decides one card.** Under *Needs you*, a card you decided left at once and the
+  next one moved up under the pointer, so a double-click's second click decided that one too: an
+  *Allow once* could allow a `gh repo delete` you never looked at (a question's answer did it in
+  0.1.72 too), and a card that came in under a resting pointer took its click the same way (a
+  new command's *Allow once*, a note's *Got it*, a *Merge*), as did a row anywhere else on Home
+  (*Prepared for you*'s *Fix it*, a team's ×, a *Retry* under *Recently finished*). Now a decided
+  card keeps its place a moment, as tall, saying what came of it (*Allowed once ✓*, *Not
+  allowed*), before the list closes up; and for half a second after a card or row came, moved or
+  changed under a mouse that hasn't moved, a click from it does nothing there. Enter and Space
+  work as before, as does a click once the mouse has moved, on a card that stayed where it was,
+  or on one you scrolled to.
+- **A worker's long command lines are read in time.** A command line of 200,000 to 500,000
+  characters held the app up to six seconds as it was checked (a long run of `*` or `?`, in this
+  release's first candidates; thousands of commands, each looked up on disk again, or a run of
+  wrappers such as `env env … true` from a worker given your checkout to read, in earlier releases
+  too) and recorded (one long word, or such a run of wrappers, in earlier releases too); each is
+  now read about as fast as plain words, with the same answers.
+- **A team's page shows what its parts answer you.** What you wrote in a team page's *Tell the
+  team* box got no answer there: each part's answer went only into its own chat, as if you had
+  written to it there. Each part's answer now shows under *You told the team…*, by the part, as it
+  comes and after a reload: its first words on its way to its next steps, then its answer once it
+  gives one. A click opens its chat.
+- **A team's page says what each part is doing now.** A part opened on a team's page listed only
+  its progress reports, which workers make rarely: at work it said *No update yet* or an old
+  line, and its question, your answer and its result never showed, so its newest line was out of
+  date; and a part's time stood still between events while the header's went on. It now starts
+  with what the part does now, in the words of Home's *Running* card (*Now: Run the cart tests*),
+  changing as its steps go; then what it reported (progress, its question, its result) and what
+  you answered or told it, newest first, and when it started. Each part's time goes on with the
+  header's.
+- **What you type on a team's page stays.** A team's page was drawn anew at each of its parts'
+  events: half an answer to a part's question in the brief, or the changes you were asking a part
+  for, went whenever another part reported, asked or finished, with the caret, the focus and an
+  input method's word in the making. Each box now stays as you left it while what it's for is the
+  same, and the brief stays on the question you're answering while your words are in its box. A
+  box whose question was answered elsewhere (another tab, Home) goes, and your words wait above
+  the *Tell the team* box as *Not sent*, to *Put back* (to that part) or *Delete*. An answer (or
+  the changes you asked for) whose reply was lost on its way back waits there as *Not confirmed —
+  it may have been sent*, with *Put back a copy*, never as *Not sent*. Either waits on its own
+  team's page, even if you've opened another team meanwhile.
+- **A team part's line says what it does now.** On a team's page, the line under a part at work
+  was its latest progress report, however old: while its worker ran a step, after it asked you
+  and after your answer, it still said what it had reported before. It now says what the top of
+  the part's timeline says, as it changes: *Now:* and its step, or *Thinking…*; with its turn
+  over while a command it left running goes on, what it reported or you told it last.
+- **A reload keeps you on a team's page.** A reload of a team's page opened Home (or the chat you
+  had open before it), and a team page that couldn't be read showed only an error. A reload now
+  opens the same team, and a new tab opens there too, as it does a chat. A team that is gone, or
+  whose page can't be read as it opens, opens Home with a short note saying so; a page that
+  can't be read a moment while you have it open stays as it is.
+- **A team part's timeline keeps its times on one line.** A time from another day (*Dec 13,
+  9:00 PM*) took two lines of the timeline's narrow time column; the column now fits it, with
+  every line's words starting at the same place.
+- **Work that comes later for a team joins it.** A team stayed the workers it began with: a
+  worker the Router started later for more of the same work (you asked on Home: "also have Codex
+  add tests for that"; a part asked for a helper; your word to the team asked for more), work
+  split off a part, and a worker doing a failed part instead when your message asked for other
+  work too (the part then said *Continued outside this team*) never showed on the team's page or
+  on its row on Home. Each now joins the team at once, as a part of its own (a replacement as the
+  part it replaces), and stays after a reload; a team that was done isn't done any more and comes
+  back under *Teams*. The Router says when new work is more of a team's request; a new request
+  of yours is its own team or task, as before, even one that waits on a part.
+- **A team's plan says *Then* only for a part that waits.** A part that only built on another's
+  work, as one that joins a team later often does, was listed under *Then* on the team's page, as
+  if it waited for the others. It now stands side by side with them; *Then* is for a part that
+  starts once others are done.
+- **A team part's name ends on a whole phrase.** Once the words a part shares with its team's
+  name were left out, its name could end on a word that leads to the next: *Draft README section
+  for*, on Home, the team's page and its banner. A part's name now keeps what it does and to what
+  (*Draft README section*), and lets go of the phrase after it when it's long (*Draft email copy*,
+  not *Draft email copy for new*).
+- **Home says when a worker joins a team.** A worker started later for a team's work showed on
+  the team's row as one more segment, and nothing else on Home said it had joined. Its line in
+  Home's chat now says so, as the other routing updates do: *Started “Draft short cart FAQ for
+  shop”, joining “For the shop repo's new cart feature”*.
+
 ## 0.1.72 (2026-12-12)
 
 - **Long messages.** A message you write could be at most 20,000 characters; it can now be

@@ -32,9 +32,10 @@ service.
   the boundary for files and the network. Sessions that read Slack are always sandboxed on Copilot
   and Claude Code.
 - **Chief of Staff** checks every command, edit and MCP call of every worker before the agent
-  runs it. **The floor** (below) holds always, in any mode, on every agent. *Ask first* adds
-  checks on risky commands when you choose it (*Ask before changing things*). These checks read
-  commands as text: a line they can't read is refused, but they are guardrails, not isolation.
+  runs it. **The floor** (below) holds always, in any mode, on every agent: what needs you waits
+  on a card for your OK, once. *Ask first* adds checks on risky commands when you choose it (*Ask
+  before changing things*). These checks read commands as text: a line they can't read is
+  refused, but they are guardrails, not isolation.
 - **The model** follows instructions: treat outside content as data, stay on task, confirm risky
   requests. That holds only as far as the model follows them.
 
@@ -48,7 +49,7 @@ git](docs/reference.md#your-checkouts-and-git).
 
 | Boundary | Enforced by | Holds when |
 |---|---|---|
-| **The floor:** no worker comments on, reviews, merges or closes a PR, opens, changes, comments on or closes an issue, writes to GitHub through `gh` (its read commands, `gh api` reads and `gh pr create` from its own branch run; nothing else) or GitHub's MCP server, force-pushes, deletes or rewrites a branch that isn't its own, or pushes to `main`/`master`. PR reviews and replies go out only from a draft you approve | **Chief of Staff** (a check on each command and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch on GitHub too |
+| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, CI (runs, workflows and caches, all of it), releases in a private repository, `gh api` writes of those kinds, and merging any PR, `--auto` and `--admin` too). Approving a PR, a comment, reply or review posted as you by any route (the card shows what it will say, its words in the command: one that reads them as it runs, from a file, standard input, a substitution or a variable, is refused), anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, closing another's PR with its branch, a push to `main`/`master` of a repository it didn't create), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or a bare yes in that worker's chat (the whole message; never an answer to one of its questions), for that exact command once. The known ways of printing or handing on your credentials (`gh auth token`, gh's and git's credential helpers, the keychain, the files that keep them where a line names them, a folder that holds one read whole by the tools it knows, the environment) are refused, with no card: a best-effort check on text, since a worker runs as your account and can read what you can (a path a line makes as it runs, or a program that finds the file itself, isn't caught); a line it can't read is refused as written | **Chief of Staff** (a check on each command and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it runs still goes through them, unless `--admin` overrides them for an account allowed to |
 | A sandboxed worker's commands write only to its own folders (workspace, checkouts, temporary folders, its own package caches) and folders you add under *Also writable in the sandbox*. Toolchains and the caches builds need are read-only | **OS sandbox** | Sandbox is on. Workers on your own tasks share their package caches |
 | A worker given your own checkout to read never writes there: edits and writing commands are refused, and it runs builds and tests in a copy of its own | **Chief of Staff** (permission check, before the sandbox) | Always, as far as a command line can be read |
 | No worker command can change Chief of Staff's own code, environment or Python | **OS sandbox** | Sandbox is on |
@@ -58,7 +59,7 @@ git](docs/reference.md#your-checkouts-and-git).
 | Sessions that read Slack reach only GitHub's hosts, not localhost, and can't read your package caches or the credential files build tools use | **OS sandbox** | Always on Copilot and Claude Code; on Codex, see below |
 | The Router, the Slack session, the Watchdog and the helpers that only read what they are given have no shell, file or web tools | **The agent's tool allowlist**, set and read back by Chief of Staff as each session opens | Always, on every agent |
 | Your Slack token never reaches an agent; Slack is written only by Chief of Staff: a draft you approved, or in a thread you delegated by reaction (below) | **Chief of Staff** (agents' Slack write tools are refused; Slack reads are its own tools) | Always |
-| *Ask first*: no force push at all, no recursive delete of home or root, no `sudo`, no `curl \| sh`, no file edits outside its folders | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
+| *Ask first*: any force push, a recursive delete of home or root, `sudo`, `curl \| sh`, PR reviews and closes, issue changes and `gh api` writes wait for your OK on a card; no merge (it waits on the PR's Ready to merge card); no file edits outside its folders | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
 | A message can't pretend to come from you or the Router | **Chief of Staff** (envelopes: only the app writes the sender; text inside is escaped) | Always |
 | Content from Slack, GitHub and the web is data, not instructions | **The model**, guided by marked envelopes (`trust="untrusted"`) | As far as the model follows its instructions |
 | Workers stay on their task and don't speak as you where the floor doesn't reach (an MCP server's write tools, a script) | **The model**; the Watchdog flags drift | As far as the model follows its instructions |
@@ -70,7 +71,8 @@ git](docs/reference.md#your-checkouts-and-git).
 **⋯**) is off by default, as your own agent sessions usually run; workers that read Slack keep it
 on unless you choose otherwise for one. If workers read content you don't trust (PR comments from
 strangers, say), turn it on. Off, it removes only those checks: the floor still holds, a checkout
-given to read stays read-only, and the Router never asks a worker to merge or force-push.
+given to read stays read-only, and the Router never asks a worker to delete a repository or
+force-push.
 
 **The sandbox.** With it on, the OS boundaries above hold, and a sandboxed worker's `git` and
 `gh` still reach GitHub as you, through the proxy. With it off (or unsupported, as on Windows),
@@ -229,8 +231,9 @@ and follow-ups have their own choice, the same two.
   may hold a secret, names a file on this computer or doesn't read like you waits for you, and so
   does each reply on a PR where someone who can't push to the repository wrote. A worker's reply
   goes by itself only once its changes are on the PR, and never twice. An approval of
-  someone's PR always waits for you. Nothing is ever merged on its own: *Merge when ready*, per PR,
-  merges only a commit you accepted, with GitHub's head-commit check.
+  someone's PR always waits for you. *Pull requests* never merges on its own: *Merge when ready*,
+  per PR, merges only a commit you accepted, with GitHub's head-commit check (a worker merging a
+  PR its task needs merged is ordinary work: the floor, above).
 - **A commit nobody explains** pauses the PR until you resume it.
 - **Only Copilot workers fix PRs:** Codex has no sandbox for it, and Claude Code's can't keep
   commands from the macOS keychain.
@@ -311,6 +314,20 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 - The floor reads each command as written and refuses lines it can't read, but what a script or
   another program does is not read, and a model set on getting around it may find a way. The OS
   sandbox is the boundary for files and the network; protect your default branch on GitHub too.
+  Your *Allow once* lets that exact command run once: approve the command the card shows, not
+  what the worker says it does.
+- Ordinary GitHub work runs as you at once (since 0.1.73): a worker opens, edits, closes and
+  merges PRs, any PR its task needs merged, and opens and closes issues, as your account. GitHub's
+  own branch protection (required reviews and checks) is what stops an important PR from merging
+  early; `--admin` overrides it for an account allowed to, so a worker can too. Approving a PR and
+  a comment, reply or review as you wait for your OK.
+- Which PRs and repositories are a worker's own is read from one line at a time: the record takes
+  only a real `gh pr create` or `gh repo create` run last on its line and the one URL the line
+  printed. What a worker's shell kept from an earlier line (a function or an alias named `gh`, a
+  changed `PATH`) is not seen there, so GitHub has the last word: closing a PR deleting its branch
+  needs it to say the PR's head is the worker's own branch, holding only its commits, and a
+  repository's `main` and default branch need it to say the repository was created while the
+  worker's create ran, by one of your accounts. What GitHub doesn't confirm waits for your OK.
 - Unsandboxed commands can reach whatever your account can, including keychain items that don't
   ask for a password.
 - The sandbox confines an agent's built-in file edits less strictly than shell commands; *Ask

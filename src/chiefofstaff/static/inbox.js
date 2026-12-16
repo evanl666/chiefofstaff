@@ -1,7 +1,7 @@
 // Home: the conversation with the Router, and beside it what needs the owner and every task.
 
 import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
-import { $, api, checkTip, el, foldable, freshButton, keepingFocus, moreMenu, once, reconcile, submits, toast, watchPanel } from "./dom.js";
+import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, placeChildren, reconcile, settledWords, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
 import { boardOf, followingUp, workerSection } from "./board.js";
@@ -65,6 +65,8 @@ export const WORKER_STATES = [
   ["watching", "Monitoring: waiting on CI, a review, a reply, a run, a slot or its turn (Home → Monitoring)"],
   ["idle", "Nothing open: its tasks are finished"],
 ];
+// A worker at work with none of its tasks open: Running all the same (Home → Running).
+export const BETWEEN_TASKS = "Working between tasks: at work, with none of its tasks open (Home → Running)";
 const MARKED = { queued: "queued", turn: "up next", paused: "paused", overdue: "overdue", idle: "nothing to wait on", "check-back": "checks back" };
 export function workerStates() {
   const needs = needsYou();
@@ -85,11 +87,15 @@ export function workerStates() {
     else if (asking.has(session.id)) dot = "waiting";
     else if (["working", "starting", "resuming"].includes(session.status) || section === "running") dot = "working";
     else if (section === "monitoring") dot = "watching";
+    // At work with none of its tasks open (its task finished, accepted even): at work all the
+    // same, between tasks (as Usage says what such a worker spends), never "Nothing open".
+    const between = dot === "working" && session.status === "working" && !list.some((task) => OPEN.has(task.status));
     // A marker in words, not a color of its own: queued, overdue, checks back…
     const markers = [...new Set(list.map((task) => MARKED[phases.get(task.id)?.marker]).filter(Boolean))];
     // Its soonest check-back, and the worker it waits on (the sidebar says them).
     const back = list.filter((task) => phases.get(task.id)?.marker === "check-back" && task.check_back?.at).map((task) => task.check_back).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0] || null;
-    found.set(session.id, { dot, sub: dot === "watching" ? markers[0] || "" : "", text: session.elsewhere ? DOT_HELP.open : Object.fromEntries(WORKER_STATES)[dot], back, waitsOn: waits.get(session.id) || "" });
+    const text = session.elsewhere ? DOT_HELP.open : between ? BETWEEN_TASKS : Object.fromEntries(WORKER_STATES)[dot];
+    found.set(session.id, { dot, sub: dot === "watching" ? markers[0] || "" : between ? "between tasks" : "", text, between, back, waitsOn: waits.get(session.id) || "" });
   }
   return found;
 }
@@ -200,10 +206,12 @@ export function scheduleHome() {
 export function renderHome() {
   if (state.selected !== HOME || !state.snapshot) return;
   renderHeader();
-  keepingFocus(() => {
-    renderNotices();
-    renderPanel();
-  });
+  keepingPlace(() =>
+    keepingFocus(() => {
+      renderNotices();
+      renderPanel();
+    }),
+  );
   checkTip();
 }
 // On a narrow window Home shows one part at a time: the chat, Needs you or Tasks.
@@ -226,12 +234,12 @@ function openForms() {
 // it says when it holds nothing is said inside it: every part is always there, in its place.
 const EARLIER_KEYS = { "tasks-artifacts": "cos.artifactsOpen", "tasks-recent": "cos.recentOpen" };
 function fold(id, title, { help = "", empty = "" } = {}) {
-  const saved = localStorage.getItem(`cos.section.${id}`) ?? localStorage.getItem(EARLIER_KEYS[id]);
+  const saved = choiceOf(`cos.section.${id}`) ?? localStorage.getItem(EARLIER_KEYS[id]);
   // A click in its list (Show more, Accept…) redraws it at once, even with the mouse over it.
   const items = el("div", { class: "items" });
   items.addEventListener("click", () => (items.dataset.clicked = String(Date.now())), true);
   const node = el("details", { id, class: "panel-section area", open: saved !== "0" }, el("summary", { "data-tip": help || undefined }, el("h2", { class: "title", text: title }), el("span", { class: "count" })), items, el("p", { class: "empty-hint", text: empty }));
-  node.addEventListener("toggle", () => localStorage.setItem(`cos.section.${id}`, node.open ? "1" : "0"));
+  node.addEventListener("toggle", () => keepChoice(`cos.section.${id}`, node.open ? "1" : "0"));
   return node;
 }
 function section(parent, id, title, options = {}) {
@@ -284,10 +292,12 @@ function fill(node, items, editing, { count = items.length, words = undefined, h
 }
 function renderPanel() {
   const panel = $("#panel");
-  // Its tooltips are Home's own, gone as soon as anything in it changes.
+  // Its tooltips are Home's own, gone as soon as anything in it changes; a click of a mouse at
+  // rest a moment after what is under it changed lands on nothing (holdOff).
   if (!panel.dataset.watched) {
     panel.dataset.watched = "1";
     watchPanel(panel);
+    watchMouse(panel);
   }
   const editing = openForms();
   const items = needsYou();
@@ -297,6 +307,7 @@ function renderPanel() {
   if (!needs) {
     needs = fold("needs", "Needs you", { help: "What waits for you: results to accept, questions, drafts to approve, decisions, what failed or stopped", empty: "Nothing needs you." });
     needs.querySelector(":scope > .empty-hint").prepend(duck("idle"));
+    new MutationObserver(leavingChanged).observe(needs, { subtree: true, attributes: true, attributeFilter: ["class"], attributeOldValue: true });
   }
   const needCount = needsCount();
   counted(needs, needCount);
@@ -326,8 +337,10 @@ function renderPanel() {
   const needKeys = [...items.updates.map((update) => `update:${update.id}`), ...items.ok.map((draft) => `draft:${draft.id}`), ...items.drafts.map((draft) => `draft:${draft.id}`), ...items.uncertain.map((draft) => `draft:${draft.id}`), ...items.tasks.map((task) => `task:${task.id}`), ...items.questions.map((question) => `question:${question.id}`), ...items.held.map((question) => `teamwait:${question.id}`)];
   if (state.needKeys && needKeys.some((key) => !state.needKeys.has(key) && !state.leaving.has(key))) needs.open = true;
   state.needKeys = new Set(needKeys);
-  reconcile(needs.querySelector(".items"), steady(needs, needItems), editing);
-  for (const node of needs.querySelector(".items").children) withSubject(node, subjectOf.get(node.dataset.key));
+  const needList = needs.querySelector(".items");
+  reconcile(needList, withSettled(needList, steady(needs, needItems)), editing);
+  withoutRedrawn(needList);
+  for (const node of needList.children) withSubject(node, subjectOf.get(node.dataset.key));
   handledLine(needs);
 
   // Prepared for you (shepherd.py): PRs the owner reviewed that changed since, and what was found
@@ -371,11 +384,10 @@ function renderPanel() {
   shownIf(empty, !artifacts.rows.length);
   // Teams (Teams lite): a row per team, above Running; Past teams closes it.
   const strip = teamsSection(items, editing);
-  // In this order, whatever an older page had.
-  const order = [strip, running, monitoring, recent, made].filter(Boolean);
-  if (order.some((node, index) => taskBox.children[index] !== node) || taskBox.children.length !== order.length) taskBox.replaceChildren(...order);
-  const parts = [needs, prepared, taskBox].filter(Boolean);
-  if (parts.some((node, index) => panel.children[index] !== node) || panel.children.length !== parts.length) panel.replaceChildren(...parts);
+  // In this order, whatever an older page had; a part that stays is not taken out and put back
+  // (what is read in it would start at its top again).
+  placeChildren(taskBox, [strip, running, monitoring, recent, made].filter(Boolean));
+  placeChildren(panel, [needs, prepared, taskBox].filter(Boolean));
   syncTaskMarks(panel);
   const active = runningItems.length + sections.monitoring.length;
   const tabs = document.querySelectorAll("#home-tabs .count");
@@ -383,6 +395,175 @@ function renderPanel() {
   tabs[1].textContent = active ? String(active) : "";
 }
 const FINISHED_PAGE = 30;
+// A card decided under Needs you keeps its place a moment, as tall, saying what came of it,
+// before the list closes up; and anywhere on Home's panel (Needs you, Prepared for you, Teams,
+// Running, Monitoring, Recently finished, Artifacts), a moment after what is under a mouse that
+// hasn't moved changed (a card or row drawn there, moved or grown, its buttons drawn again), a
+// click of that mouse lands on nothing there (0.1.73 HC7-2: a double click decided the card
+// that moved up under it too, as each decided one left at once; HC8-2: a card that came in under
+// the mouse took the click meant for what was there). A card that stayed where it was on the
+// screen takes its click at once (HC8-1); the keyboard's Enter and Space act as before; a mouse
+// moved to what it clicks, too.
+const SETTLE_MS = 1500;
+const HOLD_OFF_MS = 500;
+const STILL_PX = 4;
+// (A folded task row: a click on it shows it whole.)
+const CONTROL = "button, a, summary, input, select, label, [role=button], [role=menuitem], .card.task.row:not(.unfolded)";
+const pointer = { x: -1, y: -1 };
+// The panel's control under the mouse (null: none), where it is on the screen and what the owner
+// sees of it, the panel's scroll and height then; when the page last changed what is there, the
+// mouse then at `x`, `y`.
+const under = { node: null, rect: null, seen: "", scroll: 0, height: 0, at: -Infinity, x: -1, y: -1 };
+function watchMouse(panel) {
+  const track = (event) => {
+    Object.assign(pointer, { x: event.clientX, y: event.clientY });
+    // (Moved from where the page changed under it: what it clicks now, even back there, it went to.)
+    if (!still(under, event)) under.at = -Infinity;
+    look();
+  };
+  document.addEventListener("pointermove", track, true);
+  document.addEventListener("pointerdown", track, true);
+  // (Scrolled by the owner: what is under the mouse moves as they move it.)
+  panel.addEventListener("scroll", () => look(), true);
+  panel.addEventListener("click", holdOff, true);
+  // Whatever is drawn or changed in the panel, as it is laid out then: a card scroll anchoring
+  // holds in its place stays; one a list below that shrank scrolled down has moved.
+  new MutationObserver(look).observe(panel, { subtree: true, childList: true, attributes: true, characterData: true });
+}
+// The panel's control under the mouse now; `changed`: what the page changed (the observer's
+// records), not the mouse; so another control there, or this one moved or resized, holds off a
+// click of the mouse from there a moment. Not when the panel scrolled and nothing in it grew or
+// shrank, what is there now not changed itself: scrolled by the owner (or for them, to what they
+// asked for), what is there moved as they did. (Scroll anchoring, or a list below that shrank,
+// scrolls it as its height changes: compared as ever. A menu the page opened and scrolled into
+// sight is a change.) Nor one drawn again as it was, on the same card or row, in the same place
+// (a busy row's line, at each step).
+function look(changed) {
+  const node = document.elementFromPoint(pointer.x, pointer.y)?.closest(`#panel :is(${CONTROL})`) || null;
+  const rect = node?.getBoundingClientRect() || null;
+  const seen = node ? `${node.closest("[data-key]")?.dataset.key}\n${node.textContent}` : "";
+  const { scrollTop, scrollHeight } = $("#panel");
+  const same = node === under.node || Boolean(node && under.node && !under.node.isConnected && seen === under.seen);
+  const moved = !same || (rect && ["x", "y", "width", "height"].some((side) => Math.abs(rect[side] - under.rect[side]) > 1));
+  const touched = node && changed?.some(({ target }) => target.contains(node) || node.contains(target));
+  const scrolled = scrollTop !== under.scroll && scrollHeight === under.height && !touched;
+  if (changed && moved && !scrolled) Object.assign(under, { at: performance.now(), x: pointer.x, y: pointer.y });
+  Object.assign(under, { node, rect, seen, scroll: scrollTop, height: scrollHeight });
+}
+const still = (at, event) => Math.abs(event.clientX - at.x) <= STILL_PX && Math.abs(event.clientY - at.y) <= STILL_PX;
+// A text the owner reads in a box of its own on Home's panel (keepReading's: a report, a result,
+// an update), the mouse resting over it as they scroll (or the keyboard's focus in it), stays
+// where it is on the screen as the panel is drawn again, even drawn anew or gone to another part:
+// the panel scrolls the difference (owner report Dec 15: reading a report, it jumped by itself).
+// The browser keeps the panel's first line in place instead, so a row that came or went above
+// the text (a worker set to work under Running, a card under Needs you) moved it by that row's
+// height.
+function keepingPlace(change) {
+  const panel = $("#panel");
+  const hovered = panel.matches(":hover") ? document.elementFromPoint(pointer.x, pointer.y)?.closest("#panel [data-reading]") : null;
+  const box = hovered || document.activeElement?.closest?.("#panel [data-reading]");
+  if (!box) return change();
+  const { reading } = box.dataset;
+  const top = box.getBoundingClientRect().top;
+  // (Not the browser's own as well: the scroll is set once, here.)
+  panel.style.overflowAnchor = "none";
+  try {
+    change();
+  } finally {
+    const now = [...panel.querySelectorAll("[data-reading]")].find((node) => node.dataset.reading === reading && node.getClientRects().length);
+    const moved = now ? now.getBoundingClientRect().top - top : 0;
+    if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+    panel.style.removeProperty("overflow-anchor");
+  }
+}
+// (Home's parts only: what a team's page shows in the panel is its own.)
+function holdOff(event) {
+  if (event.detail === 0 || !event.target.closest?.(CONTROL)?.closest("#needs, #prepared, #tasks")) return; // (Enter and Space: as before.)
+  if (performance.now() - under.at < HOLD_OFF_MS && still(under, event)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}
+// A card of the list set leaving (the owner's decision) settles in its place till its thing is
+// gone.
+function leavingChanged(records) {
+  for (const { target, oldValue } of records) {
+    const was = ` ${oldValue || ""} `.includes(" leaving ");
+    const is = target.classList.contains("leaving");
+    if (is === was || !target.matches("#needs > .items > *")) continue;
+    if (is) settle(target);
+    else if (!target.dataset.settleUntil) unsettle(target);
+    else {
+      // Its thing gone as its decision failed (GitHub refused it, say): said in its place.
+      target.dataset.outcome ||= "Didn't go through";
+      saySettled(target);
+    }
+  }
+}
+function settle(node) {
+  if (node.classList.contains("settled")) return;
+  node.classList.add("settled");
+  node.style.height = `${node.offsetHeight}px`;
+  node.inert = true;
+  node.append(el("div", { class: "settled-outcome", role: "status", text: "…" }));
+  saySettled(node);
+  // Its moment over and its thing still there (set aside for later, say, or still being
+  // sent): out of sight as it leaves, as before.
+  setTimeout(() => {
+    if (node.classList.contains("settled") && !node.dataset.settleUntil) unsettle(node);
+  }, SETTLE_MS);
+}
+function unsettle(node) {
+  node.classList.remove("settled");
+  node.style.height = "";
+  node.inert = false;
+  node.querySelector(":scope > .settled-outcome")?.remove();
+  delete node.dataset.settleUntil;
+  delete node.dataset.outcome;
+}
+// What a settled card says: what came of it once that is known; "…" while it is being sent.
+function saySettled(node) {
+  const text = node.dataset.outcome || (node.classList.contains("leaving") ? "…" : "Done ✓");
+  const line = node.querySelector(":scope > .settled-outcome");
+  if (line && line.textContent !== text) line.textContent = text;
+}
+// Before the list is drawn again: a decided card whose thing is gone stays where it was, saying
+// what came of it (its `outcome`), till its moment is over; one whose thing came back (Undo) is
+// a card again.
+function withSettled(list, items) {
+  const keys = new Set(items.map((item) => item.key));
+  const now = performance.now();
+  const kept = [];
+  [...list.children].forEach((node, index) => {
+    if (!node.classList.contains("settled")) return;
+    saySettled(node);
+    if (keys.has(node.dataset.key)) {
+      if (node.dataset.settleUntil) {
+        node.classList.remove("leaving");
+        unsettle(node);
+      }
+      return;
+    }
+    let until = Number(node.dataset.settleUntil || 0);
+    if (!until) {
+      until = now + SETTLE_MS;
+      node.dataset.settleUntil = String(until);
+      setTimeout(scheduleHome, SETTLE_MS + 50);
+    }
+    if (until > now) kept.push([index, { key: node.dataset.key, build: () => node }]);
+  });
+  const all = [...items];
+  for (const [index, item] of kept) all.splice(Math.min(index, all.length), 0, item);
+  return all;
+}
+// A settled card whose thing is drawn again as another card (its key changed: a connection
+// retrying, say) goes at once: that card is it.
+function withoutRedrawn(list) {
+  const settled = [...list.children].filter((node) => node.dataset.settleUntil && node.dataset.id);
+  for (const node of settled) {
+    if ([...list.children].some((other) => other !== node && other.dataset.id === node.dataset.id)) node.remove();
+  }
+}
 // An item one choice's other asks fold into (E158): who asked it, what each asked, what the
 // owner decided on it before, and another choice it is possibly the same as (Merge). Drawn in
 // place as that changes (the card itself is not drawn again: a menu open on it stays).
@@ -555,12 +736,13 @@ function placeTask(node, task, draft, inner) {
     else if (from) node.querySelector(":scope > .head").after(from);
     return node;
   }
-  // A finished task's own result, not what it was asked (the Router's instructions).
+  // A finished task's own result, not what it was asked (the Router's instructions). Its box,
+  // opened, is read where it was while the card is drawn again (its task changed).
   const ended = ["review", "done"].includes(task.status);
   const text = ended ? task.result || task.progress : task.progress || task.goal || "";
   const title = [el("span", { class: "muted", text: ended ? "Result of " : "For " }), el("strong", { text: task.title })];
   const context = text
-    ? el("details", { class: "context", open: old?.open }, el("summary", {}, ...title), el("div", { class: "markdown", html: markdown(text) }))
+    ? el("details", { class: "context", open: old?.open }, el("summary", {}, ...title), keepReading(el("div", { class: "markdown", html: markdown(text) }), `draft:${draft.id}:context`, text, Boolean(old?.open)))
     : el("div", { class: "context" }, ...title);
   if (old) old.replaceWith(context);
   // After what the card is (a review says which PR first).
@@ -662,6 +844,7 @@ function questionCard(question) {
     scheduleHome();
     try {
       await run();
+      node.dataset.outcome = settledWords(done, "Answered ✓");
       if (done) toast(done);
       await loadState();
     } catch (failure) {
@@ -755,6 +938,7 @@ function updateCard(update) {
     renderSidebar();
     try {
       await api(`/api/messages/${update.id}/seen`, { method: "POST" });
+      node.dataset.outcome = "Got it ✓";
       // Kept over a read of the whole state answered before it (it came back until the next).
       const gone = () => {
         state.snapshot.updates = ownerUpdates().filter((item) => item.id !== update.id);
@@ -939,7 +1123,7 @@ function setupCard() {
           inTerminalFold(["copilot"]),
           el("div", { class: "actions" }, el("span", { class: "muted", text: "Or look around first: chiefofstaff --demo" }), retry),
         );
-  } else if (snap.runtime.state === "ready" && !snap.demo && (!snap.settings.projects.length || snap.code_folder_offer) && !snap.settings.code_folder && localStorage.getItem(NO_PROJECTS) !== "1") {
+  } else if (snap.runtime.state === "ready" && !snap.demo && (!snap.settings.projects.length || snap.code_folder_offer) && !snap.settings.code_folder && choiceOf(NO_PROJECTS) !== "1") {
     // One repository given (here, or for a task): the folder it is in, offered to fill in.
     const offer = snap.code_folder_offer ? shortPath(snap.code_folder_offer) : "";
     const input = el("input", { placeholder: "~/workspace", value: offer, autocomplete: "off", "aria-label": "Code folder" });
@@ -971,7 +1155,7 @@ function setupCard() {
         input,
         error,
         el("button", { type: "button", class: "text", text: "Not now", onclick: () => {
-          localStorage.setItem(NO_PROJECTS, "1");
+          keepChoice(NO_PROJECTS, "1");
           node.remove();
           renderNotices();
           toast("Set your code folder any time in Settings.");
@@ -1043,7 +1227,7 @@ export function welcomeCard() {
     duck("idle"),
     el("h2", { text: "Ask for anything" }),
     el("p", { text: "Several things at once is fine. Each task gets its own worker and shows up under Tasks; anything sent in your name waits for your OK." }),
-    el("div", { class: "examples" }, ...examples.map((text) => el("button", { type: "button", class: "secondary", text, onclick: () => { $("#composer-input").value = text; $("#composer-input").focus(); } }))),
+    el("div", { class: "examples" }, ...examples.map((text) => el("button", { type: "button", class: "secondary", text, onclick: () => { const box = $("#composer-input"); box.value = text; box.dispatchEvent(new Event("input")); box.focus(); } }))),
     watchStarters(),
   );
 }

@@ -86,6 +86,8 @@ TASK_OF = f"""LEFT JOIN runs r ON r.id=u.run_id AND u.run_id!=''
     LEFT JOIN tasks t ON t.id=r.task_id AND t.session_id NOT IN ({HELPERS})"""
 # Who spent what no task did, as the Usage view names them.
 UNTASKED = {"router": "Router", "slack": "Slack", "watchdog": "Watchdog"}
+# The rest of it: the owner's workers outside a task's run (in their chat after one reported).
+BETWEEN_TASKS = "Workers between tasks"
 
 AGENT_USAGE_COLUMNS = (
     "agent", "session_id", "run_id", "model", "input_tokens", "cached_input_tokens",
@@ -769,6 +771,13 @@ class Store:
             (json.dumps(meta, ensure_ascii=False), message_id),
         )
 
+    def update_message(self, message_id: int, kind: str, text: str, meta: dict) -> dict:
+        self.execute(
+            "UPDATE messages SET kind=?, text=?, meta=? WHERE id=?",
+            (kind, text, json.dumps(meta, ensure_ascii=False), message_id),
+        )
+        return self.message(message_id)
+
     def messages(
         self,
         session_id: str,
@@ -1209,7 +1218,9 @@ class Store:
         """What a range's credits went to, each task counted once with what it spent in the
         range (the tasks with spend in it): finished and accepted, in progress (queued to
         waiting for the owner's review), failed or cancelled; and what went to no task, by
-        whom (the Router, the Watch, a worker between tasks), the most first."""
+        whom (the Router, the Watch, a worker between tasks), the most first, with what the
+        workers between tasks spent by worker ("workers": its title here, its name everywhere
+        in Usage; whether it is closed), the most first."""
         window = (since, until)
         groups = {
             "accepted": ("done",),
@@ -1230,22 +1241,38 @@ class Store:
         accepted = found["accepted"]
         accepted["each"] = accepted["credits"] / accepted["tasks"] if accepted["tasks"] else None
         untasked: dict[str, float] = {}
+        workers: dict[str, dict] = {}
         for row in self.all(
-            f"""SELECT u.role, CASE WHEN u.session_id IN ({HELPERS})
+            f"""SELECT u.role, u.session_id, CASE WHEN u.session_id IN ({HELPERS})
                 THEN coalesce(s.title, 'Helpers') ELSE '' END AS helper,
-            sum(u.credits) AS credits FROM usage u {TASK_OF}
+            s.title, s.closed_at, sum(u.credits) AS credits FROM usage u {TASK_OF}
             LEFT JOIN sessions s ON s.id=u.session_id
-            WHERE u.at>=? AND u.at<? AND t.id IS NULL GROUP BY u.role, helper""",  # noqa: S608
+            WHERE u.at>=? AND u.at<? AND t.id IS NULL GROUP BY u.role, u.session_id""",  # noqa: S608
             window,
         ):
-            who = UNTASKED.get(row["role"]) or row["helper"] or "Workers between tasks"
-            untasked[who] = untasked.get(who, 0.0) + (row["credits"] or 0)
+            spent = row["credits"] or 0
+            who = UNTASKED.get(row["role"]) or row["helper"] or BETWEEN_TASKS
+            untasked[who] = untasked.get(who, 0.0) + spent
+            if who == BETWEEN_TASKS:
+                # One whose session is gone has no title, and is not open.
+                gone = row["title"] is None
+                worker = workers.setdefault(
+                    row["session_id"],
+                    {
+                        "session_id": row["session_id"],
+                        "title": row["title"] or "",
+                        "credits": 0.0,
+                        "closed": gone or bool(row["closed_at"]),
+                    },
+                )
+                worker["credits"] += spent
         found["untasked"] = {
             "credits": sum(untasked.values()),
             "by": [
                 {"who": who, "credits": spent}
                 for who, spent in sorted(untasked.items(), key=lambda item: -item[1])
             ],
+            "workers": sorted(workers.values(), key=lambda worker: -worker["credits"]),
         }
         return found
 

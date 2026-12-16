@@ -331,8 +331,9 @@ def test_no_guess_reads_a_phrase_across_a_long_texts_start_and_end():
     "gh pr merge" starting the end. No rule reads a phrase across them now (HEURISTIC_SEAM, and
     each end on its own for rules that read past any mark: words in a row, a phrase with any
     words between, what comes before a match, a code block); what one end says, it reads."""
-    assert tools.risky(ends_apart("Notes about gh pr", " merge queue settings below.")) is None
-    assert tools.risky(ends_apart("Do not", " gh pr merge #12 now.")).group(0) == "gh pr merge"
+    assert tools.risky(ends_apart("Notes about gh repo", " delete rules below.")) is None
+    found = tools.risky(ends_apart("Do not", " gh repo delete acme/scratch now."))
+    assert found.group(0) == "gh repo delete"
     message = "alpha bravo charlie delta echo"
     assert not tools.quotes(ends_apart("Words: alpha bravo", " charlie delta echo."), message)
     assert tools.quotes(ends_apart("Words:", " alpha bravo charlie delta echo."), message)
@@ -354,14 +355,18 @@ async def test_a_long_messages_ends_read_apart_hand_it_on_or_refuse_it_as_they_s
     """RC4 QA, R4-4, as the Router hands on the owner's 200,000 characters by its ref: a start
     that ends "Notes about gh pr" and an end that starts "merge queue settings" ask no merge
     (RC4 refused its worker: "workers never do this"); a start that ends "Do not" says nothing
-    of the "gh pr merge #12 now" its end starts with (RC4 started that worker)."""
+    of the "gh pr merge #12 now" its end starts with (RC4 started that worker). Since Dec 15 a
+    merge is ordinary work: a repository's deletion is read so instead."""
     harness = Harness(tmp_path / "data", Settings(projects=[str(git_repo)]))
     runtime = await harness.connect()
     router = harness.router_id
     said = "Read these notes and list what to change: "
     for words, refused in (
-        (ends_apart("Notes about gh pr", " merge queue settings below.", before=said), False),
-        (ends_apart("Do not", " gh pr merge #12 now, then tell me.", before=said), True),
+        (ends_apart("Notes about gh repo", " delete rules below.", before=said), False),
+        (
+            ends_apart("Do not", " gh repo delete acme/scratch now, then tell me.", before=said),
+            True,
+        ),
     ):
         await runtime.owner_send(router, words)
         owners = [m for m in harness.store.messages(router) if m["kind"] == "owner"]
@@ -370,4 +375,4 @@ async def test_a_long_messages_ends_read_apart_hand_it_on_or_refuse_it_as_they_s
             instructions=f"{said}{{owner:{owners[-1]['meta']['ref']}}}", project=str(git_repo),
         )  # fmt: skip
         assert (told.result_type == "failure") is refused, told.error
-        assert not refused or "('gh pr merge')" in told.error
+        assert not refused or "('gh repo delete')" in told.error

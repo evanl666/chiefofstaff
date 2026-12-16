@@ -509,8 +509,8 @@ async def test_a_decision_asked_on_accepted_work_outlives_its_next_progress_repo
 
 
 async def test_a_worker_hears_when_the_decision_it_waits_for_expires(harness):
-    """E100: a card that really expires (its task accepted as it is) tells its worker so, with
-    its next message (no turn of its own)."""
+    """E100: a card that really expires (its task cancelled, its result set aside) tells its
+    worker so, with its next message (no turn of its own)."""
     runtime = await harness.connect()
     worker, a = await spawn(runtime, harness.router_id, "Fix the login")
     session = harness.session(worker)
@@ -520,12 +520,53 @@ async def test_a_worker_hears_when_the_decision_it_waits_for_expires(harness):
     await idle(runtime, session)
     card = decision_cards(harness)[0]
     sent = len(session.sent)
-    runtime.task_actions.accept(a["id"])
+    with pytest.raises(ValueError, match="finished just now"):
+        await runtime.task_actions.cancel(a["id"], "Not needed")
+    await runtime.task_actions.cancel(a["id"], "Not needed")  # Set aside, not accepted.
     await settle(runtime)
     assert harness.store.draft(card["id"])["status"] == "expired"
     assert len(session.sent) == sent, "no turn of its own"
     await runtime.owner_send(worker, "Thanks")
     assert "Keep the old login page?" in session.sent[-1] and "will not come" in session.sent[-1]
+
+
+@pytest.mark.parametrize("by", ["owner", "settled"])
+async def test_a_decision_asked_with_a_result_stays_the_owners_once_it_is_accepted(harness, by):
+    """Owner data (ask46d02308 on t23705bc): a worker reported its result and asked the owner, in
+    the same turn, "Up to 5 people at once now: upgrade to B1 ($12.41 a month)?". The owner
+    accepted the result; its card closed by itself ("Its task ended."), unanswered, and nothing
+    said so to them. Accepting a result (theirs, or one settled for them) answers nothing its
+    worker asks: the card stays under Needs you until they answer or dismiss it, and the worker
+    hears their answer."""
+    runtime = await harness.connect()
+    worker, a = await spawn(runtime, harness.router_id, "Town capacity")
+    session = harness.session(worker)
+    await turn(runtime, session)
+    await call_tool(runtime, "report", worker, status="done", summary="At most 5 at once now.")
+    await call_tool(runtime, "ask_decision", worker, question="Upgrade to B1 ($12.41 a month)?",
+                    options=[{"choice": "Upgrade"}, {"choice": "Stay"}])  # fmt: skip
+    await idle(runtime, session)
+    [card] = decision_cards(harness)
+    [ask] = harness.store.all("SELECT id FROM asks WHERE channel='decision' AND ref=?",
+                              (card["id"],))  # fmt: skip
+    if by == "owner":
+        runtime.task_actions.accept(a["id"])
+    else:
+        # (Settled for the owner as their report would be, read long ago.)
+        runtime.task_actions.accept(a["id"], as_is=False, by="settled")
+    await settle(runtime)
+    assert runtime.tasks.get(a["id"])["status"] == "done"
+    kept = harness.store.draft(card["id"])
+    assert kept["status"] == "pending", kept["outcome"]
+    assert [asker["task_id"] for asker in kept["target"]["askers"]] == [a["id"]]
+    runtime.snapshot()  # (What Home reads closes the asks that no longer wait: Ledger.live.)
+    assert harness.store.one("SELECT status FROM asks WHERE id=?", (ask["id"],))["status"] == "open"
+    assert card["id"] in {item["draft"]["id"] for item in needs(runtime).of("card")}
+    assert not any("will not come" in text for text in session.sent)
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="answer", text="Upgrade"))
+    await settle(runtime)
+    assert harness.store.draft(card["id"])["status"] == "answered"
+    assert "The owner decided: Upgrade" in session.sent[-1]
 
 
 async def test_a_worker_reopened_waits_on_its_decision_card_again(harness):

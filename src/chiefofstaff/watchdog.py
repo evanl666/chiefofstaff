@@ -292,6 +292,10 @@ class Watchdog:
                 continue  # Between turns with nothing it owes: finished, waiting or cancelled.
             if row["status"] == "idle" and (row["activity"] or "").startswith("waiting for “"):
                 continue  # It waits for workers it works with: their message wakes it (E139).
+            if row["status"] == "idle" and self.store.get(f"blocked:{row['id']}"):
+                # Its model's provider blocked its reply (blocked.py): asked again it would only
+                # be blocked again. The owner's to decide: its line in its chat says so.
+                continue
             messages = recent_messages(self.store, row["id"])
             if row["status"] == "idle" and self.runtime.workers.checking_finished(
                 since_last_instruction(messages)

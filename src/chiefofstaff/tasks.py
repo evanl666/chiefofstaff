@@ -246,6 +246,12 @@ class TaskBook:
             if "status" in values
             else None
         )
+        if "result" in values and values["result"] != self.store.value(
+            "SELECT result FROM tasks WHERE id=?", (task_id,)
+        ):
+            # Its words as they are from now: the owner's read of them before is not of these
+            # (TaskActions.review_since).
+            self.store.set(f"resultat:{task_id}", values["updated_at"])
         columns = ",".join(f"{key}=?" for key in values)
         self.store.execute(
             f"UPDATE tasks SET {columns} WHERE id=?",  # noqa: S608  (names checked above)

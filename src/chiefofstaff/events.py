@@ -12,35 +12,56 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
+from datetime import datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from . import agents, prompts, receipts, settings_guard, threads
 from .autopilot.origin import CARRIED
-from .backend import COPILOT_AGENT, running_background, stop_background
+from .backend import ASKS_FIRST, COPILOT_AGENT, running_background, stop_background
+from .blocked import CALLS_KEPT, filtered_call
+from .control import CLAIM_ENDED
 from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
+    CREATED_PR_URL,
+    MERGING_ASKS,
+    NOT_CHECKED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
     SLACK_POST,
+    TOO_COMPLEX,
+    TOO_LONG,
+    Gated,
     floor_denial,
     floor_needs_git,
+    head_is_own,
+    merge_labels,
+    other_host,
     owners_checkout,
     permission_denial,
+    pr_create_target,
+    printed_pr_url,
+    printed_repo,
     private_denial,
+    repo_create_target,
+    repo_new,
     settings_write,
+    vouched_labels,
     written_file,
 )
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
+from .state import RESTING
 from .store import now
 
 if TYPE_CHECKING:
     from .runtime import Runtime
+    from .state import SessionState
 
 logger = logging.getLogger(__name__)
 
@@ -195,10 +216,35 @@ OWNERS_TREE = OWNERS_CHECKOUT_TREE.split("{", 1)[0]
 # background holds it (see Events.held_idle).
 HELD_AFTER_IDLE = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_IDLE", "2"))
 HELD_AFTER_TURN = float(os.environ.get("CHIEFOFSTAFF_HELD_AFTER_TURN", "8"))
+# What the floor says of a line it could not read: refused before it runs, but no sign, after it
+# ran unasked, that a worker's checks don't hold (Events.unasked).
+UNREAD_REASONS = (TOO_LONG, TOO_COMPLEX, NOT_CHECKED)
+# A repository a worker's command may have created (`gh repo create`): its task's own, as its
+# record takes one (policy.created_repo; TaskActions.record_repo).
+OPENS_REPO = re.compile(r"\bgh\s+repo\s+(?:create|new)\b")
+# GitHub's word on a repository the floor reads a line by (Events.repo_facts): kept so long, and
+# waited for so long at most.
+FACTS_SECONDS = 60.0
+FACTS_WAIT = 15.0
+# The heads of so many PRs a line closes deleting their branch, at most, asked of GitHub
+# (Events.unverified_heads); a line that may (policy.vouched_labels).
+MOST_HEADS = 3
+VOUCHING = re.compile(r"\bclose\b")
+# A repository a worker's task claims it created is confirmed by GitHub's word that it was
+# created while that create ran (from its start to when its line was seen to end), give or take
+# so many seconds of the clocks' skew (Events.confirm_claims).
+CLAIM_SKEW = 120.0
 # A shell command that opens a PR (its URL is in the output).
-OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bhub\s+pull-request\b")
+OPENS_PR = re.compile(r"\bgh\s+pr\s+(?:create|new)\b|\bhub\s+pull-request\b")
 # A tool that opens one (a GitHub MCP server's).
 OPENS_PR_TOOL = re.compile(r"create_pull_request|create_pr\b|pull_request_create", re.IGNORECASE)
+# A shell command that merges, closes, reopens or readies a PR (or has GitHub merge it once it
+# may: --auto, a merge queue).
+CHANGES_PR = re.compile(r"\bgh\s+pr\s+(?:merge|close|reopen|ready)\b")
+PR_CHANGES = frozenset({"merge", "close", "reopen", "ready"})
+# Their options that take the word after them.
+PR_VALUED = frozenset({"-A", "--author-email", "-b", "--body", "-c", "--comment", "-F",
+                       "--body-file", "--match-head-commit", "-t", "--subject"})  # fmt: skip
 RETRY_WINDOW = 600
 RETRY_DELAY = float(os.environ.get("CHIEFOFSTAFF_RETRY_DELAY", "8"))
 # Copilot will not run the model asked for (a model or option the company does not allow).
@@ -316,6 +362,56 @@ def tools_left_out(state: Any) -> tuple[int, set[str]] | None:
     return count, {str(tool.get("name")) for tool in sent if isinstance(tool, dict)}
 
 
+def pr_refs(command: str) -> list[tuple[str, str, str]]:
+    """The PRs a command line's `gh pr merge`, `close`, `reopen` or `ready` names, each (what it
+    does, repository, number), lowercase: by its URL, or by its number and -R (or GH_REPO); ""
+    for what it leaves to the checkout it runs in (its repository; with no number, its branch's
+    PR)."""
+    found = []
+    for words in receipts.simple_commands(command):
+        said = receipts.program(words).split(" ")[:3]
+        if len(said) < 3 or said[:2] != ["gh", "pr"] or said[2] not in PR_CHANGES:
+            continue
+        at = next((index for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), 0)
+        repo = next((w.split("=", 1)[1] for w in words[:at] if w.startswith("GH_REPO=")), "")
+        named, rest = [], iter(words[at + 3 :])
+        for word in rest:
+            option, given, value = word.partition("=")
+            if option in {"-R", "--repo"}:
+                repo = value if given else next(rest, "")
+            elif option in PR_VALUED:
+                if not given:
+                    next(rest, None)
+            elif not word.startswith("-"):
+                named.append(word)
+        ref = named[0] if named else ""
+        if url := threads.PR_URL.match(ref):
+            found.append((said[2], url.group(1).lower(), url.group(2)))
+            continue
+        number = ref.removeprefix("#")
+        # -R takes [HOST/]OWNER/REPO.
+        repo = "/".join(repo.lower().split("/")[-2:])
+        found.append((said[2], repo, number if number.isdigit() else ""))
+    return found
+
+
+def tool_opened_pr(output: str) -> str | None:
+    """The URL of the PR a create-PR tool opened (0.1.73, RC1-1): the one GitHub's answer gives it
+    (`html_url`, else `url`, in its JSON), else the only PR URL its text holds; never one the
+    PR's body names (GitHub's full answer has the body first)."""
+    try:
+        answer = json.loads(output or "")
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict):
+        for key in ("html_url", "url"):
+            if CREATED_PR_URL.fullmatch(url := str(answer.get(key) or "")):
+                return url
+        return None
+    urls = {found.group(0) for found in CREATED_PR_URL.finditer(output or "")}
+    return urls.pop() if len(urls) == 1 else None
+
+
 class Events:
     """Turns session events into state, timeline entries, commands and usage."""
 
@@ -329,6 +425,11 @@ class Events:
         # Sessions whose turn Copilot said it would not run: their tools do not fit the model
         # (its warning compaction_static_context_blocked, before the turn's error).
         self.blocked: set[str] = set()
+        # GitHub's word on repositories the floor asked of (repo_facts): repo -> (when, facts).
+        self.facts_seen: dict[str, tuple[float, dict]] = {}
+        # Of each worker's commands read for GH_HOST (host_elsewhere): the last, and whether one
+        # sent gh to another host.
+        self.hosts_seen: dict[str, tuple[int, bool]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -338,11 +439,17 @@ class Events:
             "subagent.started": self.subagent_started,
             "tool.execution_complete": self.tool_complete,
             "assistant.usage": self.usage,
+            # Copilot's log record of a model call, should one come as an event (the SDK has no
+            # type for it): whether its content filter blocked it.
+            "session.usage_record": self.usage_record,
             # Another agent's usage, in its own ledger (never Copilot's), and its turns' end.
             "agent.usage": lambda row, event: self.runtime.record_agent_usage(row, event.data),
             "agent.settled": lambda row, event: self.runtime.agent_settled(row),
             "agent.notice": lambda row, event: self.runtime.agent_notice(row, event.data.text),
             "agent.child": lambda row, event: self.runtime.agent_child(row, event.data.thread_id),
+            # Another agent's model refused or blocked a reply (blocked.py).
+            "agent.blocked": self.agent_blocked,
+            "session.permissions_changed": self.permissions_changed,
             "session.mcp_server_status_changed": self.mcp_status,
             "session.mcp_server_tools_loaded": self.mcp_status,
             "session.usage_checkpoint": self.checkpoint,
@@ -395,6 +502,15 @@ class Events:
                 cwd = self.store.session(session_id)["cwd"] or ""
             if refs := create_refs(command, cwd):
                 self.store.set(f"create-refs:{recorded.lastrowid}", json.dumps(refs))
+        # A real create, read now of the whole line (the one kept is cut at 2000 characters: a
+        # long PR body before it): its record is what it prints (settle_command).
+        try:
+            if run and OPENS_PR.search(command) and (repo := pr_create_target(command)) is not None:
+                self.store.set(f"create-pr:{recorded.lastrowid}", json.dumps(repo))
+            if run and OPENS_REPO.search(command) and (made := repo_create_target(command)):
+                self.store.set(f"create-repo:{recorded.lastrowid}", json.dumps(made))
+        except Exception:  # (Not read: nothing is recorded of it.)
+            logger.warning("Could not read a create in %s's command.", session_id, exc_info=True)
 
     def finish_command(self, session_id: str, data: Any, output: str):
         call_id = getattr(data, "tool_call_id", "") or ""
@@ -415,10 +531,12 @@ class Events:
                 "UPDATE commands SET kind='', exit_code=NULL, output=?, ended_at=? WHERE id=?",
                 (message[-600:], now(), ran["id"]),
             )
-            if ran["kind"] == "pr" or OPENS_PR.search(ran["command"]):
-                self.store.delete(f"create-refs:{ran['id']}")
+            for key in ("create-refs", "create-pr", "create-repo"):
+                self.store.delete(f"{key}:{ran['id']}")
+            self.states[session_id].asked.discard(call_id)
             self.command_changed(ran)
             return
+        self.unasked(session_id, ran)
         if shell := receipts.running_shell(output):
             # Still running past Copilot's wait, or in the background: its exit code comes
             # when the worker reads its shell or Copilot says it ended.
@@ -443,6 +561,29 @@ class Events:
             code = receipts.exit_code(output, getattr(data, "success", None))
         self.settle_command(session_id, ran, code, output)
 
+    def unasked(self, session_id: str, ran: dict):
+        """A Copilot worker's command ran: one Copilot didn't ask Chief of Staff about (it
+        approves read-only ones itself) is checked now as on_permission would have, by the
+        checks that hold whatever its mode (the floor, Chief of Staff's private files). One they
+        refuse shows its checks don't hold (allow-all, or a rule of Copilot's own): its turn is
+        stopped (Runtime.ran_unchecked)."""
+        asked = self.states[session_id].asked
+        if ran["call_id"] in asked or not self.runtime.on_copilot(session_id):
+            asked.discard(ran["call_id"])
+            return
+        self.runtime.background(self.check_unasked(session_id, ran["command"]))
+
+    async def check_unasked(self, session_id: str, command: str):
+        row = self.store.find_session(session_id)
+        if not row or row["closed_at"] or row["role"] != WORKER:
+            return
+        request = SimpleNamespace(kind="shell", full_command_text=command)
+        reason = private_denial(request, self.runtime.private_folders()) or await self.floor(
+            row, request
+        )
+        if reason and not any(unread in reason for unread in UNREAD_REASONS):
+            await self.runtime.ran_unchecked(session_id, command, reason)
+
     def settle_command(self, session_id: str, ran: dict, code: int | None, output: str):
         """A command ended: its kind (a test run may show only by its output), and for test
         runs whether the tests passed rather than the command line."""
@@ -460,31 +601,91 @@ class Events:
         if row := self.store.find_session(session_id):
             # (A branch update that failed partway: the worker is told to put its tree back.)
             self.runtime.update_failed(row, ran, code, output)
-        if code == 0 and ran["run_id"] and (kind == "pr" or OPENS_PR.search(ran["command"])):
-            # The PR it opened is its task's own work (not one its report only mentions); its
-            # kind was read from the whole command (`gh pr create` after a long PR body).
+        target = self.store.get(f"create-pr:{ran['id']}")
+        opens = target is not None or kind == "pr" or bool(OPENS_PR.search(ran["command"]))
+        if code == 0 and ran["run_id"] and opens:
+            # The PR it opened is its task's own work (not one its report only mentions): the
+            # one a real `gh pr create`, run last on its line, printed (read as it started:
+            # record_command), never a URL an echo, a comment or another command printed
+            # (0.1.73, RC1-1).
             run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
-            if run and (urls := threads.PR_URL.findall(output)):
-                self.runtime.task_actions.record_opened(
-                    run["task_id"], [f"https://github.com/{r}/pull/{n}" for r, n in urls[:3]]
-                )
+            if run and target is not None and (url := printed_pr_url(output, json.loads(target))):
+                self.runtime.task_actions.record_opened(run["task_id"], [url])
             elif run and (saved := self.store.get(f"create-refs:{ran['id']}")):
                 self.runtime.background(
                     self.runtime.pr_edits.recover(session_id, run["task_id"], json.loads(saved))
                 )
-        if kind == "pr" or OPENS_PR.search(ran["command"]):
+        if opens and code is not None:  # (Kept for an exit code that comes later.)
             self.store.delete(f"create-refs:{ran['id']}")
+            self.store.delete(f"create-pr:{ran['id']}")
+        if code == 0 and CHANGES_PR.search(ran["command"]):
+            # Its worker merged a PR (or had GitHub queue it), closed, reopened or readied one, in
+            # a run or a chat with none: read now, not minutes later (owner report 0.1.72).
+            self.changed_pr(session_id, ran["command"])
+        if made := self.store.get(f"create-repo:{ran['id']}"):
+            if code is not None:
+                self.store.delete(f"create-repo:{ran['id']}")
+            if code == 0 and ran["run_id"]:
+                self.repo_made(ran, output, json.loads(made))
         self.command_changed({**ran, "kind": kind})
 
+    def changed_pr(self, session_id: str, command: str):
+        """A worker's `gh pr merge`, `close`, `reopen` or `ready` went through: each PR it names
+        that its tasks keep moving or opened, or it follows, is read now, not at the next round:
+        its claim (the shepherd's own read, which needs no receipts of it) and its task's
+        receipts, so that its card says how it stands. Read, never taken as done: GitHub may
+        only have queued a merge (--auto, a merge queue). One it made ready or reopened is
+        looked at for a claim again at the next round, a draft or closed when last looked at."""
+        refs = pr_refs(command)
+        shepherd = self.runtime.shepherd
+        keys = set(self.store.follows(session_id))
+        for task in self.tasks.for_session(session_id):
+            keys |= {c["target"] for c in shepherd.control.held_by(task["id"])
+                     if c["state"] != CLAIM_ENDED}  # fmt: skip
+            keys |= {
+                f"github:{label}" for label in self.runtime.task_actions.opened_prs(task["id"])
+            }
+        for key in sorted(keys):
+            if not (found := threads.GITHUB_PR.fullmatch(key)):
+                continue
+            repo, number = found.groups()
+            did = {
+                verb for verb, named, said in refs if named in {"", repo} and said in {"", number}
+            }
+            if did:
+                shepherd.read_now(key, eligible=bool(did & {"ready", "reopen"}))
+                self.runtime.background(
+                    self.runtime.task_actions.refresh_open_prs(f"{repo}#{number}")
+                )
+
+    def repo_made(self, ran: dict, output: str, made: list):
+        """A repository the worker's command created: its task's claim (TaskActions.record_repo),
+        as a real `gh repo create` run last on its line (read as it started: record_command)
+        printed the one it names (policy.printed_repo: never another the line printed, nor one
+        an echo said); private as its command said. Its own once GitHub confirms it was created
+        after that command started, by one of the owner's accounts (confirm_claims): an earlier
+        line of its shell could have made anything print as gh."""
+        run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
+        owner, name, private = made
+        ended = time.time()
+        try:
+            started = datetime.fromisoformat(ran["started_at"]).timestamp()
+        except (TypeError, ValueError):
+            started = ended  # (Not kept: now, the latest it could have started.)
+        if run and (repo := printed_repo(output, owner, name)):
+            self.runtime.task_actions.record_repo(
+                run["task_id"], repo, private, claimed=(started, ended)
+            )
+
     def opened_pr(self, session_id: str, output: str):
-        """A PR a worker's tool opened: its turn's task's own work."""
+        """A PR a worker's tool opened: its turn's task's own work. The one GitHub's answer says
+        it is (its `html_url`, or `url`), else the only PR URL the tool's text holds: never one
+        its body names."""
         task_id = self.runtime.turn_task(session_id) or (
             (self.tasks.current(session_id) or {}).get("id") or ""
         )
-        if task_id and (urls := threads.PR_URL.findall(output or "")):
-            self.runtime.task_actions.record_opened(
-                task_id, [f"https://github.com/{r}/pull/{n}" for r, n in urls[:1]]
-            )
+        if task_id and (url := tool_opened_pr(output)):
+            self.runtime.task_actions.record_opened(task_id, [url])
 
     def command_changed(self, ran: dict):
         """A test run, push or the like started or ended: its task's card shows it now, also
@@ -569,6 +770,9 @@ class Events:
 
     def handle_event(self, session_id: str, event: Any):
         kind = getattr(event.type, "value", str(event.type))
+        if kind == "unknown":
+            # A type the SDK does not know comes as it was sent: by its own name.
+            kind = getattr(event, "raw_type", None) or kind
         if self.at_work(session_id, kind, event):
             return
         handler = self.handlers.get(kind)
@@ -638,11 +842,16 @@ class Events:
         state.echoes = True
         state.awaiting = None  # It took up what it was sent.
         taken = self.delivery.echoed(row["id"], getattr(event.data, "content", "") or "")
+        if row["role"] == WORKER and taken:
+            # The owner's word from a team page among them: read from here (its answer after).
+            self.runtime.teams_lite.read_in(row["id"], taken)
         # What its turn took up (a turn that fails is given it again: turn_again); a message
         # steered into the turn is that turn's too, as what it ran in it before (turn_tools).
         joined = getattr(getattr(event.data, "delivery", None), "value", "") == "steering"
         if not joined:
             state.run_ids = list(taken) if taken is not None else None
+            state.blocked = state.replied = None  # A turn of its own: nothing of it blocked yet.
+            state.turn_event = str(getattr(event, "id", "") or "")
         elif state.run_ids is not None:
             state.run_ids = [*state.run_ids, *taken] if taken is not None else None
         # Another agent's adapter says "stopped" of a message its turn took up as Chief of Staff
@@ -728,11 +937,16 @@ class Events:
 
     def assistant_message(self, row: dict, event: Any):
         data = event.data
+        if self.stand_in(row, event):
+            return  # Copilot's stand-in for a reply its content filter blocked: none of its own.
+        helper = getattr(data, "parent_tool_call_id", None) or getattr(event, "agent_id", None)
+        if not helper:
+            self.states[row["id"]].blocked = None  # Its turn went on after a blocked call.
         content = (getattr(data, "content", "") or "").strip()
         if row["role"] == ROUTER and content:
             self.store.delete(f"rotated:{row['id']}")  # The fresh session answers: it stays.
             content = self.runtime.plain_refs(content)
-        if not content or getattr(data, "parent_tool_call_id", None):
+        if not content or helper:
             return
         # Said on the way to its next steps: narration, shown with the steps, not as an answer.
         narration = bool(getattr(data, "tool_requests", None))
@@ -746,18 +960,22 @@ class Events:
         if row["role"] == WORKER:
             # What it said last: the latest word on its progress, shown at a glance.
             self.store.set(f"said:{row['id']}", json.dumps({"text": content[:1500], "at": now()}))
+        said = content
         if row["role"] == ROUTER and self.states[row["id"]].event_turn:
             if NOTHING_TO_SAY.match(content):
                 return  # Nothing for the owner: nothing shown.
             # Results reach the owner through notify_owner; the closing remark is a footnote.
-            self.runtime.add_message(row["id"], "assistant", content, {"internal": True})
+            shown = self.runtime.add_message(row["id"], "assistant", content, {"internal": True})
         else:
             if row["role"] == ROUTER:
                 content = self.reply_after(row["id"], content)
             meta = {"narration": True} if narration else None
-            self.runtime.add_message(
+            shown = self.runtime.add_message(
                 row["id"], "assistant", content, meta, unread=row["role"] == ROUTER
             )
+        if call := getattr(data, "api_call_id", None):
+            # Its call's outcome may come after it (Events.filtered): which message it is.
+            self.states[row["id"]].replied = {"call": call, "message": shown["id"], "said": said}
 
     def keep_on_the_way(self, session_id: str, text: str):
         """What the Router says on the way to its steps in the owner's turn: kept (once) until
@@ -810,6 +1028,12 @@ class Events:
         if row["role"] == WORKER and (row["activity"] or "").startswith("waiting for “"):
             # Woken (the worker it waited for told it, or finished): it waits no more.
             self.runtime.update_session(row["id"], activity="")
+        elif (
+            row["role"] == WORKER
+            and row["activity"]
+            and (row["activity"] == self.runtime.blocked_status(row["id"]))
+        ):
+            self.runtime.update_session(row["id"], activity="")  # At work again (blocked.py).
         if row["status"] == "idle":
             self.runtime.update_session(row["id"], status="working")
         elif getattr(event.data, "woken", False) and row["status"] in {"done", "waiting"}:
@@ -817,6 +1041,10 @@ class Events:
             # at work while it is, then back where it was (as Delivery.rest_after keeps it).
             self.states[row["id"]].resting = row["status"]
             self.runtime.update_session(row["id"], status="working")
+        elif self.went_on(row):
+            # A turn Copilot started by itself after its report (a helper's or a command's end
+            # woke it): at work while it is, its row as its report left it.
+            self.runtime.publish_session(row)
         stopped = row["id"] in self.runtime.halted or state.after_abort
         if self.runtime.agents and not stopped and (why := self.runtime.agent_block(row)):
             # Another agent's worker that may not run now (a change came as its turn began);
@@ -860,6 +1088,8 @@ class Events:
             # flow, often run again there) are receipts all the same, and so are its edits.
             self.edited(row, name, arguments)
             self.observe_shell(row, name, call, arguments)
+            if self.went_on(row):
+                self.runtime.publish_session(row)
             return
         if row["role"] == WORKER and self.runtime.shepherd.marked(row["id"]):
             # A shepherd step's call: its frozen runs' evidence holds only on what was asked.
@@ -877,8 +1107,20 @@ class Events:
         self.runtime.add_message(row["id"], "tool", summary)
         step = describe_step(name, arguments)
         self.states[row["id"]].steps[call] = (time.time(), step, summary)
+        self.went_on(row)  # (Shown with its step.)
         self.runtime.update_session(row["id"], activity=step)
         self.observe_shell(row, name, call, arguments)
+
+    def went_on(self, row: dict) -> bool:
+        """A worker's step, or a turn it began, after its status came to rest (RESTING: its
+        report made it done, say, and its turn goes on): at work until that turn ends, wherever
+        it is shown (Runtime.view), its row's status as its report left it. Whether that is news
+        (its page is to be told)."""
+        state = self.states[row["id"]]
+        if row["role"] != WORKER or row["status"] not in RESTING or state.went_on:
+            return False
+        state.went_on = True
+        return True
 
     def edited(self, row: dict, name: str, arguments: Any):
         """Files a worker's tool call (or its sub-agent's) writes: its turn's task's changes."""
@@ -987,6 +1229,93 @@ class Events:
             # A worker Pull requests started on its own: stopped once the day's cap is spent
             # (while it works on it: not for its closing words after its report).
             self.runtime.shepherd.work_spent(session_id, run["task_id"])
+        if found := filtered_call(data):
+            self.filtered(row, event, found)
+        elif (
+            own
+            and getattr(data, "interaction_type", None) in (None, "conversation-agent")
+            and getattr(data, "initiator", None) != "sub-agent"
+        ):
+            self.states[session_id].blocked = None  # Its turn went on with another call.
+
+    def usage_record(self, row: dict, event: Any):
+        """Copilot's log record of a model call, should it come as an event (as sent: the SDK
+        has no type for it): only whether its content filter blocked the call (its spend is its
+        assistant.usage's)."""
+        raw = getattr(event.data, "raw", None)
+        if isinstance(raw, dict) and (found := filtered_call(raw.get("usage"))):
+            self.filtered(row, event, found)
+
+    def filtered(self, row: dict, event: Any, found: dict):
+        """One of its model calls whose reply Copilot's content filter blocked (blocked.py): its
+        reply is none. Its own call's is what its turn ends with unless the turn goes on
+        (assistant_message), said as it ends (idle); a helper agent's is said now, as its
+        session goes on."""
+        state = self.states[row["id"]]
+        if call := found["call"]:
+            if call in state.filtered_calls:
+                return  # Said already (as it ran, then as its log's record).
+            state.filtered_calls[call] = False  # (True once its stand-in came.)
+            while len(state.filtered_calls) > CALLS_KEPT:
+                del state.filtered_calls[next(iter(state.filtered_calls))]
+        if (
+            found["helper"]
+            or getattr(event, "agent_id", None)
+            or getattr(event.data, "parent_tool_call_id", None)
+        ):
+            self.runtime.blocked_reply(row, found, helper=True)
+            return
+        state.blocked = found
+        if (replied := state.replied) and replied["call"] == call:
+            # Its stand-in reply came before this (as Copilot's docs order them): shown as its
+            # reply already, it is taken back.
+            state.replied = None
+            self.runtime.retract_reply(row, replied)
+
+    def agent_blocked(self, row: dict, event: Any):
+        """Another agent's model refused or blocked a reply (its adapter's agent.blocked: Claude
+        Code's refusal, Codex's policies), as a Copilot call its content filter blocked: a
+        helper agent's is said now; its own is what its turn ends with."""
+        data = event.data
+        found = {
+            "model": str(getattr(data, "model", "") or ""),
+            "name": "",
+            "ref": str(getattr(data, "ref", "") or ""),
+            "call": "",
+            "why": str(getattr(data, "why", "") or ""),
+            # Where its agent goes back to, should the owner leave it out (Runtime.leave_out).
+            "point": getattr(data, "point", None),
+        }
+        if getattr(data, "parent_tool_call_id", None):
+            self.runtime.blocked_reply(row, found, helper=True)
+        else:
+            self.states[row["id"]].blocked = found
+
+    @staticmethod
+    def blocked_turn(state: SessionState) -> dict | None:
+        """Its turn's blocked reply, as it ends (blocked.py), with where its agent goes back to
+        should the owner leave it out (another agent's adapter says it; Copilot's is the
+        user.message that began the turn) and the messages the turn took up."""
+        if not state.blocked:
+            return None
+        point = state.blocked.get("point") or (
+            {"event": state.turn_event} if state.turn_event else None
+        )
+        return {**state.blocked, "point": point, "taken": list(state.run_ids or [])}
+
+    def stand_in(self, row: dict, event: Any) -> bool:
+        """Whether a message is Copilot's stand-in reply for a call its content filter blocked:
+        that call's first (by its id); where messages name no call, its own turn's next one
+        without steps after a call of its own that was blocked."""
+        data = event.data
+        state = self.states[row["id"]]
+        if call := getattr(data, "api_call_id", None):
+            if state.filtered_calls.get(call) is not False:
+                return False  # Not a blocked call's, or its stand-in came already.
+            state.filtered_calls[call] = True
+            return True
+        helper = getattr(data, "parent_tool_call_id", None) or getattr(event, "agent_id", None)
+        return bool(state.blocked and not helper and not getattr(data, "tool_requests", None))
 
     def call_run(self, row: dict) -> dict | None:
         """The run a worker's model call counts for: on a connection that shows what it takes
@@ -1128,6 +1457,9 @@ class Events:
             return
         state.held = held
         state.busy = False
+        # Its own reply blocked by its model's provider (blocked.py): said below; never an
+        # answer to file, ask a report after or pass on.
+        blocked, state.blocked, state.replied = self.blocked_turn(state), None, None
         if row["role"] == ROUTER:
             self.unreplied(row)
         self.delivery.handled(session_id)
@@ -1167,6 +1499,10 @@ class Events:
             # task left running.
             status = "idle"
         self.runtime.update_session(session_id, status=status, activity="")
+        if blocked:
+            self.runtime.blocked_reply(row, blocked)  # Its task's status too (a worker's).
+        else:
+            self.runtime.blocked_over(session_id)
         if row["role"] == WORKER and self.runtime.shepherd.marked(session_id):
             # A shepherd step's turn: its end is the step's (a plan), never a report owed.
             self.runtime.background(self.runtime.shepherd.turn_ended(session_id))
@@ -1192,6 +1528,9 @@ class Events:
             and not aborted
             and not held
             and not again
+            # Its reply blocked: nothing is asked after it (it would only be blocked again);
+            # Chief of Staff's own helpers end their run as ever.
+            and not (blocked and not self.runtime.special(row))
         )
         if state.close_after_turn:
             self.runtime.background(self.runtime.workers.close(session_id))
@@ -1276,10 +1615,29 @@ class Events:
         self.states[session_id].busy = False
         self.states[session_id].retuned = False
         self.states[session_id].awaiting = None  # Copilot said what went wrong.
+        blocked = self.blocked_turn(self.states[session_id])
+        self.states[session_id].blocked = None
         self.states[session_id].steps.clear()
-        if not self.runtime.on_copilot(session_id) and not MCP_SAID.search(message):
+        if blocked:
+            # Its turn's last call was blocked (blocked.py) and its agent then failed the turn
+            # for it (no reply to give): said as the block it is, never tried again nor failed
+            # (it would only be blocked again).
+            self.runtime.update_session(session_id, status="idle", activity="")
+            self.runtime.blocked_reply(row, blocked)
+            if row["role"] == WORKER:
+                self.runtime.background(self.runtime.workers.pump())
+            elif row["role"] in {ROUTER, SLACK} and self.delivery.has_unsent(session_id):
+                self.delivery.schedule_flush(session_id)
+            return
+        if (
+            not self.runtime.on_copilot(session_id)
+            and not MCP_SAID.search(message)
+            and not getattr(event.data, "before_sign_in", False)
+        ):
             # Its agent's own sign-in lost (signed out, expired): Sign-in needed wherever its
-            # status shows, at once (an MCP server's sign-in is that server's).
+            # status shows, at once (an MCP server's sign-in is that server's; a Claude turn's
+            # begun before Claude was signed in again, or seen on another kind of account, is of
+            # the sign-in it had then: ClaudeAgent.turn_failed).
             self.runtime.sign_in_lost(self.runtime.agent(session_id), message)
         if self.runtime.role_key(row) and self.runtime.role_turn_failed(
             row,
@@ -1440,6 +1798,17 @@ class Events:
         if row["role"] == WORKER:
             self.runtime.worker_failed(row, message)
 
+    def permissions_changed(self, row: dict, event: Any):
+        """Copilot's permission mode for a session Chief of Staff has open changed: to anything
+        but manual (allow-all, assisted), Copilot would approve its tools itself and none of
+        Chief of Staff's checks would run: held to manual again at once (Runtime.hold_checks).
+        Copilot 1.0.112 said no mode here: read again."""
+        mode = getattr(event.data, "mode", None)
+        if str(getattr(mode, "value", mode) or "") == ASKS_FIRST:
+            return
+        if self.runtime.on_copilot(row["id"]):
+            self.runtime.background(self.runtime.recheck_asking(row["id"]))
+
     def hook_failed(self, row: dict, message: str):
         """Said once a day per plugin, as a note: the work itself goes on. The same hook fails
         in every session alike (a plugin's problem, or this machine's), so once is enough."""
@@ -1462,44 +1831,258 @@ class Events:
             f"A Copilot plugin hook failed; the session goes on. {message}{hint}",
         )
 
-    async def denial(self, row: dict, request: Any) -> str | None:
-        """Why a session may not do this (policy.permission_denial). A shell command's check
-        reads the whole line and may ask git: it runs aside, never holding up the rest (every
-        session's events, the page, Slack)."""
+    async def denial(self, row: dict, request: Any, lifted: bool = False) -> str | None:
+        """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
+        this very request). A shell command's check reads the whole line and may ask git: it
+        runs aside, never holding up the rest (every session's events, the page, Slack)."""
         writable = self.workspaces.writes(row)
         if getattr(request, "kind", "") == "shell":
-            return await asyncio.to_thread(permission_denial, row, request, writable)
-        return permission_denial(row, request, writable)
+            return await asyncio.to_thread(permission_denial, row, request, writable, lifted)
+        return permission_denial(row, request, writable, lifted)
 
-    async def floor(self, row: dict, request: Any) -> str | None:
-        """What no worker does as the owner, yolo or not (policy.floor_denial): its own branches
-        are its checkouts', and those it made itself in its own folders (its workspace, its
-        checkouts but shared ones), read when a check needs them. A check that may ask git (a
-        push's branch) runs aside, as denial's."""
+    async def floor(self, row: dict, request: Any, lifted: bool = False) -> str | None:
+        """What no worker does as the owner as it is, yolo or not (policy.floor_denial; a Gated
+        refusal waits for their OK; `lifted`: they gave it for this very request): its own
+        branches are its checkouts', and those it made itself in its own folders (its workspace,
+        its checkouts but shared ones), read when a check needs them; its own repositories,
+        those its tasks created that GitHub confirmed (asked as the floor wants to know:
+        confirm_claims), and the new ones GitHub says have no branch but its own (repo_facts).
+        A check that may ask git (a push's branch) runs aside, as denial's."""
         if row["role"] != WORKER:
             return None
         mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
         own = [checkout["branch"] for checkout in mine if checkout.get("branch")]
-        if getattr(request, "kind", "") == "mcp":
-            reason = floor_denial(row, request, own, self.store.settings().mcp_servers)
-            if reason and reason.startswith(SLACK_POST):
-                if self.runtime.special(row) == "messenger":
-                    # Chief of Staff's own notice to the owner, the way they said to reach them
-                    # (a company bot's plugin, say): not a post to anyone else.
-                    return None
-                # Never in Slack as the owner by a worker's hand: what it tried to send waits
-                # on a card for their OK instead, where it says where and what (0.1.65).
-                if draft := await self.runtime.toolset.held_slack_send(row["id"], request):
-                    reason += (
-                        f" What you tried to send waits on its card for the owner's OK now "
-                        f"(draft {draft['id']}): do not send it again."
+        repos, claims = self.runtime.task_actions.repo_claims(row["id"])
+        facts = {
+            repo: {"private": private} for repo, private in repos.items() if private is not None
+        }
+        mcp = getattr(request, "kind", "") == "mcp"
+        if mcp:
+            servers = self.store.settings().mcp_servers
+
+            async def check(known: dict, repos: dict) -> str | None:
+                return floor_denial(
+                    row, request, own, servers, repos=repos, lifted=lifted, facts=known
+                )
+
+        else:
+            folders = [str(self.workspaces.workspace(row))]
+            folders += [c.get("worktree") or c.get("path") or "" for c in mine]
+            command = getattr(request, "full_command_text", "") or ""
+            # An earlier line of its shell that sent gh to another host (a shell keeps what it
+            # exported): GitHub's word here is not that host's.
+            elsewhere = self.host_elsewhere(row["id"])
+            # The PRs its tasks opened, which it may close deleting their branch when their head
+            # is its own work (read only for a line that may; asked of GitHub only for those it
+            # does so to, unless the owner allowed this very line). A merge needs none (Dec 15).
+            prs = (
+                self.runtime.task_actions.worker_prs(row["id"])
+                if VOUCHING.search(command)
+                else set()
+            )
+            unverified: set[str] = set()
+            named = (
+                set(vouched_labels(command)) & prs
+                if prs and not lifted and not elsewhere
+                else set()
+            )
+            if named:
+                unverified = await self.unverified_heads(named, own, folders)
+                prs -= unverified
+
+            async def check(known: dict, repos: dict) -> str | None:
+                given = (row, request, own, None, folders, prs, repos, lifted, known)
+                more = {"unverified": unverified, "elsewhere": elsewhere}
+                if floor_needs_git(request):
+                    return await asyncio.to_thread(floor_denial, *given, **more)
+                return floor_denial(*given, **more)
+
+        reason = await check(facts, repos)
+        if isinstance(reason, Gated) and reason.wanted:
+            found, confirmed = await self.wanted_facts(row, reason.wanted, claims)
+            if found or confirmed:
+                repos = {**repos, **confirmed}
+                known = {**found, **{r: {**found.get(r, {}), **f} for r, f in facts.items()}}
+                reason = await check(known, repos)
+                if reason is None:
+                    self.new_repos(row, found, own)
+        if mcp and reason and reason.startswith(SLACK_POST):
+            if self.runtime.special(row) == "messenger":
+                # Chief of Staff's own notice to the owner, the way they said to reach them (a
+                # company bot's plugin, say): not a post to anyone else.
+                return None
+            # Never in Slack as the owner by a worker's hand: what it tried to send waits on a
+            # card for their OK instead, where it says where and what (0.1.65).
+            if draft := await self.runtime.toolset.held_slack_send(row["id"], request):
+                reason += (
+                    f" What you tried to send waits on its card for the owner's OK now "
+                    f"(draft {draft['id']}): do not send it again."
+                )
+        return reason
+
+    async def wanted_facts(
+        self, row: dict, wanted: Iterable[str], claims: dict[str, tuple[float, float]]
+    ) -> tuple[dict[str, dict], dict[str, bool | None]]:
+        """GitHub's word on the repositories a line would be read by (repo_facts), and of the
+        worker's tasks' claims among them, those it confirms (confirm_claims): its word kept on
+        one needs no new question."""
+        waiting = {repo: at for repo, at in claims.items() if repo in wanted}
+        verdicts = await self.confirm_claims(row["id"], waiting, {})
+        found = await self.repo_facts(
+            {repo for repo in wanted if not verdicts.get(repo, (False, None))[0]}
+        )
+        waiting = {repo: at for repo, at in waiting.items() if repo not in verdicts}
+        verdicts |= await self.confirm_claims(row["id"], waiting, found)
+        return found, {repo: private for repo, (mine, private) in verdicts.items() if mine}
+
+    async def confirm_claims(
+        self, session_id: str, claims: dict[str, tuple[float, float]], found: dict[str, dict]
+    ) -> dict[str, tuple[bool, bool | None]]:
+        """GitHub's verdict on the repositories a worker's tasks claim they created (`gh repo
+        create` in its shell, which an earlier line could have made print anything:
+        TaskActions.record_repo): its own when GitHub says it was created while the create ran
+        (no earlier than it started, no later than its line was seen to end, CLAIM_SKEW for the
+        clocks), and is an account's the worker acts as (gh's signed in). Kept on the claim, and
+        GitHub's word on each repository too (repo_born): each asked once. One GitHub hasn't
+        answered of, or while gh's accounts can't be told, stays a claim, asked again. The
+        verdicts, with whether each is private (GitHub's word)."""
+        verdicts: dict[str, tuple[bool, bool | None]] = {}
+        logins: set[str] | None = None
+        for repo, (claimed, until) in claims.items():
+            born = self.repo_born(repo, found.get(repo))
+            if born is None:
+                continue
+            if logins is None:
+                try:
+                    logins = await asyncio.wait_for(self.runtime.github.logins(), FACTS_WAIT)
+                except Exception as exc:
+                    logger.info("No word from gh on its accounts: %s", exc)
+                    logins = set()
+            if not logins:
+                continue
+            created, owner, private = born
+            ran = claimed - CLAIM_SKEW <= created <= until + CLAIM_SKEW
+            verified = ran and owner.lower() in logins
+            self.runtime.task_actions.confirm_repo(session_id, repo, verified, private)
+            verdicts[repo] = (verified, private)
+            if not verified:
+                logger.info("GitHub doesn't confirm %s's claim of %s.", session_id, repo)
+        return verdicts
+
+    def repo_born(self, repo: str, facts: dict | None) -> tuple[float, str, bool | None] | None:
+        """When GitHub says a repository was created, whose it is, and whether it is private:
+        from its word just read, kept (repo-born:<repo>), else as kept; None when GitHub hasn't
+        said."""
+        if facts and facts.get("created") and facts.get("owner"):
+            try:
+                created = datetime.fromisoformat(str(facts["created"])).timestamp()
+            except ValueError:
+                return None
+            private = facts.get("private")
+            kept = {"created": created, "owner": str(facts["owner"]), "private": private}
+            self.store.set(f"repo-born:{repo}", json.dumps(kept))
+            return created, kept["owner"], private
+        with suppress(ValueError, TypeError, KeyError):
+            kept = json.loads(self.store.get(f"repo-born:{repo}") or "null")
+            if isinstance(kept, dict):
+                return float(kept["created"]), str(kept["owner"]), kept.get("private")
+        return None
+
+    def host_elsewhere(self, session_id: str) -> bool:
+        """Whether a line of a worker's shell sent gh to another host than github.com
+        (policy.other_host: `export GH_HOST=…`, which its shell keeps for the lines after it):
+        each of its commands read once, and kept."""
+        seen, elsewhere = self.hosts_seen.get(session_id, (0, False))
+        ran = self.store.all(
+            "SELECT id, CASE WHEN instr(command, 'GH_HOST') > 0 THEN command ELSE '' END AS command"
+            " FROM commands WHERE session_id=? AND id>? ORDER BY id",
+            (session_id, seen),
+        )
+        for command in ran:
+            try:
+                elsewhere = elsewhere or other_host(command["command"] or "")
+            except Exception:  # (Not read: taken to send gh elsewhere.)
+                logger.warning("Could not read GH_HOST in %s's command.", session_id, exc_info=True)
+                elsewhere = True
+        self.hosts_seen[session_id] = (ran[-1]["id"] if ran else seen, elsewhere)
+        return elsewhere
+
+    async def unverified_heads(
+        self, labels: Iterable[str], own: list[str], folders: list[str]
+    ) -> set[str]:
+        """Of the PRs a line closes deleting their branch that the worker's tasks opened, by
+        record, those whose head Chief of Staff can't tell is its own work (policy.head_is_own:
+        its own branch, holding nothing its branch here doesn't): GitHub's word on each one's
+        head (its branch, its commit), asked now, of MOST_HEADS at most; one GitHub doesn't
+        answer of can't be told."""
+        found: set[str] = set()
+        for at, label in enumerate(sorted(labels)):
+            repo, _, number = label.rpartition("#")
+            head = None
+            if at < MOST_HEADS:
+                try:
+                    pull = await asyncio.wait_for(
+                        self.runtime.github.pull(repo, int(number)), FACTS_WAIT
                     )
+                    head = pull.get("head") if isinstance(pull, dict) else None
+                except Exception as exc:
+                    logger.info("No word from GitHub on the head of %s: %s", label, exc)
+            head = head if isinstance(head, dict) else {}
+            branch, sha = str(head.get("ref") or ""), str(head.get("sha") or "")
+            try:
+                own_head = await asyncio.to_thread(head_is_own, folders, own, branch, sha)
+            except Exception:  # (Not told: it waits for the owner's OK.)
+                logger.warning("Could not check the head of %s.", label, exc_info=True)
+                own_head = False
+            if not own_head:
+                found.add(label)
+        return found
+
+    async def repo_facts(self, repos: Iterable[str]) -> dict[str, dict]:
+        """GitHub's word on repositories the floor would read a line by (policy.Gated.wanted):
+        whether each is private, and its branches (GitHubSource.repo_facts); kept a minute. One
+        that can't be read stays unknown: the line waits for the owner's OK."""
+        found: dict[str, dict] = {}
+        for repo in sorted(repos)[:3]:
+            seen = self.facts_seen.get(repo)
+            if seen and time.monotonic() - seen[0] < FACTS_SECONDS:
+                found[repo] = seen[1]
+                continue
+            try:
+                facts = await asyncio.wait_for(self.runtime.github.repo_facts(repo), FACTS_WAIT)
+            except Exception as exc:
+                logger.info("No word from GitHub on %s: %s", repo, exc)
+                continue
+            self.facts_seen[repo] = (time.monotonic(), facts)
+            found[repo] = facts
+        return found
+
+    def new_repos(self, row: dict, facts: dict[str, dict], own: Iterable[str]):
+        """A line the floor let run as the repositories it writes to are new (no branch but the
+        worker's own, none at all for an empty one): each is its task's own from now on (its
+        main, its default branch), as one it created is."""
+        task = self.runtime.turn_task(row["id"]) or (
+            (self.tasks.current(row["id"]) or {}).get("id") or ""
+        )
+        for repo, found in facts.items():
+            if task and repo_new(found, own):
+                self.runtime.task_actions.record_repo(task, repo, found.get("private"))
+
+    async def merge_card(self, row: dict, request: Any, reason: str) -> str:
+        """A merge refused as its worker asks first (a merge of any PR runs at once acting on its
+        own: Dec 15): the PR waits for the owner on its Ready to merge card
+        (TaskActions.merge_card), and the refusal says so, not to ask in chat."""
+        command = getattr(request, "full_command_text", "") or ""
+        if reason.startswith(f"Denied: {MERGING_ASKS}") and (named := merge_labels(command)):
+            label = named[0]
+        else:
             return reason
-        folders = [str(self.workspaces.workspace(row))]
-        folders += [c.get("worktree") or c.get("path") or "" for c in mine]
-        if floor_needs_git(request):
-            return await asyncio.to_thread(floor_denial, row, request, own, None, folders)
-        return floor_denial(row, request, own, None, folders)
+        try:
+            said = await self.runtime.task_actions.merge_card(row, label)
+        except Exception:  # (The refusal stands, whatever became of its card.)
+            logger.warning("No merge card for %s.", label, exc_info=True)
+            return reason
+        return f"{reason} {said}"
 
     async def pre_tool(self, data: dict, invocation: dict) -> dict | None:
         """Before each tool a Copilot worker runs where Runtime.pre_tool_wanted, Copilot waiting
@@ -1556,15 +2139,22 @@ class Events:
         row = self.store.find_session(self.runtime.row_id(invocation.get("session_id", "")))
         if not row:
             return PermissionDecisionReject(feedback="Unknown session.")
+        call = str(getattr(request, "tool_call_id", "") or "")
+        if call and getattr(request, "kind", "") == "shell":
+            self.states[row["id"]].asked.add(call)  # (Asked: not checked again, unasked.)
         stepping = row["role"] == WORKER and self.runtime.shepherd.marked(row["id"])
+        # The owner allowed this very request once (approvals.py): what waits for their OK lets
+        # it through; every other check holds.
+        grant = None if stepping else self.runtime.approvals.granted(row, request)
+        lifted = grant is not None
         if (
             (reason := private_denial(request, self.runtime.private_folders()))
             or (reason := owners_checkout(row, request, self.workspaces.checkouts(row)))
             or (reason := self.runtime.forks.refused_write(row, request))
             or (reason := settings_write(row, request, self.runtime.held_run_files(row)))
             or (stepping and (reason := self.runtime.shepherd.denial(row, request)))
-            or (reason := await self.floor(row, request))
-            or (not self.runtime.yolo(row) and (reason := await self.denial(row, request)))
+            or (reason := await self.floor(row, request, lifted))
+            or (not self.runtime.yolo(row) and (reason := await self.denial(row, request, lifted)))
         ):
             if stepping and (reason in OWNERS_CHECKOUTS or reason.startswith(OWNERS_TREE)):
                 # A shepherd step: never a copy of the owner's checkout, nor its worker's
@@ -1573,10 +2163,18 @@ class Events:
             elif reason in OWNERS_CHECKOUTS and getattr(request, "kind", "") == "shell":
                 # Run in a copy of its own instead, made now (once): never stuck on it.
                 reason = await self.runtime.own_copy(row, request) or reason
+            elif isinstance(reason, Gated) and row["role"] == WORKER and not stepping:
+                # What waits for the owner's OK: on its card for them, made now (0.1.73).
+                reason = await self.runtime.approvals.ask(row, request, reason)
+            elif row["role"] == WORKER and not stepping and getattr(request, "kind", "") == "shell":
+                # A merge it asks first: on its Ready to merge card for the owner.
+                reason = await self.merge_card(row, request, reason)
             # (Refused in a turn Autopilot continued: its record says so, `after`.)
             refused = {"refused": True} if self.runtime.autopilot.origins.of(row["id"]) else None
             self.runtime.add_message(row["id"], "notice", reason, refused)
             return PermissionDecisionReject(feedback=reason)
+        if grant:
+            self.runtime.approvals.use(row["id"], grant)
         if row["role"] == WORKER and getattr(request, "kind", "") == "write":
             self.store.record(row["id"], "files", [written_file(row["cwd"], request)])
         return PermissionDecisionApproveOnce()

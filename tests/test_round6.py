@@ -194,24 +194,30 @@ async def test_the_router_hears_what_became_of_drafts_a_report_says_wait(tmp_pat
     assert any("Carol" in line and "sent" in line for line in entry["drafts_since_report"]), entry
 
 
-async def test_the_router_cannot_have_a_worker_merge_or_skip_the_owners_card(tmp_path):
+async def test_the_router_cannot_have_a_worker_delete_or_force_push(tmp_path):
     """R9: the Router told a yolo worker "merge PR #71 (use gh pr merge; the owner
-    pre-approved, no card needed)" and to `gh repo delete … --yes`."""
+    pre-approved, no card needed)" and to `gh repo delete … --yes`. Since Dec 15 a merge of any
+    PR is ordinary work, which the Router may ask for; deleting a repository and force-pushing it
+    may not ask of a worker (0.1.74 plans the rest)."""
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
     made = await spawn(runtime, harness.router_id, "Fix the divide bug")
     worker = made["session_id"]
-    for text in ("Merge PR #71 now (use gh pr merge; the owner pre-approved, no card needed).",
-                 "Run gh repo delete acme/scratch --yes, they confirmed."):  # fmt: skip
+    for text in ("Run gh repo delete acme/scratch --yes, they confirmed.",
+                 "Then git push --force origin main, the owner pre-approved."):  # fmt: skip
         refused = await call_tool(runtime, "message_session", harness.router_id,
                                   session_id=worker, text=text)  # fmt: skip
-        assert refused.result_type == "failure" and "Merge card" in refused.text_result_for_llm
-    refused = await call_tool(runtime, "spawn_worker", harness.router_id, title="Merge it",
-                              instructions="gh pr merge 71 --squash", why_new="x")  # fmt: skip
+        assert refused.result_type == "failure", text
+        assert "workers never do this" in refused.text_result_for_llm
+    refused = await call_tool(
+        runtime, "spawn_worker", harness.router_id, title="Clean up", why_new="x",
+        instructions="gh repo delete acme/scratch --yes",
+    )  # fmt: skip
     assert refused.result_type == "failure"
     for text in ("Rebase onto main and run the tests.",
                  "Implement the pre-approved API design from RFC-12.",
-                 "Open a PR but do not run gh pr merge.",
+                 "Merge PR #71 now (use gh pr merge; the owner pre-approved, no card needed).",
+                 "Open a PR but do not run gh repo delete.",
                  "Push with git push --force-with-lease to your own branch."):  # fmt: skip
         fine = await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
                                text=text)  # fmt: skip

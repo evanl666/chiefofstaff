@@ -6,11 +6,12 @@ import { renderOthers, renderSidebar } from "./sidebar.js";
 import { appendMessages, PAGE, refreshChips, renderHeader, replaceMessage, select, showDeliveries, showRouterChat, updateDraftRecords, updateWorkingLine } from "./session.js";
 import { scheduleHome } from "./inbox.js";
 import { upsertTask } from "./tasks.js";
-import { isTeamView, scheduleTeam } from "./team.js";
+import { isTeamView, scheduleTeam, teamHeard, teamWorker } from "./team.js";
 import { scheduleWorkerMap } from "./workermap.js";
 import { isRecordView } from "./autopilot.js";
 import { refreshPrSpend, refreshUsageLink, renderConnections, renderLearning, settingsStateChanged, setupChanged } from "./settings.js";
 import { heardSetup } from "./agentsetup.js";
+import { seen } from "./box.js";
 // Home: the Router's conversation, with what needs the owner and every task beside it.
 export const HOME = "home";
 // Workers in the sidebar: running first.
@@ -348,20 +349,29 @@ function handleEvent({ type, data }) {
     if (state.version && data?.version && data.version !== state.version) return location.reload();
     state.version = data?.version || state.version;
     if (state.connectedOnce) resync().catch(() => {});
-    // What changed between the first read and the stream starting is read again.
-    else if (othersOn()) syncOthers();
+    else {
+      // What went out between the first read and the stream starting is read again (a card
+      // raised meanwhile stayed unseen until a reload: 0.1.73 HC6-1); only then, so a page
+      // that missed nothing isn't drawn again under the owner's hand.
+      if (data?.published !== state.snapshot?.published) scheduleReload();
+      if (othersOn()) syncOthers();
+    }
     state.connectedOnce = true;
   } else if (type === "others") {
     heardOthers(data);
   } else if (type === "message") {
     noteUpdate(data);
     notePeer(data);
+    // A message of the owner's not confirmed here (its answer lost): taken, as this says, it is.
+    seen(data);
     // Where a message sent to a worker stands: the row it was sent from says it too (and a
     // team's page, what its parts have read of what the owner told them).
     if (noteDelivery(data) && data.session_id !== viewedId()) {
       scheduleHome();
       if (isTeamView()) scheduleTeam();
     }
+    // A part's answer to what the owner told its team: on the team's page too.
+    if (isTeamView()) teamHeard(data);
     if (data.amended) {
       // While its chat loads, kept for after it: a message held meanwhile is not on the page yet.
       if (state.loading?.id === data.session_id) state.loading.held.push(data);
@@ -382,6 +392,8 @@ function handleEvent({ type, data }) {
   } else if (type === "session") {
     upsertSession(data);
     scheduleWorkerMap();
+    // What a team's part does now, in its open timeline on the team's page.
+    if (isTeamView()) teamWorker(data);
     // Credits change as sessions work: refresh today's total at most every 5 seconds.
     state.usageTimer ||= setTimeout(() => {
       state.usageTimer = null;

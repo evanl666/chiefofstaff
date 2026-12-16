@@ -15,7 +15,7 @@ from conftest import Harness, call_tool, settle
 from chiefofstaff import events
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.scripted import CallTool, Say, ScriptedBackend
-from chiefofstaff.store import Store
+from chiefofstaff.store import Store, now
 
 # A real Copilot session (CLI 1.0.112, claude-haiku-5.5): a message whose turn called a tool
 # twice, then another message; then a compaction. Its calls as the CLI sent them, and its last
@@ -222,6 +222,54 @@ async def test_the_spend_by_what_it_went_to(harness):
         "Watch for you",
         "Workers between tasks",
     ]
+
+
+async def test_what_workers_spent_between_tasks_is_said_by_worker(harness):
+    """The owner (0.1.73): No task said 17,015.3 credits, 16,926 of them one worker's, working
+    in its chat after its task reported; the row said only "Workers between tasks". That part is
+    also said by worker: its id, its name as the page shows it, its credits and whether it is
+    closed, the most first. A task run's spend is its task's; a helper's and the Router's are
+    theirs, by name as before; the range's first moment is in it, its end is not."""
+    runtime = await harness.connect()
+    store = harness.store
+    since, until = time.time() - 3600, time.time() + 1
+    store.create_session("wgame", "worker", "Design a game", "idle", cwd="/tmp")
+    add_task(store, "tgame", "wgame", "done", "Design Silicon Valley Game")
+    store.create_session("wlogin", "worker", "Fix the login timeout", "idle", cwd="/tmp")
+    store.execute("UPDATE sessions SET closed_at=? WHERE id='wlogin'", (now(),))
+    store.create_session("wcalc", "worker", "Tidy the calc module", "idle", cwd="/tmp")
+    store.create_session("learn", "worker", "Learn how you work", "idle", cwd="/tmp")
+    store.set("learner:learn", "1")
+
+    def spent(session, credits_used, at, run="", role="worker"):
+        store.record_usage(session, role, "m", credits_used, 0, 1, 1, at=at, run_id=run)
+
+    spent("wgame", 16000.0, since)
+    spent("wgame", 926.0, since + 60)
+    spent("wgame", 40.0, since + 60, run="rtgame")  # Its task's.
+    spent("wgame", 700.0, since - 0.5)  # Before the range,
+    spent("wgame", 500.0, until)  # and at its end.
+    spent("wlogin", 3.5, since + 120)
+    spent("wcalc", 0.25, since + 180)
+    spent("learn", 2.0, since + 60)
+    spent(harness.router_id, 12.0, since + 60, role="router")
+    untasked = runtime.usage(since, until)["spend"]["untasked"]
+    assert untasked["workers"] == [
+        {"session_id": "wgame", "title": "Design Silicon Valley Game", "credits": 16926.0,
+         "closed": False},
+        {"session_id": "wlogin", "title": "Fix the login timeout", "credits": 3.5,
+         "closed": True},
+        {"session_id": "wcalc", "title": "Tidy the calc module", "credits": 0.25,
+         "closed": False},
+    ]  # fmt: skip
+    assert untasked["by"] == [
+        {"who": "Workers between tasks", "credits": 16929.75},
+        {"who": "Router", "credits": 12.0},
+        {"who": "Learn how you work", "credits": 2.0},
+    ]
+    assert untasked["credits"] == 16943.75
+    # The store's own names a worker by its title; Usage by its name everywhere (its work).
+    assert store.usage(since, until)["spend"]["untasked"]["workers"][0]["title"] == "Design a game"
 
 
 async def test_spend_by_task_and_each_workers_tasks(harness):

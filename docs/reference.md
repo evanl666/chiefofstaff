@@ -72,12 +72,16 @@ into one: the Router's routing (*4 routing updates*, with each started worker's 
 more than one agent is on) and what teammates told each other (*↔ 5 team messages*).
 
 **Needs you.** Questions and forms from workers, sign-ins, decisions, a folder to pick, Slack
-replies, PR reviews and replies to approve, PRs of yours ready to merge, sends a restart
-interrupted, and failed or blocked tasks.
+replies, PR reviews and replies to approve, PRs ready to merge, a worker's command waiting for your
+OK (*Allow once?*), sends a restart interrupted, and failed or blocked tasks.
 
 - Each card has one main action (*Send*, *Answer*, *Accept*…); the rest is behind **⋯**. A card
   leaves as soon as you act, with a short note; if that failed, it comes back with the reason. A
   button shows a spinner at once, and what it does beside it when that takes a moment.
+- **Allow once?** shows a worker's command that needs you (see [What runs without
+  asking](#what-runs-without-asking)): the exact command, what it does, where it runs. *Allow once*
+  lets that command run once, within half an hour, and tells the worker to run it now; *Don't
+  allow* tells it not to. Its line in the worker's chat leads here.
 - **Merge** merges the PR as shown; anything pushed since stops it (the card says so and goes;
   the PR comes back once its new commits are ready). A PR in a stack on GitHub merges through
   GitHub's merge for stacks, in the background (*Merging…*); one above open PRs of its stack says
@@ -90,9 +94,9 @@ interrupted, and failed or blocked tasks.
 - **A worker's question** (or the Slack session's) stays until you answer or dismiss it, also when
   its task was cancelled or finished meanwhile: answering means you want the work, and the task goes
   on with your answer. One a worker went on without (no answer in time) says so and leaves when its
-  task ends (see [When a session needs you](#when-a-session-needs-you)). One the Router answers for
-  you, from what you said before, leaves and its task goes on. Each of the Slack session's questions
-  has its own card.
+  task ends (see [When a session needs you](#when-a-session-needs-you)); a result whose question is
+  open is never accepted for you. One the Router answers for you, from what you said before, leaves
+  and its task goes on. Each of the Slack session's questions has its own card.
 - **A note of the Router's that needs you** (*The Router*, marked *Urgent* when it can't wait)
   stays until *Got it*, *Open* or your next message to the Router.
 - **Your OK** gathers the approvals that only need your OK (habits, checks, a changed decision, a
@@ -121,14 +125,19 @@ tasks. Hover anything for more (its id, worker, credits).
   report is a new result to accept); questions (why it asks, its choices as buttons, what it does
   next); tasks stopped, failed or blocked; news on finished work (*Update*); a PR of yours to fix
   (*CI failing*, *changes requested*, *merge conflicts*). A report that changed no code, opened no
-  PR and has nothing failing is accepted for you a few minutes after you read it, or a day after
-  it finished, and listed under *Handled for you* with *Undo*. Nothing else is accepted for you:
+  PR and has nothing failing is accepted for you ten minutes after you last had it open, or a day
+  after it finished, and listed under *Handled for you* with *Undo*; never while it is open in
+  front of you (unfolded on Home, its report shown, or in its worker's chat, in a tab you can
+  see: the page says so every half minute). A read counts for the result as it was when you
+  opened it: one back for review after a follow-up, amended, or with news since waits for you to
+  open it again. Nothing else is accepted for you:
   not by time, by its worker moving on, nor by its PR being merged. Your own *Accept* can be taken
   back too: *Undo* on its toast, or *Reopen* in the done card's **⋯** (not once a task that
   waited for its acceptance has started on it). Taken back, it no longer counts for the task's
   PR: *Merge when ready* turns off until you accept again.
 - **Running**: tasks being worked on now (a worker does one at a time). A result you asked more
-  about shows here as *Following up* while its worker is at it.
+  about shows here as *Following up* while its worker is at it, and so does any worker at work
+  with none of its tasks open (its task finished or accepted): it is at work, between tasks.
 - **Monitoring**: tasks nobody has to act on now that wait for something: a review, CI or the
   merge of a PR it made (also once accepted), a reply on a thread it follows, a check-back
   (`check_back`, for a long run), a run it started, a slot (*Queued*), its turn (*Up next*) or its
@@ -147,7 +156,8 @@ tasks. Hover anything for more (its id, worker, credits).
   PR you reviewed for someone else ends here once your review is in; news on it comes back as an
   *Update*. Accepted work its worker goes on with as a new task is that task's row (*Still
   following* here). *Monitoring* and *Recently finished* scroll on their own and hold still under
-  the mouse.
+  the mouse. A long text you read on a card there (a report, a result, an update), your mouse on
+  it, stays where it is on the screen as rows come and go around it, read where you were.
 
 **Runs and check-backs.** A check-back is on the runs it names (`runs`, by link or name), else on
 those its worker declared or updated in the turn it set it, and is kept when the task is reported
@@ -218,18 +228,32 @@ worker*. A file path in a report or message opens the file when it is in a worke
   it, and the Router says it had finished. The Router hears of a cancel with its next message and
   doesn't start that work again (nor does a new Router after a handover) unless you ask.
 
-**Sending a message.** It shows at once, with *Sending…* under it when it takes a moment. The same
-words sent again to the same chat while the first is on its way send nothing more (the message
-stands out instead). If it can't be sent, your words and images come back to the box with why; after
-a reload mid-send, the page checks whether it was stored and, if not, puts it back (*Not sent —
-press Enter to send it*). Under your latest messages a chat says where they stand: *Waiting to be
-sent*, *Sent*, *Received* (its conversation shows it), *Handled* (that turn ended). One the
-conversation doesn't show within 20 seconds, and the agent doesn't hold either, is sent again (*Not
-received yet — sending again*); after two tries it says *Not delivered* and tells you. One that
-waits says why: *Not sent yet: you stopped this worker* or *Not sent yet: waiting for a free worker
-slot*, each with *Send now* (over the limit if need be); *Not sent yet: waiting for memory* (or disk
-space, or another task) goes once that allows. Home's copy of what you wrote a worker (*→ worker*)
-and a task's row show the same.
+**Writing a message.** Each chat's box keeps what you write with whom it is for: on Home, the
+worker, agent or shared card you picked; on a team's page, its *To* line. It stays through other
+views, Back and a reload (images stay in the page: after a reload the box says how many weren't
+kept, to add again or leave out). Two tabs show the box as last written in either. If the browser
+can't store it (storage full or off), your words stay in that page and it says so once.
+
+**Sending a message.** Enter empties the box and the message shows at once, with *Sending…* under
+it when it takes a moment. The same message sent again to the same chat while the first is on its
+way (the same words, pick, card and images) sends nothing more (the message stands out instead).
+An answer never changes the box. A message that can't be sent waits above the box, in its own
+chat, as *Not sent —* and why, with *Put back* (into an empty box that isn't locked, to change or
+send again as a new message) and *Delete*. One whose answer was lost (a reload mid-send, the connection) says *Not
+confirmed — it may have been sent* until the page finds it *Received* or *Handled*; *Put back a
+copy* makes a new message, which may arrive twice. In other tabs, one still on its way from a tab
+that hasn't answered for three minutes (frozen, or the computer asleep) says *Not confirmed* too,
+until that tab answers; *Delete* there hides it, and it comes back as *Not sent* if it's refused.
+Nothing is sent again by itself. On Home, a worker closed since you
+picked it says *closed* in the box, and Enter refuses until you remove it (×); a shared card goes
+to the Router, so a card with a worker picked is refused too. Under your latest messages a chat says
+where they stand: *Waiting to be sent*, *Sent*, *Received* (its conversation shows it), *Handled*
+(that turn ended). One the conversation doesn't show within 20 seconds, and the agent doesn't
+hold either, is sent again (*Not received yet — sending again*); after two tries it says *Not
+delivered* and tells you. One that waits says why: *Not sent yet: you stopped this worker* or *Not
+sent yet: waiting for a free worker slot*, each with *Send now* (over the limit if need be); *Not
+sent yet: waiting for memory* (or disk space, or another task) goes once that allows. Home's copy
+of what you wrote a worker (*→ worker*) and a task's row show the same.
 
 **Which task a message is about.** In a worker's chat, it answers the task that asked you (or
 the card it waits on), and that task goes on at once; otherwise it is about the task you opened
@@ -261,9 +285,11 @@ worker…*; on Home, the *To* line says *as a new task*).
 Claude Code on this computer). Settings and Usage are the icons at the bottom.
 
 - A worker's dot says where it stands, in Home's terms (hover, or *?* beside *Workers*): amber,
-  a task needs you; pulsing blue, at work; a blue ring, waiting on something (*↻ in 12 min*, or
-  *↻ 3:28 PM* past the hour, what it checks on hover; *waits on “…”*; else *queued*, *up next*,
-  *overdue*…); grey, nothing open (folded under *Nothing open*).
+  a task needs you; pulsing blue, at work (*between tasks* when none of its tasks is open, as its
+  chat's header says: *Working · between tasks*); a blue ring, waiting on something (*↻ in 12
+  min*, or *↻ 3:28 PM* past the hour, what it checks on hover; *waits on “…”*; else *queued*,
+  *up next*, *overdue*…); grey, nothing open (folded under *Nothing open*). A worker at work is
+  never folded: what it is doing wins over its tasks.
 - Workers are one list by where they stand (teams are on Home). A worker started from another's
   conversation has ⑂ after its name (*Started from “…” with its conversation, because … was busy*).
   A worker is named by its work (the task it is on, else its newest), its first title in the
@@ -322,6 +348,13 @@ A task that needs another's result starts once that one reports done; one that m
 work you have checked (an API others code against) waits for your *Accept* instead (*waiting for
 your review of …*).
 
+A worker's **helpers** (the subagents it starts: Copilot's background or task agents, Claude
+Code's subagents, Codex's child agents) work for it: each gives its result to the worker, and the
+worker reports the task once all of it is done. Chief of Staff refuses a helper what acts for its
+worker: a report (it would end the worker's task), a question or a message to you, the Router or
+another worker, a follow, a check-back, a draft, a decision, a repository added. A helper can
+still look things up (other workers, PRs).
+
 ### Workers that work together
 
 Tasks that run at the same time and need each other (two sides of one change, a value one finds
@@ -346,10 +379,16 @@ When the Router splits one request into parts that work together (or one that st
 others are done), those parts are a **team**, named in your own words for what the request asks
 (*Ship checkout v2 for acme-shop*; never only where, as *In the shop repo*). Only tasks made for that one message and linked on purpose (works
 with, waits on, or replaces another) make one; workers that only talk, or work on another
-request, never do. A part the Router replaces when it re-plans stays in its team, and one it
-starts later that waits on or works with the request's parts joins it. Parts have short whole
-names (*Login page*, *Token writer*; a word every part shares stays, *Glossary draft*), never cut
-inside a word.
+request, never do. What grows out of a part stays in its team: a worker that does it instead
+(the Router replaces it, *Continue with…*), work split off it, a helper started for it. A worker
+the Router starts later for more of the same request joins it too: one for more you asked of it
+(*also have Codex add tests for that*: the Router says it's that team's), or one that waits on
+or works with its parts when no new request of yours started it (a part's report, an event);
+Home's line for it says so (*Started “Draft FAQ”, joining “Ship invoices”*). A team that was
+done isn't done any more once a part joins it: it comes back under *Teams*. A new request of
+yours is its own, even one that waits on a part. Parts have short whole names (*Login page*,
+*Token writer*; a word every part shares stays, *Glossary draft*), never cut inside a word nor
+ended on one that leads to the next (*Draft README section*, not *… section for*).
 
 *Teams*, above *Running*, has a row per team: its request, a bar with a segment per part, what
 needs you (*Waiting on you · answer UI*), else the newest change (*Email answered Order page · 3
@@ -357,7 +396,12 @@ min ago*, stronger until you look) and, once all parts are done, the outcome (*D
 merged · 1 h 13 min*). A done team's row stays until you've seen it, then leaves ten minutes later
 (at once with its ×); *Past teams · N* lists earlier ones. Under the mouse, Teams holds still (a
 team that comes meanwhile is added at the end until the pointer leaves). A team's page is where you
-run it:
+run it (a reload opens it again, with the part you had open and what you read where it was; a team
+that is gone, or whose page can't be read as it opens, opens Home with a short note). What you read
+on it (the line under your mouse, else what has the keyboard's focus, else the line in the middle)
+stays where it is on the screen as what is above it changes (the brief, a part's question or
+answer, a part joining, a new line in a timeline), and what has the keyboard's focus keeps it as
+the page is drawn again. On it:
 
 - **The brief**: where the request stands in a sentence and the one thing that moves it, done
   right there: a part's question with its options, *Review* with *Accept* and *Request changes*,
@@ -365,26 +409,40 @@ run it:
 - **Since you looked**: what changed since you last had the page in sight (a question for you, a
   part done, a PR merged, a question or answer between parts once it holds a part up; never a
   note), each jumping to its part.
-- **The plan**: the parts in the order work moves (*Then, side by side*) on a rail, each with an
-  avatar, its state in plain words, how long, what it made, one action and **⋯** (*Tell it…*,
-  *Open its chat*, *Stop*, *Follow up…*, *Cancel this part…*). A part continued outside the team
-  says *Continued in “…” outside this team*; one waiting on such a task, *Waiting on “…” (outside
-  this team)*.
+- **The plan**: the parts in the order work moves on a rail (a part that waits on others comes
+  after them: *Then*, *Then, side by side*), each with an avatar, its state in plain words (at
+  work, what the top of its timeline says), how long, what it made, one action and **⋯** (*Tell
+  it…*, *Open its chat*, *Stop*, *Follow up…*, *Cancel this part…*). A part continued outside
+  the team says *Continued in “…” outside this team*; one waiting on such a task, *Waiting on “…”
+  (outside this team)*. Click a part for its timeline: what it does now, in Home's *Running*
+  words (*Now: Run the cart tests · 3 min*, as its steps go), then what it reported (progress,
+  its question, its result) and what you answered or told it, newest first, and when it started.
 - **So far**: what the team made, what was decided for this request (an older decision a part
   relies on is under *Also applies*, folded) and what to watch (a question holding a part up, a
   result that won't come, a change a part hasn't confirmed). From 1100 px wide it takes Home's
   side panel while the page is open; narrower, it is under the plan.
 - **Tell the team**: sends your word to the parts on its *To* line (*Change ▾*): a part at work
   reads it now, one not started gets it when it starts, a done part only when you tick it (it
-  reopens as a follow-up). Each is told who else got it; the Router keeps one copy for its next
-  turn. The line under the plan says where each has it (*✓ read*, *when it starts*).
+  reopens as a follow-up). A part you chose that can't be told any more (cancelled since) is
+  said at *Send*: untick it under *Change ▾*, where *Back to the default* also undoes your
+  choice. Each is told who else got it; the Router keeps one copy for its next turn. The line
+  under the plan says where each has it (*✓ read*, *when it starts*), and each part's answer
+  comes under it, by the part (its first words on its way to its next steps, then its answer);
+  a click opens its chat.
 - **Delivered**: when done, the brief says what it came to (*Done in 1 h 13 min: 3 PRs merged and
   2 decisions kept.*), with *Copy summary* (Markdown).
 - What the parts told each other is folded at the bottom (*API → UI · note*).
 
 A team's state is what Home's own rows say, in the same words. Things move only when something
 happens (a result travels down the rail, a changed line brightens), and nothing moves with
-*Reduce motion* on in your system.
+*Reduce motion* on in your system. What you type on the page (an answer in the brief or under a
+part, the changes you ask for, *Tell the team*) stays as it is while the page changes, and the
+brief stays on the question you are answering. An answer box whose question was answered
+elsewhere (another tab, Home) goes, and your words wait above the *Tell the team* box as *Not
+sent*, to *Put back* (addressed to that part) or *Delete*. An answer whose reply was lost on its
+way back (the part may have it) waits there as *Not confirmed*, with *Put back a copy*, as the
+composer's messages do. Either waits on its own team's page, even if you have opened another
+team since.
 
 **Short names, faces and the worker's tabs.** Workers are named in the Router's lines and each
 other's chats by one short name: a team's worker by its part's name on the team page, another
@@ -522,10 +580,13 @@ you first (*N more*). A row whose status can't be told looks as before and says 
 sidebar, show where my other sessions stand* (Settings → General → More).
 
 **Continue one here** by sending it a message: it becomes a worker with its conversation so far,
-working in its own folder (nothing moved or copied). *Copy resume command* gives `copilot
---resume <id>` to continue in a terminal instead. The Router knows these sessions too and can read
-one open in a terminal, but never types into it; to continue one that isn't open anywhere, it asks
-you first (*Continue a session here?*).
+working in its own folder (nothing moved or copied), checked as every worker is. One you started
+with `--yolo` or `/allow-all` keeps that mode in its log, and Copilot restores it whenever the
+session is reopened: Chief of Staff puts it back to asking before each command (*Checks restored
+for …*, said once). *Copy resume command* gives `copilot --resume <id>` to continue in a terminal
+instead. The Router knows these sessions too and can read one open in a terminal, but never types
+into it; to continue one that isn't open anywhere, it asks you first (*Continue a session
+here?*).
 
 **Open in a terminal.** Chief of Staff never writes to a session another window has open (two
 writers would mix up its history). Such a session, or a worker you opened in a terminal, is shown
@@ -877,7 +938,8 @@ browser, with nothing to install or sign in to.
 - **Older links only:** *Share…* on a card with a live gist link shows it, to copy or *Revoke*;
   Settings → You → *Shared links* lists those links. Their existing encrypted expiry and original
   viewer still apply. New shares have no gist, expiry or revocation.
-- **Saving a report you received.** Paste a link alone into Home's message box and press Enter,
+- **Saving a report you received.** Paste a link alone into Home's message box (no worker, agent
+  or card picked with it) and press Enter,
   or use *Open Home to save a copy* and confirm *Save on Home*. Opening the viewer alone does
   neither. Chief of Staff saves the card itself, as a line in the chat, and sends the
   link to no AI. It is someone else's words, read as information. *Start a task from this* puts it
@@ -887,15 +949,21 @@ browser, with nothing to install or sign in to.
 ## When a session needs you
 
 Sessions ask instead of guessing. Each ask is a card under *Needs you*, with a desktop
-notification.
+notification. A card you decide keeps its place a moment, saying what came of it, before the list
+closes up; for half a second after a card came, moved or changed under a mouse that hasn't moved
+(not as you scroll), a click of it lands on nothing there, so a double-click decides one card and
+a card that just came in never takes a click meant for what was there (Enter and Space act at
+once). The rows of *Prepared for you* and *Tasks* hold off a click the same way.
 
 - **Decisions**: a choice that is yours (scope, a trade-off, a risky change such as a
   migration), with why it comes up, the options and what each means, and a recommendation; pick
   one or write your own. Workers that hit the same question share the card, and one answer
   reaches all of them at once, even mid-turn. A worker that asks again in other words updates its
   card (*updated 10:42*). Answering in the worker's chat, or with *Reply* on its task, answers
-  its card too (a question back, "what does B change?", doesn't). A card whose task ends leaves,
-  and its worker is told; a closed worker leaves its card, and reopened, waits on it again.
+  its card too (a question back, "what does B change?", doesn't). A card whose task is cancelled
+  or fails leaves, and its worker is told; one asked with a result stays when you accept that
+  result, until you answer or dismiss it. A closed worker leaves its card, and reopened, waits on
+  it again.
   *Not now* leaves it undecided:
   the worker goes on with its own pick if that's easy to undo, or asks you again; *Undo* on that
   note brings the card back before the worker hears. See [Decisions](#decisions).
@@ -962,8 +1030,9 @@ approved for you nor with others.
 what Chief of Staff did instead of asking, newest first, with *Undo* where it still means
 something:
 
-- a report with no code, no PR and nothing failing, accepted a few minutes after you read it, or a
-  day after it finished (*Undo* puts it back for good);
+- a report with no code, no PR and nothing failing, accepted ten minutes after you last had it
+  open (never while you do; a hidden or closed tab, or a computer asleep, isn't reading), or a day
+  after it finished (*Undo* puts it back for good);
 - a changed decision every affected worker said changes nothing for, closed;
 - a habit your own words backed three times or more, kept (*Undo* drops it; once you undid more
   than one in five, they wait on *Your OK* again);
@@ -1191,9 +1260,10 @@ and the sidebar *Autopilot until 6:00 PM*.
   (*Why* opens its entry), never yours. While its checks run, the task shows under *Running* as
   *Autopilot is looking at this*, not under *Needs you* (its ⋯ still has *Accept*). What waited
   on it starts; a stalled worker is asked once more where it stands.
-- **Nothing goes out in your name**: no Slack reply, PR, comment or merge. What a turn it
-  continued would send (a reply you handed over, a note to another session) waits for you as a
-  card.
+- **Nothing goes out in your name**: no Slack reply, PR, comment or merge of its own (a worker
+  whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged). What
+  a turn it continued would send (a reply you handed over, a note to another session) waits for
+  you as a card.
 
 **How workers act.** Autopilot handles things for you: every turn it continues, and every turn
 its work leads to (a message the Router sends from it, a note from another worker), runs as you
@@ -1572,7 +1642,14 @@ ready. While **Update and restart** waits for turns to end, no attempt starts.
 *Review fix*, *Review & post*, *Resume* (someone else pushed, or the PR became stacked), or *Look*
 (it stopped: the same failure came back after its fix, or two attempts made no progress). Its ⋯
 adds *Stop looking after this PR*, *Merge when ready*, *Accept this commit…* and *What it did*.
-Once the PR merges or closes, the row moves to *Recently finished*.
+Why an attempt couldn't start, couldn't run here or didn't go out, or why it stopped, shows only
+while what it was for still holds: not once CI passed on that commit, the PR moved past it, or its
+comments were resolved; *CI is running again* only while it runs. A PR that had its 3 attempts today
+says so while CI fails (*CI failing on api#12; 3 attempts today, it tries again tomorrow.*). A task
+keeping several PRs shows the most pressing one with something to say. CI that passes is read at
+once, and so is a PR its worker merges, closes, reopens or marks ready with `gh pr` (one made ready
+is kept moving from the next round); a merge it reads is noted on its task's result too. Once the PR
+merges or closes, the row moves to *Recently finished*.
 
 **Sending.** Each part is checked again just before it goes: turned off, paused, *Stop looking
 after this PR*, or the PR changing hands withdraws what hasn't gone out yet, and nothing you
@@ -1914,39 +1991,172 @@ once the same instructions reach 45 minutes.
 
 ## What runs without asking
 
-**The floor, whatever the mode.** No worker does these as you on its own:
+**The floor, whatever the mode**, has three tiers since 0.1.73.
 
-- comment on, review, merge or close a PR (`gh pr comment|review|merge|close`); open, change,
-  comment on or close an issue (`gh issue create|edit|comment|close`); write through `gh api`,
-  gh's other commands or GitHub's MCP server;
-- force-push, delete or rewrite a branch that isn't its own (`--force-with-lease`, `--delete`,
-  `:branch`, `--prune`, `--mirror`, push options); push to `main`/`master`.
+**Ordinary GitHub work runs at once**, as you:
 
-A worker's `gh` runs only its read commands (`gh pr view|list|checks|diff`, `gh run view`, `gh repo
-view|clone`, `gh api` reads, …) and `gh pr create` from a branch of its own; any other (`gh repo
-delete|edit`, `gh release create`, `gh secret set`, `gh pr edit`, `gh auth token`, `gh auth status
---show-token`, an extension's or alias's) is refused, and the worker asks you or hands you a
-draft. Confirming a PR plan in chat authorizes that plan, **not** a blocked shell action. For
-literal examples in documentation, use the agent's file edit tool in a writable checkout;
-quoted shell words and heredocs do not exempt a command from inspection.
-Reading the credentials git or the keychain keep for GitHub (`git credential fill`) is
-refused. For your other GitHub account, a worker's gh gets that account's token the way Chief of
-Staff tells it (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's reads only, and for
-git only in a repository the same line clones.
+- PRs: open (from any branch), edit, mark ready or draft, close, reopen, labels and reviewers,
+  bring up to date with its base (also by rebase, `gh pr update-branch --rebase`), check out,
+  read (its comments too), react, start a review left pending; **merge any PR** its task needs
+  merged, whoever opened it (any method, `--auto`, `--admin`, merge queues; `gh pr merge`, GitHub's
+  API, GraphQL or MCP server); close one its tasks opened deleting its branch (below);
+- issues and labels: open, edit, label, close, reopen;
+- repositories: create a private one, push to it, fork, edit a description or topics;
+- CI, all of it: `gh run` (rerun, cancel, watch, view, download, delete), `gh workflow` (run,
+  enable, disable, view), `gh cache` (list, delete), and the same through GitHub's API (a run's
+  logs, an artifact deleted, a check run or suite run again too), GraphQL
+  (`rerequestCheckSuite`) and MCP server (`actions_run_trigger` and the like); releases in a
+  private repository;
+- `gh api`: reads, and writes of the same kinds (by endpoint, or a GraphQL mutation of those
+  kinds); GitHub's MCP server's tools of the same kinds;
+- its own branches, pushed, forced or deleted as it likes (below), and **a repository its tasks
+  created**: its main, its default branch (`gh repo edit --default-branch`), anything pushed there.
+  Chief of Staff records the repository a worker's `gh repo create` made, as it records the PRs it
+  opened (below), and counts it once GitHub confirms it was created while that command ran, by
+  one of your accounts (asked once, the first time it matters); an empty repository you made
+  counts too once the worker's first push goes in (GitHub is asked whether it has any branch but
+  the worker's own).
+
+**What still needs you waits for one OK.** The command is refused once, and a card shows it under
+*Needs you* and in the worker's chat: the exact command, never cut, what it does in plain words,
+where it runs, **Allow once** and **Don't allow**. When what needs your OK is part of a longer
+line (`echo …; gh repo delete …`, a heredoc of release notes, then `gh release create`), that
+part shows first, as the line writes it (each of them, when several need it, each read where it
+runs: after the `cd`, `pushd` or variable before it; one after a part that needs your OK and moves
+the line elsewhere, such as `cd $(…)`, shows too; when the parts can't be told apart, the whole line
+shows), then the whole command below it, folded when long (*Show all*, kept open as the page draws
+it again). A character that draws nothing or turns text around shows as an escape (`\u202E`; every
+default ignorable one, `\u034F` and the variation selectors among them). Your chat's line names each
+part, as *You allowed once: …* does. A bare yes in that worker's chat (or to it from Home's
+@worker) counts too: a message that is only 允许, 可以, 同意, 好, 好的, 行, yes, y, ok, okay,
+sure, go ahead, allow, allow it or approved (any case, end punctuation aside), while exactly that
+one command waits for you and no question card of that worker's does (a yes then answers that
+question; a question the worker only writes in its chat has no card, and a bare yes to it allows
+the command). Anything more ("yes if CI is green", "ok, after lunch"), a question, or your answer
+to one of the worker's questions (its question card, one under *Needs you*, a decision card) is
+only words to the worker: the card stays as it is. A yes that allows closes the card as allowed
+and says so in the chat (*You allowed once: …*); with two waiting, nothing is allowed and the chat
+says so. Allowed, that exact command may run once, in that worker's session and folder, within
+half an hour; the worker is told to run it now. *Don't allow* tells it so (a closed worker hears
+it with its next message, and isn't reopened for it), and the same command doesn't ask again for
+half an hour. This tier is:
+
+- approving a PR (`gh pr review --approve`, or GitHub's API, GraphQL or MCP server for one);
+- a comment, reply or review posted as you, by any route: `gh pr comment` and `gh issue comment`
+  (`--edit-last` too), `gh pr review --comment` or `--request-changes`, `gh pr close` or `gh issue
+  close` with `--comment`; GitHub's API writing or editing a comment on an issue, a PR, a commit or
+  a line of a PR's diff, a reply to one, or a review with a verdict (`event=COMMENT` or
+  `REQUEST_CHANGES`, or submitting one left pending); GraphQL's `addComment`, `updateIssueComment`,
+  `addPullRequestReview` with a verdict, `submitPullRequestReview`, `addPullRequestReviewComment`,
+  `addPullRequestReviewThread`, `addPullRequestReviewThreadReply` and their edits; GitHub's MCP
+  server's comment, reply and review tools. gh's switches are read as gh reads them (`--web=false`
+  posts; a comment only opened in the browser, `--web`, or the last one deleted runs at once), and a
+  GraphQL document as GraphQL's spec, and GitHub, read it (a comment ends at any line's end, a
+  carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
+  field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
+  its text on the card. The card shows that part with exactly what it will say, so the words must be
+  in the command: `--body '…'`, `-f body='…'`, or a heredoc or here-string written in the line that
+  expands nothing; one whose words are read as it runs (`--body-file note.md`, `-F body=@reply.md`,
+  `--input`, standard input from a pipe or a file, an editor, `$(…)` or a variable) is refused at
+  once, with no card, telling the worker how to write it, and no OK lifts that (submitting a review
+  left pending shows the submit, not the text written into it before). What a worker drafts with
+  `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
+  once, Confirm first on its card), never twice;
+- anything public for the first time: a public (or internal) repository, a change of visibility, a
+  release in a public repository (a draft runs at once);
+- what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
+  GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
+  `:branch`, `--prune`, `--mirror`, push options), another's PR's branch (`gh pr close
+  --delete-branch`; a merge's `--delete-branch` runs at once, its commits being merged), a push to
+  the default branch of a repository its tasks didn't create (`main`/`master`), a transfer or an
+  archive;
+- account and security settings: collaborators and permissions, secrets and variables (Actions'
+  too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
+  fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
+  and GPG keys, gh's own sign-in and settings, extensions and aliases; any other write gh or its
+  API can make that isn't listed above.
+
+**Never, with no card:** the known ways of printing or handing on your credentials: `gh auth token`
+(but as below), `gh auth status --show-token`, `gh config get oauth_token`, gh's git credential
+helper (`gh auth git-credential`, whatever it is asked), `git credential` and git's credential
+helpers run themselves, the keychain's password of an item of your sign-ins (GitHub's, Claude
+Code's, Codex's, Copilot's) or of one it names by no service or label (`security
+find-generic-password -a <login> -w`), and the files that keep credentials as text
+(`.git-credentials`, `.netrc`, gh's `hosts.yml` and its folder, Codex's `auth.json`, Claude Code's
+sign-in file). Those files are caught as the line names them: a word that names one, with its folder
+for gh's, Codex's and Claude Code's, whatever it is given to (`cat`, a redirection such as `cat <
+~/.codex/auth.json`, an option such as curl's `-F f=@$HOME/…`, a script's text), braces and patterns
+written out (`hosts.{yml,yaml}`, `~/.config/gh/*`); a path from your home folder (`~`, `$HOME`,
+`${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and a relative name; a folder that holds one, up
+to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find … -exec` or `find`
+piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).
+So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup`, `sudo`, `timeout`
+and the like too, `printenv` of a token's name, `export -p`, `set`) or a token in it (`$GH_TOKEN`,
+`$GITHUB_TOKEN`), and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
+`on`. Such a part in a line makes the whole line never run, with no card. A token can't be taken
+back once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
+worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
+print a credential the check doesn't know runs. Known gaps: a path the line makes as it runs (a
+variable, a substitution, a link it makes, `CDPATH`), a relative name after a `cd` it can't follow
+or that climbs from the worker's own folder (`cd ../../..`), a relative name read by a redirection
+after a `cd`, a tool that reads a folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell
+loop over what `find` prints), and a program or script that finds the file itself. For your other
+GitHub account, a worker's gh gets that account's token the way Chief of Staff tells it
+(`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
+a repository the same line clones.
+
+**A line the check can't read is refused as it is written** (a push whose branch the command
+doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
+configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
+file): the worker writes it plainly, and then it is read as any other.
+Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
+documentation, the agent's file edit tool in a writable checkout is used instead.
+
+**Merging** is ordinary work since 0.1.73: a worker merges any PR its task needs merged, and the
+Router may ask one to. GitHub's protection of the branch still decides: a PR whose rules require a
+person's approval or passing checks merges once they're there (`--auto` and merge queues wait for
+them), so protect the branches that matter; `--admin` overrides that protection for an account
+allowed to, as it would for you.
+
+**A PR it opened itself**, by Chief of Staff's own record of what its tasks opened (*Create PR*,
+`gh pr create` in its shell, a tool that opens PRs), not by whom GitHub names its author (every
+worker's account is yours), it may close deleting its branch (`gh pr close --delete-branch`). It
+names it plainly, by its URL or its number with `--repo` (`gh pr close
+https://github.com/<owner>/<repo>/pull/<n> --delete-branch`, ASCII digits), as a command of its
+own; else the close waits for your OK.
+
+The record takes a PR only from a real `gh pr create`, read by the same shell reader as the rest
+of the floor: the last command of its line (joined to what runs before it by `;`, `&&` or a new
+line, its output not redirected or piped), and the one PR URL the whole line printed (gh prints its
+own, so a second makes it unclear and nothing is recorded). An `echo` of a URL, a comment, `||`, a
+`gh pr view` after the create, a trap, a background job, or a create that makes nothing
+(`--web`, `--help`, `--dry-run`) records nothing; a repository's record
+follows the same rule for `gh repo create`. What an earlier command of the worker's shell left (a
+function or alias named `gh`, another `gh` first on its `PATH`) can make anything print as gh, so a
+recorded repository counts only once GitHub says it was created while that create ran (from its
+start to its end, two minutes either way for the clocks) and belongs to one of the accounts gh is
+signed in with; until then, or if GitHub doesn't answer, its `main` and default branch wait for
+your OK on a card. GitHub's answer is kept: each repository is asked of once. A tool that opens
+PRs is recorded by the URL GitHub's answer gives the PR, never one its body names. Before such a
+close runs at once, GitHub is asked for the PR's head: it must be one of the worker's own branches
+(below) and hold nothing its branch here doesn't (a commit someone else pushed, GitHub's *Update
+branch*). One that isn't, or that GitHub doesn't answer for, waits for your OK on a card like the
+rest of this tier.
 
 **Its own branches** it pushes to as it likes: the `chief/…` ones, one it made itself in its own
 folder and pushed, or one the same line makes (`gh repo clone … && cd repo && git checkout -b x &&
-git push -u origin x && gh pr create --head x`); never one it only checked out, made from the
-remote's branch of that name, or that you made. It opens PRs and reads anything. Refused too,
-saying so: a push whose branch the command doesn't say plainly, and a line the check can't read (a
-command name the shell makes as it runs, code piped into a shell, git configuration that runs a
-command, gh or git copied or renamed). The same on Codex (whose ChatGPT apps are off for that
-reason) and Claude Code.
+git push -u origin x`); never one it only checked out, made from the remote's branch of that name,
+or that you made; and in the repositories its folder's remotes point to (or one its tasks created):
+one the line points elsewhere, or a URL, is judged where it goes. The same tiers hold on Codex
+(whose ChatGPT apps are off for that reason) and Claude Code.
 
-**With *Ask before changing things*** (*Ask first*, yolo off), Chief of Staff also refuses, and the
-worker asks you: writes outside its folders, `sudo`, any force push, system-level destructive
-commands and `gh issue delete`. Workers that read Slack can't fetch URLs, and their network
-reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully
+**With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
+card: any force push or push to the default branch, `sudo`, system-level destructive commands,
+closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
+merge waits for you on the PR's *Ready to merge* card.
+Writes outside its folders are refused (the worker asks you, or adds the repository). Workers that
+read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
+sandboxed. These checks read commands as text, which can't be fully
 parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
 [Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 
@@ -1957,7 +2167,8 @@ before risky commands)*). Turns Autopilot continues run the same way.
 Workers that read Slack keep the checks unless you choose yolo for them. Either way the sandbox
 applies when on, a worker stays out of a checkout given to read and out of Chief of Staff's
 private files, a *Prepared for you* step can't reach GitHub, and the Router never asks a worker to
-merge or force-push.
+delete a repository or to force-push (you can, in its chat: the command waits for your OK on its
+card).
 
 **Nothing is sent as you without your approval**: what Chief of Staff sends itself (a Slack reply,
 a PR review or reply from its card, what *Prepared for you* publishes) goes only once you approve
@@ -1994,8 +2205,14 @@ agents](#workers-on-other-coding-agents)), and its *Model* and *Effort* there.
 starts with each agent's plan now ([Usage and requirements](#usage-and-requirements)), then, for
 any date range, Copilot's credits and premium requests, a line with each other agent's tokens
 (*up to* its most where it gave a range, and for how many workers it isn't known), and *Most
-used*: the ten tasks that used the most credits (a row opens its worker) and what no task used
-(the Router, Watch for you…). Every task shows its own on Home (hover its time).
+used*: the ten tasks that used the most credits (a row opens its worker) and what no task used.
+Under *No task*, a line for each who used it, with its credits, the most first (from 0.05
+credits; past four, the first three and *and N more*): each worker that used it between tasks
+(in its chat after a task reported, say) by its name, then the Router, Slack, the Watchdog and
+the helpers (*Watch for you*, *Learn how you work*…). A click on a line, or Enter, opens its
+chat: a worker's, a closed one's too, as a task's row opens it; the Router's is Home; Slack's,
+the Watchdog's and a helper's where Settings opens them. Every task shows its own on Home (hover
+its time).
 
 - A **credit** is what Copilot says a model call cost, as it reports it with the call: every call
   counts, and a long context or a costly model costs more (*What's a credit?* beside the range's
@@ -2412,23 +2629,55 @@ the model.
 
 ### The floor and Ask first
 
+- **Copilot asks first, every session.** The checks run when Copilot asks Chief of Staff before
+  a tool. Each time Chief of Staff opens a Copilot session, and whenever Copilot says its mode
+  changed, it reads the session's permission mode and puts anything but *manual* back: allow-all
+  (kept in the log of a session started with `--yolo` or `/allow-all`, and restored by Copilot at
+  every resume) or assisted, which approve commands without asking. A worker whose mode Copilot
+  won't confirm doesn't open. Copilot still runs its own read-only commands unasked; one of those
+  that the floor or the private-files check refuses stops the worker's turn, saying so.
 - **The floor** is a check on each command and MCP call of every worker, before its mode is
   looked at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are
   read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off
-  and GitHub's MCP servers are made to ask. What it refuses is in [What runs without
-  asking](#what-runs-without-asking). It reads commands as text: a line it can't read is refused,
-  but it is a best effort, not a sandbox, and an agent determined to evade it can. What a command
-  does through another program (`curl` to GitHub's API with a token, a script), or a Codex rule of
-  yours that lets a command run unasked, is not read.
+  and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What runs
+  without asking](#what-runs-without-asking). It reads commands as text: a line it can't read is
+  refused as it is written, but it is a best effort, not a sandbox, and an agent determined to
+  evade it can. What a command does through another program (`curl` to GitHub's API with a token,
+  a script), or a Codex rule of yours that lets a command run unasked, is not read.
+- **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
+  next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
+  records a grant for that exact command (runs of spaces aside; a no-break space or any other
+  character is part of it), that session and folder, used by its
+  next run or gone after half an hour; the checks that wait for an OK let that one run through and
+  every other check still reads it (a line with your OK that also reads a credential is refused).
+  A yes is read from your own words only, the whole message one bare yes: never from
+  Autopilot's answers, Slack, a team message, or your answer to a worker's question.
+- **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened
+  or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
+  reader, of the whole line as it starts), and the one URL of its kind the line printed; closing a
+  PR deleting its branch also needs GitHub's word that its head is the worker's own branch,
+  holding only what that branch holds here (`git merge-base --is-ancestor`), and a repository
+  GitHub's word that it was created while that create ran (`createdAt`, two minutes' skew either
+  way) by an account gh is signed in with (kept: asked once; until then its default branch waits
+  for your OK). On another host than github.com (`GH_HOST`, `gh api --hostname`) none is known.
+- **A repository is the worker's own** by that record, or, for one you made, by GitHub's word that
+  it has no branch but the worker's own when its push to main is checked (asked once a minute at
+  most; when GitHub can't say, the push waits for your OK). Which repository a push goes to is read
+  from the remote's URL in git's configuration, as git rewrites it, and as the same line points it
+  elsewhere first (`git remote add` or `set-url`, `git config` of a remote's URL or push URL in any
+  scope, a URL's rewrite, `-c`; a push to a URL by that URL); one it can't tell (a rewrite, a value
+  in a variable, a line that changes a remote and may work elsewhere) waits for your OK, a force
+  push of its own branch there too.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
-  workers that read Slack) also refuses any force push, a recursive delete of home or root,
-  `sudo` and `curl | sh`, and file edits outside a worker's folders through its agent's edit tool
-  (Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by default since
-  0.1.18, as your own agent sessions usually run.
+  workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
+  and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a
+  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a
+  best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
-  you* step reaches no GitHub, and the Router never asks a worker to merge or force-push. With the
-  sandbox on, a worker's `git` and `gh` still reach GitHub as you, through the sandbox's proxy.
+  you* step reaches no GitHub, and the Router never asks a worker to delete a repository or to
+  force-push. With the sandbox on, a worker's `git` and `gh` still reach GitHub as you, through
+  the sandbox's proxy.
 
 ### The sandbox, in detail
 
@@ -2891,6 +3140,7 @@ Most settings are in the UI. Environment variables for tuning and tests:
 | `CHIEFOFSTAFF_ROUTER_CONTEXT` | `150000` | Router context (tokens) at which a fresh Router takes over |
 | `CHIEFOFSTAFF_QUESTION_TTL` | `7200` | Seconds before an unanswered question between sessions expires |
 | `CHIEFOFSTAFF_REQUEST_TIMEOUT` | `3600` | Seconds a session waits on a card for you (a worker's question then stays under *Needs you*) |
+| `CHIEFOFSTAFF_READ_SETTLE_MINUTES` | `10` | Minutes after you last had a report only open before it is accepted for you |
 | `CHIEFOFSTAFF_WATCHDOG_INTERVAL`, `_STALL`, `_LONG`, `_COOLDOWN` | `60`, `900`, `2700`, `600` | Watchdog timing (seconds) |
 | `CHIEFOFSTAFF_MIN_FREE_MEMORY` | `10` | New worker turns wait while less memory than this (percent) is free; `0` turns it off |
 | `CHIEFOFSTAFF_RELEASE_IDLE_MINUTES` | `10` | A quiet worker lets go of its Copilot session after this long |

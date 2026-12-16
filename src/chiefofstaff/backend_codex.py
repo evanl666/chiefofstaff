@@ -16,8 +16,10 @@ cannot tell the difference:
 - Items are events with Copilot's names: a `userMessage` is the message's acknowledgement
   (user.message), commands are `bash` with their exact exit codes, each changed file an edit,
   Chief of Staff's own tools (`dynamicTools`) and MCP calls tool calls. A child thread (a
-  subagent) shows as one `task` call of its worker, its calls to Chief of Staff's tools are its
-  worker's, and its usage is its worker's.
+  subagent) shows as one `task` call of its worker, and its usage is its worker's; its calls to
+  Chief of Staff's tools are its worker's, marked as the child's own (`agent_id`, its thread):
+  only those that look something up answer it (roles.SUBAGENT_LOOKUPS), and it never asks the
+  owner (ask_user).
 - A command the turn left running is a background terminal: the turn's end is held
   (assistant.idle) until it ends, which settles its receipt (system.notification).
 - Messages sent while a turn runs steer into it (`turn/steer`) or wait in the adapter's queue;
@@ -74,10 +76,12 @@ from .backend import (
     process_table,
     resumed_elsewhere,
 )
+from .blocked import CODEX_POLICIES
 from .envelope import inert, wrap
 from .machine import kill_process_tree
 from .policy import GITHUB_MCP, github_server
 from .processes import kill_now
+from .roles import subagent_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +178,7 @@ CODEX_SENDS: dict[str, tuple[str, ...]] = {
     "thread/turns/list": ("threadId", "itemsView", "limit", "sortDirection", "cursor"),
     "thread/name/set": ("threadId", "name"),
     "thread/inject_items": ("threadId", "items"),
+    "thread/revert": ("threadId", "beforeTurnId"),
     "thread/archive": ("threadId",),
     "thread/unsubscribe": ("threadId",),
     "thread/backgroundTerminals/list": ("threadId",),
@@ -3027,6 +3032,24 @@ class CodexSession:
     async def queue_holds(self) -> bool:
         return bool(self.queue)
 
+    async def leave_out(self, point: dict) -> str:
+        """Leave it out (Runtime.leave_out): its thread's history from before the first refused
+        turn, that turn and those after it gone (thread/revert: its history only, its files as
+        they are; Codex keeps its subscription across it). "" once done, else why not (a thread
+        Codex keeps in its legacy form can't: Codex says so)."""
+        turn = str(point.get("turn") or "")
+        if not turn:
+            return "it keeps no turn to go back to"
+        if self.turn or self.starting or self.child_turns or self.left_running:
+            return "it is still working"
+        try:
+            await self.backend.request(
+                "thread/revert", {"threadId": self.session_id, "beforeTurnId": turn}
+            )
+        except CodexError as exc:
+            return str(exc).rstrip(".") or "Codex refused"
+        return ""
+
     # Events, in the order Codex sent them
 
     async def handle_events(self):
@@ -3209,6 +3232,10 @@ class CodexSession:
 
     async def child_ended(self, thread: str, turn: dict):
         await self.settle_items(turn.get("status") == "interrupted", thread)
+        info = mapping(turn.get("error")).get("codexErrorInfo")
+        if turn.get("status") == "failed" and isinstance(info, str) and info in CODEX_POLICIES:
+            # Its child agent's request refused for a safety policy: said; it goes on.
+            self.emit("agent.blocked", ref="", why=CODEX_POLICIES[info], **self.parent_call(thread))
         call = self.children.pop(thread, None)
         self.child_turns.pop(thread, None)
         if call:
@@ -3435,9 +3462,22 @@ class CodexSession:
         self.spent()
         if self.closed:
             self.queue.clear()  # Let go of: what it was sent is sent again (Delivery).
-        if status == "failed":
+        error = mapping(turn.get("error"))
+        info = error.get("codexErrorInfo")
+        if status == "failed" and isinstance(info, str) and info in CODEX_POLICIES:
+            # Its provider refused the request for a safety policy (Codex never retries one):
+            # no error; nothing of it is given back (it would only be refused again), and it
+            # ends as any other turn. Leave it out reverts its thread to before it.
+            turn_id = str(turn.get("id") or "")
+            self.emit(
+                "agent.blocked",
+                model=self.current_model,
+                ref="",
+                why=CODEX_POLICIES[info],
+                point={"turn": turn_id} if turn_id else None,
+            )
+        elif status == "failed":
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
-            error = mapping(turn.get("error"))
             said = str(error.get("message") or "Codex failed.")
             if (limit := limit_failure(error, self.backend.rate_limits)) is not None:
                 windows = limit_windows(self.backend.rate_limits)
@@ -3707,8 +3747,15 @@ class CodexSession:
     async def tool_call(self, params: dict) -> dict:
         name = params.get("tool") or ""
         tool = self.tools.get(name)
+        # A child thread's call (a subagent's): its worker's, marked as that child's own, so
+        # that what acts for the worker refuses it (Tools.handler); asking the owner too.
+        thread = str(params.get("threadId") or "")
+        child = thread if thread and thread != self.session_id else None
         if name == ASK_USER["name"] and not tool:
-            text, ok = await self.ask_user(params.get("arguments")), True
+            if child:
+                text, ok = subagent_refusal(name), False
+            else:
+                text, ok = await self.ask_user(params.get("arguments")), True
         elif not tool or not tool.handler:
             text, ok = f"Tool {name} is not available.", False
         else:
@@ -3717,6 +3764,7 @@ class CodexSession:
                 tool_call_id=params.get("callId") or "",
                 tool_name=name,
                 arguments=params.get("arguments"),
+                agent_id=child,
             )
             try:
                 result = tool.handler(invocation)

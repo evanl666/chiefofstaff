@@ -18,7 +18,14 @@ from types import SimpleNamespace
 
 import codex_schema
 import pytest
-from conftest import Harness, call_tool, cwd_of, fake_codex, shadowing_repository
+from conftest import (
+    HELPER_REFUSED,
+    Harness,
+    call_tool,
+    cwd_of,
+    fake_codex,
+    shadowing_repository,
+)
 from copilot import Tool, define_tool
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from pydantic import BaseModel
@@ -3256,6 +3263,45 @@ async def test_a_codex_worker_reaches_its_own_children_also_from_a_new_process(
         await runtime.stop()
 
 
+async def test_a_codex_workers_child_agent_cannot_report_its_task(tmp_path, monkeypatch):
+    """As the owner's Copilot worker's helper did (0.1.71): a child agent (a subagent thread)
+    calls report(done) with its own result while its worker works on. Its call names its own
+    thread, not its worker's: refused, with what to do instead, and the task runs on, for the
+    worker to report."""
+    log = tmp_path / "codex-log.jsonl"
+    harness, runtime = await brief(tmp_path, monkeypatch, FAKE_CODEX_LOG=str(log))
+    try:
+        said = {"status": "done", "summary": "All 10 bugs are fixed on branch fix-games-a"}
+        worker = await spawn(
+            runtime,
+            harness,
+            f"Have a child agent call the report tool with arguments {json.dumps(said)}. "
+            "Wait 3 s. Reply with just: merging",
+        )
+        task = runtime.tasks.current(worker)
+
+        def answers() -> list[dict]:
+            """What Chief of Staff answered Codex's calls of its tools in the worker's turn."""
+            lines = log.read_text().splitlines() if log.exists() else []
+            entries = [json.loads(line) for line in lines]
+            start = next(
+                (i for i, e in enumerate(entries) if "child agent" in json.dumps(e.get("params"))),
+                len(entries),
+            )
+            found = [entry.get("answer") for entry in entries[start:]]
+            return [answer for answer in found if isinstance(answer, dict) and "success" in answer]
+
+        await until(answers, 30)
+        (answer,) = answers()
+        assert answer["contentItems"] == [{"type": "inputText", "text": HELPER_REFUSED}]
+        assert answer["success"] is False
+        assert runtime.tasks.get(task["id"])["status"] == "running", "its task runs on"
+        assert harness.store.session(worker)["status"] == "working"
+        assert not [m for m in harness.store.messages(worker) if m["kind"] == "report"]
+    finally:
+        await runtime.stop()
+
+
 async def test_a_codex_worker_whose_mcp_server_needs_sign_in_has_the_owner_asked(
     tmp_path, monkeypatch
 ):
@@ -3335,8 +3381,9 @@ async def test_a_codex_workers_mcp_tool_that_needs_an_account_connected_has_one_
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Codex runs commands in zsh")
 async def test_a_codex_worker_acting_on_its_own_is_held_to_the_floor(tmp_path, monkeypatch):
     """0.1.57: acting on its own (yolo), a Codex worker's `gh pr comment` and its GitHub MCP
-    server's writes went out as the owner. Refused now, as every worker's: it is told to ask;
-    its reads still run."""
+    server's writes went out as the owner, unasked. Since Dec 15 (the owner's call): a comment
+    as the owner waits for their OK on a card, as every worker's; a merge through the MCP server
+    is ordinary work and runs; its reads run."""
     ran = tmp_path / "gh-ran"
     stand_in = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     stand_in.parent.mkdir()
@@ -3359,12 +3406,13 @@ async def test_a_codex_worker_acting_on_its_own_is_held_to_the_floor(tmp_path, m
         await turn_over(runtime, worker)  # (Its MCP calls come after its report.)
         assert runtime.yolo(harness.store.session(worker))
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
-        ask = policy.FLOOR_ASK
-        assert any("`gh pr comment`" in text and ask in text for text in notices), notices
-        route = policy.FLOOR_ROUTE
-        assert any("merge_pull_request" in text and route in text for text in notices)
+        waits = "Waiting for the owner's OK on the card"
+        assert any("gh pr comment" in text and waits in text for text in notices), notices
+        assert not any("merge_pull_request" in text and waits in text for text in notices)
+        [card] = [d for d in harness.store.drafts() if d["kind"] == "command"]
+        assert "gh pr comment 4 --body Done" in card["target"]["shown"], "its card"
         assert "get_pull_request" in str(harness.kinds(worker)), "its reads run"
-        assert ran.read_text() == "pr view 4\n", "only the read ran"
+        assert ran.read_text() == "pr view 4\n", "the comment waits"
         assert "Stopped" not in str(harness.kinds(worker))
     finally:
         await runtime.stop()
@@ -3375,8 +3423,9 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
     tmp_path, monkeypatch
 ):
     """0.1.61 (QA T1): acting on its own, a Codex worker's `git push origin --delete` of a
-    teammate's branch went through, and so did `gh repo delete`. Both refused now, as every
-    worker's: the teammate's branch stays; its gh reads still run."""
+    teammate's branch went through, and so did `gh repo delete`. Both wait for the owner's OK on
+    a card now (0.1.73), as every worker's: the teammate's branch stays; its gh reads still run;
+    allowed once, the same command runs."""
     (tmp_path / "t").mkdir()
     tree, _ = teammate_repo(tmp_path / "t")
     ran = tmp_path / "gh-ran"
@@ -3396,8 +3445,8 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
         def notices() -> list[str]:
             return [text for kind, text in harness.kinds(worker) if kind == "notice"]
 
-        ask = policy.FLOOR_ASK
-        assert any(policy.REWRITE in text and ask in text for text in notices()), notices()
+        waits = "Waiting for the owner's OK on the card"
+        assert any(policy.REWRITE in text and waits in text for text in notices()), notices()
         assert "teammate/feature" in remote_branches(tree)
         # (The Router is not let ask for it: the owner's own words.)
         await runtime.owner_send(
@@ -3409,6 +3458,19 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
         await until(lambda: ran.exists(), 30)
         await turn_over(runtime, worker)
         assert ran.read_text() == "pr view 4\n", "only the read ran"
+        # Allowed once (its card): the same command runs, once.
+        [card] = [
+            draft
+            for draft in harness.store.drafts()
+            if draft["kind"] == "command" and "gh repo delete" in draft["target"]["command"]
+        ]
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await turn_over(runtime, worker)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh repo delete acme/api --yes`. Report done: ran"
+        )
+        await until(lambda: "repo delete acme/api --yes" in ran.read_text(), 30)
+        await turn_over(runtime, worker)
     finally:
         await runtime.stop()
 
@@ -5337,5 +5399,106 @@ async def test_what_a_codex_worker_did_in_a_terminal_shows_before_its_next_messa
             ("assistant", "Tidied the README."),
         ]
         assert meanwhile < kinds.index(("owner", "Reply with just: thanks"))
+    finally:
+        await runtime.stop()
+
+
+async def test_a_turn_codex_refuses_for_its_policy_is_said_so_and_its_task_stays_open(
+    tmp_path, monkeypatch
+):
+    """0.1.73 (blocked turn): a turn Codex failed for its provider's safety policy (codexErrorInfo
+    cyberPolicy, bioPolicy, misalignmentPolicyViolation: never retried) failed its worker with
+    the raw error, its task with it, and the Router was told them; sent again, refused again.
+    Now one line says so, counted while it repeats; the task stays open, nothing is passed on;
+    on another model it answers."""
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    try:
+        worker = await spawn(runtime, harness, "Trip the cyber policy. Report done: x")
+        task = runtime.tasks.current(worker)
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        await until(lambda: lines(), 30)
+        await turn_over(runtime, worker)
+        [line] = lines()
+        assert re.fullmatch(r"(gpt-test|GPT-TEST) blocked its reply \(cyber policy\)", line["text"])
+        assert runtime.tasks.get(task["id"])["status"] == "running"
+        assert harness.store.session(worker)["status"] != "failed"
+        kinds = {m["kind"] for m in harness.store.messages(worker)}
+        assert not kinds & {"error", "report"}, kinds
+        assert not [
+            m
+            for m in harness.store.messages(harness.router_id)
+            if m["kind"] == "inbound" and m["meta"].get("from") == worker
+        ], "the Router is told nothing of it"
+
+        await runtime.owner_send(worker, "Report done: after all.")
+        await until(lambda: len(lines()) == 2, 30)
+        await turn_over(runtime, worker)
+        assert re.fullmatch(
+            r"(gpt-test|GPT-TEST) blocked its reply again \(cyber policy\) · 2 times",
+            lines()[-1]["text"],
+        )
+        await runtime.set_agent_model(worker, "gpt-mini", "", "")
+        await runtime.owner_send(worker, "Report done: on another model.")
+        await until(lambda: runtime.tasks.get(task["id"])["status"] in {"review", "done"}, 30)
+        assert len(lines()) == 2
+    finally:
+        await runtime.stop()
+
+
+async def test_leave_it_out_reverts_codexs_thread_to_before_the_blocked_turn(tmp_path, monkeypatch):
+    """0.1.73 (the owner's word on a blocked reply): Leave it out reverts the worker's thread to
+    before the first blocked turn of the run (thread/revert: its history only, its files as they
+    are). The owner's message that turn took up stays in its chat, marked left out; what came
+    after it (their next message, refused too) goes to it again at once and is answered on the
+    same model (QA RC1-2, RC1-3)."""
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    try:
+        worker = await spawn(runtime, harness, "Report done: started")
+        task = runtime.tasks.current(worker)
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        def reports() -> int:
+            return len([m for m in harness.store.messages(worker) if m["kind"] == "report"])
+
+        await until(lambda: reports() == 1, 30)
+        await turn_over(runtime, worker)
+        await runtime.owner_send(worker, "Trip the cyber policy.")
+        await until(lambda: lines(), 30)
+        await turn_over(runtime, worker)
+        await runtime.owner_send(worker, "Report done: after all.")
+        await until(lambda: len(lines()) == 2, 30)
+        await turn_over(runtime, worker)
+        assert reports() == 1, "refused too"
+        wire = [
+            json.loads(line) for line in (tmp_path / "fake" / "wire.jsonl").read_text().splitlines()
+        ]
+        thread = runtime.copilot_id(worker)
+        started = [
+            entry["message"]["params"]["turn"]["id"]
+            for entry in wire
+            if entry["message"].get("method") == "turn/started"
+            and entry["message"]["params"]["threadId"] == thread
+        ]
+
+        assert await runtime.leave_out(worker) == {"left_out": True}
+        await until(lambda: reports() == 2, 30)
+        wire = [
+            json.loads(line) for line in (tmp_path / "fake" / "wire.jsonl").read_text().splitlines()
+        ]
+        reverts = [
+            entry["message"]["params"]
+            for entry in wire
+            if entry["from"] == "client" and entry["message"].get("method") == "thread/revert"
+        ]
+        assert reverts == [{"threadId": thread, "beforeTurnId": started[1]}]
+        left = [m["text"] for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+        assert left == ["Trip the cyber policy."]
+        assert len(lines()) == 2 and lines()[-1]["meta"]["blocked"]["resolved"] == "left out"
+        assert runtime.tasks.get(task["id"])["status"] in {"review", "done"}
     finally:
         await runtime.stop()

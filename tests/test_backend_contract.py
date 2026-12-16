@@ -2029,22 +2029,28 @@ async def test_what_it_queued_is_taken_back_and_its_next_turn_waits_to_be_admitt
 
 
 async def test_a_child_agents_calls_are_its_sessions(backend, tmp_path):
+    """A child agent's calls are its session's, marked as the child's (`agent_id`, as Copilot's
+    SDK marks a sub-agent's): Chief of Staff's tools that act for the worker refuse it."""
     only_agent_like(backend)
     calls = []
 
     def echo(params: Echo, invocation):
-        calls.append((params.text, invocation.session_id))
+        calls.append((params.text, invocation.session_id, invocation.agent_id))
         return f"echo: {params.text}"
 
     tool = define_tool("echo", description="Echo text back", params_type=Echo, handler=echo)
     session, turn = await open_session(backend, tmp_path, tools=[tool])
-    await session.send("Have a child agent call the echo tool with text 'deep'")
+    await session.send("Call the echo tool with text 'own'. Have a child agent call the echo tool "
+                       "with text 'deep'")  # fmt: skip
     await turn.wait(5)
-    assert calls == [("deep", session.session_id)]
+    own, deep = calls
+    assert own == ("own", session.session_id, None)
+    assert deep[:2] == ("deep", session.session_id) and deep[2], "the child's own"
     starts = [e.data for e in turn.events if e.type.value == "tool.execution_start"]
     assert [(d.tool_name, getattr(d, "parent_tool_call_id", None)) for d in starts] == [
+        ("echo", None),
         ("task", None),
-        ("echo", starts[0].tool_call_id),
+        ("echo", starts[1].tool_call_id),
     ]
 
 
@@ -3290,7 +3296,7 @@ async def test_a_child_agents_calls_and_usage_are_its_workers(backend, tmp_path)
     calls = []
 
     def echo(params: Echo, invocation):
-        calls.append((params.text, invocation.session_id))
+        calls.append((params.text, invocation.session_id, invocation.agent_id))
         return f"echo: {params.text}"
 
     tool = define_tool("echo", description="Echo text back", params_type=Echo, handler=echo)
@@ -3300,7 +3306,9 @@ async def test_a_child_agents_calls_and_usage_are_its_workers(backend, tmp_path)
         "wait for it to finish. Then reply with just: done"
     )
     await turn.wait()
-    assert ("deep", session.session_id) in calls, "a child's call is its worker's"
+    (child,) = [agent for text, sid, agent in calls if (text, sid) == ("deep", session.session_id)]
+    # Marked as its child thread's (Chief of Staff's tools that act for the worker refuse it).
+    assert child in session.tree and child != session.session_id, "a child's call is its worker's"
     starts = [e.data for e in turn.events if e.type.value == "tool.execution_start"]
     task = next(d for d in starts if d.tool_name == "task")
     echoed = next(d for d in starts if d.tool_name == "echo")

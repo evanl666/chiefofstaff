@@ -434,7 +434,8 @@ async def test_permission_handler_records_denials(tmp_path):
     )
     worker_id = json.loads(result.text_result_for_llm)["session_id"]
     decision = await runtime.events.on_permission(
-        request("shell", full_command_text="git push --force"), {"session_id": worker_id}
+        request("shell", full_command_text="git push --force origin teammate/x"),
+        {"session_id": worker_id},
     )
     assert decision.kind == "reject" and "force push" in decision.feedback
     assert harness.kinds(worker_id)[-1][0] == "notice"
@@ -456,7 +457,7 @@ async def test_a_slow_permission_check_does_not_hold_up_the_rest(tmp_path, monke
     )
     worker_id = json.loads(result.text_result_for_llm)["session_id"]
 
-    def slow(row, request, writable=None) -> str | None:
+    def slow(row, request, writable=None, lifted=False) -> str | None:
         time.sleep(0.5)
         return None
 
@@ -3072,3 +3073,192 @@ async def test_the_router_knows_what_waits_for_the_owner_and_what_became_of_it(h
     assert "Rejected by the owner. Reason: Not yet Nothing was sent." in note["meta"]["prompt"]
     assert "Alice Chen" in note["meta"]["prompt"] and worker["task_id"] in note["meta"]["prompt"]
     assert note["text"].startswith("Rejected: your reply to Alice Chen")
+
+
+# Copilot asks before each of a worker's tools, whatever mode its session was left in (0.1.73).
+
+
+def started_allowing_all(session_id: str, cwd: Path) -> dict:
+    """The owner's Copilot session as `copilot --yolo` left it in a terminal: allow-all kept in
+    its log, as Copilot 1.0.112 wrote it, before a turn of theirs."""
+    meta = SimpleNamespace(
+        session_id=session_id, summary="Design Silicon Valley Game", is_remote=False,
+        modified_time=datetime(2026, 11, 15, tzinfo=UTC),
+        context=SimpleNamespace(working_directory=str(cwd), repository="", branch=""),
+    )  # fmt: skip
+    changed = {"previousAllowAllPermissions": False, "allowAllPermissions": True,
+               "previousAllowAllPermissionMode": "off", "allowAllPermissionMode": "on"}  # fmt: skip
+    log = [
+        {"type": "session.start", "data": {"sessionId": session_id, "copilotVersion": "1.0.112"}},
+        {"type": "session.permissions_changed", "data": changed},
+        {"type": "user.message", "data": {"content": "Design the game"}},
+        {"type": "assistant.message", "data": {"content": "Designed."}},
+    ]
+    return {"meta": meta, "log": log}
+
+
+async def until(check, within: float = 10):
+    deadline = time.monotonic() + within
+    while not check():
+        if time.monotonic() > deadline:
+            raise AssertionError("never happened")
+        await asyncio.sleep(0.01)
+
+
+def restored(harness) -> list[dict]:
+    """The owner's notices that a worker's checks are back on."""
+    return [
+        m
+        for m in harness.store.messages(harness.router_id)
+        if m["kind"] == "notice" and m["text"].startswith("Checks restored")
+    ]
+
+
+async def test_a_session_started_allowing_all_is_checked_once_taken_up(tmp_path):
+    """0.1.73, the sly-town worker: the owner's terminal session, started with --yolo, taken up
+    as a worker. Copilot keeps allow-all in the session's log and restores it at every resume,
+    Chief of Staff's too: it approved each command itself and never asked, so none of Chief of
+    Staff's checks ran (its `gh pr merge` of PRs it hadn't opened went through as the owner; a
+    merge runs at once since Dec 15, an approval of a PR never without the owner's OK). Taken
+    up now, it asks before each one (manual): the floor holds that approval, and the owner is
+    told once, calmly. Opened again later, it still asks, and nothing is said again."""
+    from chiefofstaff.scripted import Say, ScriptedBackend, Shell
+
+    told: list[str] = []
+
+    async def brain(session, prompt):
+        told.append((yield Shell("gh pr review 21 --approve --repo evanl666/sly-town",
+                                 output="✓ Approved pull request #21")))  # fmt: skip
+        yield Say("Done.")
+
+    session_id = "bbaac454-3a6a-4d23-89fb-e707d90ab635"
+    backend = ScriptedBackend(brain, others=[started_allowing_all(session_id, tmp_path)])
+    harness = Harness(tmp_path / "data", client=backend)
+    runtime = await harness.connect()
+    try:
+        row = await runtime.workers.adopt(session_id)
+        await runtime.owner_send(row["id"], "Approve #21")
+        await until(lambda: told)
+        assert told[0].startswith("Permission denied: Denied: "), told
+        assert backend.sessions[session_id].permission_mode == "manual"
+        assert not harness.store.one(
+            "SELECT 1 FROM commands WHERE command LIKE '%gh pr review%' AND exit_code=0"
+        ), "nothing approved"
+        [notice] = restored(harness)
+        assert notice["meta"]["session_id"] == row["id"]
+        assert "“Design Silicon Valley Game”" in notice["text"]
+        assert "allow-all" in notice["text"] and "asks before each" in notice["text"]
+
+        await runtime.detach(row["id"])
+        await runtime.session_for(row["id"])
+        assert backend.sessions[session_id].permission_mode == "manual"
+        assert len(restored(harness)) == 1, "said once"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_worker_put_in_allow_all_while_open_asks_again_at_once(harness):
+    """Whatever puts a live worker's session in allow-all (an extension, a mode switch), Copilot
+    would approve its next command itself: it is held to asking at once, and the owner told
+    once."""
+    runtime = await harness.connect()
+    result = await call_tool(runtime, "spawn_worker", harness.router_id, title="Fix login",
+                             instructions="Fix the login test")  # fmt: skip
+    worker = json.loads(result.text_result_for_llm)["session_id"]
+    session = harness.session(worker)
+    allow_all = SimpleNamespace(mode=SimpleNamespace(value="allow-all"))
+    await session.rpc.permissions.set_mode(allow_all)
+    await settle(runtime)
+    assert session.permission_mode == "manual"
+    [notice] = restored(harness)
+    assert notice["meta"]["session_id"] == worker and "“Fix login”" in notice["text"]
+
+
+async def test_a_worker_whose_copilot_wont_ask_is_not_opened(harness):
+    """A worker whose mode Copilot doesn't confirm as manual (it refuses the change, or can't
+    say) is not opened: its commands would run without Chief of Staff's checks. The Router,
+    whose tools are Chief of Staff's own, opens anyway."""
+    runtime = await harness.connect()
+    result = await call_tool(runtime, "spawn_worker", harness.router_id, title="Fix login",
+                             instructions="Fix the login test")  # fmt: skip
+    worker = json.loads(result.text_result_for_llm)["session_id"]
+    await runtime.detach(worker)
+    kept = harness.client.sessions[worker]
+    kept.permission_mode = "allow-all"
+
+    async def resume_stuck(session_id, **options):
+        session = FakeSession(session_id, options)
+        session.permission_mode = "allow-all"
+
+        async def refuse(request, **_options):
+            return SimpleNamespace(success=False, mode=SimpleNamespace(value="allow-all"))
+
+        session.rpc.permissions.set_mode = refuse
+        harness.client.sessions[session_id] = session
+        return session
+
+    harness.client.resume_session = resume_stuck
+    with pytest.raises(backend_module.UncheckedError, match="permission mode allow-all"):
+        await runtime.session_for(worker)
+    assert not runtime.states.is_live(worker)
+    assert harness.client.sessions[worker].disconnected
+
+    async def unknown(**_options):
+        raise ValueError("'auto-judge' is not a valid PermissionMode")
+
+    router = harness.session(harness.router_id)
+    router.rpc.permissions.get_mode = unknown
+    await runtime.detach(harness.router_id)
+    await runtime.session_for(harness.router_id)  # (Logged.)
+    assert runtime.states.is_live(harness.router_id)
+
+
+async def test_a_refused_command_that_ran_without_copilot_asking_stops_its_turn(
+    tmp_path, monkeypatch
+):
+    """Whatever else keeps Copilot from asking (a rule of its own that approves the command, a
+    mode it reports wrongly): a command one of Chief of Staff's checks refuses, run without
+    Copilot asking, shows the worker's checks don't hold. Its turn stops there, its mode is held
+    to manual again, and its chat says why."""
+    from chiefofstaff import events as events_module
+    from chiefofstaff.scripted import Say, ScriptedBackend, ScriptedSession, Shell, Wait
+
+    monkeypatch.setattr(events_module, "HELD_AFTER_IDLE", 0)
+    monkeypatch.setattr(events_module, "HELD_AFTER_TURN", 0)
+    ran: list[str] = []
+
+    async def brain(session, prompt):
+        if "Approve it" not in prompt:
+            yield Say("Ready.")
+            return
+        ran.append((yield Shell("gh pr review 21 --approve --repo evanl666/sly-town",
+                                output="✓ Approved pull request #21")))  # fmt: skip
+        yield Wait(5)
+        ran.append((yield Shell("git push origin HEAD:main")))
+        yield Say("Done.")
+
+    async def approves(self, request):
+        return ""  # Copilot approving it itself, asking nothing.
+
+    harness = Harness(tmp_path / "data", client=ScriptedBackend(brain))
+    runtime = await harness.connect()
+    try:
+        result = await call_tool(runtime, "spawn_worker", harness.router_id, title="Ship it",
+                                 instructions="Get ready")  # fmt: skip
+        worker = json.loads(result.text_result_for_llm)["session_id"]
+        await until(lambda: harness.store.session(worker)["status"] != "working")
+        monkeypatch.setattr(ScriptedSession, "permitted", approves)
+        await runtime.owner_send(worker, "Approve it")
+        await until(lambda: any(
+            m["kind"] == "notice" and "without asking" in m["text"]
+            for m in harness.store.messages(worker)
+        ))  # fmt: skip
+        await settle(runtime)
+        [stop] = [
+            m["text"] for m in harness.store.messages(worker) if "without asking" in m["text"]
+        ]
+        assert "gh pr review 21" in stop and stop.startswith("Stopped: "), stop
+        await asyncio.sleep(0.2)
+        assert len(ran) == 1, "its turn went no further"
+    finally:
+        await runtime.stop()

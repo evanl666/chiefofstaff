@@ -2550,6 +2550,47 @@ async def test_a_subagent_is_told_chief_of_staffs_rules_and_checked_where_it_wor
     assert [d.tool_name for d in nested] == ["bash"]
 
 
+async def test_a_subagents_call_of_chief_of_staffs_tools_is_marked_as_its_own(agent, tmp_path):
+    """A subagent's call of one of Chief of Staff's tools reaches it as its worker's, marked as
+    the subagent's own (agent_id, as Copilot's SDK marks a sub-agent's), the worker's own call
+    unmarked; one the runtime says is the worker's alone (a report) is refused before it runs,
+    with why, and the worker's own goes through."""
+    calls = []
+
+    def report(invocation):
+        calls.append((invocation.arguments.get("summary"), invocation.agent_id))
+        return "Reported."
+
+    tool = SimpleNamespace(
+        name="report",
+        description="Report",
+        parameters={"type": "object", "properties": {"status": {}, "summary": {}}},
+        handler=report,
+    )
+    asked = "Have a subagent report done with 'its half'. Report done: all of it"
+    session = await agent.create_session(
+        session_id="a9" * 16, name="t", **options(tmp_path, tools=[tool])
+    )
+    turn = Turn(session)
+    await session.send(asked)
+    await turn.ended()
+    (helper, agent_id), own = calls
+    assert helper == "its half" and agent_id, "the subagent's own"
+    assert own == ("all of it", None)
+
+    calls.clear()
+    refusing = await agent.create_session(
+        session_id="aa" * 16, name="t",
+        **options(tmp_path, tools=[tool], subagent_refusal=lambda name: f"Not yours: {name}"),
+    )  # fmt: skip
+    turn = Turn(refusing)
+    await refusing.send(asked)
+    await turn.ended()
+    assert calls == [("all of it", None)], "only the worker's own ran"
+    refused = [d for d in turn.of("tool.execution_complete") if d.success is False]
+    assert ["Not yours: report" in d.error.message for d in refused] == [True]
+
+
 async def test_claude_makes_no_worktree_outside_a_workers_folders(agent, tmp_path, monkeypatch):
     """From a linked worktree (the one Chief of Staff made for the worker), Claude (2.1.322)
     makes a worktree in the repository's main checkout, the owner's: EnterWorktree by name and

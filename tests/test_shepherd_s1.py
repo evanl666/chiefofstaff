@@ -1682,3 +1682,443 @@ async def test_what_an_approval_too_old_left_unsent_is_offered_again(world, monk
     assert shepherd.control.step(again["id"])["state"] == "published"
     assert world.github.head() == sha
     assert [write[0] for write in world.github.writes] == ["reply", "reply", "request-review"]
+
+
+# Its row says how its PR stands now: not what an attempt met once what it was for is gone, and
+# a merge its own worker made at once, not at the next round (owner report 0.1.72).
+
+
+def own_clone_behind(world, runtime):
+    """Its worker works in a clone of its own, a commit past the PR's head (the owner's case):
+    an attempt at a fix there can't start."""
+    workspace = world.root / "work" / "fix-login"
+    run("git", "worktree", "remove", "--force", str(workspace / "api"), cwd=world.clone)
+    runtime.store.update_session(world.worker, repos="[]")
+    clone = workspace / "own"
+    run("git", "clone", "-q", "-b", BRANCH, str(world.remote), str(clone), cwd=world.root)
+    run("git", "remote", "set-url", "origin", f"https://github.com/{REPO}.git", cwd=clone)
+    run("git", "commit", "-q", "--allow-empty", "-m", "More", cwd=clone)
+
+
+async def couldnt_start(world):
+    """Its failing CI read, and the attempt at a fix the shepherd queued for it by itself, which
+    couldn't start."""
+    runtime = await claimed(world, budget=RESERVE)
+    own_clone_behind(world, runtime)
+    await runtime.shepherd.read(TARGET)
+    await runtime.shepherd.pump()
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert step["state"] == "failed" and not step["clicked"], step
+    return runtime
+
+
+def row(runtime, world) -> dict:
+    """What its task's card says of its PR."""
+    return runtime.task_actions.view(runtime.tasks.get(world.task))["shepherd"]
+
+
+def passes(world, head: str):
+    """CI at that commit, run again: it passes."""
+    world.github.checks[head] = [{**world.github.default_checks[0], "conclusion": "SUCCESS"}]
+
+
+@pytest.mark.parametrize("learned", ["its read", "the PR's news"])
+async def test_an_attempt_that_couldnt_start_is_not_said_once_ci_passed_on_its_commit(
+    world, learned
+):
+    """Owner report 0.1.72: an attempt at a fix for a PR's failing CI couldn't start (its
+    worker's own clone wasn't at the PR's head); CI then passed when run again on that commit,
+    and its row went on saying the attempt couldn't start until the PR merged. Said while CI
+    fails there (read again, it was tried already on that commit); once Chief of Staff reads
+    that it passed, by its own read or at once on the PR's news, its row says what is true:
+    nothing to fix."""
+    runtime = await couldnt_start(world)
+    couldnt = (
+        f"Couldn't start preparing it: its worker's own clone of {REPO} isn't at the PR's latest "
+        f"commit ({world.h0[:7]}), with nothing uncommitted."
+    )
+    assert row(runtime, world)["line"] == couldnt
+    await runtime.shepherd.read(TARGET)
+    assert len(runtime.shepherd.control.steps(TARGET)) == 1
+    assert row(runtime, world)["line"] == couldnt
+    passes(world, world.h0)
+    if learned == "its read":
+        await runtime.shepherd.read(TARGET)
+    else:
+        assert await runtime.github.read_followed(TARGET, 0)
+        await settle(runtime)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == ("", None), kept
+
+
+async def test_an_attempt_that_couldnt_start_is_not_said_once_the_pr_moved_on(world):
+    """Nor once the PR moved past the commit it was for, though CI fails the same way on the
+    new one: its task back at work on it (no attempt while it is: the PR is its worker's), a
+    commit pushed, and the PR resumed from it."""
+    runtime = await couldnt_start(world)
+    runtime.tasks.move(world.task, "running")
+    head = teammate_pushes(world)
+    await runtime.shepherd.read(TARGET)
+    assert row(runtime, world)["action"] == {"kind": "resume", "label": "Resume"}
+    await runtime.shepherd.resume(TARGET)
+    await settle(runtime)
+    assert runtime.shepherd.control.claim(TARGET)["head"] == head
+    assert len(runtime.shepherd.control.steps(TARGET)) == 1
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == ("", None), kept
+
+
+async def test_a_refusal_is_not_said_once_ci_passed_on_its_commit(world, monkeypatch):
+    """The same of an attempt that couldn't run here (its worker on Codex): said while CI fails
+    on its commit, not once CI passed there."""
+    runtime = await claimed(world)
+    monkeypatch.setattr(runtime, "agent", lambda session_id: "codex")
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert step["state"] == "refused", step
+    refused = "Can't prepare fixes here: its worker runs on Codex, not Copilot."
+    assert row(runtime, world)["line"] == refused
+    passes(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept.get("refused")) == ("", None), kept
+
+
+async def test_a_refusal_on_review_comments_is_not_said_once_they_were_resolved(world, monkeypatch):
+    """And of one on review comments: said while they are open, not once they were resolved."""
+    runtime = await world.start()
+    comments(world)
+    await runtime.shepherd.tick()
+    monkeypatch.setattr(runtime, "agent", lambda session_id: "codex")
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert (step["kind"], step["state"]) == ("address-review", "refused"), step
+    refused = "Can't prepare fixes here: its worker runs on Codex, not Copilot."
+    assert row(runtime, world)["line"] == refused
+    for thread in world.github.threads:
+        thread["isResolved"] = True
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept.get("refused")) == ("", None), kept
+
+
+def runs_gh(world, call: str, line: str, output: str):
+    """Its worker runs a `gh pr` command in its shell, and gh says it went through."""
+    session = world.session()
+    session.emit("tool.execution_start", tool_name="bash", tool_call_id=call,
+                 arguments={"command": line})  # fmt: skip
+    session.emit(
+        "tool.execution_complete", tool_call_id=call, success=True,
+        result=SimpleNamespace(content=output), shell_execution=SimpleNamespace(exit_code=0),
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("turn", ["run", "chat"])
+async def test_a_pr_its_worker_merged_is_read_at_once(world, turn):
+    """Owner report 0.1.72: a PR's worker merged it itself (`gh pr merge 21 -R owner/repo
+    --merge`), and Chief of Staff read so only at its next round, three minutes later; until
+    then its card said an attempt at its CI couldn't start. It is read at once now, whether its
+    worker merged it at work on its task (a run) or in a chat with no run, though its task's
+    receipts have no PR (it was opened after its report): its claim ends, and its row says it
+    merged."""
+    runtime = await couldnt_start(world)
+    run_id = runtime.store.value("SELECT id FROM runs WHERE task_id=?", (world.task,))
+    runtime.store.execute(
+        "UPDATE runs SET evidence=? WHERE id=?", (json.dumps({"checkouts": [], "prs": []}), run_id)
+    )
+    if turn == "run":
+        runtime.tasks.move(world.task, "running")
+        line = f"gh pr merge 12 -R {REPO} --merge"
+    else:
+        runtime.store.execute("UPDATE sessions SET task_id='' WHERE id=?", (world.worker,))
+        line = "cd /src/api && gh pr merge 12 --squash --delete-branch"
+    await runtime.session_for(world.worker)  # Its turn.
+    world.github.merged, world.github.state = True, "MERGED"
+    runs_gh(world, "m1", line, f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")
+    await settle(runtime)
+    ran = runtime.store.one("SELECT run_id, exit_code FROM commands WHERE call_id='m1'")
+    assert (bool(ran["run_id"]), ran["exit_code"]) == (turn == "run", 0), dict(ran)
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert (claim["state"], claim["reason"]) == ("ended", "merged"), claim
+    kept = row(runtime, world)
+    assert (kept["line"], kept["ended"]) == ("api#12 merged.", "merged"), kept
+
+
+def views(world, runtime):
+    """`gh pr view` of the PR as GitHub has it now: what its task's receipts are read from."""
+    real = runtime.github.raw
+
+    async def gh(*arguments, payload=None, token=""):
+        if arguments[:2] != ("pr", "view"):
+            return await real(*arguments, payload=payload, token=token)
+        world.github.calls.append((arguments, payload, token))
+        return json.dumps({
+            "number": 12, "url": f"https://github.com/{REPO}/pull/12",
+            "state": "MERGED" if world.github.merged else world.github.state,
+            "title": "Fix the login timeout", "isDraft": False, "mergeStateStatus": "CLEAN",
+            "headRefOid": world.github.head(), "headRefName": BRANCH,
+            "createdAt": "2026-11-15T08:00:00Z", "author": {"login": "me"},
+            "reviewDecision": "", "statusCheckRollup": [], "labels": [], "latestReviews": [],
+        })  # fmt: skip
+
+    runtime.github.raw = gh
+
+
+async def test_a_pr_its_worker_merged_is_read_into_its_receipts_at_once(world):
+    """Its task's receipts, with the PR in them, are read at once too: merged, on its card and
+    under Artifacts."""
+    runtime = await claimed(world)
+    views(world, runtime)
+    await runtime.session_for(world.worker)
+    world.github.merged, world.github.state = True, "MERGED"
+    runs_gh(world, "m1", f"gh pr merge https://github.com/{REPO}/pull/12 --merge",
+           f"✓ Merged pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
+    await settle(runtime)
+    [pr] = runtime.task_actions.previous_prs(world.task)
+    assert pr["state"] == "MERGED", pr
+    assert json.loads(runtime.store.get(f"mergedprs:{world.task}") or "[]") == [f"{REPO}#12"]
+
+
+async def test_a_merge_its_worker_only_queued_is_read_and_kept_moving(world):
+    """A merge GitHub only queued (`--auto`, or a merge queue): read at once all the same, and
+    kept moving while it is open."""
+    runtime = await claimed(world)
+    before = runtime.shepherd.control.claim(TARGET)["read_at"]
+    await runtime.session_for(world.worker)
+    runs_gh(world, "m1", "gh pr merge 12 --auto --squash",
+           f"✓ Pull request {REPO}#12 will be automatically merged via squash when all "
+           "requirements are met")  # fmt: skip
+    await settle(runtime)
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert claim["read_at"] > before and claim["state"] == "idle", claim
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        ("gh pr merge 21 -R acme/app --merge", [("merge", "acme/app", "21")]),
+        ("cd /src/app && gh pr merge '#7' --repo=Acme/App --squash", [("merge", "acme/app", "7")]),
+        ("gh pr merge https://github.com/acme/app/pull/9 --auto", [("merge", "acme/app", "9")]),
+        ("GH_REPO=acme/app gh pr merge 6", [("merge", "acme/app", "6")]),
+        (
+            'gh pr merge 5 --subject "Merge 42 at once" -R github.com/acme/app',
+            [("merge", "acme/app", "5")],
+        ),
+        ('bash -lc "gh pr merge 4 -m"', [("merge", "", "4")]),
+        ("gh pr merge --merge --delete-branch", [("merge", "", "")]),
+        ('gh pr close 8 -c "Superseded by #9" -R acme/app', [("close", "acme/app", "8")]),
+        (
+            "gh pr reopen https://github.com/acme/app/pull/3 && gh pr ready 3 --undo",
+            [("reopen", "acme/app", "3"), ("ready", "", "3")],
+        ),
+        ('echo "gh pr merge 3" && gh pr view 3', []),
+    ],
+)
+def test_the_prs_a_gh_pr_command_names(line, named):
+    """What a `gh pr merge`, `close`, `reopen` or `ready` names, each (what it does, repository,
+    number): "" for what it leaves to the checkout it runs in (its repository; with no number,
+    its branch's PR)."""
+    from chiefofstaff.events import pr_refs
+
+    assert pr_refs(line) == named
+
+
+@pytest.mark.parametrize("then", ["passed", "failed again"])
+async def test_ci_running_again_is_said_only_while_it_runs(world, then):
+    """A rerun of CI it sent (its runner was lost) went on saying "CI is running again" after
+    that CI had finished, until another attempt. Said while it runs, and while GitHub still
+    shows the run before it; once it ended: nothing when it passed, and that it failed again
+    when it did (no second rerun on that commit)."""
+    from chiefofstaff.sources.github import github_time
+
+    runtime = await world.start()
+    world.github.log = "The runner has received a shutdown signal.\n"
+    await runtime.shepherd.tick()
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    assert step["plan"]["kind"] == "rerun", step
+    await approve(runtime.shepherd, step["id"], {})
+    await settle(runtime)
+    assert row(runtime, world)["line"] == "CI is running again."
+    check = world.github.default_checks[0]
+    world.github.checks[world.h0] = [{**check, "status": "IN_PROGRESS", "conclusion": ""}]
+    await runtime.shepherd.read(TARGET)
+    assert row(runtime, world)["line"] == "CI is running again."
+    conclusion = "SUCCESS" if then == "passed" else "FAILURE"
+    ended = github_time(time.time() + 60)
+    world.github.checks[world.h0] = [{**check, "conclusion": conclusion, "completed_at": ended}]
+    await runtime.shepherd.read(TARGET)
+    assert len(runtime.shepherd.control.steps(TARGET)) == 1
+    said = "" if then == "passed" else "CI failed again after it was run again."
+    assert row(runtime, world)["line"] == said
+
+
+async def test_a_rerun_only_part_of_which_went_out_says_so(world):
+    """One of the rerun's runs couldn't be run again: what went out is said, in the past, not a
+    run it can't tell is still going on."""
+    runtime = await world.start()
+    world.github.log = "The runner has received a shutdown signal.\n"
+    world.github.failed_runs.append({**world.github.failed_runs[0], "id": 502})
+    real = runtime.github.raw
+
+    async def gh(*arguments, payload=None, token=""):
+        said = " ".join(arguments)
+        if said.startswith("run rerun 502"):
+            raise RuntimeError("GitHub request failed: HTTP 403: this run cannot be rerun")
+        if said.startswith(f"api repos/{REPO}/actions/runs/502"):
+            return json.dumps({"run_attempt": 1})  # Not run again.
+        return await real(*arguments, payload=payload, token=token)
+
+    runtime.github.raw = gh
+    await runtime.shepherd.tick()
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    [step] = runtime.shepherd.control.steps(TARGET)
+    await approve(runtime.shepherd, step["id"], {})
+    await settle(runtime)
+    assert runtime.shepherd.control.step(step["id"])["state"] == "partly"
+    kept = row(runtime, world)
+    look = {"kind": "look", "label": "Look"}
+    assert (kept["line"], kept["action"]) == ("CI ran again in part.", look), kept
+
+
+async def test_a_stop_after_two_attempts_with_no_progress_is_not_said_once_ci_passed(world):
+    """Its row said "Two attempts in a row made no progress." (Look, under Needs you) after CI
+    passed on the commit they were for. Said while CI fails there, not once it passed."""
+    runtime = await couldnt_start(world)
+    await runtime.shepherd.fix_it(TARGET)
+    await settle(runtime)
+    assert [step["state"] for step in runtime.shepherd.control.steps(TARGET)] == ["failed"] * 2
+    with pytest.raises(ValueError, match="Nothing to fix"):
+        await runtime.shepherd.fix_it(TARGET)
+    kept = row(runtime, world)
+    look = {"kind": "look", "label": "Look"}
+    assert (kept["line"], kept["action"]) == ("Two attempts in a row made no progress.", look)
+    passes(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == ("", None), kept
+
+
+async def test_a_stop_for_the_same_failure_after_its_fix_is_not_said_once_ci_passed(world):
+    """Nor "The same failure came back after its fix." once CI passed on the commit it came
+    back on: its row says what was done last."""
+    runtime = await claimed(world)
+    step, sha = await fixed(world, runtime)
+    await approve(runtime.shepherd, step["id"], {})
+    await settle(runtime)
+    await settle(runtime)
+    claim = runtime.shepherd.control.claim(TARGET)
+    details = await runtime.github.pr_details(REPO, 12)
+    assert await runtime.shepherd.signals(claim, runtime.tasks.get(world.task), details) == []
+    assert row(runtime, world)["line"] == "The same failure came back after its fix."
+    passes(world, sha)
+    await runtime.shepherd.read(TARGET)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["action"]) == (f"Pushed a fix for the failing CI ({sha[:7]}).", None)
+
+
+async def test_of_a_tasks_prs_its_card_shows_the_one_with_something_to_say(world):
+    """A task keeping two PRs alike (neither paused nor at work on): its card showed the first
+    one kept, with nothing to say, over the other's "Merges when ready: …". It shows the one
+    whose line says something."""
+    runtime = await claimed(world)
+    other = "github:acme/api#31"
+    runtime.shepherd.control.give(other, world.task, "a" * 40)
+    runtime.shepherd.control.update_claim(other, merge_when_ready=1)
+    runtime.store.set(f"mergewhy:{other}", "waiting for an approval of this commit")
+    kept = row(runtime, world)
+    waits = "Merges when ready: waiting for an approval of this commit."
+    assert (kept["target"], kept["line"]) == (other, waits), kept
+
+
+@pytest.mark.parametrize("before", ["pushed", "no progress"])
+async def test_an_attempt_held_for_the_day_is_said_while_ci_fails(world, before):
+    """A PR that had its 3 attempts today got none for a new failure, and its row said nothing
+    of it but what was done before. It says so while CI fails there, and that it tries again
+    tomorrow; not on another day, nor once CI passed. Where it would stop once it may try (its
+    last two attempts made no progress), it says it stopped, never that it tries again."""
+    runtime = await claimed(world)
+    control = runtime.shepherd.control
+    claim = control.claim(TARGET)
+    ends = ["published"] + ["published" if before == "pushed" else "nothing"] * 2
+    for index, state in enumerate(ends):  # Three attempts today, on commits before this one.
+        control.add_step(
+            TARGET, "fix-ci", "prepare", state=state, holder=claim["holder"],
+            generation=claim["generation"], task_id=world.task, h0=f"{index}" * 40,
+            fingerprint=f"f{index}", plan={"kind": "fix", "h1": f"{index + 1}" * 40},
+            started_at=now(), ended_at=now(),
+        )  # fmt: skip
+    await runtime.shepherd.read(TARGET)
+    assert len(control.steps(TARGET)) == 3, "no attempt for this failure"
+    if before == "no progress":
+        kept = row(runtime, world)
+        assert kept["line"] == "Two attempts in a row made no progress.", kept
+        assert not runtime.store.get(f"capped:{TARGET}")
+        return
+    held = "CI failing on api#12; 3 attempts today, it tries again tomorrow."
+    assert row(runtime, world)["line"] == held
+    kept = json.loads(runtime.store.get(f"capped:{TARGET}"))
+    runtime.store.set(f"capped:{TARGET}", json.dumps({**kept, "day": "2026-01-01"}))
+    assert row(runtime, world)["line"] == "Pushed a fix for the failing CI (3333333)."
+    runtime.store.set(f"capped:{TARGET}", json.dumps(kept))
+    passes(world, world.h0)
+    await runtime.shepherd.read(TARGET)
+    assert row(runtime, world)["line"] == "Pushed a fix for the failing CI (3333333)."
+
+
+async def test_a_merge_the_shepherds_read_finds_is_said_in_its_tasks_result(world):
+    """The shepherd's own read found its PR merged (no news of the merge came, and its task's
+    receipts had no PR): the claim ended and the row said so, but the task's result never said
+    the PR was merged. It is noted for the task that keeps the PR, as news of a merge is."""
+    runtime = await claimed(world)
+    run_id = runtime.store.value("SELECT id FROM runs WHERE task_id=?", (world.task,))
+    runtime.store.execute(
+        "UPDATE runs SET evidence=? WHERE id=?", (json.dumps({"checkouts": [], "prs": []}), run_id)
+    )
+    world.github.merged, world.github.state = True, "MERGED"
+    await runtime.shepherd.read(TARGET)
+    assert runtime.shepherd.control.claim(TARGET)["state"] == "ended"
+    assert json.loads(runtime.store.get(f"mergedprs:{world.task}") or "[]") == [f"{REPO}#12"]
+    result = runtime.task_actions.view(runtime.tasks.get(world.task))["result"]
+    assert result.startswith(f"{REPO}#12 is merged."), result
+
+
+async def test_a_pr_its_worker_closes_or_reopens_is_read_at_once(world):
+    """As a merge its worker made: a PR it closes or reopens itself (`gh pr close`, `gh pr
+    reopen`) is read at once, its row saying it is closed, then no longer."""
+    runtime = await claimed(world)
+    await runtime.session_for(world.worker)
+    world.github.state = "CLOSED"
+    runs_gh(world, "c1", f"gh pr close 12 -R {REPO} --comment 'Superseded by #13'",
+            f"✓ Closed pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
+    await settle(runtime)
+    kept = row(runtime, world)
+    assert (kept["line"], kept["ended"]) == ("api#12 closed.", "closed"), kept
+    world.github.state = "OPEN"
+    runs_gh(world, "c2", "gh pr reopen 12",
+            f"✓ Reopened pull request {REPO}#12 (Fix the login timeout)")  # fmt: skip
+    await settle(runtime)
+    kept = row(runtime, world)
+    assert kept["ended"] == "" and "closed" not in kept["line"], kept
+
+
+async def test_a_draft_its_worker_marks_ready_is_kept_moving_at_the_next_round(world):
+    """A draft isn't kept moving, and was looked at again only a day later: once its worker
+    marks it ready (`gh pr ready`), the next round keeps it moving."""
+    world.github.draft = True
+    runtime = await world.start()
+    await runtime.shepherd.tick()
+    assert runtime.shepherd.control.claim(TARGET) is None
+    await runtime.session_for(world.worker)
+    world.github.draft = False
+    runs_gh(world, "r1", "gh pr ready 12",
+            f'✓ Pull request {REPO}#12 is marked as "ready for review"')  # fmt: skip
+    await settle(runtime)
+    await runtime.shepherd.tick()
+    claim = runtime.shepherd.control.claim(TARGET)
+    assert claim and claim["holder"] == world.task, claim

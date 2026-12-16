@@ -141,6 +141,231 @@ async def test_code_a_pr_a_draft_or_a_wish_to_see_it_keeps_its_accept(harness):
     }
 
 
+def ago(**delta) -> str:
+    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
+
+
+# A result a follow-up can say again word for word.
+RESULT = "## Vector stores\nQdrant fits best: 2 ms p99 at 1M vectors.\nWeaviate is close behind."
+
+
+def came(harness, task_id: str, minutes: float):
+    """Its result came `minutes` ago, not later: its run's end, its words' last change."""
+    at = ago(minutes=minutes)
+    harness.store.execute(
+        "UPDATE runs SET started_at=min(started_at, ?), ended_at=? WHERE task_id=? AND ended_at>?",
+        (ago(minutes=minutes + 30), at, task_id, at),
+    )
+    if (harness.store.get(f"resultat:{task_id}") or "") > at:
+        harness.store.set(f"resultat:{task_id}", at)
+
+
+def opened(harness, task_id: str, minutes: float):
+    """The owner opened its report `minutes` ago (it came a minute before), and has not had it
+    open since."""
+    came(harness, task_id, minutes + 1)
+    for mark in ("read", "viewed"):
+        harness.store.set(f"{mark}:{task_id}", ago(minutes=minutes))
+
+
+async def followed_up(runtime, harness, worker, task, minutes):
+    """The owner's follow-up on a finished task, read by its worker, which has been at it for
+    `minutes` since (its run began then, after the result it follows up on)."""
+    came(harness, task["id"], minutes + 1)
+    await runtime.task_actions.follow_up(task["id"], "Now build it as Keel v0.1")
+    session = harness.session(worker)
+    session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    harness.store.execute(
+        "UPDATE runs SET started_at=? WHERE task_id=? AND ended_at IS NULL",
+        (ago(minutes=minutes), task["id"]),
+    )
+    return runtime.task_actions.run_began(task["id"])
+
+
+async def test_a_follow_up_split_off_waits_for_the_owner_to_open_what_it_left(harness):
+    """Owner data (tc07f99e): a report never opened, followed up on; an hour on, its worker
+    reported that work as a task of its own, and the report went back to its review marked read
+    as of when the follow-up began (not New again: owner report 0.1.58). A minute later it was
+    accepted for the owner "after you read it", never opened."""
+    runtime = await harness.connect()
+    worker, task = await reported(runtime, harness.router_id, "Design team routines")
+    began = await followed_up(runtime, harness, worker, task, minutes=63)
+    await call_tool(runtime, "report", worker, status="done", summary="Keel v0.1 is built.",
+                    new_task_title="Keel v0.1 open-source implementation")  # fmt: skip
+    await settle(runtime)
+    back = runtime.tasks.get(task["id"])
+    shown = runtime.task_actions.view(back)
+    assert back["status"] == "review" and shown["report_only"]
+    assert harness.store.get(f"read:{task['id']}") == began
+    assert shown["read"], "not New again (owner report 0.1.58)"
+    assert runtime.task_actions.settle_reports(later(minutes=1)) == [], "never opened"
+    assert runtime.task_actions.settle_reports(later(hours=12)) == []
+    runtime.task_actions.mark_read(task["id"])
+    assert runtime.task_actions.settle_reports(later(minutes=9)) == []
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+    [entry] = handled(runtime, "accepted")
+    assert "after you read it" in entry["text"]
+
+
+@pytest.mark.parametrize("ended", ["split off", "said again"])
+async def test_a_report_back_from_a_follow_up_is_not_settled_on_the_read_before_it(harness, ended):
+    """Owner data (tc334ef1): opened (read), followed up on a minute later, its worker an hour
+    at it; back for review, it kept the read mark of before the follow-up, and was accepted for
+    the owner a minute later, what came of the follow-up never looked at. Whatever brings it
+    back (its new work split off as a task of its own, its result said again), it waits for a
+    look at it as it is now, or a day."""
+    runtime = await harness.connect()
+    worker, task = await reported(runtime, harness.router_id, "Keel v0.1", RESULT)
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=59)
+    await followed_up(runtime, harness, worker, task, minutes=58)
+    if ended == "split off":
+        await call_tool(runtime, "report", worker, status="done", summary="Keel v0.2 is out.",
+                        new_task_title="Keel v0.2")  # fmt: skip
+    else:
+        await call_tool(runtime, "report", worker, status="done", summary=RESULT)
+    await settle(runtime)
+    back = runtime.tasks.get(task["id"])
+    shown = runtime.task_actions.view(back)
+    assert back["status"] == "review" and back["result"] == RESULT and shown["report_only"]
+    assert shown["read"], "New as before"
+    assert runtime.task_actions.settle_reports(later(minutes=1)) == []
+    assert runtime.task_actions.settle_reports(later(hours=23)) == []
+    assert task["id"] in runtime.task_actions.settle_reports(later(hours=25)), "a day on"
+    [entry] = [e for e in handled(runtime, "accepted") if e["ref"] == task["id"]]
+    assert "a day after it finished" in entry["text"]
+
+
+async def test_a_result_amended_in_place_is_not_settled_on_the_read_before_it(harness):
+    """A read mark is the result's it was set for: one from before the result was amended in
+    place (its worker's fuller answer in its chat, Workers.complete_report) is no read of the
+    result as it is now."""
+    runtime = await harness.connect()
+    worker, task = await reported(runtime, harness.router_id, "Compare queues", "SQS fits.")
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=30)
+    answer = "SQS fits: at-least-once delivery, 256 KB messages, no ordering across groups. " * 4
+    runtime.add_message(worker, "assistant", answer)
+    runtime.workers.complete_report(worker, reopened=True)
+    assert answer.strip() in runtime.tasks.get(task["id"])["result"]
+    assert runtime.task_actions.settle_reports(later(minutes=1)) == [], "amended since"
+    runtime.task_actions.mark_read(task["id"])
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+async def test_a_result_put_back_by_a_split_is_not_settled_on_its_old_read_mark(harness):
+    """The owner splits a follow-up's result off (Split): the task's earlier result is back,
+    with the read mark it had (as_it_was, 3907: not New), read before it came back for review."""
+    runtime = await harness.connect()
+    worker, task = await reported(runtime, harness.router_id, "Pick a cache", RESULT)
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=90)
+    was_read = harness.store.get(f"read:{task['id']}")
+    await followed_up(runtime, harness, worker, task, minutes=80)
+    await call_tool(runtime, "report", worker, status="done",
+                    summary="Redis fits: 1.2 ms p99 with allkeys-lru.")  # fmt: skip
+    await settle(runtime)
+    runtime.task_actions.split(task["id"], "Redis cache")
+    await settle(runtime)
+    back = runtime.tasks.get(task["id"])
+    assert back["status"] == "review" and back["result"] == RESULT
+    assert harness.store.get(f"read:{task['id']}") == was_read, "as the owner had it: not New"
+    assert runtime.task_actions.settle_reports(later(minutes=1)) == []
+
+
+async def test_news_on_a_report_waits_to_be_seen_before_it_is_accepted_for_the_owner(harness):
+    """Its worker's news on a report the owner had read (an answer, its run's end: *Update*) was
+    accepted for them with it on that read, a minute on, and Accept took the news away unseen."""
+    runtime = await harness.connect()
+    worker, task = await reported(runtime, harness.router_id, "Compare queues", "SQS fits.")
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=30)
+    await call_tool(runtime, "report", worker, status="progress", task_id=task["id"],
+                    summary="Kafka's quota was raised meanwhile: 10 MB messages now.")  # fmt: skip
+    await settle(runtime)
+    shown = runtime.task_actions.view(runtime.tasks.get(task["id"]))
+    assert shown["status"] == "review" and shown["news"]["text"].startswith("Kafka's quota")
+    assert shown["report_only"] and shown["read"]
+    assert runtime.task_actions.settle_reports(later(minutes=1)) == [], "its Update not seen yet"
+    runtime.task_actions.mark_read(task["id"])
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+async def test_a_report_open_in_front_of_the_owner_waits_until_they_leave_it(harness):
+    """Owner data (tcda24c0): opened at 07:54:06, accepted for them at 08:04:11, ten minutes
+    after it was first opened, whether or not they were still reading it. The page says it is
+    still open (its read said again) as long as it is in sight: accepted ten minutes after it
+    last was."""
+    runtime = await harness.connect()
+    _, task = await reported(runtime, harness.router_id, "Compare vector databases")
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=15)
+    runtime.task_actions.mark_read(task["id"])  # Still open, now.
+    assert runtime.task_actions.settle_reports() == [], "not while the owner reads it"
+    assert runtime.task_actions.settle_reports(later(minutes=9)) == []
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+async def test_a_report_open_in_a_page_waits_until_the_owner_leaves_it(harness):
+    """The page says which results are open in front of the owner (Home's row unfolded, its
+    report in a chat in sight, in a visible tab), every few seconds while they are: none is
+    accepted for them meanwhile, nor in the ten minutes after the page last said so (a tab
+    closed or hidden says nothing more). One read before it came back for review is read as it
+    is now; one never opened stays New."""
+    runtime = await harness.connect()
+    actions = runtime.task_actions
+    _, read = await reported(runtime, harness.router_id, "Compare vector databases")
+    _, unread = await reported(runtime, harness.router_id, "Summarize the outage")
+    actions.mark_read(read["id"])
+    opened(harness, read["id"], minutes=30)
+    came(harness, unread["id"], minutes=25 * 60)  # A day old, never opened.
+    assert actions.viewing([read["id"], unread["id"], "tnope"]) == {"every": 30.0}
+    assert actions.settle_reports() == [], "open: neither, not even a day on"
+    assert actions.settle_reports(later(minutes=9)) == []
+    assert not actions.view(runtime.tasks.get(unread["id"]))["read"], "still New"
+    assert set(actions.settle_reports(later(minutes=11))) == {read["id"], unread["id"]}
+    reasons = {entry["ref"]: entry["text"] for entry in handled(runtime, "accepted")}
+    assert "after you read it" in reasons[read["id"]]
+    assert "a day after it finished" in reasons[unread["id"]]
+
+    # Back for review after a follow-up while the owner had it open: read as it is now.
+    worker, task = await reported(runtime, harness.router_id, "Keel v0.1", RESULT)
+    actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=59)
+    await followed_up(runtime, harness, worker, task, minutes=58)
+    await call_tool(runtime, "report", worker, status="done", summary=RESULT)
+    await settle(runtime)
+    assert not actions.read_at(runtime.tasks.get(task["id"]))
+    actions.viewing([task["id"]])
+    assert actions.read_at(runtime.tasks.get(task["id"]))
+    assert actions.settle_reports(later(minutes=9)) == []
+    assert actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
+@pytest.mark.parametrize("how", ["started", "woke"])
+async def test_nothing_is_accepted_until_the_pages_say_again_what_they_have_open(harness, how):
+    """Started again, or awake after the computer slept (its periodic round an hour late),
+    Chief of Staff has heard nothing of the pages meanwhile: a report open in front of the owner
+    all along would be accepted for them at once. It waits until they have said it again
+    (settle_quiet)."""
+    runtime = await harness.connect()
+    _, task = await reported(runtime, harness.router_id, "Compare vector databases")
+    runtime.task_actions.mark_read(task["id"])
+    opened(harness, task["id"], minutes=30)
+    runtime.slept(60, 61)
+    assert runtime.awake_since == 0.0, "a round a second late is no sleep"
+    if how == "started":
+        runtime.awake_since = datetime.now(UTC).timestamp()
+    else:
+        runtime.slept(60, 3600)
+    assert runtime.task_actions.settle_reports() == []
+    assert runtime.task_actions.settle_reports(later(seconds=90)) == []
+    runtime.task_actions.viewing([task["id"]])  # Still open: said again.
+    assert runtime.task_actions.settle_reports(later(minutes=9)) == []
+    assert runtime.task_actions.settle_reports(later(minutes=11)) == [task["id"]]
+
+
 async def test_reports_from_before_are_settled_by_the_same_rule(harness):
     """Migration: the rule stands for results an earlier version left waiting (read, or a day
     old)."""

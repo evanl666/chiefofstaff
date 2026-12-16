@@ -698,6 +698,21 @@ async def test_without_gh_the_error_says_so(tmp_path):
         await GitHubSource(store, Host(store), gh_command=missing).gh("api", "repos/a/b/pulls/1")
 
 
+async def test_the_gh_a_test_runs_is_a_stand_in_with_no_account_signed_in(tmp_path, gh_stand_in):
+    """0.1.72 QA R4-3: a full run ran the owner's own gh, signed in to their GitHub, about 100
+    times (apps set up with GitHub's real source asked it who is signed in). In a test the gh on
+    the PATH is a stand-in, as gh with no account signed in (conftest's owners_gh_never_run)."""
+    import shutil
+    from pathlib import Path
+
+    assert Path(shutil.which("gh") or "").parent == gh_stand_in[0]
+    store = Store(tmp_path / "data")
+    source = GitHubSource(store, Host(store))
+    assert await source.signed_in(fresh=True) == []
+    with pytest.raises(RuntimeError, match=r"no oauth token found for github\.com account octo"):
+        await source.token("octo")
+
+
 def test_lines_a_review_can_comment_on():
     from chiefofstaff.sources.github import diff_lines, pages
     from chiefofstaff.tools import InlineComment, misplaced

@@ -16,6 +16,9 @@ class Bus:
         self.closed = False
         # Told when a tab connects (others.py starts reading then); None while nothing asks.
         self.on_subscribe: Callable[[], None] | None = None
+        # How many events went out: the page's state and its stream's hello each say how many
+        # before them, and a page reads again only when they differ (web.py, state.js).
+        self.published = 0
 
     def bind(self, loop: asyncio.AbstractEventLoop):
         self.loop = loop
@@ -37,6 +40,7 @@ class Bus:
             self.loop.call_soon_threadsafe(self._fan_out, payload)
 
     def _fan_out(self, payload: str):
+        self.published += 1
         for queue in list(self.queues):
             if queue.qsize() > 1000:
                 # A stalled tab must not grow memory without bound. Ending its stream makes the

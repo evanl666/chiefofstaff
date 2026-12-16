@@ -15,7 +15,7 @@ from conftest import Harness, call_tool, settle
 from shepherd_world import TARGET, TEST_COMMAND, World, run
 from test_shepherd import STANCES, claimed, comments, fixed, step_result
 
-from chiefofstaff.models import Settings
+from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.publish import approve
 
 
@@ -520,6 +520,48 @@ async def test_automatic_posts_a_workers_reply_on_the_owners_pr(tmp_path):
     assert entry["link"] == "https://github.com/acme/app/pull/7#discussion_r9"
 
 
+async def test_a_reply_follows_the_owners_choice_and_their_shell_one_asks_once(tmp_path):
+    """Dec 15: a comment or reply as the owner waits for their OK, by Chief of Staff's floor,
+    whatever the worker's mode. What Pull requests publishes is Chief of Staff's own (a draft
+    it posts, never a worker's `gh`): in Automatic a worker's reply on the owner's PR goes at
+    once, with no card at all; the same reply through the worker's shell waits on one card
+    (Allow once), never a second one: the refusal keeps it there and says the draft is the way
+    for the next one."""
+    harness = Harness(tmp_path / "data", Settings(pr_changes="automatic"))
+    runtime = await harness.connect()
+    pull(harness, "acme/app", 7, "me")
+    wrote_on(harness, "maya")
+    harness.gh_replies["api repos/acme/app/pulls/comments/5"] = json.dumps(
+        {"id": 5, "body": "Rename it?", "user": {"login": "maya"}, "path": "a.py", "line": 1,
+         "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7"}
+    )  # fmt: skip
+    harness.gh_replies["api repos/acme/app/pulls/7/comments/5/replies"] = json.dumps(
+        {"id": 9, "html_url": "https://github.com/acme/app/pull/7#discussion_r9"}
+    )
+    harness.gh_replies["api repos/acme/app/pulls/7/comments?"] = "[]"
+    worker_id = await worker(runtime, harness, "Fix acme/app#7")
+    answer = await call_tool(
+        runtime, "draft_github_review", worker_id, repo="acme/app", number=7,
+        body="Done: renamed it.", in_reply_to=5,
+    )  # fmt: skip
+    assert "posted at once" in answer.text_result_for_llm, answer.text_result_for_llm
+    [sent] = harness.store.drafts("sent")
+    assert sent["final_text"] == "Done: renamed it.", "its draft, posted"
+    assert not [d for d in harness.store.drafts() if d["kind"] == "command"], "no card"
+    line = "gh api repos/acme/app/pulls/7/comments/5/replies -f body='Done: renamed it.'"
+    request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+    for _ in range(2):
+        decision = await runtime.events.on_permission(request, {"session_id": worker_id})
+        assert decision.kind == "reject", decision
+        # This reply waits on its one card (drafted again, it would ask twice, or post twice
+        # once allowed); the next one goes as a draft.
+        assert "don't post or draft it another way" in decision.feedback, decision.feedback
+        assert "next reply or review" in decision.feedback, decision.feedback
+        assert "draft_github_review" in decision.feedback, decision.feedback
+    cards = [d for d in harness.store.drafts("pending") if d["kind"] == "command"]
+    assert len(cards) == 1 and len(harness.store.drafts("pending")) == 1, "asked once"
+
+
 async def test_a_workers_reply_goes_by_itself_only_once_its_changes_are_on_the_pr(
     tmp_path, monkeypatch
 ):
@@ -627,6 +669,8 @@ async def test_a_workers_reply_waits_where_someone_without_write_access_wrote(tm
 
 
 async def test_confirm_first_keeps_a_workers_reply_on_its_card(tmp_path):
+    """Its card is the one ask: the owner's Send posts it, by Chief of Staff, with no second card
+    (Dec 15: the floor's card is for a comment through a worker's own shell)."""
     harness = Harness(tmp_path / "data", Settings())
     runtime = await harness.connect()
     pull(harness, "acme/app", 7, "me")
@@ -647,6 +691,15 @@ async def test_confirm_first_keeps_a_workers_reply_on_its_card(tmp_path):
     )  # fmt: skip
     assert "waiting for the owner's approval" in answer.text_result_for_llm
     assert [d["status"] for d in harness.store.drafts()] == ["pending"]
+    harness.gh_replies["api repos/acme/app/pulls/7/comments/5/replies"] = json.dumps(
+        {"id": 9, "html_url": "https://github.com/acme/app/pull/7#discussion_r9"}
+    )
+    [card] = harness.store.drafts()
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send", text=card["text"]))
+    assert [d["id"] for d in harness.store.drafts("sent")] == [card["id"]], card
+    assert not harness.store.drafts(), "posted, with no second card"
+    posted = [p for c, p in harness.gh_calls if "comments/5/replies" in " ".join(c)]
+    assert posted == [{"body": "Done: renamed it."}], harness.gh_calls
 
 
 async def test_a_review_in_a_chosen_repository_posts_but_an_approval_waits(tmp_path):

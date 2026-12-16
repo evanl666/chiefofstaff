@@ -172,6 +172,8 @@ function toastsClear(node) {
   // Below it where there is room for a toast (a popover high on the page); else above it.
   toasts.style.bottom = spare >= 160 ? "" : `${Math.max(8, window.innerHeight - box.top + 8)}px`;
 }
+// Whether it is open on something in `node` (Home's chip, about to be drawn again).
+export const popoverIn = (node) => Boolean(openPopover?.anchor && node.contains(openPopover.anchor));
 export function closeAgentPopover() {
   if (openPopover?.place) window.removeEventListener("resize", openPopover.place);
   if (openPopover) toastsClear(null);

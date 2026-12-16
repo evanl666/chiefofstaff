@@ -113,14 +113,17 @@ The right side of Home holds everything:
 Each card has one main action (*Answer*, *Send*, *Accept*…); the rest is behind **⋯**.
 Approvals that only need your OK (a habit, a check, a PR ready to merge, a sign-in) are lines in
 one card, **Your OK**; what was settled for you is one quiet line, **Handled for you**, with
-*Undo*. A result that changed no code and opened no PR is accepted for you a little after you
-read it; everything else waits for *Accept*. More: [Reference → Home](reference.md#home),
+*Undo*. A result that changed no code and opened no PR is accepted for you a little after you're
+done reading it (never while it's open in front of you); everything else waits for *Accept*.
+More: [Reference → Home](reference.md#home),
 [Your OK and Handled for you](reference.md#your-ok-and-handled-for-you).
 
 ### Teams
 
 When one request becomes parts that work together, those parts are a **team**, named after the
-request.
+request. Work for it that comes later joins it: what you ask for more of it (*also have Codex add
+tests for that*), a helper a part asks for, work split off a part, a worker that does a part
+instead.
 
 - Workers in a team **tell and ask each other** what the other needs, directly, without a Router
   turn. A worker waiting for another's message goes on when it arrives; when one finishes, the
@@ -128,9 +131,10 @@ request.
 - What they tell each other is information, never new work: a change of course goes through the
   Router, which decides or asks you.
 - The **team page** (click a team's row on Home) shows where the request stands and what moves
-  it, the **plan** with each part's state and output, **So far**, **Since you looked**, and
-  **Tell the team** to message the parts you pick. When it's done, it says what the request
-  delivered, with *Copy summary*.
+  it, the **plan** with each part's state and output (click a part for its timeline: what it
+  does now, what it reported, what you said to it), **So far**, **Since you looked**, and
+  **Tell the team** to message the parts you pick (their answers come back under it). When
+  it's done, it says what the request delivered, with *Copy summary*.
 
 More: [Reference → Tasks and workers](reference.md#tasks-and-workers).
 
@@ -501,22 +505,35 @@ variables](reference.md#settings-and-environment-variables).
 Chief of Staff runs agents on your machine with your accounts. [SECURITY.md](../SECURITY.md)
 says what keeps them in bounds and how firmly. In short:
 
-**The floor, always, on every agent.** No worker comments on, reviews, merges or closes a PR as
-you, writes to issues, writes to GitHub through `gh` (its read commands run) or GitHub's MCP
-server, force-pushes or deletes a branch that isn't its own, or pushes to `main`/`master`. Chief
-of Staff checks every command and tool call and refuses these, and any line it can't read; the
-worker asks you or hands you a draft instead. It pushes its own branches and opens PRs.
+**The floor, always, on every agent.** Ordinary GitHub work runs at once, as you: PRs and issues
+(open, edit, ready, close, reopen, reviewers, updating a PR's branch), merging any PR its task needs
+merged (`--auto`, `--admin` too; your branch protection still decides, `--admin` aside), labels, a
+private repository (its `main` and default branch too), forks, CI (runs, workflows and caches:
+re-run, cancel, start, turn on or off, delete), releases in a private repository. What still needs
+you waits for one OK: approving a PR, a comment, reply or review posted as you (the card shows what
+it will say), pushing to `main` of a repository it didn't create, force-pushing or deleting a branch
+that isn't its own, deleting a repository, release or tag, making something public, and account and
+security settings. The command is refused once and a card shows it under *Needs you* and in the
+worker's chat, with **Allow once** and **Don't allow**; a bare yes in that chat (the whole message:
+yes, ok, 可以…) counts too while it is the only command waiting. Allowed, it runs once (within half an
+hour) and the worker is told to run it now. The known ways of printing your credentials are refused
+(`gh auth token`, gh's and git's credential helpers, the files and keychain items that keep them,
+the environment): a check on its commands, since a worker runs as your account. A line the check
+can't read is refused until the worker writes it plainly.
 
-**Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve;
-no agent is ever given your Slack token. A 🤖 reaction is your OK for that one thread (see [Slack
+**Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve (or,
+under *Pull requests*, by themselves where you chose *Automatic*; an approval always waits), and a
+worker's own comment or reply on GitHub waits for your OK on its card; no agent is ever given your
+Slack token. A 🤖 reaction is your OK for that one thread (see [Slack
 conversations](#slack-conversations)). Autopilot never sends anything as you.
 
 **Your checkouts stay yours.** Workers work in their own worktrees; a worker that only reads your
 checkout can't write there, and runs its tests in a copy.
 
 **Workers** (Settings → General) **act on their own** by default, as your own sessions of those
-agents do. Choose **Ask before changing things** to have them ask before writes outside their
-folders, `sudo`, any force push and other risky commands. The floor holds either way, and so does
+agents do. Choose **Ask before changing things** to have them ask before any force push, `sudo`,
+GitHub writes and other risky commands (on the same card), and stay inside their folders. The
+floor holds either way, and so does
 your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
 first*). Workers that read Slack ask first unless you set otherwise for one.
 
@@ -578,6 +595,18 @@ version it speaks, with the same sign-in, settings and sessions, and says so.
 
 **A worker seems stuck.** The Watchdog checks every minute. *Nudge* on its row asks it where it
 stands; *Stop* interrupts it, and *Go on* (or *Go on with a note…*) resumes it.
+
+**A chat says a model *blocked its reply*.** Its provider (Copilot's content filter, a Claude
+refusal, a Codex safety policy) stopped that reply, so nothing was taken from it: a worker's task
+stays open and the Router isn't told. The same model may keep blocking replies while your message
+is in its conversation. Click *Switch model* to have another model answer what was blocked, or
+*Leave it out* to take your message that was blocked out of the conversation and go on with the
+same model: your message stays here, marked *Left out*, and anything else that was blocked with
+it (a task's instructions, a report, a later message of yours) is sent again; its question says
+what. Either way it goes on at once (a worker with nothing else to answer is asked to go on with
+its task). Such a worker waits under Needs you until then; a Router blocked twice in a row holds
+updates until you switch its model or write. *Copy ref* copies the reference that provider's
+support asks for.
 
 **A message says *Not delivered*.** It was sent twice and the session never showed it. Send it
 again, or open the worker to see where it stands.

@@ -22,8 +22,11 @@ from .control import (
     PREPARED,
     QUEUED,
     RUNNING,
+    TODAYS_ATTEMPTS,
+    today,
 )
 from .integrity import short_test
+from .steps import stamp
 
 if TYPE_CHECKING:
     from .shepherd import Shepherd
@@ -414,9 +417,10 @@ class Keeping:
     # What a task's card shows.
 
     def task_view(self: Shepherd, task: dict) -> dict | None:  # type: ignore[misc]
-        """A task's kept PR (the most pressing, when it holds several): where the shepherd
-        stands, in a line, and the row's one action. Once its PR merged, that, as a trace (it
-        leaves Needs you saying so). None for a task with none."""
+        """A task's kept PR (the most pressing, when it holds several; of those alike, one whose
+        line says something): where the shepherd stands, in a line, and the row's one action.
+        Once its PR merged, that, as a trace (it leaves Needs you saying so). None for a task with
+        none."""
         if not self.on() or not self.control.exists():
             return None
         held = self.control.held_by(task["id"])
@@ -426,7 +430,8 @@ class Keeping:
         if not claims:
             return None
         views = [self.claim_view(claim, task) for claim in claims]
-        views.sort(key=lambda view: view["rank"])
+        # A PR alike with nothing to say never hides another's line ("Merges when ready: …").
+        views.sort(key=lambda view: (view["rank"], not view["line"]))
         return views[0]
 
     def over(self: Shepherd, target: str) -> str:  # type: ignore[misc]
@@ -476,24 +481,35 @@ class Keeping:
             view["rank"] = 1
             return view
         stopped = json.loads(self.store.get(f"stopped:{target}") or "null")
+        held = json.loads(self.store.get(f"capped:{target}") or "null")
+        # Why its last attempt couldn't run or didn't go out, why it stopped trying, or that a new
+        # one waits for tomorrow, is said only while what it was for still holds as its PR was
+        # last read: not once CI passed on that commit, the PR moved past it or its threads were
+        # resolved (owner report 0.1.72: "Couldn't start preparing it…" on a PR whose CI had
+        # passed since).
         if step:
             view["step"] = self.step_view(step)
             view.update(self.step_words(step, label))
-        elif stopped:
+        elif stopped and still_current(as_step(stopped), details):
             view["line"] = sentence(stopped["why"])  # Its status says Stopped.
             view["action"] = {"kind": "look", "label": "Look"}
             view["rank"] = 1
-        elif last and last["state"] == "refused":
+        elif held and held_today(held, details):
+            what = "CI failing" if held["kind"] == "fix-ci" else "Review comments"
+            view["line"] = f"{what} on {label}; {held['why']}, it tries again tomorrow"
+            view["rank"] = 2
+            view["waits"] = True
+        elif last and last["state"] == "refused" and still_current(last, details):
             view["line"] = f"Can't prepare fixes here: {last['why']}"
             view["refused"] = True
             view["rank"] = 2
         elif last and last["state"] in {"published", "partly"} and last["kind"] != "merge":
-            view["line"] = self.published_words(last)
+            view["line"] = self.published_words(last, details)
             view["rank"] = 3
             if last["state"] == "partly":
                 view["action"] = {"kind": "look", "label": "Look"}
                 view["rank"] = 1
-        elif last and last["state"] == "failed":
+        elif last and last["state"] == "failed" and still_current(last, details):
             failed = [a for a in self.control.actions(last["id"]) if a["state"] != "sent"]
             if failed:
                 # The owner approved it, and it did not go out: theirs to look at.
@@ -579,10 +595,12 @@ class Keeping:
         return {"line": line, "rank": 0,
                 "action": {"kind": "review", "label": words, "step": step["id"]}}  # fmt: skip
 
-    def published_words(self: Shepherd, step: dict) -> str:  # type: ignore[misc]
+    def published_words(self: Shepherd, step: dict, details: dict) -> str:  # type: ignore[misc]
         plan = step["plan"] or {}
         if plan.get("kind") == "rerun":
-            return "CI is running again"
+            if step["state"] == "partly":
+                return "CI ran again in part"  # Not all of it went out: Look says what did.
+            return rerun_words(step, details)
         if plan.get("h1") and not plan.get("pushed"):
             part = " (partly published)" if step["state"] == "partly" else ""
             what = "the failing CI" if step["kind"] == "fix-ci" else "the review"
@@ -664,6 +682,65 @@ def paused_words(reason: str, head: str) -> str:
     if reason == "its worker was reopened":
         return "its worker was closed, then reopened"
     return reason.strip().rstrip(".")
+
+
+def still_current(step: dict, details: dict) -> bool:
+    """Whether what an attempt was for still holds in its PR as last read (`details`): the commit
+    it was made for is still its head, and a check it was to fix still fails there, or a review
+    thread it answers is still open. What wasn't read says nothing otherwise: it holds."""
+    from .shepherd import failing
+
+    if details.get("head") and step["h0"] and details["head"] != step["h0"]:
+        return False
+    signal = step.get("signal") or {}
+    if step["kind"] == "fix-ci" and signal.get("checks") and details.get("checks"):
+        return bool(set(signal["checks"]) & {check["name"] for check in failing(details)})
+    if step["kind"] == "address-review" and signal.get("threads") and details.get("threads"):
+        resolved = {thread["id"] for thread in details["threads"] if thread["resolved"]}
+        return any(ask["thread"] not in resolved for ask in signal["threads"])
+    return True
+
+
+def as_step(kept: dict) -> dict:
+    """A stop or a hold kept for a PR (`stopped:`, `capped:`), as still_current reads an attempt:
+    one kept without its commit (before 0.1.73) says nothing otherwise, and holds."""
+    return {
+        "kind": kept.get("kind") or "",
+        "h0": kept.get("head") or "",
+        "signal": kept.get("signal") or {},
+    }
+
+
+def held_today(held: dict, details: dict) -> bool:
+    """A new attempt held only by the day's count (its PR had its attempts today), that day,
+    while what it was for still holds: it tries again tomorrow."""
+    return (
+        held.get("why") == TODAYS_ATTEMPTS
+        and held.get("day") == today()
+        and still_current(as_step(held), details)
+    )
+
+
+def rerun_words(step: dict, details: dict) -> str:
+    """A rerun of CI it sent, as its PR was last read: running until each check it ran again
+    ended after it went out (GitHub shows the run before until then), then that it failed again;
+    nothing once it passed, or once the PR moved past that commit (owner report 0.1.72: "CI is
+    running again" stayed after that CI ended)."""
+    from .shepherd import failing
+
+    if details.get("head") and details["head"] != step["h0"]:
+        return ""
+    names = set((step["plan"] or {}).get("checks") or [])
+    ran = [check for check in details.get("checks") or [] if check["name"] in names]
+    failed = {check["name"] for check in failing(details)} & names
+    went = stamp(step["ended_at"])
+    if not ran or any(
+        check.get("status") != "COMPLETED"
+        or (check["name"] in failed and stamp(check.get("completed_at") or "") <= went)
+        for check in ran
+    ):
+        return "CI is running again"
+    return "CI failed again after it was run again" if failed else ""
 
 
 def claim_over(claim: dict) -> str:

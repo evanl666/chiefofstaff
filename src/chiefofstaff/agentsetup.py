@@ -590,6 +590,9 @@ class SetupRun:
         self.readers: list[asyncio.Task] = []
         self.secret = ""
         self.follows = False  # An install whose Sign in follows (it is signed out).
+        # A sign-in begun while its agent was signed in already (Setups.signs_in_again): done
+        # only as its own login ends well (Setups.signed_in), never by a look meanwhile.
+        self.again = False
         self.starting = False  # Its agent ready: Chief of Staff starts on it (Setups.ready_here).
         self.seq = 0  # Each change counted: the page keeps the newest it heard.
         self.changed: Callable[[], None] | None = None  # Called as what it shows changes.
@@ -688,6 +691,10 @@ class SetupRun:
         self.asks_code = False
         self.seq += 1
 
+    def going(self) -> bool:
+        """Whether its process runs still (its end not seen yet): over or not."""
+        return self.process is not None and self.process.returncode is None
+
     def terminate(self):
         """Its process group asked to end (Windows: its process)."""
         if not self.process or self.process.returncode is not None:
@@ -744,6 +751,10 @@ class Setups:
     def __init__(self, runtime: Runtime):
         self.runtime = runtime
         self.runs: dict[str, SetupRun] = {}
+        # Runs another took the place of while their process still ran (a sign-in done by a
+        # look, its login given END_SECONDS to end by itself: watch): ended with Chief of Staff
+        # too (stop), as the runs it shows are.
+        self.replaced: list[SetupRun] = []
         self.sent_at: dict[str, float] = {}
         self.later: set[str] = set()
         # How each agent's install updates (update_recipe), by the path it was worked out for.
@@ -804,6 +815,8 @@ class Setups:
     ) -> dict:
         """A run started, as the page shows it, and watched to its end (watch)."""
         run.changed = lambda: self.changed(run)
+        before = self.runs.get(run.key)
+        self.replaced = [kept for kept in (*self.replaced, before) if kept and kept.going()]
         self.runs[run.key] = run
         try:
             await run.start(argv, cwd, env, secret=key)
@@ -849,6 +862,7 @@ class Setups:
             raise SignInAgainError(first)
         argv = [path, *SIGN_IN[name][method]]
         run = SetupRun(name, "signin", method, " ".join([self.command(name), *argv[1:]]))
+        run.again = self.signs_in_again(name)
         if name == agents.COPILOT:
             folder = Path.home()  # (Copilot keeps its sign-in for the owner's account.)
         else:
@@ -1060,12 +1074,33 @@ class Setups:
 
     async def stop(self):
         """Chief of Staff stops: each run still going ends with it (its process group), as
-        Cancel does; none is left waiting (a sign-in on its local port, say)."""
-        for run in list(self.runs.values()):
-            if run.state == "running":
+        Cancel does, and so does the process of one over but not ended yet (a sign-in done by a
+        look, its login given END_SECONDS to end by itself: watch, whose wait stops with Chief
+        of Staff), another run in its place or not (QA's SI1-2). None is left waiting (a sign-in
+        on its local port, say)."""
+        for run in [*self.runs.values(), *self.replaced]:
+            running = run.state == "running"
+            if running:
                 run.finish("cancelled")
+            if running or run.going():
                 with contextlib.suppress(Exception):
                     await run.end()
+
+    def signs_in_again(self, name: str) -> bool:
+        """Whether a sign-in to Claude begins while it is signed in already: its last look found
+        it so, its backend runs (started signed in) with no look since, or a turn of it was
+        refused for its sign-in or billing. Claude Code keeps its old sign-in while `claude
+        auth login` waits, so a look finds it signed in at once (QA's 0.1.71 RC1-2): such a run
+        ends as its login does: a real Claude Code's, with expired credentials on disk, waited
+        for the owner's approval and ended by itself after it (the owner's check, 2026-12-12).
+        (Codex's login signs it out first: looked at as before.)"""
+        if name != "claude":
+            return False
+        seen = self.runtime.glanced.get(name, (0.0, None))[1]
+        backend, _ = self.runtime.connection(name)
+        troubled = bool(getattr(backend, "trouble", "")) or name in self.runtime.lost_sign_in
+        alive = bool(backend and backend.alive())
+        return isinstance(seen, dict) or (seen is None and alive) or troubled
 
     async def ready_now(self, name: str) -> bool:
         if name == agents.COPILOT:
@@ -1133,8 +1168,9 @@ class Setups:
                 if time.monotonic() > deadline:
                     run.finish("failed", "It took too long: try again.")
                     break
-                # (Copilot's sign-in, and an MCP server's, end by themselves once it is done.)
-                polled = run.kind == "signin" and run.agent != agents.COPILOT
+                # (Copilot's sign-in, and an MCP server's, end by themselves once it is done; so
+                # does one begun while signed in already: its old sign-in says nothing.)
+                polled = run.kind == "signin" and run.agent != agents.COPILOT and not run.again
                 if polled and await self.ready_now(run.agent):
                     await self.ready_here(run)
                     run.finish("done")  # Its own process ends by itself now.
@@ -1171,14 +1207,22 @@ class Setups:
 
     async def signed_in(self, run: SetupRun, code: int):
         """A sign-in's end: done once its agent says it is signed in (its row turns Ready and
-        what it held goes on: Runtime.agent_up, from that look), else why not."""
+        what it held goes on: Runtime.agent_up, from that look), else why not. One begun while
+        it was signed in already (run.again) is done only once its own login ended well and it
+        says so, a turn's trouble of its sign-in past then (Runtime.signed_in_again); one that
+        failed changes nothing, not looked at (QA's 0.1.71 RC1-3: its old sign-in said Ready)."""
         if run.state != "running":
             return
+        ended = time.time()  # (Its login's end, just seen.)
         if run.agent == agents.COPILOT and code == 0:
             # Signed in (its CLI says so as it ends): Copilot starts now.
             await self.copilot_up()
             run.finish("done")
+        elif run.again and code != 0:
+            run.finish("failed", run.last_words() or "Sign-in did not finish: try again.")
         elif run.agent != agents.COPILOT and await self.ready_now(run.agent):
+            if run.again:
+                self.runtime.signed_in_again(run.agent, ended)
             await self.ready_here(run)
             run.finish("done")
         elif code == 0:

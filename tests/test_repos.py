@@ -38,7 +38,7 @@ from chiefofstaff import task_actions as task_actions_module
 from chiefofstaff import tasks as tasks_module
 from chiefofstaff import workers as workers_module
 from chiefofstaff import workspaces as workspaces_module
-from chiefofstaff.models import Settings
+from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.policy import REPOSITORY_SETTINGS, RUN_WRITE, settings_write
 from chiefofstaff.processes import running
 from chiefofstaff.runtime import GITHUB_HOSTS, home_shown
@@ -231,9 +231,11 @@ async def test_yolo_skips_permission_checks_globally_or_per_worker(tmp_path):
 
 @pytest.mark.parametrize("yolo", [True, False])
 async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
-    """0.1.57: a yolo worker's `gh pr comment` went out as the owner. Whatever its mode, no
-    worker speaks on GitHub as the owner, force-pushes a branch not its own or pushes to main:
-    it is told to ask. Its own branch it pushes to (forced too, acting on its own)."""
+    """0.1.57: a yolo worker's `gh pr comment` went out as the owner. Whatever its mode, no worker
+    approves, comments as the owner (Dec 15), force-pushes a branch not its own or pushes to main
+    without the owner's OK: it waits on a card for it. Ordinary work (an issue, closing a PR, a
+    merge of any PR: 0.1.73 and Dec 15, the owner's calls) runs at once acting on its own, and
+    asks first with Ask first. Its own branch it pushes to (forced too, acting on its own)."""
     _, api = published(tmp_path, "api")
     harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=yolo))
     runtime = await harness.connect()
@@ -253,29 +255,127 @@ async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
         return await refused(kind="shell", full_command_text=command, possible_urls=[])
 
     for command in (
-        "gh pr comment 4 --body 'Done'",
-        "gh pr merge 4 --squash",
         "gh pr review 4 --approve",
-        "gh pr close 4",
-        "gh issue create --title x --body y",
-        "gh issue edit 2 --add-label bug",
+        "gh pr comment 4 --body 'Done'",
         "gh issue comment 2 --body x",
-        "gh issue close 2",
         "gh api repos/o/r/issues/2/comments -f body=x",
         "git push origin main",
         "git push --force origin feature",
     ):
         reason = await shell(command)
-        assert reason and policy_module.FLOOR_WHY in reason, command
+        assert reason and "Waiting for the owner's OK on the card" in reason, command
         assert ("notice", reason) in harness.kinds(worker)
+    for command in (
+        "gh pr merge 4 --squash",
+        "gh pr close 4",
+        "gh issue edit 2 --add-label bug",
+        "gh issue close 2",
+    ):
+        said = await shell(command)
+        assert (said is None) is yolo, (command, said)
     reason = await refused(
         kind="mcp", server_name="github-mcp-server", tool_name="merge_pull_request", read_only=False
     )
-    assert reason and policy_module.FLOOR_ROUTE in reason
+    assert (reason is None) is yolo, reason
+    reason = await refused(
+        kind="mcp", server_name="github-mcp-server", tool_name="add_issue_comment", read_only=False
+    )
+    assert reason and "Waiting for the owner's OK on the card" in reason, reason
     for command in ("gh pr create --fill", "gh pr view 4", f"git push -u origin {branch}"):
         assert await shell(command) is None, command
     forced = await shell(f"git push --force-with-lease origin {branch}")
     assert (forced is None) is yolo, "its own branch: forced only acting on its own"
+
+
+def a_pr_github_can_merge(repo: str, number: int, head: str = "c0ffee" * 6 + "abcd") -> str:
+    """`gh pr view --json` of an open PR GitHub would merge now (no checks, clean)."""
+    return json.dumps({
+        "number": number, "url": f"https://github.com/{repo}/pull/{number}", "state": "OPEN",
+        "statusCheckRollup": [], "reviewDecision": "", "title": "Round 50", "isDraft": False,
+        "mergeStateStatus": "CLEAN", "headRefOid": head, "headRefName": "chief/round50",
+        "createdAt": "2026-12-13T05:00:00Z", "author": {"login": "evanl666"}, "labels": [],
+        "latestReviews": [],
+    })  # fmt: skip
+
+
+@pytest.mark.parametrize("yolo", [True, False])
+async def test_a_worker_merges_any_pr_and_asks_first_on_its_ready_to_merge_card(tmp_path, yolo):
+    """0.1.73, the owner's report: the valley-life worker opened PR #32 itself, and its `gh pr
+    merge` was refused ("speaks as the owner"). It asked in chat; the owner's "merge #32" could
+    not unlock it, and the Ready to merge card it pointed them to didn't exist. Since Dec 15 (the
+    owner's call: no PR operation blocked but an approval and a comment) a worker acting on its
+    own merges any PR at once, its own or another's, --admin too; GitHub's protection decides.
+    With Ask first, a merge waits on the PR's Ready to merge card. An approval and a comment wait
+    for the owner's OK on a card either way, and the worker is never sent to ask in chat."""
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=yolo))
+    runtime = await harness.connect()
+    info = await spawn(
+        runtime, harness.router_id, title="Fix", instructions="x", project=str(api), isolate=True
+    )
+    worker, task = info["session_id"], info["task_id"]
+    runtime.task_actions.record_opened(task, ["https://github.com/o/api/pull/32"])
+    harness.gh_replies["pr view https://github.com/o/api/pull/32"] = a_pr_github_can_merge(
+        "o/api", 32
+    )
+    # (GitHub's word on its head: the worker's own branch, at its commit here.)
+    tip = run("git", "rev-parse", "HEAD", cwd=harness.store.session(worker)["cwd"]).strip()
+    harness.gh_replies["api repos/o/api/pulls/32"] = json.dumps(
+        {"number": 32, "head": {"ref": info["branch"], "sha": tip}}
+    )
+
+    async def shell(command: str) -> str | None:
+        request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    def cards(kind: str) -> list[dict]:
+        return [draft for draft in harness.store.drafts() if draft["kind"] == kind]
+
+    own = "gh pr merge https://github.com/o/api/pull/32 --squash --delete-branch"
+    if yolo:
+        assert await shell(own) is None
+        assert await shell("gh pr merge 32 --repo o/api --auto --squash") is None
+        assert await shell("gh pr merge 32 --squash") is None
+        assert not cards("merge") and not cards("command")
+    else:
+        mine = await shell(own)
+        assert mine and "Ready to merge card" in mine, mine
+        assert 'report(status="question")' not in mine
+        [card] = cards("merge")
+        assert card["target"]["label"] == "o/api#32" and card["id"] in mine
+        assert card["target"]["asked"], "made for the owner, at once"
+        # The task's next read of its PRs: the card stays for the owner.
+        harness.gh_replies["auth status --json hosts"] = json.dumps(
+            {"hosts": {"github.com": [{"login": "evanl666", "active": True, "state": "success"}]}}
+        )
+        read = {"label": "o/api#32", "own": True, "state": "OPEN", "draft": False,
+                "checks": "none", "merge_state": "CLEAN", "review": "", "author": "evanl666",
+                "head": card["target"]["head"], "at": card["target"]["at"],
+                "url": "https://github.com/o/api/pull/32", "title": "Round 50"}  # fmt: skip
+        await runtime.task_actions.offer_merge(runtime.tasks.get(task), [read])
+        assert harness.store.draft(card["id"])["status"] == "pending"
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+
+    for merge in (
+        "gh pr merge https://github.com/o/api/pull/31 --squash",
+        "gh pr merge https://github.com/o/api/pull/32 --admin",
+    ):
+        other = await shell(merge)
+        assert (other is None) is yolo, (merge, other)
+        assert yolo or "while you ask first" in other, other
+    assert not cards("command"), "no Allow once card for a merge"
+    approve = await shell("gh pr review 32 --approve")
+    assert approve and "approving a PR" in approve
+    comment = "gh pr comment 32 --body 'Merged'"
+    said = await shell(comment)
+    assert said and "Waiting for the owner's OK on the card" in said, said
+    assert 'report(status="question")' not in said
+    [card] = [card for card in cards("command") if card["target"]["command"] == comment]
+    assert card["id"] in said
+    assert card["target"]["task_id"] == task and card["session_id"] == worker
+    again = await shell(comment)
+    assert again and card["id"] in again and len(cards("command")) == 2, "the same card"
 
 
 async def test_a_failed_setup_leaves_no_worktree_or_branch(tmp_path):

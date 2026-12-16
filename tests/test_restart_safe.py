@@ -444,11 +444,15 @@ def notes(sent: list[str]) -> int:
 async def test_a_cut_turn_the_owners_message_settled_first_is_not_continued_again(
     tmp_path, monkeypatch
 ):
-    """Review (High): three workers cut short; resuming the first two is slow (each just within
-    its bound), and the owner writes to the third meanwhile: their message, after its wait,
+    """Review (High): three workers cut short; resuming the first two is slow (each within its
+    bound), and the owner writes to the third meanwhile: their message, after its wait,
     settles its cut turn (once). Resumes reached it later still continued it from its old row,
     marking its turn anew: it was sent everything again, with a second note."""
-    monkeypatch.setattr(runtime_module, "SESSION_RESUME", 2.0)
+    # Each slow resume must end within its bound, with room to spare: half a second wasn't
+    # enough on a CI runner with slow disk writes. Together the two must outlast the bound,
+    # so the owner's message to the third, which waits up to the bound, goes before the
+    # third's resume. Keep slow < SESSION_RESUME < 2 * slow.
+    monkeypatch.setattr(runtime_module, "SESSION_RESUME", 4.0)
     monkeypatch.setattr(runtime_module, "RESUME_WAIT", 0.1)  # Connected while they resume.
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()
@@ -460,7 +464,7 @@ async def test_a_cut_turn_the_owners_message_settled_first_is_not_continued_agai
 
     async def slow(session_id, **options):
         if session_id in {first, second}:
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(3.0)
         return await resume(session_id, **options)
 
     client.resume_session = slow
@@ -469,7 +473,7 @@ async def test_a_cut_turn_the_owners_message_settled_first_is_not_continued_agai
     runtime.mark_resuming()
     try:
         await connected(again)
-        await runtime.owner_send(third, "Also port module D.")  # Waits its 2 s, then goes.
+        await runtime.owner_send(third, "Also port module D.")  # Waits its 4 s, then goes.
         await until(lambda: runtime.resume_job.done(), 30)
         await settle(runtime)
         sent = again.session(third).sent

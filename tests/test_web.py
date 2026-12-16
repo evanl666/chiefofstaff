@@ -80,7 +80,9 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     with app_client.stream("GET", f"/api/events?key={TOKEN}") as stream:
         assert stream.status_code == 200
         hello = json.loads(next(stream.iter_lines()).removeprefix("data: "))
-        assert hello == {"type": "hello", "data": {"version": installed()}}
+        # (Its version, and how many events went out before it: HC6-1, below.)
+        assert hello["type"] == "hello" and set(hello["data"]) == {"version", "published"}
+        assert hello["data"]["version"] == installed()
     sign_in(app_client)
     state = app_client.get("/api/state").json()
     assert state["runtime"]["state"] == "ready"
@@ -88,6 +90,35 @@ def test_api_needs_the_launch_token_and_a_trusted_origin(app_client):
     router = state["router_id"]
     response = app_client.post(f"/api/sessions/{router}/messages", json={"text": "hi"})
     assert response.status_code == 403, "writes without a same-origin header are refused"
+
+
+def test_a_page_reads_again_as_its_stream_starts_only_when_it_may_have_missed_something(
+    app_client,
+):
+    """0.1.73 HC6-1: a card raised between a page's first read and its stream starting showed in
+    that tab only after a reload; read again at every start, a page that missed nothing was drawn
+    again under the owner's hand. The state and the stream's hello say how many events went out
+    before each: the page reads again only when they differ (state.js)."""
+    app = app_client.app
+    endpoints = {route.path: route.endpoint for route in app.routes if hasattr(route, "endpoint")}
+
+    async def read_then_hello(meanwhile: bool) -> tuple[int, int]:
+        # (On the app's loop, nothing else running between the two: neither waits.)
+        read = json.loads((await endpoints["/api/state"]()).body)
+        if meanwhile:
+            app.state.bus.publish("draft", {"id": "d1", "kind": "command", "status": "pending"})
+        stream = (await endpoints["/api/events"]()).body_iterator
+        try:
+            hello = json.loads((await anext(stream)).removeprefix("data: "))
+        finally:
+            await stream.aclose()
+        assert hello["type"] == "hello", hello
+        return read["published"], hello["data"]["published"]
+
+    read, heard = app_client.portal.call(read_then_hello, False)
+    assert heard == read, "nothing went out between them: the page doesn't read again"
+    read, heard = app_client.portal.call(read_then_hello, True)
+    assert heard == read + 1, "a card raised between them: the page reads again"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="git.exe: hidden by name here")
@@ -621,6 +652,43 @@ def until(app_client, done, seconds: float = 5.0):
 
 def worker_state(app_client, worker: str) -> dict:
     return next(s for s in app_client.get("/api/state").json()["sessions"] if s["id"] == worker)
+
+
+def test_a_report_the_page_says_is_open_is_not_accepted_meanwhile(app_client):
+    """The page says, every `every` seconds, which results it has open in front of the owner:
+    one read long ago, open still, waits; ten minutes after the page last said so, it is
+    accepted for them (a report only). The old /read is said again as it was."""
+    from datetime import timedelta
+
+    sign_in(app_client)
+    runtime = app_client.app.state.runtime
+    router = app_client.get("/api/state").json()["router_id"]
+    result = app_client.portal.call(
+        lambda: call_tool(runtime, "spawn_worker", router, title="Docs", instructions="Compare")
+    )
+    spawned = json.loads(result.text_result_for_llm)
+    task_id, worker = spawned["task_id"], spawned["session_id"]
+    app_client.portal.call(
+        lambda: call_tool(runtime, "report", worker, status="done", summary="Qdrant fits.")
+    )
+    actions = runtime.task_actions
+    until(app_client, lambda: actions.view(runtime.tasks.get(task_id))["report_only"])
+    assert app_client.post(f"/api/tasks/{task_id}/read", headers=ORIGIN).json()["read"]
+    long_ago = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
+    runtime.store.execute("UPDATE runs SET ended_at=? WHERE task_id=?", (long_ago, task_id))
+    runtime.store.delete(f"resultat:{task_id}")
+    for mark in ("read", "viewed"):
+        runtime.store.set(f"{mark}:{task_id}", long_ago)
+    told = app_client.post("/api/tasks/viewing", json={"ids": [task_id]}, headers=ORIGIN)
+    assert told.status_code == 200 and told.json() == {"every": 30.0}
+    # (In the app's loop, where accepting starts what waited for it.)
+    settled = [
+        app_client.portal.call(actions.settle_reports, datetime.now(UTC) + timedelta(minutes=m))
+        for m in (9, 11)
+    ]
+    assert settled == [[], [task_id]]
+    many = app_client.post("/api/tasks/viewing", json={"ids": ["t"] * 201}, headers=ORIGIN)
+    assert many.status_code == 422
 
 
 def test_the_owner_lets_a_worker_use_the_settings_in_its_folder(app_client):

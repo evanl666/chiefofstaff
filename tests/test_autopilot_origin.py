@@ -431,9 +431,9 @@ FORCED = [
 FLOORED = [
     ("git push origin HEAD:main 2>&1", "default branch"),
     ("git push --force origin HEAD:refs/heads/someone-elses 2>&1", "not one of yours"),
-    ("gh pr merge 7 --squash", "as the owner"),
-    ("gh pr review 7 --approve", "as the owner"),
-    ("gh pr comment 7 --body done 2>&1", "as the owner"),
+    ("gh pr comment 7 --body 'Done.'", "posting a comment, reply or review"),
+    ("gh pr review 7 --approve", "approving a PR as the owner"),
+    ("gh repo delete o/r --yes 2>&1", "deleting a repository"),
 ]
 
 
@@ -464,8 +464,9 @@ def shaped(agent: str, command: str, cwd: str):
 async def test_a_turn_it_continued_acts_on_its_own_within_the_floor(tmp_path, git_repo, agent):
     """0.1.65 (owner): Autopilot handles things for the owner, so the turn it continues acts as
     the owner's workers do. On their own (the default), on each agent's call, the floor still
-    holds: never a push to the default branch, a force push to a branch not its own, nor a
-    merge, review or comment on GitHub as the owner; its own branch it pushes to as it likes,
+    holds: never a push to the default branch, a force push to a branch not its own, an approval,
+    a comment or a deletion as the owner without their OK (0.1.73; a merge of any PR it may, Dec
+    15); its own branch it pushes to as it likes,
     however the line is written (live C1 on 0.1.63 was Ask first's refusal, which 0.1.64 put on
     every turn Autopilot continued). With Ask before changing things, its checks refuse even
     that force push."""
@@ -497,6 +498,7 @@ async def test_a_turn_it_continued_acts_on_its_own_within_the_floor(tmp_path, gi
 
         for command in FORCED:
             assert (await decided(command)).kind != "reject", command
+        assert (await decided("gh pr merge 7 --squash")).kind != "reject", "a merge, at once"
         for command, said in FLOORED:
             decision = await decided(command)
             assert decision.kind == "reject" and said in decision.feedback, (

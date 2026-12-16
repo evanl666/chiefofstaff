@@ -335,3 +335,108 @@ async def test_the_page_gives_views_of_the_parts_home_does_not_list(harness):
     assert rows[api["task_id"]]["lead"] == "API merged" and rows[api["task_id"]]["started_at"]
     assert "result" not in rows[mail["task_id"]], "only its lead sentence"
     assert "pairs" not in data, "the flow map is gone"
+
+
+def replies(runtime, team) -> dict:
+    view = runtime.teams_lite.page(team["id"])["tells"][-1]
+    return {
+        item["part"]: (item["reply"]["text"], item["reply"]["final"]) if item.get("reply") else None
+        for item in view["to"]
+    }
+
+
+async def test_each_parts_answer_to_what_the_owner_told_the_team_comes_back_to_its_page(harness):
+    """Owner report, Dec 14: what they wrote in the team page's box got no reply there. The
+    word reaches each part as the owner's word in its chat, whose answer is read there: it was
+    in that chat only. The page has each part's answer too, once its worker says it: its first
+    words on the way at first, its answer (or report) once it gives one; never what it says
+    after its next instruction."""
+    runtime = await harness.connect()
+    found = await refund_team(harness, runtime)
+    team, page, mail, e2e = found["team"], found["page"], found["mail"], found["e2e"]
+    for part in (page, mail):  # They took up their tasks (their conversations show what came).
+        session = harness.session(part["session_id"])
+        session.emit("user.message", content=session.sent[-1])
+    await settle(runtime)
+    text = "Say in the dialog and the email: partial refunds arrive in 3 business days."
+    await runtime.teams_lite.tell(
+        team["id"], text, [page["task_id"], mail["task_id"], e2e["task_id"]], "k9"
+    )
+    await settle(runtime)
+    assert replies(runtime, team) == {page["task_id"]: None, mail["task_id"]: None,
+                                      e2e["task_id"]: None}  # fmt: skip
+    # At work, the email part reads it at its next step and says so on the way to its steps.
+    worker = harness.session(mail["session_id"])
+    worker.emit(
+        "assistant.message", content="Still on the template.", tool_requests=[{"name": "edit"}]
+    )
+    await settle(runtime)
+    assert replies(runtime, team)[mail["task_id"]] is None, "said before it read it: not that"
+    worker.emit("user.message", content=worker.sent[-1])
+    worker.emit(
+        "assistant.message",
+        content="Got it: adding the 3-business-days line to the email.",
+        tool_requests=[{"name": "edit"}],
+    )
+    # Waiting on the owner's decision, the order page answers it at once, in so many words.
+    asker = harness.session(page["session_id"])
+    asker.emit("user.message", content=asker.sent[-1])
+    asker.emit("assistant.message", content="The dialog says it already: nothing to change.")
+    asker.emit("session.idle")
+    await settle(runtime)
+    assert replies(runtime, team) == {
+        page["task_id"]: ("The dialog says it already: nothing to change.", True),
+        mail["task_id"]: ("Got it: adding the 3-business-days line to the email.", False),
+        e2e["task_id"]: None,
+    }
+    # The email part's next instruction comes before its answer: what it says after that is
+    # not an answer to the team's word.
+    await runtime.owner_send(mail["session_id"], "Use the order email's layout.")
+    worker.emit("user.message", content=worker.sent[-1])
+    worker.emit("assistant.message", content="Using the order email's layout.")
+    await settle(runtime)
+    assert replies(runtime, team)[mail["task_id"]] == (
+        "Got it: adding the 3-business-days line to the email.",
+        False,
+    )
+
+
+async def test_a_parts_timeline_has_its_question_your_answer_and_its_result_newest_first(harness):
+    """Owner report, Dec 14: a part's timeline on its team's page was wrong and late. It held
+    only its progress reports, which workers make rarely: its question, the owner's answer and
+    its result never came, and an old progress line stood as its newest. The page has each
+    part's own timeline: what its worker reported on its task (progress, a question, its
+    result), and what the owner said to it (an answer, what they told the team), newest
+    first, each with when."""
+    runtime = await harness.connect()
+    found = await refund_team(harness, runtime)
+    team, mail = found["team"], found["mail"]
+    worker = mail["session_id"]
+    await call_tool(runtime, "report", worker, status="progress", summary="Template drafted.")
+    await runtime.teams_lite.tell(
+        team["id"], "Use the order email's layout.", [mail["task_id"]], "k10"
+    )
+    await call_tool(
+        runtime, "report", worker, status="question", summary="Send it from billing@ or support@?"
+    )
+    await settle(runtime)
+    [question] = runtime.asks.session_questions(worker)
+    await runtime.task_actions.answer_question(question["id"], "From support@.")
+    await settle(runtime)
+    session = harness.session(worker)
+    session.emit("user.message", content=session.sent[-1])
+    await call_tool(
+        runtime, "report", worker, status="done", summary="The refund email goes from support@."
+    )
+    await settle(runtime)
+    rows = {row["id"]: row for row in runtime.teams_lite.page(team["id"])["tasks"]}
+    timeline = rows[mail["task_id"]]["timeline"]
+    assert [(item["kind"], item["text"]) for item in timeline] == [
+        ("done", "The refund email goes from support@."),
+        ("you", "From support@."),
+        ("question", "Send it from billing@ or support@?"),
+        ("team", "Use the order email's layout."),
+        ("progress", "Template drafted."),
+    ]
+    assert all(item["at"] for item in timeline)
+    assert timeline == sorted(timeline, key=lambda item: item["at"], reverse=True)

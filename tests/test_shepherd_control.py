@@ -393,3 +393,14 @@ def test_the_day_is_the_owners(control):
     assert (
         today(0) == __import__("datetime").datetime.fromtimestamp(0).astimezone().date().isoformat()
     )
+
+
+def test_the_days_count_is_the_reason_only_when_nothing_else_holds_an_attempt(control):
+    """Held for today only, its row says it tries again tomorrow: the day's count is the reason
+    only when nothing else holds the attempt (a fix tried on this commit already)."""
+    control.give(T, "t1", H0)
+    step_of(control, fingerprint="f1", started_at="x")
+    for sha in (H1, H2):
+        step_of(control, fingerprint=sha, started_at="x", h0=sha)
+    assert control.cap_reached(T, "fix-ci", "f1", H0) == "tried already on this commit"
+    assert control.cap_reached(T, "fix-ci", "f9", H0) == "3 attempts today"

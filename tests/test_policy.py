@@ -2981,20 +2981,15 @@ def test_what_the_checkout_check_lets_through_writes_nothing_there_in_real_bash(
     assert sum(o.changed for o in outcomes) > 50, "the vocabulary writes there often enough"
 
 
-# The floor (0.1.57): what no worker does as the owner on its own, yolo or not. Its own branch
-# here is wb/x (the `feature` checkout's).
+# The floor (0.1.57; in tiers since 0.1.73): what no worker does as the owner on its own, yolo or
+# not, without their OK. Its own branch here is wb/x (the `feature` checkout's).
 FLOOR_REFUSED = [
-    "gh pr merge 12 --squash",
     "gh pr review 12 --approve",
     "gh pr comment 12 --body 'Looks good'",
-    "gh pr close 12",
-    "gh issue create --title Bug --body x",
-    "gh issue edit 3 --add-label bug",
     "gh issue comment 3 --body 'Fixed'",
-    "gh issue close 3",
     "gh api repos/o/r/issues/3/comments -f body=hi",
-    "gh api -X POST repos/o/r/pulls/12/reviews --input review.json",
-    "gh api --method PATCH repos/o/r/pulls/12 -F state=closed",
+    "gh api -X POST repos/o/r/pulls/12/reviews -f event=APPROVE",
+    "gh repo delete o/r --yes",
     "git push origin main",
     "git push origin HEAD:main",
     "git push --force origin feature/x",
@@ -3017,27 +3012,109 @@ FLOOR_ALLOWED = [
     "git push -f origin HEAD",
     "git status && git commit -am wip",
     "make test",
+    # Ordinary work as the owner (0.1.73, the owner's call; a merge of any PR since Dec 15).
+    "gh pr merge 12 --squash",
+    "gh pr close 12",
+    "gh issue create --title Bug --body x",
+    "gh issue edit 3 --add-label bug",
+    "gh issue close 3",
+    "gh api --method PATCH repos/o/r/pulls/12 -F state=closed",
 ]
 
 
-def floor(command: str, cwd, own=("wb/x",)) -> str | None:
+def floor(command: str, cwd, own=("wb/x",), prs=()) -> str | None:
+    """The floor's word on a worker's line; `prs`: the PRs its tasks opened, if any."""
     row = {"role": "worker", "slack": 0, "cwd": str(cwd)}
     request = SimpleNamespace(kind="shell", full_command_text=command)
+    if prs:
+        return policy.floor_denial(row, request, own, prs=prs)
     return policy.floor_denial(row, request, own)
 
 
 @pytest.mark.parametrize("command", FLOOR_REFUSED)
-def test_the_floor_refuses_speaking_on_github_and_pushing_elsewhere(command, feature):
-    """Yolo or not, no worker comments, reviews, merges or closes as the owner, changes issues,
-    writes through gh api, force-pushes a branch not its own or pushes to main: the worker is
-    told to ask the owner, or hand them a draft (and, for a write it can make another way, how)."""
+def test_the_floor_holds_approvals_deletions_and_pushes_elsewhere_for_the_owner(command, feature):
+    """Yolo or not, no worker approves a PR, comments as the owner, deletes a repository,
+    force-pushes a branch not its own or pushes to main without the owner's OK: it waits on a
+    card for it (0.1.73; a comment since Dec 15)."""
     reason = floor(command, feature)
-    assert reason and reason.startswith("Denied: ") and policy.FLOOR_WHY in reason, command
+    assert reason and reason.startswith("Denied: "), command
+    assert isinstance(reason, policy.Gated), reason
 
 
 @pytest.mark.parametrize("command", FLOOR_ALLOWED)
 def test_the_floor_lets_through_its_own_branches_new_prs_and_reads(command, feature):
     assert floor(command, feature) is None, command
+
+
+# A worker merges any PR (Dec 15, the owner's call: "I don't want Chief of Staff to block PR
+# operations"): its tasks' own or another's, named any way, --admin and --auto too; GitHub's
+# branch protection decides whether it merges. Never an approval (below).
+OPENED = frozenset({"evanl666/valley-life#32"})
+MERGES = [
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash --delete-branch",
+    "gh pr merge 32 --repo evanl666/valley-life --squash",
+    "gh pr merge 32 -R evanl666/valley-life -s",
+    "gh pr merge --repo=evanl666/valley-life 32 --auto --squash",
+    "gh pr merge https://github.com/EvanL666/Valley-Life/pull/32 -sd",
+    'cd "/w/valley-life" && gh pr merge https://github.com/evanl666/valley-life/pull/32 '
+    "--squash 2>&1 | tail -2; gh pr view 32 -R evanl666/valley-life --json state",
+    "gh pr merge 32 -R github.com/evanl666/valley-life --rebase --match-head-commit 0123abc",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --merge --subject 'Round 51'",
+    "gh pr -R evanl666/valley-life merge 32 --auto",
+    "GH_REPO=a/b timeout 60 gh pr merge 32 -R evanl666/valley-life --disable-auto",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/31 --squash",
+    "gh pr merge 32 -R evanl666/other --squash",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --admin",
+    "gh pr merge 32 --squash",
+    "gh pr merge --squash",
+    "gh pr merge chief/round51 --squash",
+    "gh pr create --fill && gh pr merge --auto --squash",
+    'bash -c "gh pr merge https://github.com/evanl666/valley-life/pull/32"',
+    "gh pr merge $PR -R evanl666/valley-life",
+    "echo 32 | xargs gh pr merge -R evanl666/valley-life",
+    "gh pr merge https://github.com/evanl666/valley-life/pull/32 --squash && "
+    "gh pr merge https://github.com/evanl666/valley-life/pull/31",
+    "GH_HOST=ghe.example gh pr merge 32 --repo evanl666/valley-life",
+]
+
+
+@pytest.mark.parametrize("command", MERGES)
+def test_a_worker_merges_any_pr_at_once(command, feature):
+    assert floor(command, feature, prs=OPENED) is None, command
+    assert floor(command, feature) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge " * 20_000,
+        "gh pr merge https://github.com/evanl666/valley-life/pull/32 && " * 5_000,
+        "gh pr merge 32 -R evanl666/valley-life " * 8_000,
+        "$(gh pr merge 1 -R o/r) " * 5_000,
+        "echo merge " * 20_000 + "gh pr view 1",
+        "gh pr review -b x " * 15_000,
+        "gh api -f x pulls/1/reviews " * 10_000,
+    ],
+)
+def test_the_floor_reads_merges_and_approvals_of_any_length_at_once(command, feature):
+    """Lines of the merge and approval readers' own words, to about 300 KB: each read in one
+    pass (a sanity bound on CPU time; a quadratic reading takes minutes at these lengths)."""
+    started = spent()
+    floor(command, feature, prs=OPENED)
+    assert spent() - started < SANITY, command[:40]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr review 32 --approve",
+        "gh pr review https://github.com/evanl666/valley-life/pull/32 -a -b LGTM",
+        "gh api -X POST repos/evanl666/valley-life/pulls/32/reviews -f event=APPROVE",
+    ],
+)
+def test_an_approval_waits_for_the_owners_ok_even_of_its_own_pr(command, feature):
+    reason = floor(command, feature, prs=OPENED)
+    assert isinstance(reason, policy.Gated) and "approving a PR" in reason.reason, reason
 
 
 @pytest.mark.parametrize(
@@ -3046,34 +3123,39 @@ def test_the_floor_lets_through_its_own_branches_new_prs_and_reads(command, feat
         "gh api -X POST repos/o/r/pulls -f title=Fix -f head=fix-login -f base=main",
         "gh api -X PUT repos/o/r/contents/app.py -f message=Fix -f content=eA== -f branch=fix",
         "gh api repos/o/r/git/refs -f ref=refs/heads/fix -f sha=5182335",
-        "git push origin main",
     ],
 )
-def test_a_refused_api_write_or_push_to_main_says_how_to_open_the_pr_itself(command, feature):
+def test_a_branch_a_file_and_a_pr_through_the_api_run_at_once(command, feature):
     """Live, 0.1.57: refused `gh api` POSTs that would make a branch, a file and a PR, a yolo
-    worker was told only to ask the owner, and gave up. A change and its PR are its own to make:
-    the refusal says how (a branch of its own, pushed, then gh pr create)."""
-    reason = floor(command, feature)
-    assert reason and reason.startswith("Denied: "), command
+    worker was told only to ask the owner, and gave up. Ordinary work as the owner (0.1.73)."""
+    assert floor(command, feature) is None, command
+
+
+def test_a_push_to_main_says_how_to_open_the_pr_itself(feature):
+    """Its push to main waits for the owner's OK, and says how a change goes without it."""
+    reason = floor("git push origin main", feature)
+    assert isinstance(reason, policy.Gated) and "Waiting for the owner's OK" in reason, reason
     assert "branch of your own" in reason and "`git push -u origin <branch>`" in reason, reason
-    assert "`gh pr create`" in reason and "propose_pr_update" in reason, reason
+    assert "`gh pr create`" in reason, reason
 
 
-def test_a_refused_github_mcp_write_says_how_to_open_the_pr_itself(feature):
+def test_github_mcp_writes_of_ordinary_work_run_and_the_rest_wait(feature):
     row = {"role": "worker", "slack": 0, "cwd": str(feature)}
     request = SimpleNamespace(
         kind="mcp", server_name="github-mcp-server", tool_name="create_pull_request"
     )
+    assert policy.floor_denial(row, request) is None
+    request.tool_name = "delete_repository"
     reason = policy.floor_denial(row, request)
-    assert reason and "create_pull_request" in reason and "`gh pr create`" in reason, reason
+    assert isinstance(reason, policy.Gated) and "delete_repository" in reason, reason
 
 
-def test_what_only_the_owner_may_do_is_asked_of_them_without_a_route(feature):
-    reason = floor("gh pr comment 12 --body 'Looks good'", feature)
-    assert reason and "Ask the owner" in reason and "gh pr create" not in reason, reason
+def test_what_waits_for_the_owner_without_code_says_no_route(feature):
+    reason = floor("gh repo delete o/r --yes", feature)
+    assert reason and "Waiting for the owner's OK" in reason and "gh pr create" not in reason
 
 
-def test_the_floor_refuses_github_mcp_writes_and_only_for_workers(feature):
+def test_the_floor_holds_github_mcp_writes_and_only_for_workers(feature):
     def mcp(server, tool, read_only=False, role="worker", servers=None):
         row = {"role": role, "slack": 0, "cwd": str(feature)}
         request = SimpleNamespace(
@@ -3081,15 +3163,17 @@ def test_the_floor_refuses_github_mcp_writes_and_only_for_workers(feature):
         )
         return policy.floor_denial(row, request, (), servers)
 
-    assert "add_issue_comment" in mcp("github-mcp-server", "add_issue_comment")
+    assert mcp("github-mcp-server", "merge_pull_request") is None, "ordinary work (Dec 15)"
+    assert mcp("github-mcp-server", "add_issue_comment"), "a comment as the owner (Dec 15)"
+    assert "delete_file" in mcp("github-mcp-server", "delete_file")
     assert mcp("github-mcp-server", "get_pull_request", read_only=True) is None
     assert mcp("notes", "write_note") is None
     work = {"work": {"url": "https://api.githubcopilot.com/mcp/"}}
-    assert mcp("work", "merge_pull_request", servers=work), "a Settings server that is GitHub's"
+    assert mcp("work", "add_issue_comment", servers=work), "a Settings server that is GitHub's"
     assert mcp("github-mcp-server", "add_issue_comment", role="router") is None
-    assert floor("gh pr comment 1 --body hi", feature) and not policy.floor_denial(
+    assert floor("gh repo delete o/r --yes", feature) and not policy.floor_denial(
         {"role": "router", "slack": 0, "cwd": str(feature)},
-        SimpleNamespace(kind="shell", full_command_text="gh pr comment 1 --body hi"),
+        SimpleNamespace(kind="shell", full_command_text="gh repo delete o/r --yes"),
     )
 
 
@@ -3115,3 +3199,64 @@ def test_the_floor_refuses_slack_mcp_writes_under_any_name_in_any_mode(feature):
     assert mcp("acme-slack", "slack_search_public", read_only=True) is None
     assert mcp("notes", "write_note") is None
     assert mcp("acme-slack", "slack_send_message", role="router") is None
+
+
+# 0.1.73 RC3 QA, RC3-1: the check for files that keep credentials gave every word holding a
+# "*", "?" or "[" to fnmatch, which compiles a regex of the whole word (about 4 µs a character,
+# twice when a quote makes the line's unquoted reading differ) and keeps it in its cache (12 MB
+# for one of 200,000): `echo` and 200,000 characters of `*.` held the app's loop 1.28 s, 450,000
+# up to 3.2 s. Each name to match is short: a word needing more characters than the longest
+# holds, or one none of them holds, matches none, and no word is made a regex.
+GLOB_NAMES = [
+    tuple(sorted(policy.CREDENTIAL_FILES)),
+    ("hosts.yml", "hosts.yaml"),
+    ("gh",),
+    tuple(sorted(policy.DEFAULT_BRANCHES)),  # (A push refspec's glob, configured_refspec.)
+]
+
+
+def test_a_long_glob_word_is_read_with_no_regex_made_of_it(monkeypatch):
+    import fnmatch
+
+    asked: list[str] = []
+    real = fnmatch.fnmatchcase
+    monkeypatch.setattr(
+        fnmatch, "fnmatchcase", lambda name, pattern: asked.append(pattern) or real(name, pattern)
+    )
+    cached = fnmatch._compile_pattern.cache_info().currsize
+    for line in (
+        "echo " + "*." * 5_000 + "'b'",
+        "echo ." + "*n" * 5_000,
+        "echo " + "*?" * 5_000,
+        "echo " + "*a" * 5_000,
+        "cat ~/" + "*" * 10_000 + "hosts.yaml",
+        "echo [" + "a-c" * 3_000 + "]",
+    ):
+        assert not policy.credential_files(line), line[:40]
+    assert all(len(pattern) <= 64 for pattern in asked), [len(pattern) for pattern in asked]
+    assert fnmatch._compile_pattern.cache_info().currsize - cached <= len(asked)
+    # (What a long word does match, it still matches: a run of stars, a set of ranges.)
+    assert policy.credential_files("cat ~/." + "*" * 10_000 + "netrc")
+    assert policy.credential_files("cat ~/.n[" + "a-e" * 3_000 + "]trc")
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_word_is_matched_as_fnmatch_matches_it(seed):
+    """matches_one answers as fnmatch.fnmatchcase does, on random words of the names' own
+    characters, globs, sets with ranges (reversed ones too), negations, escapes and the
+    characters fnmatch escapes in a set."""
+    import fnmatch
+    import random
+
+    chance = random.Random(seed)  # noqa: S311  (a fixed sample, not a secret)
+    pieces = [
+        "*", "**", "?", "[", "]", "!", "^", "-", "\\", "&", "~", "|", "[!", "[]", "[!]", "[^",
+        "a-z", "z-a", "--", "-]", "[a-z]", "[!a-c]", "[]-]", "[!]]", "[.-h]", "[s-y]", "[h-]",
+        ".", "_", "/", "é", "x", "A", "0", *sorted(set("".join(map("".join, GLOB_NAMES)))),
+        *(name for names in GLOB_NAMES for name in names),
+    ]  # fmt: skip
+    for _ in range(40_000):
+        word = "".join(chance.choices(pieces, k=chance.randint(0, 12)))
+        for names in GLOB_NAMES:
+            expected = any(fnmatch.fnmatchcase(name, word) for name in names)
+            assert policy.matches_one(names, word) == expected, (names, word)

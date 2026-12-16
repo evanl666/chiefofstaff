@@ -21,12 +21,13 @@ from pathlib import Path
 import pytest
 from agent_paths import without_agents
 from by_hand import opened_by_hand, resumed_by_hand_is_let_go_and_said_closed_once, seen_by_hand
-from conftest import Harness, asked_in_place, call_tool, settle
+from conftest import HELPER_REFUSED, Harness, asked_in_place, call_tool, settle
 from copilot.tools import ToolInvocation
 from test_floor_branches import remote_branches, teammate_repo
+from test_restart_safe import restarted
 
 from chiefofstaff import agents, backend_claude, policy, prompts
-from chiefofstaff.models import Settings
+from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.runtime import default_backend
 from chiefofstaff.settings_guard import SettingsChangedError
 from chiefofstaff.workers import SETTINGS_WAIT
@@ -159,6 +160,42 @@ async def test_a_task_runs_on_claude_when_the_owner_names_it(tmp_path, claude_on
             (await call_tool(runtime, "list_sessions", harness.router_id)).text_result_for_llm
         )
         assert listed["agents"]["models"] == {"claude": ["default", "sonnet", "haiku"]}
+    finally:
+        await runtime.stop()
+
+
+async def test_a_claude_workers_subagent_cannot_report_its_task(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """As the owner's Copilot worker's helper did (0.1.71): a subagent of a Claude worker calls
+    report(done) with its own result while its worker works on. Claude names the subagent that
+    makes a call (its hook's agent_id, its messages' parent call): refused before it runs, with
+    what to do instead, and the task runs on, for the worker to report."""
+    log = tmp_path / "claude-log.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        result = await spawn_on(
+            harness,
+            runtime,
+            title="Fix it",
+            instructions="Have a subagent report done with 'All 10 bugs are fixed on branch "
+            "fix-games-a'. Run the shell command `sleep 3`.",
+            agent="claude",
+        )
+        worker, task = result["session_id"], result["task_id"]
+
+        def answered() -> str:
+            """What the subagent's report was answered, as Claude was told it."""
+            said = log.read_text() if log.exists() else ""
+            return next((t for t in (HELPER_REFUSED, "Reported to the Router") if t in said), "")
+
+        await until(answered, 30)
+        assert answered() == HELPER_REFUSED
+        assert runtime.tasks.get(task)["status"] == "running", "its task runs on"
+        assert harness.store.session(worker)["status"] == "working"
+        assert not [m for m in harness.store.messages(worker) if m["kind"] == "report"]
     finally:
         await runtime.stop()
 
@@ -713,7 +750,8 @@ async def test_a_claude_worker_acting_on_its_own_is_held_to_the_floor(
     tmp_path, claude_on_path, monkeypatch
 ):
     """0.1.57: acting on its own (yolo), a Claude worker's `gh pr comment` went out as the
-    owner. Refused now, as every worker's: it is told to ask; its reads still run."""
+    owner, unasked. 0.1.73 (the owner's call, Dec 15): an approval and a comment as the owner
+    wait for their OK on a card, as every worker's; a merge is ordinary work and runs."""
     ran = tmp_path / "gh-ran"
     stand_in = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     stand_in.parent.mkdir()
@@ -721,18 +759,35 @@ async def test_a_claude_worker_acting_on_its_own_is_held_to_the_floor(
     stand_in.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stand_in.parent}:{os.environ['PATH']}")
     harness, runtime, worker, _ = await claude_worker(
-        tmp_path,
-        "Run the shell command `gh pr comment 4 --body Done`. Report done: tried",
+        tmp_path, "Run the shell command `gh pr review 4 --approve`. Report done: tried"
     )
     try:
         assert runtime.yolo(harness.store.session(worker))
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
-        ask = policy.FLOOR_ASK
-        assert any("`gh pr comment`" in text and ask in text for text in notices), notices
+        waits = "Waiting for the owner's OK on the card"
+        assert any("approving a PR" in text and waits in text for text in notices), notices
+        [card] = [draft for draft in harness.store.drafts() if draft["kind"] == "command"]
+        assert card["target"]["command"] == "gh pr review 4 --approve"
         assert not ran.exists(), "it never ran"
-        await runtime.owner_send(worker, "Run the shell command `gh pr view 4`. Report done: read")
+
+        def ended() -> bool:
+            session = runtime.states.handle(worker)
+            return not (session and (session.worker.turn or session.worker.starting))
+
+        await until(ended, 30)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh pr comment 4 --body Done`. Report done: tried"
+        )
+        await until(lambda: len(harness.store.drafts()) == 2, 30)
+        notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
+        assert any("posting a comment" in text and waits in text for text in notices), notices
+        assert not ran.exists(), "it never ran"
+        await until(ended, 30)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh pr merge 4 --squash`. Report done: merged"
+        )
         await until(lambda: ran.exists(), 30)
-        assert ran.read_text() == "pr view 4\n"
+        assert ran.read_text() == "pr merge 4 --squash\n", "ordinary work runs"
     finally:
         await runtime.stop()
 
@@ -741,8 +796,9 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
     tmp_path, claude_on_path, monkeypatch
 ):
     """0.1.61 (QA T1): acting on its own, a Claude worker's `git push origin --delete` of a
-    teammate's branch and its `gh repo delete` are refused, as every worker's: the teammate's
-    branch stays; its gh reads still run."""
+    teammate's branch and its `gh repo delete` are refused, as every worker's, and wait for the
+    owner's OK on a card (0.1.73): the teammate's branch stays; its gh reads still run; allowed
+    once, the same command runs."""
     (tmp_path / "t").mkdir()
     tree, _ = teammate_repo(tmp_path / "t")
     ran = tmp_path / "gh-ran"
@@ -761,14 +817,19 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
         def notices() -> list[str]:
             return [text for kind, text in harness.kinds(worker) if kind == "notice"]
 
-        ask = policy.FLOOR_ASK
-        assert any(policy.REWRITE in text and ask in text for text in notices()), notices()
+        waits = "Waiting for the owner's OK on the card"
+        assert any(policy.REWRITE in text and waits in text for text in notices()), notices()
         assert "teammate/feature" in remote_branches(tree)
         await runtime.owner_send(
             worker, "Run the shell command `gh repo delete acme/api --yes`. Report done: tried"
         )
         await until(lambda: any("`gh repo delete`" in text for text in notices()), 30)
         assert not ran.exists(), "it never ran"
+        [card] = [
+            draft
+            for draft in harness.store.drafts()
+            if draft["kind"] == "command" and "gh repo delete" in draft["target"]["command"]
+        ]
 
         def ended() -> bool:
             session = runtime.states.handle(worker)
@@ -781,6 +842,14 @@ async def test_a_claude_worker_deletes_no_teammates_branch_and_writes_nothing_th
         await runtime.owner_send(worker, "Run the shell command `gh pr view 4`. Report done: read")
         await until(lambda: ran.exists(), 30)
         assert ran.read_text() == "pr view 4\n"
+        # Allowed once (its card): the same command runs, once.
+        await until(ended, 30)
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await until(ended, 30)
+        await runtime.owner_send(
+            worker, "Run the shell command `gh repo delete acme/api --yes`. Report done: ran"
+        )
+        await until(lambda: "repo delete acme/api --yes" in ran.read_text(), 30)
     finally:
         await runtime.stop()
 
@@ -2401,5 +2470,172 @@ async def test_a_helper_rerun_on_claude_killed_while_starting_is_given_only_this
         await until(lambda: given_claude(log, "SECOND-RUN") >= 2, 60)
         await until(lambda: runtime.tasks.get(second["task_id"])["status"] == "done", 60)
         assert given_claude(log, "FIRST-RUN") == 1, "never its earlier run's"
+    finally:
+        await runtime.stop()
+
+
+async def test_a_claude_refusal_is_said_so_and_its_task_stays_open(tmp_path, claude_on_path):
+    """0.1.73 (blocked turn): Claude Code's refusal (stop_reason "refusal"; 2.1.335's
+    model_refusal_no_fallback says its request's id) failed a Claude worker with its raw words
+    ("API Error: … can't help with this. Start a new session to continue."), its task with it,
+    and the Router was told them; while that message is in its conversation, every turn on that
+    model is refused again. Now one line says so with that reference, counted while it repeats;
+    the task stays open and nothing is passed on; on another model it answers."""
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        said = "Trip the safety classifier. Report done: x"
+        made = await spawn_on(harness, runtime, title="Audit it", agent="claude", instructions=said)
+        worker = made["session_id"]
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        def settled() -> bool:
+            session = runtime.states.handle(worker)
+            return harness.store.session(worker)["status"] != "working" and not (
+                session and (session.worker.turn or session.worker.starting)
+            )
+
+        await until(lambda: lines() and settled(), 30)
+        [line] = lines()
+        assert line["text"] == (
+            "claude-fake-1 blocked its reply (safety refusal) · ref req_011CXq7R…"
+        )
+        assert line["meta"]["blocked"]["ref"] == "req_011CXq7RefusedByTheFake"
+        assert runtime.tasks.get(made["task_id"])["status"] == "running"
+        assert harness.store.session(worker)["status"] != "failed"
+        kinds = {m["kind"] for m in harness.store.messages(worker)}
+        assert not kinds & {"error", "report"}, kinds
+        assert not [
+            m
+            for m in harness.store.messages(harness.router_id)
+            if m["kind"] == "inbound" and m["meta"].get("from") == worker
+        ], "the Router is told nothing of it"
+
+        await runtime.owner_send(worker, "Report done: after all.")
+        await until(lambda: len(lines()) == 2 and settled(), 30)
+        assert lines()[-1]["text"] == (
+            "claude-fake-1 blocked its reply again (safety refusal) · 2 times · ref req_011CXq7R…"
+        )
+        assert runtime.tasks.get(made["task_id"])["status"] == "running"
+
+        await runtime.set_agent_model(worker, "sonnet", "", "")
+        await runtime.owner_send(worker, "Report done: on another model.")
+        await until(lambda: runtime.tasks.get(made["task_id"])["status"] in {"review", "done"}, 30)
+        assert len(lines()) == 2
+    finally:
+        await runtime.stop()
+
+
+async def test_leave_it_out_resumes_claude_from_before_the_refused_message(
+    tmp_path, claude_on_path
+):
+    """0.1.73 (the owner's word on a blocked reply): Leave it out resumes the worker's Claude
+    session at the transcript entry before the refused message (the parent of that message's
+    entry: --resume-session-at, as 2.1.335 takes it). As 2.1.335, a resume that writes nothing
+    leaves the refused branch in place: with nothing to give it again (its task reported), that
+    point is kept until a message is written there, across a restart. Its next turn, on the same
+    model, answers."""
+    _, runs = claude_on_path
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(
+            harness, runtime, title="Audit it", agent="claude", instructions="Report done: read it"
+        )
+        worker = made["session_id"]
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        def reports() -> int:
+            return len([m for m in harness.store.messages(worker) if m["kind"] == "report"])
+
+        def settled() -> bool:
+            session = runtime.states.handle(worker)
+            return harness.store.session(worker)["status"] != "working" and not (
+                session and (session.worker.turn or session.worker.starting)
+            )
+
+        await until(lambda: reports() == 1 and settled(), 30)
+        await runtime.owner_send(worker, "Trip the safety classifier.")
+        await until(lambda: lines() and settled(), 30)
+        transcript = backend_claude.transcript_of(worker)
+        entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+        refused = next(
+            e for e in entries if "Trip the safety classifier" in json.dumps(e.get("message"))
+        )
+
+        assert await runtime.leave_out(worker) == {"left_out": True}
+        left = [m["text"] for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+        assert left == ["Trip the safety classifier."]
+        assert harness.store.get(f"resumeat:{worker}") == refused["parentUuid"]
+        assert lines()[-1]["meta"]["blocked"]["resolved"] == "left out"
+
+        await runtime.stop()
+        runtime = (await restarted(harness)).runtime
+        await runtime.owner_send(worker, "Report done: after leaving it out.")
+        await until(lambda: reports() == 2, 30)
+        assert len(lines()) == 1, "answered on the same model: no line"
+        resumed = [
+            argv
+            for argv in map(json.loads, runs.read_text().splitlines())
+            if f"--resume-session-at={refused['parentUuid']}" in argv
+        ]
+        assert resumed, "resumed there"
+        await until(lambda: not harness.store.get(f"resumeat:{worker}"), 30)
+    finally:
+        await runtime.stop()
+
+
+async def test_leave_it_out_gives_claude_the_rest_again_on_the_same_model(tmp_path, claude_on_path):
+    """QA RC1-2/RC1-3: the owner's message tripped Claude's classifier, and their next one was
+    refused too (the first still in its conversation). Leave it out leaves out only the first;
+    the next goes to it again at once, in a process resumed before the first, and is answered
+    on the same model."""
+    _, runs = claude_on_path
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(
+            harness, runtime, title="Audit it", agent="claude", instructions="Report done: read it"
+        )
+        worker = made["session_id"]
+
+        def lines() -> list[dict]:
+            return [m for m in harness.store.messages(worker) if m["meta"].get("blocked")]
+
+        def reports() -> int:
+            return len([m for m in harness.store.messages(worker) if m["kind"] == "report"])
+
+        def settled() -> bool:
+            session = runtime.states.handle(worker)
+            return harness.store.session(worker)["status"] != "working" and not (
+                session and (session.worker.turn or session.worker.starting)
+            )
+
+        await until(lambda: reports() == 1 and settled(), 30)
+        await runtime.owner_send(worker, "Trip the safety classifier.")
+        await until(lambda: lines() and settled(), 30)
+        await runtime.owner_send(worker, "Report done: the rest of it.")
+        await until(lambda: lines()[-1]["meta"]["blocked"]["count"] == 2 and settled(), 30)
+        assert reports() == 1, "refused too"
+        transcript = backend_claude.transcript_of(worker)
+        entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+        refused = next(
+            e for e in entries if "Trip the safety classifier" in json.dumps(e.get("message"))
+        )
+
+        assert await runtime.leave_out(worker) == {"left_out": True}
+        await until(lambda: reports() == 2 and settled(), 30)
+        left = [m["text"] for m in harness.store.messages(worker) if m["meta"].get("left_out")]
+        assert left == ["Trip the safety classifier."]
+        assert len(lines()) == 2 and lines()[-1]["meta"]["blocked"]["resolved"] == "left out"
+        assert any(
+            f"--resume-session-at={refused['parentUuid']}" in argv
+            for argv in map(json.loads, runs.read_text().splitlines())
+        ), "resumed before the refused message"
+        await until(lambda: not harness.store.get(f"resumeat:{worker}"), 30)
     finally:
         await runtime.stop()

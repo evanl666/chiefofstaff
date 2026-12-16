@@ -970,19 +970,22 @@ class Asks:
             if draft["status"] == "pending":
                 self.close_request(draft_id, "expired", reason)
 
-    def answer_in_chat(self, session_id: str, text: str) -> dict | None:
+    def answer_in_chat(self, session_id: str, text: str, note: str = "") -> dict | None:
         """The owner wrote to a worker that is waiting on its question card (Copilot's
         ask_user): what they wrote answers it (the worker reads nothing else until then). The
-        card it answered, or None."""
+        card it answered, or None. `note`: told the worker with it (a command they allowed)."""
         for draft_id in list(self.states[session_id].asking):
             draft = self.store.draft(draft_id)
             answer = self.requests.get(draft_id)
             pending = draft["kind"] == "question" and draft["status"] == "pending"
             if pending and answer and not answer.done():
-                return self.answer_request(draft, DraftDecision(action="answer", text=text))
+                decision = DraftDecision(action="answer", text=text)
+                return self.answer_request(draft, decision, note=note)
         return None
 
-    def answer_request(self, draft: dict, decision: DraftDecision, settle: bool = True) -> dict:
+    def answer_request(
+        self, draft: dict, decision: DraftDecision, settle: bool = True, note: str = ""
+    ) -> dict:
         answer = self.requests.get(draft["id"])
         if not answer or answer.done():
             self.close_request(draft["id"], "expired", "No longer waiting.")
@@ -999,6 +1002,8 @@ class Asks:
                     raise ValueError("Write an answer or pick a choice.")
                 choices = draft["target"].get("choices") or []
                 result = {"answer": text, "wasFreeform": text not in choices}
+                if note:  # (Chief of Staff's word with the owner's answer: approvals.py.)
+                    result["answer"] = f"{text}\n\n[Chief of Staff] {note}"
                 outcome = text[:500]
                 row = self.store.find_session(draft["session_id"])
                 if row and row["role"] == "worker" and settle:

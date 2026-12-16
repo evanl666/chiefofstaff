@@ -1035,8 +1035,9 @@ class Decisions:
         return answered
 
     def drop_task(self, task: dict):
-        """A task that ended (done, failed, cancelled) no longer waits for a decision. Its
-        worker hears so with its next message (bug E100: it waited on, unaware)."""
+        """A task that ended (failed, cancelled, set aside; not accepted: Runtime.task_changed)
+        no longer waits for a decision. Its worker hears so with its next message (bug E100: it
+        waited on, unaware)."""
         left = self.drop_askers(
             lambda asker: asker.get("task_id") == task["id"], "expired", "Its task ended."
         )

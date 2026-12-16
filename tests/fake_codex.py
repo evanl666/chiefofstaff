@@ -16,7 +16,10 @@ takes before it answers, as Codex's start stuck on
 the network; only the first SLOW_STARTS of them, counted in FAKE_CODEX_HOME, where that is set;
 or, for a process already running, a file slow-start there: "<seconds> [<count>]").
 A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-in that ended (a
-401), signed out from then on.
+401), signed out from then on. One saying "Trip the cyber policy" fails as a request its provider's
+cyber safeguards refused (codexErrorInfo cyberPolicy, never retried), as does every later turn of
+that thread on the model it was refused on while it is in the thread's history (thread/revert takes
+it out); another model answers, that message too.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -53,7 +56,8 @@ UNASKED = set(filter(None, os.environ.get("FAKE_CODEX_UNASKED", "").split(",")))
 
 
 class LimitedError(Exception):
-    """A turn a limit failed: its error (message, codexErrorInfo), as Codex says it."""
+    """A turn a limit (or a safety policy) failed: its error (message, codexErrorInfo), as Codex
+    says it."""
 
 
 class Server:
@@ -444,6 +448,31 @@ class Server:
         self.save()
         return {}
 
+    async def on_thread_revert(self, params):
+        """As Codex: a thread's history from before one of its turns, that turn and all after it
+        gone (its files as they are), refused while a turn of it runs; a model's flag (its
+        policy's refusal) goes with the turns that tripped it."""
+        thread_id = params["threadId"]
+        thread = self.threads.get(thread_id)
+        if thread is None:
+            raise RuntimeError(f"thread not found: {thread_id}")
+        if (task := self.turns.get(thread_id)) and not task.done():
+            raise RuntimeError(f"thread {thread_id} has a turn in progress")
+        turns = thread["turns"]
+        kept = next((i for i, t in enumerate(turns) if t["id"] == params["beforeTurnId"]), None)
+        if kept is None:
+            raise RuntimeError(f"turn {params['beforeTurnId']} not found in thread {thread_id}")
+        thread["turns"] = turns[:kept]
+        if "Trip the cyber policy" not in json.dumps(thread["turns"]):
+            thread.pop("flagged", None)
+        self.save()
+        self.notify("thread/reverted", {"threadId": thread_id})
+        return {
+            "thread": self.view(thread_id),
+            "turnsBackwardsCursor": None,
+            "itemsBackwardsCursor": None,
+        }
+
     async def on_thread_unsubscribe(self, params):
         self.loaded.pop(params["threadId"], None)
         return {"status": "unsubscribed"}
@@ -733,6 +762,17 @@ class Server:
             (failing := os.environ.get("FAKE_CODEX_FAILS_ON")) and failing in prompt
         ):
             raise RuntimeError("The model is overloaded.")
+        model = thread.get("model") or "gpt-test"
+        flagged = thread.get("flagged")
+        if ("Trip the cyber policy" in prompt and flagged in (None, model)) or flagged == model:
+            # As 0.173.0 says a request refused for its cyber policy (an HTTP 400, code
+            # cyber_policy): its error, never retried. Another model answers it.
+            thread["flagged"] = flagged or model
+            flagged = "This request has been flagged for potentially high-risk cyber activity."
+            error = {"message": flagged, "codexErrorInfo": "cyberPolicy", "additionalDetails": None}
+            self.notify("error", {"error": error, "willRetry": False, "threadId": thread_id,
+                                  "turnId": turn_id})  # fmt: skip
+            raise LimitedError(error)
         if "Hit the usage limit" in prompt:
             # As 0.167.2 says a ChatGPT plan's limit reached: its rate limits, then the error.
             resets = int(time.time()) + 5400
@@ -769,6 +809,16 @@ class Server:
             await self.dynamic(thread_id, turn_id, match.group(1), {"text": match.group(2)})
         for match in re.finditer(r"Call the (\w+) tool with arguments (\{[^\n]*\})", prompt):
             await self.dynamic(thread_id, turn_id, match.group(1), json.loads(match.group(2)))
+        child = re.search(
+            r"Have a child agent call the (\w+) tool with arguments (\{.*?\})\.", prompt
+        )
+        if child:
+            # Before its own steps and report, as a helper reports while its worker works on.
+            if subagents_off(thread.get("config") or {}):
+                await self.say(thread_id, turn_id, "No subagents here.")
+            else:
+                arguments = json.loads(child.group(2))
+                await self.child(thread_id, turn_id, child.group(1), arguments, prompt)
         for match in re.finditer(r"Run the shell command `([^`]+)`", prompt):
             if shell_off(thread.get("config") or {}):
                 await self.say(thread_id, turn_id, "No shell here.")  # Not offered (Codex).
@@ -1138,9 +1188,10 @@ class Server:
         self.item("item/completed", thread_id, turn_id, item)
 
     async def child(self, thread_id, turn_id, tool, words, prompt, how=""):
-        """A child thread at work for this one. "quiet": its start is not said (it is known only
-        by the turn that led to it); "detached": its parent's turn does not wait for it; "v2":
-        as multi-agent v2 says it, by its activity alone (no spawnAgent call names it)."""
+        """A child thread at work for this one, calling `tool` with `words` as its text (or
+        with those arguments, a dict). "quiet": its start is not said (it is known only by the
+        turn that led to it); "detached": its parent's turn does not wait for it; "v2": as
+        multi-agent v2 says it, by its activity alone (no spawnAgent call names it)."""
         child = str(uuid.uuid4())
         activity = {
             "type": "subAgentActivity",
@@ -1170,7 +1221,8 @@ class Server:
         async def work():
             if how == "detached":
                 await asyncio.sleep(1)
-            await self.dynamic(child, child_turn, tool, {"text": words}, parent=thread_id)
+            arguments = words if isinstance(words, dict) else {"text": words}
+            await self.dynamic(child, child_turn, tool, arguments, parent=thread_id)
             if found := re.search(r"and run `([^`]+)`", prompt):
                 await self.shell(child, child_turn, found.group(1))
 
@@ -1412,12 +1464,14 @@ def signed_in(mode: str):
 
 def approved() -> str:
     """What the owner's browser said of a sign-in waited for: "" while they have not."""
-    approve = HOME / "approve"
+    approve, parent = HOME / "approve", os.getppid()
     while True:
         if approve.exists():
             said = approve.read_text().strip() or "ok"
             approve.unlink(missing_ok=True)
             return said
+        if os.getppid() != parent:
+            sys.exit(1)  # Whoever started it is gone (a test that ended): so is it.
         time.sleep(0.05)
 
 

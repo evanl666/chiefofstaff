@@ -1,19 +1,20 @@
 // Task cards on Home: what runs and what it does now, what waits, what is finished.
 
-import { api, boxed, el, foldable, FRESH_START, freshButton, moreMenu, once, startFresh, submits, toast } from "./dom.js";
+import { api, boxed, el, foldable, FRESH_START, freshButton, keepFold, keepReading, moreMenu, once, settledWords, startFresh, submits, toast } from "./dom.js";
 import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
 import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, ownersCheckoutText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
 import { openFile } from "./files.js";
 import { byId, closedWorkers, DELIVERY_WORDS, forkOrigin, keepOverRead, latestDelivery, loadState, ownerQuestions, pendingDrafts, sessions, state, tasks } from "./state.js";
 import { renderSidebar } from "./sidebar.js";
-import { continueWith, refreshChips, select } from "./session.js";
+import { continueWith, leaveOutFrom, refreshChips, select, switchModelOf } from "./session.js";
 import { focusDraft, focusQuestion, scheduleHome } from "./inbox.js";
 import { agentName, agentsOn, markOf, ready, statusOf } from "./agentpick.js";
 import { showChanges } from "./diff.js";
 import { keptButton, keptLine, keptMenu, keptSays } from "./prepared.js";
 import { openShare } from "./share.js";
 import { showRecord } from "./autopilot.js";
+import { lookAgain } from "./viewing.js";
 // Chief of Staff's own helpers (learning how the owner works, checks, the profile): their
 // results come as cards to approve; the work itself is not the owner's.
 const HELPER_TITLES = new Set(["Learn how you work", "Learn checks from mistakes", "Distill owner profile"]);
@@ -109,7 +110,7 @@ export function terminalItem(session) {
 // are running too. The row is named for that task.
 export function followUpItem(session) {
   const status = `Following up${session.step_since ? ` · ${ago(session.step_since)}` : ""}`;
-  return workerRow({ key: `followup:${session.id}`, className: "followup", dot: "working", dotTip: "Working", name: session.display_title || session.task?.title || session.title, status, statusTip: "Its task is finished; it works on what came up about it (news on its PR, a question)", line: stepText(session.step || session.activity || "Working…", session.cwd), session, taskId: session.task?.task_id || "" });
+  return workerRow({ key: `followup:${session.id}`, className: "followup", dot: "working", dotTip: "Working", name: session.display_title || session.task?.title || session.title, status, statusTip: "Working between tasks: none of its tasks is open (its task finished); it works on what came up about it (news on its PR, a question) or what is left", line: stepText(session.step || session.activity || "Working…", session.cwd), session, taskId: session.task?.task_id || "" });
 }
 // What a row calls its worker: what the worker is on now (the server's `display_title`) when
 // that is another task, else nothing (its "worker chat"). Never the task again, and never the
@@ -311,11 +312,13 @@ function createsPr(task) {
 // `seen`: the owner opened it (it is read now).
 const openReports = new Set();
 export function expandTask(node, open = !node.classList.contains("expanded"), seen = false) {
+  const changed = node.classList.contains("expanded") !== open;
   node.classList.toggle("expanded", open);
   const toggle = node.querySelector(".expand");
   if (toggle) toggle.textContent = open ? "Hide report" : "Show report";
   if (node.dataset.task) openReports[open ? "add" : "delete"](node.dataset.task);
   if (open && seen) readTask(node.dataset.task);
+  if (changed) lookAgain();
 }
 // A row shows its whole card in place (its title whole), and stays so while redrawn.
 const unfolded = new Set();
@@ -328,20 +331,24 @@ export function unfoldTask(node, open = !node.classList.contains("unfolded"), se
   node.querySelector(":scope > .head .title")?.setAttribute("aria-expanded", String(open));
   if (node.dataset.task) unfolded[open ? "add" : "delete"](node.dataset.task);
   if (open && seen) readTask(node.dataset.task);
+  if (changed) lookAgain();
 }
-// A result the owner opened is read: its "New" goes (asked once per task here).
+// A result the owner opened is read: its "New" goes. Said at each opening (one at a time): the
+// server keeps a read for the result as it is then, and one of an earlier result (or of this one
+// before it came back for review) is no read of it now.
 const reading = new Set();
 function readTask(taskId) {
   const task = tasks().find((item) => item.id === taskId);
-  if (!task || task.read || task.status !== "review" || reading.has(taskId)) return;
+  if (!task || task.status !== "review" || reading.has(taskId)) return;
   reading.add(taskId);
   // Only that it is read: the rest of the answer may be older than what came since.
   api(`/api/tasks/${taskId}/read`, { method: "POST", body: {} })
     .then((view) => {
       const now = tasks().find((item) => item.id === taskId);
-      if (now && view?.read !== false) upsertTask({ ...now, read: true });
+      if (now && !now.read && view?.read !== false) upsertTask({ ...now, read: true });
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => reading.delete(taskId));
 }
 // What the owner sent a task's worker from its row (Go on, an answer, a follow-up, changes to
 // make), by task: its row says whether it got there (sent, received, sent again, not
@@ -410,6 +417,7 @@ function askedBlock(task, node, phase) {
       const at = Date.now();
       await api(`/api/questions/${encodeURIComponent(question.id)}/answer`, { method: "POST", body: { text } });
       noteSent(task, at);
+      node.dataset.outcome = "Sent to the worker ✓";
       toast("Sent to the worker.");
       await loadState();
     } catch (failure) {
@@ -422,7 +430,9 @@ function askedBlock(task, node, phase) {
   });
   const text = question.text || "";
   const parts = questionParts(question, answer);
-  return el("div", { class: "asked" }, text ? el("div", { class: "q-text markdown", html: markdown(text) }) : "", ...parts, error);
+  // A long one scrolls in its box: read where it was while its card is drawn again.
+  const said = text ? keepReading(el("div", { class: "q-text markdown", html: markdown(text) }), `task:${task.id}:question:${question.id}`, text) : "";
+  return el("div", { class: "asked" }, said, ...parts, error);
 }
 function taskCard(task, phase = phaseOf(task)) {
   const error = el("span", { class: "error" });
@@ -551,12 +561,13 @@ function taskCard(task, phase = phaseOf(task)) {
       // What it sent its worker: its row says whether it got there.
       if (sends) noteSent(task, at);
       showActions();  // The form is done: the card may be rebuilt from now on.
+      // What it came to, as the server has it now (a cancelled task that had finished is set
+      // aside, say), when `done` asks; and what its card says in its place a moment.
+      const said = typeof done === "function" ? done(view) : done;
+      node.dataset.outcome = settledWords(said);
       upsertTask(view, true);
       // After the board is redrawn: a card that moved is gone by then; one that stays shows.
       requestAnimationFrame(() => requestAnimationFrame(() => node.classList.remove("leaving")));
-      // What it came to, as the server has it now (a cancelled task that had finished is set
-      // aside, say), when `done` asks.
-      const said = typeof done === "function" ? done(view) : done;
       if (said) toast(said);
     } catch (failure) {
       state.leaving.delete(key);
@@ -759,7 +770,19 @@ function taskCard(task, phase = phaseOf(task)) {
     let main = null;
     let shown = [];
     let more = [];
-    if (phase.marker === "settings") {
+    if (phase.marker === "reply-blocked") {
+      // Its worker's last turn on it was blocked by its model's provider (blocked.py), its line
+      // the reason: another model for its chat (its ⋯; what was blocked goes again on it), or
+      // its agent takes that exchange out of its conversation and goes on (asked once here, in
+      // the server's words), the owner's message kept in its chat.
+      main = el("button", { type: "button", text: "Switch model", "data-tip": "Its chat's model choice, from its next message", onclick: () => switchModelOf(task.session_id) });
+      shown = [quiet("Leave it out", () => {
+        actions.dataset.editing = "1";
+        leaveOutFrom(actions, task.session_id, { line: task.blocked_line, ask: task.blocked_ask, name: task.blocked_name }, showActions);
+        place();
+      }, "Its agent takes that exchange out of its conversation and goes on; your message stays in its chat")];
+      more = [worker, named, cancel];
+    } else if (phase.marker === "settings") {
       // Its worker waits for the owner's word on its folder's settings (bug E98): the same
       // word as its timeline's line, here; what changed is said there.
       main = task.settings ? el("button", { type: "button", text: "Use these settings", "data-tip": task.settings.changes || "", onclick: useSettings }) : null;
@@ -940,7 +963,7 @@ function taskBody(task, phase = {}) {
     // Over: what it came to, and what it delivered in reach (its PRs, its documents, the run
     // it made, the threads it still follows); on a row, what it reported before, folded. A row
     // is shown whole once unfolded: its result whole too (a long one folded, Show more).
-    const result = isRow(phase) ? wholeResult(task.result || "") : null;
+    const result = isRow(phase) ? wholeResult(task.result || "", task.id) : null;
     // Monitoring: what it waits on; under Needs you for its PR: what is wrong there.
     const waits = phase.section === "monitoring" || [...PR_TO_FIX, "runs-unknown"].includes(phase.marker) ? waitLine(task, worker, phase) : null;
     const found = artifacts(task, worker, { active: phase.section === "monitoring" || phase.marker === "still-following" });
@@ -963,7 +986,7 @@ function taskBody(task, phase = {}) {
   if (!text && !found && !reason) return null;
   const wrapper = el("div", { class: "task-body" });
   if (reason) wrapper.append(reason);
-  if (text) foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { chars: 360, lines: 5, label: "Update" });
+  if (text) foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { chars: 360, lines: 5, label: "Update", key: `task:${task.id}:update` });
   const earlier = earlierFold(task, progressNow(task).earlier, "updates");
   if (earlier) wrapper.append(earlier);
   if (found) wrapper.append(found);
@@ -971,28 +994,31 @@ function taskBody(task, phase = {}) {
 }
 // A finished task's whole result on its unfolded row, as its report reads (a long one folded
 // at first, Show more).
-function wholeResult(text) {
+function wholeResult(text, taskId) {
   if (!text.trim()) return null;
   const wrapper = el("div", { class: "result" });
-  foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { label: "Result" });
+  foldable(wrapper, el("div", { class: "body markdown", html: markdown(text) }), text, { label: "Result", key: `task:${taskId}:result` });
   return wrapper;
 }
 // A step as a line on a card: what it is for (a command's description, when it gave one), or
-// the command without the "cd" into its own folder.
-function stepText(text, cwd) {
+// the command without the "cd" into its own folder (a team's page says it so too).
+export function stepText(text, cwd) {
   let line = text.replace(/^(bash|shell|powershell|zsh) /, "$ ");
   if (cwd) line = line.replace(`cd ${cwd} && `, "").replace(`cd "${cwd}" && `, "");
   return compactPaths(line, cwd);
 }
 // Its latest report on this task, in its first sentences: two lines, the rest on a click; when
-// it said it, below, never cut off. Stays open across redraws; old news shows gray.
+// it said it, below, never cut off. Stays open across redraws, read where it was (the same
+// report); old news shows gray.
 const openProgress = new Set();
 function progressLine(text, at, taskId = "", stale = false) {
   const words = gist(text);
   if (!words) return null;
   const line = el("div", { class: `progress-line${openProgress.has(taskId) ? " open" : ""}`, title: "Its latest report on this task · click to read it all" }, el("span", { class: "words", text: words }));
+  if (taskId) keepReading(line, `task:${taskId}:progress`, words, openProgress.has(taskId));
   line.addEventListener("click", () => {
     line.classList.toggle("open");
+    if (!line.classList.contains("open")) line.scrollTop = 0;
     if (taskId) openProgress[line.classList.contains("open") ? "add" : "delete"](taskId);
   });
   return el("div", { class: `progress${stale ? " stale" : ""}` }, line, at ? el("div", { class: "when", text: `Reported ${since(at)}` }) : "");
@@ -1021,7 +1047,7 @@ function linkGroups(task, shown, mentioned = [], off = []) {
   const folded = [...more.made, ...more.diagnostic, ...more.reference, ...more.off];
   if (!folded.length) return null;
   const words = [more.made.length ? `${more.made.length} more made` : "", more.diagnostic.length ? `${more.diagnostic.length} for diagnosis` : "", more.reference.length ? `${more.reference.length} referenced` : "", more.off.length ? `${more.off.length} taken off` : ""].filter(Boolean).join(" · ");
-  return el("details", { class: "more-links" }, el("summary", { text: `More links: ${words}` }), el("div", { class: "receipts" }, ...folded));
+  return keepFold(el("details", { class: "more-links" }, el("summary", { text: `More links: ${words}` }), el("div", { class: "receipts" }, ...folded)), `task:${task.id}:links`);
 }
 // A link as a chip: its name (and where it stands, as its worker said); a file opens here.
 // Where a link its worker declared stands: as it said; a run of its (one on this computer,
@@ -1206,7 +1232,7 @@ function failingChip(key, task) {
       retry.disabled = false;
     } });
     const details = [help, why.step ? `Step: ${why.step}` : "", why.detail ? `GitHub said: ${why.detail}` : "", why.at ? `Last tried ${since(why.at)}` : ""].filter(Boolean).join("\n");
-    chip.append(" · ", retry, " · ", el("details", { class: "why-details" }, el("summary", { text: "details" }), el("div", { class: "detail", text: details })));
+    chip.append(" · ", retry, " · ", keepFold(el("details", { class: "why-details" }, el("summary", { text: "details" }), el("div", { class: "detail", text: details })), `task:${task.id}:why:${key}`));
   } else {
     chip.append(" · ", el("button", { type: "button", class: "link", text: "stop following", onclick: () => stopFollowing(key, label, task) }));
   }
@@ -1379,7 +1405,7 @@ export function rowWhy(task, worker, phase) {
     // changes requested or failing CI, news on it since.
     const words = phase.marker === "question" ? "" : phase.why;
     const flagged = phase.marker === "review" && Boolean(phase.why) && !phase.why.startsWith("News: ");
-    return { text: words, help: "", warn: flagged || ["failed", "blocked", "stalled", "check-failed", ...PR_TO_FIX].includes(phase.marker) };
+    return { text: words, help: "", warn: flagged || ["failed", "blocked", "stalled", "check-failed", "reply-blocked", ...PR_TO_FIX].includes(phase.marker) };
   }
   return { text: phase.marker === "background" ? "" : phase.why, help: "" };
 }
@@ -1444,7 +1470,8 @@ export function followedOnce(keys) {
 function newsBlock(task) {
   if (!task.news || !["review", "done"].includes(task.status)) return null;
   const wrapper = el("div", { class: "news" }, el("div", { class: "news-head" }, el("span", { class: "chip progress", text: "Update" }), el("span", { class: "when", text: since(task.news.at) })));
-  foldable(wrapper, el("div", { class: "body markdown", html: markdown(task.news.text) }), task.news.text, { chars: 360, lines: 4, label: "Update" });
+  // The same news stays as it was left; newer news starts folded.
+  foldable(wrapper, el("div", { class: "body markdown", html: markdown(task.news.text) }), task.news.text, { chars: 360, lines: 4, label: "Update", key: `task:${task.id}:news:${task.news.at}` });
   return wrapper;
 }
 // Someone else's PR it reviewed: whether that review was sent, or waits on its card (rejected
@@ -1574,11 +1601,13 @@ function report(task) {
   const restated = before?.criteria?.length
     ? el("div", { class: "criteria-before", "data-tip": `Earlier, not checked:\n${before.criteria.map((text) => `• ${text}`).join("\n")}` }, `Done when rewritten by its worker after ${before.why === "changes" ? "your changes" : "more was asked"} · ${before.criteria.length} earlier ${before.criteria.length === 1 ? "criterion" : "criteria"} not checked`)
     : null;
-  // A report only (no code, no PR, nothing failing): read, it is accepted for the owner (E123).
-  const settles = task.report_only ? el("div", { class: "settles", text: "A report with no code or PR: accepted for you a few minutes after you've read it." }) : null;
-  // A long one reads in a box of its own, Accept under it (as long text folds elsewhere).
+  // A report only (no code, no PR, nothing failing): read, it is accepted for the owner some
+  // minutes after they last had it open (E123; viewing.js tells the server while it is).
+  const settles = task.report_only ? el("div", { class: "settles", text: "A report with no code or PR: accepted for you a few minutes after you're done reading it." }) : null;
+  // A long one reads in a box of its own, Accept under it (as long text folds elsewhere), where it
+  // was read while the card is drawn again.
   const body = text ? el("div", { class: "body markdown", html: markdown(text) }) : null;
-  if (body && (text.length > 700 || text.split("\n").length > 10)) boxed(body, "Report");
+  if (body && (text.length > 700 || text.split("\n").length > 10)) keepReading(boxed(body, "Report"), `task:${task.id}:report`, text);
   return el("div", { class: "report" }, body, criteria, restated, more.length ? el("div", { class: "receipts" }, ...more) : null, settles, earlierFold(task, keptWords(task.progress_updates), "updates"), earlierBlock(task));
 }
 // Words of its worker's kept with a task (`progress_updates`, `earlier_results`): newest first,
@@ -1602,7 +1631,8 @@ export function progressNow(task) {
 // the server keeps them (`earlier_results`).
 export const earlierResults = (task) => keptWords(task?.earlier_results, Boolean(task?.texts_key));
 // Earlier words on a task folded under one quiet line, read as they were said; open, they stay
-// open while the card is redrawn.
+// open while the card is redrawn, and so does one of them opened with Show more (by when it was
+// said).
 const openFolds = { reports: new Set(), updates: new Set() };
 function earlierFold(task, list, kind) {
   if (!list.length) return null;
@@ -1614,7 +1644,7 @@ function earlierFold(task, list, kind) {
     el("summary", { text: `${label} (${list.length})`, "data-tip": tip }),
     ...list.filter((item) => item.text).map((item) => {
       const entry = el("div", { class: "earlier-report" }, item.at ? el("div", { class: "when", text: `Reported ${since(item.at)}`, "data-tip": new Date(item.at).toLocaleString() }) : "");
-      foldable(entry, el("div", { class: "body markdown", html: markdown(item.text) }), item.text, { chars: 360, lines: 5, label: kind === "updates" ? "Earlier update" : "Earlier report" });
+      foldable(entry, el("div", { class: "body markdown", html: markdown(item.text) }), item.text, { chars: 360, lines: 5, label: kind === "updates" ? "Earlier update" : "Earlier report", key: item.at ? `task:${task.id}:${kind}:${item.at}` : "" });
       return entry;
     }),
   );

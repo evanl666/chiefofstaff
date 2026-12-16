@@ -146,6 +146,7 @@ CARD_WORDS = {
     "check": "check to approve",
     "profile": "profile to review",
     "adopt": "session to take over",
+    "command": "worker's command waiting for the owner's OK (Allow once)",
 }
 # Your OK (E123): the approvals on one card under Needs you, a line each, counted once there. Not
 # what speaks as the owner (Slack replies, PR reviews, replies they send), their decisions, nor
@@ -260,7 +261,11 @@ class Drafts:
             raise ValueError("This draft was already handled.")
         if draft["kind"] == "workspace":
             return await self.answer_workspace(draft, decision)
+        if draft["kind"] == "command":
+            return await self.runtime.approvals.decide(draft, decision)
         if draft["kind"] in REQUEST_KINDS:
+            # Its answer only: a Yes to a worker's question is no OK of a command of its waiting
+            # on its own card (0.1.73 RC2, HC6-2: approvals.py).
             return self.runtime.asks.answer_request(draft, decision)
         if draft["kind"] == "connection":
             return await self.runtime.accounts.answer(draft, decision)

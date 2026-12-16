@@ -35,6 +35,7 @@ from .models import (
     FollowRetry,
     GitIdentity,
     GitQuarantine,
+    LeaveOut,
     MergeSubjects,
     NewLesson,
     OpenFolder,
@@ -54,6 +55,7 @@ from .models import (
     SkillUpload,
     SlackToken,
     TaskNote,
+    TasksViewing,
     TeamNudge,
     TeamSeen,
     TeamTell,
@@ -393,8 +395,13 @@ def create_app(
     @app.get("/api/state")
     async def state():
         """The page's state, as the page reads it (pagestate.py): finished tasks' long words
-        cut, and asked for once each (/api/task-texts)."""
-        found = {**page_state(runtime.snapshot()), "data_directory": str(directory)}
+        cut, and asked for once each (/api/task-texts). `published`: how many events went out
+        before it (Bus.published; its stream's hello says the same of its start)."""
+        found = {
+            "published": bus.published,
+            **page_state(runtime.snapshot()),
+            "data_directory": str(directory),
+        }
         found["home"] = str(Path.home())
         # Written out at once, as JSONResponse writes it: it is plain JSON already, and the page
         # reads it after each burst of events. (FastAPI's own conversion took longer than the
@@ -413,9 +420,13 @@ def create_app(
     @app.get("/api/events")
     async def events():
         async def stream():
+            published = bus.published  # (What went out before it heard anything.)
             async with bus.subscribe() as queue:
-                # Its version: a page of an earlier one loads again (it updated itself).
-                yield f"data: {json.dumps({'type': 'hello', 'data': {'version': installed()}})}\n\n"
+                # Its version: a page of an earlier one loads again (it updated itself). And how
+                # many events went out before it: not what the page's first read said, the page
+                # reads again (what went out between them never reached it).
+                hello = {"version": installed(), "published": published}
+                yield f"data: {json.dumps({'type': 'hello', 'data': hello})}\n\n"
                 while True:
                     try:
                         payload = await asyncio.wait_for(queue.get(), timeout=15)
@@ -570,6 +581,12 @@ def create_app(
         return await runtime.set_session_model(
             session_id, payload.model, payload.effort, payload.context
         )
+
+    @app.post("/api/sessions/{session_id}/leave-out")
+    async def leave_out(session_id: str, payload: LeaveOut | None = None):
+        """Leave it out, on a blocked reply's line (Runtime.leave_out): whether its agent took the
+        blocked exchange out of its conversation, or why not; asked again, what became of it."""
+        return await runtime.leave_out(session_id, payload.line if payload else 0)
 
     @app.get("/api/models")
     async def models(agent: str = ""):
@@ -939,6 +956,12 @@ def create_app(
     @app.post("/api/tasks/{task_id}/read")
     async def read_task(task_id: str):
         return runtime.task_actions.mark_read(task_id)
+
+    @app.post("/api/tasks/viewing")
+    async def tasks_viewing(payload: TasksViewing):
+        """The results this page has open in front of the owner now (none accepted for them
+        meanwhile): said again every `every` seconds while they are."""
+        return runtime.task_actions.viewing(payload.ids)
 
     @app.post("/api/tasks/{task_id}/news-seen")
     async def task_news_seen(task_id: str):

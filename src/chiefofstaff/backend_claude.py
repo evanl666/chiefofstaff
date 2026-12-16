@@ -19,8 +19,11 @@ Claude is on: claude_setup.py), shown to the runtime as Copilot shows itself
   once admitted), a background command's end wakes the worker only once admitted
   (Runtime.admit_turn), anything else is blocked, at no cost.
 - Chief of Staff's own tools are an in-process MCP server (`chief`, loaded upfront), its calls
-  the worker's. Commands are `bash` with their exit codes where Claude says them; one run in the
-  background holds the turn's end (assistant.idle) until it ends (system.notification).
+  the worker's; a subagent's are marked as its own, and those that act for the worker (a report,
+  a question to the owner) are refused before they run, as are Claude's own that reach the owner
+  or another session (roles.py). Commands are `bash` with their exit codes where Claude says
+  them; one run in the background holds the turn's end (assistant.idle) until it ends
+  (system.notification).
 - Usage is counted response by response during a turn and reconciled with Claude's totals at its
   result (`agent.usage`, cumulative, with this process as its epoch and what a resumed session
   restored, read before its first turn), then `agent.settled`.
@@ -80,6 +83,7 @@ from .backend import (
     process_table,
     resumed_elsewhere,
 )
+from .blocked import REFUSAL
 from .claude_tools import (
     SUBAGENT_RULES,
     agent_definition,
@@ -100,6 +104,7 @@ from .claude_tools import (
 from .machine import kill_process_tree
 from .policy import GITHUB_MCP, private_denial, reads_only
 from .processes import kill_now
+from .roles import subagent_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +268,9 @@ FREE_TOOLS |= {
     "Artifact",
 }
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+# Claude's own tools that reach the owner or another session through Chief of Staff (a card, a
+# notification, a file, a message): the worker's alone, never a subagent's (roles.py).
+FOR_THE_WORKER = frozenset({"AskUserQuestion", "PushNotification", "SendUserFile", "SendMessage"})
 # Claude's own agents (2.1.322's; the check of each version lists its own): defined by no file.
 BUILTIN_AGENTS = frozenset({"claude", "Explore", "general-purpose", "Plan", "statusline-setup"})
 # Its tools that report what they made (PostToolUse): worktrees, schedules, a plan, a page.
@@ -482,6 +490,19 @@ def sign_in_facts(auth: dict) -> dict:
     if os.environ.get("ANTHROPIC_API_KEY"):
         facts |= {"account": "apiKey", "key_env": "ANTHROPIC_API_KEY"}
     return facts
+
+
+def trouble_kind(said: str, error: str, status: Any) -> str:
+    """What a turn's trouble is of (ClaudeAgent.turn_failed): Claude's billing ("billing": no
+    credit) or its sign-in ("auth": a key it does not take, revoked, a login to run again), as
+    its provider said it, its kind of error or HTTP status, first; its words only where it said
+    neither (QA's RC7-1: a billing error whose words say to sign in again is billing's)."""
+    if error == "billing_error":
+        return "billing"
+    if error == "authentication_failed" or status == 401:
+        return "auth"
+    words = said.lower()
+    return "billing" if "billing" in words or "credit" in words else "auth"
 
 
 def epoch(value) -> float:
@@ -1265,6 +1286,9 @@ class ClaudeSession:
     async def queue_holds(self) -> bool:
         return self.worker.queue_holds()
 
+    async def leave_out(self, point: dict) -> str:
+        return await self.worker.leave_out(point)
+
 
 class Cleanup:
     """A turn of Chief of Staff's that deletes a worker's schedules in Claude (DELETE_SCHEDULES):
@@ -1372,6 +1396,23 @@ class ClaudeWorker:
         # Its turn's request was refused for a rate limit (its plan's, or the account's): its
         # failure pauses it rather than failing it (Events.plan_limited).
         self.rate_limited = False
+        # When its turn began (Chief of Staff's clock), and the kind of error its provider said
+        # for it (a failed request's: billing_error, authentication_failed): ClaudeAgent's
+        # trouble, kept or past.
+        self.turn_began = 0.0
+        self.turn_error = ""
+        # Its model's refusal in its turn (stop_reason "refusal"): the model and the request's
+        # id (model_refusal_no_fallback: no other model was tried), said as its turn ends
+        # (agent.blocked), never as an error.
+        self.model_refusal: dict | None = None
+        # The message (its uuid) that began its turn in progress, Chief of Staff's: where Leave
+        # it out goes back to (the entry before it) should that turn be refused.
+        self.turn_prompt = ""
+        # The transcript entry its session goes on from, once a message is written there (Leave
+        # it out: --resume-session-at), and whether its next turn starts in a process resumed
+        # there (a resume that writes nothing changes nothing: 2.1.335, checked).
+        self.resume_at = str(options.get("resume_at") or "")
+        self.relaunch_due = False
         # Each Stop (abort): a turn starting when one comes is stopped before it begins.
         self.aborts = 0
         self.unshown = ""
@@ -1382,9 +1423,11 @@ class ClaudeWorker:
         self.written: dict[str, Sent] = {}
         self.at_gate: list[Sent] = []
         # Tool calls started and not ended: id -> (Claude's name, the subagent call it is in);
-        # those of its own loop still running (steering goes in only while one runs).
+        # those of its own loop still running (steering goes in only while one runs); the
+        # arguments of its calls of Chief of Staff's tools not run yet (tool_call).
         self.calls: dict[str, tuple[str, str]] = {}
         self.running_calls: set[str] = set()
+        self.chief_inputs: dict[str, dict] = {}
         # The CLI's tasks seen started (a background command's end may wake the worker), those
         # running, and the commands its turns left running: task id -> the call that started it.
         self.known_tasks: set[str] = set()
@@ -1602,6 +1645,7 @@ class ClaudeWorker:
             max_buffer_size=64 * 1024 * 1024,
             session_id=None if self.resume else self.session_id,
             resume=self.session_id if self.resume else None,
+            resume_session_at=(self.resume_at or None) if self.resume else None,
         )
 
     def on_stderr(self, line: str):
@@ -2022,7 +2066,9 @@ class ClaudeWorker:
             # A new effort: taken in its process; else in a new one, which takes it as it
             # starts (not while a command it left running would end with this one).
             retuned = self.process_effort == self.effort or await self.retune()
-            if not retuned and not self.background:
+            if (self.relaunch_due or not retuned) and not self.background:
+                # (Left out: in a process resumed at the entry before the refused message.)
+                self.relaunch_due = False
                 await self.restart()
             if self.aborts == aborts:
                 admitted = True
@@ -2117,6 +2163,7 @@ class ClaudeWorker:
         self.written.clear()
         self.at_gate.clear()
         self.calls.clear()
+        self.chief_inputs.clear()
         self.running_calls.clear()
         self.running_tasks.clear()
         self.background.clear()
@@ -2218,6 +2265,24 @@ class ClaudeWorker:
                 with suppress(Exception):
                     await asyncio.wait_for(self.query.set_model(model or None), REQUEST_SECONDS)
         self.effort = effort
+
+    async def leave_out(self, point: dict) -> str:
+        """Leave it out (Runtime.leave_out): its session goes on from the transcript entry before
+        the message that began the first refused turn (that message's parent), what came after
+        it left out (--resume-session-at, 2.1.335). As a resume that writes nothing changes
+        nothing, its next turn starts in a process resumed there, and that point is kept (by
+        Chief of Staff: on_resume_at) until a message is written there. "" once set, else why
+        not."""
+        if self.turn or self.starting or self.background or self.agent_tasks:
+            return "it is still working"
+        prompt = str(point.get("prompt") or "")
+        kept = await asyncio.to_thread(entry_before, self.session_id, prompt) if prompt else ""
+        if not kept:
+            return "its conversation has nothing before that message"
+        self.resume_at, self.relaunch_due = kept, True
+        if callable(keep := self.options.get("on_resume_at")):
+            keep(kept)
+        return ""
 
     async def retune(self) -> bool:
         """Its process takes the thinking effort chosen since it started, for its next request
@@ -2468,6 +2533,20 @@ class ClaudeWorker:
             # Blocked, as a hook that fails is (the check makes one fail on purpose).
             log = logger.debug if self.checking else logger.warning
             log("A hook of Chief of Staff's failed for %s (blocked).", self.worker)
+        elif subtype == "model_refusal_no_fallback":
+            # Its model refused its turn's reply and no other model was tried (2.1.335): its
+            # turn's end says so (end_turn), with the request's id for Anthropic's support.
+            self.model_refusal = {
+                "model": str(
+                    message.get("original_model")
+                    or (self.model_refusal or {}).get("model")
+                    or self.current_model
+                ),
+                "ref": str(message.get("request_id") or ""),
+                "prompt": str(message.get("refused_user_message_uuid") or ""),
+            }
+        elif subtype == "model_refusal_fallback":
+            self.model_refusal = None  # Tried again on another model: its turn goes on there.
 
     def init(self, message: dict):
         """Each turn starts with what the CLI runs it with: it must still be what Chief of
@@ -2537,7 +2616,10 @@ class ClaudeWorker:
             self.count(self.streaming, streamed.get("usage"))
             stop = mapping(streamed.get("delta")).get("stop_reason")
             if self.pending_text and self.pending_text[0] == self.streaming:
-                self.tell_text(narration=stop == "tool_use")
+                if stop == "refusal":
+                    self.pending_text = None  # Refused: what it wrote of it is no answer.
+                else:
+                    self.tell_text(narration=stop == "tool_use")
 
     def count(self, key: str, usage: Any):
         """A response's usage as it comes: what the worker spent so far."""
@@ -2565,9 +2647,16 @@ class ClaudeWorker:
         response = mapping(message.get("message"))
         key = str(response.get("id") or "")
         parent = str(message.get("parent_tool_use_id") or "")
+        if response.get("stop_reason") == "refusal":
+            self.refused(response, parent)
+            if message.get("error") and not parent:
+                self.turn_error = str(message["error"])
+            return  # Claude's words for its refusal: its turn's end says it (end_turn).
         if message.get("error"):
             if message["error"] == "rate_limit" and not parent:
                 self.rate_limited = True
+            if not parent:
+                self.turn_error = str(message["error"])
             return  # Claude's words for a failed request: its turn's error says them.
         if self.turn is None and not parent and not self.checking:
             # A response no turn of Chief of Staff's admitted: what passed its gate unseen.
@@ -2589,6 +2678,19 @@ class ClaudeWorker:
                     self.tell_text(narration=True)
                 self.call_started(block, parent)
 
+    def refused(self, response: dict, parent: str):
+        """A response its model refused (stop_reason "refusal"): none of it is an answer (as
+        Anthropic says, what was streamed of it before is discarded). A helper agent's is said
+        now; its own, as its turn ends (end_turn)."""
+        model = str(response.get("model") or "")
+        model = "" if model.startswith("<") else model  # (Claude's error frame: "<synthetic>".)
+        if parent:
+            self.emit("agent.blocked", model=model, ref="", why=REFUSAL, parent_tool_call_id=parent)
+            return
+        if self.pending_text and self.pending_text[0] in {self.streaming, str(response.get("id"))}:
+            self.pending_text = None
+        self.model_refusal = self.model_refusal or {"model": model or self.current_model, "ref": ""}
+
     def tell_text(self, narration: bool):
         if not self.pending_text:
             return
@@ -2601,6 +2703,8 @@ class ClaudeWorker:
         call_id, name = str(block.get("id") or ""), str(block.get("name") or "")
         shown, arguments = event_tool(name, block.get("input"))
         self.calls[call_id] = (name, parent)
+        if name.startswith("mcp__chief__"):
+            self.chief_inputs[call_id] = mapping(block.get("input"))
         if not parent:
             self.running_calls.add(call_id)
         server, _, tool = name[5:].partition("__") if name.startswith("mcp__") else ("", "", "")
@@ -2627,6 +2731,11 @@ class ClaudeWorker:
             return  # Not Chief of Staff's (an interrupt's mark, a wakeup's notice): never shown.
         if sent in self.at_gate:
             self.at_gate.remove(sent)
+        if self.resume_at and not self.relaunch_due:
+            # Written where it was resumed (Leave it out): its conversation goes on from there.
+            self.resume_at = ""
+            if callable(keep := self.options.get("on_resume_at")):
+                keep("")
         self.emit("user.message", content=sent.shown, delivery=Taken(sent))
         if self.unshown:
             self.show_turn()
@@ -2800,30 +2909,55 @@ class ClaudeWorker:
         self.spent()
         if self.handle is None or self.handle.closed:
             self.queue.clear()  # Let go of: what it was sent is sent again (Delivery).
+        # Its model refused its reply (the result's stop_reason; model_refusal_no_fallback says
+        # the model and the request's id): its provider took the turn; it is no error, nothing
+        # of it is given back (it would only be refused again), and it ends as any other.
+        refusal, self.model_refusal = self.model_refusal, None
+        refused = not aborted and message.get("stop_reason") == "refusal"
+        if not aborted and (refused or not message.get("is_error")) and not self.checking:
+            self.agent.turn_ran(self.turn_began)  # Its provider took it (not the check's).
         if aborted:
             self.queue.clear()
             self.emit("abort", reason="user initiated")
+            self.rest()
+            return
+        if refused:
+            said = refusal or {}
+            # Where Leave it out goes back to: the entry before the message that began it (one
+            # it began by itself: the message refused).
+            prompt = self.turn_prompt or said.get("prompt") or ""
+            self.emit(
+                "agent.blocked",
+                model=said.get("model") or self.current_model,
+                ref=said.get("ref") or "",
+                why=REFUSAL,
+                point={"prompt": prompt} if prompt else None,
+            )
         elif message.get("is_error"):
             self.queue.clear()  # Given back: what it was sent is sent again (Delivery).
+            # Begun before Claude was signed in again, or seen on another kind of account, what
+            # its provider said of its sign-in says nothing of Claude's now (Events).
+            before = self.agent.turn_failed(message, self.turn_began, self.turn_error)
+            said = {"before_sign_in": True} if before else {}
             if limited or message.get("api_error_status") == 429:
                 self.emit(
                     "session.error",
                     message=self.failure(message),
                     error_type="plan_limit",
                     limit=self.limit_now(),
+                    **said,
                 )
             else:
-                self.emit("session.error", message=self.failure(message))
-            self.agent.turn_failed(message)
+                self.emit("session.error", message=self.failure(message), **said)
             return
-        elif self.queue and self.process_effort != self.effort and not self.background:
+        if self.queue and self.process_effort != self.effort and not self.background:
             # Its next turn may start in a new process (a new effort it does not take in place),
             # which would end this task, the one that reads its messages: started from a task
             # of its own.
             self.starting = True
             self.agent.apart(self.next_turn_apart())
             return
-        elif self.queue and await self.next_turn():
+        if self.queue and await self.next_turn():
             return
         self.rest()
 
@@ -3098,6 +3232,9 @@ class ClaudeWorker:
         self.turns.add(turn)
         self.aborting = False
         self.rate_limited = False
+        self.turn_began, self.turn_error = time.time(), ""
+        self.model_refusal = None
+        self.turn_prompt = turn[2:] if turn.startswith("t-") else ""
         if show:
             self.unshown = turn
             self.show_turn()
@@ -3195,6 +3332,10 @@ class ClaudeWorker:
         subagent = self.subagents.get(str(hook.get("agent_id") or ""), {})
         if why := subagent.get("refused"):
             return why
+        if (str(hook.get("agent_id") or "") or self.calls.get(call, ("", ""))[1]) and (
+            why := self.subagent_refusal(name)
+        ):
+            return why  # A subagent's call that acts for the worker: refused before it runs.
         if why := self.private_refusal(name, arguments, cwd):
             return why
         if (
@@ -3239,6 +3380,16 @@ class ClaudeWorker:
                 return LEFT_TO_CLAUDE
             return self.unknown_tool(name)
         return await self.permitted(request)
+
+    def subagent_refusal(self, name: str) -> str:
+        """Why a subagent of the worker may not make this call ("" when it may): one of Chief of
+        Staff's own tools that acts for the worker (as the runtime says: its options'
+        subagent_refusal; any other is answered as its call says), or one of Claude's own that
+        reaches the owner or another session through Chief of Staff (FOR_THE_WORKER)."""
+        if name.startswith("mcp__chief__"):
+            check = self.options.get("subagent_refusal")
+            return str(check(name.removeprefix("mcp__chief__")) or "") if callable(check) else ""
+        return subagent_refusal(name) if name in FOR_THE_WORKER else ""
 
     def unknown_tool(self, name: str) -> str:
         """Why a worker that asks first may not use a tool Chief of Staff does not know yet; the
@@ -3761,17 +3912,40 @@ class ClaudeWorker:
 
         return handler
 
+    def chief_call(self, name: str, arguments: dict) -> str:
+        """The call of Claude's that an MCP request of one of Chief of Staff's tools runs (the
+        request names none): of that tool's calls not run yet, and not refused before they ran
+        (PreToolUse: a subagent's that acts for the worker), the first with these arguments,
+        else the latest; each once."""
+        named = [
+            call
+            for call, (tool, _) in self.calls.items()
+            if tool == f"mcp__chief__{name}" and call in self.chief_inputs
+            and not self.allowed.get(call)
+        ]  # fmt: skip
+        found = next(
+            (c for c in named if self.chief_inputs[c] == arguments), named[-1] if named else ""
+        )
+        self.chief_inputs.pop(found, None)
+        return found
+
     async def tool_call(self, name: str, arguments: dict) -> tuple[str, bool]:
         tool = self.tools.get(name)
         if not tool or not tool.handler:
             return f"Tool {name} is not available.", False
         if self.turn is None and not self.checking:
             return "Chief of Staff did not start this turn.", False
-        call = next(
-            (c for c, (n, _) in reversed(self.calls.items()) if n == f"mcp__chief__{name}"), ""
-        )
+        call = self.chief_call(name, arguments)
+        # A subagent's call: its worker's, marked as the subagent's own (its task's id, else the
+        # call that started it), so that what acts for the worker refuses it (Tools.handler).
+        parent = self.calls.get(call, ("", ""))[1]
+        agent = next((task for task, by in self.agent_tasks.items() if by == parent), parent)
         invocation = ToolInvocation(
-            session_id=self.session_id, tool_call_id=call, tool_name=name, arguments=arguments
+            session_id=self.session_id,
+            tool_call_id=call,
+            tool_name=name,
+            arguments=arguments,
+            agent_id=(agent or None) if parent else None,
         )
         try:
             result = tool.handler(invocation)
@@ -3838,8 +4012,7 @@ class ClaudeAgent:
         self.started_apart: set[asyncio.Task] = set()
         self.running = False
         self.launcher: Path | None = None
-        # The plan's limit as the stream last said it (status, window, reset) and when, and a
-        # failure of the last turn that says how it is signed in (until the next look).
+        # The plan's limit as the stream last said it (status, window, reset) and when.
         self.limit: dict = {}
         self.limit_at = float("-inf")
         # Its plan's use by window (agents.WINDOWS' keys), each as its latest reading said it,
@@ -3853,7 +4026,23 @@ class ClaudeAgent:
         # read at a time.
         self.usage_unread = ""
         self.usage_lock = asyncio.Lock()
+        # What a turn's provider said of Claude's sign-in or billing (turn_failed), as Settings
+        # says it: of which ("auth" or "billing"), when it was said, when that turn began and on
+        # which kind of account; until evidence Claude runs again (trouble_past).
         self.trouble = ""
+        self.trouble_kind = ""
+        self.trouble_at = self.trouble_began = float("-inf")
+        self.trouble_account = ""
+        # Its newest sign-in read (a start, a glance, a look, a sign-in): when, of what kind of
+        # account; and when that kind last changed (account_seen).
+        self.account_read: tuple[float, str] = (float("-inf"), "")
+        self.switched_at = float("-inf")
+        # When the owner's sign-in again from Chief of Staff last ended well (signed_in_again).
+        self.signed_again_at = float("-inf")
+        # Told when a turn's trouble is past on evidence Claude runs again: when that evidence
+        # was said, and when the trouble was (its trouble_at; Runtime.turn_trouble_past: its
+        # status said again at once); not by a restart.
+        self.on_trouble_past: Callable[[float, float], None] | None = None
         self.gate_failures: dict[str, str] = {}
         # Its build: its check's key, and its file as found then (build_mark).
         self.key = ""
@@ -3900,7 +4089,8 @@ class ClaudeAgent:
             raise RuntimeError("Chief of Staff has no folder for Claude's launcher.")
         self.launcher = await asyncio.to_thread(write_launcher, self.folder, path)
         await asyncio.to_thread(clear_private, self.launcher)
-        self.trouble = ""
+        self.trouble_past()
+        self.account_seen(self.auth_at, self.account)
         self.running = True
 
     def apart(self, coroutine: Awaitable[Any]):
@@ -3958,7 +4148,11 @@ class ClaudeAgent:
     def use_checked_build(self, probe: ClaudeAgent):
         self.cli_version, self.key, self.checked = probe.cli_version, probe.key, probe.checked
         self.mark = probe.mark
-        self.auth, self.auth_at, self.trouble = probe.auth, probe.auth_at, probe.trouble
+        self.auth, self.auth_at = probe.auth, probe.auth_at
+        self.trouble, self.trouble_kind = probe.trouble, probe.trouble_kind
+        self.trouble_at, self.trouble_began = probe.trouble_at, probe.trouble_began
+        self.trouble_account = probe.trouble_account
+        self.account_seen(probe.auth_at, probe.account)
 
     async def get_auth_status(self) -> Any:
         return SimpleNamespace(
@@ -4227,13 +4421,74 @@ class ClaudeAgent:
             self.limit = {}
         return True
 
-    def turn_failed(self, message: dict):
-        """A turn that failed for how Claude is signed in: Settings says so until its next look."""
+    def turn_failed(self, message: dict, began: float | None = None, error: str = "") -> bool:
+        """A turn begun at `began` that failed for Claude's sign-in or billing (its words name a
+        key, a login or billing, as 0.1.69 keeps them): Settings says so (about) until evidence
+        Claude runs again (trouble_past). Of its sign-in or its billing as its provider said it
+        (`error`, its HTTP status), its words only where it said neither (trouble_kind). One begun
+        before Claude was seen on another kind of account says nothing of that one (QA's RC7-3:
+        a key's late refusal said the plan signed in meanwhile needed signing in), nor, but for
+        its billing (RC7-1), one begun before the owner signed Claude in again (QA's SI1-1): kept
+        nowhere, and whether it was such (its turn's words then say nothing of Claude's status:
+        Events, sign_in_lost)."""
         said = str(message.get("result") or "")
-        if any(
+        began = time.time() if began is None else began
+        kind = trouble_kind(said, error, message.get("api_error_status"))
+        if self.switched_at > began or (kind == "auth" and self.signed_again_at > began):
+            return True
+        if not any(
             word in said.lower() for word in ("invalid api key", "please run /login", "billing")
         ):
-            self.trouble = said[:300]
+            return False
+        self.trouble, self.trouble_kind = said[:300], kind
+        self.trouble_at, self.trouble_began = time.time(), began
+        self.trouble_account = self.account_read[1] or self.account
+        return False
+
+    def turn_ran(self, began: float):
+        """A turn its provider took, begun at `began` (none of Chief of Staff's check's): one
+        begun after a turn's trouble was said is evidence Claude runs again, and that trouble
+        is past; one begun before it, ended after (QA's RC7-2), is not."""
+        if self.trouble and began > self.trouble_at:
+            self.trouble_past(began)
+
+    def signed_in_again(self, at: float):
+        """The owner signed Claude in again from Chief of Staff, its login ended well at `at`
+        (seen signed in since): a turn's trouble of its sign-in, of a turn begun before then, is
+        past, and so is what a turn begun before then is refused for later (turn_failed: QA's
+        SI1-1); not one of its billing (QA's RC7-1: words that said to sign in again), nor where
+        the key its workers use is ANTHROPIC_API_KEY in Chief of Staff's own environment, which
+        no sign-in changes."""
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            return
+        self.signed_again_at = max(self.signed_again_at, at)
+        if self.trouble_kind == "auth" and self.trouble_began < at:
+            self.trouble_past(time.time())
+
+    def account_seen(self, at: float, account: str):
+        """Claude's sign-in as read at `at` (a start, a glance, a look, a sign-in), by Chief of
+        Staff's clock: another kind of account than the newest read before says it changed then
+        (turn_failed). A turn's trouble on another kind of account than one read since that turn
+        began is past: it says nothing of this one. The same kind of account read again says
+        nothing either way (QA's RC6-1: signed in is no proof a request runs)."""
+        if not account or at < self.account_read[0]:
+            return
+        if self.account_read[1] and account != self.account_read[1]:
+            self.switched_at = at
+        self.account_read = (at, account)
+        if self.trouble and at > self.trouble_began and account != self.trouble_account:
+            self.trouble_past(at)
+
+    def trouble_past(self, since: float | None = None):
+        """A turn's trouble past: on evidence Claude runs again said at `since` (turn_ran,
+        signed_in_again, account_seen), Chief of Staff is told (on_trouble_past); not on a
+        restart or a new build checked."""
+        had, said_at = bool(self.trouble), self.trouble_at
+        self.trouble, self.trouble_kind, self.trouble_account = "", "", ""
+        self.trouble_at = self.trouble_began = float("-inf")
+        if had and since is not None and self.on_trouble_past:
+            with suppress(Exception):
+                self.on_trouble_past(since, said_at)
 
     def gate_failed(self, why: str, version: str, key: str):
         said = f"Chief of Staff's check of Claude Code {version} found that {why}."
@@ -4527,6 +4782,20 @@ def live_sessions(ours: Collection[int], table: dict[int, tuple[int, str]]) -> d
 def transcript_of(session_id: str) -> Path | None:
     """Where Claude keeps a session's transcript (in its project's folder)."""
     return next((config_folder() / "projects").glob(f"*/{Path(session_id).name}.jsonl"), None)
+
+
+def entry_before(session_id: str, prompt: str) -> str:
+    """The transcript entry before a message of a session's (its parent: the last entry of the
+    turn before it), "" when there is none (its first) or the message is not there."""
+    if (path := transcript_of(session_id)) is None:
+        return ""
+    with path.open(encoding="utf-8", errors="replace") as file:
+        for line in file:
+            with suppress(ValueError, AttributeError):
+                entry = json.loads(line)
+                if entry.get("uuid") == prompt:
+                    return str(entry.get("parentUuid") or "")
+    return ""
 
 
 def stamps(path: Path) -> dict[str, str]:

@@ -4,6 +4,8 @@ import { $, api, el, moreMenu, toast } from "./dom.js";
 import { duck } from "./mascot.js";
 import { ago, cardText, dayTime, day, renderCard } from "./sharecard.js";
 import { prepareReportTables } from "./tablewidths.js";
+import { boxOf, editBox } from "./box.js";
+import { HOME, state } from "./state.js";
 
 const LEFT_OUT = "Not shared: the worker's conversation, the changes themselves, paths on your computer, cost, and Slack threads.";
 const REVOKE_ASK = "Revoke this link? It stops working at once, for everyone. What people have already seen, copied or opened in their own Chief stays with them.";
@@ -349,7 +351,11 @@ export function noteLink(onHome) {
 }
 // Opened, its line in the chat; the same link again, the first copy's line, in view.
 export async function openSharedLink(text, append) {
-  const opened = await api("/api/shared/open", { method: "POST", body: { link: text.trim() } });
+  showOpened(await openLink(text), append);
+}
+// The request alone (app.js settles it before anything is shown of it).
+export const openLink = (text) => api("/api/shared/open", { method: "POST", body: { link: text.trim() } });
+export function showOpened(opened, append) {
   if (!opened.duplicate) {
     append(opened.message);
     toast("Opened the card. Its link wasn't sent to your chief of staff.");
@@ -415,29 +421,36 @@ export function sharedEntry(message, time = "") {
 }
 
 // Start a task from this: the card goes with the owner's next message to their chief of staff,
-// quoted as information (shares.quoted); the owner says what to do.
-const withCard = { shared: null };
+// quoted as information (shares.quoted); the owner says what to do. It is kept with Home's words
+// (box.js), as their worker or agent is.
 export function startFrom(shared) {
-  withCard.shared = shared;
-  const chip = el(
-    "div",
-    { id: "composer-with" },
-    el("span", { text: "With " }),
-    el("strong", { text: `${shared.login ? `@${shared.login}'s card` : "shared card"} “${shared.card.title}”`, title: cardText(shared.card) }),
-    el("span", { class: "apart", text: "· read as information" }),
-    el("button", { type: "button", class: "clear", "aria-label": "Leave the card out", title: "Leave the card out", text: "×", onclick: () => leaveOut() }),
-  );
-  $("#composer-with")?.remove();
-  $("#composer-to").before(chip);
+  if (state.selected !== HOME) return;  // (Home's card line: for Home's box only.)
+  editBox(HOME, { card: { id: shared.id, title: shared.card.title || "", login: shared.login || "" } });
+  showCard();
   document.querySelector('#home-tabs [data-tab="chat"]:not([aria-selected="true"])')?.click();
   $("#composer-input").focus();
 }
 export function leaveOut() {
-  withCard.shared = null;
+  editBox(HOME, { card: null });
+  showCard();
+}
+// Home's card line, as Home's box has it (only on Home).
+export function showCard() {
+  const card = state.selected === HOME ? boxOf(HOME).card : null;
   $("#composer-with")?.remove();
+  if (!card) return;
+  const chip = el(
+    "div",
+    { id: "composer-with" },
+    el("span", { text: "With " }),
+    el("strong", { text: `${card.login ? `@${card.login}'s card` : "shared card"} “${card.title}”`, title: card.title }),
+    el("span", { class: "apart", text: "· read as information" }),
+    el("button", { type: "button", class: "clear", "aria-label": "Leave the card out", title: "Leave the card out", text: "×", onclick: () => leaveOut() }),
+  );
+  $("#composer-to").before(chip);
 }
 // What a message to the Router carries of it (nothing without one).
-export const withCardBody = () => (withCard.shared ? { shared_card: withCard.shared.id } : {});
+export const withCardBody = () => (boxOf(HOME).card ? { shared_card: boxOf(HOME).card.id } : {});
 
 // The read-only viewer hands Home a fragment, never a credential. Navigation is not consent.
 export function confirmSave(fragment, append) {

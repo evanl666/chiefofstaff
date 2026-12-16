@@ -724,7 +724,18 @@ a.button:hover { text-decoration: none; opacity: 0.88; }
 #composer-count { flex-basis: 100%; font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; }
 #composer-count.over { color: var(--red); }
 /* Words back from a send the page lost on a reload, not stored: one quiet line. */
-#composer-unsent { flex-basis: 100%; font-size: var(--small); color: var(--muted); }
+/* Messages not sent (or not confirmed) above the box, outside it: a locked box hides its own buttons. */
+#composer-items { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; }
+#composer-items .composer-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); font-size: var(--small); color: var(--muted); }
+#composer-items .composer-item.refused .said { color: var(--red); }
+#composer-items .composer-item .words { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+#composer-items .composer-item .acts { display: inline-flex; gap: 10px; margin-left: auto; }
+#composer-items .composer-item button[disabled] { opacity: 0.5; cursor: default; }
+#composer-to.closed strong { text-decoration: line-through; }
+#composer-to .apart.closed { color: var(--red); }
+#attachments .thumb.adding { display: grid; place-items: center; font-size: var(--small); color: var(--muted); }
+#attachments .missing { display: inline-flex; align-items: center; gap: 6px; font-size: var(--small); color: var(--muted); }
+#composer.tp-composer #composer-to .rcpt.off .name { text-decoration: line-through; }
 #composer #composer-to .clear {
   width: 28px;
   height: 28px;
@@ -1368,7 +1379,16 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 /* An amount on one line, however narrow: its task's title wraps instead. */
 .usage-tables td.num { padding-left: 12px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usage-tables tr.link { cursor: pointer; }
-.usage-tables td small.muted { margin-left: 8px; color: var(--muted); font-size: var(--small); }
+/* A row's name: a button for the keyboard (a click anywhere on its row opens it too), drawn as
+   the row's own words; its cell's padding taken in, so the row keeps its height. */
+.usage-tables td.opens { padding-block: 3px; }
+.usage-tables td.opens > button { min-height: 28px; padding: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.usage-tables td.opens > button:not(:disabled):hover { opacity: 1; }
+/* Who used what no task did: under its line, smaller, quieter and set in, one group with it
+   (no line between them). */
+.usage-tables tr.untasked:has(+ tr.part) > td, .usage-tables tr.part:has(+ tr.part) > td { border-bottom: 0; }
+.usage-tables tr.part > td { height: 28px; padding-block: 0; font-size: var(--small); color: var(--muted); }
+.usage-tables tr.part > td:first-child { padding-left: 16px; }
 /* Each agent's plan now, above the range: a line each, its limits' meters, a calm note under. */
 .usage-plans { display: grid; gap: 8px; margin: 4px 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .usage-plans h3 { margin: 0; font-size: var(--small); color: var(--muted); font-weight: 600; }
@@ -1772,12 +1792,19 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
 .tp-part.just .pa .tick { animation: rise-in 0.45s var(--ease) both; }
 .tp-part.is-done.just .ring { border: 2px solid var(--green); animation: tp-ripple 0.9s var(--ease) both; }
 @keyframes tp-ripple { from { opacity: 0.9; transform: scale(0.9); } to { opacity: 0; transform: scale(1.5); } }
-/* Under a part when opened: its latest updates, its links. */
+/* Under a part when opened: its timeline (what it does now, what it reported and what you said
+   to it, newest first, when it started), its links. */
 .tp-detail { position: relative; z-index: 3; margin: -2px 0 6px 58px; padding: 8px 12px 10px; border-left: 2px solid var(--line); font-size: var(--small); color: var(--soft); }
 .tp-detail p { margin: 0; }
-.tp-detail ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
-.tp-detail li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
-.tp-detail li time { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Its times in one column, on one line each: as wide as the widest (another day's has its date). */
+.tp-detail ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 4px 8px; }
+.tp-detail li { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 8px; }
+@supports (grid-template-columns: subgrid) { .tp-detail li { grid-template-columns: subgrid; } }
+.tp-detail li > span { overflow-wrap: anywhere; }
+.tp-detail li time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tp-detail li b { font-weight: 600; color: var(--text); }
+.tp-detail li.now > span { color: var(--text); }
+.tp-detail li.now .since, .tp-detail li.start > span { color: var(--muted); }
 .tp-detail .links { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .tp-detail .links button.link { font-size: var(--small); padding: 0 6px 0 0; color: var(--accent); }
 /* Review, in place: what it says it did, its PR, Accept or ask for changes. */
@@ -1821,12 +1848,24 @@ button.wmap-label.wait:not(:disabled):hover .pill { background: var(--amber-soft
 .tp-to-menu label { display: grid; grid-template-columns: 18px 20px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 34px; padding: 2px 6px; border-radius: 6px; color: var(--text); font-size: var(--body); cursor: pointer; }
 .tp-to-menu label:hover { background: var(--hover); }
 .tp-to-menu label.off { color: var(--muted); cursor: default; }
+.tp-to-menu label.off:has(input:enabled) { cursor: pointer; }
+.tp-to-menu .reset { justify-self: start; align-self: start; padding: 4px 6px; font-size: var(--small); color: var(--accent); }
 .tp-to-menu label .pa { width: 20px; height: 20px; font-size: 11px; }
 .tp-to-menu label .how { display: block; font-size: var(--small); color: var(--muted); }
 .tp-to-menu .note { margin: 0; padding: 0 6px; font-size: var(--small); color: var(--muted); }
 .tp-sent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--small); color: var(--muted); }
 .tp-sent .got { color: var(--green); }
 .tp-sent .bad { color: var(--red); }
+/* What each part answered what you told the team: a line each, opening its chat. */
+.tp-replies { display: grid; gap: 2px; margin-top: -6px; }
+.tp-reply { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; align-items: start; column-gap: 8px; width: 100%; min-width: 0; padding: 4px 6px; border-radius: var(--radius); background: none; color: var(--text); font-size: var(--small); font-weight: 400; text-align: left; }
+.tp-reply:not(:disabled):hover { background: var(--hover); opacity: 1; }
+.tp-reply .pa { width: 20px; height: 20px; font-size: 11px; }
+.tp-reply .pa .ring { display: none; }
+.tp-reply .who { font-weight: 600; white-space: nowrap; }
+.tp-reply .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.tp-reply.on-the-way .said { color: var(--soft); }
+.tp-reply time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 dialog.tp-confirm { width: min(440px, calc(100vw - 32px)); }
 dialog.tp-confirm p { margin: 0; font-size: var(--small); }
 dialog.tp-confirm .row { display: flex; justify-content: flex-end; gap: 8px; }
@@ -2154,7 +2193,11 @@ button.receipt.needs { background: var(--amber-soft); color: var(--amber); }
 .card.task:is(.done, .cancelled) .head { margin-bottom: 0; }
 .card .actions.inline { margin: 0; flex-wrap: nowrap; }
 .card .actions.inline .error:empty { display: none; }
-.card.leaving { display: none; }
+.card.leaving:not(.settled) { display: none; }
+/* Decided under Needs you: in its place a moment, as tall, saying what came of it (HC7-2). */
+#needs > .items > .settled { position: relative; overflow: hidden; }
+#needs > .items > .settled > :not(.settled-outcome) { opacity: 0.18; }
+#needs > .items > .settled > .settled-outcome { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; font-weight: 600; text-align: center; }
 .card.flash, #timeline .flash { animation: flash 1.6s ease-out; }
 @keyframes flash { 0%, 30% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: 0 0 0 2px transparent; } }
 .card.task .task-body .folded {
@@ -2465,6 +2508,15 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .card.update-card > .actions { margin-top: 8px; }
 .card.update-card.urgent { background: var(--amber-soft); border-color: transparent; }
 .card.draft.merge .note.strong { color: var(--text); font-weight: 500; }
+/* A worker's command waiting for the owner's OK: the command as it runs (approvals.py). */
+.card.draft.command .note.strong { color: var(--text); font-weight: 500; }
+.card.draft.command pre.command { max-height: 240px; overflow: auto; margin: 8px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--line); font: var(--small)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* What needs the OK first, marked; the whole command below it folded when long, or open to scroll
+   (never cut: HC7-1). */
+.card.draft.command .needs-ok pre.command { border-left: 3px solid var(--accent); }
+.card.draft.command pre.command.whole:not(.folded) { max-height: 50vh; }
+.card.draft.command pre.command.folded { overflow: hidden; }
+.card.draft.command .whole-command > .link { margin-bottom: 4px; }
 
 /* What the away channel can do, as tried. */
 .away-can { list-style: none; margin: 4px 0 0; padding: 0; font-size: var(--small); color: var(--muted); display: grid; gap: 2px; }
@@ -2572,6 +2624,18 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .delivery > .sep { flex: none; white-space: pre; }
 .delivery > button.link { flex: none; min-height: 0; padding: 0; font-size: inherit; line-height: inherit; color: var(--accent); }
 .delivery > button.link:hover { text-decoration: underline; }
+/* A message the owner left out of its session's conversation (Leave it out on a blocked reply). */
+.msg.owner > .left-out { margin-top: 2px; font-size: var(--small); color: var(--muted); font-style: italic; }
+.msg.owner > .left-out { text-align: right; }
+/* A blocked reply's line (blocked.py): its actions in a row; under it, what its Router holds or
+   why its agent could not leave it out; asked to Leave it out, its question in full. */
+.event .blocked-actions { display: contents; }
+.event.blocked-line.asking .what { white-space: normal; color: var(--text); }
+.line.notice.blocked.asking span { color: var(--text); }
+.blocked-says .blocked-note { font-size: var(--small); color: var(--amber); }
+.blocked-says.home .blocked-note { margin: -6px 0 4px 24px; }
+.blocked-says:not(.home) .blocked-note { text-align: center; margin: -2px 0 4px; }
+.leave-ask { font-size: var(--small); color: var(--text); }
 /* Its question: what it asks, why, the answers it offers, what it does then. */
 .card .asked { display: grid; gap: 4px; margin: 4px 0 0 16px; min-width: 0; font-size: var(--small); color: var(--soft); }
 .card.question-card .asked { margin-left: 0; }

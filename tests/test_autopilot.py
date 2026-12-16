@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import call_tool, settle
+from test_web import ORIGIN, app_client, sign_in  # noqa: F401  (app_client: a fixture)
 
 from chiefofstaff.autopilot.logbook import QUEUED, TABLES, WITHDRAWN, Logbook
 from chiefofstaff.models import Settings
@@ -569,32 +570,28 @@ async def test_an_open_ended_run_has_its_part_in_each_daily_summary(harness):
     assert again.endswith(": 0 done, 0 left for you"), "its card covers what came after"
 
 
-def test_the_page_turns_it_on_and_off_and_reads_its_record(tmp_path):
-    from fastapi.testclient import TestClient
-    from test_web import ORIGIN, TOKEN, sign_in
-
-    from chiefofstaff.web import create_app
-
-    app = create_app(tmp_path / "data", TOKEN, 8765)
-    with TestClient(app, base_url="http://127.0.0.1:8765") as http:
-        sign_in(http)
-        assert http.get("/api/autopilot/record").status_code == 404, "nothing before a run"
-        refused = http.post("/api/autopilot", json={"duration": "2h"}, headers=ORIGIN)
-        assert refused.status_code == 400 and "tick it in Settings" in refused.json()["detail"]
-        http.post("/api/settings", json={"autopilot": True}, headers=ORIGIN)
-        state = http.post("/api/autopilot", json={"duration": "2h"}, headers=ORIGIN).json()
-        assert state["run"] and state["until"]
-        assert http.get("/api/state").json()["autopilot"]["run"] == state["run"]
-        record = http.get("/api/autopilot/record").json()
-        assert record["chain"]["ok"] and record["runs"][0]["id"] == state["run"]
-        stopped = http.post("/api/autopilot/stop", headers=ORIGIN).json()
-        assert stopped["said"] == "Autopilot stopped." and stopped["run"] is None
-        actions = http.get(f"/api/autopilot/runs/{state['run']}").json()["actions"]
-        assert [a["kind"] for a in actions] == ["stopping"]
-        full = http.get(f"/api/autopilot/entries/{actions[0]['id']}").json()
-        # Its run too: a link to the entry alone opens that run.
-        assert full["why"]["by"] == "you" and full["run_id"] == state["run"]
-        text = http.get(f"/api/autopilot/runs/{state['run']}/markdown").json()["text"]
-        assert text.startswith("# Autopilot · ") and "Stopped: you pressed Stop" in text
-        assert http.post("/api/autopilot", json={"duration": "forever"},
-                         headers=ORIGIN).status_code == 422  # fmt: skip
+def test_the_page_turns_it_on_and_off_and_reads_its_record(app_client):  # noqa: F811
+    # On the page's fake Copilot, as its other tests: the real Copilot CLI, which asks gh for a
+    # token as it starts, never runs in a test.
+    http = app_client
+    sign_in(http)
+    assert http.get("/api/autopilot/record").status_code == 404, "nothing before a run"
+    refused = http.post("/api/autopilot", json={"duration": "2h"}, headers=ORIGIN)
+    assert refused.status_code == 400 and "tick it in Settings" in refused.json()["detail"]
+    http.post("/api/settings", json={"autopilot": True}, headers=ORIGIN)
+    state = http.post("/api/autopilot", json={"duration": "2h"}, headers=ORIGIN).json()
+    assert state["run"] and state["until"]
+    assert http.get("/api/state").json()["autopilot"]["run"] == state["run"]
+    record = http.get("/api/autopilot/record").json()
+    assert record["chain"]["ok"] and record["runs"][0]["id"] == state["run"]
+    stopped = http.post("/api/autopilot/stop", headers=ORIGIN).json()
+    assert stopped["said"] == "Autopilot stopped." and stopped["run"] is None
+    actions = http.get(f"/api/autopilot/runs/{state['run']}").json()["actions"]
+    assert [a["kind"] for a in actions] == ["stopping"]
+    full = http.get(f"/api/autopilot/entries/{actions[0]['id']}").json()
+    # Its run too: a link to the entry alone opens that run.
+    assert full["why"]["by"] == "you" and full["run_id"] == state["run"]
+    text = http.get(f"/api/autopilot/runs/{state['run']}/markdown").json()["text"]
+    assert text.startswith("# Autopilot · ") and "Stopped: you pressed Stop" in text
+    assert http.post("/api/autopilot", json={"duration": "forever"},
+                     headers=ORIGIN).status_code == 422  # fmt: skip

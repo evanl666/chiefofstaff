@@ -23,6 +23,7 @@ const NEEDS_WORDS = {
   blocked: (name) => `${name} is blocked`,
   stalled: (name) => `${name} made no progress`,
   settings: (name) => `${name}'s settings changed`,
+  "reply-blocked": (name) => `${name}'s reply was blocked`,
   "check-failed": (name) => `${name} couldn't check back`,
   "runs-unknown": (name) => `${name}'s runs`,
   "pr-changes": (name) => `${name}'s PR`,
@@ -207,7 +208,7 @@ export function ago(at, now = Date.now()) {
 // What a need asks of the owner: an answer (its part stopped on it), a part stuck (failed,
 // stopped), a result to review, or something to look at (news, its PR, its runs).
 const ASKS = new Set(["", "question", "waiting", "settings"]);
-const STUCK = new Set(["failed", "stopped", "blocked", "stalled", "check-failed", "kept-paused", "kept-stopped"]);
+const STUCK = new Set(["failed", "stopped", "blocked", "stalled", "check-failed", "reply-blocked", "kept-paused", "kept-stopped"]);
 export function needKind(marker = "") {
   if (marker === "review") return "review";
   if (STUCK.has(marker)) return "stuck";
@@ -244,7 +245,9 @@ export function waitingOn(team, id, st) {
 // one that holds most of the request up (itself, when stopped on it, and every part that waits
 // on it), then an answer before a part stuck before a result to review before the rest, then
 // the one waiting longest, then the plan's order. { part, kind, holds, waited }, or null.
-export function chooseNeed(team, st, now = Date.now()) {
+// `prefer`: a part whose question the owner is answering on the team's page now: it stays the
+// one while it asks them (their words are in its box).
+export function chooseNeed(team, st, now = Date.now(), prefer = "") {
   const order = orderIn(st);
   const scored = st.parts
     .filter((part) => part.state === "needs")
@@ -254,7 +257,7 @@ export function chooseNeed(team, st, now = Date.now()) {
       return { part, kind, holds, waited: minutesSince(needSince(part), now) };
     });
   scored.sort((a, b) => b.holds - a.holds || NEED_RANK[a.kind] - NEED_RANK[b.kind] || b.waited - a.waited || order(a.part.id) - order(b.part.id));
-  return scored[0] || null;
+  return (prefer && scored.find((item) => item.part.id === prefer && item.kind === "ask")) || scored[0] || null;
 }
 
 // When a part not started starts, in words: after the owner's OK on a part, after parts still
@@ -277,10 +280,10 @@ export function startsWords(team, st, part) {
 // "need": a part needs the owner (`unblocks`: what waits on it; `also`: other needs); "held": a
 // question between parts has held one up half an hour; "calm": nothing needs them (who is at
 // work, what starts next); "done".
-export function briefOf(team, st, now = Date.now()) {
+export function briefOf(team, st, now = Date.now(), prefer = "") {
   if (st.done) return { kind: "done" };
   const name = nameIn(st);
-  const need = chooseNeed(team, st, now);
+  const need = chooseNeed(team, st, now, prefer);
   if (need) {
     const { part, kind } = need;
     const after = waitingOn(team, part.id, st).map(name);
@@ -359,12 +362,14 @@ export function partTime(part, now = Date.now()) {
 }
 
 // The plan's stages: a part's stage is how many parts it waits on, one after another (its
-// `after` and the work it builds on); stage 0 those that wait on none. "Then", "Then, side by
-// side" (several in a stage), "Side by side" (several first).
+// `after`); stage 0 those that wait on none: also one that only builds on another's work, a
+// part split off another, a helper (live 0.1.73 run: a part that joined later read "Then", as
+// if it waited). "Then", "Then, side by side" (several in a stage), "Side by side" (several
+// first).
 export function stagesOf(team, st) {
   const ids = new Set(st.parts.map((part) => part.id));
   const before = new Map(st.parts.map((part) => [part.id, []]));
-  for (const edge of team.edges || []) if (ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to) before.get(edge.to).push(edge.from);
+  for (const edge of team.edges || []) if (edge.kind === "after" && ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to) before.get(edge.to).push(edge.from);
   const depth = new Map();
   const deep = (id, seen = new Set()) => {
     if (depth.has(id)) return depth.get(id);

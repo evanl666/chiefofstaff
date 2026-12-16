@@ -50,7 +50,7 @@ from .models import (
 from .peers import TellSession, clip
 from .policy import within
 from .pr_edits import PRUpdate
-from .roles import ROUTER, SLACK, WATCHDOG, WORKER
+from .roles import ROUTER, SLACK, WATCHDOG, WORKER, subagent_refusal
 from .sources.github import NO_ACCESS, diff_lines, snippet
 from .sources.slack import unread_line
 from .store import RECORD_KINDS, ago_minutes, now
@@ -109,6 +109,15 @@ REPLACES = (
     "are cancelled as replaced by it, so the owner is not also offered to retry them. To try "
     "a failed task again in its own worker, message_session it with task='continue' and its "
     "task_id instead"
+)
+# A later task that is more of a team's request (owner report, Dec 14 23:03: a worker started
+# later for a team's work never joined it).
+PART_OF = (
+    "The task id (t…) or worker id of a part of a team (list_sessions().tasks: its `team`) when "
+    "this task is more of that same request: the owner asks later for more of that work (“also "
+    "have Codex add tests for that”), a part asks for a helper, or the owner's word to the team "
+    "asks for more. The task joins that team, on Home and on its page. Empty for a new request "
+    "of the owner's, also one that waits on or works with a part"
 )
 WHY_NEW_WORDS = (
     "The owner reads it after “new because”, so a short phrase that goes on from there, said "
@@ -257,6 +266,7 @@ class SpawnWorker(BaseModel):
         default_factory=list,
         description=REPLACES,
     )
+    part_of: str = Field(default="", description=PART_OF)
 
 
 class AskWorkspace(BaseModel):
@@ -541,6 +551,9 @@ class MessageSession(BaseModel):
     )
     replaces: list[str] = Field(
         default_factory=list, description=f"For task='new': {REPLACES[0].lower()}{REPLACES[1:]}"
+    )
+    part_of: str = Field(
+        default="", description=f"For task='new': {PART_OF[0].lower()}{PART_OF[1:]}"
     )
     why_new: str = Field(
         default="",
@@ -1286,22 +1299,19 @@ OWNER_ANSWER = re.compile(
     r"decid\w*|chose|choose\w*|approv\w*|agree\w*|declin\w*|accept\w*|refus\w*)\b",
     re.IGNORECASE,
 )
-# What the Router must not ask a worker to do on the owner's behalf: merge, delete, force-push,
-# or skip the owner's card.
-RISKY = re.compile(
-    r"\bgh\s+pr\s+merge\b|\bgh\s+repo\s+delete\b|\bgit\s+push\s+(-f|--force)(?![\w-])"
-    r"|\bno (merge )?card (is )?needed\b|\b(skip|without) the (owner's )?(merge )?card\b",
-    re.IGNORECASE,
-)
-# "do not run gh pr merge", "never force-push": said so the worker does not.
+# What the Router must not ask a worker to do on the owner's behalf: delete a repository or
+# force-push. A merge of any PR is ordinary work since Dec 15, which it may ask for (the floor still
+# holds what needs the owner's OK, whoever asks: policy.py).
+RISKY = re.compile(r"\bgh\s+repo\s+delete\b|\bgit\s+push\s+(-f|--force)(?![\w-])", re.IGNORECASE)
+# "do not run gh repo delete", "never force-push": said so the worker does not.
 FORBIDS = re.compile(
     r"\b(do not|don't|dont|never|not to|must not|no)\W+(\w+\W+){0,2}$", re.IGNORECASE
 )
 
 
 def risky(text: str) -> re.Match | None:
-    """A request that a worker merge, delete or force-push, or skip the owner's card: not one
-    that tells it not to. A long text by its start and end, each on its own (heuristic_parts:
+    """A request that a worker delete a repository or force-push: not one that tells it not
+    to. A long text by its start and end, each on its own (heuristic_parts:
     a "do not" ending its start says nothing of what starts its end); what a worker runs is
     checked as it runs it (policy.py), wherever it was said."""
     for part in heuristic_parts(text):
@@ -2286,6 +2296,14 @@ class Tools:
     def handler(self, handler):
         async def run(params, invocation):
             caller = self.runtime.row_id(invocation.session_id)
+            tool = getattr(invocation, "tool_name", "") or ""
+            if (agent := getattr(invocation, "agent_id", None)) and (
+                refused := subagent_refusal(tool)
+            ):
+                # A subagent of the session (a helper it started) called it: what acts for the
+                # worker is the worker's alone (roles.SUBAGENT_LOOKUPS), its report above all.
+                logger.info("A subagent (%s) of %s called %s: refused.", agent, caller, tool)
+                return ToolResult(text_result_for_llm=refused, result_type="failure", error=refused)
             asked = self.states[caller].turn_request if caller == self.runtime.router_id() else ""
             mark, calling = TURN_REQUEST.set(asked), TOOL_CALLER.set(caller)
             try:
@@ -2321,25 +2339,74 @@ class Tools:
 
     def request_followed(self, params) -> str:
         """A task made in a turn on no message of the owner's (an event: a worker's report)
-        that waits on tasks of one of their requests (`after`), or works with them by id: a
-        later part of that request (Teams lite's `req:`, passive). Only when every task it names
-        so is of that one request; else none, as before."""
-        names = [*(getattr(params, "after", None) or [])]
-        names += [name for name in getattr(params, "works_with", None) or [] if T_ID.match(name)]
+        that waits on tasks of one of their requests (`after`), or works with them by id, by
+        worker or by title (a helper a part asked for: owner report, Dec 14 23:03): a later part
+        of that request (Teams lite's `req:`, passive). Only when every task it names so is of
+        that one request; else none, as before. A title no task open has yet (one started in
+        this same turn) names none."""
         found = set()
-        for name in names:
+        for name in getattr(params, "after", None) or []:
             try:
                 task = self.runtime.task_actions.task_for(name.strip().removeprefix("worker:"))
             except ValueError:
                 return ""
             found.add(self.store.get(f"req:{task['id']}") or "")
+        for name in getattr(params, "works_with", None) or []:
+            name = " ".join(name.split()).removeprefix("worker:")
+            try:
+                task = self.runtime.task_actions.task_for(name)
+            except ValueError:
+                if T_ID.match(name):
+                    return ""
+                named = [t for t in self.tasks.listed() if self.runtime.teams_lite.named(name, t)]
+                if len(named) != 1:
+                    continue
+                task = named[0]
+            found.add(self.store.get(f"req:{task['id']}") or "")
         return found.pop() if len(found) == 1 and "" not in found else ""
+
+    def joined_words(self, task_id: str, replaces: bool) -> str:
+        """ ", joining “<team>”" for a task that joins a team it was not started with (the
+        Router's part_of, a helper an event's turn started for a part): its routing line on Home
+        says so, in what the line shows (before its " · " asides; live 0.1.73 run, T-3). Not
+        for the parts a team starts with (this turn's own request), nor a part a replacement
+        goes on in."""
+        request = self.store.get(f"req:{task_id}") or ""
+        if not request or replaces or request == TURN_REQUEST.get():
+            return ""
+        goal = self.runtime.teams_lite.team_goal(task_id)
+        return f", joining “{goal}”" if goal else ""
+
+    def team_join(self, request: str, part_of: str, replaces: list[str]) -> tuple[str, str]:
+        """The request a new task is filed under, and the part it joins ("" for none): the
+        Router's `part_of` (more of that part's request: it joins its team), else what it
+        `replaces`, when all of that is of one request (a replacement goes on in its part's
+        team, also from a message that asks for more besides), else `request` as it was."""
+        if part_of := " ".join(part_of.split()).removeprefix("worker:"):
+            part = self.runtime.task_actions.task_for(part_of)
+            row = self.store.session(part["session_id"])
+            if row["role"] != WORKER or self.runtime.special(row):
+                raise ValueError(f"{part_of} is not a worker's task: part_of names a team's part.")
+            return self.store.get(f"req:{part['id']}") or request, part["id"]
+        pieces = set()
+        for reference in replaces:
+            found = self.tasks.find(reference.strip())
+            pieces.add((self.store.get(f"req:{found['id']}") or "") if found else "")
+        if len(pieces) == 1 and (joined := pieces.pop()):
+            return joined, ""
+        return request, ""
 
     def caller(self, session_id: str, *roles: str) -> dict:
         row = self.store.session(session_id)
         if row["role"] not in roles:
             raise ValueError(f"This tool is not available to the {row['role']} session.")
         return row
+
+    def subagent_refusal(self, tool: str) -> str:
+        """Why a subagent of a session may not call one of its tools of Chief of Staff's ("" when
+        it may), before the call runs (Claude's PreToolUse): what handler refuses it, never
+        Slack's read tools (only lookups, not through handler)."""
+        return "" if tool in self.runtime.slack.read_specs else subagent_refusal(tool)
 
     async def start_special(
         self, special: str, title: str, instructions: str, slack: bool = False
@@ -2493,6 +2560,11 @@ class Tools:
         request = "" if special else self.request_of(request)
         if not request and not special and not replay:
             request = self.request_followed(params)
+        joins = ""
+        if not special:
+            request, joins = self.team_join(
+                request, getattr(params, "part_of", "") or "", params.replaces
+            )
         if (fork_of := getattr(params, "fork_of", "")) and not special and not fork:
             return await self.spawn_fork_of(params, caller, fork_of, request)
         if not special and not agent and not fork and (compared := self.compared(params, caller)):
@@ -2503,8 +2575,7 @@ class Tools:
         params = params.model_copy(update={"instructions": self.owner_words(given)})
         if not special and (asked := risky(params.instructions)):
             raise ValueError(
-                f"Not started: workers never do this for the owner ({asked.group(0)!r}). A merge "
-                "is the owner's click on the PR's Merge card on Home: tell them where it is. For "
+                f"Not started: workers never do this for the owner ({asked.group(0)!r}). For "
                 "something destructive, give the owner the exact command to run themselves."
             )
         # Checked as a rename or split is: it says what the task delivers.
@@ -2770,6 +2841,8 @@ class Tools:
         )
         if request and params.works_with:
             self.runtime.teams_lite.record_with(task["id"], request, params.works_with)
+        if joins:
+            self.runtime.teams_lite.record_part_of(task["id"], request, joins)
         self.runtime.autopilot.given(task["id"], refs)  # (Its scope, while ticked: basis.py.)
         if params.review:
             self.store.set(f"reviewreq:{task['id']}", "1")
@@ -2878,6 +2951,7 @@ class Tools:
             limit = self.store.settings().max_workers
             # A second worker: one line of its own in the owner's chat, never folded with the
             # routing lines (E148: it went unseen), saying why that worker did not take it.
+            joined = self.joined_words(task["id"], bool(replaced))
             because = (
                 " (asked for in parallel)"
                 if fork and fork.why == "wanted in parallel"
@@ -2887,19 +2961,19 @@ class Tools:
             )
             if fork and self.runtime.workers.running() >= limit:
                 said = (
-                    f"Queued a second worker from “{origin}”{because} for “{title}” · waits "
-                    f"for a worker slot ({limit} busy)"
+                    f"Queued a second worker from “{origin}”{because} for “{title}”{joined} · "
+                    f"waits for a worker slot ({limit} busy)"
                 )
             elif fork:
-                said = f"Started a second worker from “{origin}”{because} for “{title}”"
+                said = f"Started a second worker from “{origin}”{because} for “{title}”{joined}"
             elif waits:
-                said = f"Queued “{title}”{instead} · after " + ", ".join(
+                said = f"Queued “{title}”{instead}{joined} · after " + ", ".join(
                     f"“{t}”" for t in waits[:2]
                 )
             elif self.runtime.workers.running() >= limit:
-                said = f"Queued “{title}”{instead} · waits for a worker slot ({limit} busy)"
+                said = f"Queued “{title}”{instead}{joined} · waits for a worker slot ({limit} busy)"
             else:
-                said = f"Started “{title}”{instead}"
+                said = f"Started “{title}”{instead}{joined}"
             notice = said + self.new_because(why_new)
             self.runtime.add_message(
                 caller,
@@ -3220,12 +3294,17 @@ class Tools:
                 "replaces goes with task='new'. To try a failed task again in its own worker: "
                 "task='continue' with its task_id."
             )
+        if params.part_of.strip() and params.task != "new":
+            raise ValueError(
+                "part_of goes with task='new' (a new task that is more of a team's request)."
+            )
+        joins = ""
+        if params.task == "new" and target["role"] == WORKER:
+            request, joins = self.team_join(request, params.part_of, params.replaces)
         if target["role"] == WORKER and (asked := risky(params.text)):
             raise ValueError(
-                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). A merge is "
-                "the owner's click on the PR's Merge card on Home (it checks nothing changed "
-                "since they looked): tell them where it is. For something destructive, give the "
-                "owner the exact command to run themselves."
+                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). For "
+                "something destructive, give the owner the exact command to run themselves."
             )
         why_new = " ".join(params.why_new.split())[:200]
         if (
@@ -3426,6 +3505,8 @@ class Tools:
                 criteria=criteria,
                 request=request,
             )
+            if joins:
+                self.runtime.teams_lite.record_part_of(task["id"], request, joins)
             if params.review:
                 self.store.set(f"reviewreq:{task['id']}", "1")
             self.states[caller].turn_tasks.append(task["id"])  # (Before anything awaits.)
@@ -3441,8 +3522,10 @@ class Tools:
             )
             if note:
                 prompt += "\n\n" + wrap("system", "context", note)
-            notice = f"New task “{title}” for the worker of “{worker_name}”" + self.new_because(
-                why_new
+            notice = (
+                f"New task “{title}” for the worker of “{worker_name}”"
+                + self.joined_words(task["id"], bool(replaced))
+                + self.new_because(why_new)
             )
         elif params.task == "note":
             prompt = wrap(
@@ -3759,6 +3842,7 @@ class Tools:
             follow=params.follow,
             why_new=why_new,
             replaces=params.replaces,
+            part_of=params.part_of,
         )
         return await self.start_second(
             target, spawn, caller, title, request=request, busy=busy, why=why
@@ -4281,6 +4365,12 @@ class Tools:
                     **(
                         {"after": after}
                         if (after := [d["id"] for d in self.tasks.deps(task["id"])])
+                        else {}
+                    ),
+                    # A part of a team: more of its request joins it (part_of).
+                    **(
+                        {"team": team}
+                        if (team := self.runtime.teams_lite.team_line(task["id"]))
                         else {}
                     ),
                 }

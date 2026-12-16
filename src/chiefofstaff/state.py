@@ -21,6 +21,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+# Where a session's row rests between turns once a report or a turn's end set it: not at work.
+RESTING = frozenset({"done", "idle", "failed"})
+
 
 @dataclass
 class SessionState:
@@ -56,6 +59,10 @@ class SessionState:
     close_after_turn: bool = False
     # The status a done or waiting worker returns to after a follow-up turn without a report.
     resting: str = ""
+    # A worker at work after its status came to rest (RESTING, as its report left it): its turn
+    # went on with steps, or it started one by itself. Shown at work until that turn ends or its
+    # status changes (Events.went_on, Runtime.view).
+    went_on: bool = False
     # The Router's current turn has no message from the owner.
     event_turn: bool = False
     # The next turn resumes one the owner started (after a restart).
@@ -152,6 +159,19 @@ class SessionState:
     after_abort: bool = False
     # Tools it called in its current turn: a turn that failed after acting is not sent again.
     turn_tools: int = 0
+    # Its own model call whose reply its provider blocked in its current turn (blocked.py: its
+    # model, reference and why), unless the turn went on after it: what its turn ends with,
+    # said then (Events.idle), never its answer.
+    blocked: dict | None = None
+    # Its calls (their ids) Copilot's content filter blocked, the latest CALLS_KEPT, and whether
+    # the stand-in reply Copilot writes for each came: none of its words (Events.stand_in).
+    filtered_calls: dict[str, bool] = field(default_factory=dict)
+    # Its latest reply shown, by the call that wrote it (its id, its message's id and its words):
+    # one that call's usage then says was blocked is taken back (Runtime.retract_reply).
+    replied: dict | None = None
+    # The user.message that began its current turn (its event's id): where Copilot's rewind
+    # starts, should the owner leave a blocked turn out (Runtime.leave_out).
+    turn_event: str = ""
     # Its failed turn is sent again shortly (not a turn that ended without a report).
     retrying: bool = False
     # The owner asked to send what waits for it now (Runtime.send_now): it takes a slot over
@@ -183,6 +203,9 @@ class SessionState:
     # Calls of a tool that opens a PR (a GitHub MCP server's create_pull_request): its result
     # names the PR, which is then the task's own.
     pr_calls: set[str] = field(default_factory=set)
+    # Its calls Copilot asked Chief of Staff about (on_permission), until each one's command
+    # ends: one that ran unasked is checked after the fact (Events.unasked).
+    asked: set[str] = field(default_factory=set)
     lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock)
     sending: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Serializes add_repo for one worker.

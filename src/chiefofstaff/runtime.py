@@ -64,6 +64,7 @@ from . import processes as processes_module
 from . import workspaces as workspaces_module
 from .abilities import Abilities
 from .accounts import Accounts
+from .approvals import Approvals
 from .asks import Asks, answers_question, question_stays
 from .autopilot import Autopilot, origin, verify
 from .backend import (
@@ -79,6 +80,7 @@ from .backend import (
     ProcessesUnreadError,
     SandboxPolicy,
     UnavailableError,
+    UncheckedError,
     big_log,
     copilot_backend,
     copilot_home,
@@ -88,6 +90,7 @@ from .backend import (
     copilot_tree,
     copilot_trusts,
     end_processes,
+    hold_asking,
     newer_protocol,
     older,
     owner_tool_search,
@@ -97,6 +100,7 @@ from .backend import (
     switch_model,
 )
 from .backend import COPILOT as COPILOT_CAPS
+from .blocked import HOLD_AFTER, blocked_line, cant_words, holding_words, leave_question
 from .bus import Bus
 from .checks import Checks
 from .connector import Connector
@@ -157,7 +161,7 @@ from .shepherd import Shepherd
 from .sources import Source
 from .sources.github import GitHubSource
 from .sources.slack import SlackSource, describe
-from .state import SessionStates
+from .state import RESTING, SessionStates
 from .storage import Storage
 from .store import Store, ago_minutes, hours_ago, now
 from .task_actions import TaskActions
@@ -369,6 +373,8 @@ TASKS_SHOWN_HOURS = 72
 OPEN_WORK = frozenset({"running", "waiting"})
 # The same message again within this long is not shown twice.
 REPEAT_SECONDS = 60
+# Seconds the periodic round may come late before the machine is taken to have slept meanwhile.
+WOKE_AFTER = 30
 # Another agent's sandbox, until its version's check showed it holding (agent_refused).
 SANDBOX_UNPROVEN = "its sandbox has not passed Chief of Staff's checks yet"
 GITHUB_HOSTS = (
@@ -908,6 +914,9 @@ class Runtime:
         self.updater: asyncio.Task | None = None
         self.restarter: Callable[[updates.Launch], None] | None = None
         self.started_at: float | None = None
+        # When it last started or woke from sleep (epoch seconds): the pages say again which
+        # reports they have open before any is accepted for the owner (settle_quiet).
+        self.awake_since = 0.0
         # Watches that Copilot's CLI still runs; reconnects after it stopped by itself, or once
         # the Router is no longer open in a terminal.
         self.process_job: asyncio.Task | None = None
@@ -973,6 +982,13 @@ class Runtime:
         self.ready_seen: set[str] = set()
         self.down_seen: set[str] = set()
         self.lost_sign_in: dict[str, str] = {}
+        # When a turn lost it, by the wall clock (time.time(), as its backend says when Claude
+        # ran again: turn_trouble_past). And the status a turn's trouble put in place of its last
+        # look's: from what (a turn that lost its sign-in, then: ("turn", when); a look that said
+        # its backend's trouble: ("look", that trouble's trouble_at)), the entry, and what it
+        # replaced.
+        self.sign_in_lost_at: dict[str, float] = {}
+        self.trouble_glance: dict[str, tuple[tuple[str, float], tuple, Any]] = {}
         # Each agent's look running now (one at a time), and how many failed in a row for a
         # reason other than its sign-in or install (refresh_agent_status: looked at later).
         self.glancing: dict[str, asyncio.Task] = {}
@@ -1009,6 +1025,8 @@ class Runtime:
         # at a time (a double click, a stale card, two tabs: the second finds it done).
         self.continue_locks: dict[str, asyncio.Lock] = {}
         self.refusal_locks: dict[str, asyncio.Lock] = {}
+        # When each worker's own agent process was last lost (stopped answering or by itself),
+        # by time.monotonic(): lost again within AGENT_LOST_AGAIN, it says so (worker_lost).
         self.lost_at: dict[str, float] = {}
         # Each agent's processes as last recorded (kv `agentpids:<agent>`).
         self.agent_pids: dict[str, dict[int, str]] = {}
@@ -1058,7 +1076,13 @@ class Runtime:
         # settings (settings_stop): not started from the queue meanwhile; and why, in words.
         self.settings_held: set[str] = set()
         self.settings_reasons: dict[str, str] = {}
+        # Leave it out, one at a time per session (a second one waits, then finds it done), and
+        # the sessions it is under way for (a model switch meanwhile leaves it to that).
+        self.leave_locks: dict[str, asyncio.Lock] = {}
+        self.leaving: set[str] = set()
         self.settings_orphans_closing: set[str] = set()
+        # Workers being stopped for a command that ran without Copilot asking (ran_unchecked).
+        self.unchecked_stops: set[str] = set()
         # Settings first seen in an untracked folder found not to be the owner's as they are
         # (settings_proven): {where: their digest then}.
         self.settings_tried: dict[str, str] = {}
@@ -1127,6 +1151,8 @@ class Runtime:
 
         self.drafts = Drafts(self)
         self.pr_edits = PREdits(self)
+        # A worker's command waiting for the owner's OK, and their OK (approvals.py).
+        self.approvals = Approvals(self)
         # What it settled for the owner instead of asking (E123).
         self.handled = Handled(self)
         self.asks = Asks(self)
@@ -1195,6 +1221,7 @@ class Runtime:
         self.loop = asyncio.get_running_loop()
         self.bus.bind(self.loop)
         self.started_at = time.time()
+        self.awake_since = self.started_at
         self.alive()  # Before its commands of before are ended (end_commands, at connect).
         self.alive_job = asyncio.create_task(self.keep_alive())
         if not getattr(self, "demo", False) and os.environ.get("CHIEFOFSTAFF_UPDATE_CHECK") != "0":
@@ -2250,6 +2277,11 @@ class Runtime:
             if hasattr(backend, "on_limit"):
                 # A plan's limit as a worker's stream said it (nothing about the account).
                 backend.on_limit = lambda limit: self.plan_limit_seen(agent, limit)  # type: ignore[attr-defined]
+            if hasattr(backend, "on_trouble_past"):
+                # A turn's trouble past on evidence Claude runs again: its status said again.
+                backend.on_trouble_past = lambda since, said_at: self.turn_trouble_past(  # type: ignore[attr-defined]
+                    agent, since, said_at
+                )
             if hasattr(backend, "on_usage"):
                 # Its plan's figures said by one of its processes (Codex's rate limits).
                 backend.on_usage = lambda: self.plan_heard(agent)  # type: ignore[attr-defined]
@@ -5694,12 +5726,27 @@ class Runtime:
             "children": [],
             "private_folders": self.private_folders(),
             "on_accounting": lambda kind, data: self.agent_accounting(row["id"], kind, data),
+            **self.resume_options(row),
         }
         if model := chosen.get("model"):
             options["model"] = model
         if effort := chosen.get("effort"):
             options["reasoning_effort"] = effort
         return options
+
+    def resume_options(self, row: dict) -> dict:
+        """Where its conversation goes on from, the owner having left a blocked message out of it
+        (leave_out: Claude's resume at the entry before it), until a message is written there:
+        kept here, for a process opened later (a restart) too."""
+        key = f"resumeat:{row['id']}"
+
+        def kept(at: str):
+            if at:
+                self.store.set(key, at)
+            elif self.store.get(key) is not None:
+                self.store.delete(key)
+
+        return {"resume_at": self.store.get(key) or "", "on_resume_at": kept}
 
     def helper_options(self, row: dict) -> dict:
         """A worker that only reads what it is given and calls its own tools."""
@@ -5768,6 +5815,7 @@ class Runtime:
             "settings_changed": lambda: self.codex_settings(self.store.session(row["id"])),
             # What its turns spend, told whatever became of its handle (agent_accounting).
             "on_accounting": lambda kind, data: self.agent_accounting(row["id"], kind, data),
+            **self.resume_options(row),
         }
         # What the owner added in Settings, as a Copilot worker has it: MCP servers and skills.
         servers = dict(self.store.settings().mcp_servers)
@@ -5813,6 +5861,9 @@ class Runtime:
                 # Before a subagent starts (Claude loads its definition then): its folder's
                 # settings looked at, and a server off for it not started (as Events.pre_tool).
                 "on_subagent": lambda tool, arguments: self.agent_subagent(sid, tool, arguments),
+                # A subagent's call of Chief of Staff's own tools: refused before it runs where
+                # it acts for the worker (Tools.handler refuses it all the same).
+                "subagent_refusal": self.toolset.subagent_refusal,
             }
         return options
 
@@ -6459,9 +6510,14 @@ class Runtime:
     def signed_in_seen(self, agent: str, at: float, account: str):
         """An agent's sign-in as read at `at` (a glance, a look, a start, a read's own process),
         by its clock: the newest says why it gives no plan's figures (plan_note), and says how
-        it is billed (billing_seen): on a plan (Claude's), or otherwise (agents.NO_PLAN)."""
+        it is billed (billing_seen): on a plan (Claude's), or otherwise (agents.NO_PLAN). Its
+        running backend is told (a turn's trouble on another kind of account is past:
+        ClaudeAgent.account_seen)."""
         if at >= self.signed_seen.get(agent, (float("-inf"), ""))[0]:
             self.signed_seen[agent] = (at, account)
+        backend, _ = self.connection(agent)
+        if callable(seen := getattr(backend, "account_seen", None)):
+            seen(at, account)
         if account == "claudePlan":
             self.billing_seen(agent, at, True)
         elif account in agents.NO_PLAN:
@@ -7434,7 +7490,12 @@ class Runtime:
                 facts = await agents.look(name, self.agent_folder(name))
         except Exception as exc:
             entry["problem"] = describe(exc)
-            self.glanced[name] = (time.monotonic(), entry["problem"])
+            if connection and str(exc) == getattr(connection.backend, "trouble", None):
+                # A turn's trouble its backend keeps: it goes with that trouble.
+                said_at = getattr(connection.backend, "trouble_at", float("-inf"))
+                self.turn_trouble_said(name, entry["problem"], ("look", said_at))
+            else:
+                self.glanced[name] = (time.monotonic(), entry["problem"])
             return entry
         self.seen_ready(name, facts)
         models = [described(model) for model in facts["models"]]
@@ -7902,14 +7963,64 @@ class Runtime:
         self.ready_seen.discard(name)
         self.down_seen.add(name)
 
+    def signed_in_again(self, agent: str, at: float):
+        """The owner signed an agent in again from Chief of Staff (its login ended well at `at`,
+        seen signed in since): a turn's trouble of its sign-in, kept by its running backend, is
+        past (ClaudeAgent.signed_in_again)."""
+        backend, _ = self.connection(agent)
+        if callable(again := getattr(backend, "signed_in_again", None)):
+            again(at)
+
     def sign_in_lost(self, agent: str, message: str):
         """A turn of an agent's session failed for its sign-in (signed out, expired): it says
         Sign-in needed now, wherever its status shows, until a look finds it signed in."""
         if agent not in agents.NAMES or not agents.NEEDS_SIGN_IN.search(message):
             return
+        lost = time.time()
         self.lost_sign_in[agent] = message[:300]
-        self.glanced[agent] = (time.monotonic(), message[:300])
+        self.sign_in_lost_at[agent] = lost
+        self.turn_trouble_said(agent, message[:300], ("turn", lost))
         self.agent_down(agent)
+        self.publish_state()
+
+    def turn_trouble_said(self, agent: str, said: str, source: tuple[str, float]):
+        """An agent's status as a turn's trouble says it, in place of its last look's, kept with
+        where it came from (`source`: a turn that lost its sign-in, ("turn", when); a look that
+        said its backend's trouble, ("look", that trouble's trouble_at)) and what it replaced:
+        apart from what a look found itself, so that evidence it runs again takes it away
+        (turn_trouble_past)."""
+        before = self.glanced.get(agent)
+        if (kept := self.trouble_glance.get(agent)) and before is kept[1]:
+            before = kept[2]  # (In place of an earlier one of a turn's: what that replaced.)
+        placed = (time.monotonic(), said)
+        self.glanced[agent] = placed
+        self.trouble_glance[agent] = (source, placed, before)
+
+    def turn_trouble_past(self, agent: str, since: float, said_at: float):
+        """A turn's trouble its backend kept (said at `said_at`, its trouble_at) is past, on
+        evidence the agent runs again said at `since` (a turn begun then that its provider took,
+        the owner's sign-in, another kind of account seen: ClaudeAgent.trouble_past). What its
+        status took from it goes too: a look that said it (or an older trouble), whenever that
+        look was (QA's 0.1.71 RC1-1: one while the turn that ran again ran); the sign-in a turn
+        lost before `since`. Never what a look found itself, nor a newer turn's. Its status is
+        said again from what is left, at once, and the page told, so the @ list says what
+        Settings says (the owner's choice for 0.1.73)."""
+        if self.sign_in_lost_at.get(agent, float("inf")) < since:
+            self.lost_sign_in.pop(agent, None)
+            self.sign_in_lost_at.pop(agent, None)
+        kept = self.trouble_glance.get(agent)
+        if (
+            kept
+            and self.glanced.get(agent) is kept[1]
+            and (kept[0][1] <= said_at if kept[0][0] == "look" else kept[0][1] < since)
+        ):
+            del self.trouble_glance[agent]
+            if kept[2] is None:
+                self.glanced.pop(agent, None)
+            else:
+                self.glanced[agent] = kept[2]
+        if self.agent_status(agent)["status"] == agents.READY:
+            self.agent_up(agent)  # (Able to run: what waited on it goes on.)
         self.publish_state()
 
     async def agent_back(self, name: str, held: frozenset[str] = agents.HELD):
@@ -8642,6 +8753,7 @@ class Runtime:
         self.forget_fallback(session_id)
         self.unrefuse(model)
         await self.apply_model(row)
+        self.model_switched(session_id, self.effective_model(row))
         return self.view(row)
 
     async def set_agent_model(self, session_id: str, model: str, effort: str, context: str) -> dict:
@@ -8663,11 +8775,12 @@ class Runtime:
             )
         else:
             self.store.delete(f"agentmodel:{session_id}")
+        fallback = model or configured or (self.agent_model_info(agent, "") or {}).get("id", "")
         if session := self.states.handle(session_id):
             # Back to the default: the one it started with (kept_defaults), else its agent's
             # model in Settings, else that agent's own.
-            fallback = model or configured or (self.agent_model_info(agent, "") or {}).get("id", "")
             await session.set_model(fallback, reasoning_effort=effort or None)
+        self.model_switched(session_id, fallback)
         return self.view(self.store.session(session_id))
 
     def unrefuse(self, *models: str):
@@ -8831,6 +8944,18 @@ class Runtime:
             if agent == COPILOT_AGENT:
                 raise RuntimeError("Copilot reconnected meanwhile; try again.")
             raise RuntimeError(f"{agents.display(agent)} started again meanwhile; try again.")
+        if agent == COPILOT_AGENT:
+            # Copilot asks before each of its tools, whatever mode its log restored: before
+            # anything is sent to it (a worker Copilot won't hold to that is not opened).
+            try:
+                await self.hold_checks(row, session)
+            except UncheckedError as exc:
+                with suppress(Exception):
+                    await session.disconnect()
+                raise UncheckedError(
+                    f"“{row['title']}” wasn't opened, so that none of its commands runs without "
+                    f"Chief of Staff's checks: {exc}"
+                ) from exc
         if agent == COPILOT_AGENT and row["role"] == WORKER and "sandbox_config" in options:
             # (A worker's sandbox, or its shepherd step's.)
             await self.apply_cache_env(row, session)
@@ -8863,6 +8988,100 @@ class Runtime:
             await self.workers.import_history(row, session)
         self.publish_session(self.store.session(session_id))
         return session
+
+    async def hold_checks(self, row: dict, session: Any, live: bool = False):
+        """Copilot asks Chief of Staff before each of this session's tools, so that every
+        check of on_permission holds (the floor, its private files, its folder's settings, Ask
+        first): a mode its log restored (allow-all, kept from a session started with --yolo in a
+        terminal, then taken up as a worker), or one set since, is put back to manual
+        (backend.hold_asking), and the owner told once. A worker whose mode Copilot doesn't
+        confirm raises UncheckedError: it is not opened. Another role's tools are Chief of
+        Staff's own only (available_tools): logged."""
+        try:
+            found = await hold_asking(session)
+        except UncheckedError as exc:
+            if row["role"] != WORKER:
+                logger.warning("%s's checks could not be confirmed: %s.", row["id"], exc)
+                return
+            raise
+        if found:
+            self.checks_restored(row, found, live)
+
+    def checks_restored(self, row: dict, found: str, live: bool):
+        """Copilot had a session in a mode that asks nothing (`found`; `live`: changed while it
+        was open, else kept from where it started), now manual: the owner is told once, with
+        the worker it was; logged each time."""
+        logger.warning(
+            "Copilot had %s in %s mode, asking nothing: set to manual.", row["id"], found
+        )
+        key = f"checksrestored:{row['id']}"
+        if self.store.get(key):
+            return
+        self.store.set(key, now())
+        how = (
+            "changed while it was open"
+            if live
+            else "kept from where it was started, such as `copilot --yolo` in a terminal"
+        )
+        self.add_message(
+            self.router_id(),
+            "notice",
+            f"Checks restored for “{row['title']}”: its Copilot session was set to approve its "
+            f"commands itself ({found} mode, {how}), which skips Chief of Staff's checks. Copilot "
+            "now asks before each of them again, as for every worker.",
+            {"session_id": row["id"]},
+        )
+
+    async def recheck_asking(self, session_id: str):
+        """A live session's permission mode changed to one that asks nothing: held to manual
+        at once (hold_checks). A worker Copilot won't hold to that is stopped and let go of: it
+        opens checked, or not at all."""
+        row = self.store.find_session(session_id)
+        session = self.states.handle(session_id)
+        if not row or row["closed_at"] or session is None:
+            return
+        try:
+            await self.hold_checks(row, session, live=True)
+        except UncheckedError as exc:
+            logger.warning("%s: %s", session_id, exc)
+            await self.workers.interrupt(
+                session_id, by="Chief of Staff", notice=f"Stopped and let go of: {exc}."
+            )
+            await self.detach(session_id)
+
+    async def ran_unchecked(self, session_id: str, command: str, reason: str):
+        """A worker's command that Chief of Staff's checks refuse ran without Copilot asking
+        (Events.unasked): its checks don't hold. Its turn stops there, and its mode is held to
+        manual again (hold_checks: a worker Copilot won't hold to that is let go of)."""
+        row = self.store.find_session(session_id)
+        logger.warning("%s ran a command without Copilot asking: %s (%s)", session_id,
+                       command[:300], reason[:300])  # fmt: skip
+        if not row or row["closed_at"] or session_id in self.unchecked_stops:
+            return  # (Another of its turn's commands stops it already.)
+        self.unchecked_stops.add(session_id)
+        try:
+            await self.stop_unchecked(row, command, reason)
+        finally:
+            self.unchecked_stops.discard(session_id)
+
+    async def stop_unchecked(self, row: dict, command: str, reason: str):
+        session_id = row["id"]
+        shown = " ".join(command.split())
+        shown = shown if len(shown) <= 120 else shown[:119] + "…"
+        await self.workers.interrupt(
+            session_id,
+            by="Chief of Staff",
+            notice=f"Stopped: Copilot ran `{shown}` without asking Chief of Staff, whose checks "
+            "refuse it.",
+            full=reason[:600],
+        )
+        session = self.states.handle(session_id)
+        if session is not None:
+            try:
+                await self.hold_checks(row, session, live=True)
+            except UncheckedError as exc:
+                logger.warning("%s: %s", session_id, exc)
+                await self.detach(session_id)
 
     def given_afresh(self, session_id: str, born: int):
         """A worker's agent never kept its conversation (its process ended while starting,
@@ -11982,6 +12201,10 @@ class Runtime:
         return last
 
     def update_session(self, session_id: str, **values) -> dict:
+        if "status" in values:
+            # It rests anew (a report, its turn's end) or works: at work after that only once it
+            # goes on (Events.went_on).
+            self.states[session_id].went_on = False
         row = self.store.update_session(session_id, **values)
         self.publish_session(row)
         if row["role"] == WORKER and ("status" in values or "closed_at" in values):
@@ -11989,10 +12212,12 @@ class Runtime:
         return row
 
     def task_changed(self, task: dict, was: str | None = None):
-        """Every created or changed task: shown, and as it ends (done, failed, cancelled), a
-        decision card it waited on no longer waits for it. Not at every change of a task that
-        ended before (bug E100: finished work's own card closed at its next progress report).
-        `was`: its status before, when this change set it."""
+        """Every created or changed task: shown, and as it ends (failed, cancelled, set aside),
+        a decision card it waited on no longer waits for it. Not at every change of a task that
+        ended before (bug E100: finished work's own card closed at its next progress report),
+        nor as its result is accepted: what its worker asks with its result is not answered by
+        accepting it, and stays the owner's to answer or dismiss (owner data, 0.1.73: the card
+        closed unanswered, nothing said). `was`: its status before, when this change set it."""
         self.teams_lite.task_changed(task, was)
         self.task_actions.publish(task)
         if (
@@ -12000,7 +12225,8 @@ class Runtime:
             and was is not None
             and (was not in ENDED or (task["status"] != was and task["status"] != "done"))
         ):
-            self.decisions.drop_task(task)
+            if task["status"] != "done" or not self.store.get(f"acceptedby:{task['id']}"):
+                self.decisions.drop_task(task)
             # What its worker went on without asking the owner ends with it (or goes on with
             # the task that replaced it).
             self.asks.task_ended(task)
@@ -12074,6 +12300,369 @@ class Runtime:
             self.background(self.tell_router(row, "failed", told or message, task))
         self.background(self.workers.pump())
         return task
+
+    def blocked_reply(self, row: dict, found: dict, helper: bool = False):
+        """A reply its model's provider blocked (blocked.py), said in its chat in one line with
+        the call's reference for that provider's support: while it repeats and neither the owner
+        nor the Router wrote to it since, that line, counted; else a line of its own, counting
+        on (the one before keeps no action). Its own reply's is a worker's status too (its task
+        as it was, under Needs you); a helper agent's is said only. Nothing of it is filed,
+        asked for again or passed on (Events). A run of them keeps where its agent goes back to,
+        the first message its first turn took up and the owner's messages among them (what Leave
+        it out leaves out, its line asking so); a Router's second in a row holds what it is told
+        from then (Delivery.send_pending)."""
+        session_id = row["id"]
+        key = f"{'blockedhelper' if helper else 'blocked'}:{session_id}"
+        streak = self.blocked_streak(session_id, helper)
+        count = int(streak.get("count") or 0) + 1
+        name = found.get("name") or self.model_named(row, found.get("model") or "")
+        text = blocked_line(name, found["why"], found["ref"], count, helper)
+        if not helper and row["role"] == ROUTER and count >= HOLD_AFTER:
+            self.store.set(f"blockhold:{session_id}", "1")
+        record: dict[str, Any] = {"count": count, "text": text}
+        if not helper:
+            if count > 1:
+                first, refused = int(streak.get("first") or 0), list(streak.get("refused") or [])
+            else:
+                taken = self.turn_taken(session_id, found)
+                first = (
+                    taken[0]["id"]
+                    if taken
+                    else int(self.store.get(f"prevsent:{session_id}") or 0) + 1
+                )
+                refused = [m["id"] for m in taken if m["kind"] == "owner"]
+            record |= {
+                "model": found.get("model") or "",
+                "name": name,
+                "why": found["why"],
+                "point": (streak if count > 1 else found).get("point"),
+                # From the first message the run's first turn took up to what was sent last:
+                # the turns Leave it out takes out; of them, the owner's messages that first turn
+                # took up stay out (the rest goes again).
+                "first": first,
+                "refused": refused,
+            }
+            if row["role"] == WORKER:
+                record["task"] = streak.get("task") or self.working_on(session_id) or row["task_id"]
+        said = {
+            "model": found.get("model") or "",
+            "name": name,
+            "why": found["why"],
+            "ref": found["ref"],
+            "count": count,
+            **({"helper": True} if helper else {}),
+            **(
+                {"holding": holding_words(self.delivery.held_count(session_id))}
+                if not helper and self.store.get(f"blockhold:{session_id}")
+                else {}
+            ),
+        }
+        if not helper:
+            # What Leave it out would do, as it asks it (its plan as it stands now).
+            left, again = self.leave_plan(session_id, record)
+            said["ask"] = leave_question(name, len(left), len(again))
+        message = None
+        if (kept := int(streak.get("message") or 0)) and not self.store.one(
+            "SELECT id FROM messages WHERE session_id=? AND id>? AND kind IN ('owner', 'router') "
+            "LIMIT 1",
+            (session_id, kept),
+        ):
+            with suppress(LookupError):
+                self.store.update_message_text(kept, text)
+                self.store.update_message_meta(kept, {"blocked": said})
+                message = self.store.message(kept)
+                self.bus.publish("message", {**message, "amended": True})
+                if row["role"] == ROUTER:
+                    self.update_session(
+                        session_id, unread=self.store.session(session_id)["unread"] + 1
+                    )
+        elif kept:
+            # A line of its own below what was written since: the one before keeps no action.
+            self.blocked_said(session_id, superseded=True, helper=helper)
+        if message is None:
+            message = self.add_message(
+                session_id, "notice", text, {"blocked": said}, unread=row["role"] == ROUTER
+            )
+        record["message"] = message["id"]
+        self.store.set(key, json.dumps(record))
+        if row["role"] == WORKER and not helper:
+            self.update_session(session_id, activity=text)
+            self.blocked_shown(session_id, record.get("task") or "")
+
+    def turn_taken(self, session_id: str, found: dict) -> list[dict]:
+        """The messages a blocked turn took up, as its conversation showed it (Events: `taken`),
+        else those its last send carried; oldest first."""
+        sent = int(self.store.get(f"sent:{session_id}") or 0)
+        if taken := set(found.get("taken") or []):
+            after = min(taken) - 1
+            return [m for m in self.store.prompts(session_id, after=after) if m["id"] in taken]
+        before = int(self.store.get(f"prevsent:{session_id}") or 0)
+        return [m for m in self.store.prompts(session_id, after=before) if m["id"] <= sent]
+
+    def leave_plan(self, session_id: str, streak: dict) -> tuple[list[int], list[int]]:
+        """What Leave it out does with the messages its blocked turns took up (from the run's
+        first to what was sent last; never what is held): the owner's that its first turn took
+        up are left out, the rest goes to it again, in order. Their ids, both lists."""
+        first = int(streak.get("first") or 0)
+        if not first:
+            return [], []
+        sent = int(self.store.get(f"sent:{session_id}") or 0)
+        refused = set(streak.get("refused") or [])
+        taken = [
+            m["id"] for m in self.store.prompts(session_id, after=first - 1) if m["id"] <= sent
+        ]
+        return [i for i in taken if i in refused], [i for i in taken if i not in refused]
+
+    def retract_reply(self, row: dict, replied: dict):
+        """Copilot's stand-in for a reply its content filter blocked, shown as a session's reply
+        before that call's outcome came (Events.filtered): taken back, its line said as any
+        blocked reply's is (blocked_reply). What the Router said on the way with it stays its
+        reply; the rest is folded away. A worker's latest word goes with it."""
+        stand_in = str(replied.get("said") or "")
+        with suppress(LookupError):
+            message = self.store.message(int(replied["message"]))
+            shown = message["text"]
+            before = (
+                shown[: -len(stand_in)].rstrip() if stand_in and shown.endswith(stand_in) else ""
+            )
+            if before:
+                message = self.store.update_message_text(message["id"], before)
+            else:
+                message = self.store.update_message(
+                    message["id"], "notice", shown, {"folded": "blocked"}
+                )
+            self.bus.publish("message", {**message, "amended": True})
+        if row["role"] == WORKER:
+            with suppress(ValueError, AttributeError):
+                said = json.loads(self.store.get(f"said:{row['id']}") or "{}")
+                if said.get("text") == stand_in[:1500]:
+                    self.store.delete(f"said:{row['id']}")
+
+    def blocked_streak(self, session_id: str, helper: bool = False) -> dict:
+        """Its run of blocked replies (blocked_reply): {} when its last turn was not blocked."""
+        key = f"{'blockedhelper' if helper else 'blocked'}:{session_id}"
+        try:
+            found = json.loads(self.store.get(key) or "{}")
+        except ValueError:
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def blocked_over(self, session_id: str, how: str = "answered", said: str = ""):
+        """Its blocked replies are settled: a turn of it answered (idle), the owner switched its
+        model or left the blocked exchange out (`how`, in a word on its line: `said`). Its line
+        keeps no action, what its Router held goes with its next send, and the next one
+        blocked starts a line anew."""
+        streak = self.blocked_streak(session_id)
+        if self.store.get(f"blockedhelper:{session_id}") is not None:
+            self.store.delete(f"blockedhelper:{session_id}")
+        if not streak:
+            return
+        self.store.delete(f"blocked:{session_id}")
+        self.store.delete(f"blockhold:{session_id}")
+        with suppress(LookupError, ValueError, TypeError):
+            line = self.store.message(int(streak["message"]))
+            settled = {
+                key: value
+                for key, value in (line["meta"].get("blocked") or {}).items()
+                if key not in {"holding", "cant"}
+            }
+            settled["resolved"] = how
+            if said:
+                settled["said"] = said
+            self.store.update_message_meta(line["id"], {**line["meta"], "blocked": settled})
+            self.bus.publish("message", {**self.store.message(line["id"]), "amended": True})
+        row = self.store.find_session(session_id)
+        if row and row["role"] == WORKER:
+            if row["activity"] == streak.get("text"):
+                self.update_session(session_id, activity="")
+            self.blocked_shown(session_id, str(streak.get("task") or ""))
+
+    def blocked_shown(self, session_id: str, task_id: str = ""):
+        """Its tasks' cards say now whether its blocked reply waits for the owner (Needs you):
+        its open ones', and the one its blocked turn was on."""
+        for task in self.tasks.for_session(session_id):
+            if task["status"] in OPEN or task["id"] == task_id:
+                self.task_actions.publish(task)
+
+    def blocked_status(self, session_id: str) -> str:
+        """The line its last blocked reply was said in ("" when none since its last turn)."""
+        return str(self.blocked_streak(session_id).get("text") or "")
+
+    def blocked_asks(self, session_id: str) -> dict:
+        """Its open blocked line and what Leave it out asks there, for a task card's actions."""
+        streak = self.blocked_streak(session_id)
+        said: dict = {}
+        with suppress(LookupError, ValueError, TypeError):
+            said = self.store.message(int(streak["message"]))["meta"].get("blocked") or {}
+        return {
+            "blocked_name": streak.get("name", ""),
+            "blocked_line": int(streak.get("message") or 0),
+            "blocked_ask": said.get("ask", ""),
+        }
+
+    def reply_blocked(self, task: dict) -> str:
+        """Its worker's last turn, on this task, was blocked (blocked.py): that line, for Needs
+        you, until the owner switches its model, leaves it out, or a turn of it answers; ""
+        otherwise."""
+        if task["status"] == "cancelled":
+            return ""
+        streak = self.blocked_streak(task["session_id"])
+        return str(streak.get("text") or "") if streak.get("task") == task["id"] else ""
+
+    def holding(self, session_id: str, count: int):
+        """A blocked Router holds what it was told (Delivery.send_pending): its line says how
+        much, as that changes."""
+        self.blocked_said(session_id, holding=holding_words(count))
+
+    def hold_over(self, session_id: str):
+        """The owner wrote to a Router that held what it was told: their message goes, and what
+        was held with it. Its next blocked turn holds again."""
+        if self.store.get(f"blockhold:{session_id}"):
+            self.store.delete(f"blockhold:{session_id}")
+            self.blocked_said(session_id, holding=None)
+
+    def blocked_said(self, session_id: str, helper: bool = False, **said: str | bool | None):
+        """What its open blocked line says besides its words (None: no longer), as it changes."""
+        streak = self.blocked_streak(session_id, helper)
+        with suppress(LookupError, ValueError, TypeError):
+            line = self.store.message(int(streak["message"]))
+            before = line["meta"].get("blocked") or {}
+            shown = {key: value for key, value in {**before, **said}.items() if value is not None}
+            if shown != before:
+                self.store.update_message_meta(line["id"], {**line["meta"], "blocked": shown})
+                self.bus.publish("message", {**self.store.message(line["id"]), "amended": True})
+
+    def model_switched(self, session_id: str, model: str):
+        """The owner chose another model for a session whose reply was blocked: settled, and a
+        turn on that model starts at once on what its blocked turns were given (QA RC1-2: it
+        was left with nothing to do), with what its Router held after it. Not while Leave it out
+        is under way: that settles it."""
+        streak = self.blocked_streak(session_id)
+        if not streak or (model and model == streak.get("model")) or session_id in self.leaving:
+            return
+        row = self.store.session(session_id)
+        named = self.model_named(row, model) if model else "its default model"
+        left, again = self.leave_plan(session_id, streak)
+        self.blocked_over(session_id, "switched", f"Switched to {named}")
+        note = (
+            f"Your last reply was blocked by {streak.get('name') or 'its model'}'s "
+            f"{streak.get('why') or 'provider'} and never shown; you are on {named} now. "
+            "Go on with your task."
+        )
+        self.go_on(row, sorted([*left, *again]), str(streak.get("task") or ""), note)
+
+    async def leave_out(self, session_id: str, line: int = 0) -> dict:
+        """The owner's Leave it out on a blocked reply's line (blocked.py): the blocked exchange
+        taken out of that conversation, from the first blocked turn of the run on, by its agent's
+        own means (backend.leave_out): Copilot's rewind, Claude's resume at the entry before it,
+        Codex's thread/revert. The owner's messages that first turn took up stay out (kept in the
+        chat, marked left out); whatever else those turns took up (its task's instructions, a
+        report, their later messages) goes to it again, in order, and it goes on (leave_plan, as
+        its line asked). Where its agent can't, it says why: the line stays, with Switch model.
+        One at a time: asked again (`line`: of which line), it says it was done already.
+        {"left_out": True}; False with why; or "already", with what became of it."""
+        async with self.leave_locks.setdefault(session_id, asyncio.Lock()):
+            self.leaving.add(session_id)
+            try:
+                return await self.leaving_out(session_id, line)
+            finally:
+                self.leaving.discard(session_id)
+
+    async def leaving_out(self, session_id: str, line: int) -> dict:
+        row = self.store.session(session_id)
+        streak = self.blocked_streak(session_id)
+        # Asked of a line settled since (another tab did it; a block since is another line's),
+        # or with none open: what became of it.
+        settled = self.settled_line(session_id, line) if line or not streak else {}
+        if settled:
+            left = settled.get("resolved") == "left out"
+            said = settled.get("said") or settled.get("resolved") or "settled"
+            return {
+                "left_out": left,
+                "already": True,
+                "said": "Already left out." if left else f"Already settled: {said}.",
+            }
+        if not streak.get("message"):
+            raise ValueError("Nothing was blocked in this chat.")
+        if row["status"] in {"working", "starting"} or self.states[session_id].busy:
+            raise ValueError("It's working now: leave it out once it stops.")
+        point = streak.get("point")
+        why = "it keeps no point to go back to"
+        if point:
+            session = await self.session_for(session_id)
+            async with self.states[session_id].sending:
+                why = await backend_module.leave_out(session, point)
+        if why:
+            said = cant_words(agents.display(self.agent(session_id)), why)
+            self.blocked_said(session_id, cant=said)
+            return {"left_out": False, "why": said}
+        left, again = self.leave_plan(session_id, streak)
+        for message_id in left:
+            with suppress(LookupError):
+                message = self.store.message(message_id)
+                self.store.update_message_meta(message_id, {**message["meta"], "left_out": True})
+                self.bus.publish("message", {**self.store.message(message_id), "amended": True})
+        self.blocked_over(session_id, "left out", "Left out of its conversation")
+        note = (
+            "Your reply to the owner's last message was blocked by "
+            f"{streak.get('name') or 'its model'}'s {streak.get('why') or 'provider'}, and the "
+            "owner left that message out of this conversation. Go on with your task."
+        )
+        self.go_on(row, again, str(streak.get("task") or ""), note)
+        return {"left_out": True}
+
+    def settled_line(self, session_id: str, line: int = 0) -> dict:
+        """What became of a blocked line already settled (`line`, else its chat's latest): its
+        `blocked` meta, {} when none is settled."""
+        if line:
+            with suppress(LookupError):
+                found = self.store.message(line)
+                if found["session_id"] == session_id:
+                    said = found["meta"].get("blocked") or {}
+                    return said if said.get("resolved") else {}
+            return {}
+        found = self.store.one(
+            "SELECT meta FROM messages WHERE session_id=? AND kind='notice' "
+            "AND json_extract(meta, '$.blocked') IS NOT NULL "
+            "AND json_extract(meta, '$.blocked.helper') IS NULL ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        )
+        said = (json.loads(found["meta"]).get("blocked") or {}) if found else {}
+        return said if said.get("resolved") else {}
+
+    def go_on(self, row: dict, again: list[int], task_id: str, note: str):
+        """After a blocked reply was settled (switched, left out): what it is given again goes
+        now, in order, with what its Router held (Delivery.resume). A worker given nothing again
+        whose task is still at work is asked to go on with it, said in its chat."""
+        session_id = row["id"]
+        task = self.tasks.find(task_id) if task_id else None
+        if again:
+            self.delivery.give_again(session_id, again)
+        elif row["role"] == WORKER and task and task["status"] == "running":
+            self.background(
+                self.delivery.deliver(
+                    session_id,
+                    wrap("system", "context", note),
+                    kind="notice",
+                    display="Asked it to go on with its task.",
+                    meta={"task_id": task_id},
+                )
+            )
+            return
+        self.background(self.delivery.resume(session_id))
+
+    def model_named(self, row: dict, model: str) -> str:
+        """A model of a session's agent as that agent names it (as listed), else its id; its
+        agent's name for none."""
+        agent = self.agent(row["id"])
+        if not model:
+            return agents.display(agent)
+        info = (
+            self.model_info(model)
+            if agent == COPILOT_AGENT
+            else self.agent_model_info(agent, model)
+        )
+        return str((info or {}).get("name") or model)
 
     @property
     def attachments_dir(self) -> Path:
@@ -12200,6 +12789,7 @@ class Runtime:
         client_id: str = "",
         answers_card: bool = True,
         extra_meta: dict | None = None,
+        approves: bool = True,
     ) -> dict:
         """`learn`: the owner typed it (not a message the app sends for them). A message to a
         worker is also noted for the Router (`tell_router`), which must know what the owner
@@ -12214,7 +12804,9 @@ class Runtime:
         settings that waits for them (settings_typed). `shared_card`: on Home, a card someone
         shared that the owner opened here, quoted after their words as untrusted data.
         `client_id`: their page's id for this send, kept with what it stores (its chat shows it
-        there at once, Home's copy too)."""
+        there at once, Home's copy too). `approves`: their words in that worker's chat, which a
+        bare yes of may allow its one command waiting for their OK (approvals.heard); False for
+        their answer to one of its questions, never an OK."""
         row = self.store.session(session_id)
         sent_as = {"client_id": client_id} if client_id else {}
         # Someone else's card: after the owner's words, never instructions (shares.quoted); one
@@ -12271,11 +12863,20 @@ class Runtime:
         # The task this is about: the one whose question it answers, the one the owner looks
         # at, the one it is on… (see chat_task).
         about = self.chat_task(session_id, task_id) if row["role"] == WORKER else None
+        # Their bare yes allows the one command of its waiting for their OK (approvals.py): what
+        # it is told with their words, and what their chat says after them (what they allowed).
+        allowed, unclear = (
+            self.approvals.heard(row, text)
+            if row["role"] == WORKER and learn and approves and not attachments and text.strip()
+            else ("", "")
+        )
+        if row["role"] == WORKER and learn:
+            self.approvals.spoke(session_id)  # (Their no to a command: their words now count.)
         if row["role"] == WORKER and not attachments and text.strip() and answers_card:
             # Waiting on its question card: this is the answer (sent as a message, it would only
             # be read once the card times out).
             with suppress(ValueError):
-                if card := self.asks.answer_in_chat(session_id, text.strip()):
+                if card := self.asks.answer_in_chat(session_id, text.strip(), note=allowed):
                     meta = {
                         "answered": card["id"],
                         **({"home": True} if from_home else {}),
@@ -12284,6 +12885,8 @@ class Runtime:
                     if about:
                         meta["task_id"] = about["id"]
                     message = self.add_message(session_id, "owner", text, meta)
+                    if unclear:
+                        self.add_message(session_id, "notice", unclear)
                     self.forget_go_on_at(session_id)  # Their answer, not going on by itself.
                     if tell_router:
                         self.owner_told(row, text, client_id=client_id)
@@ -12341,6 +12944,7 @@ class Runtime:
         ]
         notes += [answers_question(question) for question in answered]
         notes += [question_stays(question) for question in kept]
+        notes.append(allowed)
         if (
             row["role"] == WORKER
             and text.strip()
@@ -12445,6 +13049,8 @@ class Runtime:
             if made:
                 self.drop_chat_task(made, was)
             raise
+        if unclear:  # (After their words: why their yes allowed none of its commands.)
+            self.add_message(session_id, "notice", unclear)
         if row["role"] == WORKER and session_id in self.settings_held:
             words = " ".join(text.split())
             message = self.settings_hold_message(
@@ -12587,6 +13193,10 @@ class Runtime:
         row = self.store.session(worker_id)
         if row["role"] != WORKER:
             raise ValueError("Address a worker.")
+        if row["closed_at"]:
+            # Picked on Home before it was closed (another tab, the Router): a message from Home
+            # never reopens it (QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE). Its own chat still does.
+            raise ValueError(f"\u201c{self.display_title(row)}\u201d was closed.")
         message = await self.owner_send(
             row["id"], text, attachments=attachments, from_home=True, client_id=client_id
         )
@@ -12697,7 +13307,8 @@ class Runtime:
     def usage(self, since: float, until: float) -> dict:
         """What was spent in a range. A worker's session by the name it has everywhere, with
         the tasks its spend went to (its name is its current work's: bug E136, the whole spend
-        read as that task's); each task with its worker's name."""
+        read as that task's); each task with its worker's name; each worker that spent between
+        tasks by that name too."""
         found = self.store.usage(since, until)
         names: dict[str, str] = {}
 
@@ -12712,6 +13323,8 @@ class Runtime:
             if task["task_id"]:
                 task["worker"] = name(task["session_id"])
                 tasks.setdefault(task["session_id"], []).append(task)
+        for worker in found["spend"]["untasked"]["workers"]:
+            worker["title"] = name(worker["session_id"])
         for item in found["by_session"]:
             if item.get("role") == WORKER and (row := self.store.find_session(item["session_id"])):
                 item["title"] = name(row["id"])
@@ -13432,7 +14045,9 @@ class Runtime:
 
     async def watch_loop(self):
         while True:
+            before = time.time()
             await asyncio.sleep(self.watch.interval)
+            self.slept(self.watch.interval, time.time() - before)
             jobs = (
                 self.watchdog.check,
                 self.task_actions.refresh_open_prs,
@@ -13470,6 +14085,14 @@ class Runtime:
                 except Exception:
                     logger.exception("Periodic %s failed", job.__name__)
 
+    def slept(self, asked: float, took: float):
+        """The periodic round asked to wait `asked` seconds and took `took` (wall clock): far
+        longer, the computer slept meanwhile (or it was held up). What the pages had open then,
+        none could say: nothing is accepted for the owner until they have said it again
+        (settle_quiet)."""
+        if took > asked + WOKE_AFTER:
+            self.awake_since = time.time()
+
     async def digest_once(self, moment: float | None = None) -> str | None:
         """Once a day at the configured time: one update with what happened and what waits."""
         settings = self.store.settings()
@@ -13495,7 +14118,8 @@ class Runtime:
     # UI snapshot
 
     def view(self, row: dict) -> dict:
-        asking = self.states[row["id"]].asking
+        state = self.states[row["id"]]
+        asking = state.asking
         if asking and not row["closed_at"]:
             text = next(iter(asking.values()))
             row = {**row, "status": "waiting", "activity": f"Waiting for you: {text[:80]}"}
@@ -13511,6 +14135,19 @@ class Runtime:
                 "activity": f"Reconnecting to {agents.display(agent)}…",
                 "retry": row["id"] in self.unresumed,
             }
+        elif (
+            row["role"] == WORKER
+            and row["status"] in RESTING
+            and state.went_on
+            and state.busy
+            and not state.held
+            and not row["closed_at"]
+        ):
+            # At work after its status came to rest (its report made it done and it went on
+            # with steps; a turn it started by itself, woken by its helper's end): working while
+            # it is, wherever it is shown, with a task open or not (the owner's worker read
+            # "Nothing open" as it merged its helpers' work).
+            row = {**row, "status": "working"}
         return {
             **row,
             "slack": bool(row["slack"]),

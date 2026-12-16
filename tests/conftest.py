@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import codex_schema
+import fake_gh
 import pytest
 from agent_paths import without_agents
 from copilot.tools import ToolInvocation
@@ -285,12 +286,46 @@ class FakeSession:
             return {"textResultForLlm": text, "resultType": "success",
                     "toolTelemetry": {"properties": {"sandboxApplied": "true"}}}  # fmt: skip
 
+        # Its conversation rewound (session.history.rewind): from which user.message, how; and
+        # what Copilot answers (an outcome as HistoryRewindOutcome says it, or an exception).
+        self.rewinds: list[tuple[str, str]] = []
+        self.rewind_outcome: str | Exception = "success"
+
+        async def rewind(request, **_options):
+            await asyncio.sleep(0)
+            self.rewinds.append((request.event_id, request.mode.value))
+            if isinstance(self.rewind_outcome, Exception):
+                raise self.rewind_outcome
+            done = self.rewind_outcome == "success"
+            return SimpleNamespace(
+                outcome=SimpleNamespace(value=self.rewind_outcome),
+                events_removed=7 if done else None,
+                error=None if done else "the boundary is gone",
+            )
+
+        # Copilot's permission mode (session.permissions): kept across resumes, as Copilot
+        # restores it from the session's log (FakeClient.resume_session).
+        self.permission_mode = "manual"
+
+        async def get_mode(**_options):
+            return SimpleNamespace(mode=SimpleNamespace(value=self.permission_mode))
+
+        async def set_mode(request, **_options):
+            before = self.permission_mode
+            self.permission_mode = getattr(request.mode, "value", request.mode)
+            self.emit(
+                "session.permissions_changed", previous_mode=before, mode=self.permission_mode
+            )
+            return SimpleNamespace(success=True, mode=SimpleNamespace(value=self.permission_mode))
+
         self.rpc = SimpleNamespace(
             options=SimpleNamespace(update=update_options),
             mcp=SimpleNamespace(oauth=SimpleNamespace(login=login)),
             tasks=SimpleNamespace(list=listed, cancel=cancel),
             queue=SimpleNamespace(pending_items=pending_items, remove_at=remove_at),
             tools=SimpleNamespace(execute=execute),
+            history=SimpleNamespace(rewind=rewind),
+            permissions=SimpleNamespace(get_mode=get_mode, set_mode=set_mode),
         )
 
     async def set_model(self, model, **tuning):
@@ -421,6 +456,7 @@ class FakeClient:
         session = FakeSession(session_id, options)
         session.sent = self.sessions[session_id].sent
         session.raw_sent = self.sessions[session_id].raw_sent
+        session.permission_mode = self.sessions[session_id].permission_mode
         self.sessions[session_id] = session
         self.resumed.append(session_id)
         return session
@@ -432,6 +468,7 @@ class FakeClient:
         source = self.sessions[session_id]
         forked = FakeSession(str(uuid4()), {})
         forked.sent, forked.raw_sent = list(source.sent), list(source.raw_sent)
+        forked.permission_mode = source.permission_mode  # (Its log's, copied.)
         if session_id in self.logs:  # Its log, copied with the events' own ids and times.
             self.logs[forked.session_id] = list(self.logs[session_id])
         self.sessions[forked.session_id] = forked
@@ -557,6 +594,13 @@ def asked_in_place(runtime: Runtime, words: str = "Do it directly in my folder, 
     """The owner's words to the Router in its turn, asking for the work in their own folder: what
     lets spawn_worker(in_place) start a worker there (Tools.in_place_allowed)."""
     runtime.add_message(runtime.router_id(), "owner", words)
+
+
+# What a worker's subagent (a helper it started) is told when it reports: the worker reports.
+HELPER_REFUSED = (
+    "You're a helper inside a worker: give your result to the worker that started you; only it "
+    "reports to Chief of Staff."
+)
 
 
 # The owner's messages given to a worker by their refs ({owner:<ref>}), as its prompt frames
@@ -837,14 +881,52 @@ CODEX_COMMAND = shutil.which("codex") or "codex"
 
 
 @pytest.fixture(scope="session")
-def path_without_claude(tmp_path_factory) -> str:
-    """The PATH, each of its folders that has a `claude` or a `codex` mirrored without them."""
+def path_without_claude(tmp_path_factory, gh_stand_in) -> str:
+    """The PATH (the tests' gh first: gh_stand_in), each of its folders that has a `claude` or a
+    `codex` mirrored without them."""
     return without_agents(os.environ.get("PATH", ""), tmp_path_factory.mktemp("path"))
 
 
 @pytest.fixture(autouse=True)
 def owners_claude_hidden(monkeypatch, path_without_claude):
     monkeypatch.setenv("PATH", path_without_claude)
+
+
+# What chooses a GitHub sign-in for gh, an account's token or a folder of gh's settings: none of
+# the owner's is left for a gh a test finds some other way.
+GH_SIGN_IN = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+              "GH_CONFIG_DIR")  # fmt: skip
+
+
+@pytest.fixture(scope="session", autouse=True)
+def gh_stand_in(tmp_path_factory):
+    """The owner's own gh, signed in to their GitHub on their computer, never runs in a test
+    (0.1.72 QA R4-3: a full run ran it about 100 times, setting up apps with GitHub's real
+    source). For the whole run, between tests too and for what one left running, the tests' gh
+    is first on the PATH (tests/fake_gh.py, strict: as gh with no account signed in), and no
+    sign-in is in the environment. Its folder, and where it notes its runs."""
+    folder = tmp_path_factory.mktemp("gh")
+    log = folder / "runs.jsonl"
+    stand_in = fake_gh.install(folder / "bin", log, strict=True)
+    kept = {name: os.environ.pop(name) for name in GH_SIGN_IN if name in os.environ}
+    path = os.environ["PATH"]
+    os.environ["PATH"] = f"{stand_in}{os.pathsep}{path}"
+    yield stand_in, log
+    os.environ["PATH"] = path
+    os.environ.update(kept)
+
+
+@pytest.fixture(autouse=True)
+def owners_gh_never_run(gh_stand_in):
+    """A test that ran a gh command its stand-in refused (anything but whether an account is
+    signed in, and its token) fails: one that reads GitHub brings its own (the harness's
+    gh_replies, GitHubSource(gh_command=…), or a gh of its own first on the PATH)."""
+    _, log = gh_stand_in
+    start = log.stat().st_size if log.exists() else 0
+    yield
+    if refused := [run for run in fake_gh.runs(log, start) if run["how"] == "refused"]:
+        said = "; ".join(f"gh {shlex.join(run['words'])}" for run in refused)
+        pytest.fail(f"gh run in a test, refused by its stand-in (fake_gh): {said}", pytrace=False)
 
 
 # Where installers and version managers put agents (agentsetup.known_dirs: Homebrew's, nvm's,

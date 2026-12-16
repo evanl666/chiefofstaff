@@ -34,6 +34,7 @@ from typing import Any, ClassVar
 from uuid import uuid4
 
 from copilot.generated.rpc import PermissionDecisionReject
+from copilot.generated.session_events import PermissionMode
 from copilot.tools import ToolInvocation
 
 from .backend import SESSION_ID, Capabilities
@@ -96,7 +97,8 @@ class Background:
 @dataclass
 class Child:
     """A child agent of the session (a subagent, a child thread) taking these steps: its events
-    are its parent call's, and its calls to Chief of Staff's tools are its session's."""
+    are its parent call's, and its calls to Chief of Staff's tools are its session's, marked as
+    the child's (agent_id)."""
 
     steps: list[Any] = field(default_factory=list)
 
@@ -119,6 +121,21 @@ def event(kind: str, /, **data: Any) -> SimpleNamespace:
     return SimpleNamespace(type=SimpleNamespace(value=kind), data=SimpleNamespace(**data))
 
 
+def logged_mode(log: list[dict]) -> str:
+    """The permission mode a session's log leaves it in, as Copilot restores it at a resume: its
+    last session.permissions_changed (Copilot 1.0.112 wrote allowAllPermissions, later ones a
+    mode), else manual."""
+    mode = "manual"
+    for entry in log:
+        if entry.get("type") == "session.permissions_changed":
+            data = entry.get("data") or {}
+            if "mode" in data:
+                mode = str(data["mode"])
+            elif "allowAllPermissions" in data:
+                mode = "allow-all" if data["allowAllPermissions"] else "manual"
+    return mode
+
+
 class ScriptedSession:
     def __init__(self, backend: ScriptedBackend, session_id: str, options: dict):
         self.backend = backend
@@ -133,6 +150,25 @@ class ScriptedSession:
         self.turn: asyncio.Task | None = None
         self.closed = False
         self.calls = itertools.count(1)
+        # The child agent whose steps it takes now (AgentLikeSession.child): its own id.
+        self.child_agent = ""
+        # Copilot's permission mode, as it restores it at each resume (backend.modes): not
+        # manual, it approves each step itself and asks on_permission_request nothing.
+        self.permission_mode = backend.modes.get(session_id, "manual")
+        self.rpc = SimpleNamespace(
+            permissions=SimpleNamespace(get_mode=self.get_mode, set_mode=self.set_mode)
+        )
+
+    async def get_mode(self, **_options: Any) -> Any:
+        return SimpleNamespace(mode=PermissionMode(self.permission_mode))
+
+    async def set_mode(self, request: Any, **_options: Any) -> Any:
+        """As Copilot's: kept in the session's log (a resume restores it), and said."""
+        before = self.permission_mode
+        self.permission_mode = str(getattr(request.mode, "value", request.mode))
+        self.backend.modes[self.session_id] = self.permission_mode
+        self.emit("session.permissions_changed", previous_mode=before, mode=self.permission_mode)
+        return SimpleNamespace(success=True, mode=PermissionMode(self.permission_mode))
 
     @property
     def system_prompt(self) -> str:
@@ -269,8 +305,8 @@ class ScriptedSession:
             return await ask(request, {"sessionId": self.session_id})
         raise TypeError(f"Unknown step {step!r}")
 
-    def start_tool(self, name: str, arguments: dict, note: str = "") -> str:
-        call_id = f"call_{next(self.calls)}"
+    def start_tool(self, name: str, arguments: dict, note: str = "", call_id: str = "") -> str:
+        call_id = call_id or f"call_{next(self.calls)}"
         self.usage(name)
         request = SimpleNamespace(tool_call_id=call_id, name=name, arguments=arguments)
         self.emit("assistant.message", content=note, tool_requests=[request])
@@ -294,6 +330,9 @@ class ScriptedSession:
             tool_call_id=call_id,
             tool_name=step.name,
             arguments=step.arguments,
+            # A child agent's call: its session's, marked as the child's (as Copilot's SDK
+            # marks a sub-agent's).
+            agent_id=self.child_agent or None,
         )
         result = tool.handler(invocation)
         if inspect.isawaitable(result):
@@ -305,8 +344,8 @@ class ScriptedSession:
     async def permitted(self, request: SimpleNamespace) -> str:
         """ "" when allowed, else the reason it was denied."""
         check = self.options.get("on_permission_request")
-        if not check:
-            return ""
+        if not check or self.permission_mode != "manual":
+            return ""  # (Not manual: Copilot approves it itself, as allow-all does.)
         decision = check(request, {"session_id": self.session_id})
         if inspect.isawaitable(decision):
             decision = await decision
@@ -315,12 +354,15 @@ class ScriptedSession:
         return ""
 
     async def shell(self, step: Shell) -> str:
+        # Asked about by its call, as Copilot's permission request names the call it is for.
+        call_id = f"call_{next(self.calls)}"
         request = SimpleNamespace(
-            kind="shell", full_command_text=step.command, possible_urls=[], intention=""
-        )
+            kind="shell", full_command_text=step.command, possible_urls=[], intention="",
+            tool_call_id=call_id,
+        )  # fmt: skip
         if denied := await self.permitted(request):
             return f"Permission denied: {denied}"
-        call_id = self.start_tool("bash", {"command": step.command}, step.note)
+        call_id = self.start_tool("bash", {"command": step.command}, step.note, call_id)
         output, code = step.output, step.exit_code
         if step.run:
             process = await asyncio.create_subprocess_shell(
@@ -364,6 +406,8 @@ class ScriptedBackend:
     ):
         self.brain = brain
         self.histories: dict[str, list[tuple[str, str]]] = {}
+        # Each session's permission mode, kept as Copilot keeps it in its log (ScriptedSession).
+        self.modes: dict[str, str] = {}
         # Sessions in a turn: how much of their history came before it.
         self.settled: dict[str, int] = {}
         self.sessions: dict[str, ScriptedSession] = {}
@@ -438,6 +482,8 @@ class ScriptedBackend:
                 for entry in other.get("log", [])
                 if entry["type"] in said and entry["data"].get("content")
             ]
+            # Started with --yolo in a terminal: Copilot restores allow-all with its log.
+            self.modes.setdefault(session_id, logged_mode(other.get("log", [])))
         if session_id not in self.histories:
             raise RuntimeError("Session not found")
         session = self.session_type(self, session_id, options)
@@ -670,12 +716,12 @@ class AgentLikeSession(ScriptedSession):
 
     async def child(self, step: Child) -> None:
         call_id = self.start_tool("task", {"description": "a child agent"})
-        self.child_of = call_id
+        self.child_of, self.child_agent = call_id, f"agent-{uuid4()}"
         try:
             for inner in step.steps:
                 await self.do(inner)
         finally:
-            self.child_of = ""
+            self.child_of = self.child_agent = ""
         self.end_tool(call_id, "The child agent finished.", True)
 
     async def running_background(self) -> int:

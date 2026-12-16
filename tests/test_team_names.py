@@ -315,6 +315,33 @@ CORPUS = [
         "给 acme-crm 加一个批量导入客户的功能",
         ["解析 Excel 和 CSV", "预览和校验", "导入后发汇总邮件"],
     ),
+    # Live 0.1.73 run (L7, T-1): "Draft README section for", once the goal's words ("cart",
+    # "shop") were gone. Never a name that ends on a word that leads to the next; its object
+    # kept, the phrase after it ("for new users", "in the auth service") let go.
+    (
+        "For the shop repo's new cart feature (it keeps a user's items in a cart until checkout): have one worker draft a short README section about it and another write its CHANGELOG entry. The two should agree on the feature's name and wording, so have them work together.",
+        ["Draft cart README section for shop", "Write shop cart CHANGELOG entry", "Draft short cart FAQ for shop"],
+        "For the shop repo's new cart feature",
+        ["Draft README section", "Write CHANGELOG entry", "Draft short cart FAQ"],
+    ),
+    (
+        "Auth service login: fix the flaky test, then add a retry.",
+        ["Fix flaky login test in the auth service", "Add login retry to auth service"],
+        "Auth service login",
+        ["Fix flaky login test", "Add login retry"],
+    ),
+    (
+        "Cart port to new shop framework: port the code, then check it on staging.",
+        ["Port the cart code to the new shop framework", "Check the cart port on staging"],
+        "Cart port to new shop framework",
+        ["Port the cart code", "Check the cart port"],
+    ),
+    (
+        "Shop onboarding emails: the copy and the sender.",
+        ["Draft onboarding email copy for new shop users", "Build onboarding email sender"],
+        "Shop onboarding emails",
+        ["Draft email copy", "Build email sender"],
+    ),
 ]  # fmt: skip
 
 

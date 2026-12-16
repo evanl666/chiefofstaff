@@ -23,14 +23,18 @@ and seeded random ones, at 20,000 and 200,000 (FULL) are read with CHIEFOFSTAFF_
 most 40,000 characters there) and what a worker writes (WORDS: a report holds 30,000), in every
 run for the shapes of their rules, at full size for every shape."""
 
+import fnmatch
 import gc
 import json
 import math
 import os
 import random
+import re
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -51,6 +55,7 @@ from test_slack_threads import OWNER, SELF_DM, make_world
 from test_web import ORIGIN, TOKEN, sign_in
 
 from chiefofstaff import (
+    approvals,
     asks,
     catalog,
     connector,
@@ -85,7 +90,8 @@ from chiefofstaff.web import create_app
 class Tier(NamedTuple):
     """Each shape at two sizes ten times apart, and the CPU seconds at the larger below which
     growth is not read (timer and scheduler noise, and nothing that fast hurts) and that none
-    may pass on any machine: of a scan, of a step of a message's life."""
+    may pass on any machine: of a scan, of a step of a message's life (Slack's reads and a
+    worker's words: in the step's fastest round, grows_with_the_text)."""
 
     small: int
     size: int
@@ -205,6 +211,8 @@ SHAPES = {
     ),
     "spaces, then a word": lambda n: " " * (n - 1) + "x",
     "blank lines, then a word": lambda n: "\n" * (n - 1) + "x",
+    # And a message of what a yes's end may hold, then a word (0.1.73: a bare yes read whole).
+    "end marks, then a word": lambda n: repeated(". ! ~ \u2026 \u3002 \uff01 \uff5e ", n - 1) + "x",
     "open brackets": lambda n: "(" * n,
     "open square brackets": lambda n: "[" * n,
 }
@@ -308,7 +316,7 @@ KNOWN = [
     "random: in place, one clause", "open labelled mentions", "Slack's attribution, open labels",
     "a reactions line of one word", "a reactions line of marks",
     "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
-    "tabs", "a.a.a.",
+    "tabs", "a.a.a.", "end marks, then a word",
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [
@@ -329,8 +337,9 @@ MORNING = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
 # The scans that read the owner's words on their way, one by one: their language, their
 # envelope, a title from them, whether they ask back, ask for work in place or for something
 # risky, name pull requests to act on or a share link alone, quote a message, name a decision's
-# option or a worker, say what they wait for, are an Autopilot command or an acknowledgement, the
-# workers they are related to, a worker's id in them, a team's name, the Router's excerpt, what
+# option or a worker, say what they wait for, are an Autopilot command, an acknowledgement or a
+# bare yes to a command waiting for their OK (0.1.73: the whole message read), the workers they
+# are related to, a worker's id in them, a team's name, the Router's excerpt, what
 # a question or a decision in them is about, and the links and tickets they give. And those of
 # what agents and Slack write (RC2 QA, R2-3; RC3 QA, R3-1): a tool call's markup leaked into its
 # arguments, the Router's refs to the owner's messages, Slack's attribution and lines made to
@@ -361,6 +370,7 @@ SCANS = {
     "what it waits for": workers.waited_for,
     "an Autopilot command": lambda text: grammar.parse(text, MORNING),
     "an acknowledgement": tools.acknowledgement,
+    "a bare yes to a command waiting": approvals.said_yes,
     "related workers": lambda text: catalog.rank(text, DOCS),
     "a worker's id": lambda text: peers.RAW_ID.sub("", text),
     "a team's name": lambda text: team_names.goal_name(text, ["Read the log", "Fix the build"]),
@@ -388,10 +398,12 @@ SCANS = {
     "a reply that may not read like the owner": drafts.not_like_the_owner,
     "a reply without its dashes": drafts.undashed,
     # And its commands and files, as RC5's growth check found them read (a sed script's writes,
-    # where a command goes, what its inline code imports, a pyproject.toml line's table), and the
-    # owner's answer to a code of the messenger's (connector), which may be a Slack message.
+    # where a command goes, what its inline code imports, a pyproject.toml line's table; 0.1.73: a
+    # file it names that keeps credentials), and the owner's answer to a code of the messenger's
+    # (connector), which may be a Slack message.
     "a sed script's writes": policy.SED_WRITES.search,
     "where a command goes": lambda text: provenance.places(text, "/w"),
+    "a file that keeps credentials": policy.credential_files,
     "what inline code imports": lambda text: list(settings_guard.IMPORTED.finditer(text)),
     "an answer to a code": lambda text: connector.answer_part(f"{text} ABCDE", "ABCDE", {"ABCDE"}),
     "the TOML table of a line": lambda text: integrity.section_at(text, [1], integrity.TOML_TABLE),
@@ -711,12 +723,19 @@ def test_each_step_of_a_life_at_the_most_the_owner_may_write(tmp_path, no_real_g
 
 # Slack keeps at most 40,000 characters of a message: Slack's reads of one at a tenth of that
 # and at it. As each scan: ten times the text in at most RATIO times the CPU time past the
-# floor, and no step over a second (RC4 QA: two messages of 39,000 characters whose last line
-# was "Reactions: " and one word held every poll 90-213 s, longer than the poll's minute).
-SLACK = Tier(3_900, 39_000, 0.005, 1.0, 0.05, 1.0)
+# floor; and no step's fastest round over the quick tier's 3 s (RC4 QA: two messages of 39,000
+# characters whose last line was "Reactions: " and one word held every poll 90-213 s, longer
+# than the poll's minute). A second was too tight under coverage: there, CI's runner took
+# 1.18 s for a poll by Slack's MCP server, about 0.47 s on this machine (CI of 93959f50).
+SLACK = Tier(3_900, 39_000, 0.005, 1.0, 0.05, 3.0)
 # A worker's report holds at most 30,000 characters (tools.MAX_RESULT), a reply it drafts for
 # Slack under 39,000: what it writes at a tenth of that and at it.
-WORDS = Tier(3_000, 30_000, 0.005, 1.0, 0.05, 1.0)
+WORDS = Tier(3_000, 30_000, 0.005, 1.0, 0.05, 3.0)
+# A single round of a step this many times over its tier's ceiling fails at once, at the larger
+# size or as ten times its time at the smaller (were it only linear, the larger's): no runner
+# is that much slower (CI's, under coverage, was about 2.5 times this machine), and RC4's holds,
+# a minute and more per poll, would otherwise run past the test's timeout before they are said.
+ONE_ROUND = 3
 # Read in every run: the shapes of Slack's own rules and blocks, and the runs of spaces and
 # lines and the quotes that read a worker's report again from each of their characters.
 SLACK_SHAPES = [
@@ -731,8 +750,9 @@ WORDS_SHAPES = [
 
 
 class Steps:
-    """Each step's CPU seconds (what it set going included); one over the tier's ceiling fails
-    at once, by name and size."""
+    """Each step's CPU seconds (what it set going included). Its fastest round is held to the
+    tier's ceiling (grows_with_the_text); one round ONE_ROUND times over it (at the smaller size,
+    ten times its time) fails at once, by name and size."""
 
     def __init__(self, tier: Tier, size: int):
         self.tier, self.size, self.took = tier, size, {}
@@ -746,7 +766,10 @@ class Steps:
             took = time.process_time() - began
         finally:
             gc.enable()
-        assert took <= self.tier.step_ceiling, (name, self.size, round(took, 3))
+        # (At the smaller size, as the larger's would be at the least: ten times as long.)
+        assert took * self.tier.size / self.size <= ONE_ROUND * self.tier.step_ceiling, (
+            name, self.size, round(took, 3)
+        )  # fmt: skip
         self.took[name] = took
         return result
 
@@ -836,12 +859,13 @@ async def words_life(directory, text: str, tier: Tier) -> dict[str, float]:
 
 async def grows_with_the_text(directory, shape: str, tier: Tier, life) -> None:
     """Each step of `life` at the tier's two sizes of this shape: ten times the text in at most
-    RATIO times the CPU time past its floor, in one of up to three rounds (each step's least at
-    each size so far: one round slowed by what else this machine ran reads as no growth)."""
+    RATIO times the CPU time past its floor, and within the tier's ceiling at each size, in one
+    of up to three rounds (each step's least at each size so far: one round slowed by what else
+    this machine ran reads as no growth, and as no step over the ceiling)."""
     small_text, large_text = SHAPES[shape](tier.small), SHAPES[shape](tier.size)
     small: dict[str, float] = {}
     large: dict[str, float] = {}
-    grew = {}
+    grew = over = {}
     for round_ in range(3):
         for kept, text, size in ((small, small_text, "small"), (large, large_text, "large")):
             took = await life(directory / f"{size}{round_}", text, tier)
@@ -852,8 +876,15 @@ async def grows_with_the_text(directory, shape: str, tier: Tier, life) -> None:
             for name, took in large.items()
             if took > tier.step_floor and took > RATIO * small[name]
         }
-        if not grew:
+        over = {
+            (name, size): round(took, 3)
+            for size, kept in ((tier.small, small), (tier.size, large))
+            for name, took in kept.items()
+            if took > tier.step_ceiling
+        }
+        if not grew and not over:
             return
+    assert not over, (shape, over)
     assert not grew, (shape, grew)
 
 
@@ -888,8 +919,154 @@ async def test_a_workers_words_of_any_shape_grow_with_them(tmp_path, shape):
 
 
 def external():
-    from types import SimpleNamespace
-
     return SimpleNamespace(session_id="ext-9", summary="Read the log", is_remote=False,
                            modified_time=datetime(2026, 12, 1, tzinfo=UTC),
                            context=None)  # fmt: skip
+
+
+# A worker's command line, as the app reads it on its loop at each of its commands (0.1.73 RC3
+# QA): the floor's check for files that keep credentials gave each word with a glob to fnmatch,
+# which compiled a regex of the whole word, about 4 µs a character, and kept it (RC3-1: a line
+# of `*.` held the loop 1.28 s at 200,000 characters, 3.2 s at 450,000); the command's record
+# read it with shlex, which copies a word at each of its characters (RC3-2: one word of 450,000,
+# 1.5 s); the floor looked each of a line's commands up on disk again (thousands of `find`s). A
+# line may hold policy.MOST_LINE characters. Each read grows with the line (RATIO), never passes
+# the tier's ceiling, and takes at most LINE_COST times what plain words as long take (each word
+# read once; a regex made of a word takes a hundred times more).
+LINE_SHAPES = {
+    "plain words": lambda n: "echo " + repeated("ab ", n - 5),
+    "globs, a quote at its end": lambda n: "echo " + repeated("*.", n - 8) + "'b'",
+    "a dot, then globs of a letter": lambda n: "echo ." + repeated("*n", n - 6),
+    "globs of any character": lambda n: "echo " + repeated("*?", n - 5),
+    "globs of a letter": lambda n: "echo " + repeated("*a", n - 5),
+    "open square brackets": lambda n: "echo " + "[" * (n - 5),
+    "a dotfile's stars": lambda n: "cat ~/." + "*" * (n - 12) + "netrc",
+    "a set of ranges": lambda n: "cat ~/.n[" + repeated("a-e", n - 13) + "]trc",
+    "one long word": lambda n: "echo " + "a" * (n - 5),
+    "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
+    "a line of finds": lambda n: repeated("find . -name x; ", n),
+    # (RC3-3's readers: braces written out, the folder `cd` took a line to.)
+    "an open brace, then commas": lambda n: "echo {" + "," * (n - 6),
+    "words of brace groups": lambda n: (
+        "cat " + repeated("{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n} ", n - 4)
+    ),
+    "a cd ever deeper": lambda n: "cd ~; " + repeated("cd a; ", n - 6),
+    # (HC7-1's: the parts of a line that wait for the owner's OK, read for its card.)
+    "words, then what waits for the OK": lambda n: (
+        "echo " + repeated("ab ", n - 37) + "; gh repo delete acme/prod --yes"
+    ),
+    "eight parts, the last waiting for the OK": lambda n: "; ".join(
+        ["echo " + repeated("ab ", n // 8 - 7)] * 7 + ["gh repo delete acme/prod --yes"]
+    ),
+    # (RC4-2's: a wrapper each word, read past one at a time, the words after it copied each time:
+    # the command's record and a read-only checkout's reading, 2.4 s at 200,000.)
+    "a run of prefix words": lambda n: repeated("env ", n - 4) + "true",
+}
+WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
+KEPT = str(Path(__file__).resolve().parent)
+POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]
+
+
+def anew(read):
+    """`read`, each time as of a line never read before, as a worker's next line is: the floor
+    keeps its last readings of a line, and fnmatch and re each regex made (RC3-1: of a word of
+    200,000 characters, 12 MB), so that a read again looked fast."""
+
+    def reading(line: str):
+        for cached in POLICY_CACHES:
+            cached.cache_clear()
+        fnmatch._compile_pattern.cache_clear()
+        re.purge()
+        return read(line)
+
+    return reading
+
+
+LINE_SCANS = {
+    "a file that keeps credentials": anew(policy.credential_files),
+    "the floor": anew(
+        lambda line: policy.floor_denial(
+            WORKER_ROW, SimpleNamespace(kind="shell", full_command_text=line)
+        )
+    ),
+    "the command's kind": receipts.kind,
+    # (A worker given the owner's checkout to read: what its line would write there.)
+    "a read-only checkout's writes": anew(lambda line: policy.checkout_write(line, KEPT, (KEPT,))),
+}
+# Plain words as a read reads them: credential_files reads only a line that may name such a file
+# (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them).
+PLAIN_READ = {
+    "a file that keeps credentials": lambda n: "echo " + repeated("ab ", n - 14) + "hosts.yml"
+}
+LINE_COST = 5
+LINE_200K = Tier(20_000, 200_000, 0.02, 2.0, 0.1, 3.0)
+LINE_450K = Tier(45_000, 450_000, 0.02, 2.0, 0.1, 3.0)
+
+
+def lines_read_in_time(shape: str, tier: Tier):
+    """Each read of a worker's line of this shape, as scans_stay_linear reads the owner's words
+    (its growth past the tier's floor, its ceiling), and past the floor at most LINE_COST times
+    the least of three reads of plain words as long (PLAIN_READ)."""
+    small, large = LINE_SHAPES[shape](tier.small), LINE_SHAPES[shape](tier.size)
+    times = tier.size // tier.small
+    grew, costly = {}, {}
+    for name, scan in LINE_SCANS.items():
+        plain = PLAIN_READ.get(name, LINE_SHAPES["plain words"])(tier.size)
+        once = cpu_time(lambda scan=scan: scan(small))
+        assert once * times <= tier.scan_ceiling, (shape, name, tier.small, round(once, 3))
+        most = least = math.inf
+        for _ in range(5):
+            took = cpu_time(lambda scan=scan: scan(large))
+            assert took <= tier.scan_ceiling, (shape, name, tier.size, round(took, 3))
+            most = min(most, took)
+            if most <= tier.scan_floor:
+                break
+            many = cpu_time(lambda scan=scan: [scan(small) for _ in range(times)])
+            least = min(least, took * times / max(many, 1e-6))
+            if least <= RATIO:
+                break
+        if most > tier.scan_floor and least > RATIO:
+            grew[name] = (round(least, 1), round(most, 4))
+        if most > tier.scan_floor:
+            base = min(cpu_time(lambda scan=scan, plain=plain: scan(plain)) for _ in range(3))
+            if most > LINE_COST * base:
+                costly[name] = (round(most, 4), round(base, 4))
+    assert not grew and not costly, (shape, grew, costly)
+
+
+@pytest.mark.parametrize("shape", LINE_SHAPES)
+def test_a_workers_command_line_is_read_in_time(shape):
+    """Every run: at 5,000 and 50,000 characters (QUICK)."""
+    lines_read_in_time(shape, QUICK)
+
+
+@pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])
+def test_a_workers_command_line_at_200k_and_450k(shape):
+    """At 20,000 and 200,000 characters, then 45,000 and 450,000 (a line may hold 500,000)."""
+    for tier in (LINE_200K, LINE_450K):
+        lines_read_in_time(shape, tier)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    os.environ.get("CHIEFOFSTAFF_TEST_SLOW") != "1",
+    reason="Makes a folder of 20,000: set CHIEFOFSTAFF_TEST_SLOW=1 (Long texts at full size).",
+)
+def test_a_line_of_finds_is_read_in_time_whatever_the_paths_folders_hold(tmp_path, monkeypatch):
+    """0.1.73 RC5's CI (ubuntu, the newest SDK's job): a line of finds took the floor 5.5 times
+    what plain words did. To tell a stub other names run (macOS's /usr/bin/git), each check
+    looked through every folder of the PATH holding gh or git, all of its entries: a runner's
+    /usr/bin holds both, among thousands. As QUICK, with gh and git first on the PATH in a
+    folder of 20,000 more (links of one file; making them takes seconds, so with the full-size
+    reads: test_floor_branches has the quick check of what changed)."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for tool in ("gh", "git"):
+        (folder / tool).write_text(f"#!/bin/sh\n# a stand-in {tool}\nexit 0\n")
+        (folder / tool).chmod(0o755)
+    one = tmp_path / "tool"
+    one.write_text("#!/bin/sh\nexit 0\n")
+    for at in range(20_000):
+        os.link(one, folder / f"tool{at}")
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
+    lines_read_in_time("a line of finds", QUICK)

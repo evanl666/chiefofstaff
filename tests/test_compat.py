@@ -18,9 +18,10 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
-from conftest import FakeClient, Harness, settle
+from conftest import HELPER_REFUSED, FakeClient, Harness, settle
 from copilot._jsonrpc import JsonRpcClient
 from copilot.generated.session_events import (
     SessionEventType,
@@ -701,6 +702,85 @@ async def test_copilots_ask_to_launch_an_extension_is_answered(harness):
         {"requestId": EXTENSION_LAUNCH["data"]["requestId"], "result": {"kind": "approve-once"},
          "sessionId": worker},
     )]  # fmt: skip
+    await runtime.stop()
+
+
+# A sub-agent's call of one of Chief of Staff's tools, as Copilot's session.event carries it: the
+# owner's worker in 0.1.71, whose background agent (started to fix half of its bugs) reported its
+# own result as done (its ids as they were; its text shortened).
+HELPER_REPORT = {
+    "type": "external_tool.requested",
+    "data": {
+        "requestId": "8f0c5c4e-3e0b-4b1e-9a43-2f6f3b9d1a07",
+        "toolCallId": "toolu_01JETfx2T98YcE1XhH5Pbmi3",
+        "toolName": "report",
+        "arguments": {
+            "status": "done",
+            "summary": "All 10 bugs are fixed on branch fix-games-a (worktree …/fx-ga), in 3 "
+            "commits. Nothing was changed outside my files.",
+        },
+    },
+    "agentId": "13838675-de83-497b-9495-6cf3239d334c",
+    "id": "5a3e2f50-7a51-4a4b-8f0e-1c3f5d2a9b61",
+    "timestamp": "2026-12-14T03:40:07.000Z",
+    "parentId": "0b6f1c2d-5e3a-4c8b-9d7e-2a1f4e6b8c90",
+}
+
+
+async def test_a_copilot_workers_helper_cannot_report_its_task(harness):
+    """The owner's worker (0.1.71) started background agents to fix its bugs, and one of them
+    called report(done) with its own result: taken as the worker's, it ended the task (for
+    review, then accepted) while the worker went on merging. Copilot names the sub-agent that
+    makes a call (agentId, the SDK's invocation.agent_id): its report is refused, it is told to
+    give its result to its worker, and the task runs on. So is any tool that acts for the
+    worker (a follow); one that only looks something up is answered. The worker's own report
+    is taken as before."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Fix the game bugs")
+    task = runtime.tasks.current(worker)
+    answered = []
+
+    class Rpc:
+        async def request(self, method, params, **kwargs):
+            answered.append((method, params))
+            return {"success": True}
+
+    session = CopilotSession(worker, Rpc())
+    session._register_tools(runtime.session_tools(harness.store.session(worker)))
+
+    async def called(tool: str, arguments: dict, agent: str | None) -> dict:
+        data = {"requestId": str(uuid4()), "sessionId": worker, "toolName": tool}
+        event = {**HELPER_REPORT, "id": str(uuid4()), "agentId": agent}
+        event["data"] = {**HELPER_REPORT["data"], **data, "arguments": arguments}
+        before = len(answered)
+        session._dispatch_event(session_event_from_dict(event))
+        for _ in range(500):
+            if len(answered) > before:
+                break
+            await asyncio.sleep(0.01)
+        ((method, params),) = answered[before:]
+        assert method == "session.tools.handlePendingToolCall"
+        assert params["requestId"] == data["requestId"]
+        return params["result"]
+
+    helper = HELPER_REPORT["agentId"]
+    said = await called("report", HELPER_REPORT["data"]["arguments"], helper)
+    assert said["textResultForLlm"] == HELPER_REFUSED
+    assert said["resultType"] == "failure"
+    assert runtime.tasks.get(task["id"])["status"] == "running", "its task runs on"
+    assert harness.store.session(worker)["status"] == "working"
+    assert not [m for m in harness.store.messages(worker) if m["kind"] == "report"]
+    said = await called("follow_thread", {"thread": "github:acme/games#24"}, helper)
+    assert said["resultType"] == "failure" and "follow_thread" in said["textResultForLlm"]
+    assert not harness.store.follows(worker), "the worker's follows are its own"
+    said = await called("find_sessions", {"query": "game bugs"}, helper)
+    assert said["resultType"] == "success", said
+    # The worker's own report (no agentId): taken, as before.
+    summary = "Merged both helpers' work: all 16 games pass. PR #24."
+    said = await called("report", {"status": "done", "summary": summary}, None)
+    assert said["resultType"] == "success", said
+    assert runtime.tasks.get(task["id"])["status"] == "review"
+    assert runtime.tasks.get(task["id"])["result"] == summary
     await runtime.stop()
 
 

@@ -128,6 +128,26 @@ async def test_the_router_reaches_a_busy_worker_within_its_turn(harness):
     assert session.modes[-1] == "enqueue", "a separate task waits for the turn to end"
 
 
+async def test_a_worker_closed_since_it_was_picked_on_home_is_not_reopened_from_there(harness):
+    """QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE: Home's @ pick of a worker closed since (another
+    tab) sent Home's words to it and reopened it. Refused from Home now; its own chat, a team's
+    follow-up and the Router's message_session still reopen a closed worker on purpose."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Backend")
+    await runtime.workers.close(worker)
+    sent = len(harness.session(worker).sent)
+    with pytest.raises(ValueError, match="was closed"):
+        await runtime.owner_send_to(harness.router_id, worker, "Also check the migrations")
+    assert harness.store.session(worker)["closed_at"], "still closed"
+    assert len(harness.session(worker).sent) == sent, "nothing sent to it"
+    home = harness.store.messages(harness.router_id)
+    assert not [m for m in home if m["meta"].get("to") == worker], "no copy on Home"
+    # In its own chat, a message reopens it, as before.
+    await runtime.owner_send(worker, "Pick this up again", typed=True)
+    assert not harness.store.session(worker)["closed_at"]
+    await settle(runtime)
+
+
 async def test_the_owner_addresses_one_worker_from_the_router_chat(harness):
     runtime = await harness.connect()
     first = await spawn(runtime, harness.router_id, "Backend")
@@ -741,6 +761,59 @@ async def test_news_about_a_finished_task_does_not_reopen_it(harness):
     task = runtime.tasks.get(task["id"])
     assert task["status"] == "done" and task["progress"] == "CI is green again"
     assert not [run for run in runtime.tasks.runs(task["id"]) if not run["ended_at"]]
+
+
+async def test_a_worker_at_work_after_its_report_shows_at_work(harness):
+    """The owner's worker (0.1.71) went on merging after a report made its row "done" (its
+    helper's): with its task accepted meanwhile, the page said "Nothing open", folded it away
+    and showed nothing under Running. At work after its status came to rest (steps of its own
+    or its helper's, a turn it starts itself), it shows working, its step and all, until that
+    turn ends; its row stays as its report left it. Its closing words after a report don't."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Fix the game bugs")
+    session = harness.session(worker)
+
+    def shown() -> dict:
+        return runtime.view(harness.store.session(worker))
+
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="All 16 games fixed.")
+    session.emit("assistant.message", content="Reported.", tool_requests=None)
+    await settle(runtime)
+    assert shown()["status"] == "done", "its closing words: done"
+    task = runtime.tasks.current(worker)
+    runtime.task_actions.accept(task["id"])
+    command = {"command": "git merge fix-games-b"}
+    session.emit("tool.execution_start", tool_name="bash", arguments=command, tool_call_id="c2")
+    await settle(runtime)
+    assert harness.store.session(worker)["status"] == "done", "its row as its report left it"
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+    view = shown()
+    assert view["status"] == "working" and "git merge fix-games-b" in view["step"]
+    session.emit("session.idle")
+    await settle(runtime)
+    assert shown()["status"] == "done", "its turn over"
+    # A turn it starts by itself (its helper's end woke it): at work again, its task accepted.
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    assert shown()["status"] == "working"
+    session.emit("session.idle")
+    await settle(runtime)
+    assert shown()["status"] == "done"
+    # A helper still at work after its worker's report: so is its worker.
+    other = await spawn(runtime, harness.router_id, "Fix the menu")
+    harness.session(other).emit("assistant.turn_start")
+    await settle(runtime)
+    await call_tool(runtime, "report", other, status="done", summary="Menu fixed.")
+    await settle(runtime)
+    assert runtime.view(harness.store.session(other))["status"] == "done"
+    harness.session(other).emit(
+        "tool.execution_start", tool_name="bash", arguments={"command": "pytest -q"},
+        tool_call_id="c3", parent_tool_call_id="c-task",
+    )  # fmt: skip
+    await settle(runtime)
+    assert runtime.view(harness.store.session(other))["status"] == "working"
 
 
 async def test_one_card_per_session_to_continue_and_the_router_hears_the_answer(harness, tmp_path):

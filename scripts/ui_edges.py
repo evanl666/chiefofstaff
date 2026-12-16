@@ -7,6 +7,7 @@ on a fake Copilot, so the test can create cards and events and check what the pa
 import asyncio
 import base64
 import contextlib
+import functools
 import itertools
 import json
 import os
@@ -16,6 +17,7 @@ import struct
 import sys
 import tempfile
 import time
+import traceback
 import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +30,7 @@ from playwright.async_api import async_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
+import fake_gh  # noqa: E402
 from agent_paths import found_only_on_the_path, without_agents  # noqa: E402
 from conftest import (  # noqa: E402
     FakeClient,
@@ -1180,6 +1183,71 @@ async def round_three(runtime, browser, failures: list[str]):
     await expect(merge_card).to_have_count(0, timeout=10000)
     assert store.draft(merge["id"])["status"] == "rejected"
     log("a PR ready to merge is a line on Your OK: Merge, or not now")
+
+    # A worker's command waiting for the owner's OK (0.1.73): a card of its own under Needs you,
+    # the command as it runs, Allow once and Don't allow; its line in the worker's chat.
+    deleting = "gh repo delete acme/old-app --yes"
+    refused = await runtime.events.on_permission(
+        SimpleNamespace(kind="shell", full_command_text=deleting, possible_urls=[]),
+        {"session_id": merger},
+    )
+    assert refused.kind == "reject" and "Waiting for the owner's OK" in refused.feedback, refused
+    [command] = [draft for draft in store.drafts() if draft["kind"] == "command"]
+    assert any(
+        message["kind"] == "draft" and message["text"] == deleting
+        for message in store.messages(merger)
+    ), "its line in the worker's chat"
+    allow = needs.locator(f'.card.draft.command[data-id="{command["id"]}"]')
+    await expect(allow).to_be_visible(timeout=10000)
+    await expect(allow.locator(".head .label")).to_contain_text("Allow once?")
+    await expect(allow.locator("pre.command")).to_have_text(deleting)
+    await expect(allow).to_contain_text("deleting a repository")
+    await expect(allow.get_by_role("button", name="Don't allow")).to_be_visible()
+    await allow.get_by_role("button", name="Allow once", exact=True).click()
+    await expect(allow).to_have_count(0, timeout=10000)
+    assert store.draft(command["id"])["status"] == "answered"
+    assert runtime.approvals.grants(merger), "its one-time grant"
+    log("a worker's command waiting for the owner's OK: its card shows the command; Allow once")
+
+    # The command as it runs, what draws nothing as an escape (0.1.73 HC6-I2: an override left out
+    # read `acme/dorp`); a card raised while a page's stream connects shows there once it is up,
+    # not at its next reload (HC6-1).
+    hidden = "gh repo delete acme/\u202edorp --yes"
+    second = await context.new_page()
+    second.on("pageerror", lambda error: failures.append(str(error)))
+    released = asyncio.Event()
+
+    async def held_stream(route):
+        await released.wait()
+        await route.continue_()
+
+    await second.route("**/api/events*", held_stream)
+    async with second.expect_response(lambda response: response.url.endswith("/api/state")):
+        await second.goto(f"{BASE}/#token={TOKEN}")
+    refused = await runtime.events.on_permission(
+        SimpleNamespace(kind="shell", full_command_text=hidden, possible_urls=[]),
+        {"session_id": merger},
+    )
+    assert refused.kind == "reject", refused
+    [late] = [draft for draft in store.drafts() if draft["kind"] == "command"]
+    raised = second.locator(f'#needs .card.draft.command[data-id="{late["id"]}"]')
+    await asyncio.sleep(1)
+    assert await raised.count() == 0, "read before its stream connected: not the case to check"
+    released.set()
+    await expect(raised).to_be_visible(timeout=10000)
+    escaped = "gh repo delete acme/\\u202Edorp --yes"
+    await expect(raised.locator("pre.command")).to_have_text(escaped)
+    await expect(
+        needs.locator(f'.card.draft.command[data-id="{late["id"]}"] pre.command')
+    ).to_have_text(escaped)
+    await raised.get_by_role("button", name="Don't allow").click()
+    await expect(raised).to_have_count(0, timeout=10000)
+    assert store.draft(late["id"])["status"] == "rejected"
+    await second.close()
+    log(
+        "a command card shows what draws nothing as an escape (\\u202E); one raised while a page "
+        "connects shows there once its stream is up"
+    )
 
     # The sidebar says what Home says.
     def dot(title):
@@ -5079,6 +5147,7 @@ async def round_qa7_life(runtime, browser, failures: list[str]):
     for _ in range(20):  # The newest first, a page at a time: it failed four days ago.
         if await aged.count() or not await more.count():
             break
+        await page.mouse.move(0, 0)  # (Moved to it: rows came where the last one was.)
         await more.click()
     await expect(aged.locator(".head .meta")).to_contain_text("Failed")
     await expect(needs.locator(".card.task", has_text="QA7 count the rows, aged")).to_have_count(0)
@@ -5322,7 +5391,7 @@ async def round_qa8_approvals(runtime, browser, failures: list[str]):
     row = page.locator("#needs .card.task", has_text="QA8 summarize the logs")
     await row.locator(":scope > .head .title").click()
     await expect(row.locator(".report .settles")).to_have_text(
-        "A report with no code or PR: accepted for you a few minutes after you've read it.",
+        "A report with no code or PR: accepted for you a few minutes after you're done reading it.",
         timeout=20000,
     )
     handled = page.locator("#needs details.handled")
@@ -6377,6 +6446,8 @@ async def round_teams_v2(runtime, browser, failures: list[str]):
     assert checkout in team_ids
     for team_id in team_ids:
         wrap = done.filter(has=page.locator(f'.team2-row[data-team="{team_id}"]'))
+        # (Moved to it: the one before went from under the mouse, and this one moved up there.)
+        await page.mouse.move(0, 0)
         async with page.expect_response(f"{BASE}/api/teams/{team_id}/dismiss") as posted:
             await wrap.locator("button.dismiss").click()
         response = await posted.value
@@ -6417,6 +6488,13 @@ async def main():
         # and nothing is looked for where installers put agents (Homebrew's: this computer's own).
         os.environ["PATH"] = without_agents(os.environ["PATH"], Path(temporary) / "bin")
         found_only_on_the_path()
+        # Nor the owner's own gh, signed in to their GitHub: a stand-in first on the PATH answers
+        # every gh command as gh with no account signed in does, which is what these rounds were
+        # made with (their HOME is the tests' own), the reads of the PRs and follows they seed
+        # too. How often it ran, and for what, is said at the end.
+        gh_runs = Path(temporary) / "gh-runs.jsonl"
+        stand_in = fake_gh.install(Path(temporary) / "gh", gh_runs, strict=False)
+        os.environ["PATH"] = f"{stand_in}{os.pathsep}{os.environ['PATH']}"
         # Nor this machine's free disk space (low, it would be a card under Needs you): room
         # enough, but where the Storage round reads its own.
         from chiefofstaff import machine
@@ -6663,11 +6741,14 @@ async def main():
             await expect(badge).to_have_text("1")
             await page.route(f"**/api/drafts/{plain['id']}", sending)
             await send.click()
-            # The view closes and the card goes at once; not posted, both come back, with why.
+            # The view closes, and the card holds its place a moment, saying so, as it goes
+            # (0.1.73 HC7-2: what moved up under the pointer was decided too); not posted, it
+            # is a card again, with why.
             await expect(view).to_be_hidden()
-            await expect(plain_card).to_be_hidden()
+            await expect(plain_card.locator(".settled-outcome")).to_be_visible()
             await expect(badge).to_have_count(0)
             await expect(view.locator(".error")).to_contain_text("network down", timeout=5000)
+            await expect(plain_card.locator(".settled-outcome")).to_have_count(0)
             await expect(plain_card).to_be_visible()
             await expect(badge).to_have_text("1")
             await send.click()
@@ -6726,8 +6807,8 @@ async def main():
             await expect(reviewing.locator(".expand")).to_have_text("Hide report")
             await expect(reviewing.locator(".report")).to_be_visible()
             log(
-                "a done task with a draft: one card; verdict; gone at once, back on error; "
-                "its report a line in the chat"
+                "a done task with a draft: one card; verdict; held a moment as it goes, back on "
+                "error; its report a line in the chat"
             )
 
             await page.locator("#session-list .item", has_text="Review the exports PR").click()
@@ -6795,19 +6876,51 @@ async def main():
                           round_chat_end_and_back,
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table, round_copilot_terminal,
+                          round_at_work_after_report, round_working_between_tasks,
                           round_timeline_rhythm, round_wide_column,
                           round_usage_necessary, round_credit_help,
                           round_unknown_use, round_usage_late_answer,
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
+                          round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
-                          round_storage_full):  # fmt: skip
+                          round_needs_double_click, round_needs_new_card_under_pointer,
+                          round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
+                          round_long_command_card,
+                          round_storage_full, round_blocked_replies,
+                          *BOX_ROUNDS, *FOLD_ROUNDS, *READING_ROUNDS,
+                          round_report_open_waits,
+                          round_report_open_waits_drawn_again,
+                          round_team_page_answers, round_team_part_timeline,
+                          round_team_page_keeps_what_you_type,
+                          round_team_part_status_line,
+                          round_team_page_reload,
+                          round_team_timeline_other_day,
+                          round_team_grows,
+                          round_team_page_reading_stays_put,
+                          round_team_page_focus_kept,
+                          round_team_answer_reply_lost,
+                          round_team_answer_state_read_fails,
+                          round_team_answer_settled_elsewhere):  # fmt: skip
                 if not only or check.__name__ in only:
-                    await check(runtime, browser, failures)
+                    try:
+                        await check(runtime, browser, failures)
+                    except Exception as error:
+                        # (UI_EDGES_KEEP_GOING=1, for fail-first runs: each round's own outcome.)
+                        if os.environ.get("UI_EDGES_KEEP_GOING") != "1":
+                            raise
+                        said = str(error).strip().splitlines() or [""]
+                        failures.append(f"{check.__name__}: {type(error).__name__}: {said[0]}")
+                        lines = " | ".join(line.strip() for line in said[:14])
+                        where = [frame.lineno for frame in traceback.extract_tb(error.__traceback__)
+                                 if frame.filename == __file__]  # fmt: skip
+                        print(f"FAILED {check.__name__} (line {where[1:]}): "
+                              f"{type(error).__name__}: {lines}", flush=True)  # fmt: skip
             await browser.close()
         server.should_exit = True
         await serving
+        print(fake_gh.summary(gh_runs), flush=True)
         if failures:
             raise AssertionError(f"browser errors: {failures}")
     print("UI EDGE CASES PASSED")
@@ -7224,18 +7337,15 @@ class Held:
             await route.continue_()
 
 
-UNSENT_GONE = "() => !localStorage.getItem('cos.unsent')"
-
-
 async def composer_reloads(runtime, page, router: str, bubble):
-    """0.1.58 (round_scale C5 under load): the page reloaded while a send was on its way. The
-    answer is lost with the page; its words were put back and kept as a draft as it went, though
-    Chief of Staff had it: sent again, it went twice. Now its words are no draft; back, the page
-    asks whether it was stored: stored, nothing comes back; not, its words do, with a quiet "Not
-    sent — press Enter to send it", and go again under the same id (one that reached Chief of
-    Staff after all is not sent twice)."""
+    """0.1.58 (round_scale C5 under load): the page reloaded while a send was on its way: its
+    answer is lost with the page. Its words were put back and kept as a draft as it went, though
+    Chief of Staff had it: sent again, it went twice. Enter takes them from the box for good now:
+    back, the page asks about the message by its id. Found taken, it is settled; else it waits
+    above the box, Not confirmed (never Not sent), and nothing sends it again by itself (0.1.70
+    put its words back to go again under its id)."""
     box = page.locator("#composer-input")
-    unsent = page.locator("#composer-unsent")
+    items = page.locator("#composer-items .composer-item")
     posts: list[dict] = []
     reached, release = asyncio.Event(), asyncio.Event()
 
@@ -7247,9 +7357,12 @@ async def composer_reloads(runtime, page, router: str, bubble):
         await route.fetch()  # Chief of Staff has it: stored.
         reached.set()
         await release.wait()
-        # Its answer never reaches the page: cut off, as the reload cut it off before the page
-        # went (its words put back, then kept as a draft as it went).
-        await route.abort()
+        await route.abort()  # Its answer never reaches the page.
+
+    async def kept_as(client_id: str):
+        return await page.evaluate(
+            "(id) => JSON.parse(localStorage.getItem('cos.send.' + id))?.state ?? null", client_id
+        )
 
     url = f"**/api/sessions/{router}/messages"
     await page.route(url, stored_on_the_way)
@@ -7258,19 +7371,23 @@ async def composer_reloads(runtime, page, router: str, bubble):
     await box.press("Enter")
     await asyncio.wait_for(reached.wait(), 15)
     release.set()
-    await expect(box).to_have_value(stored)
+    await page.wait_for_timeout(300)
+    await expect(box).to_have_value("")
     await page.reload()
     await expect(page.locator("#application")).to_be_visible()
     await expect(bubble(stored)).to_have_count(1, timeout=15000)
-    await page.wait_for_function(UNSENT_GONE, timeout=15000)
     await expect(box).to_have_value("")
     assert await page.evaluate("localStorage.getItem('cos.draft.home')") is None
-    await expect(unsent).to_be_hidden()
+    assert await page.evaluate("localStorage.getItem('cos.box.home')") is None
+    # Taken beyond doubt, settled; else (this stand-in has no "seen" marks) Not confirmed.
+    assert await kept_as(posts[-1]["client_id"]) in (None, "unconfirmed")
+    await expect(items.locator(".said", has_text="Not sent")).to_have_count(0)
     await page.unroute(url, stored_on_the_way)
-    log("reloaded on its way, stored: no draft of it after, the message once")
+    for line in await items.all():
+        await line.get_by_role("button", name="Delete").click()
+    log("reloaded on its way, stored: no draft of it after, the message once, never Not sent")
 
-    # Not stored: back in the box, said so; sent again under its id, once, though the first
-    # reached Chief of Staff meanwhile.
+    # Not stored: Not confirmed above the box, its words not in it; nothing sends it again.
     held_back = asyncio.Event()
 
     async def lost_on_the_way(route):
@@ -7291,39 +7408,37 @@ async def composer_reloads(runtime, page, router: str, bubble):
     held_back.set()
     await page.unroute(url, lost_on_the_way)
     await expect(page.locator("#application")).to_be_visible()
-    await expect(box).to_have_value(lost, timeout=15000)
-    await expect(unsent).to_have_text("Not sent — press Enter to send it")
+    line = items.filter(has_text=lost)
+    await expect(line.locator(".said")).to_have_text("Not confirmed — it may have been sent")
+    await expect(box).to_have_value("")
     await expect(bubble(lost)).to_have_count(0)
     first = posts[-1]["client_id"]
-    # It reaches Chief of Staff after all (late), before the owner sends it again.
+    assert await kept_as(first) == "unconfirmed"
+    # It reaches Chief of Staff late (another way): once; the page sends nothing by itself.
     await runtime.owner_send_once(
         router, first, lambda: runtime.owner_send(router, lost, typed=True, client_id=first)
     )
     await expect(bubble(lost)).to_have_count(1)
-    async with page.expect_request(
-        lambda request: request.method == "POST" and request.url.endswith("/messages")
-    ) as again:
-        await box.press("Enter")
-    assert (await again.value).post_data_json["client_id"] == first, "the same id"
-    await expect(unsent).to_be_hidden()
-    await page.wait_for_function(UNSENT_GONE, timeout=15000)
     await page.wait_for_timeout(500)
-    await expect(bubble(lost)).to_have_count(1)
-    await expect(box).to_have_value("")
+    if await line.count():
+        await line.get_by_role("button", name="Delete").click()
+    await expect(line).to_have_count(0)
+    assert await kept_as(first) is None
     owners = [
         m for m in runtime.store.messages(router) if m["text"] == lost and m["kind"] == "owner"
     ]
     assert len(owners) == 1, owners
-    log("reloaded on its way, not stored: its words back, Not sent; sent again, once")
+    assert len([post for post in posts if post["client_id"] == first]) == 1, posts
+    log("reloaded on its way, not stored: Not confirmed above the box; nothing sent again")
 
 
 async def round_composer(runtime, browser, failures: list[str]):
     """0.1.58 (owner report "我输了回车 没有反应 又输了一遍"): Enter shows the owner's message at
     once, "Sending…" under it once that takes a moment, until it is stored; then the stored one
     takes its place, once (no flicker, no copy, nothing moved). The same words again while it is
-    on its way are not sent twice: its bubble stands out. Failed, it goes and the words and
-    images are back in the composer. On Home, to one worker (@), with an agent chosen, and in a
-    worker's chat."""
+    on its way are not sent twice: its bubble stands out. Failed, it goes, and the message waits
+    above the box as Not sent, its words and images put back from there. On Home, to one worker
+    (@), with an agent chosen, and in a worker's chat."""
     store = runtime.store
     router = store.get("router_id")
     made = await call_tool(runtime, "spawn_worker", router, title="Tidy the exports",
@@ -7396,7 +7511,7 @@ async def round_composer(runtime, browser, failures: list[str]):
     log("Home: the message at once, Sending… under it; the same again not sent twice; "
         "replaced once by the stored one, after what came meanwhile")  # fmt: skip
 
-    # Failed: it goes, and the words and the image are back, with why.
+    # Failed: it goes; Not sent above the box, with why; Put back: the words and the image.
     home.gate, home.fail = asyncio.Event(), "Could not deliver the message: Copilot went away."
     await page.locator("#attach-input").set_input_files(
         files=[{"name": "shot.png", "mimeType": "image/png", "buffer": PNG}]
@@ -7410,12 +7525,18 @@ async def round_composer(runtime, browser, failures: list[str]):
     home.gate.set()
     await expect(page.locator(".toast", has_text="Copilot went away")).to_be_visible()
     await expect(bubble(failing)).to_have_count(0)
+    refused = page.locator("#composer-items .composer-item")
+    await expect(refused.locator(".said")).to_have_text(f"Not sent — {home.fail}")
+    await expect(box).to_have_value("")
+    await expect(page.locator("#attachments .thumb")).to_have_count(0)
+    await refused.get_by_role("button", name="Put back").click()
     await expect(box).to_have_value(failing)
     await expect(page.locator("#attachments .thumb")).to_have_count(1)
+    await expect(refused).to_have_count(0)
     home.fail = ""
     await box.fill("")
     await page.locator("#attachments .thumb button").click()
-    log("failed: the bubble goes; the words and the image are back, with the error")
+    log("failed: the bubble goes; Not sent above the box, with the error; Put back: all of it")
 
     # To one worker from Home (@), and with an agent chosen: as the stored one shows them.
     home.gate = asyncio.Event()
@@ -7438,8 +7559,10 @@ async def round_composer(runtime, browser, failures: list[str]):
     assert home.posts[-1]["to"] == worker, home.posts[-1]
     home.gate = asyncio.Event()
     await page.evaluate(
-        """async () => { const { mention } = await import('/static/mention.js');
-          mention.agent = { name: 'copilot', model: 'smart-model', effort: '' }; }"""
+        """async () => { const { editBox } = await import('/static/box.js');
+          const { showChip } = await import('/static/mention.js');
+          editBox('home', { agent: { name: 'copilot', model: 'smart-model', effort: '' } });
+          showChip(); }"""
     )
     chosen = "Compare the two exporters"
     await box.fill(chosen)
@@ -8490,11 +8613,13 @@ async def round_team_v4(runtime, browser, failures: list[str]):
     context, page, errors = await open_page(1440, "light", reduced_motion="reduce")
     await open_team(page, 1440)
     assert not await page.evaluate(RUNNING), await page.evaluate(RUNNING)
+    # (Its timeline open: the report comes there; its status line says what it does now.)
+    await page.locator(f'.tp-part[data-part="{found["ui_task"]}"] .tp-head').click()
     await call_tool(
         runtime, "report", found["ui"], status="progress", summary="部分退款的金额输入已完成。"
     )
     await expect(
-        page.locator("#timeline .tp-part", has_text="部分退款的金额输入已完成")
+        page.locator("#timeline .tp-detail li.said", has_text="部分退款的金额输入已完成")
     ).to_have_count(1, timeout=10000)
     assert not await page.evaluate(RUNNING), await page.evaluate(RUNNING)
     await expect(
@@ -8711,6 +8836,168 @@ def answer_label_done(runtime, seeded: dict):
     for _session, task in seeded.values():
         runtime.tasks.move(task, "done")
     runtime.bus.publish("state")
+
+
+BLOCKED_REF = "c28b0b85-63e6-48cb-8b17-c4acc20c0f5a"
+BLOCKED_AGAIN = "e62f6eb7-6680-4819-a3f4-b32bd7e0f08f"
+
+
+async def round_blocked_replies(runtime, browser, failures: list[str]):
+    """0.1.73 (blocked turn): a reply its model's provider blocked is one line in its chat, never
+    an answer: on Home (the Router's) and in a worker's chat, with Copy ref (the reference that
+    provider's support asks for), Switch model, which opens that chat's ⋯ on its Model, and Leave
+    it out, asked once in a sentence (Cancel puts the line back; where its agent can't, the line
+    says why). Blocked again with nothing written to it since, the same line counts it, in place;
+    the Router, blocked twice, says it holds what it is told. A blocked worker waits under Needs
+    you with both actions. Blocked again after the owner wrote, the line before keeps no action,
+    and Leave it out asks in the server's words, saying what it sends again (QA RC1-3). Settled
+    (left out), a line keeps no action, and the owner's message left out says so."""
+    store = runtime.store
+    router = store.get("router_id")
+    found = {"model": "claude-opus-5.5", "name": "Claude Opus 5.5", "ref": BLOCKED_REF,
+             "call": "", "why": "content filter"}  # fmt: skip
+    store.create_session("wblocked", "worker", "Audit the login flow", "idle", cwd=str(Path.home()))
+    task = runtime.tasks.create("wblocked", "Audit the login flow", "Audit it.", status="running")
+    # The owner's message its blocked turn was given (what Leave it out asks about).
+    asked = runtime.add_message(
+        "wblocked", "owner", "Is the login flow safe?", {"prompt": "Is the login flow safe?"}
+    )
+    store.set("sent:wblocked", str(asked["id"]))
+    runtime.bus.publish("state")
+    runtime.blocked_reply(store.session(router), found)
+    runtime.blocked_reply(store.session("wblocked"), found)
+    first = "Claude Opus 5.5 blocked its reply (content filter) · ref c28b0b85…"
+    context = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=chat]").click()
+    said = page.locator(".what", has_text="blocked its reply")
+    line = page.locator("#timeline .event.waiting").filter(has=said)
+    await expect(line).to_have_count(1, timeout=15000)
+    await expect(line.locator(".what")).to_have_text(first)
+    await expect(line.get_by_role("button", name="Leave it out")).to_have_count(1)
+    await line.get_by_role("button", name="Copy ref").click()
+    assert await page.evaluate("navigator.clipboard.readText()") == BLOCKED_REF
+    runtime.blocked_reply(store.session(router), {**found, "ref": BLOCKED_AGAIN})
+    again = "Claude Opus 5.5 blocked its reply again (content filter) · 2 times · ref e62f6eb7…"
+    await expect(line.locator(".what")).to_have_text(again)
+    await expect(line).to_have_count(1)
+    # Blocked twice in a row: what it is told waits, said under its line.
+    holding = page.locator("#timeline .blocked-says .blocked-note")
+    await expect(holding).to_have_text(
+        re.compile(r"^Holding (\d+ updates? |updates )until you switch model or write$")
+    )
+    shots = Path(os.environ.get("BLOCKED_SHOTS", SHOTS / "blocked"))
+    shots.mkdir(parents=True, exist_ok=True)
+    await page.mouse.move(0, 0)
+    await page.locator("#timeline .blocked-says").screenshot(path=shots / "home-line.png")
+    await line.get_by_role("button", name="Switch model").click()
+    await expect(page.locator("#session-more")).to_be_visible()
+    await expect(page.locator("#session-model")).to_be_focused()
+    await page.keyboard.press("Escape")
+    # A worker's: a line of its chat, the same actions; its task's status says it too.
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", "wblocked")
+    notice = page.locator("#timeline .line.notice.blocked")
+    await expect(notice).to_have_count(1, timeout=10000)
+    await expect(notice.locator("span")).to_have_text(first)
+    await expect(notice.get_by_role("button", name="Copy ref")).to_have_count(1)
+    await notice.screenshot(path=shots / "worker-line.png")
+    await notice.get_by_role("button", name="Switch model").click()
+    await expect(page.locator("#session-more")).to_be_visible()
+    await expect(page.locator("#session-model")).to_be_focused()
+    await page.keyboard.press("Escape")
+    assert store.session("wblocked")["activity"] == first
+    # Leave it out: asked once, in a sentence; Cancel puts the line back as it was.
+    question = (
+        "Leave your message out of Claude Opus 5.5's conversation? It stays here, marked left out."
+    )
+    await notice.get_by_role("button", name="Leave it out").click()
+    await expect(notice.locator("span")).to_have_text(question)
+    await notice.screenshot(path=shots / "worker-asked.png")
+    await notice.get_by_role("button", name="Cancel").click()
+    await expect(notice.locator("span")).to_have_text(first)
+    # Said yes where its agent can't (nothing to go back to here): its line says why.
+    await notice.get_by_role("button", name="Leave it out").click()
+    await notice.get_by_role("button", name="Leave it out").click()
+    cant = page.locator("#timeline .blocked-says .blocked-note")
+    await expect(cant).to_have_text(
+        "Copilot couldn't take it out of this conversation (it keeps no point to go back to). "
+        "Switch model to go on.",
+        timeout=10000,
+    )
+    await expect(notice.get_by_role("button", name="Leave it out")).to_have_count(0)
+    await expect(notice.get_by_role("button", name="Switch model")).to_have_count(1)
+    await page.locator("#timeline .blocked-says").screenshot(path=shots / "worker-cant.png")
+    # Under Needs you, with both actions, until it is settled.
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", router)
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=needs]").click()
+    row = page.locator("#needs .card.task", has_text="Audit the login flow")
+    await expect(row).to_have_count(1, timeout=10000)
+    await expect(row.locator(".head .meta")).to_contain_text("Reply blocked")
+    await expect(row.get_by_role("button", name="Switch model")).to_have_count(1)
+    await row.get_by_role("button", name="Leave it out").click()
+    await expect(row.locator(".leave-ask")).to_have_text(question)
+    await row.screenshot(path=shots / "needs-you.png")
+    await row.get_by_role("button", name="Cancel").click()
+    await expect(row.get_by_role("button", name="Leave it out")).to_have_count(1)
+    await row.get_by_role("button", name="Switch model").click()
+    await expect(page.locator("#session-more")).to_be_visible()
+    await expect(page.locator("#session-model")).to_be_focused()
+    await page.keyboard.press("Escape")
+    runtime.blocked_over("wblocked", "switched", "Switched to GPT-5.5")
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", router)
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=needs]").click()
+    await expect(row).to_have_count(0, timeout=10000)  # Settled: no longer the owner's to decide.
+    # Blocked again after the owner wrote: a line of its own, the one before without actions, and
+    # Leave it out asks what it does in the server's words (their next message goes again).
+    store.create_session("wtwice", "worker", "Check the reset link", "idle", cwd=str(Path.home()))
+    second = runtime.tasks.create("wtwice", "Check the reset link", "Check it.", status="running")
+    for words in ("Is the reset link safe?", "And the session cookie?"):
+        said = runtime.add_message("wtwice", "owner", words, {"prompt": words})
+        store.set("sent:wtwice", str(said["id"]))
+        runtime.blocked_reply(store.session("wtwice"), found)
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", "wtwice")
+    twice = page.locator("#timeline .line.notice.blocked")
+    await expect(twice).to_have_count(2, timeout=10000)
+    await expect(twice.first.get_by_role("button")).to_have_text(["Copy ref"])
+    await twice.last.get_by_role("button", name="Leave it out").click()
+    await expect(twice.last.locator("span")).to_have_text(
+        "Leave your message out of Claude Opus 5.5's conversation? It stays here, marked left "
+        "out; the 1 other message taken out with it is sent again."
+    )
+    await twice.last.screenshot(path=shots / "worker-asked-twice.png")
+    await twice.last.get_by_role("button", name="Cancel").click()
+    runtime.blocked_over("wtwice", "switched", "Switched to GPT-5.5")
+    runtime.tasks.move(second["id"], "done")
+    await page.evaluate("id => import('/static/session.js').then((m) => m.select(id))", router)
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=chat]").click()
+    # Left out: its line keeps no action, and the owner's message says it was left out.
+    if await page.locator("#home-tabs").is_visible():
+        await page.locator("#home-tabs [data-tab=chat]").click()
+    runtime.add_message(router, "owner", "How safe is our login flow?", {"left_out": True})
+    runtime.blocked_over(router, "left out", "Left out of its conversation")
+    settled = page.locator("#timeline .event.blocked-line")
+    await expect(settled.locator(".what")).to_have_text(f"{again} · Left out of its conversation")
+    await expect(settled.get_by_role("button", name="Switch model")).to_have_count(0)
+    await expect(settled.get_by_role("button", name="Leave it out")).to_have_count(0)
+    await expect(page.locator("#timeline .blocked-note")).to_have_count(0)
+    left = page.locator("#timeline .msg.owner", has_text="How safe is our login flow?")
+    await expect(left.locator(".left-out")).to_have_text("Left out of its conversation")
+    await page.mouse.move(0, 0)
+    await left.screenshot(path=shots / "left-out.png")
+    assert not store.get(f"blockhold:{router}"), "its hold is over"
+    assert not errors, errors
+    await context.close()
+    runtime.tasks.move(task["id"], "done")
+    runtime.bus.publish("state")
+    log("blocked replies: one line with Copy ref, Switch model and Leave it out, counted in place")
 
 
 def usage_seeded(runtime) -> dict:
@@ -9023,11 +9310,15 @@ async def round_usage(runtime, browser, failures: list[str]):
     spent = {row["title"]: row["credits"] for row in found["by_task"] if row["task_id"]}
     for title in seeded["tasks"]:
         named = page.locator("td", has_text=re.compile(f"^{re.escape(title)}$"))
-        await expect(tables.locator("tr", has=named).locator("td.num")).to_have_text(
+        await expect(tables.locator("tr:not(.part)", has=named).locator("td.num")).to_have_text(
             f"{spent[title]:.1f} credits"
         )
-    untasked = tables.locator("tr").last
-    await expect(untasked.locator("td").first).to_have_text(re.compile(r"^No task.*Watch for you"))
+    # What no task used, then who used it under it, each with what it used (0.1.73).
+    none = next(row["credits"] for row in found["by_task"] if not row["task_id"])
+    by = {part["who"]: part["credits"] for part in found["spend"]["untasked"]["by"]}
+    await expect(tables.locator("tr.untasked td")).to_have_text(["No task", f"{none:.1f} credits"])
+    watch = tables.locator("tr.part", has_text="Watch for you")
+    await expect(watch.locator("td.num")).to_have_text(f"{by['Watch for you']:.1f} credits")
     for words in DROPPED:
         await expect(dialog).not_to_contain_text(words, use_inner_text=True)
     # A call kept before Copilot said what started it is no premium request.
@@ -9140,9 +9431,10 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
     note, else "No usage figures yet.", and two or three limits sit one under another. For the
     range: the credits, the premium requests, Pull requests' line, and each other agent's
     tokens, one number each; then Most used: the ten tasks that used the most (a row opens its
-    worker) and what no task used, from 0.05 credits. Nothing of calls, compactions, tokens by
-    kind or context, By session, By model, By role or an agent's models; with no Copilot call,
-    one line that says so. 1280 and 1680 px, light and dark (browser-shots/usage-necessary/)."""
+    worker) and what no task used, from 0.05 credits, who used it under it with theirs (0.1.73).
+    Nothing of calls, compactions, tokens by kind or context, By session, By model, By role or an
+    agent's models; with no Copilot call, one line that says so. 1280 and 1680 px, light and
+    dark (browser-shots/usage-necessary/)."""
     shots = SHOTS / "usage-necessary"
     shots.mkdir(parents=True, exist_ok=True)
     worker = await fresh_started(runtime, "Migrate the billing exports")
@@ -9216,12 +9508,14 @@ async def round_usage_necessary(runtime, browser, failures: list[str]):
         await expect(tables.locator("h3")).to_have_text(["Most used"])
         await expect(tables.locator("table")).to_have_count(1)
         await expect(tables.locator("td:first-child")).to_have_text(
-            [*(title for title, _ in top), re.compile(r"^No task\s*Router, Watch for you$")]
+            [*(title for title, _ in top), "No task", "Router", "Watch for you"]
         )
         await expect(tables.locator("td.num")).to_have_text(
-            [*(f"{cost:.1f} credits" for _, cost in top), "0.9 credits"]
-        )
-        wanted = [f"{spent:.1f}", "7", "120k", "1", "812k", *(f"{c:.1f}" for _, c in top), "0.9"]
+            [*(f"{cost:.1f} credits" for _, cost in top), "0.9 credits", "0.6 credits",
+             "0.3 credits"]
+        )  # fmt: skip
+        wanted = [f"{spent:.1f}", "7", "120k", "1", "812k", *(f"{c:.1f}" for _, c in top), "0.9",
+                  "0.6", "0.3"]  # fmt: skip
         assert await figures_in(dialog) == sorted(wanted), (await figures_in(dialog), wanted)
         for words in DROPPED:
             await expect(dialog).not_to_contain_text(words, use_inner_text=True)
@@ -9765,6 +10059,219 @@ async def round_usage_calendar_days(runtime, browser, failures: list[str]):
         assert not errors, errors
         await context.close()
     log(f"usage: a range's days as the calendar has them, 23 and 25 hours too: {found}")
+
+
+# The owner's case (0.1.73), on two past days of their own (no other round spends there).
+UNTASKED_DAYS = ("2025-02-11", "2025-02-12")
+UNTASKED_GAME = "Design Silicon Valley Game"
+UNTASKED_OLD = "Fix the flaky checkout test"
+UNTASKED_WORKER_TIP = "Used on no task: in its chat after a task reported, say\nOpen its chat"
+
+
+def local_noon(day: str) -> float:
+    year, month, date = map(int, day.split("-"))
+    return time.mktime((year, month, date, 12, 0, 0, 0, 0, -1))
+
+
+def untasked_seeded(runtime) -> list[str]:
+    """The owner's case (0.1.73): No task's 17,015.3 credits were mostly one worker's, in its
+    chat after its task reported, and Usage named only "Workers between tasks". On the first
+    day: that worker (named by its task, as the page names it; the task's own spend on its row),
+    the Router's turns, a closed worker's, a closed helper's and a worker's too little to say;
+    on the second, eight workers between tasks. Its sessions' ids, to take away again."""
+    store = runtime.store
+    first, second = map(local_noon, UNTASKED_DAYS)
+    made = {
+        "untk-game": ("Design a game", first, 16926.0),
+        "untk-old": (UNTASKED_OLD, first, 3.4),
+        "untk-learn": ("Learn how you work", first, 2.0),
+        "untk-tiny": ("Tidy the calc module", first, 0.04),
+        **{f"untk-{name}": (f"Answer Maya about rollout {name}", second, 8.0 - i)
+           for i, name in enumerate("ABCDEFGH")},
+    }  # fmt: skip
+    for session, (title, at, spent) in made.items():
+        store.create_session(session, "worker", title, "idle", cwd="/tmp")
+        store.record_usage(session, "worker", "smart-model", spent, 1.0, 1000, 10, at=at)
+    stamp = now()
+    store.execute(
+        "INSERT INTO tasks(id, session_id, title, status, created_at, updated_at) "
+        "VALUES ('untk-task', 'untk-game', ?, 'done', ?, ?)",
+        (UNTASKED_GAME, stamp, stamp),
+    )
+    store.execute(
+        "INSERT INTO runs(id, task_id, session_id, status, started_at) "
+        "VALUES ('untk-run', 'untk-task', 'untk-game', 'done', ?)",
+        (stamp,),
+    )
+    store.record_usage("untk-game", "worker", "smart-model", 89.3, 1.0, 1000, 10, at=first,
+                       run_id="untk-run")  # fmt: skip
+    store.record_usage(store.get("router_id"), "router", "smart-model", 52.1, 1.0, 1000, 10,
+                       at=first)  # fmt: skip
+    store.set("learner:untk-learn", "1")
+    for session in ("untk-old", "untk-learn"):
+        store.execute("UPDATE sessions SET closed_at=? WHERE id=?", (stamp, session))
+    runtime.bus.publish("state")
+    return list(made)
+
+
+async def tip_said(page, node, by_key: bool = False) -> str:
+    """What `node`'s tip of our own says, shown by the mouse or (`by_key`) by its focus. A change
+    of Home's panel, behind a dialog too, takes a tip away (dom.js watchPanel), as Home settling
+    from earlier rounds may: shown again, up to ten times."""
+    tip = page.locator("#tip")
+    for _ in range(10):
+        if by_key:
+            await node.evaluate("(node) => node.blur()")
+            await node.focus()
+        else:
+            await page.mouse.move(0, 0)
+            await node.hover()
+        with contextlib.suppress(AssertionError):
+            await expect(tip).to_be_visible(timeout=1500)
+            return await tip.text_content() or ""
+    return ""
+
+
+def untasked_gone(runtime, made: list[str]):
+    """What untasked_seeded made, taken away: no other round sees its workers."""
+    store = runtime.store
+    marks = ",".join("?" * len(made))
+    days = tuple(map(local_noon, UNTASKED_DAYS))
+    spent = f"session_id IN ({marks}) OR at IN (?, ?)"
+    store.execute(f"DELETE FROM usage WHERE {spent}", (*made, *days))  # noqa: S608
+    store.execute("DELETE FROM runs WHERE id='untk-run'")
+    store.execute("DELETE FROM tasks WHERE id='untk-task'")
+    store.execute(f"DELETE FROM sessions WHERE id IN ({marks})", made)  # noqa: S608
+    store.delete("learner:untk-learn")
+    runtime.bus.publish("state")
+
+
+async def round_usage_untasked_workers(runtime, browser, failures: list[str]):
+    """The owner (0.1.73): Usage's No task said 17,015.3 credits, "Workers between tasks,
+    Watchdog, Learn how you work"; 16,926 of them were one worker's, in its chat after its task
+    reported, and the row didn't say which. Their choice: "这一行直接写出是哪个 worker 花了多少，
+    点一下能打开它". Under No task, who used it, each with its credits, the most first: each
+    worker between tasks by its name (its task's, as the page names it), a click or a key
+    closing Usage and opening its chat, a closed one's too (as a task's row opens it); the
+    Router (Home) and a helper by theirs, opening their pages; nothing under 0.05 credits; past
+    four, three and "and N more" with what they used. A task's row opens by key too; each says
+    what it opens on hover and on focus. 1280 and 390 px, light and dark
+    (browser-shots/usage-untasked/)."""  # noqa: RUF002
+    shots = SHOTS / "usage-untasked"
+    shots.mkdir(parents=True, exist_ok=True)
+    made = untasked_seeded(runtime)
+
+    async def opened(page, width: int, day: str = UNTASKED_DAYS[0], total: str = "16983.5"):
+        """Usage on that day, its figures drawn (not today's, drawn first)."""
+        dialog = await usage_opened(page, width)
+        await dialog.get_by_role("button", name="Custom…").click()
+        await dialog.locator('input[name="from"]').fill(day)
+        await dialog.locator('input[name="to"]').fill(day)
+        await dialog.locator('input[name="to"]').blur()
+        tables = dialog.locator("#usage-tables")
+        await expect(tables.locator("tr.untasked td")).to_have_text(["No task", f"{total} credits"])
+        return dialog, tables
+
+    try:
+        for width, scheme in itertools.product((1280, 390), ("light", "dark")):
+            context = await browser.new_context(
+                viewport={"width": width, "height": 900}, color_scheme=scheme
+            )
+            page = await context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible()
+            dialog, tables = await opened(page, width)
+            parts = tables.locator("tr.part")
+            # Its task's row, then No task's, then who used it: the most first, by name.
+            await expect(tables.locator("td:first-child")).to_have_text(
+                [UNTASKED_GAME, "No task", UNTASKED_GAME, "Router", UNTASKED_OLD,
+                 "Learn how you work"]
+            )  # fmt: skip
+            await expect(tables.locator("td.num")).to_have_text(
+                ["89.3 credits", "16983.5 credits", "16926.0 credits", "52.1 credits",
+                 "3.4 credits", "2.0 credits"]
+            )  # fmt: skip
+            await expect(parts.locator("button")).to_have_text(
+                [UNTASKED_GAME, "Router", UNTASKED_OLD, "Learn how you work"]
+            )
+            found = await dialog.evaluate(OVERFLOWS)
+            assert not found, (width, scheme, found)
+            await page.mouse.move(1, 1)
+            await quiet_for(page, 300)
+            await dialog.screenshot(path=shots / f"no-task-{width}-{scheme}.png")
+            assert not errors, errors
+            await context.close()
+
+        context = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator("#application")).to_be_visible()
+        dialog, tables = await opened(page, 1280)
+        parts = tables.locator("tr.part")
+        # What a click opens, on hover: the worker's chat.
+        said = await tip_said(page, parts.first.locator("button"))
+        assert said == UNTASKED_WORKER_TIP, said
+        # A click on its line: Usage closes, its chat opens.
+        await parts.first.locator("td.num").click()
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text(UNTASKED_GAME)
+        # By key, the closed worker's: its chat opens as a task's row opens a closed worker's.
+        dialog, tables = await opened(page, 1280)
+        await parts.first.locator("button").focus()
+        await page.keyboard.press("Tab")
+        await page.keyboard.press("Tab")
+        await expect(parts.nth(2).locator("button")).to_be_focused()
+        said = await tip_said(page, parts.nth(2).locator("button"), by_key=True)
+        assert said == f"{UNTASKED_WORKER_TIP} (closed)", said
+        await page.keyboard.press("Enter")
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text(UNTASKED_OLD)
+        await expect(page.locator("#session-meta")).to_contain_text("Closed")
+        await expect(page.locator("#session-actions").get_by_role("button", name="Reopen"))\
+            .to_be_visible()  # fmt: skip
+        # The Router's: Home, its chat.
+        dialog, tables = await opened(page, 1280)
+        await parts.nth(1).click()
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        # A helper's: its page, as Settings' View last run opens it.
+        dialog, tables = await opened(page, 1280)
+        said = await tip_said(page, parts.nth(3).locator("button"), by_key=True)
+        assert said == "Open its chat", said
+        await page.keyboard.press("Space")
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text("Learn how you work")
+        # A task's row, by key too.
+        dialog, tables = await opened(page, 1280)
+        row = tables.locator("tr.link:not(.part)", has_text=UNTASKED_GAME)
+        said = await tip_said(page, row.locator("button"), by_key=True)
+        assert said == "Open its worker's chat", said
+        await page.keyboard.press("Enter")
+        await expect(dialog).to_be_hidden()
+        await expect(page.locator("#session-title")).to_have_text(UNTASKED_GAME)
+        # Many: the first three, then the rest in one line, who they are on focus.
+        dialog, tables = await opened(page, 1280, UNTASKED_DAYS[1], "36.0")
+        await expect(parts.locator("td:first-child")).to_have_text(
+            [*(f"Answer Maya about rollout {name}" for name in "ABC"), "and 5 more"]
+        )
+        await expect(parts.locator("td.num")).to_have_text(
+            ["8.0 credits", "7.0 credits", "6.0 credits", "15.0 credits"]
+        )
+        await page.mouse.move(1, 1)
+        await dialog.screenshot(path=shots / "many-1280-light.png")
+        said = await tip_said(page, parts.last.locator("[tabindex]"), by_key=True)
+        rest = [f"Answer Maya about rollout {name}: {8.0 - i:.1f} credits"
+                for i, name in enumerate("ABCDEFGH") if i >= 3]  # fmt: skip
+        assert said == "\n".join(rest), said
+        assert not errors, errors
+        await context.close()
+    finally:
+        untasked_gone(runtime, made)
+    log("usage: No task names each worker between tasks with its credits; a click opens it")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):
@@ -15862,7 +16369,7 @@ async def round_typed_agents(runtime, browser, failures: list[str]):
     @'s list, went as text: no agent chosen, so the Router was free to start it anywhere. The
     README and the guide say to type @codex or @claude. Typed so, an agent counts as picked (the
     bubble says "On Claude"; two typed are a Compare); a worker whose name starts like an agent's
-    is not read as one, nor is an address; one turned off says so, the words back in the box."""
+    is not read as one, nor is an address; one turned off says so (Not sent, to put back)."""
     folder, _ = codex_on_path()
     try:
         runtime.found_cache = (float("-inf"), [])
@@ -15914,7 +16421,7 @@ async def round_typed_agents(runtime, browser, failures: list[str]):
         log("@codex, @claude, @copilot typed in one go: picked (start, middle, punctuation, case,"
             " CJK, two to compare); a worker's name, an address or a glued word: not")  # fmt: skip
 
-        # Turned off since: it says so, and the words are back to send otherwise.
+        # Turned off since: it says so; Not sent, its words put back to send otherwise.
         await agents_saved(runtime, {"claude": {"enabled": False}})
         await runtime.refresh_agent_status()
         await page.reload()
@@ -15924,13 +16431,17 @@ async def round_typed_agents(runtime, browser, failures: list[str]):
         await box.press_sequentially(off, delay=5)
         await box.press("Enter")
         await expect(page.locator(".toast", has_text="Claude is turned off")).to_be_visible()
+        refused = page.locator("#composer-items .composer-item")
+        await expect(refused.locator(".said")).to_contain_text("Not sent — ")
+        await expect(box).to_have_value("")
+        await refused.get_by_role("button", name="Put back").click()
         await expect(box).to_have_value(off)
         await box.fill("")
         await page.locator("#composer-to button.clear").click()
         # (The refusal is the browser's one line about a 400: said, as it should be.)
         assert [e for e in errors if "status of 400" not in e] == [], errors
         await context.close()
-        log("@claude typed while Claude is off: said so, the words back in the box")
+        log("@claude typed while Claude is off: said so; Not sent, its words put back")
     finally:
         await agents_saved(runtime, {"codex": {"enabled": False}, "claude": {"enabled": False}})
         codex_off_path(folder)
@@ -17120,8 +17631,9 @@ async def settings_general(runtime, browser):
         )
         floor = page.locator("#workers-floor")
         either = (
-            "Either way, workers never post, review or merge on GitHub as you, push to main, or "
-            "force-push someone else's branch."
+            "Either way, ordinary GitHub work runs at once, merging PRs too; approving a PR, a "
+            "comment or reply as you, pushing to main, force-pushing someone else's branch, "
+            "deleting, going public and security settings wait for your OK on a card."
         )
         await expect(floor).to_have_text(either)
         await expect(choice).to_have_attribute("aria-describedby", "workers-floor")
@@ -19056,7 +19568,8 @@ async def round_fresh_card(runtime, browser, failures: list[str]):
     """0.1.64's final gate, round_qa8_approvals on a loaded machine: an Undo's two task events
     drawn one by one (the result to accept, then that it is the owner's to accept, the same
     update time): its card, made from the first and kept as the second came, opened as the
-    first ("accepted for you a few minutes after you've read it"), until the page was reloaded.
+    first ("accepted for you a few minutes after you're done reading it"), until the page was
+    reloaded.
     A card kept opens as its task is now."""
     task = await fresh_accepted(runtime, "Fresh compare the caches")
     context, page, errors = await fresh_home(browser)
@@ -19345,6 +19858,245 @@ async def round_note_goes_with_its_card(runtime, browser, failures: list[str]):
                 runtime.tasks.move(task["id"], "cancelled")
     runtime.publish_state()
     log("a Router note saying a worker's question again goes with its answer on the card")
+
+
+async def round_report_open_waits(runtime, browser, failures: list[str]):
+    """0.1.73, the owner's report: a report accepted for them once read (E123, one with no code
+    or PR) moved to Recently finished ten minutes after they opened it, still reading. The page
+    tells the server which reports are open in front of the owner while they are: Home's row
+    unfolded, its report in its worker's chat in sight, in a tab they can see. None is accepted
+    meanwhile; one is the settle time after it was folded, its tab hidden or closed (here 3 s,
+    READ_SETTLE_MINUTES; the page tells every second). Two tabs: the one it is open in counts."""
+    from chiefofstaff import task_actions as settling
+
+    actions = runtime.task_actions
+    was, awake = settling.READ_SETTLE_MINUTES, runtime.awake_since
+    settling.READ_SETTLE_MINUTES, runtime.awake_since = 0.05, 0.0
+
+    async def reported(title: str, days: float = 0) -> tuple[str, str]:
+        worker = await fresh_started(runtime, title)
+        await call_tool(runtime, "report", worker, status="done", summary=f"{title}: done.")
+        await settle(runtime)
+        task = runtime.tasks.current(worker)["id"]
+        for _ in range(600):  # Its checkouts read (in the background; slow on a loaded machine).
+            if actions.informational(runtime.tasks.get(task)):
+                break
+            await asyncio.sleep(0.1)
+        if days:
+            past = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+            runtime.store.execute("UPDATE runs SET ended_at=? WHERE task_id=?", (past, task))
+            runtime.store.set(f"resultat:{task}", past)
+        assert actions.view(runtime.tasks.get(task))["report_only"], task
+        return worker, task
+
+    async def held(task: str, seconds: float = 5):
+        """The settle round every half second, `seconds` long: never accepted meanwhile."""
+        for _ in range(int(seconds * 2)):
+            assert task not in actions.settle_reports(), f"{task} accepted while open"
+            await asyncio.sleep(0.5)
+        assert runtime.tasks.get(task)["status"] == "review"
+
+    async def settles(task: str, after: float) -> str:
+        """Accepted once the settle time passed since `after` (its last look), not before."""
+        for _ in range(60):
+            if task in actions.settle_reports():
+                assert time.monotonic() - after > 2.5, "before the settle time"
+                return next(e["text"] for e in runtime.handled.view() if e["ref"] == task)
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"{task} not accepted once left")
+
+    def told(page) -> list[list[str]]:
+        said: list[list[str]] = []
+        page.on(
+            "request",
+            lambda request: (
+                said.append(request.post_data_json["ids"])
+                if request.url.endswith("/api/tasks/viewing")
+                else None
+            ),
+        )
+        return said
+
+    def row(page, title: str):
+        return page.locator("#needs .card.task", has_text=title)
+
+    async def unfold(page, title: str, task: str):
+        async with page.expect_request(f"**/api/tasks/{task}/read"):
+            await row(page, title).locator(":scope > .head .title").click()
+        await expect(row(page, title)).to_have_class(re.compile(r"\bunfolded\b"))
+
+    try:
+        # Unfolded on Home: told every second, never accepted; folded, accepted 3 s later.
+        title = "Open: compare the two queues"
+        _, task = await reported(title)
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        await unfold(page, title, task)
+        await held(task)
+        assert sum(task in ids for ids in said) >= 3, said
+        await row(page, title).locator(":scope > .head .fold").click()
+        left = time.monotonic()
+        await expect(row(page, title)).not_to_have_class(re.compile(r"\bunfolded\b"))
+        assert "after you read it" in await settles(task, left)
+        await expect(page.locator("#tasks-recent .card.task", has_text=title)).to_be_visible(
+            timeout=10000
+        )
+        log("a report unfolded on Home: not accepted while open; 3 s after it was folded")
+
+        # Its tab hidden: done reading.
+        title = "Open: summarize the outage"
+        _, task = await reported(title)
+        await unfold(page, title, task)
+        await held(task, 3)
+        await page.evaluate(
+            "() => { Object.defineProperty(document, 'visibilityState', { configurable: true,"
+            " get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); }"
+        )
+        left = time.monotonic()
+        await settles(task, left)
+        assert not errors, errors
+        await context.close()
+        log("a report open in a tab hidden since: accepted 3 s later")
+
+        # Two tabs, open in one: held while it is; that tab closed, accepted 3 s later.
+        title = "Open: list the flaky tests"
+        _, task = await reported(title)
+        context, first, errors = await fresh_home(browser)
+        _, second, more = await fresh_home(browser)
+        await unfold(first, title, task)
+        await expect(row(second, title)).to_be_visible()
+        await held(task)
+        await context.close()
+        left = time.monotonic()
+        await settles(task, left)
+        assert not errors and not more, errors + more
+        await second.context.close()
+        log("two tabs, the report open in one: held while it is; that tab closed, accepted")
+
+        # In its worker's chat, in sight (a day old, never opened): held while it is; then Home.
+        title = "Open: read the incident notes"
+        worker, task = await reported(title, days=1.1)
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+        report = page.locator(f'#timeline [data-kind="report"][data-task="{task}"]')
+        await expect(report).to_be_visible(timeout=10000)
+        for _ in range(50):  # Told as the chat shows it (a quarter second on).
+            if any(task in ids for ids in said):
+                break
+            await page.wait_for_timeout(100)
+        await held(task, 4)
+        assert sum(task in ids for ids in said) >= 3, said
+        await page.locator("#back-home").click()
+        left = time.monotonic()
+        assert "a day after it finished" in await settles(task, left)
+        assert not runtime.store.get(f"read:{task}"), "never opened: not read"
+        assert not errors, errors
+        await context.close()
+        log("a day-old report in sight in its worker's chat: held while it is, then accepted")
+    finally:
+        settling.READ_SETTLE_MINUTES, runtime.awake_since = was, awake
+
+
+async def round_report_open_waits_drawn_again(runtime, browser, failures: list[str]):
+    """0.1.73, two of its fixes together: a report accepted for the owner once read (one with no
+    code or PR), open in front of them while its card is drawn again (its worker's steps). Its
+    row unfolded stays unfolded, and a long report read down its box stays where it is read
+    (what you opened stays open); the page goes on telling the server it is open from each card
+    drawn: never accepted meanwhile; folded, or its tab closed, accepted the settle time later
+    (here 3 s; the page tells every second)."""
+    from chiefofstaff import task_actions as settling
+
+    actions = runtime.task_actions
+    was, awake = settling.READ_SETTLE_MINUTES, runtime.awake_since
+    settling.READ_SETTLE_MINUTES, runtime.awake_since = 0.05, 0.0
+    workers: list[str] = []
+
+    async def reported(title: str, summary: str) -> str:
+        worker = await fresh_started(runtime, title)
+        workers.append(worker)
+        await call_tool(runtime, "report", worker, status="done", summary=summary)
+        await settle(runtime)
+        task = runtime.tasks.current(worker)["id"]
+        for _ in range(600):  # Its checkouts read (in the background; slow on a loaded machine).
+            if actions.informational(runtime.tasks.get(task)):
+                break
+            await asyncio.sleep(0.1)
+        assert actions.view(runtime.tasks.get(task))["report_only"], task
+        return task
+
+    async def stepped(task: str, worker: str):
+        """Its worker's steps, a card drawn again each, about 4 s: never accepted meanwhile."""
+        for step in range(6):
+            runtime.update_session(worker, activity=f"Looking at part {step} of it")
+            assert task not in actions.settle_reports(), f"{task} accepted while open"
+            await asyncio.sleep(0.7)
+        assert runtime.tasks.get(task)["status"] == "review"
+
+    async def settles(task: str, after: float):
+        for _ in range(60):
+            if task in actions.settle_reports():
+                assert time.monotonic() - after > 2.5, "before the settle time"
+                return
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"{task} not accepted once left")
+
+    def told(page) -> list[list[str]]:
+        said: list[list[str]] = []
+        page.on(
+            "request",
+            lambda request: (
+                said.append(request.post_data_json["ids"])
+                if request.url.endswith("/api/tasks/viewing")
+                else None
+            ),
+        )
+        return said
+
+    try:
+        # Its row unfolded on Home: unfolded still, and told, as its card is drawn again.
+        task = await reported("Open: compare the two caches", "Both caches compared: keep the LRU.")
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        card = page.locator(f'#needs .card.task[data-task="{task}"]')
+        async with page.expect_request(f"**/api/tasks/{task}/read"):
+            await card.locator(":scope > .head .title").click()
+        await expect(card).to_have_class(re.compile(r"\bunfolded\b"))
+        await page.wait_for_timeout(300)
+        since = len(said)
+        await stepped(task, workers[-1])
+        await expect(card).to_have_class(re.compile(r"\bunfolded\b"))
+        assert sum(task in ids for ids in said[since:]) >= 3, said
+        await card.locator(":scope > .head .fold").click()
+        left = time.monotonic()
+        await settles(task, left)
+        assert not errors, errors
+        await context.close()
+        log("a report's row unfolded on Home, its card drawn again: told and held, then accepted")
+
+        # A long report read down its box on its card: kept where it is read, and told.
+        task = await reported("Open: plan the launch", long_report_text())
+        context, page, errors = await fresh_home(browser)
+        said = told(page)
+        card = page.locator(f'#needs .card.task[data-task="{task}"]')
+        async with page.expect_request(f"**/api/tasks/{task}/read"):
+            await card.get_by_role("button", name="View report").click()
+        body = card.locator(":scope > .report > .body")
+        await expect(body).to_contain_text("End of the launch plan.")
+        await read_text(body, 600)
+        since = len(said)
+        await stepped(task, workers[-1])
+        seen = await drawn_again(body)
+        assert seen == kept_text(600, toggle=""), unlike(seen, kept_text(600, toggle=""))
+        assert sum(task in ids for ids in said[since:]) >= 3, said
+        assert not errors, errors
+        await context.close()
+        left = time.monotonic()
+        await settles(task, left)
+        log("a long report read on its card, drawn again: kept where read, held, then accepted")
+    finally:
+        settling.READ_SETTLE_MINUTES, runtime.awake_since = was, awake
+        await fold_over(runtime, *workers)
 
 
 async def round_accept_undo(runtime, browser, failures: list[str]):
@@ -20771,6 +21523,87 @@ async def round_copilot_terminal(runtime, browser, failures: list[str]):
     log("not offered while it is queued, starting, or a command it left running goes on")
 
 
+async def round_at_work_after_report(runtime, browser, failures: list[str]):
+    """The owner's worker (0.1.71): its helper's report made its row "done", the owner accepted
+    the task, and it went on merging: its header said "Nothing open", the sidebar folded it under
+    Nothing open, and Home's Running said "Nothing running". At work after its status came to
+    rest, it shows at work wherever it is shown: "Working · between tasks" in its header, a
+    working row in the sidebar (never folded), a row under Running with its step that opens it;
+    its turn over, Nothing open again."""
+    title = "At work: fix the sly town games"
+    worker = await fresh_started(runtime, title)
+    session = runtime.states.handle(worker)
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    await call_tool(runtime, "report", worker, status="done", summary="All 16 games fixed.")
+    task = runtime.tasks.current(worker)
+    runtime.task_actions.accept(task["id"])
+    merge = {"command": "git merge fix-games-b"}
+    session.emit("tool.execution_start", tool_name="bash", arguments=merge, tool_call_id="c-merge")
+    await settle(runtime)
+    assert runtime.store.session(worker)["status"] == "done", "its row as the report left it"
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+    context, page, errors = await fresh_home(browser)
+    row = page.locator(f'#session-list .item[data-id="{worker}"]')
+    folded = page.locator(f'#session-list .idle-workers .item[data-id="{worker}"]')
+    await expect(row).to_have_class(re.compile(r"\bworking\b"))
+    await expect(folded).to_have_count(0)
+    await expect(row.locator(".sub")).to_have_text("between tasks")
+    await expect(row.locator(".dot")).to_have_attribute(
+        "title", re.compile(r"^Working between tasks: at work, with none of its tasks open")
+    )
+    running = page.locator(f'#tasks-running .card.followup[data-key="followup:{worker}"]')
+    await expect(running.locator(".head .title")).to_have_text(title)
+    await expect(running.locator(".row-line .latest")).to_contain_text("git merge fix-games-b")
+    await running.locator(".worker-ref").click()
+    await expect(page.locator("#session-title")).to_have_text(title)
+    meta = page.locator("#session-meta")
+    await expect(meta).to_have_text(re.compile(r"^Working · between tasks · Copilot\b"))
+    await expect(page.locator("#timeline .working-line")).to_contain_text("git merge fix-games-b")
+    await page.screenshot(path=SHOTS / "ui-edges-at-work-after-report.png", animations="disabled")
+    # Its turn over: Nothing open, folded away once not shown, out of Running.
+    session.emit("session.idle")
+    await settle(runtime)
+    await expect(meta).to_have_text(re.compile(r"^Nothing open · Copilot\b"))
+    await page.locator("#back-home").click()
+    await expect(folded).to_have_count(1)
+    await expect(running).to_have_count(0)
+    assert not errors, errors
+    await context.close()
+    await runtime.workers.close(worker)
+    log("at work after its report: Working · between tasks, a sidebar row and a Running row")
+
+
+async def round_working_between_tasks(runtime, browser, failures: list[str]):
+    """A worker at work with none of its tasks open (news on the PR of its accepted task) says
+    so in its header too: "Working · between tasks", as Usage says what such a worker spends,
+    not "Running" (on a task of its own); its sidebar row says it, and Home has its row under
+    Running."""
+    title = "Between tasks: ship the docs"
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="Docs shipped.")
+    runtime.task_actions.accept(runtime.tasks.current(worker)["id"])
+    runtime.states.handle(worker).emit("session.idle")
+    await settle(runtime)
+    runtime.update_session(worker, status="working", activity="Reading the review on #31")
+    context, page, errors = await fresh_home(browser)
+    running = page.locator(f'#tasks-running .card.followup[data-key="followup:{worker}"]')
+    await expect(running.locator(".row-line .latest")).to_have_text("Reading the review on #31")
+    row = page.locator(f'#session-list .item[data-id="{worker}"]')
+    await expect(row).to_have_class(re.compile(r"\bworking\b"))
+    await expect(row.locator(".sub")).to_have_text("between tasks")
+    await row.click()
+    await expect(page.locator("#session-title")).to_have_text(title)
+    await expect(page.locator("#session-meta")).to_have_text(
+        re.compile(r"^Working · between tasks · Copilot\b")
+    )
+    assert not errors, errors
+    await context.close()
+    runtime.update_session(worker, status="done", activity="")
+    await runtime.workers.close(worker)
+    log("at work with no task open: Working · between tasks in its header and its sidebar row")
+
+
 async def round_long_messages(runtime, browser, failures: list[str]):
     """0.1.72, the owner's (“现在home 里面的chat box 最多只能放20k个 character”): 150,000
     characters pasted on Home and in a worker's chat are kept whole, a worker gets them whole
@@ -20928,33 +21761,6951 @@ async def round_long_shapes(runtime, browser, failures: list[str]):
     await context.close()
 
 
-async def round_storage_full(runtime, browser, failures: list[str]):
-    """0.1.72 RC1 QA, HX-2: with this browser's storage full, what the owner writes isn't kept
-    for a reload (as in 0.1.71), and nothing said so. Now the page says it, once."""
+# The longest task the page ran since `watch_long_tasks` (Chromium's Long Tasks API), in ms.
+WATCH_LONG_TASKS = """() => {
+  window.__longest = 0;
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      window.__longest = Math.max(window.__longest, entry.duration);
+    }
+  }).observe({ type: "longtask" });
+}"""
+
+
+async def round_needs_double_click(runtime, browser, failures: list[str]):
+    """0.1.73 HC7-2: a double click on a card's button under Needs you decided the card below it
+    too: the first click's card left at once, the next moved up under the pointer, and the second
+    click landed on its button (Allow once allowed a `gh repo delete` the owner never looked at;
+    question cards did it in 0.1.72). Three cards of one worker each time, however the double
+    click is made (the mouse's, a locator's, two clicks 150 ms apart; Allow once, Don't allow, a
+    question's Yes): one card is decided. It keeps its place and height a moment, saying what came
+    of it, then the list closes up; a deliberate click a moment later decides the next, and Enter
+    decides one at once, as before."""
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Tidy the old repos",
+                           instructions="Tidy the old repos", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    numbered = itertools.count()
+
+    async def commands() -> list[dict]:
+        cards = []
+        for _ in range(3):
+            line = f"gh repo delete acme/dbl-{next(numbered):03d} --yes"
+            request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+            refused = await runtime.events.on_permission(request, {"session_id": worker})
+            assert refused.kind == "reject", refused
+            [card] = [
+                draft
+                for draft in store.drafts("pending")
+                if draft["kind"] == "command" and draft["target"]["command"] == line
+            ]
+            cards.append(card)
+        return cards
+
+    asking: list[asyncio.Future] = []
+
+    async def questions() -> list[dict]:
+        # (Asked as a worker asks: each card waits for its answer.)
+        before = {draft["id"] for draft in store.drafts()}
+        for _ in range(3):
+            asked = f"Keep the old export {next(numbered)}?"
+            target = {"question": asked, "choices": ["Yes", "No"]}
+            asking.append(
+                asyncio.ensure_future(runtime.asks.ask_owner(worker, "question", target, asked))
+            )
+
+        def made() -> list[dict]:
+            return [
+                draft
+                for draft in store.drafts("pending")
+                if draft["kind"] == "question" and draft["id"] not in before
+            ]
+
+        await until(lambda: len(made()) == 3, 10)
+        return made()
+
+    async def tidy(cards: list[dict]):
+        for card in cards:
+            if store.draft(card["id"])["status"] == "pending":
+                await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+        await settle(runtime)
+
+    async def ordered(cards: list[dict]) -> list[str]:
+        ids = [card["id"] for card in cards]
+        for card in cards:
+            await expect(page.locator(f'#needs .card.draft[data-id="{card["id"]}"]')).to_be_visible(
+                timeout=10000
+            )
+        await page.wait_for_timeout(800)  # (Past the moment cards that came in hold off a click.)
+        return await page.evaluate(
+            "(ids) => [...document.querySelectorAll('#needs .card.draft')]"
+            ".map((c) => c.dataset.id).filter((id) => ids.includes(id))",
+            ids,
+        )
+
+    async def double(make, button: str, how: str, said: str):
+        cards = await make()
+        order = await ordered(cards)
+        top = page.locator(f'#needs .card.draft[data-id="{order[0]}"]')
+        target = top.get_by_role("button", name=button, exact=True)
+        await target.scroll_into_view_if_needed()
+        where = await target.bounding_box()
+        point = (where["x"] + where["width"] / 2, where["y"] + where["height"] / 2)
+        height = (await top.bounding_box())["height"]
+        if how == "mouse.dblclick":
+            await page.mouse.dblclick(*point)
+        elif how == "two clicks 150 ms apart":
+            await page.mouse.click(*point)
+            await page.wait_for_timeout(150)
+            await page.mouse.click(*point)
+        else:
+            await target.dblclick()
+        # Decided, it stays where it was, as tall, saying what came of it; then it goes.
+        await expect(top.locator(".settled-outcome")).to_contain_text(said, timeout=5000)
+        assert abs((await top.bounding_box())["height"] - height) < 2, (how, button)
+        await expect(top).to_have_count(0, timeout=6000)
+        statuses = [store.draft(card)["status"] for card in order]
+        assert statuses[0] != "pending" and statuses[1:] == ["pending", "pending"], (
+            how,
+            button,
+            statuses,
+        )
+        return cards, order
+
+    for how in ("mouse.dblclick", "locator.dblclick", "two clicks 150 ms apart"):
+        cards, _ = await double(commands, "Allow once", how, "Allowed once")
+        await tidy(cards)
+    cards, _ = await double(commands, "Don't allow", "mouse.dblclick", "Not allowed")
+    await tidy(cards)
+    cards, _ = await double(questions, "Yes", "mouse.dblclick", "Answered: Yes")
+    await tidy(cards)
+
+    # A deliberate click a moment after the list closed up decides the next card.
+    cards, order = await double(commands, "Allow once", "mouse.dblclick", "Allowed once")
+    following = page.locator(f'#needs .card.draft[data-id="{order[1]}"]')
+    await page.wait_for_timeout(700)
+    await following.get_by_role("button", name="Allow once", exact=True).click()
+    await expect(following.locator(".settled-outcome")).to_contain_text("Allowed once")
+    assert store.draft(order[1])["status"] == "answered"
+    # Enter decides at once, even in the moment that holds off the mouse.
+    last = page.locator(f'#needs .card.draft[data-id="{order[2]}"]')
+    await last.get_by_role("button", name="Don't allow", exact=True).focus()
+    await page.keyboard.press("Enter")
+    await expect(last.locator(".settled-outcome")).to_contain_text("Not allowed")
+    await settle(runtime)
+    assert store.draft(order[2])["status"] == "rejected"
+    await tidy(cards)
+    for waiting in asking:
+        waiting.cancel()
+    await asyncio.gather(*asking, return_exceptions=True)
+    await context.close()
+    await runtime.workers.close(worker)
+    log("Needs you: a double click decides one card, which stays a moment saying so; Enter too")
+
+
+# What is under a point of the page: the words of its control ("" for none), and whether it is
+# in what `selector` finds.
+UNDER_POINT = """([x, y, selector]) => {
+  const hit = document.elementFromPoint(x, y);
+  const control = hit?.closest("button, a, summary");
+  return [control?.textContent.trim() || "", Boolean(hit?.closest(selector))];
+}"""
+
+
+async def round_needs_new_card_under_pointer(runtime, browser, failures: list[str]):
+    """0.1.73 HC8-2: a card that newly came in under Needs you took the click of a mouse resting
+    where it was drawn: a result waited, a worker's command was gated, and its card, drawn above
+    the result, had its Allow once where the mouse rested (on Running's title): a click 150 ms
+    later allowed it, a command the owner never saw. A Router note's Got it and Your OK's Merge
+    the same. Now a click of that mouse in the half second after does nothing there; one after
+    it, or once the mouse moved 10 px (back there, even), acts as before. A card drawn again with
+    the same id (a decision its worker asked again, its options now the other way round) holds
+    off the same way. Fails on a4f99970."""
+    store = runtime.store
+    router = store.get("router_id")
+    # (A turn of the Router's own, not its reply to the owner: its notes are shown.)
+    runtime.states[router].owner_reply = False
+    gated = await fresh_started(runtime, "Drop the old site")
+    merger = await fresh_started(runtime, "Ship the login fix")
+    asker = await fresh_started(runtime, "Old exports")
+    counter = await fresh_started(runtime, "Count the export rows")
+    result = runtime.tasks.current(counter)["id"]
+    await call_tool(runtime, "report", counter, task_id=result, status="done",
+                    summary="There are 512 rows.")  # fmt: skip
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    posts: list[str] = []
+    page.on("request", lambda sent: posts.append(sent.url) if sent.method == "POST" else None)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    waiting = page.locator(f'#needs > .items > [data-key^="task:{result}:"]')
+    await expect(waiting).to_be_visible(timeout=10000)
+    numbered = itertools.count()
+
+    async def center(locator) -> list[float]:
+        box = await locator.bounding_box()
+        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+    def posted(path: str) -> bool:
+        return any(url.split("?")[0].endswith(path) for url in posts)
+
+    async def soon(check, seconds: float = 3) -> bool:
+        with contextlib.suppress(AssertionError):
+            await until(check, seconds)
+            return True
+        return False
+
+    async def command() -> tuple[str, str]:
+        line = f"gh repo delete acme/unseen-{next(numbered):02d} --yes"
+        request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+        refused = await runtime.events.on_permission(request, {"session_id": gated})
+        assert refused.kind == "reject", refused
+        [card] = [
+            draft["id"]
+            for draft in store.drafts("pending")
+            if draft["kind"] == "command" and draft["target"]["command"] == line
+        ]
+        return card, f'#needs .card.draft[data-id="{card}"]'
+
+    async def drop_command(card: str):
+        if store.draft(card)["status"] == "pending":
+            await runtime.drafts.resolve(card, DraftDecision(action="reject"))
+        await settle(runtime)
+
+    async def note() -> tuple[str, str]:
+        text = f"The nightly export to the archive failed again (run {next(numbered)}): look today."
+        said = await call_tool(runtime, "notify_owner", router, needs_action=True, text=text)
+        assert not said.text_result_for_llm.startswith("Not "), said.text_result_for_llm
+        [found] = [
+            message["id"]
+            for message in store.messages(router)
+            if message["kind"] == "update" and message["text"] == text
+        ]
+        return str(found), f'#needs > .items > [data-key="update:{found}"]'
+
+    async def seen(found: str):
+        if not store.get(f"updateseen:{found}"):
+            runtime.update_seen(int(found))
+
+    async def merge() -> tuple[str, str]:
+        number = 100 + next(numbered)
+        draft = store.create_draft(merger, "merge", {
+            "label": f"acme/app#{number}", "repo": "acme/app", "number": number,
+            "title": "Fix login", "url": f"https://github.com/acme/app/pull/{number}",
+            "head": "abc1234def", "review": "APPROVED",
+            "task_id": runtime.tasks.current(merger)["id"],
+        }, "Fix login")  # fmt: skip
+        runtime.bus.publish("draft", store.draft(draft["id"]))
+        return draft["id"], f'#needs .card.your-ok .ok-row[data-id="{draft["id"]}"]'
+
+    async def came(make, button: str, words: str, clear, went: str, moved: bool) -> list[bool]:
+        """Where `button` of a card `make()` brings lands is read on one such card, then it is
+        cleared (a click on its words first: Needs you keeps its own order, not one held for the
+        mouse over it); the mouse rests there as another comes in, drawn under it. Clicked 150 ms
+        after it was drawn, then 600 ms after; or (`moved`) once the mouse moved 10 px and back.
+        Whether each click reached it (a POST to `went`, its id in it)."""
+        await page.mouse.move(5, 5)
+        like, node = await make()
+        control = page.locator(node).get_by_role("button", name=button, exact=True)
+        await expect(control).to_be_visible(timeout=10000)
+        # (In sight, whatever earlier rounds left waiting above it.)
+        await control.scroll_into_view_if_needed()
+        spot = await center(control)
+        await page.locator(node).locator(words).first.click()
+        await clear(like)
+        await expect(page.locator(node)).to_have_count(0, timeout=10000)
+        await page.mouse.move(*spot)
+        rested = await page.evaluate(UNDER_POINT, [*spot, "#needs > .items"])
+        await page.wait_for_timeout(700)
+        card, node = await make()
+        # (Looked for each frame: clicked 150 ms after it was drawn, not after a poll saw it.)
+        await page.wait_for_function(
+            f"() => document.querySelector({json.dumps(node)})", polling="raf", timeout=10000
+        )
+        under = await page.evaluate(UNDER_POINT, [*spot, node])
+        assert under == [button, True], (button, rested, under)
+        took = []
+        if moved:
+            await page.wait_for_timeout(100)
+            await page.mouse.move(spot[0] + 10, spot[1])
+            await page.mouse.move(*spot)  # (Back where it was: still a mouse that moved.)
+            await page.mouse.click(*spot)
+            took.append(await soon(lambda: posted(went.format(card))))
+        else:
+            await page.wait_for_timeout(150)
+            await page.mouse.click(*spot)
+            await page.wait_for_timeout(400)
+            took.append(posted(went.format(card)))
+            await page.wait_for_timeout(200)
+            await page.mouse.click(*spot)
+            took.append(await soon(lambda: posted(went.format(card))))
+        await clear(card)
+        await expect(page.locator(node)).to_have_count(0, timeout=10000)
+        log(f"  {button}: under the resting mouse before {rested}; clicked: {took}")
+        return took
+
+    # The blocker first: Allow once on a command card drawn above the result that waits; then a
+    # Router note's Got it and Your OK's Merge, drawn above it too.
+    outcomes: dict[str, list[bool]] = {}
+    for kind in (
+        (command, "Allow once", "pre.command", drop_command, "/api/drafts/{}"),
+        (note, "Got it", ".said", seen, "/api/messages/{}/seen"),
+        (merge, "Merge", ".ok-text", drop_command, "/api/drafts/{}"),
+    ):
+        for moved in (False, True):
+            outcomes[f"{kind[1]}{' (moved)' if moved else ''}"] = await came(*kind, moved)
+    granted = [grant for grant in runtime.approvals.grants(gated) if grant["allowed"]]
+    # Drawn again with the same id: a decision asked again, its options the other way round.
+    question = "Archive the 2019 exports to cold storage, or delete them?"
+    why = "They take 40 GB and nobody has read them since 2021."
+    choices = [{"choice": "Archive them"}, {"choice": "Delete them"}]
+    await call_tool(runtime, "ask_decision", asker, question=question, why=why,
+                    options=choices, distinct=True)  # fmt: skip
+    [decision] = [
+        draft["id"]
+        for draft in store.drafts("pending")
+        if draft["kind"] == "decision" and draft["session_id"] == asker
+    ]
+    node = f'#needs .card.draft[data-id="{decision}"]'
+    first = page.locator(node).locator(".options button.option").first
+    await expect(first).to_contain_text("Archive them", timeout=10000)
+    await first.scroll_into_view_if_needed()
+    spot = await center(first)
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(700)
+    await call_tool(runtime, "ask_decision", asker, question=question, why=why,
+                    options=choices[::-1], same_as=decision)  # fmt: skip
+    await page.wait_for_function(
+        f"() => document.querySelector({json.dumps(node + ' .options .option .choice')})"
+        "?.textContent === 'Delete them'",
+        polling="raf",
+        timeout=10000,
+    )
+    under = await page.evaluate(UNDER_POINT, [*spot, node])
+    await page.wait_for_timeout(150)
+    await page.mouse.click(*spot)
+    await page.wait_for_timeout(400)
+    took = [posted(f"/api/drafts/{decision}")]
+    await page.wait_for_timeout(200)
+    await page.mouse.click(*spot)
+    took.append(await soon(lambda: store.draft(decision)["status"] == "answered"))
+    outcomes["a decision drawn again"] = took
+    answered = store.draft(decision)
+    if answered["status"] == "pending":
+        await runtime.drafts.resolve(decision, DraftDecision(action="reject"))
+    runtime.task_actions.accept(result)
+    await settle(runtime)
+    await context.close()
+    for worker in (gated, merger, asker, counter):
+        await runtime.workers.close(worker)
+    # Held off at 150 ms, taken at 600 ms; taken at once once the mouse moved.
+    expected = {name: [True] if name.endswith("(moved)") else [False, True] for name in outcomes}
+    assert outcomes == expected, outcomes
+    assert len(granted) == 2, granted  # (The click 600 ms after, and the moved one's.)
+    assert under[0] == "Delete them" and answered["outcome"] == "Delete them", (under, answered)
+    log(
+        "Needs you: a card drawn under a resting mouse holds off its click a moment (Allow "
+        "once, Got it, Merge, a decision drawn again); later, or the mouse moved, it acts"
+    )
+
+
+# The panel scrolled so that a card's top, and all above it, is 20 px out of sight.
+CUT_TOP = """(selector) => {
+  const panel = document.querySelector("#panel");
+  const top = document.querySelector(selector).getBoundingClientRect().top;
+  panel.scrollTop += top - panel.getBoundingClientRect().top + 20;
+}"""
+# The middle of the gap between two cards of a list, as [x, y].
+GAP = """([upper, lower]) => {
+  const above = document.querySelector(upper).getBoundingClientRect();
+  const below = document.querySelector(lower).getBoundingClientRect();
+  return [above.left + above.width / 2, (above.bottom + below.top) / 2];
+}"""
+# Whether the first of two things is before the second in the page.
+BEFORE = """([first, second]) => Boolean(document.querySelector(first)
+  .compareDocumentPosition(document.querySelector(second)) & Node.DOCUMENT_POSITION_FOLLOWING)"""
+
+
+async def round_needs_hold_off_what_moved(runtime, browser, failures: list[str]):
+    """0.1.73 HC8-1: the moment that holds off a mouse at rest (HC7-2) held off a click on any card
+    after a decision anywhere in the list, and on any card whose place in the list changed, even
+    one that stayed where it was on the screen, so the owner's first click was lost (a second
+    worked): (a) on A's Allow once, the mouse resting there, as C below it was decided with
+    Enter; (b) on A, held where it was on the screen (the panel scrolled: scroll anchoring) as a
+    note of the Router's came in above it. Only what changed under the mouse is held off now:
+    both take their click at once; and (c) so does a card the owner scrolled under the mouse,
+    the page changing in that moment too. HC7-2 still holds: a double click, or a triple click,
+    on Allow once decides one card; the next, moved up under the mouse as the list closes up,
+    takes no click at once, then a deliberate one; a double click on a line of Your OK sends
+    that line only. Fails on a4f99970 ((a) and (b))."""
+    store = runtime.store
+    router = store.get("router_id")
+    # (A turn of the Router's own, not its reply to the owner: its notes are shown.)
+    runtime.states[router].owner_reply = False
+    worker = await fresh_started(runtime, "Tidy the old buckets")
+    merger = await fresh_started(runtime, "Ship the signup fix")
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    posts: list[str] = []
+    page.on("request", lambda sent: posts.append(sent.url) if sent.method == "POST" else None)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    numbered = itertools.count()
+
+    def selector(draft: str) -> str:
+        return f'#needs .card.draft[data-id="{draft}"]'
+
+    def allow(draft: str):
+        return page.locator(selector(draft)).get_by_role("button", name="Allow once", exact=True)
+
+    def status(draft: str) -> str:
+        return store.draft(draft)["status"]
+
+    async def center(locator) -> list[float]:
+        box = await locator.bounding_box()
+        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+    async def stayed(locator, spot: list[float]) -> bool:
+        # (Scroll anchoring may leave it a fraction of a pixel off.)
+        now = await center(locator)
+        return all(abs(new - old) <= 1 for new, old in zip(now, spot, strict=True))
+
+    async def soon(check, seconds: float = 2) -> bool:
+        with contextlib.suppress(AssertionError):
+            await until(check, seconds)
+            return True
+        return False
+
+    async def commands() -> list[str]:
+        made = []
+        for _ in range(3):
+            line = f"gh repo delete acme/kept-{next(numbered):02d} --yes"
+            request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+            refused = await runtime.events.on_permission(request, {"session_id": worker})
+            assert refused.kind == "reject", refused
+            [card] = [
+                draft["id"]
+                for draft in store.drafts("pending")
+                if draft["kind"] == "command" and draft["target"]["command"] == line
+            ]
+            made.append(card)
+        for card in made:
+            await expect(page.locator(selector(card))).to_be_visible(timeout=10000)
+        await page.wait_for_timeout(800)  # (Past the moment cards that came in hold off a click.)
+        return await page.evaluate(
+            "(ids) => [...document.querySelectorAll('#needs .card.draft')]"
+            ".map((c) => c.dataset.id).filter((id) => ids.includes(id))",
+            made,
+        )
+
+    async def tidy(drafts: list[str]):
+        for draft in drafts:
+            if status(draft) == "pending":
+                await runtime.drafts.resolve(draft, DraftDecision(action="reject"))
+        await settle(runtime)
+        for draft in drafts:
+            await expect(page.locator(selector(draft))).to_have_count(0, timeout=10000)
+        await page.evaluate("() => { document.querySelector('#panel').scrollTop = 0; }")
+
+    outcomes: dict[str, list] = {}
+    # (a) C, below A, decided with Enter as the mouse rests on A's Allow once: A stays put.
+    a, b, c = await commands()
+    await allow(a).scroll_into_view_if_needed()
+    spot = await center(allow(a))
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(700)
+    decline = page.locator(selector(c)).get_by_role("button", name="Don't allow", exact=True)
+    await decline.evaluate("(button) => button.focus({ preventScroll: true })")
+    await page.keyboard.press("Enter")
+    await page.wait_for_timeout(150)
+    unmoved = await stayed(allow(a), spot)
+    await page.mouse.click(*spot)
+    outcomes["(a) A clicked just after C was decided with Enter"] = [
+        unmoved,
+        await soon(lambda: status(a) == "answered"),
+    ]
+    await until(lambda: status(c) == "rejected")
+    await tidy([a, b, c])
+
+    # (b) The panel scrolled, A's top out of sight: a note of the Router's comes in above A, and
+    # scroll anchoring holds A where it was on the screen. (A click in the list first, between
+    # A and B: Needs you keeps its own order a moment, the note on top, not after the cards as
+    # for a mouse resting over the list.)
+    a, b, c = await commands()
+    await page.evaluate(CUT_TOP, selector(a))
+    spot = await center(allow(a))
+    await page.mouse.click(*await page.evaluate(GAP, [selector(a), selector(b)]))
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(600)
+    text = "The archive bucket's lifecycle rule was removed by someone: look at it today."
+    said = await call_tool(runtime, "notify_owner", router, needs_action=True, text=text)
+    assert not said.text_result_for_llm.startswith("Not "), said.text_result_for_llm
+    [found] = [
+        message["id"]
+        for message in store.messages(router)
+        if message["kind"] == "update" and message["text"] == text
+    ]
+    note = f'#needs > .items > [data-key="update:{found}"]'
+    await page.wait_for_function(
+        f"() => document.querySelector({json.dumps(note)})", polling="raf", timeout=10000
+    )
+    above = await page.evaluate(BEFORE, [note, selector(a)])
+    unmoved = await stayed(allow(a), spot)
+    await page.wait_for_timeout(100)
+    await page.mouse.click(*spot)
+    outcomes["(b) A clicked as a note came in above it, A held in place"] = [
+        above,
+        unmoved,
+        await soon(lambda: status(a) == "answered"),
+    ]
+    runtime.update_seen(found)
+    await tidy([a, b, c])
+
+    # (c) What the owner scrolls under the resting mouse is theirs (here at once, as Playwright's
+    # click scrolls what it clicks into sight), even as the page changes in that moment, before
+    # the scroll's own event: Running's list, held for the mouse over it, lets go as it leaves.
+    a, b, c = await commands()
+    await allow(a).scroll_into_view_if_needed()
+    spot = await center(allow(a))
+    running = "#tasks-running > .items"
+    top = await page.evaluate(
+        """([y, row]) => {
+          const panel = document.querySelector("#panel");
+          const top = panel.scrollTop;
+          const box = document.querySelector(row).getBoundingClientRect();
+          panel.scrollTop = top + box.top + box.height / 2 - y;
+          return top;
+        }""",
+        [spot[1], f"{running} > *"],
+    )
+    await page.mouse.move(*spot)
+    over = await page.evaluate(UNDER_POINT, [*spot, running])
+    runtime.publish_state()  # (Drawn again with the mouse over Running: its rows held.)
+    await expect(page.locator(f"{running}[data-held]")).to_have_count(1, timeout=10000)
+    await page.evaluate(
+        """([top, list]) => {
+          document.querySelector("#panel").scrollTop = top;
+          document.querySelector(list).dispatchEvent(new MouseEvent("mouseleave"));
+        }""",
+        [top, running],
+    )
+    under = await page.evaluate(UNDER_POINT, [*spot, selector(a)])
+    await page.mouse.click(*spot)
+    outcomes["(c) A scrolled under the mouse as the page changed"] = [
+        over[1],
+        under,
+        await soon(lambda: status(a) == "answered"),
+    ]
+    await tidy([a, b, c])
+
+    # HC7-2: a double click, a triple click: one card; the next, moved up under the mouse as the
+    # list closes up, takes no click at once, and a deliberate one 700 ms later.
+    for clicks in (2, 3):
+        a, b, c = await commands()
+        await allow(a).scroll_into_view_if_needed()
+        spot = await center(allow(a))
+        await page.mouse.move(*spot)
+        await page.wait_for_timeout(600)
+        await page.mouse.click(*spot, click_count=clicks)
+        settled = page.locator(selector(a)).locator(".settled-outcome")
+        await expect(settled).to_contain_text("Allowed once", timeout=5000)
+        await page.wait_for_function(
+            f"() => !document.querySelector({json.dumps(selector(a))})",
+            polling="raf",
+            timeout=10000,
+        )
+        under = await page.evaluate(UNDER_POINT, [*spot, selector(b)])
+        await page.mouse.click(*spot)
+        await page.wait_for_timeout(400)
+        at_once = [status(draft) for draft in (a, b, c)]
+        await page.wait_for_timeout(300)
+        await page.mouse.click(*spot)
+        outcomes[f"(d) {clicks} clicks on Allow once"] = [
+            at_once,
+            under,
+            await soon(lambda b=b: status(b) == "answered"),
+        ]
+        await tidy([a, b, c])
+
+    # A double click on a line of Your OK: that line's Merge only, the next line moved up under
+    # the mouse held off. (gh is the stand-in: nothing is merged.)
+    lines = []
+    for number in (201, 202):
+        merge = store.create_draft(merger, "merge", {
+            "label": f"acme/app#{number}", "repo": "acme/app", "number": number,
+            "title": "Fix signup", "url": f"https://github.com/acme/app/pull/{number}",
+            "head": "abc1234def", "review": "APPROVED",
+            "task_id": runtime.tasks.current(merger)["id"],
+        }, "Fix signup")  # fmt: skip
+        runtime.bus.publish("draft", store.draft(merge["id"]))
+        lines.append(merge["id"])
+    rows = [page.locator(f'#needs .card.your-ok .ok-row[data-id="{line}"]') for line in lines]
+    for row in rows:
+        await expect(row).to_be_visible(timeout=10000)
+    await rows[0].get_by_role("button", name="Merge", exact=True).scroll_into_view_if_needed()
+    spot = await center(rows[0].get_by_role("button", name="Merge", exact=True))
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(800)
+    posts.clear()
+    await page.mouse.dblclick(*spot)
+    await page.wait_for_timeout(1500)
+    outcomes["(e) a double click on a line of Your OK"] = [
+        url.rsplit("/", 1)[-1] for url in posts if "/api/drafts/" in url
+    ]
+    for line in lines:
+        if status(line) == "pending":
+            await runtime.drafts.resolve(line, DraftDecision(action="reject"))
+    await settle(runtime)
+    await expect(page.locator("#needs .card.your-ok")).to_have_count(0, timeout=10000)
+    await context.close()
+    await runtime.workers.close(worker)
+    await runtime.workers.close(merger)
+    held = ["answered", "pending", "pending"]
+    assert outcomes == {
+        "(a) A clicked just after C was decided with Enter": [True, True],
+        "(b) A clicked as a note came in above it, A held in place": [True, True, True],
+        "(c) A scrolled under the mouse as the page changed": [True, ["Allow once", True], True],
+        "(d) 2 clicks on Allow once": [held, ["Allow once", True], True],
+        "(d) 3 clicks on Allow once": [held, ["Allow once", True], True],
+        "(e) a double click on a line of Your OK": [lines[0]],
+    }, outcomes
+    log(
+        "Needs you: a card that stayed where it was under the mouse takes its click at once; a "
+        "double or triple click still decides one card, one line of Your OK"
+    )
+
+
+# What is at a point of the page, said in the log: its control's words, the key of what it is in.
+WHAT_IS_AT = """([x, y]) => {
+  const hit = document.elementFromPoint(x, y);
+  const control = hit?.closest("button, a, summary, [role=menuitem], .card.task.row");
+  const key = hit?.closest("[data-key]")?.dataset.key || "";
+  return [(control?.textContent || "").trim().slice(0, 40), key];
+}"""
+
+# What a click on the panel may have done beside what it posted: its menus open.
+MENUS_OPEN = "() => document.querySelectorAll('#panel .menu:not([hidden])').length"
+# A control (its foot) 14 px over the panel's, the panel scrolled; whether a menu's item is at a
+# point.
+AT_THE_FOOT = """(node) => {
+  const panel = document.querySelector("#panel");
+  const foot = panel.getBoundingClientRect().bottom - 14;
+  panel.scrollTop += node.getBoundingClientRect().bottom - foot;
+}"""
+MENU_ITEM_AT = "([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('[role=menuitem]'))"
+
+
+async def round_panel_new_item_under_pointer(runtime, browser, failures: list[str]):
+    """0.1.73 HC8-2 beyond Needs you: Prepared for you, Teams, Running, Monitoring, Recently
+    finished and Artifacts held off no click at all (e63dc10c held off Needs you's only), so an
+    item drawn under a mouse at rest took the click meant for what was there. The mouse resting
+    on an item's control, an item comes in above it, its own control where the mouse is
+    (Prepared's Fix it and its PR's link, Running's ⋯, Monitoring's Resume of a PR it keeps
+    moving, Recently finished's Retry, Artifacts' ✕), or a team finishes under it, its Dismiss
+    drawn there: a click 150 ms later does nothing; one 600 ms later acts. A deliberate click on
+    each acts at once, as does one on a busy Running row's Worker while its worker steps every
+    150 ms (its line drawn again the same, in the same place). A double click on Merge when
+    ready (Prepared for you's, in a kept PR's ⋯) sends it once, and nothing else; one on that
+    ⋯ at the panel's foot opens its menu, scrolled into sight, and its second click, on an item
+    the scroll brought under the mouse, does nothing. Fails on e63dc10c."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    runtime.states[router].owner_reply = False
+    workers: list[str] = []
+
+    def at(minutes: float) -> str:
+        return (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat()
+
+    async def finished(title: str) -> str:
+        worker = await fresh_started(runtime, title)
+        workers.append(worker)
+        task = runtime.tasks.current(worker)["id"]
+        await call_tool(runtime, "report", worker, task_id=task, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+        return title
+
+    async def busy(title: str) -> str:
+        worker = await fresh_started(runtime, title)
+        workers.append(worker)
+        runtime.update_session(worker, status="working", activity="Reading the bucket list")
+        return worker
+
+    # Real: a done team (its Dismiss), busy workers (Running). Patched as the page reads its
+    # state (patch_state): finished tasks made PRs it keeps moving (Monitoring), failed days ago
+    # (Recently finished), with documents (Artifacts); and Prepared for you's rows.
+    teams_scene.owner_request(runtime, "HC8: the release notes and the blog post, together")
+    notes, notes_task = await teams_scene.spawned(runtime, "HC8 release notes")
+    post, post_task = await teams_scene.spawned(runtime, "HC8 blog post", works_with=[notes_task])
+    workers += [notes, post]
+    for worker, task in ((notes, notes_task), (post, post_task)):
+        await call_tool(runtime, "report", worker, status="done", summary="Done.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    team = next(
+        team for team in runtime.snapshot()["teams"]
+        if any(notes_task in member["tasks"] for member in team["members"])
+    )  # fmt: skip
+    # A second team, its last part still open (its worker between turns): it finishes under the
+    # mouse.
+    teams_scene.owner_request(runtime, "HC8: the changelog and the upgrade note, together")
+    changes, changes_task = await teams_scene.spawned(runtime, "HC8 changelog")
+    upgrade, last_part = await teams_scene.spawned(
+        runtime, "HC8 upgrade note", works_with=[changes_task]
+    )
+    workers += [changes, upgrade]
+    await call_tool(runtime, "report", changes, status="done", summary="Done.")
+    await settle(runtime)
+    runtime.task_actions.accept(changes_task)
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    finishing = next(
+        team for team in runtime.snapshot()["teams"]
+        if any(changes_task in member["tasks"] for member in team["members"])
+    )  # fmt: skip
+    kept = [await finished(f"Ship the cache fix {n}") for n in (1, 2)]
+    failed = [await finished(f"Export the nightly rows {n}") for n in (1, 2)]
+    docs = [await finished(f"Write the cache notes {n}") for n in (1, 2)]
+    first_busy = await busy("Tidy the cold buckets")
+    patches: dict[str, dict] = {}
+
+    def keep(title: str, minutes: float, **more):
+        number = 300 + kept.index(title)
+        target, url = f"github:acme/app#{number}", f"https://github.com/acme/app/pull/{number}"
+        watch = {"key": target, "kind": "pr", "label": f"acme/app#{number}", "url": url,
+                 "waiting_for": "a review", "last_check": None, "next_check": None,
+                 "trigger": "", "changed_at": None}  # fmt: skip
+        shepherd = {"target": target, "label": f"app#{number}", "url": url, "keep": True,
+                    "merge_when_ready": False, "waits": True, "head": "abc1234",
+                    "accepted": "abc1234", "line": f"Waiting for a review of app#{number}",
+                    "action": {"kind": "resume", "label": "Resume"}, "journal": []}  # fmt: skip
+        shepherd.update(more)
+        patches[title] = {"updated_at": at(minutes), "monitoring": [watch], "shepherd": shepherd}
+
+    def fail(title: str, minutes: float):
+        patches[title] = {"status": "failed", "aged": True, "ended_at": at(minutes),
+                          "updated_at": at(minutes)}  # fmt: skip
+
+    def doc(title: str, minutes: float):
+        n = docs.index(title) + 1
+        patches[title] = {"deliverables": [{"kind": "doc", "title": f"HC8 cache notes {n}",
+                                            "url": f"https://docs.example.test/hc8/{n}",
+                                            "at": at(minutes)}]}  # fmt: skip
+
+    def found(n: int) -> dict:
+        return {"target": f"github:acme/web#{900 + n}", "label": f"web#{900 + n}",
+                "title": "Retry the flaky upload test", "what": "CI failing: 1 check",
+                "url": f"https://github.com/acme/web/pull/{900 + n}", "repo": "acme/web",
+                "number": 900 + n}  # fmt: skip
+
+    rows = [found(1)]
+    extra: dict = {"shepherd": {"on": True, "prepared": {"rows": rows, "all": rows,
+                                                         "followups": [], "read": 0}}}  # fmt: skip
+    keep(kept[0], 0)
+    fail(failed[0], 0)
+    doc(docs[0], 0)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    posts: list[str] = []
+    page.on(
+        "request",
+        lambda sent: (
+            posts.append(f"{sent.url.split('?')[0]} {sent.post_data or ''}")
+            if sent.method == "POST"
+            else None
+        ),
+    )
+    opened: list[str] = []
+    page.on("popup", lambda popup: opened.append(popup.url))
+
+    async def answered(route):
+        await route.fulfill(json={})
+
+    async def refused(route):
+        await route.fulfill(status=409, json={"detail": "Not retried here: a test."})
+
+    async def stub(route):
+        await route.fulfill(content_type="text/html", body="<title>A stand-in page</title>")
+
+    # (Nothing leaves this machine: GitHub's and the documents' pages are stand-ins here.)
+    await context.route("https://github.com/**", stub)
+    await context.route("https://docs.example.test/**", stub)
+    await page.route("**/api/shepherd/pr", answered)
+    await page.route("**/api/tasks/*/retry", refused)
+    await patch_state(page, patches, extra)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+
+    def sent(part: str) -> int:
+        return sum(part in line for line in posts)
+
+    async def center(locator) -> list[float]:
+        box = await locator.bounding_box()
+        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+    async def came_above(name, spot, arrive, effect, held: str = "") -> list[bool]:
+        """The mouse at rest at `spot` (on a control in place, moved there); `arrive()` draws
+        what comes there (back: a page expression, true once it is drawn); clicked 150 ms
+        after, then 600 ms after: whether each did anything (`effect`, as it stood before).
+        `held`: its list, which keeps its rows where they are for a mouse over it, in its own
+        order, as after a click in it."""
+        await page.mouse.move(*spot)
+        await page.wait_for_timeout(700)
+        before = await effect()
+        if held:
+            await page.dispatch_event(held, "click")
+        drawn = await arrive()
+        await page.wait_for_function(f"() => {drawn}", polling="raf", timeout=15000)
+        there = await page.evaluate(WHAT_IS_AT, spot)
+        await page.wait_for_timeout(100)
+        await page.mouse.click(*spot)
+        await page.wait_for_timeout(400)
+        took = [await effect() != before]
+        await page.wait_for_timeout(200)
+        await page.mouse.click(*spot)
+        for _ in range(60):
+            if await effect() != before:
+                break
+            await page.wait_for_timeout(50)
+        took.append(await effect() != before)
+        await page.keyboard.press("Escape")  # (A menu it opened, closed.)
+        await page.wait_for_timeout(600)
+        log(f"  {name}: under the resting mouse once it came: {there}; clicked: {took}")
+        return took
+
+    async def on(control) -> list[float]:
+        await control.scroll_into_view_if_needed()
+        return await center(control)
+
+    async def deliberate(control, effect) -> bool:
+        """A click on a control that has been there, the mouse moved to it: it acts at once."""
+        await page.mouse.move(5, 5)
+        if not await control.count():
+            return False  # (Gone: taken by a click before.)
+        before = await effect()
+        await control.click()
+        for _ in range(40):
+            if await effect() != before:
+                break
+            await page.wait_for_timeout(50)
+        acted = await effect() != before
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(300)
+        return acted
+
+    async def published() -> None:
+        runtime.publish_state()
+
+    outcomes: dict[str, list] = {}
+
+    # Prepared for you: Fix it, and its PR's link (Open on GitHub), of a row drawn above.
+    prepared = "#prepared .prepared-row[data-target='github:acme/web#{}']"
+    first_row = page.locator(prepared.format(901))
+    await expect(first_row).to_be_visible(timeout=15000)
+
+    async def arrives(n: int) -> str:
+        rows.insert(0, found(n))
+        await published()
+        return f"document.querySelector({json.dumps(prepared.format(900 + n))})"
+
+    async def fixing() -> int:
+        return sent("/api/shepherd/pr")
+
+    async def links() -> int:
+        return len(opened)
+
+    fix = first_row.get_by_role("button", name="Fix it", exact=True)
+    outcomes["Prepared for you: Fix it"] = await came_above(
+        "Fix it", await on(fix), lambda: arrives(2), fixing
+    )
+    link = first_row.locator("a.pr")
+    outcomes["Prepared for you: its PR's link"] = await came_above(
+        "its PR's link", await on(link), lambda: arrives(3), links
+    )
+    outcomes["Prepared for you: Fix it, deliberate"] = [await deliberate(fix, fixing)]
+
+    # Teams: a team that finishes under the resting mouse (its row kept where it is for the mouse
+    # over the list), its Dismiss drawn where the mouse is.
+    wrap = "#tasks-teams .team2-wrap:has(.team2-row[data-team='{}'])"
+    dismiss = page.locator(wrap.format(team["id"])).locator(".dismiss")
+    await expect(dismiss).to_be_visible(timeout=15000)
+    await expect(page.locator(wrap.format(finishing["id"]))).to_be_visible(timeout=15000)
+    # (Where its Dismiss will be: where the done one's is on its row.)
+    x, y = await on(dismiss)
+    done_at = (await page.locator(wrap.format(team["id"])).bounding_box())["y"]
+    spot = [x, (await page.locator(wrap.format(finishing["id"])).bounding_box())["y"] + y - done_at]
+
+    async def team_finishes() -> str:
+        runtime.tasks.move(last_part, "done", result="Done.")
+        runtime.task_actions.publish(runtime.tasks.get(last_part))
+        runtime.publish_state()
+        return f"document.querySelector({json.dumps(wrap.format(finishing['id']) + ' .dismiss')})"
+
+    async def dismissed() -> tuple[int, int]:
+        # (A click on its row opens the team: Home goes.)
+        return sent("/dismiss"), await page.locator(".home-item.selected").count()
+
+    outcomes["Teams: Dismiss"] = await came_above("Dismiss", spot, team_finishes, dismissed)
+    outcomes["Teams: Dismiss, deliberate"] = [await deliberate(dismiss, dismissed)]
+
+    # Running: the ⋯ of a busy worker's row, a newer one drawn above it.
+    running = "#tasks-running .card.task[data-session='{}']"
+    menu = page.locator(running.format(first_busy)).locator(".row-menu .more-button")
+    await expect(menu).to_be_visible(timeout=15000)
+
+    async def busy_arrives() -> str:
+        worker = await busy("Tidy the warm buckets")
+        return f"document.querySelector({json.dumps(running.format(worker))})"
+
+    async def menus() -> int:
+        return await page.evaluate(MENUS_OPEN)
+
+    outcomes["Running: ⋯"] = await came_above(
+        "⋯", await on(menu), busy_arrives, menus, held="#tasks-running > .items"
+    )
+    outcomes["Running: ⋯, deliberate"] = [await deliberate(menu, menus)]
+
+    # Monitoring: Resume on a PR it keeps moving, another drawn above it; then Merge when ready
+    # in its ⋯, double-clicked: sent once, and nothing else.
+    monitoring = "#tasks-monitoring .card.task:has(.head .title:text-is('{}'))"
+    resume = page.locator(monitoring.format(kept[0])).get_by_role("button", name="Resume")
+    await expect(resume).to_be_visible(timeout=15000)
+
+    async def kept_arrives() -> str:
+        keep(kept[1], 1)
+        await published()
+        return (
+            "[...document.querySelectorAll('#tasks-monitoring .card.task .head .title')]"
+            f".some((title) => title.textContent === {json.dumps(kept[1])})"
+        )
+
+    async def resumed() -> int:
+        return sent('"resume"')
+
+    outcomes["Monitoring: Resume"] = await came_above(
+        "Resume", await on(resume), kept_arrives, resumed, held="#tasks-monitoring > .items"
+    )
+    row = page.locator(monitoring.format(kept[0]))
+    await page.mouse.move(5, 5)
+    await row.locator(".row-menu .more-button").click()
+    merge = row.get_by_role("menuitem", name="Merge when ready")
+    await expect(merge).to_be_visible()
+    before = (len(posts), await page.evaluate(MENUS_OPEN))
+    unfolded = await page.locator("#panel .card.task.row.unfolded").count()
+    await page.mouse.dblclick(*await center(merge))
+    await page.wait_for_timeout(1500)
+    outcomes["Monitoring: Merge when ready, double-clicked"] = [
+        sent('"merge-when-ready"'),
+        len(posts) - before[0],
+        await page.evaluate(MENUS_OPEN),
+        await page.locator("#panel .card.task.row.unfolded").count() - unfolded,
+    ]
+    # (As GitHub has it then: merging when ready. Drawn again, its buttons are as new.)
+    keep(kept[0], 0, merge_when_ready=True)
+    await published()
+    await expect(row.locator(".row-menu .more-button")).to_be_enabled()
+    outcomes["Monitoring: Resume, deliberate"] = [await deliberate(resume, resumed)]
+
+    # Recently finished: Retry on a task that failed days ago, a later one drawn above it. (The
+    # newest there, as it has been since: the team's part finished meanwhile.)
+    fail(failed[0], 0.5)
+    await published()
+    first_recent = page.locator("#tasks-recent > .items > .card.task").first.locator(".head .title")
+    await expect(first_recent).to_have_text(failed[0], timeout=15000)
+    recent = "#tasks-recent .card.task:has(.head .title:text-is('{}'))"
+    retry = page.locator(recent.format(failed[0])).get_by_role("button", name="Retry", exact=True)
+    await expect(retry).to_be_visible(timeout=15000)
+
+    async def failed_arrives() -> str:
+        # (It was there already, lower down, as done: it comes in at the top, failed.)
+        fail(failed[1], 1)
+        await published()
+        return (
+            "document.querySelector('#tasks-recent > .items > .card.task.failed .head .title')"
+            f"?.textContent === {json.dumps(failed[1])}"
+        )
+
+    async def retried() -> int:
+        return sent("/retry")
+
+    outcomes["Recently finished: Retry"] = await came_above(
+        "Retry", await on(retry), failed_arrives, retried, held="#tasks-recent > .items"
+    )
+    outcomes["Recently finished: Retry, deliberate"] = [await deliberate(retry, retried)]
+
+    # Artifacts: ✕ on a document, a newer one drawn above it.
+    artifact = "#tasks-artifacts tr:has(a.a-name[href='https://docs.example.test/hc8/{}'])"
+    off = page.locator(artifact.format(1)).locator("button.a-hide")
+    await expect(off).to_be_visible(timeout=15000)
+
+    async def doc_arrives() -> str:
+        doc(docs[1], 1)
+        await published()
+        return f"document.querySelector({json.dumps(artifact.format(2))})"
+
+    async def hidden() -> int:
+        return sent("/api/artifacts/hide")
+
+    outcomes["Artifacts: ✕"] = await came_above("✕", await on(off), doc_arrives, hidden)
+    outcomes["Artifacts: ✕, deliberate"] = [await deliberate(off, hidden)]
+
+    # Monitoring: a kept PR's ⋯ at the panel's foot, double-clicked: its menu opens, scrolled into
+    # sight; the second click, on an item of it the scroll brought under the mouse, does nothing.
+    dots = row.locator(".row-menu .more-button")
+    await page.mouse.move(5, 5)
+    await dots.scroll_into_view_if_needed()
+    await dots.evaluate(AT_THE_FOOT)
+    spot = await center(dots)
+    await page.mouse.move(*spot)
+    await page.wait_for_timeout(700)
+    before = (len(posts), await page.evaluate(MENUS_OPEN))
+    await page.mouse.dblclick(*spot)
+    await page.wait_for_timeout(1000)
+    outcomes["Monitoring: ⋯ at the panel's foot, double-clicked"] = [
+        await page.evaluate(MENU_ITEM_AT, spot),
+        len(posts) - before[0],
+        await page.evaluate(MENUS_OPEN) - before[1],
+    ]
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(300)
+
+    # A busy Running row's Worker, the mouse resting on it as its worker steps every 150 ms:
+    # its line drawn again the same each time, in the same place; the click opens its chat.
+    ref = page.locator(running.format(first_busy)).locator(".row-line .worker-ref")
+    await ref.scroll_into_view_if_needed()
+    await page.mouse.move(*await center(ref))
+    for n in range(10):
+        runtime.update_session(first_busy, activity=f"Step {n}: reading the bucket list")
+        await page.wait_for_timeout(150)
+    await page.mouse.click(*await center(ref))
+    left_home = await page.locator(".home-item.selected").count() == 0
+    await page.wait_for_timeout(300)
+    outcomes["Running: Worker, its worker stepping"] = [
+        left_home or await page.locator(".home-item.selected").count() == 0
+    ]
+
+    await context.close()
+    for worker in workers:
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] in ("running", "queued", "waiting"):
+                runtime.tasks.move(task["id"], "cancelled")
+        await runtime.workers.close(worker)
+    runtime.publish_state()
+    taken = [False, True]
+    assert outcomes == {
+        "Prepared for you: Fix it": taken,
+        "Prepared for you: its PR's link": taken,
+        "Prepared for you: Fix it, deliberate": [True],
+        "Teams: Dismiss": taken,
+        "Teams: Dismiss, deliberate": [True],
+        "Running: ⋯": taken,
+        "Running: ⋯, deliberate": [True],
+        "Monitoring: Resume": taken,
+        "Monitoring: Merge when ready, double-clicked": [1, 1, 0, 0],
+        "Monitoring: ⋯ at the panel's foot, double-clicked": [True, 0, 1],
+        "Monitoring: Resume, deliberate": [True],
+        "Recently finished: Retry": taken,
+        "Recently finished: Retry, deliberate": [True],
+        "Artifacts: ✕": taken,
+        "Artifacts: ✕, deliberate": [True],
+        "Running: Worker, its worker stepping": [True],
+    }, outcomes
+    log(
+        "Prepared for you, Teams, Running, Monitoring, Recently finished, Artifacts: what comes "
+        "in under a resting mouse holds off its click a moment; a deliberate one acts at once"
+    )
+
+
+async def round_long_command_card(runtime, browser, failures: list[str]):
+    """0.1.73 HC7-1: a long command's card cut it at 4,000 characters, with no way to see the
+    rest, so what needed the OK could be past the cut (800 zero-width spaces before a `gh repo
+    delete`, 6 characters each as escapes). Now the card shows first the part that needs the OK,
+    then all of the command, folded when long (Show all, kept as the page draws it again); each
+    character that draws nothing (U+034F too: HC7-I1) as an escape; its note says a yes answers
+    the worker's own question first (HC7-I2). A card of 200,000 characters draws, and opens, with
+    no task of the page over a second. Dec 15: a comment as the owner waits on its card, which
+    shows what it will say, first when it is part of a longer line."""
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Clean up the old repos",
+                           instructions="Clean up the old repos", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await context.new_page()
     page.on("pageerror", lambda error: failures.append(str(error)))
     await page.goto(f"{BASE}/#token={TOKEN}")
-    await expect(page.locator("#application")).to_be_visible()
-    # Full: each draft written is refused, as a browser out of room refuses it.
-    await page.evaluate("""() => {
-        const write = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key, value) {
-            if (key.startsWith("cos.draft.")) throw new DOMException("full", "QuotaExceededError");
-            return write.call(this, key, value);
-        };
-    }""")
-    box = page.locator("#composer-input")
-    notice = page.locator(".toast", has_text="This browser's storage is full: what you write "
-                          "here isn't kept if you reload.")  # fmt: skip
-    await box.press_sequentially("Check the deploy")
-    await expect(notice).to_have_count(1)
-    await box.press_sequentially(" logs")
-    await page.wait_for_timeout(300)
-    await expect(notice).to_have_count(1)
-    await box.fill("")
-    log("storage full: the page says once that what is written isn't kept for a reload")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+
+    async def raised(line: str) -> dict:
+        request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+        refused = await runtime.events.on_permission(request, {"session_id": worker})
+        assert refused.kind == "reject", refused
+        [card] = [
+            draft
+            for draft in store.drafts("pending")
+            if draft["kind"] == "command" and draft["session_id"] == worker
+        ]
+        return card
+
+    padded = "echo '" + "\u200b" * 800 + "'; gh repo delete acme/prod --yes"
+    card = await raised(padded)
+    node = page.locator(f'#needs .card.draft.command[data-id="{card["id"]}"]')
+    await expect(node.locator(".needs-ok pre.command")).to_have_text(
+        "gh repo delete acme/prod --yes"
+    )
+    whole = node.locator("pre.command.whole")
+    await expect(whole).to_have_count(1)
+    show = node.get_by_role("button", name=re.compile("^Show all"))
+    await expect(show).to_be_visible()
+    await show.click()
+    escaped = "echo '" + "\\u200B" * 800 + "'; gh repo delete acme/prod --yes"
+    await expect(whole).to_have_text(escaped)
+    # Kept open as the page draws it again (a state read).
+    runtime.bus.publish("state", None)
+    await page.wait_for_timeout(1500)
+    await expect(node.get_by_role("button", name="Show less")).to_be_visible()
+    await expect(whole).to_have_text(escaped)
+    await expect(node).to_contain_text("a question card of that worker's waits too")
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+    await expect(node).to_have_count(0, timeout=6000)
+
+    joiner = await raised("gh repo delete acme/a\u034fpi\ufe0f --yes")
+    await expect(
+        page.locator(f'#needs .card.draft.command[data-id="{joiner["id"]}"] pre.command').first
+    ).to_have_text("gh repo delete acme/a\\u034Fpi\\uFE0F --yes")
+    await runtime.drafts.resolve(joiner["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+
+    comment = "gh pr comment 12 --body 'Fixed in 3f2a, thanks.'"
+    said = await raised(f"git log -1 --oneline; {comment}; echo posted")
+    node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
+    await expect(node.locator(".needs-ok pre.command")).to_have_text(comment)
+    await expect(node.locator("pre.command.whole")).to_contain_text("Fixed in 3f2a, thanks.")
+    await expect(node).to_contain_text("posting a comment, reply or review on GitHub as the owner")
+    await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+
+    for line in ("echo '" + "a" * 199_950 + "'; gh repo delete acme/big --yes",
+                 "echo '" + "\u200b" * 199_950 + "'; gh repo delete acme/big --yes"):  # fmt: skip
+        await page.evaluate(WATCH_LONG_TASKS)
+        # (The mouse away as it comes in: a card drawn under a mouse at rest, where the last Show
+        # all was, holds off its click a moment, HC8-2.)
+        await page.mouse.move(0, 0)
+        big = await raised(line)
+        node = page.locator(f'#needs .card.draft.command[data-id="{big["id"]}"]')
+        await expect(node.locator(".needs-ok pre.command")).to_have_text(
+            "gh repo delete acme/big --yes", timeout=15000
+        )
+        await node.get_by_role("button", name=re.compile("^Show all")).click()
+        await expect(node.get_by_role("button", name="Show less")).to_be_visible(timeout=15000)
+        await page.wait_for_timeout(800)
+        longest = await page.evaluate("() => window.__longest")
+        assert longest < 1000, (len(line), longest)
+        await runtime.drafts.resolve(big["id"], DraftDecision(action="reject"))
+        await settle(runtime)
     await context.close()
+    await runtime.workers.close(worker)
+    log(
+        "a long command's card: what needs the OK first, then all of it, folded; 200k in time; "
+        "a comment's card shows what it will say"
+    )
+
+
+async def round_storage_full(runtime, browser, failures: list[str]):
+    """0.1.72 RC1 QA, HX-2: with this browser's storage full, what the owner writes wasn't kept
+    for a reload (as in 0.1.71), and nothing said so; 0.1.72 said it once. 0.1.73 keeps each
+    chat's box with box.js, which says it once too, in its own words, and keeps what the browser
+    won't in the page: a 200,000-character paste stays whole there, through another view, and
+    goes whole at Enter; refused, Put back brings all of it back. Reloaded with the storage still
+    full, the box is as it was last kept (what the browser refused was this page's alone); with
+    room again by then, the page keeps it as it goes, and it comes back whole."""
+    router = runtime.store.get("router_id")
+    path = f"/api/sessions/{router}/messages"
+    worker = await fresh_started(runtime, "Read the long log")
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    notice = page.locator(".toast", has_text="This browser can't keep what you write right now "
+                          "(its storage is full or off): it stays in this page.")  # fmt: skip
+    older = "Older words, kept before the storage was full"
+    await box.fill(older)
+    await page.evaluate(FILL_STORAGE)
+    text = long_paste(199_990, first=100_000)
+    await paste(page, box, text)
+    await expect(notice).to_have_count(1)
+    await page.keyboard.type("0123456789")  # (To the limit: 200,000.)
+    await page.wait_for_timeout(300)
+    whole = text + "0123456789"
+    seen = {
+        "said": await notice.count(),
+        "in the box": await box.input_value() == whole,
+        "kept": (await kept_box(page, "home"))["words"],
+    }
+    await to_chat(page, worker, "Read the long log")
+    await to_home(page)
+    seen["another view and back"] = await box.input_value() == whole
+    seen["count"] = await page.locator("#composer-count").inner_text()
+    await reloaded(page)
+    seen["reloaded, still full"] = await box.input_value()
+    await paste(page, box, whole)
+    await page.evaluate(FREE_STORAGE)
+    await reloaded(page)
+    seen["reloaded, room again"] = await box.input_value() == whole
+    # Sent with the storage full: whole; refused, all of it put back.
+    await page.evaluate(FILL_STORAGE)
+    gate = await Gate(page, f"**{path}").on()
+    await box.press("Enter")
+    await gate.arrived(1)
+    seen["sent whole"] = gate.bodies[0]["text"] == whole
+    await gate.refuse("Not now: try again in a moment.", 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await put_back(page)
+    seen["put back"] = await box.input_value() == whole
+    await gate.off()
+    want = {
+        "said": 1,
+        "in the box": True,
+        "kept": older,
+        "another view and back": True,
+        "count": "200,000 of 200,000 characters",
+        "reloaded, still full": older,
+        "reloaded, room again": True,
+        "sent whole": True,
+        "put back": True,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(0)
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("storage full: said once; 200,000 characters stay whole in the page, go whole, come back "
+        "whole on Put back; a reload: what was kept, or all of it once there is room")  # fmt: skip
+
+
+# ---- 0.1.73: each chat's box, and each message sent from one (static/box.js) ----------------
+# Design: rel-0171/home-composer/DESIGN.md (v3.1). Every round names the issue it closes; each
+# fails on v0.1.70 (fail-first) and passes now.
+
+
+def unlike(got: dict, want: dict) -> str:
+    """What differs, key by key (got, want): an assertion's message."""
+    keys = sorted(set(got) | set(want), key=str)
+    diff = {
+        key: {"got": got.get(key), "want": want.get(key)}
+        for key in keys
+        if got.get(key) != want.get(key)
+    }
+    return json.dumps(diff, ensure_ascii=False, indent=1, default=str)
+
+
+# --- The composer's boxes and sends (0.1.73, docs: static/box.js) -------------------------------
+#
+# One round per item it closes (P3-a, K1-K8, the closed worker, REVIEW-2's cases, the 0.1.68 QA
+# findings that still apply): each fails on 0.1.70 (fail-first, UI_EDGES_KEEP_GOING=1) unless
+# it says it guards against a regression of the 0.1.68 candidates only.
+
+REFUSAL = "Refused: it is open in a terminal right now."
+UNCONFIRMED = "Not confirmed — it may have been sent"
+
+
+async def box_tab(browser, context=None, errors=None):
+    """A tab on Home (in `context`, sharing its storage, or a fresh one)."""
+    context = context or await browser.new_context(viewport={"width": 1280, "height": 1000})
+    page = await context.new_page()
+    page.set_default_timeout(10000)
+    errors = [] if errors is None else errors
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    # (A tab opens on the chat last shown in this browser: `cos.selected`, shared by its tabs.)
+    await expect(page.locator(".home-item.selected, #session-title").first).to_be_visible(
+        timeout=15000
+    )
+    if not await page.locator(".home-item.selected").count():
+        await to_home(page)
+    return context, page, errors
+
+
+async def box_pair(runtime, tag: str) -> tuple[str, str, str]:
+    """A round's two open workers (Mercury and Venus, `tag` before their names) and the path
+    Home's messages take."""
+    mercury = await fresh_started(runtime, f"{tag} Mercury")
+    venus = await fresh_started(runtime, f"{tag} Venus")
+    return mercury, venus, f"/api/sessions/{runtime.store.get('router_id')}/messages"
+
+
+BOX_SHOWS = """() => {
+  const to = document.querySelector('#composer-to');
+  const items = document.querySelector('#composer-items');
+  const lines = items && !items.hidden ? [...items.querySelectorAll('.composer-item')] : [];
+  return {
+    words: document.querySelector('#composer-input').value,
+    to: to.hidden || !to.textContent ? null
+      : to.textContent.replace(/[\\u00d7\\u25be]/g, '').replace(/\\s+/g, ' ').trim(),
+    card: document.querySelector('#composer-with strong')?.textContent ?? null,
+    images: document.querySelectorAll('#attachments .thumb:not(.adding)').length,
+    missing: document.querySelector('#attachments .missing span')?.textContent ?? null,
+    items: lines.map((n) =>
+      [n.querySelector('.said').textContent, n.querySelector('.words').textContent]),
+    whom: lines.map((n) => [...n.querySelectorAll('.whom')].map((w) => w.textContent).join(' · ')),
+  };
+}"""
+
+
+async def box_shows(page) -> dict:
+    """What the composer shows: words, its To/On chip, card line, images, notice, items."""
+    return await page.evaluate(BOX_SHOWS)
+
+
+def words_to(seen: dict) -> tuple:
+    return seen["words"], seen["to"]
+
+
+def with_card(seen: dict) -> tuple:
+    return seen["words"], seen["to"], seen["card"]
+
+
+def shown_words(words: str) -> str:
+    """An item's words as its line shows them (cut at 120)."""
+    return words if len(words) <= 120 else f"{words[:119]}…"
+
+
+async def pick(page, title: str):
+    """@ and the start of a worker's name, then it in the list: picked."""
+    await page.locator("#composer-input").press_sequentially(f"@{title[:14]}")
+    await page.locator("#mention-list li", has_text=title).first.click()
+    await expect(page.locator("#composer-to strong")).to_have_text(title)
+
+
+async def pick_agent(page, name: str):
+    """@ and an agent's name, then it in the list: "On <name>"."""
+    await page.locator("#composer-input").press_sequentially(f"@{name[:3].lower()}")
+    await page.locator("#mention-list li.agent", has_text=name).first.click()
+    await expect(page.locator("#composer-to")).to_contain_text(f"On {name}")
+
+
+@contextlib.asynccontextmanager
+async def codex_on(runtime):
+    """Codex on for workers, Claude ready and off (dimmed in @'s list): as @ lists them."""
+    folder, _ = codex_on_path()
+    try:
+        runtime.found_cache = (float("-inf"), [])
+        await agents_saved(runtime, {"codex": {"enabled": True}})
+        await runtime.refresh_agent_status()
+        yield
+    finally:
+        await agents_saved(runtime, {"codex": {"enabled": False}, "claude": {"enabled": False}})
+        codex_off_path(folder)
+        runtime.found_cache = (float("-inf"), [])
+        await runtime.refresh_agent_status()
+
+
+async def to_chat(page, session: str, title: str):
+    await page.locator(f'#session-list .item[data-id="{session}"]').click()
+    await expect(page.locator("#session-title")).to_have_text(title)
+
+
+async def to_home(page):
+    await page.locator("button.home-item").click()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+
+
+async def away_and_back(page, session: str):
+    """Another chat shown, then Home again."""
+    await page.locator(f'#session-list .item[data-id="{session}"]').click()
+    await expect(page.locator("#session-title")).to_be_visible()
+    await to_home(page)
+
+
+async def reloaded(page):
+    await page.reload()
+    await expect(page.locator(".home-item.selected, #session-title").first).to_be_visible(
+        timeout=15000
+    )
+
+
+async def looked_up(page, step):
+    """`step` (a view shown again, a reload), and the lookup it makes of a message whose answer
+    was lost, answered."""
+    async with page.expect_response(lambda r: "/sends/" in r.url, timeout=10000):
+        await step()
+    await page.wait_for_timeout(300)  # (The page acts on its answer.)
+
+
+async def entered(page, path: str) -> dict:
+    """Enter, and the POST it makes to `path` (the request as sent)."""
+    async with page.expect_request(
+        lambda r: r.method == "POST" and r.url.split("?")[0].endswith(path), timeout=10000
+    ) as request:
+        await page.locator("#composer-input").press("Enter")
+    return (await request.value).post_data_json
+
+
+async def gone(page, sent: dict):
+    """The message sent (its POST body) settled as taken: its own record is gone (REVIEW-2 S5)."""
+    await page.wait_for_function(
+        "(id) => localStorage.getItem('cos.send.' + id) === null",
+        arg=sent.get("client_id") or sent.get("key"),
+        timeout=10000,
+    )
+
+
+async def put_back(page, nth: int = 0):
+    """An item's Put back (Put back a copy), once the box is empty."""
+    button = page.locator("#composer-items .composer-item").nth(nth).locator(".acts button")
+    await expect(button.first).to_be_enabled()
+    await button.first.click()
+
+
+class Gate:
+    """POSTs to a path held until told what becomes of each: through, refused, stored or cut."""
+
+    def __init__(self, page, glob: str):
+        self.page, self.glob, self.bodies, self.routes = page, glob, [], []
+
+    async def __call__(self, route):
+        if route.request.method != "POST":
+            await route.continue_()
+            return
+        self.bodies.append(route.request.post_data_json)
+        self.routes.append(route)
+
+    async def on(self):
+        await self.page.route(self.glob, self)
+        return self
+
+    async def off(self):
+        await self.page.unroute(self.glob, self)
+
+    async def arrived(self, count: int = 1):
+        await until(lambda: len(self.bodies) >= count, 10)
+
+    async def through(self, index: int = -1):
+        """Through to the server; back once the page has its answer."""
+        sent = self.routes[index].request.post_data
+        async with self.page.expect_response(
+            lambda r: r.request.method == "POST" and r.request.post_data == sent, timeout=15000
+        ):
+            await self.routes[index].continue_()
+        await self.page.wait_for_timeout(300)  # (The page acts on it.)
+
+    async def refuse(self, detail: str, index: int = -1, status: int = 409, **extra):
+        await self.routes[index].fulfill(status=status, json={"detail": detail, **extra})
+
+    async def stored(self, index: int = -1):
+        """Given to the server, which stores it; its answer never comes back to the page."""
+        await self.routes[index].fetch()
+
+    async def cut(self, index: int = -1):
+        await self.routes[index].abort()
+
+
+async def sends(page) -> dict:
+    """The page's kept messages (cos.send.*), by id."""
+    return await page.evaluate(
+        """() => Object.fromEntries(Object.keys(localStorage)
+          .filter((k) => k.startsWith('cos.send.'))
+          .map((k) => [k.slice(9), JSON.parse(localStorage.getItem(k))]))"""
+    )
+
+
+async def kept_box(page, chat: str):
+    return await page.evaluate(
+        "(chat) => JSON.parse(localStorage.getItem('cos.box.' + chat))", chat
+    )
+
+
+def png(rgb: tuple[int, int, int], side: int = 8) -> bytes:
+    """A square PNG of one color, stored uncompressed: every color the same size in bytes."""
+    rows = b"".join(b"\x00" + bytes(rgb) * side for _ in range(side))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    head = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + chunk(b"IDAT", zlib.compress(rows, 0))
+        + chunk(b"IEND", b"")
+    )
+
+
+async def attach(page, name: str, data: bytes = PNG):
+    count = await page.locator("#attachments .thumb:not(.adding)").count()
+    await page.locator("#attach-input").set_input_files(
+        files=[{"name": name, "mimeType": "image/png", "buffer": data}]
+    )
+    await expect(page.locator("#attachments .thumb:not(.adding)")).to_have_count(count + 1)
+
+
+def card_link(title: str) -> str:
+    """The link to a card someone shared (the viewer's, its card in it)."""
+    from chiefofstaff import offline, sharing
+
+    card = sharing.clean_card(
+        {"title": title, "result": f"{title}: the figures.", "verdict": "unverified",
+         "criteria": [], "checks": []}
+    )  # fmt: skip
+    return offline.links(card, "2026-12-01T12:00:00Z")["local"]
+
+
+async def shared_card(runtime, title: str) -> str:
+    """A card someone shared, opened on Home (its line has Start a task from this): its id."""
+    opened = await runtime.shares.open_link(card_link(title))
+    return opened["message"]["meta"]["shared"]["id"]
+
+
+async def start_from(page, title: str):
+    line = page.locator("#timeline .event.shared-in", has_text=title)
+    await line.get_by_role("button", name="Start a task from this").click()
+    await expect(page.locator("#composer-with strong")).to_contain_text(title)
+
+
+async def box_team(runtime, goal: str, names: list[str]) -> dict:
+    """A request in parts that work together (a team): its id and its parts' sessions."""
+    import teams_scene
+
+    teams_scene.owner_request(runtime, goal, minutes_ago=5)
+    parts, previous = [], ""
+    for name in names:
+        session, task = await teams_scene.spawned(
+            runtime, name, **({"works_with": [previous]} if previous else {})
+        )
+        parts.append({"session": session, "task": task, "name": name})
+        previous = task
+    runtime.states[runtime.store.get("router_id")].turn_request = ""
+    runtime.publish_state()
+    teams = runtime.snapshot()["teams"]
+    # (Its goal as the team names it: the request's words, "Box:" left out.)
+    words = goal.split(": ", 1)[-1].lower()
+    found = [t["id"] for t in teams if words in t["goal"].lower()]
+    assert found, [(t["id"], t["goal"]) for t in teams]
+    return {"team": found[-1], "parts": parts}
+
+
+async def open_team(page, team: str):
+    """The team's page, from Home's row of it."""
+    if not await page.locator(".home-item.selected").count():
+        await to_home(page)
+    await page.locator(f'#tasks-teams .team2-row[data-team="{team}"]').click()
+    await expect(page.locator("#composer-to .change")).to_be_visible(timeout=15000)
+
+
+async def to_line(page) -> list[str]:
+    """The team page's To line: the parts it goes to."""
+    return await page.locator("#composer-to .rcpt:not(.off) .name").all_inner_texts()
+
+
+async def choose_to(page, names: list[str]):
+    """Change ▾: only these parts ticked (those that can be), the menu closed again."""
+    change = page.locator("#composer-to .change")
+    await change.click()
+    menu = page.locator("#composer .tp-to-menu")
+    await expect(menu).to_be_visible()
+    labels = menu.locator("label")
+    for index in range(await labels.count()):
+        label = labels.nth(index)
+        tick = label.locator("input")
+        if await tick.is_disabled():
+            continue
+        text = await label.inner_text()
+        want = any(name in text for name in names)
+        if await tick.is_checked() != want:
+            await tick.click()
+    await change.click()
+    await expect(menu).to_have_count(0)
+
+
+FILL_STORAGE = """() => {
+  let index = 0;
+  for (const size of [1 << 20, 1 << 16, 1 << 12, 1 << 8, 16]) {
+    const chunk = 'x'.repeat(size);
+    for (;;) {
+      try { localStorage.setItem('fill.' + index, chunk); index += 1; } catch { break; }
+    }
+  }
+  return index;
+}"""
+FREE_STORAGE = """() => Object.keys(localStorage).filter((key) => key.startsWith('fill.'))
+  .forEach((key) => localStorage.removeItem(key))"""
+
+
+async def round_box_p3a_worker(runtime, browser, failures: list[str]):
+    """P3-a (0.1.67 to 0.1.70): the worker picked with @ for Home's words went on any other view,
+    with Back and with a reload: the words came back alone, for the Router. Kept with them now,
+    as one record: away, Back, a reload; Enter sends them to it."""
+    mercury, venus, path = await box_pair(runtime, "P3a")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "P3-a: these are for Mercury, kept with its pick."
+    await pick(page, "P3a Mercury")
+    await box.fill(words)
+    seen = {}
+    await to_chat(page, venus, "P3a Venus")
+    seen["in Venus's chat"] = words_to(await box_shows(page))
+    await to_home(page)
+    seen["away and back"] = words_to(await box_shows(page))
+    await to_chat(page, venus, "P3a Venus")
+    await page.go_back()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    seen["Back"] = words_to(await box_shows(page))
+    await reloaded(page)
+    seen["reload"] = words_to(await box_shows(page))
+    sent = await entered(page, path)
+    seen["Enter"] = (sent.get("text"), sent.get("to"))
+    picked = (words, "To P3a Mercury")
+    want = {"in Venus's chat": ("", None), "away and back": picked, "Back": picked,
+            "reload": picked, "Enter": (words, mercury)}  # fmt: skip
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    await until(lambda: any(m["text"] == words for m in runtime.store.messages(mercury)), 10)
+    assert words_to(await box_shows(page)) == ("", None)
+    assert not errors, errors
+    await context.close()
+    log("P3-a: a worker's pick stays with its words: away, Back, a reload; Enter goes to it")
+
+
+async def round_box_p3a_agent_card(runtime, browser, failures: list[str]):
+    """P3-a for an agent chosen with @ (On Codex) and a card someone shared (Start a task from
+    this): both went with Back and with a reload (0.1.67 to 0.1.70), the words staying alone.
+    Kept with the words now; Enter sends them with both."""
+    _, venus, path = await box_pair(runtime, "P3b")
+    amber = await shared_card(runtime, "P3b Amber sheet")
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        await start_from(page, "P3b Amber sheet")
+        await pick_agent(page, "Codex")
+        words = "P3-a: what does this sheet say about March?"
+        await box.fill(words)
+        seen = {}
+        await to_chat(page, venus, "P3b Venus")
+        await page.go_back()
+        await expect(page.locator(".home-item.selected")).to_be_visible()
+        seen["Back"] = with_card(await box_shows(page))
+        await reloaded(page)
+        seen["reload"] = with_card(await box_shows(page))
+        sent = await entered(page, path)
+        seen["Enter"] = (sent.get("text"), sent.get("agent"), sent.get("shared_card"))
+        kept = (words, "On Codex", "shared card “P3b Amber sheet”")
+        want = {"Back": kept, "reload": kept, "Enter": (words, "codex", amber)}
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("P3-a: an agent (On Codex) and a card stay with the words the same way")
+
+
+async def round_box_images_said(runtime, browser, failures: list[str]):
+    """REVIEW-2 B3: images stay in the page, not over a reload. A box that had some says so after
+    a reload ("1 image wasn't kept: add it again"), with its words and pick (0.1.70: the words
+    alone, nothing said), and Enter waits: the image added again, or let go (x). A box of an
+    image alone keeps the notice too."""
+    mercury, _, path = await box_pair(runtime, "B3")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await pick(page, "B3 Mercury")
+    await box.fill("B3: see the picture")
+    await attach(page, "screen.png")
+    await reloaded(page)
+    shows = await box_shows(page)
+    seen = {"reload": (shows["words"], shows["to"], shows["images"], shows["missing"])}
+    said = "1 image wasn't kept: add it again"
+    want = {"reload": ("B3: see the picture", "To B3 Mercury", 0, said)}
+    assert seen == want, unlike(seen, want)
+    await box.press("Enter")
+    await expect(page.locator(".toast", has_text="1 image wasn't kept")).to_be_visible()
+    await page.locator("#attachments .missing button").click()
+    sent = await entered(page, path)
+    await gone(page, sent)
+    assert (sent["text"], sent.get("to"), sent.get("attachments")) == (
+        "B3: see the picture",
+        mercury,
+        None,
+    ), sent
+    await attach(page, "alone.png")
+    await reloaded(page)
+    assert (await box_shows(page))["missing"] == said
+    await page.locator("#attachments .missing button").click()
+    await expect(page.locator("#attachments")).to_be_hidden()
+    assert await kept_box(page, "home") is None
+    assert not errors, errors
+    await context.close()
+    log("images: not kept over a reload, and the box says so (image-only too); Enter waits")
+
+
+async def round_box_two_tabs(runtime, browser, failures: list[str]):
+    """QA R68-3: words and pick kept apart came back apart (a tab clearing its old chip left
+    another tab's newer words with no worker). One record now: a tab looked at again reads it
+    whole, and a third tab has the words with what they were last written with."""
+    _, _, path = await box_pair(runtime, "R683")
+    context, a, errors = await box_tab(browser)
+    await pick(a, "R683 Mercury")
+    await a.locator("#composer-input").fill("R68-3: tab A's note")
+    _, b, _ = await box_tab(browser, context, errors)
+    two = {"B opens": words_to(await box_shows(b))}
+    newer = "R68-3: tab B's newer note, still for Mercury"
+    await b.locator("#composer-input").fill(newer)
+    await a.bring_to_front()
+    await a.evaluate("window.dispatchEvent(new Event('focus'))")
+    two["A looked at again"] = words_to(await box_shows(a))
+    await a.locator("#composer-to button.clear").click()
+    _, c, _ = await box_tab(browser, context, errors)
+    two["C"] = words_to(await box_shows(c))
+    sent = await entered(c, path)
+    two["C sends"] = (sent["text"], sent.get("to"))
+    want = {
+        "B opens": ("R68-3: tab A's note", "To R683 Mercury"),
+        "A looked at again": (newer, "To R683 Mercury"),
+        "C": (newer, None),
+        "C sends": (newer, None),
+    }
+    assert two == want, unlike(two, want)
+    await gone(c, sent)
+    assert not errors, errors
+    await context.close()
+    log("two tabs: a tab looked at again has the box; words and pick always one record (R68-3)")
+
+
+async def round_box_pagehide(runtime, browser, failures: list[str]):
+    """QA RC6-PAGEHIDE, and 0.1.67 to 0.1.70 alike: a page going away (a reload) wrote the words
+    it showed as the draft, over newer words another tab had written since. Only the owner's
+    edits write a box now."""
+    context, a, errors = await box_tab(browser)
+    _, b, _ = await box_tab(browser, context, errors)
+    await a.bring_to_front()
+    await a.locator("#composer-input").fill("RC6: A's words, older")
+    await b.bring_to_front()
+    await b.evaluate("window.dispatchEvent(new Event('focus'))")
+    await b.locator("#composer-input").fill("RC6: B's words, newest")
+    await reloaded(a)
+    _, c, _ = await box_tab(browser, context, errors)
+    seen = {"A reloaded": (await box_shows(a))["words"], "C": (await box_shows(c))["words"]}
+    want = {"A reloaded": "RC6: B's words, newest", "C": "RC6: B's words, newest"}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("a page reloaded writes no box: the newest words stay (RC6's pagehide)")
+
+
+async def round_box_team_chip(runtime, browser, failures: list[str]):
+    """Live R68-1 and REVIEW-2 B5: a team's page draws its To line where Home's chip is. Left by
+    Back, Home (its To menu open) or Forward, nothing of it is drawn over Home's chip, and the
+    pick stays (0.1.67 to 0.1.70: showing a team's page let go of Home's pick)."""
+    mercury, _, path = await box_pair(runtime, "B5")
+    team = await box_team(runtime, "Box: B5 ship the two exports", ["B5 CSV export", "B5 XLS"])
+    context, page, errors = await box_tab(browser)
+    words = "B5: for Mercury, across a team's page"
+    await pick(page, "B5 Mercury")
+    await page.locator("#composer-input").fill(words)
+    chips = {}
+    await open_team(page, team["team"])
+    await page.go_back()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    chips["Back"] = words_to(await box_shows(page))
+    await page.go_forward()
+    await expect(page.locator("#composer-to .change")).to_be_visible(timeout=15000)
+    await page.locator("#composer-to .change").click()
+    await expect(page.locator("#composer .tp-to-menu")).to_be_visible()
+    await to_home(page)
+    chips["Home, its To menu open"] = words_to(await box_shows(page))
+    chips["menu left"] = await page.locator("#composer .tp-to-menu").count()
+    await page.go_back()
+    await expect(page.locator("#composer-to .change")).to_be_visible(timeout=15000)
+    await page.go_forward()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    chips["Forward"] = words_to(await box_shows(page))
+    sent = await entered(page, path)
+    chips["Enter"] = (sent["text"], sent.get("to"))
+    picked = (words, "To B5 Mercury")
+    want = {"Back": picked, "Home, its To menu open": picked, "menu left": 0, "Forward": picked,
+            "Enter": (words, mercury)}  # fmt: skip
+    assert chips == want, unlike(chips, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("a team's page left by Back, Home (its To menu open) or Forward: Home's chip in sight")
+
+
+async def round_box_k1(runtime, browser, failures: list[str]):
+    """K1 (0.1.67 to 0.1.70): an earlier message's 200 let go of the worker picked since for newer
+    words, and the next Enter sent them to the Router. An answer settles its own message only."""
+    _, venus, path = await box_pair(runtime, "K1")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K1 Mercury")
+    await box.fill("K1: earlier words for Mercury")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K1 Venus")
+    await box.fill("K1: newer words for Venus")
+    await gate.through(0)
+    seen = {"box after the 200": words_to(await box_shows(page))}
+    await gate.off()
+    sent = await entered(page, path)
+    seen["next Enter"] = (sent["text"], sent.get("to"))
+    want = {
+        "box after the 200": ("K1: newer words for Venus", "To K1 Venus"),
+        "next Enter": ("K1: newer words for Venus", venus),
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, gate.bodies[0])
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K1: an earlier message's 200 leaves the worker picked since, and its words")
+
+
+async def round_box_older_agent_ack(runtime, browser, failures: list[str]):
+    """K1 for an agent (QA RC6-OLDER-AGENT-ACK): a 200 for a message sent On Codex let go of the
+    agent picked again since for newer words (0.1.67 to 0.1.70: any such 200 did)."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        gate = await Gate(page, f"**{path}").on()
+        await pick_agent(page, "Codex")
+        await box.fill("RC6: earlier words on Codex")
+        await box.press("Enter")
+        await gate.arrived(1)
+        # (Picked again, unless its chip still shows: 0.1.70 kept it until the answer.)
+        if not await page.locator("#composer-to").is_visible():
+            await pick_agent(page, "Codex")
+        await box.fill("RC6: newer words on Codex")
+        await gate.through(0)
+        seen = {"box after the 200": words_to(await box_shows(page))}
+        await gate.off()
+        sent = await entered(page, path)
+        seen["next Enter"] = (sent["text"], sent.get("agent"))
+        want = {
+            "box after the 200": ("RC6: newer words on Codex", "On Codex"),
+            "next Enter": ("RC6: newer words on Codex", "codex"),
+        }
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("K1 (an agent): an earlier message's 200 leaves the agent picked since (RC6)")
+
+
+async def round_box_k2(runtime, browser, failures: list[str]):
+    """K2 (0.1.67 to 0.1.70): Mercury's message refused late put its words back under Venus,
+    picked since for newer words, which were lost. Refused, a message waits above the box now as
+    Not sent; Put back fills the box once it is empty, and goes as a new message (a new id)."""
+    mercury, venus, path = await box_pair(runtime, "K2")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K2 Mercury")
+    await box.fill("K2: earlier words for Mercury")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K2 Venus")
+    await box.fill("K2: newer words for Venus")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"box after the 409": words_to(shows), "items": shows["items"], "whom": shows["whom"]}
+    want = {
+        "box after the 409": ("K2: newer words for Venus", "To K2 Venus"),
+        "items": [[f"Not sent — {REFUSAL}", "K2: earlier words for Mercury"]],
+        "whom": ["→ K2 Mercury"],
+    }
+    assert seen == want, unlike(seen, want)
+    refused = gate.bodies[0]["client_id"]
+    assert (await sends(page))[refused]["state"] == "refused"
+    put = page.locator("#composer-items .composer-item").get_by_role("button", name="Put back")
+    assert await put.is_disabled(), "Put back waits for an empty box"
+    await gate.off()
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == ("K2: newer words for Venus", venus), sent
+    await gone(page, sent)
+    await put_back(page)
+    assert words_to(await box_shows(page)) == ("K2: earlier words for Mercury", "To K2 Mercury")
+    assert refused not in await sends(page)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == ("K2: earlier words for Mercury", mercury), sent
+    assert sent["client_id"] != refused, "put back, it is a new message"
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K2: a late refusal leaves the box written since; Not sent, Put back, a new id")
+
+
+async def round_box_draft_pending(runtime, browser, failures: list[str]):
+    """QA DRAFT-PENDING-RESPONSE (0.1.67 to 0.1.70): in a worker's chat, a message refused late
+    put its words back over what the owner had written since, and so after a reload. The newer
+    words stay now; the refused one waits above the box, Not sent."""
+    mercury, _, _ = await box_pair(runtime, "DP")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await to_chat(page, mercury, "DP Mercury")
+    gate = await Gate(page, f"**/api/sessions/{mercury}/messages").on()
+    await box.fill("DP: rerun the export")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await box.fill("DP: newer words, written since")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"refused": (shows["words"], shows["items"])}
+    await gate.off()
+    await reloaded(page)
+    await expect(page.locator("#session-title")).to_have_text("DP Mercury")
+    shows = await box_shows(page)
+    seen["reload"] = (shows["words"], shows["items"])
+    kept = ("DP: newer words, written since", [[f"Not sent — {REFUSAL}", "DP: rerun the export"]])
+    want = {"refused": kept, "reload": kept}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("a worker's chat: a late refusal leaves the newer words; Not sent above (DRAFT-PENDING)")
+
+
+async def round_box_rc4(runtime, browser, failures: list[str]):
+    """QA RC4-HOMEDRAFT-PERSISTS-MISROUTE: the Router's note refused late came back under Venus,
+    picked since, and was kept so (the 0.1.68 candidate went on to send it to Venus after a
+    reload; 0.1.67 to 0.1.70 put it in the box over Venus's words). Now the box keeps Venus's own
+    words; the note waits above, for the Router, through a reload."""
+    _, venus, path = await box_pair(runtime, "RC4")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("RC4: a note for the Router")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "RC4 Venus")
+    await box.fill("RC4: newer words for Venus")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    await reloaded(page)
+    shows = await box_shows(page)
+    rc4 = {"after a reload": (words_to(shows), shows["items"])}
+    sent = await entered(page, path)
+    rc4["Enter"] = (sent["text"], sent.get("to"))
+    want = {
+        "after a reload": (
+            ("RC4: newer words for Venus", "To RC4 Venus"),
+            [[f"Not sent — {REFUSAL}", "RC4: a note for the Router"]],
+        ),
+        "Enter": ("RC4: newer words for Venus", venus),
+    }
+    assert rc4 == want, unlike(rc4, want)
+    await gone(page, sent)
+    await put_back(page)
+    assert words_to(await box_shows(page)) == ("RC4: a note for the Router", None)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == ("RC4: a note for the Router", None), sent
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("RC4: a refused note for the Router never goes to the worker picked since, reloaded or not")
+
+
+async def round_box_worker_origin(runtime, browser, failures: list[str]):
+    """K2 in another chat (QA RC6-WORKER-ORIGIN): a message from Mercury's chat refused while
+    Home was shown came back in Home's box, over Home's words (0.1.67 to 0.1.70). It stays in
+    Mercury's chat now, Not sent; Home is as it was."""
+    mercury, _, _ = await box_pair(runtime, "RC6w")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**/api/sessions/{mercury}/messages").on()
+    await to_chat(page, mercury, "RC6w Mercury")
+    await box.fill("In Mercury's own chat: rerun the export")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await to_home(page)
+    await pick(page, "RC6w Venus")
+    await box.fill("Home's words for Venus")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    origin = {"Home": (words_to(shows), shows["items"])}
+    await to_chat(page, mercury, "RC6w Mercury")
+    shows = await box_shows(page)
+    origin["Mercury's chat"] = (shows["words"], shows["items"])
+    want = {
+        "Home": (("Home's words for Venus", "To RC6w Venus"), []),
+        "Mercury's chat": (
+            "",
+            [[f"Not sent — {REFUSAL}", "In Mercury's own chat: rerun the export"]],
+        ),
+    }
+    assert origin == want, unlike(origin, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a worker's chat's send refused while Home is shown: Not sent in that chat; Home as it was")
+
+
+async def round_box_put_back_empty(runtime, browser, failures: list[str]):
+    """REVIEW-2 B4: Put back fills a box that is empty only (no words, pick, card nor image: an
+    image alone is something), and replaces, never merges. Delete lets the message go."""
+    _, _, path = await box_pair(runtime, "B4")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    words = "B4: words refused, then an image alone in the box"
+    await pick(page, "B4 Mercury")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"refused": (words_to(shows), shows["items"])}
+    want = {"refused": (("", None), [[f"Not sent — {REFUSAL}", words]])}
+    assert seen == want, unlike(seen, want)
+    put = page.locator("#composer-items .composer-item").get_by_role("button", name="Put back")
+    await attach(page, "only-this.png")
+    await expect(put).to_be_disabled()
+    await page.locator("#attachments .thumb button.remove").click()
+    await expect(put).to_be_enabled()
+    await box.fill("B4: other words")
+    await expect(put).to_be_disabled()
+    await box.fill("")
+    await put.click()
+    shows = await box_shows(page)
+    assert (words_to(shows), shows["images"], shows["items"]) == (
+        (words, "To B4 Mercury"),
+        0,
+        [],
+    ), shows
+    await box.press("Enter")
+    await gate.arrived(2)
+    await gate.refuse(REFUSAL, 1)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await (
+        page.locator("#composer-items .composer-item").get_by_role("button", name="Delete").click()
+    )
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    assert gate.bodies[1]["client_id"] not in await sends(page)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("Put back: only into a box that is empty (an image alone is something); Delete")
+
+
+async def round_box_other_tab(runtime, browser, failures: list[str]):
+    """QA RC5-REFUSAL-OVERWRITES-OTHER-TABS-DRAFT: a late refusal in tab A wrote its words over
+    the draft tab B had written since (0.1.67 to 0.1.70: into tab A's box, which had read B's).
+    A refusal writes no box: every tab keeps B's draft; A's message waits above, Not sent."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    _, venus, _ = await box_pair(runtime, "RC5o")
+    context, a, errors = await box_tab(browser)
+    gate = await Gate(a, f"**{path}").on()
+    await a.locator("#composer-input").fill("RC5: tab A's note for the Router")
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    await to_chat(a, venus, "RC5o Venus")
+    _, b, _ = await box_tab(browser, context, errors)
+    await b.locator("#composer-input").fill("RC5: tab B's own draft")
+    await to_home(a)
+    await gate.refuse(REFUSAL, 0)
+    await expect(a.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    _, c, _ = await box_tab(browser, context, errors)
+    shows = await box_shows(c)
+    other = {"A": (await box_shows(a))["words"], "C": shows["words"], "C's items": shows["items"]}
+    want = {
+        "A": "RC5: tab B's own draft",
+        "C": "RC5: tab B's own draft",
+        "C's items": [[f"Not sent — {REFUSAL}", "RC5: tab A's note for the Router"]],
+    }
+    assert other == want, unlike(other, want)
+    assert not errors, errors
+    await context.close()
+    log("a late refusal in tab A leaves tab B's draft as it is, in every tab (RC5)")
+
+
+async def round_box_fresh(runtime, browser, failures: list[str]):
+    """`fresh` (a Copilot session that can't be reopened): the message is kept for its worker,
+    Start fresh offered. Settled so, never Not sent. (Guards 0.1.70's behaviour: passes there.)"""
+    mercury, _, path = await box_pair(runtime, "FR")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("fresh: for a session Copilot can't reopen")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse("This Copilot session can't be reopened.", 0, fresh=mercury)
+    await expect(page.locator(".toast", has_text="can't be reopened")).to_be_visible()
+    await gone(page, gate.bodies[0])
+    shows = await box_shows(page)
+    assert (shows["words"], shows["items"]) == ("", []), shows
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("fresh: kept for its worker, the record settled; no Not sent")
+
+
+async def round_box_settled_ids(runtime, browser, failures: list[str]):
+    """REVIEW-2 S1: a message deleted (here, by another tab) is never brought back by its late
+    answer. Back from the browser's cache, a message whose request was cut off as the page went
+    is Not confirmed, its Sending… gone (CODE-REVIEW-1 #4: it was left on its way, for good);
+    one still on its way is, and settles. (0.1.70 kept no such records.)"""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("S1: deleted elsewhere before its answer")
+    await box.press("Enter")
+    await gate.arrived(1)
+    deleted = gate.bodies[0]["client_id"]
+    await page.evaluate("(id) => localStorage.removeItem('cos.send.' + id)", deleted)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    seen = {"deleted": (deleted in await sends(page), (await box_shows(page))["items"])}
+    went = "S1: on its way as the page went"
+    await box.fill(went)
+    await box.press("Enter")
+    await gate.arrived(2)
+    await box.fill("S1: still on its way when the page is back")
+    await box.press("Enter")
+    await gate.arrived(3)
+    cut, going = gate.bodies[1]["client_id"], gate.bodies[2]["client_id"]
+    # The page goes into the browser's cache, the first request cut off on its way, and is back.
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))"
+    )
+    await gate.cut(1)
+    await page.wait_for_timeout(300)
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))"
+    )
+    await page.wait_for_timeout(300)
+    kept, shows = await sends(page), await box_shows(page)
+    bubble = page.locator("#timeline .msg.owner", has_text=went)
+    seen["back from the cache"] = (
+        kept.get(cut, {}).get("state"),
+        kept.get(going, {}).get("state"),
+        shows["items"],
+        await bubble.count(),
+    )
+    want = {
+        "deleted": (False, []),
+        "back from the cache": ("unconfirmed", "sending", [[UNCONFIRMED, went]], 0),
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.through(2)
+    await gone(page, gate.bodies[2])
+    await (
+        page.locator("#composer-items .composer-item").get_by_role("button", name="Delete").click()
+    )
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a deleted message stays deleted after its late answer; back from the cache, Not confirmed")
+
+
+async def round_box_k3(runtime, browser, failures: list[str]):
+    """K3 (0.1.67 to 0.1.70): a message to Mercury stored, its answer lost with a reload; the same
+    words written for Venus since were cleared once its lookup found Mercury's (equal words were
+    taken for the same message). A lookup settles its own message only: Venus's words stay with
+    Venus, and go to Venus; Mercury has its one message."""
+    mercury, venus, path = await box_pair(runtime, "K3")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "K3: please give me your short status."
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K3 Mercury")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K3 Venus")
+    await box.fill(words)
+    await gate.stored(0)
+    owners = lambda session: [  # noqa: E731
+        m for m in runtime.store.messages(session) if m["kind"] == "owner" and m["text"] == words
+    ]
+    await until(lambda: len(owners(mercury)) == 1, 10)
+    await looked_up(page, lambda: reloaded(page))
+    await gate.off()
+    seen = {"after a reload": words_to(await box_shows(page))}
+    await away_and_back(page, mercury)
+    await page.wait_for_timeout(500)  # (A lookup, if it is still asked about.)
+    seen["away and back"] = words_to(await box_shows(page))
+    state = (await sends(page)).get(gate.bodies[0]["client_id"], {}).get("state")
+    seen["Mercury's message"] = state in (None, "unconfirmed")
+    want = {
+        "after a reload": (words, "To K3 Venus"),
+        "away and back": (words, "To K3 Venus"),
+        "Mercury's message": True,
+    }
+    assert seen == want, unlike(seen, want)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == (words, venus), sent
+    await gone(page, sent)
+    await until(lambda: len(owners(venus)) == 1, 10)
+    assert len(owners(mercury)) == 1, "Mercury's, once"
+    assert not errors, errors
+    await context.close()
+    log("K3: a lookup that finds Mercury's message leaves the same words written for Venus")
+
+
+async def round_box_k4(runtime, browser, failures: list[str]):
+    """K4 (0.1.67 to 0.1.70): a message to Mercury whose answer never came (a reload cut it off)
+    was put back by its lookup into a box holding only an image the owner had added for Venus
+    since: Enter sent the image to Mercury, with the old words. A lookup never writes a box now:
+    the image goes to Venus alone; the old message waits above, Not confirmed. Refused (409),
+    the same."""
+    mercury, venus, path = await box_pair(runtime, "K4")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K4 Mercury")
+    await box.fill("K4: old words to Mercury with no picture.")
+    await box.press("Enter")
+    await gate.arrived(1)
+    old = gate.bodies[0]["client_id"]
+    await reloaded(page)
+    await gate.off()
+    await box.fill("")
+    await pick(page, "K4 Venus")
+    await box.fill("")
+    await attach(page, "for-venus.png", png((0, 160, 0)))
+    await looked_up(page, lambda: away_and_back(page, mercury))
+    shows = await box_shows(page)
+    seen = {"box": (shows["words"], shows["to"], shows["images"]), "items": shows["items"]}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"), len(sent.get("attachments") or []))
+    seen["a new message"] = sent["client_id"] != old
+    want = {
+        "box": ("", "To K4 Venus", 1),
+        "items": [[UNCONFIRMED, "K4: old words to Mercury with no picture."]],
+        "Enter": ("", venus, 1),
+        "a new message": True,
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert (await sends(page))[old]["state"] == "unconfirmed"
+    # Refused (a 409): the same.
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "K4 Mercury")
+    await box.fill("K4: refused words to Mercury.")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "K4 Venus")
+    await attach(page, "for-venus-too.png", png((0, 0, 160)))
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    await looked_up(page, lambda: away_and_back(page, mercury))
+    shows = await box_shows(page)
+    assert (shows["words"], shows["to"], shows["images"]) == ("", "To K4 Venus", 1), shows
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to"), len(sent.get("attachments") or [])) == ("", venus, 1)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K4: a lookup or a refusal never puts old words in a box holding an image for Venus")
+
+
+async def round_box_lookups(runtime, browser, failures: list[str]):
+    """REVIEW-2 B1 and QA R3-RECOVER-MISROUTES: a message whose answer was lost is confirmed only
+    once its lookup finds it beyond doubt taken: received or handled. Nothing found, still queued,
+    held, given to its session but not yet seen there ("sent", "resending": it may still end
+    undelivered; CODE-REVIEW-1 #7), failed or undelivered, it stays Not confirmed, never Not sent
+    (0.1.70: any row found counted as sent). And a lookup never writes the box."""
+    mercury, _, path = await box_pair(runtime, "B1")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    answers: list[dict | None] = [None]
+    asked: list[str] = []
+
+    async def lookup(route):
+        asked.append(route.request.url)
+        answer = answers[-1]
+        message = answer and {"id": 1, "kind": "owner", "session_id": mercury, **answer}
+        await route.fulfill(json={"message": message})
+
+    await page.route("**/sends/*", lookup)
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "B1 Mercury")
+    await box.fill("B1: is it there yet?")
+    await box.press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    await gate.cut(0)
+    await page.wait_for_timeout(500)
+    await gate.off()
+    await box.fill("")
+    await pick(page, "B1 Venus")
+    await box.fill("B1: Venus's own words")
+    seen = {}
+    waiting = (None, "queued", "held", "", "sent", "resending", "undelivered", "failed")
+    for delivery in waiting:
+        answers.append(None if delivery is None else {"delivery": delivery})
+        before = len(asked)
+        await away_and_back(page, mercury)
+        await page.wait_for_timeout(800)  # (Its lookup, answered.)
+        shows = await box_shows(page)
+        seen[f"found {delivery!r}"] = (words_to(shows), shows["items"], len(asked) > before)
+    answers.append({"delivery": "received", "meta": {"client_id": sent_id}})
+    await away_and_back(page, mercury)
+    await page.wait_for_timeout(800)
+    shows = await box_shows(page)
+    seen["found 'received'"] = (words_to(shows), shows["items"], sent_id in await sends(page))
+    seen["taken"] = await page.evaluate(
+        """() => import('/static/box.js').then((box) => ['sent', 'resending', 'received',
+          'processed'].map((delivery) => box.taken({ delivery })))"""
+    )
+    stays = (
+        ("B1: Venus's own words", "To B1 Venus"),
+        [[UNCONFIRMED, "B1: is it there yet?"]],
+        True,
+    )
+    want = {f"found {d!r}": stays for d in waiting}
+    want["found 'received'"] = (("B1: Venus's own words", "To B1 Venus"), [], False)
+    want["taken"] = [False, False, True, True]
+    assert seen == want, unlike(seen, want)
+    await page.unroute("**/sends/*", lookup)
+    assert not errors, errors
+    await context.close()
+    log("lookups: confirmed only when taken beyond doubt; else Not confirmed; the box untouched")
+
+
+async def round_box_k5(runtime, browser, failures: list[str]):
+    """K5 and QA R3-SHARED-CARD-CONTEXT (0.1.67 to 0.1.70): words sent with a shared card (Amber)
+    and refused late came back beside the card started from since (Violet): Enter sent Amber's
+    words with Violet's card. A refused message keeps its own card now, and the box its own:
+    the card switched alone, with other words, or after Violet's words went."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    amber = await shared_card(runtime, "K5 Amber sheet")
+    violet = await shared_card(runtime, "K5 Violet sheet")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    amber_line, violet_line = "shared card “K5 Amber sheet”", "shared card “K5 Violet sheet”"
+    # The card switched, nothing else.
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K5 Amber sheet")
+    await box.fill("K5: what does it say about March?")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K5 Violet sheet")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"card switched": ((shows["words"], shows["card"]), shows["items"], shows["whom"])}
+    want = {
+        "card switched": (
+            ("", violet_line),
+            [[f"Not sent — {REFUSAL}", "K5: what does it say about March?"]],
+            ["with card “K5 Amber sheet”"],
+        )
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    await page.locator("#composer-with button.clear").click()
+    await put_back(page)
+    assert (await box_shows(page))["card"] == amber_line
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("shared_card")) == ("K5: what does it say about March?", amber)
+    await gone(page, sent)
+    # Other words with the other card.
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K5 Amber sheet")
+    await box.fill("K5: Amber's question")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K5 Violet sheet")
+    await box.fill("K5: Violet's question")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await gate.off()
+    shows = await box_shows(page)
+    assert (shows["words"], shows["card"]) == ("K5: Violet's question", violet_line), shows
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("shared_card")) == ("K5: Violet's question", violet), sent
+    await gone(page, sent)
+    await put_back(page)
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("shared_card")) == ("K5: Amber's question", amber), sent
+    await gone(page, sent)
+    # Refused after Violet's words went: its own card still.
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K5 Amber sheet")
+    await box.fill("K5: Amber's, refused last")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K5 Violet sheet")
+    await box.fill("K5: Violet's, sent first")
+    await box.press("Enter")
+    await gate.arrived(2)
+    await gate.through(1)
+    await gone(page, gate.bodies[1])
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await gate.off()
+    await put_back(page)
+    shows = await box_shows(page)
+    assert (shows["words"], shows["card"]) == ("K5: Amber's, refused last", amber_line), shows
+    sent = await entered(page, path)
+    assert sent.get("shared_card") == amber, sent
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("K5: a refused message keeps its own card; the box keeps the card started from since")
+
+
+async def round_box_k6(runtime, browser, failures: list[str]):
+    """K6 and QA R3-INCOMPLETE-SEND-IDENTITY (0.1.67 to 0.1.70): the same words with another
+    shared card, sent while the first was on its way, were taken for the same message (its card
+    was not in what made it the same) and never went. Its card makes it another message now:
+    both go, each with its card, and one refused then written again is a new one (new id)."""
+    router = runtime.store.get("router_id")
+    path = f"/api/sessions/{router}/messages"
+    amber = await shared_card(runtime, "K6 Amber sheet")
+    violet = await shared_card(runtime, "K6 Violet sheet")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "K6: summarize this one for me."
+    gate = await Gate(page, f"**{path}").on()
+    await start_from(page, "K6 Amber sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await start_from(page, "K6 Violet sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(2)
+    await gate.through(0)
+    await gate.through(1)
+    cards = [body.get("shared_card") for body in gate.bodies]
+    assert cards == [amber, violet], cards
+    rows = lambda: [  # noqa: E731
+        m for m in runtime.store.messages(router) if m["kind"] == "owner" and m["text"] == words
+    ]
+    await until(lambda: len(rows()) == 2, 10)
+    # Refused, then the same again: a new message.
+    await start_from(page, "K6 Amber sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(3)
+    await gate.refuse(REFUSAL, 2)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await start_from(page, "K6 Amber sheet")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(4)
+    assert gate.bodies[3]["client_id"] != gate.bodies[2]["client_id"]
+    await gate.through(3)
+    await until(lambda: len(rows()) == 3, 10)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("K6: the same words with another card are another message; both go")
+
+
+async def round_box_image_bytes(runtime, browser, failures: list[str]):
+    """REVIEW-2 B2 (0.1.67 to 0.1.70): two screenshots of the same name, type and size, the second
+    sent while the first was on its way, were taken for the same message (name and size made it
+    the same): the second never went. What an image is, by its bytes, makes it the same now."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    for color in ((255, 0, 0), (0, 0, 255)):
+        await box.fill("B2: what is wrong on this screen?")
+        await attach(page, "shot.png", png(color))
+        await box.press("Enter")
+        await gate.arrived(1 if color[0] else 2)
+    first, second = (body["attachments"][0] for body in gate.bodies)
+    assert first["name"] == second["name"] and first != second, (first, second)
+    await gate.through(0)
+    await gate.through(1)
+    await gone(page, gate.bodies[0])
+    await gone(page, gate.bodies[1])
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("B2: two images of one name and size, other bytes: two messages")
+
+
+async def round_box_link_addressed(runtime, browser, failures: list[str]):
+    """REVIEW-2 B7: a shared link alone on Home opens its card; it goes to no one, so a worker or
+    a card picked with it went with nothing (0.1.67 to 0.1.70: the link opened, the pick let go).
+    Refused at Enter now, said, the box kept. A card with a worker the same: Home's message to
+    one worker carries no card."""
+    await box_pair(runtime, "B7")
+    link = card_link("B7 Teal sheet")
+    await shared_card(runtime, "B7 Amber sheet")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    posts: list[str] = []
+    page.on(
+        "request",
+        lambda r: (
+            posts.append(r.url.split(str(PORT), 1)[-1])
+            if r.method == "POST" and ("/api/shared/open" in r.url or r.url.endswith("/messages"))
+            else None
+        ),
+    )
+    link_said = "A shared link opens a card here. It doesn't go to a worker or an agent"
+    card_said = "A shared card goes to your chief of staff, not to one worker"
+
+    async def entered_kept(words: str, said: str) -> tuple:
+        await box.fill(words)
+        await box.press("Enter")
+        await page.wait_for_timeout(500)
+        told = await page.locator(".toast", has_text=said).count() > 0
+        return with_card(await box_shows(page)), told, posts[:]
+
+    seen = {}
+    await pick(page, "B7 Mercury")
+    seen["link with a worker"] = await entered_kept(link, link_said)
+    await page.locator("#composer-to button.clear").click()
+    await start_from(page, "B7 Amber sheet")
+    seen["link with a card"] = await entered_kept(link, link_said)
+    await box.fill("")
+    await pick(page, "B7 Mercury")
+    seen["card with a worker"] = await entered_kept("B7: about this sheet", card_said)
+    amber = "shared card “B7 Amber sheet”"
+    want = {
+        "link with a worker": ((link, "To B7 Mercury", None), True, []),
+        "link with a card": ((link, None, amber), True, []),
+        "card with a worker": (("B7: about this sheet", "To B7 Mercury", amber), True, []),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("B7: a link with a worker or a card, a card with a worker: refused at Enter, kept")
+
+
+async def round_box_k7(runtime, browser, failures: list[str]):
+    """K7 (0.1.67 to 0.1.70): a team's To line changed for newer words while a message was on its
+    way was set back by its answer: a 200 widened it to every part, a 409 put the old words under
+    it. A message takes its To line with it at Send now (the box's is the newer one); Put back
+    brings it back with its words."""
+    team = await box_team(runtime, "Box: K7 ship the reports", ["K7 Ledger", "K7 Invoices"])
+    csv, xls = (part["task"] for part in team["parts"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, team["team"])
+    gate = await Gate(page, f"**/api/teams/{team['team']}/tell").on()
+    await choose_to(page, ["K7 Ledger"])
+    await box.fill("K7: first, for the Ledger")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await choose_to(page, ["K7 Invoices"])
+    await box.fill("K7: second, for the Invoices")
+    await gate.through(0)
+    seen = {"after the 200": (await to_line(page), (await box_shows(page))["words"])}
+    await box.press("Enter")
+    await gate.arrived(2)
+    seen["the second goes to"] = gate.bodies[1]["to"]
+    await gate.through(1)
+    await choose_to(page, ["K7 Ledger"])
+    await box.fill("K7: third, for the Ledger")
+    await box.press("Enter")
+    await gate.arrived(3)
+    await choose_to(page, ["K7 Invoices"])
+    await box.fill("K7: fourth, for the Invoices")
+    await gate.refuse(REFUSAL, 2)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen["after the 409"] = (await to_line(page), shows["words"], shows["items"], shows["whom"])
+    await box.press("Enter")
+    await gate.arrived(4)
+    seen["the fourth goes to"] = gate.bodies[3]["to"]
+    await gate.through(3)
+    want = {
+        "after the 200": (["K7 Invoices"], "K7: second, for the Invoices"),
+        "the second goes to": [xls],
+        "after the 409": (
+            ["K7 Invoices"],
+            "K7: fourth, for the Invoices",
+            [[f"Not sent — {REFUSAL}", "K7: third, for the Ledger"]],
+            ["to K7 Ledger"],
+        ),
+        "the fourth goes to": [xls],
+    }
+    assert seen == want, unlike(seen, want)
+    assert [body["to"] for body in gate.bodies] == [[csv], [xls], [csv], [xls]]
+    keys = [body["key"] for body in gate.bodies]
+    assert all(re.fullmatch(r"[0-9a-f]{32}", key) for key in keys) and len(set(keys)) == 4, keys
+    await put_back(page)
+    assert (await to_line(page), (await box_shows(page))["words"]) == (
+        ["K7 Ledger"],
+        "K7: third, for the Ledger",
+    )
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("K7: a team message keeps its own To line; the box keeps the one chosen since")
+
+
+async def round_box_k8_team(runtime, browser, failures: list[str]):
+    """K8 for a team (0.1.67 to 0.1.70): a message to the team refused late came back over the
+    words written since, and so through a reload. The newer words stay now; the refused one waits
+    above the box, Not sent, with whom it was for."""
+    team = await box_team(runtime, "Box: K8 tidy the exports", ["K8 CSV export", "K8 XLS export"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, team["team"])
+    gate = await Gate(page, f"**/api/teams/{team['team']}/tell").on()
+    await box.fill("K8: first words for the team")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await box.fill("K8: newer words for the team")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"same tab": (shows["words"], shows["items"])}
+    await gate.off()
+    await reloaded(page)
+    await open_team(page, team["team"])
+    shows = await box_shows(page)
+    seen["reload"] = (shows["words"], shows["items"])
+    kept = (
+        "K8: newer words for the team",
+        [[f"Not sent — {REFUSAL}", "K8: first words for the team"]],
+    )
+    want = {"same tab": kept, "reload": kept}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("K8 (a team): a late refusal leaves the newer words; Not sent above, after a reload too")
+
+
+async def round_box_k8_link(runtime, browser, failures: list[str]):
+    """K8 for a shared link and QA R3-VOLATILE-HELD-OPERATIONS (0.1.67 to 0.1.70): a link alone on
+    Home whose opening was refused late came back over the words written since, and so through a
+    reload. The newer words stay now; the link waits above, Not sent, kept through a reload, and
+    put back it opens its card."""
+    link = card_link("K8 Teal sheet")
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, "**/api/shared/open").on()
+    await box.fill(link)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await box.fill("K8: newer words for the Router")
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    shows = await box_shows(page)
+    seen = {"same tab": (shows["words"], shows["items"])}
+    await gate.off()
+    await reloaded(page)
+    shows = await box_shows(page)
+    seen["reload"] = (shows["words"], shows["items"])
+    kept = ("K8: newer words for the Router", [[f"Not sent — {REFUSAL}", shown_words(link)]])
+    want = {"same tab": kept, "reload": kept}
+    assert seen == want, unlike(seen, want)
+    sent = await entered(page, path)
+    await gone(page, sent)
+    await put_back(page)
+    assert (await box_shows(page))["words"] == link
+    async with page.expect_response("**/api/shared/open"):
+        await box.press("Enter")
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    assert not errors, errors
+    await context.close()
+    log("K8 (a link): a late refusal leaves the newer words; the link kept above, then opened")
+
+
+async def round_box_team_to(runtime, browser, failures: list[str]):
+    """REVIEW-2 S3 and QA R3-TEAM-RECIPIENTS: a team message cut off (no answer) waits above, Not
+    confirmed, with the To line it went with; Put back a copy brings both back (0.1.67 to 0.1.70:
+    its words came back under the To line as it was then, nothing said). A part chosen that can't
+    be told any more (cancelled since) is said and refused at Send, never left out on the quiet
+    (0.1.70: sent to the others); unticked as the refusal says (CODE-REVIEW-1 #2: it could not
+    be), the rest get it. A To line chosen goes back to the default, the box empty again."""
+    team = await box_team(runtime, "Box: S3 check the imports", ["S3 Ledger", "S3 Invoices"])
+    (csv, csv_task), (_, xls_task) = ((p["name"], p["task"]) for p in team["parts"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, team["team"])
+    gate = await Gate(page, f"**/api/teams/{team['team']}/tell").on()
+    await choose_to(page, [csv])
+    await box.fill("S3: for the Ledger only")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.cut(0)
+    await page.wait_for_timeout(500)
+    shows = await box_shows(page)
+    seen = {"cut off": (shows["words"], await to_line(page), shows["items"], shows["whom"])}
+    want = {
+        "cut off": (
+            "",
+            ["S3 Ledger", "S3 Invoices"],
+            [[UNCONFIRMED, "S3: for the Ledger only"]],
+            [f"to {csv}"],
+        )
+    }
+    assert seen == want, unlike(seen, want)
+    await put_back(page)
+    assert (await to_line(page), (await box_shows(page))["words"]) == (
+        [csv],
+        "S3: for the Ledger only",
+    )
+    assert (await sends(page))[gate.bodies[0]["key"]]["state"] == "unconfirmed", "a copy"
+    await box.press("Enter")
+    await gate.arrived(2)
+    assert gate.bodies[1]["to"] == [csv_task] and gate.bodies[1]["key"] != gate.bodies[0]["key"]
+    await gate.through(1)
+    await gone(page, gate.bodies[1])
+    await (
+        page.locator("#composer-items .composer-item").get_by_role("button", name="Delete").click()
+    )
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    # Chosen, then cancelled: said, and nothing sent.
+    await choose_to(page, [csv])
+    await choose_to(page, [csv, "S3 Invoices"])
+    runtime.tasks.move(xls_task, "cancelled")
+    runtime.publish_state()
+    await expect(page.locator("#composer-to .rcpt.off")).to_contain_text("S3 Invoices")
+    await box.fill("S3: for both imports")
+    await box.press("Enter")
+    said = "S3 Invoices can't be told now: remove it from To (Change ▾)."
+    await expect(page.locator(".toast", has_text=said)).to_be_visible()
+    await page.wait_for_timeout(300)
+    assert len(gate.bodies) == 2, gate.bodies
+    assert (await box_shows(page))["words"] == "S3: for both imports"
+    # As the refusal says: Change ▾, the part gone unticked; the rest get it.
+    change, menu = page.locator("#composer-to .change"), page.locator("#composer .tp-to-menu")
+    await change.click()
+    gone_part = menu.locator("label", has_text="S3 Invoices").locator("input")
+    seen = {
+        "ticked, and it can be unticked": (
+            await gone_part.is_checked(),
+            await gone_part.is_enabled(),
+        )
+    }
+    assert seen == {"ticked, and it can be unticked": (True, True)}, seen
+    await gone_part.click()
+    await change.click()
+    await expect(menu).to_have_count(0)
+    assert (await to_line(page), await page.locator("#composer-to .rcpt.off").count()) == ([csv], 0)
+    await box.press("Enter")
+    await gate.arrived(3)
+    assert gate.bodies[2]["to"] == [csv_task], gate.bodies[2]
+    await gate.through(2)
+    await gone(page, gate.bodies[2])
+    # A To line chosen, and back to the default: the box empty again, for Put back.
+    await box.fill("S3: cut off, then put back")
+    await box.press("Enter")
+    await gate.arrived(4)
+    await gate.cut(3)
+    put = page.locator("#composer-items .composer-item .acts button").first
+    await expect(put).to_be_enabled()
+    await choose_to(page, [])  # (Ledger alone is the default now: nobody, chosen.)
+    await expect(put).to_be_disabled()
+    await change.click()
+    await menu.get_by_role("button", name="Back to the default").click()
+    await change.click()
+    await expect(menu).to_have_count(0)
+    await expect(put).to_be_enabled()
+    assert await kept_box(page, f"team:{team['team']}") is None
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a team message keeps its To; cut off, Not confirmed; a part gone since: refused, said,"
+        " unticked as said; a To chosen goes back to the default")  # fmt: skip
+
+
+async def round_box_closed_worker(runtime, browser, failures: list[str]):
+    """QA EXISTING-CLOSED-VISIBLE-IMMEDIATE (0.1.67 to 0.1.70): Mercury picked, then closed (by
+    the Router, another tab): its chip still showed, and Enter sent the words to it, reopening
+    it. The chip says it is closed now, Enter refuses (nothing sent), its x lets it go for the
+    Router; a page that still sends it there is refused by the server too."""
+    mercury, _, path = await box_pair(runtime, "CW")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    posts: list[dict] = []
+    page.on(
+        "request",
+        lambda r: (
+            posts.append(r.post_data_json)
+            if r.method == "POST" and r.url.split("?")[0].endswith(path)
+            else None
+        ),
+    )
+    words = "CW: words for Mercury, closed since"
+    await pick(page, "CW Mercury")
+    await box.fill(words)
+    await runtime.workers.close(mercury)
+    runtime.publish_state()
+    await page.wait_for_timeout(1500)  # (The page has read the state.)
+    await box.press("Enter")
+    await page.wait_for_timeout(500)
+    seen = {
+        "sent": posts[:],
+        "still closed": bool(runtime.store.session(mercury)["closed_at"]),
+        "box": words_to(await box_shows(page)),
+    }
+    want = {"sent": [], "still closed": True, "box": (words, "To CW Mercury· closed")}
+    assert seen == want, unlike(seen, want)
+    said = "“CW Mercury” was closed. Remove it (×) to send this to your chief of staff."  # noqa: RUF001
+    await expect(page.locator(".toast", has_text=said)).to_be_visible()
+    await page.locator("#composer-to button.clear").click()
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to")) == (words, None), sent
+    await gone(page, sent)
+    refused = await page.request.post(
+        f"{BASE}{path}",
+        headers={"x-chief-key": TOKEN, "origin": BASE},
+        data={"text": "CW: from a page that still had it", "to": mercury, "client_id": "e" * 32},
+    )
+    assert refused.status == 400, refused.status
+    assert "was closed" in (await refused.json())["detail"]
+    assert runtime.store.session(mercury)["closed_at"], "never reopened from Home"
+    assert not errors, errors
+    await context.close()
+    log("a worker closed since it was picked: the chip says so; Enter and the server refuse")
+
+
+async def round_box_refused_closed(runtime, browser, failures: list[str]):
+    """QA RC5-REFUSAL-REOPENS-CLOSED-WORKER: a message to Mercury refused, Mercury closed since:
+    sent again, it reopened Mercury (0.1.67 to 0.1.70: the words came back under its chip). Put
+    back, the chip says Mercury is closed, and Enter refuses."""
+    mercury, _, path = await box_pair(runtime, "RC5c")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    words = "RC5: refused words for Mercury"
+    await pick(page, "RC5c Mercury")
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await runtime.workers.close(mercury)
+    runtime.publish_state()
+    await page.wait_for_timeout(1500)  # (The page has read the state.)
+    shows = await box_shows(page)
+    seen = {"refused": (words_to(shows), shows["items"])}
+    want = {"refused": (("", None), [[f"Not sent — {REFUSAL}", words]])}
+    assert seen == want, unlike(seen, want)
+    await put_back(page)
+    assert words_to(await box_shows(page)) == (words, "To RC5c Mercury· closed")
+    await box.press("Enter")
+    await expect(page.locator(".toast", has_text="“RC5c Mercury” was closed.")).to_be_visible()
+    assert len(gate.bodies) == 1 and runtime.store.session(mercury)["closed_at"]
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a refused message put back for a worker closed since: said closed, never reopened")
+
+
+async def round_box_new_image(runtime, browser, failures: list[str]):
+    """QA RC5-NEW-ATTACHMENT-WRONG-RECIPIENT: Mercury's message refused late while the owner had
+    picked Venus and added an image for it: the image went with Mercury's words (0.1.67 to 0.1.70:
+    under Venus's chip). The box is the owner's: the image goes to Venus; Mercury's message waits
+    above, Not sent."""
+    _, venus, path = await box_pair(runtime, "RC5n")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await pick(page, "RC5n Mercury")
+    await box.fill("RC5: old words to Mercury")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await pick(page, "RC5n Venus")
+    await attach(page, "for-venus.png", png((200, 120, 0)))
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    shows = await box_shows(page)
+    seen = {"box": (shows["words"], shows["to"], shows["images"]), "items": shows["items"]}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"), len(sent.get("attachments") or []))
+    want = {
+        "box": ("", "To RC5n Venus", 1),
+        "items": [[f"Not sent — {REFUSAL}", "RC5: old words to Mercury"]],
+        "Enter": ("", venus, 1),
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("a late refusal leaves Venus's image with Venus (RC5's new attachment)")
+
+
+async def round_box_external(runtime, browser, failures: list[str]):
+    """REVIEW-2 B6 and S2: another Copilot session's view and the worker it becomes keep one box,
+    by its id. Continuing it refused, the message stays there, Not sent, through a reload (0.1.67
+    to 0.1.70: the words came back in the box and a reload said nothing). Taken (it becomes a
+    worker) and the page then failing to read the state, it stays sent (0.1.70: its words came
+    back as if refused)."""
+    client = runtime.backend
+    client.home = runtime.store.directory / "copilot-home"
+    outside = finished(client, "Box: notes from another session", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+    was = runtime.store.settings().other_sessions
+    await others_setting(runtime, True)
+    try:
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        title = page.locator("#session-title")
+
+        async def to_outside():
+            """Its view (shown again after a reload, or opened from Other sessions' list)."""
+            name = "Box: notes from another session"
+            await expect(title).to_be_visible(timeout=15000)
+            if await title.inner_text() == name:
+                return
+            if await page.locator("#external").get_attribute("open") is None:
+                await page.locator("#external > summary").click()
+            row = page.locator(f'#external-list button.item[data-id="{outside}"]')
+            await expect(row).to_be_visible(timeout=15000)
+            await row.click()
+            await expect(title).to_have_text(name)
+
+        await to_outside()
+        gate = await Gate(page, f"**/api/external/{outside}/messages").on()
+        await box.fill("B6: carry on with the notes")
+        await box.press("Enter")
+        await gate.arrived(1)
+        await gate.refuse("Refused: that session is open in a terminal.", 0)
+        await expect(page.locator(".toast", has_text="open in a terminal")).to_be_visible()
+        shows = await box_shows(page)
+        seen = {"refused": (shows["words"], shows["items"])}
+        await reloaded(page)
+        await to_outside()
+        shows = await box_shows(page)
+        seen["reload"] = (shows["words"], shows["items"])
+        kept = ("", [["Not sent — Refused: that session is open in a terminal.",
+                      "B6: carry on with the notes"]])  # fmt: skip
+        want = {"refused": kept, "reload": kept}
+        assert seen == want, unlike(seen, want)
+        failed: list[str] = []
+        armed: list[bool] = []
+
+        async def state_once(route):
+            # (Only the read its send brings: not one the page's start may still make, its
+            # stream's first hello reading again what went out before it: 0.1.73 HC6-1.)
+            if failed or not armed:
+                await route.continue_()
+                return
+            failed.append(route.request.url)
+            await route.fulfill(status=500, json={"detail": "Couldn't read the state."})
+
+        await put_back(page)
+        await page.route("**/api/state", state_once)
+        await box.press("Enter")
+        await gate.arrived(2)
+        armed.append(True)
+        await gate.through(1)
+        await expect(page.locator(".toast", has_text="Couldn't read the state.")).to_be_visible()
+        await gone(page, gate.bodies[1])
+        shows = await box_shows(page)
+        assert (shows["words"], shows["items"]) == ("", []), shows
+        await page.unroute("**/api/state", state_once)
+        await gate.off()
+        assert failed, "the state read failed once"
+        assert not errors, errors
+        await context.close()
+    finally:
+        client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+        client.in_use.pop(outside, None)
+        await others_setting(runtime, was)
+        await runtime.workers.refresh_elsewhere()
+    log("another session: refused, Not sent in its view through a reload; taken, it stays sent")
+
+
+async def round_box_late_offer(runtime, browser, failures: list[str]):
+    """REVIEW-2 B5: Claude picked from @'s list while off for workers is turned on first (its
+    offer), then picked. A worker picked meanwhile stays picked now: the late answer makes Claude
+    available and picks nothing (0.1.67 to 0.1.70: it picked Claude over the worker)."""
+    _, _, path = await box_pair(runtime, "B5o")
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        offer = await Gate(page, "**/api/agents/claude/offer").on()
+        await box.press_sequentially("@cla")
+        await page.locator("#mention-list li.agent.dim", has_text="Claude").click()
+        await offer.arrived(1)
+        await box.fill("")
+        await pick(page, "B5o Mercury")
+        await offer.through(0)
+        await expect(page.locator(".toast", has_text="Claude is available")).to_be_visible()
+        seen = {"after the offer": words_to(await box_shows(page))}
+        await box.fill("B5: for Mercury, not for Claude")
+        sent = await entered(page, path)
+        seen["Enter"] = (sent.get("to") is not None, sent.get("agent"))
+        want = {"after the offer": ("", "To B5o Mercury"), "Enter": (True, None)}
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        await offer.off()
+        assert not errors, errors
+        await context.close()
+    log("a late agent offer after a worker was picked: available, nothing picked over it")
+
+
+async def round_box_storage_full(runtime, browser, failures: list[str]):
+    """QA RC2-DRAFT-QUOTA and REVIEW-2 S4: with the browser's storage full, words typed stay in
+    the page, said once (0.1.67 to 0.1.70: each key threw, nothing said); written once there is
+    room, a reload the next thing; a message sent meanwhile never comes back as a draft."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await page.evaluate(FILL_STORAGE)
+    await box.fill("RC2: typed with the storage full")
+    await expect(page.locator(".toast", has_text="can't keep what you write")).to_be_visible()
+    seen = {"full": ((await box_shows(page))["words"], await kept_box(page, "home"))}
+    await page.evaluate(FREE_STORAGE)
+    await reloaded(page)
+    seen["room again, reloaded"] = (await box_shows(page))["words"]
+    await page.evaluate(FILL_STORAGE)
+    await box.fill("S4: sent while the storage is full")
+    sent = await entered(page, path)
+    await until(
+        lambda: any(
+            m["text"] == "S4: sent while the storage is full"
+            for m in runtime.store.messages(runtime.store.get("router_id"))
+        ),
+        10,
+    )
+    await page.evaluate(FREE_STORAGE)
+    await reloaded(page)
+    seen["sent, then reloaded"] = (
+        (await box_shows(page))["words"],
+        sent["client_id"] in await sends(page),
+    )
+    want = {
+        "full": ("RC2: typed with the storage full", None),
+        "room again, reloaded": "RC2: typed with the storage full",
+        "sent, then reloaded": ("", False),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("storage full: words kept in the page, said once; written once there is room (RC2, S4)")
+
+
+# Full, then room for one box of these words and less than for two: fill keys let go one at a
+# time, smallest first (each under a box of 200,000 characters). Whether one fits, and two.
+ROOM_FOR_ONE = """(words) => {
+  const units = JSON.stringify({ v: 1, words, to: null, agent: null, agents: [], card: null,
+                                 team_to: null, images: 0 }).length + 64;
+  const fits = (n) => {
+    try { localStorage.setItem('room.probe', 'x'.repeat(n)); return true; }
+    catch { return false; }
+    finally { localStorage.removeItem('room.probe'); }
+  };
+  const fill = Object.keys(localStorage).filter((key) => key.startsWith('fill.'))
+    .sort((a, b) => localStorage.getItem(b).length - localStorage.getItem(a).length);
+  while (!fits(units) && fill.length) localStorage.removeItem(fill.pop());
+  return [fits(units), fits(2 * units)];
+}"""
+
+
+async def round_box_long_send_near_full(runtime, browser, failures: list[str]):
+    """0.1.73: a box holds 200,000 characters (0.1.72), about 400 KB as this browser keeps them.
+    With room for such a box but not for it twice, Enter kept the message's record while its box
+    still held the same words: the record didn't fit, so it was in the page only, and a reload
+    while it was on its way (cut off: it never arrived) lost it, the box empty and nothing said.
+    Its box is let go of first now, so the record has the room its words had: back, it waits
+    above the box, Not confirmed, and Put back a copy brings all of it back. On Home and on a
+    team's page."""
+    router = runtime.store.get("router_id")
+    team = await box_team(runtime, "Box: long words near a full storage", ["LF API", "LF UI"])
+    places = (
+        ("home", f"/api/sessions/{router}/messages", 80_000),
+        (f"team:{team['team']}", f"/api/teams/{team['team']}/tell", 90_000),
+    )
+    seen, want = {}, {}
+    for chat, path, first in places:
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        await context.grant_permissions(["clipboard-read", "clipboard-write"])
+        context, page, errors = await box_tab(browser, context)
+        box = page.locator("#composer-input")
+        if chat != "home":
+            await open_team(page, team["team"])
+        text = long_paste(200_000, first=first)
+        await page.evaluate(FILL_STORAGE)
+        room = await page.evaluate(ROOM_FOR_ONE, text)
+        await paste(page, box, text)
+        kept = await kept_box(page, chat)
+        gate = await Gate(page, f"**{path}").on()
+        await box.press("Enter")
+        await gate.arrived(1)
+        await reloaded(page)
+        await gate.off()
+        if chat != "home":
+            await open_team(page, team["team"])
+        await page.wait_for_timeout(1000)  # (Its lookup, where it has one.)
+        lines = page.locator("#composer-items .composer-item")
+        said = await lines.locator(".said").all_inner_texts()
+        put = ""
+        if said:
+            await put_back(page)
+            put = await box.input_value()
+        seen[chat] = {
+            "room for one, not two": room,
+            "its box kept": bool(kept) and kept["words"] == text,
+            "sent whole": gate.bodies[0]["text"] == text,
+            "back": said,
+            "put back whole": put == text,
+        }
+        want[chat] = {
+            "room for one, not two": [True, False],
+            "its box kept": True,
+            "sent whole": True,
+            "back": [UNCONFIRMED],
+            "put back whole": True,
+        }
+        assert not errors, errors
+        await context.close()
+    assert not [m for m in runtime.store.messages(router) if len(m["text"]) >= 200_000], (
+        "nothing arrived"
+    )
+    assert seen == want, unlike(seen, want)
+    log("a box of 200,000 characters near a full storage: its record kept as it goes; a reload "
+        "mid-send leaves it Not confirmed, put back whole (Home, a team)")  # fmt: skip
+
+
+async def round_box_full_storage_views(runtime, browser, failures: list[str]):
+    """0.1.73: a few boxes of 200,000 characters (0.1.72) fill this browser's storage, and box.js
+    keeps what the browser won't in the page, said once. Full to the brim (what the owner typed
+    filled it), a worker's chat clicked stayed unopened, Home on screen: the page threw keeping
+    which chat it shows for a reload (QuotaExceededError on cos.selected), so neither that chat
+    nor its box ever showed. It opens now, its box with it, and Home's words, kept in the page
+    only, are there whole back on Home."""
+    worker = await fresh_started(runtime, "Full storage chat")
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    await page.evaluate(FILL_STORAGE)
+    text = long_paste(200_000, first=110_000)
+    await paste(page, box, text)
+    await expect(page.locator(".toast", has_text="can't keep what you write")).to_have_count(1)
+    await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+    await page.wait_for_timeout(500)
+    seen = {"opened": await page.locator("#session-title").inner_text()}
+    await box.fill("For the worker, while full")
+    await page.locator("button.home-item").click()
+    await page.wait_for_timeout(500)
+    seen["Home again"] = await page.locator(".home-item.selected").count() == 1
+    seen["Home's words"] = await box.input_value() == text
+    await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+    await page.wait_for_timeout(500)
+    seen["the worker's words"] = await box.input_value()
+    seen["errors"] = errors
+    want = {
+        "opened": "Full storage chat",
+        "Home again": True,
+        "Home's words": True,
+        "the worker's words": "For the worker, while full",
+        "errors": [],
+    }
+    assert seen == want, unlike(seen, want)
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("storage full to the brim: a chat clicked opens, its box with it; each box's words stay in "
+        "the page (200,000 on Home)")  # fmt: skip
+
+
+async def round_box_put_back_near_full(runtime, browser, failures: list[str]):
+    """QA's HC4-2: a 200,000-character message refused in a worker's chat waits as Not sent; the
+    storage then full to the brim. Put back wrote the box while the refused record still held the
+    same words, so the box didn't fit, and only then let the record go: the words were in the page
+    only until the next key, another chat or a reload (a tab that crashed or was discarded lost
+    them; another tab saw neither line nor words). With the record gone its room is the box's,
+    and the box is kept at once, as Delete's freed room keeps words typed meanwhile."""
+    title = "Put back near a full storage"
+    worker = await fresh_started(runtime, title)
+    path = f"/api/sessions/{worker}/messages"
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    _, other, _ = await box_tab(browser, context, errors)
+    box, lines = page.locator("#composer-input"), page.locator("#composer-items .composer-item")
+    await to_chat(page, worker, title)
+    gate = await Gate(page, f"**{path}").on()
+    texts = [long_paste(200_000, first=180_000), long_paste(199_968, first=190_000)]
+    for number, text in enumerate(texts):
+        await paste(page, box, text)
+        await box.press("Enter")
+        await gate.arrived(number + 1)
+        await gate.refuse("Not now: the worker is busy.")
+        await expect(lines).to_have_count(number + 1)
+    await gate.off()
+    await page.evaluate(FILL_STORAGE)
+    await put_back(page, 1)
+    await expect(box).to_have_value(texts[1])
+    await page.wait_for_timeout(300)
+    seen = {"put back, kept": ((await kept_box(page, worker)) or {}).get("words") == texts[1]}
+    await to_chat(other, worker, title)
+    seen["another tab"] = await other.locator("#composer-input").input_value() == texts[1]
+    # Full to the brim again, 32 more characters typed (to 200,000: not kept, said once a
+    # page); then the other Not sent line deleted: its room keeps the box as it is now.
+    await page.evaluate(FILL_STORAGE)
+    await box.press("End")
+    await page.keyboard.type("0123456789abcdef0123456789abcdef")
+    await page.wait_for_timeout(300)
+    typed = texts[1] + "0123456789abcdef0123456789abcdef"
+    seen["typed, kept"] = ((await kept_box(page, worker)) or {}).get("words") == typed
+    await lines.first.get_by_role("button", name="Delete").click()
+    await expect(lines).to_have_count(0)
+    seen["a line deleted, kept"] = ((await kept_box(page, worker)) or {}).get("words") == typed
+    want = {
+        "put back, kept": True,
+        "another tab": True,
+        "typed, kept": False,
+        "a line deleted, kept": True,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("near a full storage: Put back's words kept once its record goes, in another tab too; a "
+        "line deleted keeps what was typed meanwhile")  # fmt: skip
+
+
+async def round_box_team_grew_near_full(runtime, browser, failures: list[str]):
+    """QA's HC4-2, moveChat: a team page's box of 200,000 characters, with room for it and not
+    twice, when its team grew into another (its id is the other's now). The box was kept under
+    the new id while the old one still held the same words: not kept, in the page only until
+    the next key. Its old place is let go of first now: kept at once under the new id."""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    request = teams_scene.owner_request(runtime, "Box: T6 join the two exports", minutes_ago=5)
+    _, alpha = await teams_scene.spawned(runtime, "T6 Alpha")
+    _, bravo = await teams_scene.spawned(runtime, "T6 Bravo", works_with=[alpha])
+    _, charlie = await teams_scene.spawned(runtime, "T6 Charlie")
+    _, delta = await teams_scene.spawned(runtime, "T6 Delta", works_with=[charlie])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+
+    def team_of(task: str) -> str:
+        return next(
+            t["id"]
+            for t in runtime.snapshot()["teams"]
+            if any(task in member["tasks"] for member in t["members"])
+        )
+
+    first, second = team_of(alpha), team_of(charlie)
+    assert first != second, (first, second)
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    await open_team(page, second)
+    text = long_paste(200_000, first=200_000)
+    await page.evaluate(FILL_STORAGE)
+    room = await page.evaluate(ROOM_FOR_ONE, text)
+    await paste(page, box, text)
+    kept = ((await kept_box(page, f"team:{second}")) or {}).get("words") == text
+    runtime.states[router].turn_request = request
+    await teams_scene.spawned(runtime, "T6 Echo", works_with=[bravo, delta])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    assert team_of(charlie) == first, (team_of(charlie), first)
+    await expect(page.locator("#composer-to")).to_contain_text("T6 Echo", timeout=15000)
+    await page.wait_for_timeout(300)
+    seen = {
+        "room for one, not two": room,
+        "its box kept": kept,
+        "shown": await box.input_value() == text,
+        "kept under the new id": ((await kept_box(page, f"team:{first}")) or {}).get("words")
+        == text,
+        "the old id let go": await kept_box(page, f"team:{second}"),
+        "lines": await page.locator("#composer-items .composer-item").count(),
+    }
+    want = {
+        "room for one, not two": [True, False],
+        "its box kept": True,
+        "shown": True,
+        "kept under the new id": True,
+        "the old id let go": None,
+        "lines": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("a team grown into another near a full storage: its 200,000-character box kept at once "
+        "under the new id")  # fmt: skip
+
+
+# Exactly `target` characters of room left (QA HC4's way): the fill let go of, the room there is
+# found, and filled but for `target`. Whether 64 fewer and 64 more fit.
+LEAVE_ROOM = """(target) => {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('fill.')) localStorage.removeItem(key);
+  }
+  const fits = (n) => {
+    try { localStorage.setItem('room.probe', 'x'.repeat(n)); return true; }
+    catch { return false; }
+    finally { localStorage.removeItem('room.probe'); }
+  };
+  let low = 0, high = 1 << 23;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (fits(mid)) low = mid;
+    else high = mid - 1;
+  }
+  const fill = low + 'room.probe'.length - 'fill.0'.length - target;
+  if (fill > 0) localStorage.setItem('fill.0', 'x'.repeat(fill));
+  return [fits(target - 64), fits(target + 64)];
+}"""
+# 0.1.72's own records, as it kept them: Home's words alone, and one send a reload cut off.
+OLD_RECORDS = """([router, draft, unsent, id]) => {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('cos.box.') || key.startsWith('cos.send.')) localStorage.removeItem(key);
+  }
+  localStorage.setItem('cos.draft.home', draft);
+  localStorage.setItem('cos.unsent', JSON.stringify([
+    { id, chat: router, text: unsent, to: null, images: 0, at: Date.now() - 60000 }]));
+}"""
+
+
+async def round_box_migration_near_full(runtime, browser, failures: list[str]):
+    """QA's HC4-5: 0.1.72's own records at 200,000 characters (its draft, cos.draft.home; a send a
+    reload cut off, in cos.unsent), with less room than one such record: 0.1.73's first start
+    couldn't keep the send anew, and showed nothing of it (it waited in cos.unsent for room). It
+    shows now, Not confirmed, kept in this page (and anew once there is room); Put back a copy
+    brings all of it back; deleted, it is gone for good, not back at the next start."""
+    router = runtime.store.get("router_id")
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    context, page, errors = await box_tab(browser, context)
+    box, lines = page.locator("#composer-input"), page.locator("#composer-items .composer-item")
+    draft = long_paste(200_000, first=210_000)
+    unsent = long_paste(200_000, first=220_000)
+    await page.evaluate(OLD_RECORDS, [router, draft, unsent, "c0ffee00" * 4])
+    room = await page.evaluate(LEAVE_ROOM, 100_000)
+    await reloaded(page)
+    await page.wait_for_timeout(1000)
+    seen = {
+        "room for 100,000": room,
+        "its draft": await box.input_value() == draft,
+        "its send": await lines.locator(".said").all_inner_texts(),
+    }
+    if seen["its send"]:
+        await box.fill("")
+        await put_back(page)
+        seen["put back a copy"] = await box.input_value() == unsent
+        await box.fill("")
+        await lines.get_by_role("button", name="Delete").click()
+        await expect(lines).to_have_count(0)
+        seen["0.1.72's list"] = await page.evaluate("() => localStorage.getItem('cos.unsent')")
+        await reloaded(page)
+        await page.wait_for_timeout(1000)
+        seen["after a reload"] = await lines.count()
+    want = {
+        "room for 100,000": [True, False],
+        "its draft": True,
+        "its send": [UNCONFIRMED],
+        "put back a copy": True,
+        "0.1.72's list": None,
+        "after a reload": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_STORAGE)
+    await context.close()
+    log("0.1.72's cut-off send at 200,000 characters with no room to keep it anew: Not confirmed "
+        "in the page, Put back a copy whole; deleted, gone for good")  # fmt: skip
+
+
+# To the brim: FILL_STORAGE leaves up to about 20 characters, which keys of one character (from
+# the private use area) with no value take, one each.
+FILL_BRIM = """() => {
+  let taken = 0;
+  for (; taken < 64; taken += 1) {
+    try { localStorage.setItem(String.fromCharCode(0xe000 + taken), ''); } catch { break; }
+  }
+  return taken;
+}"""
+FREE_BRIM = """() => Object.keys(localStorage)
+  .filter((key) => key.length === 1 && key.charCodeAt(0) >= 0xe000 && key.charCodeAt(0) < 0xe040)
+  .forEach((key) => localStorage.removeItem(key))"""
+
+
+async def round_full_storage_choices(runtime, browser, failures: list[str]):
+    """QA's PE-1 (as old as these choices; a few 200,000-character boxes make a full storage near
+    now): with this browser's storage full, each choice the page keeps for next time threw as it
+    kept it, and some went undone. Settings stayed on its tab, Home's "Not now" left its card
+    and a worker map's fold stayed as it was; each fold, the panel's width and the conversation's
+    width raised a page error. Each is done now, and holds while the page is open; only keeping
+    it for next time is left out."""
+    import teams_scene
+
+    await box_team(runtime, "Box: choices with a full storage", ["FS API", "FS UI"])
+    # A worker waiting on another's task: a map at the top of its chat.
+    _, first = await teams_scene.spawned(runtime, "FS map: the endpoints")
+    waiting, _ = await teams_scene.spawned(runtime, "FS map: the pages", after=[first])
+    before = runtime.store.settings()
+    runtime.store.save_settings(before.model_copy(update={"projects": [], "code_folder": ""}))
+    await others_setting(runtime, True)
+    runtime.publish_state()
+    try:
+        context, page, errors = await box_tab(browser)
+        setup = page.locator("#home-setup")
+        await expect(setup).to_be_visible(timeout=15000)
+        # (Each fold kept as it was first drawn: folded for the first time, a new key.)
+        await page.evaluate("""() => ['tasks-recent', 'tasks-teams', 'external']
+          .forEach((part) => localStorage.removeItem(`cos.section.${part}`))""")
+        await page.evaluate(FILL_STORAGE)
+        await page.evaluate(FILL_BRIM)
+        seen = {}
+        await setup.get_by_role("button", name="Not now").click()
+        await page.wait_for_timeout(300)
+        seen["Not now"] = await setup.count()
+        for part in ("tasks-recent", "tasks-teams", "external"):
+            node = page.locator(f"#{part}")
+            was = await node.get_attribute("open")
+            await page.mouse.move(0, 0)  # (Moved to it: the panel may have moved under the last.)
+            await node.locator(":scope > summary").click()
+            await page.wait_for_timeout(200)
+            seen[f"{part} folded"] = await node.get_attribute("open") != was
+        panel, handle = page.locator("#panel"), page.locator("#panel-resizer")
+        width = (await panel.bounding_box())["width"]
+        await handle.focus()
+        await page.keyboard.press("ArrowLeft")
+        await page.wait_for_timeout(200)
+        wider = (await panel.bounding_box())["width"]
+        seen["panel wider, said"] = (wider > width, await handle.get_attribute("aria-valuenow"))
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await expect(dialog).to_be_visible()
+        tabs = []
+        for name in ("you", "connections"):
+            tab = dialog.locator(f"#settings-tabs [data-tab={name}]")
+            await tab.click()
+            await page.wait_for_timeout(200)
+            tabs.append(await tab.get_attribute("aria-selected"))
+        seen["Settings' tabs"] = tabs
+        await page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
+        # Held in this page: drawn again, Home has no card; opened again, Settings is where it was.
+        runtime.publish_state()
+        await page.wait_for_timeout(500)
+        seen["Not now, drawn again"] = await setup.count()
+        await page.locator("#settings-button").click()
+        await expect(dialog).to_be_visible()
+        seen["Settings again"] = await dialog.locator(
+            "#settings-tabs [data-tab=connections]"
+        ).get_attribute("aria-selected")
+        await page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
+        await to_chat(page, waiting, "FS map: the pages")
+        toggle = page.locator("#worker-map .wmap-toggle")
+        expanded = await toggle.get_attribute("aria-expanded")
+        await toggle.click()
+        await page.wait_for_timeout(300)
+        seen["worker map folded"] = await toggle.get_attribute("aria-expanded") != expanded
+        runtime.publish_state()
+        await page.wait_for_timeout(500)
+        seen["worker map, drawn again"] = await toggle.get_attribute("aria-expanded") != expanded
+        await page.locator("#session-more-button").click()
+        await page.locator("#conversation-width").select_option("wide")
+        seen["conversation width"] = await page.locator("#conversation").get_attribute("data-width")
+        await page.keyboard.press("Escape")
+        seen["errors"] = errors
+        want = {
+            "Not now": 0,
+            "tasks-recent folded": True,
+            "tasks-teams folded": True,
+            "external folded": True,
+            "panel wider, said": (True, str(round(wider))),
+            "Settings' tabs": ["true", "true"],
+            "Not now, drawn again": 0,
+            "Settings again": "true",
+            "worker map folded": True,
+            "worker map, drawn again": True,
+            "conversation width": "wide",
+            "errors": [],
+        }
+        assert seen == want, unlike(seen, want)
+        await page.evaluate(FREE_BRIM)
+        await page.evaluate(FREE_STORAGE)
+        await context.close()
+    finally:
+        runtime.store.save_settings(runtime.store.settings().model_copy(
+            update={"projects": before.projects, "code_folder": before.code_folder}
+        ))  # fmt: skip
+        await others_setting(runtime, before.other_sessions)
+        runtime.publish_state()
+    log("storage full: Not now, the folds, the panel's and the conversation's width, Settings' "
+        "tabs and a worker map's fold each done, only not kept for next time")  # fmt: skip
+
+
+async def round_box_refused_at_the_brim(runtime, browser, failures: list[str]):
+    """QA's HC4-3: a message on its way while the storage fills to the brim, then refused. Its
+    record, longer by the refusal's reason, didn't fit: the page kept it (refused) in the page,
+    but read the stored copy first, still on its way, so the line said "Not confirmed — it may
+    have been sent" (Put back a copy) and not why it was refused; another tab said nothing, and
+    after a reload it was Not confirmed. The page's own copy is read first now: Not sent, with
+    the reason. And it is kept without the reason, the size it had on its way: another tab and
+    the page reloaded say Not sent too. Put back brings the words back."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    _, other, _ = await box_tab(browser, context, errors)
+    box, lines = page.locator("#composer-input"), page.locator("#composer-items .composer-item")
+    gate = await Gate(page, f"**{path}").on()
+    words = "HC4-3: on its way while the storage fills to the brim"
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await page.evaluate(FILL_STORAGE)
+    await page.evaluate(FILL_BRIM)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    await gate.off()
+    await page.wait_for_timeout(300)
+    seen = {
+        "line": (await box_shows(page))["items"],
+        "another tab": (await box_shows(other))["items"],
+    }
+    await reloaded(page)
+    await page.wait_for_timeout(500)
+    seen["reloaded"] = (await box_shows(page))["items"]
+    if seen["reloaded"]:
+        await put_back(page)
+        seen["put back"] = await box.input_value()
+        seen["lines after"] = await lines.count()
+    want = {
+        "line": [[f"Not sent — {REFUSAL}", words]],
+        "another tab": [["Not sent", words]],
+        "reloaded": [["Not sent", words]],
+        "put back": words,
+        "lines after": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await page.evaluate(FREE_BRIM)
+    await page.evaluate(FREE_STORAGE)
+    await box.fill("")
+    await context.close()
+    log("refused at a full storage's brim: Not sent with its reason here, Not sent in another tab "
+        "and after a reload; Put back")  # fmt: skip
+
+
+async def round_box_long_boxes(runtime, browser, failures: list[str]):
+    """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
+    (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
+    page each holding that much: each kept whole, nothing said of a full storage (Chromium holds
+    5,242,880 characters a site, about 24 such boxes), each whole again from another view and
+    after a reload. The team's page counts it as Home's box does, from 180,000; one character
+    more and Enter refuses, the limit in words, nothing sent and the text kept."""
+    worker = await fresh_started(runtime, "Three long boxes")
+    team = await box_team(runtime, "Box: three long boxes", ["LB API", "LB UI"])
+    chats = {
+        "home": long_paste(200_000, first=120_000),
+        worker: long_paste(200_000, first=130_000),
+        f"team:{team['team']}": long_paste(200_000, first=140_000),
+    }
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box, count = page.locator("#composer-input"), page.locator("#composer-count")
+
+    async def show(chat: str):
+        if chat == "home":
+            await to_home(page)
+        elif chat == worker:
+            await to_chat(page, worker, "Three long boxes")
+        else:
+            await open_team(page, team["team"])
+
+    for chat, text in chats.items():
+        await show(chat)
+        await paste(page, box, text)
+    seen = {
+        "kept whole": [
+            (await kept_box(page, chat))["words"] == text for chat, text in chats.items()
+        ],
+        "said full": await page.locator(".toast", has_text="can't keep what you write").count(),
+    }
+    back = []
+    for chat, text in chats.items():
+        await show(chat)
+        back.append(await box.input_value() == text)
+    await reloaded(page)
+    for chat, text in chats.items():
+        await show(chat)
+        back.append(await box.input_value() == text)
+    seen["back whole, then after a reload"] = back
+    # The team's page: its count, and one more character refused at Enter.
+    seen["count"] = await count.inner_text()
+    posts: list[str] = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    await box.press("End")
+    await page.keyboard.type("!")
+    seen["one more"] = await count.inner_text()
+    await box.press("Enter")
+    refused = page.locator(".toast.error", has_text="Too long: 200,001 characters, the limit is "
+                           "200,000")  # fmt: skip
+    await expect(refused).to_be_visible()
+    await page.wait_for_timeout(300)
+    seen["refused at Enter"] = (
+        await box.input_value() == chats[f"team:{team['team']}"] + "!",
+        posts,
+    )
+    want = {
+        "kept whole": [True, True, True],
+        "said full": 0,
+        "back whole, then after a reload": [True] * 6,
+        "count": "200,000 of 200,000 characters",
+        "one more": "Too long: 200,001 characters, the limit is 200,000",
+        "refused at Enter": (True, []),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    for chat in chats:
+        await show(chat)
+        await box.fill("")
+    await context.close()
+    log("200,000 characters in Home's, a worker's and a team's box: each kept whole, through "
+        "views and a reload; the team's box counts it, and refuses one more at Enter")  # fmt: skip
+
+
+async def round_box_long_not_sent(runtime, browser, failures: list[str]):
+    """0.1.73: a message of 200,000 characters (0.1.72) refused waits above its box as Not sent
+    (box.js). Its line says its start, cut at 120 characters, in one line; Put back brings all of
+    it back into the box, whose count says so; refused again, it waits again, through a reload,
+    and comes back whole from there too. Each step within seconds, in a worker's chat."""
+    worker = await fresh_started(runtime, "Long message refused")
+    path = f"/api/sessions/{worker}/messages"
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    context, page, errors = await box_tab(browser, context)
+    box = page.locator("#composer-input")
+    await to_chat(page, worker, "Long message refused")
+    text = long_paste(200_000, first=150_000)
+    owners = await page.locator("#timeline .msg.owner").count()
+    lines = page.locator("#composer-items .composer-item")
+    took, seen = {}, {}
+    gate = await Gate(page, f"**{path}").on()
+    for step in ("first", "again"):
+        await paste(page, box, text)
+        started = time.monotonic()
+        await box.press("Enter")
+        await gate.arrived(1 if step == "first" else 2)
+        await gate.refuse("Not now: the worker is busy.")
+        await expect(lines).to_have_count(1)
+        took[f"refused ({step})"] = time.monotonic() - started
+        seen[f"line ({step})"] = await lines.evaluate(
+            """(line) => [line.querySelector('.said').textContent,
+                          line.querySelector('.words').textContent.length,
+                          line.querySelector('.words').getClientRects().length]"""
+        )
+        if step == "first":
+            started = time.monotonic()
+            await put_back(page)
+            await expect(box).to_have_value(text)
+            took["put back"] = time.monotonic() - started
+            seen["count"] = await page.locator("#composer-count").inner_text()
+            await box.fill("")
+    await gate.off()
+    seen["in the chat"] = await page.locator("#timeline .msg.owner").count() - owners
+    await reloaded(page)
+    await expect(lines).to_have_count(1)
+    started = time.monotonic()
+    await put_back(page)
+    await expect(box).to_have_value(text)
+    took["put back after a reload"] = time.monotonic() - started
+    seen["lines left"] = await lines.count()
+    said = "Not sent — Not now: the worker is busy."
+    want = {
+        "line (first)": [said, 120, 1],
+        "count": "200,000 of 200,000 characters",
+        "line (again)": [said, 120, 1],
+        "in the chat": 0,
+        "lines left": 0,
+    }
+    assert seen == want, unlike(seen, want)
+    assert all(seconds < 3 for seconds in took.values()), took
+    assert not errors, errors
+    await box.fill("")
+    await context.close()
+    log("200,000 characters refused: Not sent, its start in one line; Put back brings all of it "
+        "back, also after a reload, in "
+        + ", ".join(f"{step} {seconds:.2f} s" for step, seconds in took.items()))  # fmt: skip
+
+
+async def round_box_lost_agent(runtime, browser, failures: list[str]):
+    """QA R3-LOST-AGENT: a message On Codex refused came back without its agent. It keeps it now:
+    Not sent "On Codex", and Put back brings the agent back with the words."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        gate = await Gate(page, f"**{path}").on()
+        await pick_agent(page, "Codex")
+        await box.fill("R3: port the parser")
+        await box.press("Enter")
+        await gate.arrived(1)
+        await gate.refuse(REFUSAL, 0)
+        await expect(page.locator(".toast", has_text=REFUSAL)).to_be_visible()
+        await gate.off()
+        shows = await box_shows(page)
+        seen = {"refused": (words_to(shows), shows["items"], shows["whom"])}
+        want = {
+            "refused": (
+                ("", None),
+                [[f"Not sent — {REFUSAL}", "R3: port the parser"]],
+                ["On Codex"],
+            )
+        }
+        assert seen == want, unlike(seen, want)
+        await put_back(page)
+        assert words_to(await box_shows(page)) == ("R3: port the parser", "On Codex")
+        sent = await entered(page, path)
+        assert sent.get("agent") == "codex", sent
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("a refused message keeps its agent: put back On Codex (R3-LOST-AGENT)")
+
+
+async def round_box_migration(runtime, browser, failures: list[str]):
+    """0.1.70's own records, read once: its words alone per chat (cos.draft.home) come back as
+    words; its sends cut off by a reload (cos.unsent) become messages Not confirmed in their chat,
+    with whom they were for (0.1.70 put them back in the box, or nowhere once other words were
+    there). The first edit writes the new box; the old keys go."""
+    router = runtime.store.get("router_id")
+    mercury, _, _ = await box_pair(runtime, "MG")
+    context, page, errors = await box_tab(browser)
+    await page.evaluate(
+        """([router, mercury]) => {
+          localStorage.removeItem('cos.box.home');
+          localStorage.setItem('cos.draft.home', 'MG: words 0.1.70 kept alone');
+          localStorage.setItem('cos.unsent', JSON.stringify([{ id: 'd'.repeat(32), chat: router,
+            text: 'MG: cut off by a reload', to: { id: mercury, title: 'MG Mercury' }, images: 0,
+            at: Date.now() }]));
+        }""",
+        [router, mercury],
+    )
+    await reloaded(page)
+    shows = await box_shows(page)
+    seen = {
+        "box": words_to(shows),
+        "items": shows["items"],
+        "whom": shows["whom"],
+        "cos.unsent": await page.evaluate("localStorage.getItem('cos.unsent')"),
+    }
+    want = {
+        "box": ("MG: words 0.1.70 kept alone", None),
+        "items": [[UNCONFIRMED, "MG: cut off by a reload"]],
+        "whom": ["→ MG Mercury"],
+        "cos.unsent": None,
+    }
+    assert seen == want, unlike(seen, want)
+    await page.locator("#composer-input").press("End")
+    await page.locator("#composer-input").press_sequentially("!")
+    assert (await kept_box(page, "home"))["words"] == "MG: words 0.1.70 kept alone!"
+    assert await page.evaluate("localStorage.getItem('cos.draft.home')") is None
+    assert not errors, errors
+    await context.close()
+    log("0.1.70's draft and cut-off sends: read once, as words and Not confirmed messages")
+
+
+async def round_box_agent_popover(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #1 (0.1.73's first cut): every event on Home and its 30-second tick drew
+    Home's chip again while its agent popover was open; left on the chip drawn before, the
+    popover then ticked a model or an agent and the box kept the old one (Enter sent that).
+    Picked in the popover, it is the box's, events and the tick meanwhile or not."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+        await context.clock.install()
+        context, page, errors = await box_tab(browser, context)
+        box = page.locator("#composer-input")
+        await pick_agent(page, "Codex")
+        chip = page.locator("#composer-to .agent-chip")
+        await chip.click()
+        pop = page.locator(".agent-popover")
+        model = pop.locator("select[aria-label=Model]")
+        await expect(model.locator("option")).to_have_text(
+            ["Default", "GPT-TEST", "GPT-MINI"], timeout=10000
+        )
+
+        async def meanwhile(title: str):
+            """A worker starts (an event Home draws), then Home's 30-second tick."""
+            worker = await fresh_started(runtime, title)
+            await expect(page.locator(f'#session-list .item[data-id="{worker}"]')).to_be_visible()
+            await page.clock.run_for(31000)
+            await page.wait_for_timeout(300)
+
+        await meanwhile("Popover event one")
+        await model.select_option("gpt-mini")
+        seen = {"a model": (await chip.text_content(), (await kept_box(page, "home"))["agent"])}
+        await meanwhile("Popover event two")
+        await pop.locator(".agent-pop-agent", has_text="Copilot").click()
+        seen["an agent"] = (await chip.text_content(), (await kept_box(page, "home"))["agent"])
+        await page.keyboard.press("Escape")
+        await expect(pop).to_have_count(0)
+        await box.fill("Popover: on the agent picked last")
+        sent = await entered(page, path)
+        seen["Enter"] = (sent.get("agent"), sent.get("agent_model"))
+        want = {
+            "a model": ("CodexGPT-MINI▾", {"name": "codex", "model": "gpt-mini", "effort": ""}),
+            "an agent": ("Copilot▾", {"name": "copilot", "model": "", "effort": ""}),
+            "Enter": ("copilot", None),
+        }
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("Home's agent popover: its pick is the box's, with an event and the 30 s tick meanwhile")
+
+
+async def round_box_image_again(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #3 (0.1.73's first cut): an image added again after a reload never filled its
+    place: "1 image wasn't kept" stayed, Enter kept refusing, and the box counted one more (two
+    after the next reload). An image added takes the place of one that wasn't kept."""
+    mercury, _, path = await box_pair(runtime, "IA")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await pick(page, "IA Mercury")
+    await box.fill("IA: see the picture, added again")
+    await attach(page, "screen.png", png((10, 120, 200)))
+    await reloaded(page)
+    assert (await box_shows(page))["missing"] == "1 image wasn't kept: add it again"
+    await attach(page, "screen.png", png((10, 120, 200)))
+    shows = await box_shows(page)
+    seen = {
+        "added again": (shows["images"], shows["missing"], (await kept_box(page, "home"))["images"])
+    }
+    await reloaded(page)
+    seen["reloaded again"] = (await box_shows(page))["missing"]
+    want = {"added again": (1, None, 1), "reloaded again": "1 image wasn't kept: add it again"}
+    assert seen == want, unlike(seen, want)
+    await attach(page, "screen.png", png((10, 120, 200)))
+    sent = await entered(page, path)
+    assert (sent["text"], sent.get("to"), len(sent.get("attachments") or [])) == (
+        "IA: see the picture, added again",
+        mercury,
+        1,
+    ), sent
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("an image added again after a reload takes the place of the one not kept")
+
+
+async def round_box_team_grew(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #5 (0.1.73's first cut): a team page whose team grew into another (a part
+    bridging two groups: its id is the other's now) kept showing its words over the other
+    team's box, and the next key wrote them over that box's own. The page shows its box as it
+    is now; the other team's words wait above it, Not sent, to put back."""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    request = teams_scene.owner_request(runtime, "Box: T5 merge the two ledgers", minutes_ago=5)
+    _, alpha = await teams_scene.spawned(runtime, "T5 Alpha")
+    _, bravo = await teams_scene.spawned(runtime, "T5 Bravo", works_with=[alpha])
+    _, charlie = await teams_scene.spawned(runtime, "T5 Charlie")
+    _, delta = await teams_scene.spawned(runtime, "T5 Delta", works_with=[charlie])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+
+    def team_of(task: str) -> str:
+        return next(
+            t["id"]
+            for t in runtime.snapshot()["teams"]
+            if any(task in member["tasks"] for member in t["members"])
+        )
+
+    first, second = team_of(alpha), team_of(charlie)
+    assert first != second, (first, second)
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await open_team(page, first)
+    await box.fill("T5: written for Alpha and Bravo")
+    await open_team(page, second)
+    await box.fill("T5: written for Charlie and Delta")
+    # A part that works with Bravo and Delta: one team now, by the first one's id.
+    runtime.states[router].turn_request = request
+    await teams_scene.spawned(runtime, "T5 Echo", works_with=[bravo, delta])
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    assert team_of(charlie) == first, (team_of(charlie), first)
+    await expect(page.locator("#composer-to")).to_contain_text("T5 Echo", timeout=15000)
+    shows = await box_shows(page)
+    seen = {"box": shows["words"], "items": shows["items"]}
+    await box.press("End")
+    await box.press_sequentially("!")
+    seen["kept"] = (await kept_box(page, f"team:{first}"))["words"]
+    want = {
+        "box": "T5: written for Charlie and Delta",
+        "items": [["Not sent — written before this team grew", "T5: written for Alpha and Bravo"]],
+        "kept": "T5: written for Charlie and Delta!",
+    }
+    assert seen == want, unlike(seen, want)
+    await box.fill("")
+    await put_back(page)
+    assert (await box_shows(page))["words"] == "T5: written for Alpha and Bravo"
+    await expect(page.locator("#composer-items")).to_be_hidden()
+    assert not errors, errors
+    await context.close()
+    log("a team page whose team grew: its box as it is; the other team's words above, to put back")
+
+
+async def round_box_record_view(runtime, browser, failures: list[str]):
+    """CODE-REVIEW-1 #6 (0.1.73's first cut): the Autopilot record (a view with no box) kept
+    showing the chat's messages not sent from before, and Put back there filled Home's box out
+    of sight. Shown with the box only."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("R6: refused, then the record opened")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    items = page.locator("#composer-items")
+    await expect(items.locator(".composer-item")).to_have_count(1)
+    await page.evaluate("import('/static/session.js').then((m) => m.select('autopilot-record'))")
+    await expect(page.locator("#session-title")).to_have_text("Autopilot record")
+    seen = {"in the record": await items.is_visible()}
+    await page.locator("#back-home").click()
+    await expect(page.locator(".home-item.selected")).to_be_visible()
+    shows = await box_shows(page)
+    seen["Home again"] = (shows["words"], shows["items"])
+    want = {
+        "in the record": False,
+        "Home again": ("", [[f"Not sent — {REFUSAL}", "R6: refused, then the record opened"]]),
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("the Autopilot record shows no messages not sent; Home has them, its box as it was")
+
+
+async def backspace_in(page, box):
+    """A click in the box on screen, empty, and Backspace (where Home's pick was let go)."""
+    await box.click()
+    await box.press("Backspace")
+
+
+async def round_box_backspace_worker_chat(runtime, browser, failures: list[str]):
+    """QA HC1-1 (699b7ba5): Backspace in another chat's empty box let go of Home's pick: its key
+    took Home's box for the one on screen. Back on Home the words had no chip, and Enter sent
+    them to the Router. A key changes the box on screen, and only that one."""
+    mercury, venus, path = await box_pair(runtime, "BS1")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "BS1: deploy the fix to staging, Mercury"
+    await pick(page, "BS1 Mercury")
+    await box.fill(words)
+    await to_chat(page, venus, "BS1 Venus")
+    await backspace_in(page, box)
+    await to_home(page)
+    seen = {"Home": words_to(await box_shows(page)), "kept": (await kept_box(page, "home"))["to"]}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"))
+    want = {
+        "Home": (words, "To BS1 Mercury"),
+        "kept": {"id": mercury, "title": "BS1 Mercury"},
+        "Enter": (words, mercury),
+    }
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("Backspace in a worker's chat leaves Home's pick (QA HC1-1)")
+
+
+async def round_box_backspace_agent(runtime, browser, failures: list[str]):
+    """QA HC1-1 for an agent and a Compare: Backspace in another chat's empty box let go of
+    Home's "On Codex" or "Compare on Codex and Copilot" the same way."""
+    _, venus, path = await box_pair(runtime, "BS2")
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        await pick_agent(page, "Codex")
+        await box.fill("BS2: port the parser")
+        await to_chat(page, venus, "BS2 Venus")
+        await backspace_in(page, box)
+        await to_home(page)
+        seen = {"an agent": words_to(await box_shows(page))}
+        await box.press("End")
+        await box.press_sequentially(" @cop")
+        await page.locator("#mention-list li.agent", has_text="Copilot").first.click()
+        await to_chat(page, venus, "BS2 Venus")
+        await backspace_in(page, box)
+        await to_home(page)
+        seen["a Compare"] = words_to(await box_shows(page))
+        sent = await entered(page, path)
+        seen["Enter"] = sent.get("agents")
+        want = {
+            "an agent": ("BS2: port the parser", "On Codex"),
+            "a Compare": ("BS2: port the parser ", "Compare on Codex and Copilot"),
+            "Enter": ["codex", "copilot"],
+        }
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    log("Backspace in a worker's chat leaves Home's agent and Compare (QA HC1-1)")
+
+
+async def round_box_backspace_team_page(runtime, browser, failures: list[str]):
+    """QA HC1-1 on a team's page: Backspace in its empty box let go of Home's pick."""
+    mercury, _, path = await box_pair(runtime, "BS3")
+    team = await box_team(runtime, "Box: BS3 ship the files", ["BS3 Alpha", "BS3 Bravo"])
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "BS3: for Mercury, across a team's page"
+    await pick(page, "BS3 Mercury")
+    await box.fill(words)
+    await open_team(page, team["team"])
+    await backspace_in(page, box)
+    await to_home(page)
+    seen = {"Home": words_to(await box_shows(page))}
+    sent = await entered(page, path)
+    seen["Enter"] = (sent["text"], sent.get("to"))
+    want = {"Home": (words, "To BS3 Mercury"), "Enter": (words, mercury)}
+    assert seen == want, unlike(seen, want)
+    await gone(page, sent)
+    assert not errors, errors
+    await context.close()
+    log("Backspace on a team's page leaves Home's pick (QA HC1-1)")
+
+
+async def round_box_backspace_other_session(runtime, browser, failures: list[str]):
+    """QA HC1-1 in another Copilot session's view: Backspace in its empty box let go of Home's
+    pick."""
+    mercury, _, path = await box_pair(runtime, "BS4")
+    client = runtime.backend
+    client.home = runtime.store.directory / "copilot-home"
+    outside = finished(client, "Box: BS4 notes from elsewhere", minutes=60)
+    runtime.workers.external_cache = (float("-inf"), [])
+    await runtime.workers.refresh_elsewhere()
+    was = runtime.store.settings().other_sessions
+    await others_setting(runtime, True)
+    try:
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        words = "BS4: for Mercury, across another session"
+        await pick(page, "BS4 Mercury")
+        await box.fill(words)
+        if await page.locator("#external").get_attribute("open") is None:
+            await page.locator("#external > summary").click()
+        await page.locator(f'#external-list button.item[data-id="{outside}"]').click()
+        await expect(page.locator("#session-title")).to_have_text("Box: BS4 notes from elsewhere")
+        await backspace_in(page, box)
+        await to_home(page)
+        seen = {"Home": words_to(await box_shows(page))}
+        sent = await entered(page, path)
+        seen["Enter"] = (sent["text"], sent.get("to"))
+        want = {"Home": (words, "To BS4 Mercury"), "Enter": (words, mercury)}
+        assert seen == want, unlike(seen, want)
+        await gone(page, sent)
+        assert not errors, errors
+        await context.close()
+    finally:
+        client.metas[:] = [meta for meta in client.metas if meta.session_id != outside]
+        client.in_use.pop(outside, None)
+        await others_setting(runtime, was)
+        await runtime.workers.refresh_elsewhere()
+    log("Backspace in another session's view leaves Home's pick (QA HC1-1)")
+
+
+async def round_box_backspace_two_tabs(runtime, browser, failures: list[str]):
+    """QA HC1-1 with two tabs: tab A wrote Home's box and went to Venus's chat; tab B wrote it
+    again (newer words, for Venus). A's Backspace in Venus's empty box wrote A's older copy of
+    Home's box, its pick let go, over B's: B's words and pick were lost."""
+    _, venus, path = await box_pair(runtime, "BS5")
+    context, a, errors = await box_tab(browser)
+    await pick(a, "BS5 Mercury")
+    await a.locator("#composer-input").fill("BS5: A's older words, for Mercury")
+    await to_chat(a, venus, "BS5 Venus")
+    _, b, _ = await box_tab(browser, context, errors)
+    await b.locator("#composer-to button.clear").click()
+    await b.locator("#composer-input").fill("")
+    await pick(b, "BS5 Venus")
+    await b.locator("#composer-input").fill("BS5: B's newer words, for Venus")
+    await a.bring_to_front()
+    await a.evaluate("window.dispatchEvent(new Event('focus'))")
+    await backspace_in(a, a.locator("#composer-input"))
+    _, c, _ = await box_tab(browser, context, errors)
+    seen = {"C opens Home": words_to(await box_shows(c))}
+    sent = await entered(c, path)
+    seen["Enter"] = (sent["text"], sent.get("to"))
+    newer = "BS5: B's newer words, for Venus"
+    want = {"C opens Home": (newer, "To BS5 Venus"), "Enter": (newer, venus)}
+    assert seen == want, unlike(seen, want)
+    await gone(c, sent)
+    assert not errors, errors
+    await context.close()
+    log("two tabs: a Backspace elsewhere writes no tab's older Home box (QA HC1-1)")
+
+
+async def round_box_keys_elsewhere(runtime, browser, failures: list[str]):
+    """QA HC1-1's audit of every other key and click on another view: Escape, Delete, typing @ and
+    a worker's name, Enter on an empty box, an image added and taken away again: none of them
+    writes Home's box (only Backspace did, at 699b7ba5: this round passes there too)."""
+    _, venus, _ = await box_pair(runtime, "BS6")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    words = "BS6: for Mercury, whatever is pressed elsewhere"
+    await pick(page, "BS6 Mercury")
+    await box.fill(words)
+    kept = await kept_box(page, "home")
+    await to_chat(page, venus, "BS6 Venus")
+    await box.click()
+    for key in ("Escape", "Delete", "Enter"):
+        await box.press(key)
+    await box.press_sequentially("@BS6 Mer")
+    await box.press("Escape")
+    await box.press("Tab")
+    await box.fill("")
+    await attach(page, "elsewhere.png")
+    await page.locator("#attachments .thumb button.remove").click()
+    await expect(page.locator("#attachments")).to_be_hidden()
+    seen = {
+        "Venus's box": await kept_box(page, venus),
+        "Home's, as kept": await kept_box(page, "home"),
+    }
+    await to_home(page)
+    seen["Home"] = words_to(await box_shows(page))
+    want = {"Venus's box": None, "Home's, as kept": kept, "Home": (words, "To BS6 Mercury")}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("no other key or click elsewhere writes Home's box (QA HC1-1's audit)")
+
+
+async def round_box_offer_other_tab(runtime, browser, failures: list[str]):
+    """QA HC1-2 (699b7ba5): tab A picked Claude (off for workers: its offer asked first); before
+    the answer, tab B picked Mercury for newer words in Home's box, and A read them on its next
+    look. The offer's late answer put "On Claude" over Mercury there. It picks only if the box
+    kept still has the pick it was made for."""
+    mercury, _, _ = await box_pair(runtime, "OT")
+    async with codex_on(runtime):
+        context, a, errors = await box_tab(browser)
+        offer = await Gate(a, "**/api/agents/claude/offer").on()
+        box = a.locator("#composer-input")
+        await box.fill("OT: A's earlier words ")
+        await box.press_sequentially("@cla")
+        await a.locator("#mention-list li.agent.dim", has_text="Claude").click()
+        await offer.arrived(1)
+        _, b, _ = await box_tab(browser, context, errors)
+        await b.locator("#composer-input").fill("")
+        await pick(b, "OT Mercury")
+        await b.locator("#composer-input").fill("OT: B's newer words, for Mercury")
+        await a.bring_to_front()
+        await a.evaluate("window.dispatchEvent(new Event('focus'))")
+        newer = ("OT: B's newer words, for Mercury", "To OT Mercury")
+        seen = {"A looked at again": words_to(await box_shows(a))}
+        await offer.through(0)
+        await expect(a.locator(".toast", has_text="Claude is available")).to_be_visible()
+        seen["A after the offer"] = words_to(await box_shows(a))
+        seen["kept"] = ((await kept_box(a, "home")) or {}).get("to")
+        want = {
+            "A looked at again": newer,
+            "A after the offer": newer,
+            "kept": {"id": mercury, "title": "OT Mercury"},
+        }
+        assert seen == want, unlike(seen, want)
+        await offer.off()
+        assert not errors, errors
+        await context.close()
+    log("a late agent offer picks nothing over another tab's newer pick (QA HC1-2)")
+
+
+async def round_box_duplicate_tab(runtime, browser, failures: list[str]):
+    """QA HC1-3 (699b7ba5): Chrome's Duplicate tab copies the tab's sessionStorage, and the copy
+    took the original page's id for its own page before a reload: the original's message, still
+    on its way, showed Not confirmed in both tabs (a copy put back from it went twice). A page
+    takes another's messages for cut off only once that page is gone."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, a, errors = await box_tab(browser)
+    gate = await Gate(a, f"**{path}").on()
+    await a.locator("#composer-input").fill("DT: on its way while the tab is duplicated")
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    copied = await a.evaluate("() => JSON.stringify(Object.entries(sessionStorage))")
+    b = await context.new_page()
+    b.on("pageerror", lambda error: errors.append(str(error)))
+    await b.add_init_script(
+        f"{copied}.forEach(([key, value]) => sessionStorage.setItem(key, value))"
+    )
+    await b.goto(f"{BASE}/#token={TOKEN}")
+    await expect(b.locator(".home-item.selected, #session-title").first).to_be_visible(
+        timeout=15000
+    )
+    await b.wait_for_timeout(800)
+    await a.evaluate("window.dispatchEvent(new Event('storage'))")
+    seen = {
+        "A": (await box_shows(a))["items"],
+        "B, the copy": (await box_shows(b))["items"],
+        "kept": (await sends(a)).get(sent_id, {}).get("state"),
+    }
+    want = {"A": [], "B, the copy": [], "kept": "sending"}
+    assert seen == want, unlike(seen, want)
+    await gate.through(0)
+    await gone(a, gate.bodies[0])
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a tab duplicated says nothing of the original's message on its way (QA HC1-3)")
+
+
+async def lock_worker(runtime, worker: str, on: bool = True):
+    """The worker open in a terminal (its box locked), or not any more."""
+    key = runtime.copilot_id(worker)
+    if on:
+        runtime.backend.in_use[key] = 4242
+    else:
+        runtime.backend.in_use.pop(key, None)
+    await runtime.workers.refresh_elsewhere()
+    runtime.publish_state()
+
+
+async def round_box_locked_put_back(runtime, browser, failures: list[str]):
+    """QA HC1-4 (699b7ba5): a message refused while its worker's box was locked (the worker open
+    in a terminal) offered Put back, which put its words into the hidden box. Put back waits,
+    and says why, until the box opens again."""
+    mercury, _, _ = await box_pair(runtime, "LK")
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    await to_chat(page, mercury, "LK Mercury")
+    gate = await Gate(page, f"**/api/sessions/{mercury}/messages").on()
+    words = "LK: rerun the export, then tell me"
+    await box.fill(words)
+    await box.press("Enter")
+    await gate.arrived(1)
+    await lock_worker(runtime, mercury, True)
+    await expect(page.locator("#composer")).to_have_class(re.compile(r"\blocked\b"), timeout=10000)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    put = page.locator("#composer-items .composer-item .acts button").first
+    title = await put.get_attribute("title") or ""
+    seen = {"locked": (await put.is_disabled(), title.startswith("Not while the box is locked"))}
+    await lock_worker(runtime, mercury, False)
+    await expect(page.locator("#composer")).not_to_have_class(
+        re.compile(r"\blocked\b"), timeout=10000
+    )
+    seen["open again"] = await put.is_enabled()
+    want = {"locked": (True, True), "open again": True}
+    assert seen == want, unlike(seen, want)
+    await put.click()
+    await expect(box).to_have_value(words)
+    await expect(box).to_be_visible()
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("Put back waits while the box is locked, and says why (QA HC1-4)")
+
+
+async def round_box_items_steady(runtime, browser, failures: list[str]):
+    """QA HC1-5 (699b7ba5, accessibility): the lines above the box, each a status read out when
+    it changes, were drawn again at every key; and a focused Delete lost focus when the box
+    changed (an image read landing). Drawn again only when what they say changes; focus kept."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    await box.fill("CH: refused, then the owner types")
+    await box.press("Enter")
+    await gate.arrived(1)
+    await gate.refuse(REFUSAL, 0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+    await gate.off()
+    await page.evaluate(
+        """() => { window.added = 0; new MutationObserver((list) => { for (const change of list)
+          window.added += change.addedNodes.length; }).observe(
+          document.querySelector('#composer-items'), { childList: true, subtree: true }); }"""
+    )
+    await box.press_sequentially("abcdefghij")
+    seen = {"drawn over ten keys": await page.evaluate("window.added")}
+    delete = page.locator("#composer-items .composer-item").get_by_role("button", name="Delete")
+    await delete.focus()
+    await attach(page, "lands.png")
+    seen["focus"] = await page.evaluate(
+        "() => { const node = document.activeElement; return node?.tagName === 'BUTTON'"
+        " ? node.textContent : node?.tagName ?? null; }"
+    )
+    want = {"drawn over ten keys": 0, "focus": "Delete"}
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("the lines above the box stay as drawn while typing; a focused button keeps focus (HC1-5)")
+
+
+async def round_box_agent_names(runtime, browser, failures: list[str]):
+    """QA HC1-6 (699b7ba5): a message's line said "on codex" and "compare on codex, copilot", the
+    agents' ids, where its chip had said "On Codex" and "Compare on Codex and Copilot"."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    async with codex_on(runtime):
+        context, page, errors = await box_tab(browser)
+        box = page.locator("#composer-input")
+        gate = await Gate(page, f"**{path}").on()
+        await pick_agent(page, "Codex")
+        await box.fill("AN: on one agent")
+        await box.press("Enter")
+        await pick_agent(page, "Codex")
+        await box.press_sequentially(" @cop")
+        await page.locator("#mention-list li.agent", has_text="Copilot").first.click()
+        await box.fill("AN: on two, compared")
+        await box.press("Enter")
+        await gate.arrived(2)
+        await gate.refuse(REFUSAL, 0)
+        await gate.refuse(REFUSAL, 1)
+        await expect(page.locator("#composer-items .composer-item")).to_have_count(2)
+        seen = (await box_shows(page))["whom"]
+        want = ["On Codex", "Compare on Codex and Copilot"]
+        assert seen == want, (seen, want)
+        await gate.off()
+        assert not errors, errors
+        await context.close()
+    log("a message's line names its agents as its chip did (QA HC1-6)")
+
+
+async def frozen(context, page):
+    """The tab's JavaScript stopped, as a frozen or suspended tab's is (Chrome's freezing,
+    Safari's suspension): paused in the debugger, no timers; its requests go on."""
+    cdp = await context.new_cdp_session(page)
+    await cdp.send("Debugger.enable")
+    await cdp.send("Debugger.pause")
+    return cdp
+
+
+async def silent_for(page, sender: str, seconds: int):
+    """The sender page's word that it is open, `seconds` old: what that long frozen leaves."""
+    await page.evaluate(
+        "([id, ms]) => localStorage.setItem('cos.alive.' + id, String(Date.now() - ms))",
+        [sender, seconds * 1000],
+    )
+    await page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+
+async def frozen_sender(runtime, browser, tag: str):
+    """Tab A's message on its way, held before the server; A frozen; tab B open beside it."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, a, errors = await box_tab(browser)
+    _, b, _ = await box_tab(browser, context, errors)
+    gate = await Gate(a, f"**{path}").on()
+    words = f"{tag}: on its way while its tab is frozen"
+    await a.locator("#composer-input").fill(words)
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    sender = (await sends(b))[sent_id]["page"]
+    cdp = await frozen(context, a)
+    return context, a, b, errors, gate, cdp, words, sent_id, sender
+
+
+async def round_box_sender_frozen(runtime, browser, failures: list[str]):
+    """QA HC2-1 (f8d458e5): a tab frozen three minutes and more with its message on its way (its
+    JavaScript stopped: a frozen or suspended tab) is silent, not gone. A tab opening then wrote
+    that message Not confirmed for good, in every tab, the sender's own included. Silent, it is
+    shown Not confirmed in the other tabs, for as long as it is silent, and stays on its way: its
+    tab, thawed, settles it as ever. (Its copy put back says it may arrive twice.)"""
+    router = runtime.store.get("router_id")
+    context, a, b, errors, gate, cdp, words, sent_id, sender = await frozen_sender(
+        runtime, browser, "FZ"
+    )
+    line = "#composer-items .composer-item"
+    seen = {}
+    await silent_for(b, sender, 190)
+    await expect(b.locator(line)).to_have_count(1, timeout=10000)  # (A page waits 2 s first.)
+    seen["B, three minutes"] = (await box_shows(b))["items"]
+    await silent_for(b, sender, 120)
+    seen["B, A heard from since"] = (await box_shows(b))["items"]
+    await silent_for(b, sender, 190)
+    seen["its copy"] = await b.locator('#composer-items [data-act="put"]').get_attribute("title")
+    _, c, _ = await box_tab(browser, context, errors)
+    seen["kept, C open"] = (await sends(c))[sent_id]["state"]
+    await expect(c.locator(line)).to_have_count(1, timeout=10000)
+    seen["C, after its wait"] = (await box_shows(c))["items"]
+    await cdp.send("Debugger.resume")
+    await a.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["A, thawed"] = (await box_shows(a))["items"]
+    await gate.through(0)
+    await gone(a, gate.bodies[0])
+    for page in (a, b, c):
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["after its 200"] = [(await box_shows(page))["items"] for page in (a, b, c)]
+    seen["rows"] = len(
+        [m for m in runtime.store.messages(router) if m["kind"] == "owner" and m["text"] == words]
+    )
+    want = {
+        "B, three minutes": [[UNCONFIRMED, words]],
+        "B, A heard from since": [],
+        "its copy": "A copy goes in the box: sent, it is a new message, and may arrive twice",
+        "kept, C open": "sending",
+        "C, after its wait": [[UNCONFIRMED, words]],
+        "A, thawed": [],
+        "after its 200": [[], [], []],
+        "rows": 1,
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a frozen tab's message: Not confirmed elsewhere while it is silent, still on its way")
+
+
+async def round_box_sender_frozen_refused(runtime, browser, failures: list[str]):
+    """QA HC2-1 (f8d458e5), deleted then refused: Delete on a silent tab's message removed it, and
+    its refusal once the tab thawed was dropped (no Not sent anywhere, a toast in the frozen tab
+    alone). Deleted while its tab is silent, it is hidden in every tab and kept: refused, it is
+    Not sent in every tab."""
+    context, a, b, errors, gate, cdp, words, sent_id, sender = await frozen_sender(
+        runtime, browser, "FR"
+    )
+    await silent_for(b, sender, 190)
+    line = b.locator("#composer-items .composer-item").filter(has_text=words)
+    await expect(line).to_have_count(1, timeout=10000)
+    delete = line.get_by_role("button", name="Delete")
+    seen = {"its Delete": await delete.get_attribute("title")}
+    await delete.click()
+    seen["B, deleted"] = (await box_shows(b))["items"]
+    _, c, _ = await box_tab(browser, context, errors)
+    seen["kept, C open"] = (await sends(c)).get(sent_id, {}).get("state")
+    await c.wait_for_timeout(3000)  # (A page opened waits 2 s before judging.)
+    await c.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["C, after its wait"] = (await box_shows(c))["items"]
+    await cdp.send("Debugger.resume")
+    await gate.refuse(REFUSAL, 0)
+    await expect(a.locator(".toast", has_text=REFUSAL)).to_be_visible()
+    for page in (a, b, c):
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+    refused = [[f"Not sent — {REFUSAL}", words]]
+    seen["refused"] = [(await box_shows(page))["items"] for page in (a, b, c)]
+    want = {
+        "its Delete": "Delete it here (it may still arrive; refused, it comes back as Not sent)",
+        "B, deleted": [],
+        "kept, C open": "sending",
+        "C, after its wait": [],
+        "refused": [refused, refused, refused],
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("a silent tab's message deleted: hidden everywhere, kept; refused, Not sent everywhere")
+
+
+async def round_box_sleep_wake(runtime, browser, failures: list[str]):
+    """QA HC2-1 (f8d458e5), the computer asleep with a message on its way: on waking every tab's
+    clock had jumped, its timers not yet run, so each tab took the others for silent at once:
+    another tab said Not confirmed, and one opened then wrote it so for good, the sender's own
+    tab included. A tab judges another silent only once it has said, awake, that it is open
+    itself, and a heartbeat later: nothing is said, and the message settles as ever."""
+    router = runtime.store.get("router_id")
+    path = f"/api/sessions/{router}/messages"
+    context = await browser.new_context(viewport={"width": 1280, "height": 1000})
+    await context.clock.install()
+    _, a, errors = await box_tab(browser, context)
+    _, b, _ = await box_tab(browser, context, errors)
+    gate = await Gate(a, f"**{path}").on()
+    words = "SW: on its way as the computer slept"
+    await a.locator("#composer-input").fill(words)
+    await a.locator("#composer-input").press("Enter")
+    await gate.arrived(1)
+    sent_id = gate.bodies[0]["client_id"]
+    await context.clock.set_system_time(datetime.now(UTC) + timedelta(minutes=20))
+    seen = {}
+    for name, page in (("B on waking", b), ("A on waking", a)):
+        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+        seen[name] = (await box_shows(page))["items"]
+    _, c, _ = await box_tab(browser, context, errors)
+    seen["C opened on waking"] = (await box_shows(c))["items"]
+    seen["kept"] = (await sends(c)).get(sent_id, {}).get("state")
+    await context.clock.run_for(35000)  # (Every tab's timers run: each says it is open.)
+    await b.evaluate("window.dispatchEvent(new Event('focus'))")
+    seen["B, a heartbeat later"] = (await box_shows(b))["items"]
+    await gate.through(0)
+    await gone(a, gate.bodies[0])
+    seen["rows"] = len(
+        [m for m in runtime.store.messages(router) if m["kind"] == "owner" and m["text"] == words]
+    )
+    want = {
+        "B on waking": [],
+        "A on waking": [],
+        "C opened on waking": [],
+        "kept": "sending",
+        "B, a heartbeat later": [],
+        "rows": 1,
+    }
+    assert seen == want, unlike(seen, want)
+    await gate.off()
+    assert not errors, errors
+    await context.close()
+    log("the computer asleep with a message on its way: nothing said on waking; it settles")
+
+
+BOX_ROUNDS = (
+    round_box_p3a_worker, round_box_p3a_agent_card, round_box_images_said, round_box_two_tabs,
+    round_box_pagehide, round_box_team_chip, round_box_k1, round_box_older_agent_ack,
+    round_box_k2, round_box_draft_pending, round_box_rc4, round_box_worker_origin,
+    round_box_put_back_empty, round_box_other_tab, round_box_fresh, round_box_settled_ids,
+    round_box_k3, round_box_k4, round_box_lookups, round_box_k5, round_box_k6,
+    round_box_image_bytes, round_box_link_addressed, round_box_k7, round_box_k8_team,
+    round_box_k8_link, round_box_team_to, round_box_closed_worker, round_box_refused_closed,
+    round_box_new_image, round_box_external, round_box_late_offer, round_box_storage_full,
+    round_box_long_send_near_full,
+    round_box_full_storage_views,
+    round_box_put_back_near_full,
+    round_box_team_grew_near_full,
+    round_box_migration_near_full,
+    round_full_storage_choices,
+    round_box_refused_at_the_brim,
+    round_box_long_boxes,
+    round_box_long_not_sent,
+    round_box_lost_agent, round_box_migration,
+    round_box_agent_popover,
+    round_box_image_again,
+    round_box_team_grew,
+    round_box_record_view,
+    round_box_backspace_worker_chat,
+    round_box_backspace_agent,
+    round_box_backspace_team_page,
+    round_box_backspace_other_session,
+    round_box_backspace_two_tabs,
+    round_box_keys_elsewhere,
+    round_box_offer_other_tab,
+    round_box_duplicate_tab,
+    round_box_locked_put_back,
+    round_box_items_steady,
+    round_box_agent_names,
+    round_box_sender_frozen,
+    round_box_sender_frozen_refused,
+    round_box_sleep_wake,
+)  # fmt: skip
+
+
+# --- What the owner opened on a card stays open (0.1.73) -----------------------------------------
+#
+# Owner report (0.1.72): "Sometimes I click Show more and start reading; after a few tens of
+# seconds it folds back by itself." A card is drawn again whenever what it says changes: each
+# minute for a task that follows a PR or whose worker is at work ("3m ago" moves on), at each
+# step of its worker, at each change of its task. A long text opened on it came back folded, or
+# read from its top. One round per text; each fails on 1d2ff349 (fail-first,
+# UI_EDGES_KEEP_GOING=1).
+
+# A long text on a card as the page shows it: open or folded, how far down it is read, what its
+# Show more / Show less says, whether it is a node drawn since `read_text` marked it, and whether
+# it has the focus.
+TEXT_SHOWS = """(node) => ({
+    open: node.matches(".progress-line") ? node.classList.contains("open")
+        : !node.classList.contains("folded"),
+    top: Math.round(node.scrollTop),
+    toggle: node.parentElement.querySelector(":scope > .more")?.textContent || "",
+    drawn: node.dataset.read !== "marked",
+    focused: document.activeElement === node,
+})"""
+
+
+def kept_text(top: int, focused: bool = False, toggle: str = "Show less") -> dict:
+    """A text as it was read, on a card drawn again since."""
+    return {"open": True, "top": top, "toggle": toggle, "drawn": True, "focused": focused}
+
+
+# A text folded (from its start), on a card drawn again since.
+FOLDED_TEXT = {"open": False, "top": 0, "toggle": "Show more", "drawn": True, "focused": False}
+
+
+async def read_text(text, top: int, focus: bool = False):
+    """The owner reads a long text on a card: opened where it is folded (its Show more; a click
+    on a latest update), scrolled `top` down its box, focused with the keyboard when `focus`;
+    marked, to tell it drawn again."""
+    if not (await text.evaluate(TEXT_SHOWS))["open"]:
+        line = await text.evaluate("node => node.matches('.progress-line')")
+        await (text if line else text.locator("xpath=..").locator(":scope > button.more")).click()
+    await text.evaluate("(node, top) => { node.scrollTop = top; }", top)
+    await text.page.wait_for_timeout(150)  # (Its scroll told, as a wheel's is.)
+    assert await text.evaluate("node => Math.round(node.scrollTop)") == top, "not that long"
+    if focus:
+        await text.focus()
+    await mark(text)
+
+
+async def mark(node):
+    """Marked, to tell it drawn again (a node of its own) later."""
+    await node.evaluate("node => { node.dataset.read = 'marked'; }")
+
+
+# A fold (<details>) as the page shows it; a long text in a Settings list (its more / less).
+FOLD_SHOWS = "(node) => ({ open: node.open, drawn: node.dataset.read !== 'marked' })"
+CLAMP_SHOWS = """(node) => ({
+    open: node.classList.contains("open"),
+    toggle: node.parentElement.querySelector(":scope > .more")?.textContent || "",
+    drawn: node.dataset.read !== "marked",
+})"""
+
+
+async def drawn_again(node, shows: str = TEXT_SHOWS) -> dict:
+    """What the node shows (`shows`) once it was drawn again (a node of its own), or as it is when
+    it was not within a few seconds."""
+    for _ in range(100):
+        seen = await node.evaluate(shows)
+        if seen["drawn"]:
+            break
+        await asyncio.sleep(0.05)
+    return seen
+
+
+def fold_lines(what: str, count: int) -> str:
+    """A long text of `count` lines about `what`, each its own."""
+    return "\n".join(
+        f"- {what} {n}: checked against the logs, the numbers kept as they were."
+        for n in range(count)
+    )
+
+
+async def fold_page(browser, errors: list[str]):
+    """Home on its own clock (the page's minute moves on when asked), at 1280 px."""
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.clock.install()
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    return context, page
+
+
+async def fold_over(runtime, *workers: str):
+    """A round of these over: what its workers follow let go, their tasks out of the way."""
+    for worker in workers:
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] not in {"done", "cancelled"}:
+                runtime.tasks.move(task["id"], "cancelled")
+            runtime.store.delete(f"news:{task['id']}")
+        runtime.store.unfollow_session(worker)
+        await runtime.workers.close(worker)
+    runtime.publish_state()
+
+
+def without_github(check):
+    """A round of these with GitHub never reached: the PRs its tasks follow are as it seeds them,
+    and gh is not run to read them."""
+
+    @functools.wraps(check)
+    async def run(runtime, browser, failures: list[str]):
+        raw = runtime.github.raw
+
+        async def refused(*arguments, **options):
+            raise RuntimeError("GitHub is not reached in this check")
+
+        runtime.github.raw = refused
+        try:
+            await check(runtime, browser, failures)
+        finally:
+            runtime.github.raw = raw
+
+    return run
+
+
+@without_github
+async def round_fold_followed_result(runtime, browser, failures: list[str]):
+    """The owner's report and screenshot (0.1.72): a done task that follows its open PR, under
+    Monitoring (“Waiting for review on town#21”), its long result opened with Show more on its
+    row shown whole. Read a few tens of seconds, it folded back by itself: its card was drawn
+    again each minute, and at each change of its worker or its task, the result folded, read
+    from its top. Opened, it stays open where it was read (its focus kept): the minute, its
+    worker's step, its task changed. Show less folds it, and it stays folded; Show more opens it
+    at its start."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "研究心机小镇怎么做到一天上万用户")
+    task = runtime.tasks.current(worker)
+    target = "github:acme/town#21"
+    pr = {"label": "acme/town#21", "url": "https://github.com/acme/town/pull/21",
+          "title": "Deploy: restart the web workers one at a time", "state": "OPEN",
+          "checks": "passing", "review": "", "own": True, "about": True,
+          "at": datetime.now(UTC).isoformat()}  # fmt: skip
+    run = store.one("SELECT id FROM runs WHERE task_id=?", (task["id"],))
+    if run:
+        store.execute("UPDATE runs SET evidence=? WHERE id=?",
+                      (json.dumps({"checkouts": [], "prs": [pr]}), run["id"]))  # fmt: skip
+    result = (
+        "acme/town#20 is merged. acme/town#19 is merged. I've finished the quality pass on the "
+        "town's first week.\n\n" + long_report_text()
+    )
+    runtime.tasks.move(task["id"], "done", result=result)
+    runtime.follow(worker, [target], task_id=task["id"], asked=[target])
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    await expect(card.locator(":scope > .task-body > .reason")).to_contain_text("town#21")
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+    seen = {}
+    await read_text(body, 600)
+    await page.clock.run_for(61000)
+    seen["a minute on"] = await drawn_again(body)
+    await read_text(body, 900)
+    runtime.update_session(worker, activity="Reading the review on town#21")
+    seen["its worker's step"] = await drawn_again(body)
+    await read_text(body, 300)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress="Read town#21 again."))
+    seen["its task changed"] = await drawn_again(body)
+    await read_text(body, 500, focus=True)
+    runtime.update_session(worker, activity="Reading the review on town#21 again")
+    seen["focused, its worker's step"] = await drawn_again(body)
+    toggle = card.locator(":scope > .task-body > .result > button.more")
+    await read_text(body, 700)
+    await toggle.click()
+    await mark(body)
+    runtime.update_session(worker, activity="")
+    seen["Show less, then drawn again"] = await drawn_again(body)
+    await page.mouse.move(0, 0)  # (Moved to it: the card shrank under the mouse.)
+    await toggle.click()
+    seen["Show more after that"] = await body.evaluate(TEXT_SHOWS)
+    want = {
+        "a minute on": kept_text(600),
+        "its worker's step": kept_text(900),
+        "its task changed": kept_text(300),
+        "focused, its worker's step": kept_text(500, focused=True),
+        "Show less, then drawn again": FOLDED_TEXT,
+        "Show more after that": kept_text(0),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a followed PR's done task: its result opened stays open where it is read, minute on")
+
+
+@without_github
+async def round_fold_news(runtime, browser, failures: list[str]):
+    """News on finished work (its PR approved, then merged) under Needs you, opened with Show
+    more on its row shown whole: folded again, read from its top, at its worker's next step or
+    any change of its task. The same news stays open where it is read; a newer piece of news on
+    it starts folded."""
+    worker = await fresh_started(runtime, "Ship the town's sign-up page")
+    task = runtime.tasks.current(worker)
+    runtime.tasks.move(task["id"], "done", result="Opened acme/town#24.")
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.news(task["id"], f"acme/town#24 is approved.\n\n{fold_lines('Note', 30)}")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    news = card.locator(":scope > .news > .body")
+    await expect(news).to_contain_text("is approved")
+    seen = {}
+    await read_text(news, 200)
+    runtime.update_session(worker, activity="Reading the approval on town#24")
+    seen["its worker's step"] = await drawn_again(news)
+    await read_text(news, 350, focus=True)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress="Read it."))
+    seen["focused, its task changed"] = await drawn_again(news)
+    await read_text(news, 250)
+    runtime.task_actions.news(task["id"], f"acme/town#24 is merged.\n\n{fold_lines('Step', 30)}")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    await expect(news).to_contain_text("is merged")
+    seen["a newer piece of news"] = await news.evaluate(TEXT_SHOWS)
+    want = {
+        "its worker's step": kept_text(200),
+        "focused, its task changed": kept_text(350, focused=True),
+        "a newer piece of news": FOLDED_TEXT,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("news opened stays open where it is read; a newer piece of news starts folded")
+
+
+@without_github
+async def round_fold_running_update(runtime, browser, failures: list[str]):
+    """A running task's long latest update, opened on its card (a click on it) and read down its
+    box: drawn again each minute and at each step of its worker, it stayed open but went back to
+    its top. A long update of a task that failed mid-work, opened with Show more, folded again at
+    its worker's step. Each stays where it is read; a newer update shows from its start."""
+    running = await fresh_started(runtime, "Survey the town's guides")
+    task = runtime.tasks.current(running)
+    update = "Surveyed so far: " + " ".join(
+        f"guide {n} read, its notes kept and two gaps found;" for n in range(80)
+    )
+    runtime.add_message(running, "report", update, {"status": "progress", "task_id": task["id"]})
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=update))
+    runtime.update_session(running, status="working", activity="Reading guide 81")
+    failing = await fresh_started(runtime, "Migrate the town's guides")
+    failed = runtime.tasks.current(failing)
+    runtime.tasks.move(failed["id"], "failed")
+    long = f"Migrated so far:\n\n{fold_lines('Guide', 60)}\n\nThe last guide failed."
+    runtime.task_actions.publish(runtime.tasks.update(failed["id"], progress=long))
+    runtime.update_session(failing, status="idle", activity="")
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-running .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    line = card.locator(":scope > .task-body .progress-line")
+    await expect(line).to_contain_text("guide 79 read")
+    seen = {}
+    await read_text(line, 300)
+    await page.clock.run_for(61000)
+    seen["latest update, a minute on"] = await drawn_again(line)
+    await read_text(line, 500)
+    runtime.update_session(running, status="working", activity="Reading guide 82")
+    seen["latest update, its worker's step"] = await drawn_again(line)
+    await read_text(line, 400)
+    newer = "Surveyed so far: " + " ".join(f"guide {n} read again;" for n in range(200))
+    runtime.add_message(running, "report", newer, {"status": "progress", "task_id": task["id"]})
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=newer))
+    await expect(line).to_contain_text("guide 199 read again")
+    seen["a newer update"] = await line.evaluate(TEXT_SHOWS)
+    stopped = page.locator(f'#needs .card.task[data-task="{failed["id"]}"]')
+    await expect(stopped).to_be_visible(timeout=10000)
+    await unfold(stopped)
+    body = stopped.locator(":scope > .task-body > .body")
+    await expect(body).to_contain_text("The last guide failed.")
+    await read_text(body, 400, focus=True)
+    runtime.update_session(failing, activity="Reading the migration log")
+    seen["failed task's update, focused, its worker's step"] = await drawn_again(body)
+    want = {
+        "latest update, a minute on": kept_text(300, toggle=""),
+        "latest update, its worker's step": kept_text(500, toggle=""),
+        "a newer update": kept_text(0, toggle=""),
+        "failed task's update, focused, its worker's step": kept_text(400, focused=True),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, running, failing)
+    log("a running task's latest update and a failed one's stay where they are read")
+
+
+@without_github
+async def round_fold_earlier(runtime, browser, failures: list[str]):
+    """Earlier updates and reports on a card stay open while it is drawn again (their fold), but
+    one of them opened with Show more folded again, read from its top: each minute on a running
+    task's card (its earlier updates) and on a followed PR's done task (its earlier reports).
+    Opened, it stays where it is read; one that becomes earlier since starts folded."""
+    store = runtime.store
+    running = await fresh_started(runtime, "Count the town's visitors")
+    task = runtime.tasks.current(running)
+    for words in (f"Update one:\n\n{fold_lines('Count', 40)}",
+                  f"Update two:\n\n{fold_lines('Tally', 40)}"):  # fmt: skip
+        runtime.add_message(running, "report", words, {"status": "progress", "task_id": task["id"]})
+        runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=words))
+    runtime.update_session(running, status="working", activity="Counting the visitors")
+    delivered = await fresh_started(runtime, "Speed up the town's map")
+    shipped = runtime.tasks.current(delivered)
+    runtime.tasks.move(shipped["id"], "done", result="Opened acme/town#30.")
+    ago = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    earlier = [{"at": ago, "text": f"Report one:\n\n{fold_lines('Tile', 40)}"}]
+    store.set(f"results:{shipped['id']}", json.dumps(earlier))
+    target = "github:acme/town#30"
+    runtime.follow(delivered, [target], task_id=shipped["id"], asked=[target])
+    runtime.update_session(delivered, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(shipped["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-running .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    updates = card.locator(":scope > .task-body > details.earlier-updates")
+    await updates.locator(":scope > summary").click()
+    one = updates.locator(".earlier-report", has_text="Update one").locator(":scope > .body")
+    await expect(one).to_be_visible()
+    seen = {}
+    await read_text(one, 300)
+    await page.clock.run_for(61000)
+    seen["earlier update, a minute on"] = await drawn_again(one)
+    await read_text(one, 450, focus=True)
+    runtime.update_session(running, status="working", activity="Counting the visitors again")
+    seen["earlier update, focused, its worker's step"] = await drawn_again(one)
+    await read_text(one, 250)  # (Still focused.)
+    three = "Update three: all counted."
+    runtime.add_message(running, "report", three, {"status": "progress", "task_id": task["id"]})
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=three))
+    two = updates.locator(".earlier-report", has_text="Update two").locator(":scope > .body")
+    await expect(two).to_be_visible()
+    seen["earlier update, a newer one reported"] = await drawn_again(one)
+    seen["the one earlier since"] = await two.evaluate(TEXT_SHOWS)
+    row = page.locator(f'#tasks-monitoring .card.task[data-task="{shipped["id"]}"]')
+    await expect(row).to_be_visible(timeout=10000)
+    await unfold(row)
+    reports = row.locator(":scope > .task-body > details.earlier-reports")
+    await reports.locator(":scope > summary").click()
+    report = reports.locator(".earlier-report", has_text="Report one").locator(":scope > .body")
+    await expect(report).to_be_visible(timeout=10000)
+    await read_text(report, 350)
+    await page.clock.run_for(61000)
+    seen["earlier report, a minute on"] = await drawn_again(report)
+    want = {
+        "earlier update, a minute on": kept_text(300),
+        "earlier update, focused, its worker's step": kept_text(450, focused=True),
+        "earlier update, a newer one reported": kept_text(250, focused=True),
+        "the one earlier since": FOLDED_TEXT,
+        "earlier report, a minute on": kept_text(350),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, running, delivered)
+    log("an earlier update or report opened stays where it is read; a newer one starts folded")
+
+
+@without_github
+async def round_fold_report(runtime, browser, failures: list[str]):
+    """A result to accept, its long report open on its card (View report) and read down its box:
+    back at its top, the focus in it lost, each time its card was drawn again (its worker's
+    step; opening it, as that marks it read). It stays where it is read, focused."""
+    worker = await fresh_started(runtime, "Plan the town's launch")
+    task = runtime.tasks.current(worker)
+    runtime.tasks.move(task["id"], "review", result=long_report_text())
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await card.get_by_role("button", name="View report").click()
+    body = card.locator(":scope > .report > .body")
+    await expect(body).to_contain_text("End of the launch plan.")
+    await expect(card.locator(".new-tag")).to_have_count(0)  # (Read: drawn again for that.)
+    seen = {}
+    await read_text(body, 600)
+    runtime.update_session(worker, activity="Looking at the report")
+    seen["its worker's step"] = await drawn_again(body)
+    await read_text(body, 400, focus=True)
+    runtime.update_session(worker, activity="Looking at the report again")
+    seen["focused, its worker's step"] = await drawn_again(body)
+    want = {
+        "its worker's step": kept_text(600, toggle=""),
+        "focused, its worker's step": kept_text(400, focused=True, toggle=""),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a report opened on its card stays where it is read, its focus kept")
+
+
+@without_github
+async def round_fold_question(runtime, browser, failures: list[str]):
+    """A long question on its task's row under Needs you reads in a box of its own: read down,
+    it went back to its top each time its row was drawn again (its worker's step, its task
+    changed). It stays where it is read."""
+    worker = await fresh_started(runtime, "Choose the town's sign-up")
+    question = "Which of these should the town's sign-up use?\n\n" + "\n".join(
+        f"- Option {n}: a sign-up flow measured at length, with its trade-offs." for n in range(30)
+    )
+    await call_tool(runtime, "report", worker, status="question", summary=question)
+    await settle(runtime)
+    task = runtime.tasks.current(worker)
+    runtime.publish_state()
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    text = card.locator(":scope > .asked > .q-text")
+    await expect(text).to_contain_text("Option 29")
+    seen = {}
+    await read_text(text, 120)
+    runtime.update_session(worker, activity="Waiting for the answer")
+    seen["its worker's step"] = await drawn_again(text)
+    await read_text(text, 160)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress="Asked."))
+    seen["its task changed"] = await drawn_again(text)
+    want = {
+        "its worker's step": kept_text(120, toggle=""),
+        "its task changed": kept_text(160, toggle=""),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a long question on its row stays where it is read")
+
+
+@without_github
+async def round_fold_card_folds(runtime, browser, failures: list[str]):
+    """A card's own folds opened by the owner: More links (what else its task made or names) and
+    the details of a PR it follows that GitHub is slow to read: closed again each minute on a
+    followed PR's done task, and at its worker's step. They stay open; closed, they stay
+    closed."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "Speed up the town's search")
+    task = runtime.tasks.current(worker)
+    runtime.tasks.move(task["id"], "done", result=(
+        "Opened acme/town#40. Notes: https://docs.example.com/notes/town-40 and the design in "
+        "https://docs.example.com/design/town-40 ."))  # fmt: skip
+    slow = "github:acme/town#41"
+    for key in ("github:acme/town#40", slow):
+        runtime.follow(worker, [key], task_id=task["id"], asked=[key])
+    store.set(f"ghfail:{slow}", "3")
+    store.set(f"ghwhy:{slow}", json.dumps({"kind": "transient", "detail": "HTTP 502",
+                                            "step": "pull request",
+                                            "at": datetime.now(UTC).isoformat()}))  # fmt: skip
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    links = card.locator(":scope > .task-body details.more-links")
+    why = card.locator(":scope > .task-body .receipt.failing .why-details")
+    await expect(links.locator(":scope > summary")).to_have_text("More links: 2 referenced")
+    await expect(why).to_have_count(1)
+
+    async def both(opened: bool):
+        for fold in (links, why):
+            if await fold.evaluate("node => node.open") != opened:
+                await fold.locator(":scope > summary").click()
+            await mark(fold)
+
+    seen = {}
+    await both(True)
+    await page.clock.run_for(61000)
+    seen["a minute on"] = [await drawn_again(fold, FOLD_SHOWS) for fold in (links, why)]
+    await both(True)
+    runtime.update_session(worker, activity="Reading the notes")
+    seen["its worker's step"] = [await drawn_again(fold, FOLD_SHOWS) for fold in (links, why)]
+    await both(False)
+    runtime.update_session(worker, activity="")
+    seen["closed, its worker's step"] = [
+        await drawn_again(fold, FOLD_SHOWS) for fold in (links, why)
+    ]
+    opened, closed = {"open": True, "drawn": True}, {"open": False, "drawn": True}
+    want = {
+        "a minute on": [opened, opened],
+        "its worker's step": [opened, opened],
+        "closed, its worker's step": [closed, closed],
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for key in (f"ghfail:{slow}", f"ghwhy:{slow}"):
+        store.delete(key)
+    await fold_over(runtime, worker)
+    log("a card's More links and a PR's details stay open while it is drawn again")
+
+
+@without_github
+async def round_fold_settings_words(runtime, browser, failures: list[str]):
+    """Settings → You: a habit's or a writing style's long words opened with more folded back
+    each time the page read its state again (any change on the server while Settings is open).
+    They stay open; less folds them, and they stay folded."""
+    store = runtime.store
+    habit = "In the town's repository: lint, type-check, then the fast tests, before a commit. " * 3
+    store.execute(
+        "INSERT INTO lessons(id, text, scope, evidence, status, created_at, updated_at) "
+        "VALUES ('lfold', ?, '', '[]', 'active', 'now', 'now')",
+        (habit,),
+    )
+    style = "Opens with a verb in the present tense, then says why the change was needed. " * 4
+    store.execute(
+        "INSERT INTO style_versions(section, text, evidence, status, created_at) "
+        "VALUES ('commit', ?, '[1,2,3]', 'active', '2026-11-04T10:00:00+00:00')",
+        (style,),
+    )
+    runtime.publish_state()
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    await page.locator("#settings-button").click()
+    dialog = page.locator("#settings-dialog")
+    await dialog.locator("#settings-tabs [data-tab=you]").click()
+    await dialog.locator("#you-styles > summary").click()
+    words = [
+        dialog.locator("#lessons li", has_text="In the town's repository").locator(".clamp"),
+        dialog.locator("#styles li", has_text="Opens with a verb").locator(".clamp"),
+    ]
+
+    async def both(opened: bool):
+        for clamp in words:
+            if await clamp.evaluate("node => node.classList.contains('open')") != opened:
+                await clamp.locator("xpath=..").locator(":scope > button.more").click()
+            await mark(clamp)
+
+    seen = {}
+    await both(True)
+    runtime.publish_state()
+    seen["the state read again"] = [await drawn_again(clamp, CLAMP_SHOWS) for clamp in words]
+    await both(False)
+    runtime.publish_state()
+    seen["less, the state read again"] = [await drawn_again(clamp, CLAMP_SHOWS) for clamp in words]
+    want = {
+        "the state read again": [{"open": True, "toggle": "less", "drawn": True}] * 2,
+        "less, the state read again": [{"open": False, "toggle": "more", "drawn": True}] * 2,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    store.execute("DELETE FROM lessons WHERE id='lfold'")
+    store.execute("DELETE FROM style_versions WHERE section='commit' AND text=?", (style,))
+    runtime.publish_state()
+    log("Settings → You: long words opened stay open while the page reads its state again")
+
+
+@without_github
+async def round_fold_team_sections(runtime, browser, failures: list[str]):
+    """A team's page, wide: So far's sections (Made, Decided) beside it, one folded by the owner,
+    opened again by itself each time the page was drawn again (a part reports, its worker at
+    work). It stays folded; opened again, it stays open."""
+    import teams_scene
+
+    found = await teams_scene.refund_team(runtime)
+    errors: list[str] = []
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    await page.locator(f'#tasks-teams .team2-row[data-team="{found["team"]}"]').click()
+    made = page.locator("#panel.tp-panel .tp-sofar-made")
+    decided = page.locator("#panel.tp-panel .tp-sofar-decided")
+    await expect(made).to_have_count(1, timeout=15000)
+    at = 0
+
+    async def part_reports():
+        nonlocal at
+        at += 1
+        runtime.task_actions.publish(
+            runtime.tasks.update(found["mail_task"], progress=f"Template draft {at} is ready.")
+        )
+        runtime.update_session(found["mail"], status="working", activity=f"Template {at}")
+
+    seen = {}
+    await made.locator(":scope > summary").click()
+    for fold in (made, decided):
+        await mark(fold)
+    await part_reports()
+    seen["Made folded, a part reports"] = [
+        await drawn_again(fold, FOLD_SHOWS) for fold in (made, decided)
+    ]
+    await made.locator(":scope > summary").click()
+    await mark(made)
+    await part_reports()
+    seen["Made opened again, a part reports"] = await drawn_again(made, FOLD_SHOWS)
+    want = {
+        "Made folded, a part reports": [
+            {"open": False, "drawn": True},
+            {"open": True, "drawn": True},
+        ],
+        "Made opened again, a part reports": {"open": True, "drawn": True},
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("a team page's So far section folded by the owner stays folded as parts report")
+
+
+@without_github
+async def round_fold_autopilot_step(runtime, browser, failures: list[str]):
+    """The Autopilot record: an entry unfolded, the output of a check it ran opened, closed again
+    as soon as another line of the record was unfolded (the record is drawn again). It stays
+    open; closed, it stays closed."""
+    from autopilot_world import seed_page
+
+    seeded = await seed_page(runtime, current=False)
+    first = runtime.autopilot.book.entries(run_id=seeded["earlier"], kinds=("accepted",))[0]
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    await page.evaluate(
+        "(entry) => import('/static/autopilot.js').then((m) => m.showRecord({ entry }))",
+        first["id"],
+    )
+    entry = page.locator(f'[data-entry="{first["id"]}"]')
+    step = page.locator(".autopilot-record").locator(entry).locator("details.autopilot-step")
+    await expect(step).to_contain_text("uv run pytest -q", timeout=15000)
+    # (In its own run: an earlier round's scene has one of the same words.)
+    run = page.locator(".autopilot-record details.autopilot-run", has=entry)
+    other = run.get_by_role("button", name=re.compile("Started “Write the client”"))
+    seen = {}
+    await step.locator(":scope > summary").click()
+    await mark(step)
+    await other.click()
+    seen["another line unfolded"] = await drawn_again(step, FOLD_SHOWS)
+    await step.locator(":scope > summary").click()
+    await mark(step)
+    await other.click()
+    seen["closed, that line folded"] = await drawn_again(step, FOLD_SHOWS)
+    want = {
+        "another line unfolded": {"open": True, "drawn": True},
+        "closed, that line folded": {"open": False, "drawn": True},
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    old = runtime.store.settings()
+    new = old.model_copy(update={"autopilot": False})
+    runtime.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    log("the Autopilot record: a check's output opened stays open as another line unfolds")
+
+
+# --- The owner's two cases on 0.1.71 (2026-12-14) ------------------------------------------------
+
+
+async def row_sent(page, runtime, task: dict, words: str) -> dict:
+    """The owner sends `words` to a task's worker from its row (as Follow up… does), told by its
+    message's events as it goes: what the row's foot says of it (Sent, Received, Handled)."""
+    await page.evaluate(
+        "([id, sid]) => import('/static/tasks.js').then((m) => m.noteSent({ id, session_id: sid },"
+        " Date.now()))",
+        [task["id"], task["session_id"]],
+    )
+    return runtime.add_message(task["session_id"], "owner", words, {"task_id": task["id"]})
+
+
+def delivered(runtime, said: dict, delivery: str):
+    """Where what the owner sent stands, as its message's event says it."""
+    runtime.bus.publish("message", {**said, "meta": {}, "delivery": delivery, "amended": True})
+
+
+@without_github
+async def round_fold_worker_row(runtime, browser, failures: list[str]):
+    """The owner's report on 0.1.71 and its screenshot: "I clicked Show more, but it folds back by
+    itself before I finish reading." A second worker's finished task on Home, its row shown
+    whole: "Worker from “继续修复硅谷浮生记剧情一致性并…”", Received (what they sent it from the
+    row got there; it works on it, under Running), its long result opened with Show more, "More
+    links: 22 more made · 1 referenced" under it. The row was drawn again as what they sent was
+    handled, at each step of its worker, each minute, and as they sent more: the result folded,
+    read from its top. It stays open where it is read, and More links stays open."""
+    store = runtime.store
+    origin_title = "继续修复硅谷浮生记剧情一致性并检查每一章的人物动机"
+    origin = await fresh_started(runtime, origin_title)
+    fork = await fresh_started(runtime, "核对硅谷浮生记第三章的时间线")
+    store.set(f"forkof:{fork}", json.dumps({"id": origin, "title": origin_title}))
+    task = runtime.tasks.current(fork)
+    # What it made (22 scenes it wrote) and an issue it names, linked in its result.
+    scenes = [f"https://town.example.com/chapters/3/scene-{n}" for n in range(1, 23)]
+    result = (
+        "第三章的时间线核对完了，人物动机前后一致。\n\n"  # noqa: RUF001
+        + long_report_text()
+        + "".join(f"\nScene {n}: {url}" for n, url in enumerate(scenes, 1))
+        + "\nIts issue: https://github.com/acme/town/issues/7\n"
+    )
+    runtime.tasks.move(task["id"], "done", result=result)
+    store.set(f"madelinks:{task['id']}", json.dumps(scenes))
+    # At work on what the owner sent it from its row: its row is under Running.
+    store.set(f"followup:{task['id']}", "chat")
+    store.set(f"turntask:{fork}", task["id"])
+    runtime.update_session(origin, status="idle", activity="")
+    runtime.update_session(fork, status="working", activity="Reading chapter 3")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-running .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+    foot = card.locator(":scope > .row-foot")
+    said = await row_sent(page, runtime, task, "第三章的时间线再对一遍")
+    delivered(runtime, said, "received")
+    await expect(foot.locator(".delivery")).to_have_text("Received")
+    links = card.locator(":scope > .task-body details.more-links")
+    seen = {
+        "its foot": await foot.inner_text(),
+        "its links": await links.locator(":scope > summary").inner_text(),
+    }
+    await read_text(body, 600)
+    delivered(runtime, said, "processed")
+    seen["handled"] = await drawn_again(body)
+    await read_text(body, 900)
+    runtime.update_session(fork, status="working", activity="Reading chapter 4")
+    seen["its worker's step"] = await drawn_again(body)
+    await read_text(body, 300)
+    await page.clock.run_for(61000)
+    seen["a minute on (Handled goes)"] = await drawn_again(body)
+    await read_text(body, 500, focus=True)
+    more = await row_sent(page, runtime, task, "第四章也看一下")
+    delivered(runtime, more, "sent")
+    seen["focused, sent more"] = await drawn_again(body)
+    await links.locator(":scope > summary").click()
+    await read_text(body, 700)
+    await mark(links)
+    runtime.update_session(fork, status="working", activity="Reading chapter 5")
+    seen["More links open, its worker's step"] = [
+        await drawn_again(body),
+        await drawn_again(links, FOLD_SHOWS),
+    ]
+    want = {
+        "its foot": f"Worker\nfrom “{origin_title}”\nReceived",
+        "its links": "More links: 22 more made · 1 referenced",
+        "handled": kept_text(600),
+        "its worker's step": kept_text(900),
+        "a minute on (Handled goes)": kept_text(300),
+        "focused, sent more": kept_text(500, focused=True),
+        "More links open, its worker's step": [kept_text(700), {"open": True, "drawn": True}],
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for key in (f"followup:{task['id']}", f"turntask:{fork}", f"forkof:{fork}",
+                f"madelinks:{task['id']}"):  # fmt: skip
+        store.delete(key)
+    await fold_over(runtime, fork, origin)
+    log("a second worker's row: its result opened stays open as what was sent is handled")
+
+
+async def question_row(runtime, title: str, words: str, why: str) -> dict:
+    """A worker that asks the owner `words` (with why) on its task: a row under Needs you."""
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="question", summary=words, why=why,
+                    options=["Create main", "Keep the branch I have"])  # fmt: skip
+    await settle(runtime)
+    return runtime.tasks.current(worker)
+
+
+QUESTION_WORDS = (
+    "《美国浮生记》的仓库还没有 main 分支。我要先建 main，再把默认分支改成它。\n\n"  # noqa: RUF001
+    + "\n".join(
+        f"- 第 {n} 步：移民人生模拟的第 {n} 个系统，先做最小可玩的一版。"  # noqa: RUF001
+        for n in range(1, 31)
+    )
+)
+
+
+@without_github
+async def round_fold_question_row(runtime, browser, failures: list[str]):
+    """The owner's report on 0.1.71 and its screenshot: "I scroll down, and it scrolls back up by
+    itself." A task's question under Needs you, "设计《美国浮生记》：移民人生模拟新游戏 · Question
+    · 1m ago", its long words in a box of their own, "Why: Creating main and changing the default
+    branch write to the default branch as you…" under them. Read down, the box went back to its
+    top: each minute (its "1m ago" moves on), at its worker's step, as its task changed (it went
+    to the top of Needs you), the settle heartbeat telling the server of a report open meanwhile.
+    It stays where it is read."""  # noqa: RUF002
+    why = (
+        "Creating main and changing the default branch write to the default branch as you, so "
+        "I need your go-ahead."
+    )
+    title = "设计《美国浮生记》：移民人生模拟新游戏"  # noqa: RUF001
+    asked = await question_row(runtime, title, QUESTION_WORDS, why)
+    worker = asked["session_id"]
+    # A report open in front of the owner meanwhile: the page tells the server, every 30 s.
+    reporter = await fresh_started(runtime, "Plan the town's launch week")
+    report = runtime.tasks.current(reporter)
+    runtime.tasks.move(report["id"], "review", result=long_report_text())
+    runtime.update_session(reporter, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(report["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    told: list[str] = []
+    page.on("request", lambda sent: told.append(sent.url) if "/tasks/viewing" in sent.url else 0)
+    row = page.locator(f'#needs .card.task[data-task="{asked["id"]}"]')
+    other = page.locator(f'#needs .card.task[data-task="{report["id"]}"]')
+    await expect(row).to_be_visible(timeout=15000)
+    await other.get_by_role("button", name="View report").click()
+    await expect(other.locator(":scope > .report > .body")).to_contain_text("End of the launch")
+    text = row.locator(":scope > .asked > .q-text")
+    await expect(text).to_contain_text("第 30 步")
+    await page.mouse.move(5, 5)  # (Not over Needs you: its list is sorted as it changes.)
+    meta = row.locator(":scope > .head .meta")  # (Its time in it, hidden on a narrow row.)
+    seen = {
+        "its meta": await meta.text_content(),
+        "its why": await row.locator(":scope > .asked > .q-why").inner_text(),
+    }
+    await read_text(text, 120)
+    await page.clock.run_for(61000)
+    seen["a minute on"] = await drawn_again(text)
+    seen["its meta a minute on"] = await meta.text_content()
+    await read_text(text, 160)
+    runtime.update_session(worker, activity="Waiting for your answer on main")
+    seen["its worker's step"] = await drawn_again(text)
+    await read_text(text, 140)
+    viewing = len(told)
+    await page.clock.run_for(31000)
+    await page.wait_for_timeout(500)
+    seen["the settle heartbeat"] = {
+        "top": await text.evaluate("node => Math.round(node.scrollTop)"),
+        "told": len(told) > viewing,
+    }
+    order = "els => els.map((node) => node.dataset.task)"
+    await read_text(text, 180)
+    runtime.task_actions.publish(runtime.tasks.update(asked["id"], progress="Asked about main."))
+    seen["its task changed"] = await drawn_again(text)
+    seen["first under Needs you"] = (
+        await page.locator("#needs > .items > .card.task").evaluate_all(order)
+    )[0] == asked["id"]
+    want = {
+        "its meta": "Question · just now",
+        "its why": f"Why: {why}",
+        "a minute on": kept_text(120, toggle=""),
+        "its meta a minute on": "Question · 1m ago",
+        "its worker's step": kept_text(160, toggle=""),
+        "the settle heartbeat": {"top": 140, "told": True},
+        "its task changed": kept_text(180, toggle=""),
+        "first under Needs you": True,
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker, reporter)
+    log("a question's box under Needs you stays where it is read: minute, step, heartbeat")
+
+
+@without_github
+async def round_fold_moved_card(runtime, browser, failures: list[str]):
+    """Needs you holds its rows in place while the mouse is over it, and sorts them as they are
+    once it leaves (steady): a row whose task changed meanwhile moves up then, drawn as it was.
+    Moved, its question's box went back to its top (a moved node loses its scroll), and so did
+    a result or report read in it. Moved, each stays where it is read."""
+    asked = await question_row(
+        runtime, "设计《美国浮生记》的移民关卡", QUESTION_WORDS, "It changes the default branch."
+    )
+    newer = await question_row(
+        runtime, "设计《美国浮生记》的结局", "Which ending first?", "It decides the save format."
+    )
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    row = page.locator(f'#needs .card.task[data-task="{asked["id"]}"]')
+    await expect(row).to_be_visible(timeout=15000)
+    text = row.locator(":scope > .asked > .q-text")
+    await expect(text).to_contain_text("第 30 步")
+    tasks = page.locator("#needs > .items > .card.task")
+    ids = [asked["id"], newer["id"]]
+    shown = f"els => els.map((n) => n.dataset.task).filter((id) => {json.dumps(ids)}.includes(id))"
+    assert await tasks.evaluate_all(shown) == [newer["id"], asked["id"]]
+    # Over Needs you, reading the question: its task changes (drawn again in its place).
+    await row.locator(":scope > .head").hover()
+    await mark(text)
+    runtime.task_actions.publish(runtime.tasks.update(asked["id"], progress="Asked again."))
+    await drawn_again(text)
+    await read_text(text, 150)
+    seen = {"held in its place": await tasks.evaluate_all(shown)}
+    # The mouse leaves: sorted, it moves up as it is.
+    await page.mouse.move(5, 5)
+    for _ in range(100):
+        if (await tasks.evaluate_all(shown))[0] == asked["id"]:
+            break
+        await asyncio.sleep(0.05)
+    seen["moved up"] = await tasks.evaluate_all(shown)
+    seen["its box"] = await text.evaluate(TEXT_SHOWS)
+    want = {
+        "held in its place": [newer["id"], asked["id"]],
+        "moved up": [asked["id"], newer["id"]],
+        "its box": {"open": True, "top": 150, "toggle": "", "drawn": False, "focused": False},
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, asked["session_id"], newer["session_id"])
+    log("a row moved up as Needs you is sorted again keeps where its box was read")
+
+
+# A message of the owner's in a chat: its Show all open or not, what it says of its delivery,
+# and whether it is a node drawn since it was marked (on the node itself: a message drawn again
+# takes the one before's data- attributes).
+SENT_SHOWS = """(node) => ({
+    open: node.querySelector(":scope > .more")?.getAttribute("aria-expanded") === "true",
+    delivery: node.querySelector(":scope > .delivery")?.textContent || "",
+    drawn: node.readMark !== true,
+})"""
+
+
+@without_github
+async def round_fold_sent_message(runtime, browser, failures: list[str]):
+    """A long message of the owner's shows its first lines in its chat, Show all for the rest.
+    Opened, it folded back as soon as its delivery moved on (Sent, Received, Handled: each says
+    so by an event that draws the message again), on Home and in a worker's chat. It stays open
+    while what it says of its delivery changes."""
+    router = runtime.store.get("router_id")
+    worker = await fresh_started(runtime, "Read the town's launch notes")
+    long = "\n".join(f"Launch note {n}: what the town says on its first day." for n in range(40))
+    # (Each in its chat before the page reads it.)
+    sent = {chat: runtime.add_message(chat, "owner", long) for chat in (router, worker)}
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    seen = {}
+    for where, chat in (("Home", router), ("its worker's chat", worker)):
+        if chat == worker:
+            await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+            await expect(page.locator("#session-title")).to_have_text(
+                "Read the town's launch notes"
+            )
+        said = sent[chat]
+        message = page.locator(f'#timeline .msg.owner[data-id="{said["id"]}"]')
+        await expect(message).to_be_visible(timeout=10000)
+        for delivery in ("sent", "received", "processed"):
+            if not (await message.evaluate(SENT_SHOWS))["open"]:
+                await message.get_by_role("button", name="Show all").click()
+            await message.evaluate("node => { node.readMark = true; }")
+            delivered(runtime, said, delivery)
+            seen[f"{where}: {delivery}"] = await drawn_again(message, SENT_SHOWS)
+    want = {
+        f"{where}: {delivery}": {"open": True, "delivery": words, "drawn": True}
+        for where in ("Home", "its worker's chat")
+        for delivery, words in (
+            ("sent", "Sent"),
+            ("received", "Received"),
+            ("processed", "Handled"),
+        )
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("the owner's long message opened stays open as its delivery moves on")
+
+
+@without_github
+async def round_fold_draft_context(runtime, browser, failures: list[str]):
+    """A card under Needs you about a task (a reply its worker drafted) folds what the task is
+    for under "For …"; opened, it reads in a box of its own. Read down, the box went back to its
+    top each time the card was drawn again as its task changed (it stayed open). It stays where
+    it is read while the words are the same."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "Answer Carol about the town's launch")
+    task = runtime.tasks.current(worker)
+    words = fold_lines("What Carol asked", 40)
+    runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=words))
+    draft = store.create_draft(worker, "reply", {"to": "Carol", "where": "email"}, "Friday works")
+    runtime.bus.publish("draft", draft)
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.draft[data-id="{draft["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    fold = card.locator(":scope > details.context")
+    await fold.locator(":scope > summary").click()
+    box = fold.locator(":scope > .markdown")
+    await expect(box).to_contain_text("What Carol asked 39")
+    seen = {}
+    for top, change in ((200, "its task changed"), (320, "its task changed again")):
+        await read_text(box, top)
+        runtime.task_actions.publish(runtime.tasks.update(task["id"], progress=words))
+        shown = await drawn_again(box)
+        seen[change] = {**shown, "open": await fold.evaluate("node => node.open")}
+    want = {
+        "its task changed": kept_text(200, toggle=""),
+        "its task changed again": kept_text(320, toggle=""),
+    }
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    store.update_draft(draft["id"], status="rejected", outcome="seen")
+    runtime.bus.publish("draft", store.draft(draft["id"]))
+    await fold_over(runtime, worker)
+    log("a draft card's For … box stays where it is read as its task changes")
+
+
+FOLD_ROUNDS = (
+    round_fold_followed_result,
+    round_fold_news,
+    round_fold_running_update,
+    round_fold_earlier,
+    round_fold_report,
+    round_fold_question,
+    round_fold_card_folds,
+    round_fold_settings_words,
+    round_fold_team_sections,
+    round_fold_autopilot_step,
+    round_fold_worker_row,
+    round_fold_question_row,
+    round_fold_moved_card,
+    round_fold_sent_message,
+    round_fold_draft_context,
+)  # fmt: skip
+
+
+# --- What the owner reads stays where it is on the screen (Dec 15) -----------------------------
+#
+# Owner report (0.1.72): "我在看一个report的时候 往下滑 然后不知道为什么 会自动回滚
+# 我就看不到内容了" (reading a report and scrolling down, it jumps back by itself, and what they
+# read is gone). On 0.1.72 a report's box on Home was drawn anew, read from its top, each minute
+# and at each step of its worker (kept since: the rounds above). On 0.1.73 what is read still
+# moved: a row that came or went above it (the panel kept its first line in place, not what is
+# read); Home's parts put back as Prepared for you or Teams came or went, or a row gone to
+# another part (read from the top again); a card sorted again with the focus on it (the panel
+# scrolled back up to it). Each round fails on 1fad3571 (fail-first, UI_EDGES_KEEP_GOING=1).
+
+# Where a text read in its box is: its top on the screen, how far down it is read.
+READ_AT = """(node) => ({
+    top: Math.round(node.getBoundingClientRect().top),
+    read: Math.round(node.scrollTop),
+})"""
+
+
+def to_a_pixel(seen: dict, want: dict) -> dict:
+    """What was seen, a place within a pixel of the one wanted taken as it (the panel scrolls in
+    whole pixels: part of one is no move)."""
+    return {
+        name: {**place, "top": want[name]["top"]}
+        if abs(place["top"] - want[name]["top"]) <= 1
+        else place
+        for name, place in seen.items()
+    }
+
+
+@without_github
+async def round_reading_stays_in_place(runtime, browser, failures: list[str]):
+    """The owner reads a long result on a row of Home's panel (a done task that follows its open
+    PR, under Monitoring), the mouse resting over it as they scroll. Rows come and go above it
+    as work goes on: its own worker set to work (a row for it under Running), another worker's
+    question (its row under Running gone, a card under Needs you), answered (the card gone, the
+    row back), a minute on, its worker's turn over. On 0.1.73 what they read moved down 78 px
+    as its worker was set to work and 168 px as the question came: the browser keeps the panel's
+    first line in place, not what is read further down. It stays where it is on the screen, read
+    where it was."""
+    store = runtime.store
+    worker = await fresh_started(runtime, "规划心机小镇的 App Store 搜索优化（ASO）")  # noqa: RUF001
+    task = runtime.tasks.current(worker)
+    target = "github:acme/town#22"
+    pr = {"label": "acme/town#22", "url": "https://github.com/acme/town/pull/22",
+          "title": "ASO: new names, subtitles and keywords", "state": "OPEN",
+          "checks": "passing", "review": "", "own": True, "about": True,
+          "at": datetime.now(UTC).isoformat()}  # fmt: skip
+    run = store.one("SELECT id FROM runs WHERE task_id=?", (task["id"],))
+    if run:
+        store.execute("UPDATE runs SET evidence=? WHERE id=?",
+                      (json.dumps({"checkouts": [], "prs": [pr]}), run["id"]))  # fmt: skip
+    runtime.tasks.move(task["id"], "done", result=long_report_text())
+    runtime.follow(worker, [target], task_id=task["id"], asked=[target])
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    asker = await fresh_started(runtime, "研究 Chief of Staff 能否靠 SEO/GEO 拉来用户")
+    runtime.update_session(asker, status="working", activity="Searching the store")
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#tasks-monitoring .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await unfold(card)
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+    await read_text(body, 600)
+    await body.scroll_into_view_if_needed()
+    box = await body.bounding_box()
+    await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 80)
+    await page.wait_for_timeout(200)
+    start = await body.evaluate(READ_AT)
+    # Its worker at work, between tasks (a row of its own under Running); the other worker's
+    # task under Running, or its question under Needs you.
+    following = page.locator(f'#tasks-running > .items > [data-key="followup:{worker}"]')
+    asked = runtime.tasks.current(asker)["id"]
+    at_work = page.locator(f'#tasks-running .card.task[data-task="{asked}"]')
+    question = page.locator(f'#needs .card.task[data-task="{asked}"]')
+    await expect(at_work).to_have_count(1)
+    seen = {}
+    runtime.update_session(worker, status="working", activity="Reading the review on town#22")
+    await expect(following).to_have_count(1)
+    await page.wait_for_timeout(300)
+    seen["its worker at work"] = await body.evaluate(READ_AT)
+    await call_tool(runtime, "report", asker, status="question", why="Two ways to go",
+                    summary="Which store first: Taiwan or the UK?",
+                    options=["Taiwan", "UK"])  # fmt: skip
+    await settle(runtime)
+    await expect(question).to_have_count(1)
+    await expect(at_work).to_have_count(0)
+    await page.wait_for_timeout(300)
+    seen["a question: its row gone, a card"] = await body.evaluate(READ_AT)
+    await runtime.task_actions.follow_up(asked, "Taiwan first")
+    runtime.update_session(asker, status="working", activity="Searching the store in Taiwan")
+    await settle(runtime)
+    await expect(question).to_have_count(0)
+    await expect(at_work).to_have_count(1)
+    await page.wait_for_timeout(300)
+    seen["answered: the card gone, its row back"] = await body.evaluate(READ_AT)
+    await page.clock.run_for(61000)
+    await page.wait_for_timeout(300)
+    seen["a minute on"] = await body.evaluate(READ_AT)
+    runtime.update_session(worker, status="idle", activity="")
+    await expect(following).to_have_count(0)
+    await page.wait_for_timeout(300)
+    seen["its worker's turn over"] = await body.evaluate(READ_AT)
+    want = {name: {"top": start["top"], "read": 600} for name in seen}
+    seen = to_a_pixel(seen, want)
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker, asker)
+    log("a result read on Home's panel stays where it is as rows come and go above it")
+
+
+@without_github
+async def round_reading_kept_as_parts_change(runtime, browser, failures: list[str]):
+    """A long result read in its box on a row under Recently finished, then Prepared for you
+    came (a PR of the owner's found failing) or went, or Teams came above Running or went: Home
+    put each of its parts back in its place, and what was read started at its top again (0.1.72
+    and 0.1.73 alike). A running task's latest update read on its row the same, as its worker's
+    turn ended and the row went to Monitoring: drawn anew there, read from its top. Each is read
+    where it was, and (the mouse resting over it) is where it was on the screen."""
+    import teams_scene
+
+    store = runtime.store
+    router = store.get("router_id")
+    finished = await fresh_started(runtime, "研究心机小镇的 SEO/GEO 做法和能带来多少流量")
+    done = runtime.tasks.current(finished)["id"]
+    runtime.tasks.move(done, "done", result=long_report_text())
+    runtime.update_session(finished, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(done))
+    runner = await fresh_started(runtime, "核对硅谷浮生记第三章的时间线")
+    running = runtime.tasks.current(runner)["id"]
+    update = " ".join(
+        f"Scene {n} of chapter three is checked against chapter two, its times kept as they were"
+        for n in range(1, 60)
+    )
+    runtime.task_actions.publish(runtime.tasks.update(running, progress=f"{update}."))
+    runtime.update_session(runner, status="working", activity="Reading chapter 3")
+    # A team asked for (Teams, above Running, once the page is told of it).
+    teams_scene.owner_request(runtime, "Reading: the release notes and the blog post, together")
+    notes, notes_task = await teams_scene.spawned(runtime, "Reading release notes")
+    post, _post_task = await teams_scene.spawned(
+        runtime, "Reading blog post", works_with=[notes_task]
+    )
+    runtime.states[router].turn_request = ""
+    runtime.publish_state()
+    # What the page reads of Prepared for you and of the teams, as each comes and goes.
+    prepared: dict = {"rows": [], "all": [], "followups": [], "read": 0}
+    hidden = {"teams": [], "past_teams": 0}
+    extra: dict = {"shepherd": {"on": True, "prepared": prepared}, **hidden}
+    found = {"target": "github:acme/web#931", "label": "web#931", "repo": "acme/web",
+             "title": "Retry the flaky upload test", "what": "CI failing: 1 check",
+             "url": "https://github.com/acme/web/pull/931", "number": 931}  # fmt: skip
+    errors: list[str] = []
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    await context.clock.install()
+    page = await context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await patch_state(page, {}, extra)
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    card = page.locator(f'#tasks-recent .card.task[data-task="{done}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await expect(page.locator("#tasks-teams")).to_have_count(0)
+    await unfold(card)
+    body = card.locator(":scope > .task-body > .result > .body")
+    await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
+
+    async def reading(text, top: int) -> dict:
+        """Read `top` down, the mouse resting over it: where it is then."""
+        await read_text(text, top)
+        await text.scroll_into_view_if_needed()
+        box = await text.bounding_box()
+        await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + min(80, box["height"] / 2))
+        await page.wait_for_timeout(200)
+        return await text.evaluate(READ_AT)
+
+    async def came(what: str, count: int):
+        runtime.publish_state()
+        await expect(page.locator(what)).to_have_count(count, timeout=10000)
+        await page.wait_for_timeout(300)
+
+    seen, want = {}, {}
+    want["Prepared for you comes"] = await reading(body, 600)
+    prepared["rows"], prepared["all"] = [found], [found]
+    await came("#prepared", 1)
+    seen["Prepared for you comes"] = await body.evaluate(READ_AT)
+    want["Prepared for you goes"] = await reading(body, 600)
+    prepared["rows"], prepared["all"] = [], []
+    await came("#prepared", 0)
+    seen["Prepared for you goes"] = await body.evaluate(READ_AT)
+    want["Teams comes"] = await reading(body, 600)
+    for key in hidden:
+        extra.pop(key)
+    await came("#tasks-teams", 1)
+    seen["Teams comes"] = await body.evaluate(READ_AT)
+    want["Teams goes"] = await reading(body, 600)
+    extra.update(hidden)
+    await came("#tasks-teams", 0)
+    seen["Teams goes"] = await body.evaluate(READ_AT)
+    # The running task's latest update, read on its row; its worker's turn ends.
+    row = page.locator(f'#tasks-running .card.task[data-task="{running}"]')
+    await unfold(row)
+    line = page.locator(f'.card.task[data-task="{running}"] .progress-line')
+    want["its row gone to Monitoring"] = await reading(line, 300)
+    runtime.update_session(runner, status="idle", activity="")
+    moved = page.locator(f'#tasks-monitoring .card.task[data-task="{running}"]')
+    await expect(moved).to_be_visible()
+    await page.wait_for_timeout(300)
+    seen["its row gone to Monitoring"] = await line.evaluate(READ_AT)
+    seen = to_a_pixel(seen, want)
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, finished, runner, notes, post)
+    log("what is read on Home's panel stays put as its parts come and go, a row moves on")
+
+
+@without_github
+async def round_reading_focus_stays_put(runtime, browser, failures: list[str]):
+    """The owner clicked something on a card under Needs you (its title, say: the focus stays
+    there), then reads further down the panel, the mouse resting on a row there. The card's
+    task changes and Needs you is sorted again, the card moved to its top: the page put the
+    focus back on it as it had to (a moved node loses it), and the browser scrolled the panel
+    back up to it, away from what the owner reads (0.1.72 and 0.1.73 alike). The focus goes
+    back without a scroll: the panel stays where it is. A card just clicked (a new result, put
+    last while the mouse was over the list, its title clicked: the list is sorted at that click,
+    the card moved to the top) is still scrolled into sight with its focus, as before."""
+    first = await fresh_started(runtime, "Fix 心机小镇 App Store age rating and resubmit")
+    await call_tool(runtime, "report", first, status="done", summary="Resubmitted: rated 12+.")
+    second = await fresh_started(runtime, "规划心机小镇的 App Store 搜索优化（ASO）")  # noqa: RUF001
+    await call_tool(runtime, "report", second, status="done", summary=long_report_text())
+    for worker in (first, second):
+        runtime.update_session(worker, status="idle", activity="")
+    finished = await fresh_started(runtime, "研究心机小镇的 SEO/GEO 做法和能带来多少流量")
+    done = runtime.tasks.current(finished)
+    runtime.tasks.move(done["id"], "done", result=long_report_text())
+    runtime.update_session(finished, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(done["id"]))
+    await settle(runtime)
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    # (A window low enough for Needs you to go out of sight above what is read, alone too.)
+    await page.set_viewport_size({"width": 1280, "height": 600})
+    # Its two results under Needs you, the newer above (whatever else waits there).
+    upper, lower = (runtime.tasks.current(worker)["id"] for worker in (second, first))
+    card = '#needs > .items > .card.task[data-task="{}"]'
+    for task in (upper, lower):
+        await expect(page.locator(card.format(task))).to_be_visible(timeout=15000)
+    assert await page.evaluate(BEFORE, [card.format(upper), card.format(lower)])
+    row = page.locator(f'#tasks-recent .card.task[data-task="{done["id"]}"]')
+    await expect(row).to_be_visible(timeout=15000)
+    await unfold(row)
+    await row.locator(":scope > .task-body > .result > button.more").click()
+    title = page.locator(f'#needs .card.task[data-task="{lower}"] > .head .title')
+    await title.focus()
+    # Read down to the row's result, the card with the focus out of sight above; the mouse on
+    # the row's title.
+    panel = page.locator("#panel")
+    await row.locator(":scope > .task-body > .result").evaluate(
+        "(node) => node.scrollIntoView({ block: 'start' })"
+    )
+    head = await row.locator(":scope > .head").bounding_box()
+    await page.mouse.move(head["x"] + 40, head["y"] + head["height"] / 2)
+    await page.wait_for_timeout(300)
+    before = await panel.evaluate("(node) => Math.round(node.scrollTop)")
+    assert before > 0, before
+    assert not await in_sight(page, title), "the focused card in sight"
+    news = runtime.tasks.get(lower).get("progress") or ""
+    runtime.task_actions.publish(runtime.tasks.update(lower, progress=f"{news} Checked again."))
+    await page.wait_for_function(
+        f"() => ({BEFORE})({json.dumps([card.format(lower), card.format(upper)])})"
+    )
+    await page.wait_for_timeout(300)
+    seen = {
+        "the panel": await panel.evaluate("(node) => Math.round(node.scrollTop)"),
+        "the focus": await page.evaluate(
+            "() => document.activeElement?.closest('.card')?.dataset.task || ''"
+        ),
+    }
+    want = {"the panel": before, "the focus": lower}
+    # Needs you long (eight more results, sorted in as they come, the mouse off it); a new
+    # result comes with the mouse over it (put last), its title clicked.
+    await page.mouse.move(5, 5)
+    more = [await fresh_started(runtime, f"Compare the two queues {n}") for n in range(8)]
+    for worker in more:
+        await call_tool(runtime, "report", worker, status="done", summary="Compared.")
+    await settle(runtime)
+    for worker in more:
+        task = runtime.tasks.current(worker)["id"]
+        await expect(page.locator(card.format(task))).to_have_count(1, timeout=10000)
+    await page.locator(card.format(upper)).scroll_into_view_if_needed()
+    over = await page.locator(card.format(upper)).bounding_box()
+    await page.mouse.move(over["x"] + 40, over["y"] + 10)
+    newest = await fresh_started(runtime, "Summarize the outage")
+    await call_tool(runtime, "report", newest, status="done", summary="Outage: done.")
+    await settle(runtime)
+    clicked = runtime.tasks.current(newest)["id"]
+    await expect(page.locator(card.format(clicked))).to_be_visible(timeout=10000)
+    assert await page.evaluate(BEFORE, [card.format(upper), card.format(clicked)])
+    await page.locator(card.format(clicked)).locator(":scope > .head .title").click()
+    await page.wait_for_function(
+        f"() => ({BEFORE})({json.dumps([card.format(clicked), card.format(upper)])})"
+    )
+    await page.wait_for_timeout(300)
+    seen["a card just clicked, sorted to the top"] = [
+        await in_sight(page, page.locator(card.format(clicked)).locator(":scope > .head .title")),
+        await page.evaluate("() => document.activeElement?.closest('.card')?.dataset.task || ''"),
+    ]
+    want["a card just clicked, sorted to the top"] = [True, clicked]
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for worker in (first, second, newest, *more):
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] == "review":
+                runtime.task_actions.accept(task["id"])
+    await fold_over(runtime, first, second, finished, newest, *more)
+    log("a card sorted again under Needs you takes its focus back without scrolling the panel")
+
+
+READING_ROUNDS = (
+    round_reading_stays_in_place,
+    round_reading_kept_as_parts_change,
+    round_reading_focus_stays_put,
+)  # fmt: skip
+
+
+async def round_team_page_answers(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 (0.1.71, the same in 0.1.73's candidate): what they wrote in a team
+    page's box got no answer there: each part's answer was in its own chat only. Each part's
+    answer comes under what they told the team, by the part, live and after a reload: its words
+    on its way to its steps at first, its answer once it gives one; a click opens its chat."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline .tp-brief")).to_be_visible(timeout=15000)
+    told = "Amounts in cents everywhere: the API, the PDF and the tests."
+    await page.locator("#composer-input").fill(told)
+    await page.locator("#composer-input").press("Enter")
+    await expect(page.locator("#timeline .tp-sent")).to_contain_text(
+        "You told the team at", timeout=10000
+    )
+    api, pdf = (runtime.states.handle(found[name]) for name in ("api", "pdf"))
+    # The PDF part reads it at its next step and says so on its way; the API part answers it.
+    pdf.emit("user.message", content=next(p for p in reversed(pdf.sent) if told in p))
+    pdf.emit("assistant.message", content="On it: switching the totals to cents.",
+             tool_requests=[{"name": "edit"}])  # fmt: skip
+    api.emit("user.message", content=next(p for p in reversed(api.sent) if told in p))
+    api.emit("assistant.message", content="The API sends cents already: nothing to change.")
+    await settle(runtime)
+    replies = page.locator("#timeline .tp-reply")
+    await expect(replies).to_have_count(2, timeout=10000)
+    answered = page.locator(f'#timeline .tp-reply[data-part="{found["api_task"]}"]')
+    await expect(answered.locator(".who")).to_have_text("API")
+    await expect(answered).to_contain_text("The API sends cents already: nothing to change.")
+    on_the_way = page.locator(f'#timeline .tp-reply[data-part="{found["pdf_task"]}"]')
+    await expect(on_the_way).to_contain_text("On it: switching the totals to cents.")
+    await expect(on_the_way).to_have_class(re.compile(r"\bon-the-way\b"))
+    # Its answer once it gives one, in place of its words on the way.
+    pdf.emit("assistant.message", content="Totals are in cents now; the PDF formats them.")
+    await settle(runtime)
+    await expect(on_the_way).to_contain_text("Totals are in cents now", timeout=10000)
+    await expect(on_the_way).not_to_have_class(re.compile(r"\bon-the-way\b"))
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-answers-1440-light.png")
+    # After a reload (the team's page again), the same; a click opens that part's chat.
+    await page.reload()
+    await expect(page.locator("#timeline .tp-reply")).to_have_count(2, timeout=15000)
+    await answered.click()
+    await expect(page.locator("#session-title")).to_contain_text("Invoices API", timeout=10000)
+    await context.close()
+    log("Team page: each part's answer to what you told the team, live and after a reload")
+
+
+async def round_team_part_timeline(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 (0.1.71, the same in 0.1.73's candidate): a part's timeline on its
+    team's page was wrong, inaccurate and late. It held only its progress reports (rare): never
+    what it does now, its question, the owner's answer or its result, so an old line stood as
+    its newest; and a part's time stood still between events while the header's went on. Its
+    timeline says what it does now as its steps go (Home's words), then what it reported and
+    what the owner said to it, newest first; its time goes on with the header's."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    task = found["pdf_task"]
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.clock.install()
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline .tp-brief")).to_be_visible(timeout=15000)
+    part = page.locator(f'#timeline .tp-part[data-part="{task}"]')
+    await part.locator(".tp-head").click()
+    timeline = page.locator(f'#timeline .tp-item:has(.tp-part[data-part="{task}"]) .tp-detail li')
+    worker = runtime.states.handle(found["pdf"])
+    worker.emit("tool.execution_start", tool_call_id="pdf-1", tool_name="bash",
+                arguments={"command": "npm run render -- sample.pdf",
+                           "description": "Render a sample invoice"})  # fmt: skip
+    await expect(timeline.first).to_have_text("Now: Render a sample invoice", timeout=5000)
+    worker.emit("tool.execution_complete", tool_call_id="pdf-1", success=True,
+                result=SimpleNamespace(content="Wrote sample.pdf"))  # fmt: skip
+    await expect(timeline.first).to_have_text("Thinking…", timeout=5000)
+    # Five minutes on with nothing new: its time goes on with the header's.
+    await expect(part.locator(".time")).to_have_text("0 min")
+    await page.clock.run_for(5 * 60 * 1000)
+    await expect(part.locator(".time")).to_have_text("5 min", timeout=5000)
+    # Its question, the owner's answer, its result: in its timeline, newest first.
+    await call_tool(runtime, "report", found["pdf"], status="question",
+                    summary="Show a tax line on zero-tax invoices?")  # fmt: skip
+    await expect(timeline.first).to_contain_text(
+        "Asked you: Show a tax line on zero-tax invoices?", timeout=10000
+    )
+    answer = page.locator("#tp-brief input.own")
+    await answer.fill("No: leave it out.")
+    await answer.press("Enter")
+    await expect(timeline.filter(has_text="You: No: leave it out.")).to_have_count(1, timeout=10000)
+    worker.emit("user.message", content=worker.sent[-1])
+    worker.emit("assistant.turn_start")
+    await settle(runtime)
+    result = "The v3 invoice PDF: cents formatted, no tax line at zero."
+    await call_tool(runtime, "report", found["pdf"], status="done", summary=result)
+    await expect(timeline.first).to_contain_text("Result: The v3 invoice PDF", timeout=10000)
+    said = [" ".join(text.split()) for text in await timeline.all_inner_texts()]
+    leads = [next((lead for lead in ("Result:", "You:", "Asked you:", "Started")
+                   if lead in text), text) for text in said]  # fmt: skip
+    assert leads == ["Result:", "You:", "Asked you:", "Started"], said
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-part-timeline-1440-light.png")
+    await context.close()
+    log("Team page: a part's timeline as it works, asks, is answered and reports; times tick")
+
+
+# A box the owner types in, as it is: its words, caret, focus, and whether it is the very same
+# element (marked before: an element drawn anew loses the mark, an input method's word with it).
+HELD = """(selector) => {
+  const node = document.querySelector(selector);
+  return node ? { value: node.value, start: node.selectionStart, end: node.selectionEnd,
+    focused: document.activeElement === node, same: node.__held === true } : null;
+}"""
+
+
+async def round_team_page_keeps_what_you_type(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 (0.1.73 RC, the same in 0.1.71): a team's page is drawn anew at each
+    of its parts' events, and what the owner was typing there went: half an answer to a part's
+    question in the brief, the request-changes box. Every box keeps its words, caret and focus
+    (the very same element, so an input method's word in the making stays too) while other parts
+    report, ask and answer each other and finish; the Tell-the-team box too. A box whose question
+    was answered in another tab goes, and its words wait above the Tell-the-team box as Not sent,
+    to put back."""
+    import teams_scene
+
+    found = await teams_scene.referral_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    answer = "#tp-brief input.own"
+    await expect(page.locator(answer)).to_be_visible(timeout=15000)
+    # What the referral page did shows in its timeline (open): each event is drawn, to check.
+    await page.locator(f'#timeline .tp-part[data-part="{found["page_task"]}"] .tp-head').click()
+    timeline = page.locator(
+        f'#timeline .tp-item:has(.tp-part[data-part="{found["page_task"]}"]) .tp-detail'
+    )
+
+    async def held(selector, value, at):
+        state = await page.evaluate(HELD, selector)
+        assert state == {"value": value, "start": at, "end": at, "focused": True, "same": True}, (
+            selector,
+            state,
+        )
+
+    async def typed(selector, words, at):
+        await page.locator(selector).click()
+        await page.keyboard.type(words)
+        await page.keyboard.press("Home")
+        for _ in range(at):
+            await page.keyboard.press("ArrowRight")
+        await page.evaluate("(s) => { document.querySelector(s).__held = true; }", selector)
+        await held(selector, words, at)
+
+    async def progress(text):
+        await call_tool(runtime, "report", found["page"], status="progress", summary=text)
+        await expect(timeline).to_contain_text(text, timeout=10000)
+
+    half = "Ten dollars, and the friend gets"
+    await typed(answer, half, 11)
+    # The referral page reports progress; the emails ask it something, and it answers; the
+    # emails finish. Each one draws the page again: the answer box is as the owner left it.
+    await progress("The share link works on staging.")
+    await held(answer, half, 11)
+    asked = await call_tool(runtime, "ask_session", found["mails"], session_id=found["page"],
+                            question="Does the share link carry the referrer's code?")  # fmt: skip
+    question = asked.text_result_for_llm.split("(")[1].split(")")[0]
+    await call_tool(runtime, "answer_session", found["page"], question_id=question,
+                    answer="Yes: ?ref=<code>, kept for 30 days.")  # fmt: skip
+    await expect(page.locator(".tp-talk.notes .t-item .answer")).to_contain_text(
+        "kept for 30 days", timeout=10000
+    )
+    await held(answer, half, 11)
+    session = runtime.states.handle(found["mails"])
+    result = "The referral invite email, with the referrer's code."
+    for _ in range(4):
+        said = await call_tool(runtime, "report", found["mails"], status="done", summary=result)
+        await settle(runtime)
+        if not said.text_result_for_llm.startswith("Error: Not reported yet"):
+            break
+        session.emit("session.idle")
+        await settle(runtime)
+    mails_row = page.locator(f'#timeline .tp-part[data-part="{found["mails_task"]}"]')
+    await expect(mails_row.locator(".status")).to_have_text("Result ready for you", timeout=10000)
+    await held(answer, half, 11)
+    await expect(page.locator("#tp-brief .say")).to_contain_text("How much credit")
+    # The referral page asks the owner too, its question older now than the rules' (whose task
+    # just changed): the brief would show it first. The owner's words are in the rules' box: the
+    # brief stays on that question, its box as they left it.
+    await call_tool(runtime, "report", found["page"], status="question",
+                    summary="Which channels get the share button first?")  # fmt: skip
+    runtime.states.handle(found["page"]).emit("session.idle")
+    await settle(runtime)
+    older = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
+    runtime.store.execute("UPDATE tasks SET updated_at=? WHERE id=?", (older, found["page_task"]))
+    await call_tool(runtime, "report", found["rules"], status="progress",
+                    summary="Checked what the old program paid: $10.")  # fmt: skip
+    page_row = page.locator(f'#timeline .tp-part[data-part="{found["page_task"]}"]')
+    await expect(page_row.locator(".status")).to_contain_text("Which channels", timeout=10000)
+    await expect(page.locator("#tp-brief .say")).to_contain_text("How much credit")
+    await held(answer, half, 11)
+    # The Tell-the-team box, the same.
+    told = "Also say the friend gets"
+    await typed("#composer-input", told, 4)
+    await progress("The share link copies itself on a tap.")
+    await held("#composer-input", told, 4)
+    await page.locator("#composer-input").fill("")
+    # Asking the emails for changes, the same.
+    await mails_row.locator(".act button", has_text="Review").click()
+    await page.locator("#timeline .tp-review button", has_text="Request changes").click()
+    changes = "#timeline .tp-review textarea"
+    await expect(page.locator(changes)).to_be_focused()
+    await typed(changes, "Use the brand's", 9)
+    await progress("The share page has its picture.")
+    await held(changes, "Use the brand's", 9)
+    # The rules' question answered in another tab: its box goes here, and its words wait above
+    # the Tell-the-team box, Not sent, to put back.
+    other = await context.new_page()
+    other.on("pageerror", lambda error: failures.append(str(error)))
+    await other.goto(f"{BASE}/#token={TOKEN}")  # (The team's page: the view last opened.)
+    await expect(other.locator("#tp-brief .say")).to_contain_text("How much credit", timeout=15000)
+    await other.locator(answer).fill("Twenty dollars.")
+    await other.locator(answer).press("Enter")
+    # Here the brief goes on to the referral page's question: its box empty, nothing of the
+    # owner's words put in it.
+    await expect(page.locator("#tp-brief .say")).to_contain_text("Which channels", timeout=10000)
+    await expect(page.locator("#tp-brief .tp-answer")).to_have_attribute(
+        "data-part", found["page_task"]
+    )
+    if not await page.locator(answer).is_visible():
+        await page.locator("#tp-brief .other").click()
+    await expect(page.locator(answer)).to_have_value("")
+    item = page.locator("#composer-items .composer-item.refused")
+    await expect(item).to_have_count(1, timeout=5000)
+    await expect(item.locator(".words")).to_have_text(half)
+    rules = await page.locator(
+        f'#timeline .tp-part[data-part="{found["rules_task"]}"] .name > span'
+    ).first.inner_text()
+    await expect(item.locator(".said")).to_contain_text(rules)
+    await expect(item.locator(".whom")).to_have_text(f"to {rules}")
+    await page.locator("#composer").screenshot(path=SHOTS / "team-not-sent-1440-light.png")
+    await item.locator("button", has_text="Put back").click()
+    await expect(page.locator("#composer-input")).to_have_value(half)
+    await expect(page.locator("#composer-to .rcpt .name")).to_have_text([rules])
+    # The owner's own Cancel lets what they wrote there go: nothing set aside for it.
+    await page.locator("#timeline .tp-review button", has_text="Cancel").click()
+    await expect(page.locator(changes)).to_have_count(0)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(0)
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-kept-typing-1440-light.png")
+    await other.close()
+    await context.close()
+    log("Team page: what you type stays as parts report; a box answered elsewhere: Not sent")
+
+
+async def round_team_part_status_line(runtime, browser, failures: list[str]):
+    """A part's one-line status on its team's page tells what is newest, as its timeline's top
+    line does (0.1.73, after the owner's report of Dec 14): at work, the step it is in (Now: …)
+    or Thinking… as its steps go; its turn over while still at work on it (a command it left
+    running), its newest report or the owner's word to it. It never goes back to an older
+    progress report once something newer came: a step, a question, the owner's answer."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    task = found["pdf_task"]
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    status = page.locator(f'#timeline .tp-part[data-part="{task}"] .status')
+    await expect(status).to_be_visible(timeout=15000)
+    worker = runtime.states.handle(found["pdf"])
+    await call_tool(runtime, "report", found["pdf"], status="progress", summary="Layout drafted.")
+    # A step: what it does now, at once.
+    render = {"command": "npm run render", "description": "Render the invoices"}
+    worker.emit("tool.execution_start", tool_call_id="pdf-2", tool_name="bash", arguments=render)
+    await expect(status).to_have_text("Now: Render the invoices", timeout=5000)
+    worker.emit("tool.execution_complete", tool_call_id="pdf-2", success=True,
+                result=SimpleNamespace(content="ok"))  # fmt: skip
+    await expect(status).to_have_text("Thinking…", timeout=5000)
+    # Its question, then the owner's answer: never the older progress line again.
+    await call_tool(runtime, "report", found["pdf"], status="question",
+                    summary="Round totals per line or per invoice?")  # fmt: skip
+    worker.emit("session.idle")
+    await settle(runtime)
+    await expect(status).to_have_text("Asks you: Round totals per line or per invoice?",
+                                      timeout=10000)  # fmt: skip
+    await page.locator("#tp-brief input.own").fill("Per invoice, as the old PDF did.")
+    await page.locator("#tp-brief input.own").press("Enter")
+    await expect(status).not_to_contain_text("Asks you", timeout=10000)
+    await expect(status).not_to_have_text("Layout drafted.")
+    worker.emit("user.message", content=worker.sent[-1])
+    worker.emit("assistant.turn_start")
+    await settle(runtime)
+    await expect(status).to_have_text("Thinking…", timeout=5000)
+    # Its turn over, a command it left running goes on (a dev server; Events.held_idle): still
+    # at work on it, the newest thing its timeline has, the owner's answer, as the top line of
+    # its timeline says it.
+    runtime.events.idle(runtime.store.find_session(found["pdf"]), None, held=True)
+    await settle(runtime)
+    said = "You: Per invoice, as the old PDF did."
+    await expect(status).to_have_text(said, timeout=10000)
+    await status.click()
+    top = page.locator(f'#timeline .tp-detail[data-part="{task}"] li').first
+    await expect(top.locator("span").first).to_have_text(said, timeout=5000)
+    await page.reload()
+    await expect(status).to_have_text(said, timeout=15000)
+    await context.close()
+    log("Team page: a part's status line says its newest: its step, Thinking…, your answer")
+
+
+async def round_team_page_reload(runtime, browser, failures: list[str]):
+    """A reload of a team's page opens that team again (0.1.73; it opened Home, or the chat shown
+    before it), Back still going Home. A team that is gone, or whose page can't be read as it
+    opens, opens Home with a short note, not an error in the page; one that can't be read a moment
+    while its page is open leaves the page as it is."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    team = found["team"]
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, team)).click()
+    plan = page.locator("#timeline .tp-plan")
+    home = page.locator(".home-item.selected")
+    errors = page.locator("#timeline .line.error")
+    await expect(plan).to_be_visible(timeout=15000)
+    title = await page.locator("#session-title").inner_text()
+    await page.reload()
+    await expect(plan).to_be_visible(timeout=15000)
+    await expect(page.locator("#session-title")).to_have_text(title)
+    await expect(page.locator("#composer-input")).to_have_attribute("placeholder", "Tell the team…")
+    await expect(home).to_have_count(0)
+    await page.go_back()
+    await expect(home).to_be_visible(timeout=10000)
+    # Gone (no such team): Home, and a word why.
+    await page.evaluate("() => localStorage.setItem('cos.selected', 'team:team-999-tdeadbe')")
+    await page.reload()
+    await expect(home).to_be_visible(timeout=15000)
+    await expect(page.locator(".toast", has_text="That team isn't there any more.")).to_be_visible()
+    await expect(errors).to_have_count(0)
+    assert await page.evaluate("() => localStorage.getItem('cos.selected')") == "home"
+    # Its page not read as it opens (the server answered an error): Home, and a word why.
+    asked = []
+
+    async def refused(route):
+        asked.append(route.request.url)
+        await route.fulfill(status=500, content_type="application/json",
+                            body=json.dumps({"detail": "Something went wrong."}))  # fmt: skip
+
+    page_api = re.compile(rf"/api/teams/{team}(\?|$)")
+    await (await team_row(page, team)).click()
+    await expect(plan).to_be_visible(timeout=15000)
+    await page.route(page_api, refused)
+    await page.reload()
+    await expect(home).to_be_visible(timeout=15000)
+    await expect(page.locator(".toast", has_text="couldn't be opened")).to_be_visible()
+    await expect(errors).to_have_count(0)
+    assert asked, "its page was asked for"
+    # Not read a moment while open: the page stays as it was.
+    await page.unroute(page_api, refused)
+    await (await team_row(page, team)).click()
+    await expect(plan).to_be_visible(timeout=15000)
+    asked.clear()
+    await page.route(page_api, refused)
+    await call_tool(runtime, "report", found["pdf"], status="progress", summary="Layout drafted.")
+    await settle(runtime)
+    for _ in range(100):
+        if asked:
+            break
+        await page.wait_for_timeout(100)
+    assert asked, "its page was asked for again"
+    await page.wait_for_timeout(500)
+    await expect(plan).to_be_visible()
+    await expect(errors).to_have_count(0)
+    await expect(home).to_have_count(0)
+    await page.unroute(page_api, refused)
+    await context.close()
+    log("Team page: a reload opens it again; gone or not read, Home with a word why")
+
+
+# Each line of an open part's timeline: how many lines its time takes, where its words begin.
+TIMELINE_LINES = """(items) => items.map((li) => {
+  const time = li.querySelector(":scope > time");
+  const range = document.createRange();
+  range.selectNodeContents(time);
+  return { time: time.textContent, lines: time.textContent ? range.getClientRects().length : 0,
+           words: Math.round(li.querySelector(":scope > span").getBoundingClientRect().left) };
+})"""
+
+
+async def round_team_timeline_other_day(runtime, browser, failures: list[str]):
+    """A part's timeline keeps each time on one line, one from another day too (its date with it,
+    *Dec 13, 9:00 PM*: in 0.1.73's candidate it took two lines of its 64 px column), its words
+    beginning at one place on every line, at 800 and 1440 px."""
+    import teams_scene
+
+    found = await teams_scene.invoice_team(runtime)
+    task = found["pdf_task"]
+    await call_tool(runtime, "report", found["pdf"], status="progress", summary="Layout drafted.")
+    yesterday = (datetime.now(UTC) - timedelta(days=1, minutes=5)).isoformat()
+    runtime.store.execute("UPDATE runs SET started_at=? WHERE task_id=?", (yesterday, task))
+    runtime.teams_lite.memo = None
+    runtime.publish_state()
+    for width in (1440, 800):
+        context = await browser.new_context(
+            viewport={"width": width, "height": 1000}, reduced_motion="reduce"
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        if width < 1100:
+            await page.locator("#home-tabs [data-tab=tasks]").click()
+        await (await team_row(page, found["team"])).click()
+        await page.locator(f'#timeline .tp-part[data-part="{task}"] .tp-head').click()
+        detail = page.locator(f'#timeline .tp-detail[data-part="{task}"]')
+        await expect(detail.locator("li.start time")).to_contain_text(",", timeout=10000)
+        lines = await detail.locator("li").evaluate_all(TIMELINE_LINES)
+        assert len(lines) >= 2 and all(line["lines"] <= 1 for line in lines), (width, lines)
+        assert len({line["words"] for line in lines}) == 1, (width, lines)
+        await detail.screenshot(path=SHOTS / f"team-timeline-other-day-{width}-light.png")
+        await context.close()
+    log("Team page: a part's timeline keeps another day's time on one line, its words aligned")
+
+
+async def round_team_grows(runtime, browser, failures: list[str]):
+    """Owner report, Dec 14 23:03 (0.1.71, the same in 0.1.73's candidate): a team was started,
+    and a worker started later for more of its work never joined it: the team stayed the workers
+    it began with. The Router says so (part_of): the new part shows at once on the team's open
+    page and on Home's row, and after a reload; work a part's worker splits off joins too. A done
+    team that gets a new part is not done any more: back under Teams (it was dismissed), its
+    count and segments with the new part, its page no longer done."""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    found = await teams_scene.invoice_pair(runtime, "v5")
+    team = found["team"]
+    tabs = []
+    for _ in range(2):
+        context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+        tab = await context.new_page()
+        tab.on("pageerror", lambda error: failures.append(str(error)))
+        await tab.goto(f"{BASE}/#token={TOKEN}")
+        tabs.append((context, tab))
+    page, home = tabs[0][1], tabs[1][1]
+    await (await team_row(page, team)).click()
+    parts = page.locator("#timeline .tp-part")
+    count = page.locator("#timeline .tp-plan .tp-h .count")
+    await expect(parts).to_have_count(2, timeout=15000)
+    row = await team_row(home, team)
+    await expect(row.locator(".segs i")).to_have_count(2, timeout=15000)
+    # Later, on Home: "also have Codex add tests for that".
+    teams_scene.owner_request(runtime, "Also have Codex add tests for that.")
+    _, tests_task = await teams_scene.spawned(
+        runtime, "Invoice tests: the v5 flow end to end",
+        after=[found["api_task"], found["pdf_task"]], part_of=found["api_task"],
+    )  # fmt: skip
+    runtime.states[router].turn_request = ""
+    await expect(parts).to_have_count(3, timeout=10000)
+    await expect(page.locator(f'#timeline .tp-part[data-part="{tests_task}"]')).to_be_visible()
+    await expect(count).to_have_text("0 of 3 done")
+    await expect(row.locator(".segs i")).to_have_count(3, timeout=10000)
+    await expect(row.locator(".frac")).to_have_text("0/3")
+    # Home's chat says it joined, on its routing line as the line shows it (live 0.1.73 run,
+    # T-3).
+    joined = home.locator(
+        "#timeline .what",
+        has_text="flow end to end\u201d, joining \u201cShip invoices v5\u201d",
+    )
+    await expect(joined).to_be_visible(timeout=10000)
+    # The PDF's worker files work apart from its task: a part of its own, at once.
+    await call_tool(runtime, "report", found["pdf"], status="done",
+                    summary="The invoice fonts are embedded.",
+                    new_task_title="Embed the v5 invoice fonts")  # fmt: skip
+    await settle(runtime)
+    await expect(parts).to_have_count(4, timeout=10000)
+    await expect(row.locator(".segs i")).to_have_count(4, timeout=10000)
+    await page.reload()
+    await home.reload()
+    await expect(parts).to_have_count(4, timeout=15000)
+    await expect(count).to_have_text("0 of 4 done")
+    # Only the part that waits is "Then": the split one is side by side with the others.
+    stages = page.locator("#timeline .tp-stage")
+    await expect(stages).to_have_count(2)
+    await expect(stages.nth(1).locator(".tp-stage-label")).to_have_text("Then")
+    await expect(stages.nth(1).locator(".tp-part")).to_have_count(1)
+    await expect(stages.nth(1).locator(f'.tp-part[data-part="{tests_task}"]')).to_have_count(1)
+    row = await team_row(home, team)
+    await expect(row.locator(".segs i")).to_have_count(4, timeout=15000)
+    await page.mouse.move(0, 0)
+    await page.locator("#main").screenshot(path=SHOTS / "team-grows-1440-light.png")
+    # A done team, dismissed: more for it later brings it back under Teams, not done.
+    done = await teams_scene.invoice_pair(runtime, "v6")
+    for worker, task in ((done["api"], done["api_task"]), (done["pdf"], done["pdf_task"])):
+        await call_tool(runtime, "report", worker, status="done", summary="It is in.")
+        await settle(runtime)
+        runtime.task_actions.accept(task)
+    runtime.publish_state()
+    wrap = home.locator("#tasks-teams .team2-wrap").filter(
+        has=home.locator(f'.team2-row[data-team="{done["team"]}"]')
+    )
+    await expect(wrap).to_have_class(re.compile(r"\bdone\b"), timeout=10000)
+    await wrap.locator("button.dismiss").click()
+    await expect(wrap).to_have_count(0, timeout=10000)
+    teams_scene.owner_request(runtime, "Also keep a year of invoices in an archive for that.")
+    await teams_scene.spawned(runtime, "Invoice archive: keep a year", part_of=done["pdf_task"],
+                              context_from=[done["pdf_task"]])  # fmt: skip
+    runtime.states[router].turn_request = ""
+    await expect(wrap).to_have_count(1, timeout=10000)
+    await expect(wrap).not_to_have_class(re.compile(r"\bdone\b"))
+    back = await team_row(home, done["team"])
+    await expect(back.locator(".frac")).to_have_text("2/3")
+    await expect(back.locator(".segs i")).to_have_count(3)
+    await back.click()
+    await expect(home.locator("#timeline .tp-part")).to_have_count(3, timeout=15000)
+    await expect(home.locator("#timeline .tp-plan .tp-h .count")).to_have_text("2 of 3 done")
+    await expect(home.locator("#timeline .tp-plan-fold")).to_have_count(0)
+    # It builds on the PDF's work (context_from) and waits on nothing: side by side, not "Then"
+    # (live 0.1.73 run, T-2).
+    await expect(home.locator("#timeline .tp-stage-label")).to_have_text(["Side by side"])
+    for context, _ in tabs:
+        await context.close()
+    log("Team page: a part started later for its work joins the team, live and after a reload")
+
+
+# Where a line read on a team's page is on the screen.
+LINE_TOP = "(node) => Math.round(node.getBoundingClientRect().top)"
+# The line nearest the middle of a team's page (where the eyes are, the mouse away): its words.
+MIDDLE_LINE = """() => {
+  const area = document.querySelector("#scroller").getBoundingClientRect();
+  const middle = area.top + area.height / 2;
+  const away = (node) => {
+    const box = node.getBoundingClientRect();
+    return Math.abs((box.top + box.bottom) / 2 - middle);
+  };
+  const lines = [...document.querySelectorAll("#timeline li, #timeline .tp-part, #timeline p")]
+    .filter((node) => node.getClientRects().length);
+  return lines.sort((a, b) => away(a) - away(b))[0]?.textContent.trim() || "";
+}"""
+
+
+async def round_team_page_reading_stays_put(runtime, browser, failures: list[str]):
+    """0.1.73 RC5's QA (HC9-2) and the owner's report of Dec 15: a line read on a team's page
+    moved by itself. The page was drawn anew at each of its parts' events and put back at the
+    same scroll from its top, so whatever grew or shrank above the line moved it: 77 px up as a
+    decision was answered (the brief shrank), down as another part asked (the brief grew), as
+    its own part reported or was answered (a line above it in its timeline), as a part joined
+    above it (80 px); and a reload opened the page at its top, the part folded. What is read
+    stays where it is on the screen: the line under a resting mouse, else the keyboard's focus,
+    else the line in the middle of the page; after a reload its part is open again and the line
+    where it was."""
+    import teams_scene
+
+    from chiefofstaff.models import DraftDecision
+
+    router = runtime.store.get("router_id")
+    found = await teams_scene.refund_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 700})
+    await context.clock.install()
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    brief = page.locator("#timeline #tp-brief")
+    await expect(brief).to_be_visible(timeout=15000)
+    parts = page.locator("#timeline .tp-part")
+
+    def lines(task: str):
+        return page.locator(f'#timeline .tp-item:has(.tp-part[data-part="{task}"]) .tp-detail li')
+
+    async def opened(task: str):
+        await page.locator(f'#timeline .tp-part[data-part="{task}"] .tp-head').click()
+        await expect(lines(task).last).to_be_visible(timeout=10000)
+
+    async def resting_on(line) -> int:
+        """The owner reads `line`, the mouse resting on it: where it is."""
+        await line.scroll_into_view_if_needed()
+        box = await line.bounding_box()
+        await page.mouse.move(box["x"] + 60, box["y"] + box["height"] / 2)
+        await page.wait_for_timeout(200)
+        return await line.evaluate(LINE_TOP)
+
+    async def joins(title: str) -> tuple[str, str]:
+        teams_scene.owner_request(runtime, f"Also: {title}.")
+        session, task = await teams_scene.spawned(runtime, title, part_of=found["api_task"])
+        runtime.states[router].turn_request = ""
+        await settle(runtime)
+        return session, task
+
+    seen: dict[str, int | str] = {}
+    # The done API part's timeline, its first line read (HC9-2), the page read down nearly to its
+    # end (what shrinks above it can be scrolled for).
+    await opened(found["api_task"])
+    await page.locator("#scroller").evaluate(
+        "(node) => { node.scrollTop = node.scrollHeight - node.clientHeight - 30; }"
+    )
+    read = lines(found["api_task"]).last
+    before = await resting_on(read)
+    for draft in runtime.store.drafts("pending"):
+        if draft["kind"] == "decision" and draft["session_id"] == found["ui"]:
+            await runtime.drafts.resolve(
+                draft["id"], DraftDecision(action="answer", text="支持部分退款")
+            )
+    await settle(runtime)
+    await expect(brief).not_to_contain_text("部分退款要支持吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["a decision answered: the brief shrinks above"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    asked = "邮件里要写退款到账的时间吗？银行卡 3 到 5 天，余额即时。"  # noqa: RUF001
+    await call_tool(runtime, "report", found["mail"], status="question", summary=asked)
+    await settle(runtime)
+    await expect(brief).to_contain_text("邮件里要写退款到账的时间吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["another part asks: the brief grows above"] = await read.evaluate(LINE_TOP) - before
+    # The mail part's timeline (after the API's, one stage down), its first line read.
+    await opened(found["mail_task"])
+    read = lines(found["mail_task"]).last
+    before = await resting_on(read)
+    await runtime.task_actions.follow_up(found["mail_task"], "写上：银行卡 3 到 5 天，余额即时。")  # noqa: RUF001
+    await settle(runtime)
+    answered = lines(found["mail_task"]).filter(has_text="写上：银行卡")  # noqa: RUF001
+    await expect(answered).to_have_count(1, timeout=10000)
+    await expect(brief).not_to_contain_text("邮件里要写退款到账的时间吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["its question answered: a line above in its timeline, the brief shrinks"] = (
+        await read.evaluate(LINE_TOP) - before
+    )
+    before = await resting_on(read)
+    await call_tool(runtime, "report", found["mail"], status="progress",
+                    summary="到账时间写进了第二段，测试补上了。")  # noqa: RUF001  # fmt: skip
+    await settle(runtime)
+    reported = lines(found["mail_task"]).filter(has_text="到账时间写进了第二段")
+    await expect(reported).to_have_count(1, timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["its part reports: a line above in its timeline"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    rows = await parts.count()
+    faq, _faq_task = await joins("退款 FAQ：常见问题")  # noqa: RUF001
+    await expect(parts).to_have_count(rows + 1, timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["a part joins above"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    question = "FAQ 里要写 30 天的退款期限吗，还是只链接到条款页？"  # noqa: RUF001
+    await call_tool(runtime, "report", faq, status="question", summary=question)
+    await settle(runtime)
+    await expect(brief).to_contain_text("FAQ 里要写 30 天的退款期限吗", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["the part that joined asks: the brief grows above"] = (
+        await read.evaluate(LINE_TOP) - before
+    )
+    before = await resting_on(read)
+    await page.clock.run_for(61000)
+    await page.wait_for_timeout(300)
+    seen["a minute on"] = await read.evaluate(LINE_TOP) - before
+    before = await resting_on(read)
+    runtime.publish_state()
+    await page.wait_for_timeout(1500)
+    seen["the page reads its state again"] = await read.evaluate(LINE_TOP) - before
+    # Its question answered elsewhere: the brief as it was.
+    await runtime.task_actions.follow_up(runtime.tasks.current(faq)["id"], "只链接到条款页。")
+    await settle(runtime)
+    await expect(brief).not_to_contain_text("FAQ 里要写 30 天的退款期限吗", timeout=10000)
+    # The mouse away: what has the keyboard's focus (the mail part's line) stays where it is.
+    head = page.locator(f'#timeline .tp-part[data-part="{found["mail_task"]}"] .tp-head')
+    await head.focus()
+    await page.mouse.move(5, 5)
+    before = await head.evaluate(LINE_TOP)
+    rows = await parts.count()
+    sheet, _sheet_task = await joins("退款对账表：每日汇总")  # noqa: RUF001
+    await expect(parts).to_have_count(rows + 1, timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["the focus, the mouse away: a part joins above"] = await head.evaluate(LINE_TOP) - before
+    # Neither: the line in the middle of the page (where the eyes are) stays where it is.
+    await page.evaluate("() => document.activeElement?.blur()")
+    middle = await page.evaluate(MIDDLE_LINE)
+    assert middle, "a line in the middle"
+    eyes = (
+        page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle).last
+    )
+    before = await eyes.evaluate(LINE_TOP)
+    await call_tool(runtime, "report", sheet, status="question",
+                    summary="对账表按自然日还是按结算日汇总？")  # noqa: RUF001  # fmt: skip
+    await settle(runtime)
+    await expect(brief).to_contain_text("对账表按自然日还是按结算日汇总", timeout=10000)
+    await page.wait_for_timeout(300)
+    seen["the eyes, no mouse or focus: a part asks, the brief grows above"] = (
+        await eyes.evaluate(LINE_TOP) - before
+    )
+    # A reload: the mail part open again, the line read where it was.
+    before = await resting_on(read)
+    await page.reload()
+    await expect(brief).to_be_visible(timeout=15000)
+    try:
+        await expect(read).to_be_visible(timeout=5000)
+        await page.wait_for_timeout(500)
+        seen["a reload"] = await read.evaluate(LINE_TOP) - before
+    except AssertionError:
+        seen["a reload"] = "its part folded"
+    seen = {name: 0 if isinstance(moved, int) and abs(moved) <= 1 else moved
+            for name, moved in seen.items()}  # fmt: skip
+    want = dict.fromkeys(seen, 0)
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for worker in (found["api"], found["ui"], found["mail"], found["e2e"], faq, sheet):
+        for task in runtime.tasks.for_session(worker):
+            if task["status"] not in {"done", "cancelled"}:
+                runtime.tasks.move(task["id"], "cancelled")
+        await runtime.workers.close(worker)
+    runtime.publish_state()
+    log("Team page: a line read stays where it is as the page is drawn again, and after a reload")
+
+
+# Whether an element has the keyboard's focus ("kept"), else what has it.
+HAS_FOCUS = """(node) => node === document.activeElement ? "kept"
+  : `on ${document.activeElement?.tagName || "nothing"}`"""
+# Whether the focus's ring is shown on it.
+RING = "(node) => node.matches(':focus-visible') ? 'shown' : 'none'"
+
+
+async def round_team_page_focus_kept(runtime, browser, failures: list[str]):
+    """RC6's full run, the machine loaded: a part's line with the keyboard's focus, the mouse
+    away, moved 351 px up as a part joined above it. The page drawn anew kept the line where it
+    was, but drawn anew it was another element and the focus fell to the page's body; the next
+    drawing (the same event's second, or the next event's) kept the line in the middle of the
+    page where it was instead, so what changed between the two moved the line with the focus.
+    What has the keyboard's focus on a team's page has it again once the page is drawn anew (a
+    part's line, a button of its timeline, a link in So far), and the page is not scrolled to it;
+    each drawing after keeps it where it is. Its ring is shown as it was: for the keyboard, not
+    after a click. (A box the owner types in keeps its focus as it did:
+    round_team_page_keeps_what_you_type.)"""
+    import teams_scene
+
+    router = runtime.store.get("router_id")
+    found = await teams_scene.refund_team(runtime)
+    # (A page longer than its window, its part's line can be read near its top.)
+    context = await browser.new_context(viewport={"width": 1440, "height": 600})
+    await context.clock.install()
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#timeline #tp-brief")).to_be_visible(timeout=15000)
+    scroller = page.locator("#scroller")
+    parts = page.locator("#timeline .tp-part")
+    head = page.locator(f'#timeline .tp-part[data-part="{found["mail_task"]}"] .tp-head')
+    timeline = page.locator(f'#timeline .tp-detail[data-part="{found["mail_task"]}"]')
+    chat = timeline.get_by_role("button", name="Open its chat")
+    doc = page.locator("#panel .tp-sofar-panel a", has_text="docs/refunds/api.md")
+    seen: dict[str, object] = {}
+    joined: list[str] = []
+
+    async def joins(title: str):
+        rows = await parts.count()
+        teams_scene.owner_request(runtime, f"Also: {title}.")
+        session, _task = await teams_scene.spawned(runtime, title, part_of=found["api_task"])
+        joined.append(session)
+        runtime.states[router].turn_request = ""
+        await settle(runtime)
+        await expect(parts).to_have_count(rows + 1, timeout=10000)
+
+    async def reports(words: str):
+        await call_tool(runtime, "report", found["mail"], status="progress", summary=words)
+        await settle(runtime)
+        await expect(timeline.locator("li", has_text=words)).to_have_count(1, timeout=10000)
+
+    async def drawn_again():
+        """The page reads its state again: drawn anew (its plan another element)."""
+        await page.evaluate("() => { window.plan = document.querySelector('#timeline .tp-plan'); }")
+        runtime.publish_state()
+        await page.wait_for_function(
+            "() => document.querySelector('#timeline .tp-plan') !== window.plan", timeout=10000
+        )
+
+    async def kept(name: str, node, change, eyes=None):
+        """`node` has the focus, the mouse away: after `change`, how far it (or the line where
+        the eyes are, `eyes`) moved, and whether it has the focus still."""
+        read = eyes or node
+        before = await read.evaluate(LINE_TOP)
+        await change()
+        await page.wait_for_timeout(300)
+        moved = await read.evaluate(LINE_TOP) - before
+        seen[name] = (0 if abs(moved) <= 1 else moved, await node.evaluate(HAS_FOCUS))
+
+    async def near_top(node, gap: int = 24):
+        top = await node.evaluate(LINE_TOP) - await scroller.evaluate(LINE_TOP)
+        await scroller.evaluate(f"(node) => {{ node.scrollTop += {top - gap}; }}")
+
+    async def opens():
+        await page.keyboard.press("Enter")
+        await expect(chat).to_be_visible(timeout=10000)
+
+    # The keyboard opens the mail part's timeline: its line keeps the focus.
+    await head.focus()
+    await kept("Enter opens its timeline", head, opens)
+    seen["Enter: its ring"] = await head.evaluate(RING)
+    # Its line near the top of the page, its timeline under it to the middle of the page, the
+    # mouse away: two drawings in a row, a part joining above it, then its own part reporting
+    # (a line between it and the middle of the page).
+    await near_top(head)
+    await page.mouse.move(5, 5)
+    await head.focus()
+    await kept("a part joins above", head, lambda: joins("退款审计日志：谁在何时退了多少"))  # noqa: RUF001
+    middle = await page.evaluate(MIDDLE_LINE)
+    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    under = await timeline.locator("li").nth(1).evaluate(LINE_TOP)
+    assert await eyes.last.evaluate(LINE_TOP) >= under, f"the middle of the page: {middle}"
+    await kept("then its part reports, a line under it", head,
+               lambda: reports("发送队列接好了，正在补重试。"))  # noqa: RUF001  # fmt: skip
+    await kept("then the page reads its state again", head, drawn_again)
+    # A button of its timeline; a link in So far.
+    await chat.focus()
+    await kept("its timeline's button: its part reports", chat,
+               lambda: reports("重试三次后转人工，补了测试。"))  # noqa: RUF001  # fmt: skip
+    worker = runtime.states.handle(found["mail"])
+
+    async def step():
+        render = {"command": "npm test -- mail", "description": "Run the mail tests"}
+        worker.emit("tool.execution_start", tool_call_id="mail-1", tool_name="bash",
+                    arguments=render)  # fmt: skip
+        await expect(timeline).to_contain_text("Run the mail tests", timeout=5000)
+
+    await kept("its timeline's button: its part takes a step", chat, step)
+    await doc.focus()
+    await kept("a link in So far: the page reads its state again", doc, drawn_again)
+    # Its line has the focus out of sight: the page drawn anew is not scrolled to it, what the
+    # eyes are on stays where it is.
+    await head.focus()
+    await scroller.evaluate("(node) => { node.scrollTop = 0; }")
+    middle = await page.evaluate(MIDDLE_LINE)
+    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    title = "退款报表：按天汇总"  # noqa: RUF001
+    await kept("out of sight: a part joins above", head, lambda: joins(title), eyes.last)
+    # Folded by the keyboard, a click opens its timeline again (its focus the click's): its focus
+    # kept, no ring.
+    await head.focus()
+    await page.keyboard.press("Enter")
+    await expect(chat).to_have_count(0, timeout=10000)
+    await page.evaluate("() => document.activeElement?.blur()")
+    await head.scroll_into_view_if_needed()
+
+    async def clicked():
+        await head.click()
+        await expect(chat).to_be_visible(timeout=10000)
+
+    await kept("a click opens its timeline", head, clicked)
+    seen["a click: its ring"] = await head.evaluate(RING)
+    rings = {"Enter: its ring": "shown", "a click: its ring": "none"}
+    want = dict.fromkeys(seen, (0, "kept")) | rings
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    for worker_id in (found["api"], found["ui"], found["mail"], found["e2e"], *joined):
+        for task in runtime.tasks.for_session(worker_id):
+            if task["status"] not in {"done", "cancelled"}:
+                runtime.tasks.move(task["id"], "cancelled")
+        await runtime.workers.close(worker_id)
+    runtime.publish_state()
+    log("Team page: what has the keyboard's focus has it again as the page is drawn anew")
+
+
+async def team_brief(runtime, browser, failures: list[str]):
+    """A referral team (its rules ask the owner) and its page, with the brief's answer box."""
+    import teams_scene
+
+    found = await teams_scene.referral_team(runtime)
+    context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await (await team_row(page, found["team"])).click()
+    await expect(page.locator("#tp-brief input.own")).to_be_visible(timeout=15000)
+    return found, context, page
+
+
+def told_part(runtime, session: str, words: str) -> int:
+    """How many times a part's worker was told these words by the owner."""
+    return sum(words in m["text"] for m in runtime.store.messages(session) if m["kind"] == "owner")
+
+
+async def round_team_answer_reply_lost(runtime, browser, failures: list[str]):
+    """QA HC9-1 (RC5), (a): an answer the server took said "Not sent" above the Tell-the-team box
+    when its reply was lost after the page drew the brief anew, and Put back then Enter told the
+    part the same words again. One whose reply never came is Not confirmed (it may have been
+    sent), with Put back a copy, as the composer says it: never Not sent, never left in its box
+    for a silent second send. Request changes the same."""
+    found, context, page = await team_brief(runtime, browser, failures)
+    answer = "#tp-brief input.own"
+    box = page.locator("#tp-brief .tp-answer")
+    items = page.locator("#composer-items .composer-item")
+    unconfirmed = page.locator("#composer-items .composer-item.unconfirmed")
+
+    async def taken_then_lost(route):
+        await route.fetch()  # (The server takes it.)
+        await expect(box).to_have_count(0, timeout=10000)
+        await route.abort()
+
+    await page.route("**/api/questions/*/answer", taken_then_lost)
+    await page.locator(answer).fill("Twenty dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(items).to_have_count(1, timeout=10000)
+    await expect(page.locator("#composer-items .composer-item.refused")).to_have_count(0)
+    await expect(unconfirmed.locator(".said")).to_have_text(
+        "Not confirmed \u2014 it may have been sent"
+    )
+    await expect(unconfirmed.locator(".words")).to_have_text("Twenty dollars.")
+    await expect(unconfirmed.locator('[data-act="put"]')).to_have_text("Put back a copy")
+    assert told_part(runtime, found["rules"], "Twenty dollars.") == 1, "the part got it once"
+    await page.unroute("**/api/questions/*/answer", taken_then_lost)
+    # Request changes: taken, its reply lost once the review drawer closed.
+    session = runtime.states.handle(found["mails"])
+    for _ in range(4):
+        said = await call_tool(runtime, "report", found["mails"], status="done",
+                               summary="The referral invite email.")  # fmt: skip
+        await settle(runtime)
+        if not said.text_result_for_llm.startswith("Error: Not reported yet"):
+            break
+        session.emit("session.idle")
+        await settle(runtime)
+    mails_row = page.locator(f'#timeline .tp-part[data-part="{found["mails_task"]}"]')
+    await mails_row.locator(".act button", has_text="Review").click(timeout=10000)
+    await page.locator("#timeline .tp-review button", has_text="Request changes").click()
+    changes = page.locator("#timeline .tp-review textarea")
+    await changes.fill("Use the brand's blue.")
+
+    async def changes_lost(route):
+        await route.fetch()
+        await expect(changes).to_have_count(0, timeout=10000)
+        await route.abort()
+
+    await page.route("**/api/tasks/*/request-changes", changes_lost)
+    await page.locator("#timeline .tp-review button", has_text="Send to").click()
+    await expect(items).to_have_count(2, timeout=10000)
+    await expect(page.locator("#composer-items .composer-item.refused")).to_have_count(0)
+    await expect(unconfirmed.nth(1).locator(".words")).to_have_text("Use the brand's blue.")
+    assert told_part(runtime, found["mails"], "Use the brand's blue.") == 1, "it was asked once"
+    await page.unroute("**/api/tasks/*/request-changes", changes_lost)
+    await page.mouse.move(0, 0)
+    await page.evaluate(
+        "() => document.querySelectorAll('.toast').forEach((toast) => toast.remove())"
+    )
+    await (
+        page.locator("#composer-items")
+        .locator("xpath=..")
+        .screenshot(path=SHOTS / "team-not-confirmed-1440-light.png")
+    )
+    await context.close()
+    log(
+        "Team page: an answer the server took whose reply was lost is Not confirmed, never Not sent"
+    )
+
+
+async def round_team_answer_state_read_fails(runtime, browser, failures: list[str]):
+    """QA HC9-1 (RC5), (b): an answer the server took and answered said "Not sent — … answered or
+    closed before you sent this" when the page's next state read failed once. It is sent once the
+    server takes it: nothing set aside, no error, the part told once."""
+    found, context, page = await team_brief(runtime, browser, failures)
+    answer = "#tp-brief input.own"
+    posted, failed = [], []
+
+    async def answered(route):
+        response = await route.fetch()
+        posted.append(route.request.url)
+        await route.fulfill(response=response)
+
+    async def state_fails_once(route):
+        if posted and not failed and route.request.method == "GET":
+            failed.append(route.request.url)
+            await route.fulfill(status=503, content_type="application/json",
+                                body=json.dumps({"detail": "Busy, try again."}))  # fmt: skip
+            return
+        await route.continue_()
+
+    state_read = re.compile(r"/api/state(\?|$)")
+    await page.route("**/api/questions/*/answer", answered)
+    await page.route(state_read, state_fails_once)
+    await page.locator(answer).fill("Twenty dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(page.locator(".toast", has_text="Sent to")).to_be_visible(timeout=10000)
+    for _ in range(50):
+        if failed:
+            break
+        await page.wait_for_timeout(100)
+    assert failed, "the state read after it failed"
+    await page.wait_for_timeout(1000)
+    await expect(page.locator("#composer-items .composer-item")).to_have_count(0)
+    await expect(page.locator(".toast.error")).to_have_count(0)
+    await expect(page.locator("#tp-brief .tp-answer .error")).to_have_count(0)
+    assert told_part(runtime, found["rules"], "Twenty dollars.") == 1, "the part got it once"
+    await page.unroute(state_read, state_fails_once)
+    await page.unroute("**/api/questions/*/answer", answered)
+    await context.close()
+    log("Team page: an answer taken while the page's state read failed is sent, nothing set aside")
+
+
+async def round_team_answer_settled_elsewhere(runtime, browser, failures: list[str]):
+    """QA HC9-1's lines, the owner on another team's page by the time the answer's reply was lost
+    (Not confirmed) or refused (Not sent): each is kept with its own team, where its part is, not
+    on the page shown then."""
+    import teams_scene
+
+    other = await teams_scene.referral_team(runtime)
+    found, context, page = await team_brief(runtime, browser, failures)
+    answer = "#tp-brief input.own"
+    items = page.locator("#composer-items .composer-item")
+
+    async def open_team(team: str):
+        await page.locator("#back-home").click()
+        await (await team_row(page, team)).click()
+        await expect(page.locator("#timeline .tp-part")).to_have_count(3, timeout=15000)
+
+    async def lost_elsewhere(route):
+        await route.fetch()  # (The server takes it.)
+        await open_team(other["team"])
+        await route.abort()
+
+    await page.route("**/api/questions/*/answer", lost_elsewhere)
+    await page.locator(answer).fill("Thirty dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(page.locator(".toast", has_text="Not confirmed")).to_be_visible(timeout=15000)
+    await expect(items).to_have_count(0)
+    await page.unroute("**/api/questions/*/answer", lost_elsewhere)
+
+    async def refused_elsewhere(route):
+        await open_team(found["team"])
+        await route.fulfill(status=409, content_type="application/json",
+                            body=json.dumps({"detail": "Answered already."}))  # fmt: skip
+
+    await page.route("**/api/questions/*/answer", refused_elsewhere)
+    await page.locator(answer).fill("Ten dollars.")
+    await page.locator(answer).press("Enter")
+    await expect(page.locator(".toast", has_text="Not sent")).to_be_visible(timeout=15000)
+    await expect(items).to_have_count(1)
+    await expect(items.locator(".words")).to_have_text("Thirty dollars.")
+    await expect(items.locator(".said")).to_have_text("Not confirmed \u2014 it may have been sent")
+    await page.unroute("**/api/questions/*/answer", refused_elsewhere)
+    await open_team(other["team"])
+    await expect(items).to_have_count(1, timeout=10000)
+    await expect(items.locator(".words")).to_have_text("Ten dollars.")
+    await expect(items.locator(".said")).to_have_text("Not sent \u2014 Answered already.")
+    assert told_part(runtime, found["rules"], "Thirty dollars.") == 1, "the part got it once"
+    assert told_part(runtime, other["rules"], "Ten dollars.") == 0, "refused: never sent"
+    await context.close()
+    log("Team page: an answer's Not confirmed or Not sent stays with its own team, wherever you go")
 
 
 if __name__ == "__main__":

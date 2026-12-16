@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import agents, caches, catalog, machine
 from .backend import COPILOT_AGENT, ProcessesUnreadError, running_detached, stop_background
+from .blocked import blocked_line, filtered_call
 from .envelope import clean_title, owner_text, sendable, sender, short, wrap
 from .events import PLUMBING_TOOLS, describe_tool
 from .limits import heuristic_parts, heuristic_view
@@ -140,16 +141,26 @@ def own_event(event: dict) -> bool:
 
 
 # (kind, text, when): kind is owner, assistant (an answer), narration (said on the way to more
-# steps) or tool (a step); when is the event's ISO time.
+# steps), tool (a step) or notice (a reply its model's provider blocked); when is the event's
+# ISO time.
 Entry = tuple[str, str, str]
 
 
 def terminal_timeline(events: list[dict], ours: Collection[str] = ()) -> list[Entry]:
     """What a session said and did, from its log: its messages and steps, not its sub-agents'.
+    A reply Copilot's content filter blocked (its call's usage record) is said in its line, as
+    in a chat of Chief of Staff's, never as Copilot's stand-in reply for it (blocked.py).
 
     `ours`: Chief of Staff's own tools. Only its sessions have them, so calls to them are from
     turns it ran (and shows as reports and cards), never from a terminal.
     """
+    blocked = {}
+    for event in filter(own_event, events):
+        record = event.get("type") == "session.usage_record"
+        usage = (event.get("data") or {}).get("usage") if record else None
+        if (found := filtered_call(usage)) and found["call"] and not found["helper"]:
+            name = found["name"] or found["model"] or "The model"
+            blocked[found["call"]] = blocked_line(name, found["why"], found["ref"])
     shown = []
     for event in filter(own_event, events):
         data = event.get("data") or {}
@@ -157,6 +168,10 @@ def terminal_timeline(events: list[dict], ours: Collection[str] = ()) -> list[En
         at = str(event.get("timestamp") or "")
         if event.get("type") == "user.message" and (text := owner_text(content)):
             shown.append(("owner", text, at))
+        elif event.get("type") == "assistant.message" and (
+            line := blocked.pop(str(data.get("apiCallId") or ""), "")
+        ):
+            shown.append(("notice", line, at))
         elif event.get("type") == "assistant.message" and content:
             shown.append(("narration" if data.get("toolRequests") else "assistant", content, at))
         elif event.get("type") == "tool.execution_start":

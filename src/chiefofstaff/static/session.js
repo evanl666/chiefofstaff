@@ -1,24 +1,26 @@
 // The main pane: Home or one session, with its header, model settings and timeline.
 
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
-import { $, api, blobLive, blobUrl, el, freshButton, toast, whenNearScreen } from "./dom.js";
+import { $, api, blobLive, blobUrl, el, freshButton, keepChoice, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
 import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
 import { focusDraft, focusTask, renderHome, renderHomeHeader, showHomeTab, welcomeCard, workerStates } from "./inbox.js";
-import { closeMentions, setRecipient } from "./mention.js";
+import { closeMentions, showChip as showPick } from "./mention.js";
 import { agentMark, agentName, agentPopover, agentsOn, closeAgentPopover, waitsForCopilot, fixLine, markOf, modelLabel, modelOptions, ready, severalAgents, statuses, statusOf } from "./agentpick.js";
 import { setupAction, setupKind } from "./agentsetup.js";
 import { openSettings } from "./settings.js";
-import { showLength } from "./composer.js";
+import { imagesOf, missingOf, readingOf, setImages, showImagesOf, showLength } from "./composer.js";
 import { duck } from "./mascot.js";
-import { offlineCandidate, openShare, sharedEntry } from "./share.js";
+import { offlineCandidate, openShare, sharedEntry, showCard } from "./share.js";
 import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
 import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
-import { leaveTeamPage } from "./teampage.js";
+import { leaveTeamPage, teamComposer } from "./teampage.js";
+import { bare, boxOf, editBox, imagesOfSend, lookUp, renderItems, reread, retryUnsaved, seen, showItemsWith, unsaved } from "./box.js";
 import { WATCH_TEMPLATES } from "./watchtemplates.js";
+import { lookAgain } from "./viewing.js";
 // A chat loads a page of its messages at a time: its latest, then earlier ones when asked.
 export const PAGE = 400;
 // The chat shown: its first message loaded, and how many come before it (null: not known).
@@ -45,9 +47,10 @@ function sessionMenu(session, items = []) {
 }
 const menuButton = (text, onclick, className = "") => el("button", { type: "button", class: className, text, onclick });
 export function renderHeader() {
-  // A shared card to start a task from goes with a message on Home only.
-  const withCard = $("#composer-with");
-  if (withCard) withCard.hidden = state.selected !== HOME;
+  // A shared card to start a task from goes with a message on Home only; Home's chip says a
+  // worker closed since (each state read).
+  showCard();
+  showPick();
   if (state.selected === HOME) {
     backHome(false);
     $("#worker-tabs").hidden = true;
@@ -78,12 +81,14 @@ export function renderHeader() {
   } else {
     // Its state and branch; the folders it works in are in the tooltip and its ⋯ menu.
     const repos = session.checkouts?.length || 0;
-    // Where it stands, in the words of its sidebar dot and of Home.
+    // Where it stands, in the words of its sidebar dot and of Home: at work with no task open,
+    // "Working · between tasks" (its agent after it), never "Nothing open".
     const found = workerStates().get(session.id);
     const where = (found?.dot || "idle").split(" ")[0];
     // Its turn over while a command it left running goes on: said, not "Running" alone.
     const background = session.background && session.status !== "working" ? "waiting for background process" : "";
-    meta = [SHORT_STATE[where] || STATUS_TEXT[session.status], found?.sub || background, session.status === "queued" || session.status === "resuming" || session.activity === RECONNECTING ? session.activity : "", session.branch, repos > 1 ? `${repos} repos` : ""];
+    const stands = found?.between ? `Working · ${found.sub}` : SHORT_STATE[where] || STATUS_TEXT[session.status];
+    meta = [stands, found?.between ? "" : found?.sub || background, session.status === "queued" || session.status === "resuming" || session.activity === RECONNECTING ? session.activity : "", session.branch, repos > 1 ? `${repos} repos` : ""];
     if (session.elsewhere) {
       // What it does in the terminal, read from its log; Chief of Staff does not drive it now.
       const terminal = session.terminal || {};
@@ -395,6 +400,7 @@ export function setComposer({ placeholder = "", locked = "", attach = true } = {
   $("#composer-note").textContent = locked;
   input.disabled = Boolean(locked);
   input.placeholder = placeholder;
+  renderItems();  // (Put back: only while the box can take it.)
 }
 // The agent's name in the meta line of a worker on another coding agent: where it works
 // differently from a Copilot worker, its tooltip (and description) says how, a line each.
@@ -536,6 +542,12 @@ export function setLayout(home) {
   $("#timeline").hidden = false;
   if (home) showHomeTab(state.homeTab);
 }
+// The chat shown, for a reload: never in the way of showing it. This browser's storage full or
+// off (a few boxes of 200,000 characters fill it), the page threw here and neither the chat nor
+// its box showed; what the owner then typed went into no box. A reload shows the chat last kept.
+export function keepSelected(sessionId) {
+  keepChoice("cos.selected", sessionId);
+}
 // `task`: the conversation opens at that task's latest report (or what it was given), not at
 // its end: the worker may have gone on to other work since. `instead`: see noteView.
 export async function select(sessionId, { task = "", instead = "" } = {}) {
@@ -554,8 +566,8 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   // The Router's chat and the inbox of earlier versions are Home.
   if (sessionId === "inbox" || sessionId === routerId()) sessionId = HOME;
   closeMentions();
-  // A worker chosen with @ is for messages sent from Home.
-  if (sessionId !== HOME) setRecipient(null);
+  closeAgentPopover();
+  // (A worker chosen with @ stays with Home's words, in Home's box: shown there only.)
   if (sessionId !== HOME && !byId(sessionId)) {
     // One of the owner's other Copilot sessions: its view (with the setting off, as the
     // sidebar's list has it).
@@ -573,10 +585,12 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
     }
   }
   state.selected = sessionId;
-  localStorage.setItem("cos.selected", sessionId);
+  keepSelected(sessionId);
   noteView(instead);
-  showDraft(sessionId);
+  // The view left first (a team page clears its To line there), then this one's box: drawn the
+  // other way round, a team page wiped Home's chip and its pick stayed, unseen (live 0.1.68 RC).
   setLayout(sessionId === HOME);
+  showDraft(sessionId);
   renderSidebar();
   renderHeader();
   renderHome();
@@ -607,6 +621,7 @@ export async function select(sessionId, { task = "", instead = "" } = {}) {
   if (state.selected !== sessionId) return;
   if (task) await showTaskInTimeline(task);
   followAnchor();
+  lookAgain();
   if (viewed && byId(viewed)?.unread) markRead(viewed);
   if (!$("#composer").hidden) $("#composer-input").focus();
 }
@@ -617,6 +632,7 @@ async function fillChat(viewed, messages, loading) {
   timeline.replaceChildren();
   state.lastId = 0;
   Object.assign(earlier, { session: viewed, first: messages[0] || null, more: false, count: null, busy: false });
+  messages.forEach(seen);
   appendMessages(messages);
   appendMessages(loading.held.filter((message) => !message.amended));
   // What changed meanwhile in messages it shows (where one stands): as they are now. Applied only
@@ -748,124 +764,101 @@ function prependMessages(messages) {
   updateDraftRecords();
   updateWorkerTabs();
 }
-// What you typed and did not send, per chat: back after a reload, or after signing in again.
-const DRAFT = "cos.draft.";
-let drafted = null;  // The chat whose text the composer holds.
-// This origin's storage written, or not when it is full (a few long pastes): what it keeps is
-// for after a reload, and neither the words in the box nor their send ever wait on it. Full, it is
-// said once a page (QA 0.1.72 RC1, HX-2: a long draft was dropped, and nothing said so).
-let fullSaid = false;
-function stored(key, text) {
-  try {
-    localStorage.setItem(key, text);
-    return true;
-  } catch {
-    if (!fullSaid) {
-      fullSaid = true;
-      toast("This browser's storage is full: what you write here isn't kept if you reload.", "attention");
-    }
-    return false;
-  }
+// What you typed and did not send, per chat, with whom it is for (box.js): back on another view,
+// after a reload, or after signing in again. Written as the owner edits it, never otherwise.
+let drafted = null;  // The chat whose box the composer shows.
+let composing = false;  // An input method (Chinese, Japanese) is putting a word together.
+export const draftedChat = () => drafted;
+// The chat the page shows a box for (none while a view without one is shown: the record).
+const boxShown = () => (drafted && (state.selected === drafted || (drafted === HOME && state.selected === HOME)) ? drafted : "");
+// Nothing in the box the composer shows for `chat`: no words, no one it is for, no images (here,
+// being read, or said not kept), no edit not kept yet. What Put back may fill (REVIEW-2 B4).
+export function emptyBox(chat) {
+  return bare(boxOf(chat)) && !imagesOf(chat).length && !readingOf(chat) && !missingOf(chat) && !unsaved(chat);
 }
-function keepDraft() {
-  if (drafted === null) return;
-  const text = $("#composer-input").value;
-  // Not kept: not an older draft either, to come back instead of these words.
-  if (!text.trim() || !stored(DRAFT + drafted, text)) localStorage.removeItem(DRAFT + drafted);
+// The box can take what is put back: shown, not locked (its worker open in a terminal, say).
+function boxTakes() {
+  const form = $("#composer");
+  return !form.hidden && !form.classList.contains("locked") && !$("#composer-input").disabled;
+}
+// A message not sent (or not confirmed), put back in its empty box as it was, and its images,
+// if this page has them (not, it says how many were not kept). A box kept aside when its team
+// grew (box.js moveChat) comes back as it was, its To line too.
+function putBack(chat, record) {
+  if (!emptyBox(chat)) return false;
+  const team = record.kind === "team";
+  editBox(chat, {
+    words: record.words || "",
+    to: chat === HOME ? record.to || null : null,
+    agent: chat === HOME ? record.agent || null : null,
+    agents: chat === HOME ? record.agents || [] : [],
+    card: chat === HOME ? record.card || null : null,
+    team_to: record.kind === "kept" ? (record.team_to ?? null) : team ? (record.team_sent || []).map((part) => part.id) : null,
+    images: record.images || 0,
+  });
+  setImages(chat, imagesOfSend(record.id));
+  renderBox(chat);
+  $("#composer-input").focus();
+  return true;
+}
+// The box of the chat shown, as it is: its words, Home's chip and card line, a team page's To
+// line, its images and the messages above it that were not sent.
+export function renderBox(chat = drafted) {
+  if (!chat || chat !== drafted) return;
+  setDraft(boxOf(chat).words);
+  showImagesOf(chat);
+  showPick();
+  showCard();
+  if (chat !== HOME && !String(chat).startsWith(TEAM)) {
+    $("#composer-to").replaceChildren();
+    $("#composer-to").hidden = true;
+  }
+  teamComposer();
+  renderItems();
+}
+// Shown again, or the tab looked at again: as kept now (another tab may have written it), unless
+// an input method is putting a word together, or the browser could not keep this page's edit.
+function readAgain() {
+  if (drafted === null || composing || unsaved(drafted)) return;
+  const before = JSON.stringify(boxOf(drafted));
+  if (JSON.stringify(reread(drafted)) !== before) renderBox(drafted);
+  else renderItems();
 }
 export function showDraft(chat) {
   const input = $("#composer-input");
   if (drafted === null) {
-    // (Typed or sent, words that came back unsent are no longer said to be.)
+    // (Here, not as the module loads: box.js may not have loaded yet, the two importing each
+    // other through state.js.)
+    showItemsWith({ chat: boxShown, empty: emptyBox, putBack, takes: boxTakes });
     input.addEventListener("input", () => {
-      keepDraft();
-      showUnsent(null);
+      if (drafted !== null) editBox(drafted, { words: input.value });
     });
-    // Sent: the composer is emptied first (and the text put back if sending fails).
-    $("#composer").addEventListener("submit", () => {
-      showUnsent(null);
-      setTimeout(keepDraft);
+    input.addEventListener("compositionstart", () => (composing = true));
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      if (drafted !== null) editBox(drafted, { words: input.value });
     });
-    window.addEventListener("pagehide", keepDraft);
-  } else if (drafted === chat) {
-    return;
-  } else {
-    keepDraft();
+    window.addEventListener("focus", readAgain);
+    window.addEventListener("pageshow", readAgain);
+    document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && readAgain());
+  } else if (drafted !== chat) {
+    retryUnsaved(drafted);
   }
   drafted = chat;
-  showUnsent(null);
-  setDraft(localStorage.getItem(DRAFT + chat) || "");
-  recoverUnsent(chat);
+  reread(chat);
+  renderBox(chat);
+  lookUp(chat).then(() => renderItems());
+}
+// A team page's id when it grew: its box goes with it (box.js moveChat).
+export function redraft(from, to) {
+  if (drafted === from) drafted = to;
 }
 function setDraft(text) {
   const input = $("#composer-input");
-  input.value = text;
+  if (input.value !== text) input.value = text;
   input.style.height = "auto";
   if (input.value && input.scrollHeight) input.style.height = `${input.scrollHeight}px`;
   showLength(state.selected === HOME && offlineCandidate(input.value.trim()));
-}
-// Sends on their way from this page, kept through a reload (its answer is lost with the page): by
-// the page's id for each, its chat, its words and whom it was to. One stored is forgotten (and
-// its words kept as a draft as the page went go); one that was not comes back in its chat's box,
-// to be sent again under the same id, so that one that reached Chief of Staff after all is not
-// sent twice. A day later, forgotten.
-const UNSENT = "cos.unsent";
-const UNSENT_KEPT = 86400000;
-function unsentList() {
-  try {
-    const list = JSON.parse(localStorage.getItem(UNSENT) || "[]");
-    return Array.isArray(list) ? list.filter((item) => item?.id && Date.now() - item.at < UNSENT_KEPT) : [];
-  } catch {
-    return [];
-  }
-}
-function keepUnsent(list) {
-  if (list.length) stored(UNSENT, JSON.stringify(list));
-  else localStorage.removeItem(UNSENT);
-}
-export function noteUnsent(record) {
-  keepUnsent([...unsentList().filter((item) => item.id !== record.id), { ...record, at: Date.now() }]);
-}
-export function forgetUnsent(id) {
-  if (id) keepUnsent(unsentList().filter((item) => item.id !== id));
-}
-// The one these words to this chat (and worker) came back from: sent again under its id.
-export const unsentFor = (chat, text, to = "") => unsentList().find((item) => item.chat === chat && item.text === text && (item.to?.id || "") === to) || null;
-let recovering = null;
-async function recoverUnsent(chat) {
-  const looked = (recovering = {});
-  // Home's words go to the Router's chat.
-  const session = chat === HOME ? routerId() : chat;
-  for (const record of unsentList().filter((item) => session && item.chat === session && !sending.has(item.id))) {
-    let found;
-    try {
-      ({ message: found } = await api(`/api/sessions/${session}/sends/${record.id}`));
-    } catch {
-      continue;  // Not known now: looked at again when this chat is shown next.
-    }
-    if (recovering !== looked || drafted !== chat) return;
-    const input = $("#composer-input");
-    const typed = input.value.trim();
-    if (found) {
-      forgetUnsent(record.id);
-      if (typed === record.text) {
-        setDraft("");
-        keepDraft();
-      }
-    } else if (!typed || typed === record.text) {
-      setDraft(record.text);
-      keepDraft();
-      if (record.to && chat === HOME && byId(record.to.id)) setRecipient(byId(record.to.id));
-      showUnsent(record);
-    }
-  }
-}
-// Under the box, quietly, while those words came back unsent.
-function showUnsent(record) {
-  const line = $("#composer-unsent");
-  if (!line) return;
-  line.hidden = !record;
-  line.textContent = record ? `Not sent — press Enter to send it${record.images ? " (its images: add them again)" : ""}` : "";
 }
 // A message of this chat (a line of the map above it): in sight, opened and lit a moment; earlier
 // messages, a page at a time, until it is there.
@@ -1012,10 +1005,11 @@ function card({ label, body, className = "", status, task = "", time, open, shar
   );
   if (body.length > 900 || body.split("\n").length > 14) {
     content.classList.add("folded");
-    const toggle = el("button", { type: "button", class: "more", text: "Show more" });
+    const toggle = el("button", { type: "button", class: "more", text: "Show more", "aria-expanded": "false", "data-fold": "body" });
     toggle.addEventListener("click", () => {
       const folded = content.classList.toggle("folded");
       toggle.textContent = folded ? "Show more" : "Show less";
+      toggle.setAttribute("aria-expanded", String(!folded));
     });
     node.append(toggle);
   }
@@ -1036,7 +1030,7 @@ function eventLine({ mark = "·", kind = "", text, time, view = null, viewText =
   if (content) content.hidden = true;
   else content = el("div", { class: "markdown", html: markdown(body), hidden: true });
   const node = el("div", { class: `event opens ${kind}`.trim() });
-  const toggle = el("button", { type: "button", class: "line", "aria-expanded": "false", onclick: () => {
+  const toggle = el("button", { type: "button", class: "line", "aria-expanded": "false", "data-fold": "line", onclick: () => {
     content.hidden = !content.hidden;
     node.classList.toggle("open", !content.hidden);
     toggle.setAttribute("aria-expanded", String(!content.hidden));
@@ -1154,6 +1148,8 @@ function homeEntry(message) {
       // A card someone shared, opened here from its link (share.js): never the Router's.
       return sharedEntry(message, time);
     case "notice": {
+      if (meta.folded) return el("div", { class: "folded", hidden: true });
+      if (meta.blocked) return blockedLine(message, time, true);
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
       if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
@@ -1418,6 +1414,9 @@ function renderOne(original) {
       return node;
     }
     case "notice": {
+      // Copilot's stand-in for a blocked reply, shown before its call said so: taken back.
+      if (meta.folded) return el("div", { class: "folded", hidden: true });
+      if (meta.blocked) return blockedLine(message, time);
       const open = meta.session_id ? () => select(meta.session_id) : undefined;
       // What Chief of Staff learned or changed on its own: where to see it in Settings.
       // Agent settings in a worker's folder that changed: the owner's to use (theirs, say).
@@ -1449,6 +1448,118 @@ function renderOne(original) {
     default:
       return el("div", { class: "line", text: message.text, title: clock(time) });
   }
+}
+// A reply its model's provider blocked (a content filter, a safety refusal: blocked.py), in one
+// line: Copy ref copies the reference that provider's support asks for. While it stands, the
+// owner decides: Switch model opens this chat's model choice (its ⋯; what was blocked goes again
+// on the model chosen), and Leave it out (asked once, saying what it does) has its agent take
+// that exchange out of its conversation, their message kept here, marked so, the rest given
+// again. Under it, what its Router holds meanwhile, or why its agent could not leave it out.
+// Settled (another model, left out, a turn that answered), or followed by a line of its own
+// below what was written since, it keeps no action; a helper agent's only says it.
+function blockedLine(message, time, home = false) {
+  const said = message.meta.blocked;
+  const session = byId(message.session_id);
+  const open = !said.helper && !said.resolved && !said.superseded && session && !session.closed_at && !session.elsewhere;
+  const button = (text, act, tip = "") => el("button", { type: "button", class: "link", text, title: tip || undefined, onclick: (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    act();
+  } });
+  const copy = said.ref
+    ? button("Copy ref", () => navigator.clipboard.writeText(said.ref).then(() => toast("Reference copied."), (error) => toast(error.message, "error")), said.ref)
+    : null;
+  const text = said.said ? `${message.text} · ${said.said}` : message.text;
+  const tip = `${message.text}\nNothing was taken from that reply. Rephrase your message, switch this chat to another model, or leave your message out of its conversation.`;
+  let line;
+  const leave = open && !said.cant ? button("Leave it out", () => askLeaveOut(line, message, home), "Its agent takes that exchange out of its conversation; your message stays here") : null;
+  if (home) {
+    line = eventLine({ mark: "⊘", kind: open ? "waiting" : "", text, time, view: open ? switchModel : null, viewText: "Switch model", share: el("span", { class: "blocked-actions" }, leave, copy) });
+    line.querySelector(".what").title = tip;
+  } else {
+    line = el("div", { class: "line notice wide blocked", title: `${tip}\n${clock(time)}` }, el("span", { text }), open ? button("Switch model", switchModel) : null, leave, copy);
+  }
+  line.classList.add("blocked-line");
+  const notes = open ? [said.holding, said.cant].filter(Boolean) : [];
+  if (!notes.length) return line;
+  return el("div", { class: `blocked-says${home ? " home" : ""}` }, line, ...notes.map((note) => el("div", { class: "blocked-note", text: note })));
+}
+// Leave it out, asked once on its line in the server's words (what it leaves out, what it sends
+// again: blocked.leave_question): yes, its agent takes the blocked exchange out of its
+// conversation (Runtime.leave_out), and its line says what came of it (left out, or why its
+// agent could not); asked again (another tab), it says so. Cancel puts the line back.
+function askLeaveOut(line, message, home) {
+  const before = [...line.childNodes];
+  const question = message.meta.blocked.ask || leaveOutQuestion(message.meta.blocked.name);
+  const restore = () => {
+    line.classList.remove("asking");
+    line.replaceChildren(...before);
+  };
+  const sure = el("button", { type: "button", class: "link", text: "Leave it out", onclick: async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    sure.disabled = true;
+    try {
+      const done = await leaveOut(message.session_id, message.id);
+      if (!done.left_out || done.already) restore();
+    } catch (error) {
+      toast(error.message, "error");
+      restore();
+    }
+  } });
+  const cancel = el("button", { type: "button", class: "link", text: "Cancel", onclick: (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    restore();
+  } });
+  line.classList.add("asking");
+  if (home) line.replaceChildren(before[0], el("span", { class: "what", text: question, title: question }), sure, cancel);
+  else line.replaceChildren(el("span", { text: question }), sure, cancel);
+  sure.focus();
+}
+// What Leave it out asks, once, before it acts, where the server has not said (a line from before).
+function leaveOutQuestion(name) {
+  return `Leave your message out of ${name || "its model"}'s conversation? It stays here, marked left out.`;
+}
+// Leave it out, said: done, why its agent could not, or (asked again) what became of it.
+async function leaveOut(sessionId, line) {
+  const done = await api(`/api/sessions/${sessionId}/leave-out`, { method: "POST", body: { line } });
+  if (done.already) toast(done.said);
+  else if (done.left_out) toast("Left out of its conversation.");
+  else toast(done.why, "error");
+  return done;
+}
+// The chat's ⋯ menu (Home's: the Router's), open on its model.
+function switchModel() {
+  if ($("#session-more").hidden) $("#session-more-button").click();
+  const model = $("#session-model");
+  if (!model.closest("[hidden]")) model.focus();
+}
+// A worker's model choice, from elsewhere (its row under Needs you): its chat, then its ⋯ menu.
+export async function switchModelOf(sessionId) {
+  if (viewedId() !== sessionId) await select(sessionId);
+  switchModel();
+}
+// Leave it out from elsewhere (a worker's row under Needs you), asked once in `holder` there:
+// `blocked` its line's id, what it asks, its model's name.
+export function leaveOutFrom(holder, sessionId, blocked, restore) {
+  const question = blocked.ask || leaveOutQuestion(blocked.name);
+  const sure = el("button", { type: "button", text: "Leave it out", onclick: async (event) => {
+    event.stopPropagation();
+    sure.disabled = true;
+    try {
+      await leaveOut(sessionId, blocked.line);
+    } catch (error) {
+      toast(error.message, "error");
+    }
+    restore();
+  } });
+  const cancel = el("button", { type: "button", class: "text", text: "Cancel", onclick: (event) => {
+    event.stopPropagation();
+    restore();
+  } });
+  holder.replaceChildren(el("span", { class: "leave-ask", text: question }), cancel, sure);
+  sure.focus();
 }
 // A worker the owner named an agent for that could not start on it: why, and what they can do
 // (nothing starts elsewhere unasked). Held for a sign-in or an install, it says the message is
@@ -1655,7 +1766,7 @@ function ownerText(node, text) {
   ownerTexts += 1;
   box.id = `owner-text-${ownerTexts}`;
   box.classList.add("folded");
-  const toggle = el("button", { type: "button", class: "more", text: "Show all", "aria-expanded": "false", "aria-controls": box.id });
+  const toggle = el("button", { type: "button", class: "more", text: "Show all", "aria-expanded": "false", "aria-controls": box.id, "data-fold": "text" });
   toggle.addEventListener("click", () => {
     const open = toggle.getAttribute("aria-expanded") !== "true";
     box.textContent = open ? text : text.slice(0, cut);
@@ -1699,7 +1810,13 @@ function ownerMessage(text, meta = {}, time = "", delivery = "", messageId = 0) 
     node.dataset.delivery = delivery;
     node.append(el("div", { class: `delivery ${tone || ""}`.trim(), text: said }));
   }
+  if (meta.left_out) node.append(leftOut());
   return node;
+}
+// A message the owner left out of its session's conversation after its reply was blocked
+// (Leave it out): here still, marked so.
+function leftOut() {
+  return el("div", { class: "left-out", text: "Left out of its conversation", title: "You left this out after its model blocked the reply: its agent no longer has it. It stays here for you." });
 }
 // Under a message waiting with its worker for the owner's word on its folder's settings: what
 // changed and the three ways on, each for the settings shown (their digest). Words such as "ok"
@@ -1855,7 +1972,9 @@ export function readOnlyTimeline(entries, cwd) {
   return [...box.children];
 }
 
-// A report completed after it was shown (its worker wrote the answer in its chat).
+// A message drawn again in its chat: a report completed after it was shown (its worker wrote the
+// answer in its chat), the owner's as its delivery moves on (Sent, Received, Handled). What the
+// owner opened of it (Show all, Show more, a line opened in place: its `data-fold`) stays open.
 export function replaceMessage(message) {
   const old = $("#timeline").querySelector(`[data-id="${message.id}"]`);
   const node = old && renderMessage(message);
@@ -1868,6 +1987,8 @@ export function replaceMessage(message) {
     else delete node.dataset.delivery;
     keepPictures(old, node);
   }
+  const opened = new Set([...old.querySelectorAll('[data-fold][aria-expanded="true"]')].map((toggle) => toggle.dataset.fold));
+  for (const toggle of node.querySelectorAll("[data-fold]")) if (opened.has(toggle.dataset.fold) && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   old.replaceWith(node);
   showDeliveries();
 }

@@ -5,10 +5,27 @@
 // its models and effort); two picked, the task runs on each, side by side (Compare).
 import { $, api, el, toast } from "./dom.js";
 import { byId, HOME, sessions, state, workerTitle } from "./state.js";
-import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
+import { agentMark, agentName, agentPopover, closeAgentPopover, copyFix, EFFORT_WORDS, limited, limitText, modelLabel, popoverIn, ready, refreshStatuses, statuses, statusOf, statusText } from "./agentpick.js";
 import { openSetup, setupKind, setupWords } from "./agentsetup.js";
+import { asRead, boxOf, editBox, editsOf, keptPick } from "./box.js";
 
-export const mention = { to: null, agent: null, agents: [], options: [], active: 0, dismissed: -1 };
+// Who Home's words go to is kept with them, in Home's box (box.js): a worker (`to`), or an agent
+// (`agent`), or several to compare (`agents`); read here as the box has them.
+export const mention = {
+  get to() {
+    return boxOf(HOME).to;
+  },
+  get agent() {
+    const chosen = boxOf(HOME).agent;
+    return chosen ? { ...chosen, label: agentName(chosen.name) } : null;
+  },
+  get agents() {
+    return boxOf(HOME).agents;
+  },
+  options: [],
+  active: 0,
+  dismissed: -1,
+};
 // Agents on at once for one task, at most (Compare).
 const MOST_COMPARED = 3;
 
@@ -112,11 +129,16 @@ async function pickUnready(option) {
     return;
   }
   if (!(ready(status) && !status.on)) return;
+  // Picked for the box as it is now: changed before the answer (another pick, other words here;
+  // another pick kept by another tab), the box is the owner's newer one and this picks nothing
+  // in it (REVIEW-2 B5; QA HC1-2: another tab's Mercury became "On Claude").
+  const asked = editsOf(HOME);
+  const pick = keptPick(HOME);
   try {
     const fresh = await api(`/api/agents/${option.agent}/offer`, { method: "POST", body: { allow: true } });
     state.snapshot = { ...state.snapshot, ...fresh };
     toast(`${option.label} is available for workers.`);
-    setAgent(option);
+    if (routerSide() && editsOf(HOME) === asked && keptPick(HOME) === pick && asRead(HOME)) setAgent(option);
   } catch (error) {
     toast(error.message, "error");
   }
@@ -164,6 +186,8 @@ export function onComposerInput() {
 
 function choose(option) {
   const input = $("#composer-input");
+  // (Home's list, for Home's box: never another view's, QA HC1-1.)
+  if (!routerSide()) return closeMentions();
   if (option.dim) {
     closeMentions();
     pickUnready(option);
@@ -174,6 +198,7 @@ function choose(option) {
   if (found) {
     input.value = input.value.slice(0, found.start) + input.value.slice(input.selectionStart).replace(/^\s*/, "");
     input.setSelectionRange(found.start, found.start);
+    editBox(HOME, { words: input.value });  // (What was typed to find it goes from the box too.)
   }
   closeMentions();
   if (option.picks) setAgent(option);
@@ -181,12 +206,10 @@ function choose(option) {
   input.focus();
 }
 
+// The owner picks a worker for Home's words (or lets it go): kept with them.
 export function setRecipient(worker) {
-  mention.to = worker ? { id: worker.id, title: workerTitle(worker) } : null;
-  if (worker) {
-    mention.agent = null;  // A worker runs on its own agent.
-    mention.agents = [];
-  }
+  // A worker runs on its own agent.
+  editBox(HOME, worker ? { to: { id: worker.id, title: workerTitle(worker) }, agent: null, agents: [] } : { to: null });
   showChip();
 }
 
@@ -227,24 +250,48 @@ export function pickTyped(text) {
 // on it. A second one picked: the task runs on each (Compare).
 export function setAgent(option) {
   closeAgentPopover();
+  const { agent, agents } = boxOf(HOME);
+  let change;
   if (!option) {
-    mention.agent = null;
-    mention.agents = [];
-  } else if (mention.agent && mention.agent.name !== option.agent) {
-    mention.agents = [mention.agent.name, option.agent];
-    mention.agent = null;
-  } else if (mention.agents.length) {
-    if (!mention.agents.includes(option.agent) && mention.agents.length < MOST_COMPARED) mention.agents = [...mention.agents, option.agent];
+    change = { agent: null, agents: [] };
+  } else if (agent && agent.name !== option.agent) {
+    change = { agents: [agent.name, option.agent], agent: null };
+  } else if (agents.length) {
+    change = !agents.includes(option.agent) && agents.length < MOST_COMPARED ? { agents: [...agents, option.agent] } : {};
   } else {
-    mention.agent = { name: option.agent, label: option.label, model: "", effort: "" };
+    change = { agent: { name: option.agent, model: "", effort: "" } };
   }
-  if (option) mention.to = null;
+  editBox(HOME, option ? { ...change, to: null } : change);
   showChip();
 }
 
-function showChip() {
+// A worker the owner can still reach from Home: open (one closed since is said, never reopened
+// from here: QA's EXISTING-CLOSED-VISIBLE-IMMEDIATE).
+export const openWorker = (id) => {
+  const worker = byId(id);
+  return Boolean(worker && worker.role === "worker" && !worker.closed_at);
+};
+
+// An agent's limit used up: until when (on its chip).
+const limitOf = (name) => (limited(statusOf(name)) ? limitText(statusOf(name)) : "");
+// Home's chip as drawn last: drawn again only once what it shows changes (Home's header is drawn
+// on every event: an agent popover open on the chip was left on one no longer there, its pick
+// lost: CODE-REVIEW-1 #1).
+let drawn = { key: "", first: null };
+function chipKey() {
+  const { to, agent, agents } = mention;
+  return JSON.stringify([to && [to.id, to.title, openWorker(to.id), byId(to.id)?.chat_task?.id === ""], agents, agent && [agent.name, agent.model, agent.effort, limitOf(agent.name)]]);
+}
+// Home's chip, as Home's box has it (only while Home is shown: another view's To line is its own).
+export function showChip() {
+  if (!routerSide()) return;
   const chip = $("#composer-to");
   chip.hidden = !mention.to && !mention.agent && !mention.agents.length;
+  chip.classList.toggle("closed", Boolean(mention.to && !openWorker(mention.to.id)));
+  const key = chipKey();
+  if (key === drawn.key && drawn.first && chip.firstChild === drawn.first) return;
+  // Changed: an agent popover open on it as it was is about what it showed, and goes with it.
+  if (popoverIn(chip)) closeAgentPopover();
   const clear = (label, onclick) => el("button", { type: "button", class: "clear", "aria-label": label, title: label, text: "×", onclick });
   // Several finished tasks, the latest one the Router gave it: what is written goes as a task of
   // its own (Runtime.chat_task), said here before it is sent (review M1).
@@ -254,6 +301,7 @@ function showChip() {
       ? [
           el("span", { text: "To " }),
           el("strong", { text: mention.to.title, title: mention.to.title }),
+          !openWorker(mention.to.id) ? el("span", { class: "apart closed", text: "· closed", title: "This worker was closed: remove it (×) to send to your chief of staff" }) : "",
           apart ? el("span", { class: "apart", text: "· as a new task", title: "It is about none of its tasks in particular: it becomes a task of its own, named from your message" }) : "",
           clear("Send to your chief of staff instead", () => setRecipient(null)),
         ]
@@ -267,13 +315,13 @@ function showChip() {
           ? [el("span", { text: "On " }), agentChip(), clear("Let Settings choose the agent", () => setAgent(null))]
           : []),
   );
+  drawn = { key, first: chip.firstChild };
 }
 // The chosen agent as a button: its popover changes the agent, its model and its effort.
 function agentChip() {
   const chosen = mention.agent;
   // Its limit used up: until when, on the chip itself.
-  const status = statusOf(chosen.name);
-  const detail = [modelLabel(chosen.name, chosen.model), EFFORT_WORDS[chosen.effort] || chosen.effort, limited(status) ? limitText(status) : ""].filter(Boolean).join(" · ");
+  const detail = [modelLabel(chosen.name, chosen.model), EFFORT_WORDS[chosen.effort] || chosen.effort, limitOf(chosen.name)].filter(Boolean).join(" · ");
   const button = el(
     "button",
     { type: "button", class: "agent-chip", "aria-haspopup": "dialog", title: "Agent, model and effort" },
@@ -282,12 +330,20 @@ function agentChip() {
     detail ? el("span", { class: "detail", text: detail }) : "",
     el("span", { class: "caret", "aria-hidden": "true", text: "▾" }),
   );
-  button.onclick = () =>
-    agentPopover(button, { agent: mention.agent.name, model: mention.agent.model, effort: mention.agent.effort }, (picked) => {
-      mention.agent = { name: picked.agent, label: agentName(picked.agent), model: picked.model, effort: picked.effort };
-      const fresh = agentChip();
-      button.replaceChildren(...fresh.childNodes);
+  button.onclick = () => {
+    // Its picks are the box's while Home shows the box with the agent this popover was opened
+    // on (or last picked): another pick, x, or another tab's box read since, and it picks
+    // nothing. (Not every edit: words typed or an image read meanwhile change no agent.)
+    let shown = mention.agent;
+    agentPopover(button, { agent: shown.name, model: shown.model, effort: shown.effort }, (picked) => {
+      const now = mention.agent;
+      if (!routerSide() || !now || now.name !== shown.name || now.model !== shown.model || now.effort !== shown.effort) return;
+      editBox(HOME, { agent: { name: picked.agent, model: picked.model, effort: picked.effort }, to: null, agents: [] });
+      shown = mention.agent;
+      button.replaceChildren(...agentChip().childNodes);
+      drawn.key = chipKey();
     });
+  };
   return button;
 }
 
@@ -296,7 +352,9 @@ export function onMentionKey(event) {
   // Keys that pick or confirm characters in an input method (Chinese, Japanese) are its own.
   if (event.isComposing || event.keyCode === 229) return false;
   if (!mention.options.length) {
-    if (event.key === "Backspace" && (mention.to || mention.agent || mention.agents.length) && !$("#composer-input").value) {
+    // Backspace in Home's empty box lets go of its pick: only Home's (QA HC1-1: in another
+    // chat's box it let go of Home's, out of sight).
+    if (event.key === "Backspace" && routerSide() && (mention.to || mention.agent || mention.agents.length) && !$("#composer-input").value) {
       if (mention.to) setRecipient(null);
       else setAgent(null);
       return true;

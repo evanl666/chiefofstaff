@@ -199,12 +199,104 @@ def tokens(command: str) -> list[str]:
     quotes respected."""
     # A comment ends at its line: each line is its own command (not swallowed by one).
     lines = drop_heredocs(command.replace("\\\n", " ")).replace("\n", " ;\n; ")
-    lexer = shlex.shlex(lines, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
     try:
-        return list(lexer)
+        return shlex_words(lines)
     except ValueError:  # Unbalanced quotes: a rough split is better than nothing.
         return re.sub(r"(&&|\|\||[;|&()])", r" \1 ", command).split()
+
+
+# What shlex.shlex(…, posix=True, punctuation_chars=True) reads with whitespace_split, as its
+# defaults have it: its whitespace, its punctuation (a run of it one word), its comments ("#" to
+# the line's end), and what a word holds between them.
+SHLEX_SPACES = " \t\r\n"
+SHLEX_PUNCTUATION = "();<>|&"
+SHLEX_PUNCTUATION_RUN = re.compile(r"[();<>|&]+")
+SHLEX_WORD_RUN = re.compile(r"[^ \t\r\n();<>|&#'\"\\]+")
+SHLEX_DOUBLE_QUOTED = re.compile(r'[^"\\]+')
+
+
+def shlex_words(text: str) -> list[str]:
+    """`text`'s words as shlex.shlex(text, posix=True, punctuation_chars=True) reads them with
+    whitespace_split: quotes and backslashes resolved, a comment dropped to its line's end, a run
+    of punctuation one word. The same words, or the same ValueError, in time as the text grows
+    (shlex adds to a word a character at a time, copying it: one of 450,000 characters, read as
+    a worker's command starts, held the app's loop 1.5 s; 0.1.73 RC3 QA, RC3-2)."""
+    words: list[str] = []
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char in SHLEX_SPACES:
+            index += 1
+            continue
+        if char == "#":
+            index = skip_line(text, index)
+            continue
+        if char in SHLEX_PUNCTUATION:
+            run = SHLEX_PUNCTUATION_RUN.match(text, index)
+            end = run.end() if run else index + 1
+            words.append(text[index:end])
+            index = end
+            continue
+        parts: list[str] = []
+        quoted = False
+        while index < size:
+            char = text[index]
+            if char in SHLEX_SPACES or char in SHLEX_PUNCTUATION:
+                break
+            if char == "#":  # (A comment in a word ends it, and its line.)
+                index = skip_line(text, index)
+                break
+            if char == "\\":
+                if index + 1 == size:
+                    raise ValueError("No escaped character")
+                parts.append(text[index + 1])
+                index += 2
+            elif char == "'":
+                quoted = True
+                end = text.find("'", index + 1)
+                if end < 0:
+                    raise ValueError("No closing quotation")
+                parts.append(text[index + 1 : end])
+                index = end + 1
+            elif char == '"':
+                quoted = True
+                index = double_quoted(text, index + 1, parts)
+            else:
+                run = SHLEX_WORD_RUN.match(text, index)
+                end = run.end() if run else index + 1
+                parts.append(text[index:end])
+                index = end
+        word = "".join(parts)
+        if word or quoted:
+            words.append(word)
+    return words
+
+
+def skip_line(text: str, index: int) -> int:
+    """Past the end of the line `index` is on (shlex's readline: its newline too)."""
+    end = text.find("\n", index)
+    return len(text) if end < 0 else end + 1
+
+
+def double_quoted(text: str, index: int, parts: list[str]) -> int:
+    """What a double-quoted part of a word holds, from `index` (past its opening quote) to its
+    closing one, put in `parts`: a backslash keeps what follows but a quote or a backslash as it
+    is, and goes itself before those. Where the word goes on."""
+    size = len(text)
+    while True:
+        if index >= size:
+            raise ValueError("No closing quotation")
+        if run := SHLEX_DOUBLE_QUOTED.match(text, index):
+            parts.append(run.group())
+            index = run.end()
+            continue
+        if text[index] == '"':
+            return index + 1
+        if index + 1 >= size:
+            raise ValueError("No escaped character")
+        escaped = text[index + 1]
+        parts.append(escaped if escaped in '"\\' else "\\" + escaped)
+        index += 2
 
 
 def simple_commands(command: str, depth: int = 0) -> list[list[str]]:
@@ -237,40 +329,46 @@ def shell_script(words: list[str]) -> str | None:
     return None
 
 
-def skip_options(words: list[str]) -> list[str]:
-    while words and words[0].startswith("-"):
-        option = words.pop(0)
+def skip_options(words: list[str], at: int) -> int:
+    """Where a command's words go on past the options from `at` (and an option's value)."""
+    while at < len(words) and words[at].startswith("-"):
+        option = words[at]
+        at += 1
         if option == "--":
             break
-        if option in VALUE_OPTIONS and words:
-            words.pop(0)
-    return words
+        if option in VALUE_OPTIONS and at < len(words):
+            at += 1
+    return at
+
+
+ASSIGNED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 
 
 def program(words: list[str]) -> str:
-    """A simple command from the program it runs on, without the wrappers that run it."""
-    words = list(words)
-    while words:
-        first = words[0].rsplit("/", 1)[-1]
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or first in PREFIXES:
-            words = skip_options(words[1:])
+    """A simple command from the program it runs on, without the wrappers that run it: read
+    from its first word on, once (0.1.73 RC4-2: `env env … true`, each wrapper copying the words
+    after it, took 2.4 s at 200,000 characters)."""
+    at = 0
+    while at < len(words):
+        first = words[at].rsplit("/", 1)[-1]
+        if ASSIGNED.fullmatch(words[at]) or first in PREFIXES:
+            at = skip_options(words, at + 1)
         elif first == "timeout":
-            words = skip_options(words[1:])[1:]
-        elif len(words) > 1 and words[1] in RUNNERS.get(first, ()):
-            words = skip_options(words[2:])
+            at = skip_options(words, at + 1) + 1
+        elif at + 1 < len(words) and words[at + 1] in RUNNERS.get(first, ()):
+            at = skip_options(words, at + 2)
         elif first in LAUNCHERS:
-            words = skip_options(words[1:])
-        elif re.fullmatch(r"python[\d.]*|py", first) and "-m" in words[1:3]:
-            words = words[words.index("-m") + 1 :]
+            at = skip_options(words, at + 1)
+        elif re.fullmatch(r"python[\d.]*|py", first) and "-m" in words[at + 1 : at + 3]:
+            at = words.index("-m", at + 1) + 1
         elif first == "git":
             # git's own options come before its subcommand: git -C dir -c a=b commit.
-            words = ["git", *skip_options(words[1:])]
-            break
+            return " ".join(["git", *words[skip_options(words, at + 1) :]])
         else:
             break
-    if not words:
+    if at >= len(words):
         return ""
-    return " ".join([words[0].rsplit("/", 1)[-1], *words[1:]])
+    return " ".join([words[at].rsplit("/", 1)[-1], *words[at + 1 :]])
 
 
 def piped(command: str, depth: int = 0) -> bool:

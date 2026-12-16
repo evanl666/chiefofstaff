@@ -5,19 +5,21 @@ read_team_thread are teams.py's, as before.
 
 A few passive stamps are written as things happen: `req:<task>` and `reqtasks:<message>` (the
 owner request a task was made for), `with:<task>` (the tasks of its request it was told to work
-with; `withpending:<message>`, the names it gave of ones not made yet, until a task of that
-request so named is made or none of its tasks is open), `from_task`/`to_task` in an exchange's
-message and `xchg:<task>` (the exchanges of a task), `teamseen:<team>` (the owner's look at a
-done team). A team is computed from them on
-every read: the tasks of one request joined by a link the Router made on purpose (works_with by
-name, after, a replacement), on two or more workers. The server returns candidates; the page
-says where each stands from Home's own board (static/team.js), the one lifecycle authority.
+with, or is more of: the Router's part_of, work split off a part; `withpending:<message>`, the
+names it gave of ones not made yet, until a task of that request so named is made or none of its
+tasks is open), `from_task`/`to_task` in an exchange's message and `xchg:<task>` (the exchanges
+of a task), `teamseen:<team>` (the owner's look at a done team). A team is computed from them
+on every read: the tasks of one request joined by a link the Router made on purpose (works_with
+by name, after, a replacement, part_of), on two or more workers. The server returns candidates;
+the page says where each stands from Home's own board (static/team.js), the one lifecycle
+authority.
 
 The team page (team-page-v4): `teamlook:<team>` is when the owner last had a team's page in
 sight (Since you looked, the same on every tab); Tell the team is the owner's one way to speak
 to its parts from it (`tell`): each part as its task stands now, one passive copy for the
 Router, `teamnote:<task>` for a part not started (given with its start) and `teamtells:<team>`
-(what was told, to whom, by the page's key).
+(what was told, to whom, by the page's key). `teamread:<message>` is where a part's worker read
+such a word (its session's newest message then): what it said after is its answer, shown there.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from .peers import same as same_words
 from .tasks import OPEN
 from .team_names import avatars, goal_name, message_title, part_names
 from .teams import BLOCKING_MINUTES, FACES, iso, minutes_between, short_label
+from .watchdog import instruction
 
 if TYPE_CHECKING:
     from .runtime import Runtime
@@ -84,6 +87,13 @@ TELL_HOW = {
 }
 NOTES_KEPT = 10
 TELLS_KEPT = 20
+# What a part's worker said after the owner's word to the team (its answer, shown on the page):
+# at most this many of its words and instructions after it are read, its answer cut to this.
+REPLY_LOOK = 100
+REPLY_CHARS = 1500
+# A part's timeline on the page: its newest reports on its task and the owner's words on it.
+TIMELINE_KEPT = 8
+TIMELINE_CHARS = 600
 # The latest exchanges of each part's task looked at for a team's newest one (Home's row).
 NEWS_TAIL = 8
 
@@ -136,6 +146,8 @@ class TeamsLite:
         # Each part's tasks' name in its team, as read: a worker's short name is its first
         # task's (Teams.label: one name everywhere, bug bash WK5).
         self.names: dict[str, str] = {}
+        # And its team's goal (what list_sessions tells the Router of a part: part_of).
+        self.goals: dict[str, str] = {}
         # What the page was last told of each request's teams (a `state` event when that
         # changed), and the requests to look at again once what changes them now is done (B4:
         # a team made after Home was opened never showed there until a reload).
@@ -209,6 +221,33 @@ class TeamsLite:
             self.store.set(f"with:{task_id}", json.dumps(merged))
         self.dirty.add(request)
         self.soon(request)
+
+    def record_part_of(self, task_id: str, request: str, part: str):
+        """A later task that is more of a part's request (the Router's part_of, work split off a
+        part; owner report, Dec 14 23:03: a worker started later for a team's work never joined
+        it): linked to that part (`with:`), so it joins its team. A part made for no request yet
+        (on an event, in its chat) is filed under this one, so the two are one."""
+        if not request or not part or part == task_id:
+            return
+        if not self.store.get(f"req:{part}"):
+            self.store.set(f"req:{part}", request)
+            made = loads(self.store.get(f"reqtasks:{request}"), [])
+            if part not in made:
+                self.store.set(f"reqtasks:{request}", json.dumps([part, *made]))
+        self.add_with(task_id, request, [part])
+
+    def forget(self, task_id: str):
+        """A task gone again (a split undone): no longer one of its request's."""
+        request = self.store.get(f"req:{task_id}")
+        for key in (f"req:{task_id}", f"with:{task_id}"):
+            self.store.delete(key)
+        if request:
+            made = loads(self.store.get(f"reqtasks:{request}"), [])
+            self.store.set(
+                f"reqtasks:{request}", json.dumps([task for task in made if task != task_id])
+            )
+            self.dirty.add(request)
+            self.soon(request)
 
     def resolve_pending(self, task: dict, request: str):
         """A task made (or renamed) in a request whose earlier task named it before it was made:
@@ -659,11 +698,13 @@ class TeamsLite:
                     for member in team["members"]:
                         for task in member["tasks"]:
                             self.names.pop(task, None)
+                            self.goals.pop(task, None)
             self.requests[request] = entry
             self.total += len(entry.teams)
             for team in entry.teams:
                 for member in team["members"]:
                     self.names.update(dict.fromkeys(member["tasks"], member["name"]))
+                    self.goals.update(dict.fromkeys(member["tasks"], team["goal"]))
             if entry.open or entry.latest >= since:
                 self.recent.add(request)
             else:
@@ -676,6 +717,18 @@ class TeamsLite:
             again, self.dirty = self.dirty, set()
             self.put(self.read(self.made(list(again))))
         return self.names.get(task, "")
+
+    def team_goal(self, task: str) -> str:
+        """The name of the team a task is a part of ("" when it is none), as read now."""
+        self.load()
+        return self.goals.get(task, "") if self.part_name(task) else ""
+
+    def team_line(self, task: str) -> str:
+        """The team a task is a part of, for the Router ("" when it is none): its goal and the
+        part's name."""
+        self.load()
+        name = self.part_name(task)
+        return f"{self.goals[task]} (this part: {name})" if name and task in self.goals else ""
 
     @staticmethod
     def since() -> str:
@@ -941,11 +994,12 @@ class TeamsLite:
         }
 
     def page(self, team_id: str, before: str = "", need: list[str] | tuple = ()) -> dict:
-        """A team with its members' task rows (each result's lead sentence, when it started),
-        the questions held between its parts, what they handed each other (newest first, a
-        page at a time), what was decided for it (the owner's decisions on its parts, and the
-        answers parts gave each other), what the owner told it from here, and the full views
-        of the parts' tasks the page asks for (`need`: those Home does not list)."""
+        """A team with its members' task rows (each result's lead sentence, when it started,
+        its timeline), the questions held between its parts, what they handed each other
+        (newest first, a page at a time), what was decided for it (the owner's decisions on its
+        parts, and the answers parts gave each other), what the owner told it (and what each
+        part answered), and the full views of the parts' tasks the page asks for (`need`: those
+        Home does not list)."""
         team = self.find(team_id)
         waiting = self.waiting([team]).get(team["id"], [])
         tasks = [task for member in team["members"] for task in member["tasks"]]
@@ -975,6 +1029,7 @@ class TeamsLite:
                     "started_at": started.get(row["id"], ""),
                     "lead": lead,
                     "rest": rest[:600],
+                    "timeline": self.timeline(row["id"], row["session_id"]),
                 }
             )
         items = self.history(team)
@@ -1078,6 +1133,30 @@ class TeamsLite:
                 }
             )
         return items
+
+    def timeline(self, task_id: str, session_id: str) -> list[dict]:
+        """A part's timeline, newest first (owner report, Dec 14: its progress reports alone,
+        rare, left an old line as its newest): what its worker reported on its task (progress,
+        a question, its result…) and the owner's words on it (an answer, what they told the
+        team), each with when, the TIMELINE_KEPT newest. What it does now is the page's own
+        (its worker's step, as Home has it)."""
+        found = []
+        for row in self.store.all(
+            "SELECT kind, text, meta, created_at FROM messages WHERE session_id=? "
+            "AND json_extract(meta, '$.task_id')=? AND kind IN ('report', 'owner') "
+            "ORDER BY id DESC LIMIT ?",
+            (session_id, task_id, TIMELINE_KEPT),
+        ):
+            text = self.runtime.peers.shown(row["text"] or "").strip()
+            meta = loads(row["meta"], {})
+            kind = "you" if row["kind"] == "owner" else str(meta.get("status") or "progress")
+            if row["kind"] == "owner" and meta.get("team"):
+                # What they told its team: their words, without the line saying to whom.
+                kind, text = "team", text.split("\n\n", 1)[-1].strip()
+            if not text:
+                continue
+            found.append({"kind": kind, "text": text[:TIMELINE_CHARS], "at": row["created_at"]})
+        return found
 
     def moments(self, team: dict, rows: dict[str, dict]) -> list[dict]:
         """Quiet lines for what moved without words: the request in parts, a result accepted
@@ -1350,10 +1429,12 @@ class TeamsLite:
     def tell_view(self, entry: dict) -> dict:
         """What was told and where each part has it now: its message's delivery (read once its
         conversation shows it), "start" while it waits for its part to start, "dropped" for a
-        part that never started, "failed" for one it could not be sent to."""
+        part that never started, "failed" for one it could not be sent to; and what the part
+        answered (`reply`), once it did."""
         found = []
         for item in entry["to"]:
             state = "failed" if item["how"] == "failed" else ""
+            reply = None
             if not state and item.get("message"):
                 try:
                     message = self.store.message(int(item["message"]))
@@ -1362,6 +1443,8 @@ class TeamsLite:
                 if message:
                     marks = self.runtime.delivery.delivery_for(message["session_id"], [message])
                     state = marks[0] or "sent"
+                    # (Not before its worker read it: what it said meanwhile is not an answer.)
+                    reply = self.reply_to(message) if state in {"received", "processed"} else None
             if not state and item["how"] == "start":
                 task = self.tasks.find(item["task"])
                 waiting = any(
@@ -1369,8 +1452,57 @@ class TeamsLite:
                     for note in loads(self.store.get(f"teamnote:{item['task']}"), [])
                 )
                 state = "start" if waiting and task and task["status"] == "queued" else "dropped"
-            found.append({**item, "delivery": state or "sent"})
+            found.append(
+                {**item, "delivery": state or "sent", **({"reply": reply} if reply else {})}
+            )
         return {**entry, "to": found}
+
+    def reply_to(self, message: dict) -> dict | None:
+        """What a part's worker said back to the owner's word from its team's page (owner
+        report, Dec 14: none came back there). That word is the owner's in its chat, whose
+        answer is read there, so it reaches nothing else: the page shows it. Its first answer
+        after it read it (a report, or what it said with no step to take), else the first thing
+        it said on the way to its steps (`final` false); none after its next instruction
+        (another word, a task, a nudge: an answer to that)."""
+        read = int(self.store.get(f"teamread:{message['id']}") or message["id"])
+        on_the_way = None
+        for row in self.store.all(
+            "SELECT id, kind, text, meta, created_at FROM messages WHERE session_id=? AND id>? "
+            "AND (kind IN ('assistant', 'report') OR json_type(meta, '$.prompt') IS NOT NULL) "
+            "ORDER BY id LIMIT ?",
+            # (What it said before its conversation showed the word, from a model call under
+            # way, is not an answer to it.)
+            (message["session_id"], read, REPLY_LOOK),
+        ):
+            meta = loads(row["meta"], {})
+            if row["kind"] not in {"assistant", "report"}:
+                if instruction({**row, "meta": meta}):
+                    break
+                continue
+            if row["kind"] == "report" or not meta.get("narration"):
+                return self.reply_view(row, final=True)
+            on_the_way = on_the_way or row
+        return self.reply_view(on_the_way, final=False) if on_the_way else None
+
+    def read_in(self, session_id: str, ids: tuple[int, ...] | list[int]):
+        """A worker's conversation shows messages it was sent (`ids`): the owner's word from a
+        team page among them is read from now on (`teamread:<message>`, the session's newest
+        message then). What it says after that is its answer; what came before, from a model
+        call already under way, is not."""
+        told = [
+            row["id"]
+            for row in self.rows("SELECT id, meta FROM messages WHERE id IN ({})", list(ids))
+            if loads(row["meta"], {}).get("team")
+        ]
+        if not told:
+            return
+        upto = self.store.value("SELECT max(id) FROM messages WHERE session_id=?", (session_id,))
+        for message in told:
+            self.store.set(f"teamread:{message}", str(upto))
+
+    def reply_view(self, row: dict, final: bool) -> dict:
+        text = self.runtime.peers.shown(row["text"] or "").strip()
+        return {"text": text[:REPLY_CHARS], "at": row["created_at"], "final": final}
 
     def past(self, before: str = "", limit: int = PAST_PAGE) -> dict:
         """Teams of older requests, newest first, a page at a time by a cursor over the

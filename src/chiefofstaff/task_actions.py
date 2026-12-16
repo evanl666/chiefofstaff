@@ -84,9 +84,26 @@ CHECK_BACK_RETRY_MINUTES = 5
 # Seconds past a limit's reset that a task asked to go on then does (go_on_at).
 GO_ON_MARGIN = 5
 # A report only (TaskActions.informational, E123) is accepted for the owner this long after they
-# opened it, or this long after it finished when they never did.
+# last had it open (never while it is in front of them), or this long after it finished when they
+# never opened it.
 READ_SETTLE_MINUTES = float(os.environ.get("CHIEFOFSTAFF_READ_SETTLE_MINUTES", "10"))
 REPORT_SETTLE_HOURS = 24
+# Results the page may say are open at once (TaskActions.viewing).
+VIEWING_MAX = 200
+
+
+def open_every() -> float:
+    """How often (seconds) a page says which results are open in front of the owner: a few times
+    within READ_SETTLE_MINUTES, at most every 30 s."""
+    return max(1.0, min(30.0, READ_SETTLE_MINUTES * 60 / 4))
+
+
+def settle_quiet() -> float:
+    """Seconds after a start, or a wake from sleep, in which nothing is accepted for the owner:
+    what was open in a page while Chief of Staff was off or asleep is said again first."""
+    return 3 * open_every() + 5
+
+
 # Reads of a followed thread failed in a row before it shows as failing.
 FAILING_READS = 3
 
@@ -107,6 +124,15 @@ def github_address(remote: str, slug: str) -> str:
     if remote.startswith(("https://", "http://")):
         return f"https://github.com/{slug}.git"
     return f"git@github.com:{slug}.git"
+
+
+def repo_entry(value: Any) -> dict:
+    """A task's record of one repository it created (TaskActions.record_repo): {"private"} (its
+    worker's own by GitHub's word, or recorded before claims, 0.1.73's first candidates), and
+    for a claim, "claimed" and "until" (when the create that claims it started, and when its
+    line was seen to end) and "verified" (GitHub's verdict on it: True, False, or not there
+    yet)."""
+    return dict(value) if isinstance(value, dict) else {"private": value}
 
 
 STATUS_WORDS = {
@@ -245,6 +271,46 @@ def just_now(when: str | None) -> bool:
 PR_STANDING = ("state", "draft", "checks", "review", "merge_state", "awaiting", "head")
 # What a PR is to a task (see TaskActions.classify_prs): the roles that make it its own work.
 OWN_ROLES = frozenset({"created", "modified"})
+# How long a refused merge waits for its PR to be read for its card (TaskActions.merge_card):
+# its worker waits for the answer to its command.
+MERGE_CARD_READ = 20.0
+# Why GitHub can't merge a PR now, by how its checks and mergeability read (merge_blocker).
+CHECKS_BLOCK = {"failing": "its checks fail", "pending": "its checks are still running"}
+MERGE_STATES_BLOCK = {
+    "DIRTY": "it has merge conflicts with its base",
+    "BEHIND": "its branch is behind its base",
+    "BLOCKED": "the branch's rules hold it (a review or a check it requires)",
+    "UNSTABLE": "a check it needs isn't passing",
+    "UNKNOWN": "GitHub hasn't worked out yet whether it can merge",
+}
+
+
+def merge_blocker(pr: dict) -> str:
+    """Why GitHub can't merge a PR now, in words; "" when it can (as offer_merge reads it: open,
+    not a draft, no changes requested, its checks passing, none or not run, and clean)."""
+    state, checks, merge_state = pr.get("state"), pr.get("checks"), pr.get("merge_state")
+    if state == "MERGED":
+        return "it is merged already"
+    if state != "OPEN":
+        return "it is closed"
+    if pr.get("draft"):
+        return "it is a draft"
+    if pr.get("review") == "CHANGES_REQUESTED":
+        return "changes were requested on it"
+    never_ran = checks == "not_run" and (
+        merge_state == "UNSTABLE"
+        or (merge_state == "BLOCKED" and pr.get("review") != "REVIEW_REQUIRED")
+    )
+    clean = checks in {"passing", "none", "not_run"} and merge_state in {"CLEAN", "HAS_HOOKS"}
+    if (never_ran or clean) and pr.get("head"):
+        return ""
+    return (
+        CHECKS_BLOCK.get(str(checks))
+        or MERGE_STATES_BLOCK.get(str(merge_state))
+        or "GitHub doesn't say it can merge it"
+    )
+
+
 # What a follow of a PR from before follows were tied to tasks is bound to when it is no one
 # task's (several only name it, see TaskActions.legacy_follower): no task. Bound, so it is not
 # worked out again on every look.
@@ -2695,7 +2761,7 @@ class TaskActions:
                 target = card["target"]
                 if target["label"].lower() != label or target.get("task_id") != task["id"]:
                     continue  # Another task's card: only what that task reads decides it.
-                if not pr.get("own"):
+                if not pr.get("own") and not target.get("asked"):
                     # Offered on a task that only names it (another task made it).
                     self.store.delete(f"mergeoffer:{label}@{target['head']}")
                     closed = self.store.update_draft(
@@ -2794,11 +2860,21 @@ class TaskActions:
         if not run:
             return False
         evidence = json.loads(run["evidence"])
-        if not evidence.get("prs"):
+        task = self.tasks.get(task_id)
+        # Its receipts may have none and still a PR to read: one it opened after its report.
+        if not evidence.get("prs") and not self.unread_prs(task, []):
             return False
         read = now()
-        prs = await self.read_prs(self.tasks.get(task_id), again=True, first=first)
+        prs = await self.read_prs(task, again=True, first=first)
         if not prs:
+            # None could be read (no GitHub sign-in, GitHub not answering): tried all the same,
+            # so the next try waits its turn (refresh_open_prs' pace), not the next pass.
+            there = self.store.value("SELECT evidence FROM runs WHERE id=?", (run["id"],))
+            if there:
+                tried = json.loads(there) | {"prs_at": time.time()}
+                self.store.execute(
+                    "UPDATE runs SET evidence=? WHERE id=?", (json.dumps(tried), run["id"])
+                )
             return False
         task = self.tasks.get(task_id)
         await self.offer_merge(task, prs, since=read)
@@ -2822,9 +2898,9 @@ class TaskActions:
     async def refresh_open_prs(self, pull: str = "", every: float = PR_REFRESH):
         """Every few minutes (and at once for `pull`, "owner/repo#n", when something happened
         on it): the PRs of recent tasks that are not merged yet, and those not read yet (more
-        than a pass reads, see read_prs), however its others stand. Those all closed (not
-        merged) less often, and at once when something happened on one: it may have been
-        reopened."""
+        than a pass reads, see read_prs; one opened after its report), however its others
+        stand. Those all closed (not merged) less often, and at once when something happened
+        on one: it may have been reopened."""
         for task in self.tasks.listed(include_ended_since=hours_ago(PR_HOURS)):
             run = self.store.one(
                 """SELECT evidence FROM runs WHERE task_id=? AND evidence!=''
@@ -2835,7 +2911,10 @@ class TaskActions:
             # What it made, changed or reviewed, or is about (the PR its checks are on): a PR it
             # only mentions (an example, for context) is not followed up.
             prs = [pr for pr in evidence.get("prs") or [] if followed_up(pr)]
-            unread = self.unread_prs(task, evidence["prs"]) if evidence.get("prs") else set()
+            # Those not read yet, also when its receipts have none: a PR its worker opened after
+            # its report, in a chat on the finished task, said Unknown on Artifacts though it
+            # was merged (owner report 0.1.72).
+            unread = self.unread_prs(task, evidence.get("prs") or []) if run else set()
             states = {pr.get("state") for pr in prs}
             if not unread and (not prs or states == {"MERGED"}):
                 continue
@@ -2915,6 +2994,184 @@ class TaskActions:
         """Those PRs, as "owner/repo#n" (lowercase)."""
         opened = json.loads(self.store.get(f"prs:{task_id}") or "[]")
         return {key.removeprefix("github:") for key in threads.pull_requests(" ".join(opened))}
+
+    def record_repo(
+        self,
+        task_id: str,
+        repo: str,
+        private: bool | None = None,
+        claimed: tuple[float, float] | None = None,
+    ):
+        """A repository this task's worker created (`gh repo create`), or the new one its first
+        pushes made its own (Events.new_repos, by GitHub's word): its worker's own, its default
+        branch too (policy.repo_is_own). Whether it is private, as it was created. `claimed`:
+        when the worker's own command that created it started and was seen to end (a record of
+        what that command printed, which an earlier line of its shell could have made up): a
+        claim, its own once GitHub confirms it (Events.confirm_claims); GitHub's word makes it
+        its own at once."""
+        known = json.loads(self.store.get(f"repos:{task_id}") or "{}")
+        entry = repo_entry(known.get(repo.lower()))
+        if private is not None:
+            entry["private"] = private
+        if claimed is None:
+            for key in ("claimed", "until", "verified"):
+                entry.pop(key, None)
+        elif "claimed" in entry or repo.lower() not in known:
+            entry["claimed"] = min(entry.get("claimed", claimed[0]), claimed[0])
+            entry["until"] = max(entry.get("until", claimed[1]), claimed[1])
+        known[repo.lower()] = entry
+        self.store.set(f"repos:{task_id}", json.dumps(known))
+
+    def repo_records(self, session_id: str) -> dict[str, dict]:
+        """The repositories a worker's tasks created ("owner/repo", lowercase), by record, each as
+        repo_entry says, over its tasks: its own by GitHub's word if one task's is, else the
+        earliest claim and GitHub's verdict on it (True, False, None: not asked yet)."""
+        found: dict[str, dict] = {}
+        for task in self.tasks.for_session(session_id):
+            for repo, value in json.loads(self.store.get(f"repos:{task['id']}") or "{}").items():
+                entry, seen = repo_entry(value), found.get(repo)
+                if seen is None:
+                    found[repo] = entry
+                    continue
+                if seen.get("private") is None:
+                    seen["private"] = entry.get("private")
+                if "claimed" not in entry or "claimed" not in seen:
+                    for key in ("claimed", "until", "verified"):
+                        seen.pop(key, None)
+                    continue
+                seen["claimed"] = min(seen["claimed"], entry["claimed"])
+                seen["until"] = max(seen.get("until", entry.get("until", 0)), entry.get("until", 0))
+                verdicts = {seen.get("verified"), entry.get("verified")}
+                seen["verified"] = (
+                    True if True in verdicts else False if False in verdicts else None
+                )
+        return found
+
+    def worker_repos(self, session_id: str) -> dict[str, bool | None]:
+        """The repositories a worker's tasks created ("owner/repo", lowercase), by record, and
+        whether each is private (None: not known): GitHub's word, or a claim it hasn't refuted."""
+        return {
+            repo: entry.get("private")
+            for repo, entry in self.repo_records(session_id).items()
+            if entry.get("verified") is not False
+        }
+
+    def repo_claims(
+        self, session_id: str
+    ) -> tuple[dict[str, bool | None], dict[str, tuple[float, float]]]:
+        """A worker's own repositories now, and whether each is private (GitHub's word made them
+        its own, or confirmed its task's claim); and its tasks' claims GitHub hasn't been asked
+        of yet, with when the create of each started and was seen to end (none known: no end)."""
+        own: dict[str, bool | None] = {}
+        waiting: dict[str, tuple[float, float]] = {}
+        for repo, entry in self.repo_records(session_id).items():
+            if "claimed" not in entry or entry.get("verified") is True:
+                own[repo] = entry.get("private")
+            elif entry.get("verified") is None:
+                until = float(entry.get("until") or "inf")
+                waiting[repo] = (float(entry["claimed"]), until)
+        return own, waiting
+
+    def confirm_repo(self, session_id: str, repo: str, verified: bool, private: bool | None = None):
+        """GitHub's verdict on a worker's tasks' claim that they created a repository, and its
+        word on whether it is private: kept, so that it is asked once."""
+        for task in self.tasks.for_session(session_id):
+            known = json.loads(self.store.get(f"repos:{task['id']}") or "{}")
+            entry = repo_entry(known.get(repo))
+            if repo in known and "claimed" in entry:
+                entry["verified"] = verified
+                if private is not None:
+                    entry["private"] = private
+                known[repo] = entry
+                self.store.set(f"repos:{task['id']}", json.dumps(known))
+
+    def worker_prs(self, session_id: str) -> set[str]:
+        """The PRs a worker's tasks opened by record ("owner/repo#n", lowercase): the ones it
+        may merge itself (policy.floor_denial), whatever GitHub says of their author (every
+        worker's is the owner's account)."""
+        return {
+            label
+            for task in self.tasks.for_session(session_id)
+            for label in self.opened_prs(task["id"])
+        }
+
+    async def merge_card(self, row: dict, label: str) -> str:
+        """A merge its worker may not run itself (a PR it didn't open, or one while it asks
+        first): the PR ("owner/repo#n") waits on a Ready to merge card for the owner, made now as
+        offer_merge makes one when GitHub can merge it (one waiting already is it). What the
+        worker is told of it, to say in its report rather than ask in chat."""
+        waiting = next(
+            (
+                card
+                for card in self.store.drafts()
+                if card["kind"] == "merge" and card["target"]["label"].lower() == label
+            ),
+            None,
+        )
+        if waiting:
+            return (
+                f"It waits on its Ready to merge card for the owner (card {waiting['id']}): don't "
+                "run the merge again."
+            )
+        repo, number = label.rsplit("#", 1)
+        try:
+            view = await asyncio.wait_for(self.pr_view(repo, number), MERGE_CARD_READ)
+            rollup = view.get("statusCheckRollup") or []
+            await self.runtime.github.not_run(repo, rollup)
+        except Exception as exc:
+            return (
+                f"Chief of Staff couldn't read it on GitHub just now ({describe(exc)[:200]}): "
+                "the owner can merge it there."
+            )
+        pr = {
+            "label": f"{repo}#{number}",
+            "url": view.get("url") or f"https://github.com/{repo}/pull/{number}",
+            "state": view.get("state", ""),
+            "title": (view.get("title") or "")[:200],
+            "draft": bool(view.get("isDraft")),
+            "checks": receipts.checks_state(rollup),
+            "review": view.get("reviewDecision") or "",
+            "merge_state": view.get("mergeStateStatus") or "",
+            "head": view.get("headRefOid") or "",
+        }
+        if why := merge_blocker(pr):
+            return (
+                f"GitHub can't merge it now ({why}), so no Ready to merge card is offered: say in "
+                "your report what it waits for."
+            )
+        task = self.tasks.find(self.runtime.turn_task(row["id"]) or "") or self.tasks.current(
+            row["id"]
+        )
+        target = {
+            "label": pr["label"],
+            "repo": repo.lower(),
+            "number": int(number),
+            "url": pr["url"],
+            "title": pr["title"],
+            "head": pr["head"],
+            "task_id": (task or {}).get("id") or "",
+            "review": pr["review"],
+            "checks": pr["checks"],
+            "at": now(),
+            # Its worker asked to merge it (it didn't open it, or it asks first): offered as
+            # it is, whoever opened it (offer_merge keeps it for that).
+            "asked": True,
+        }
+        if pr["checks"] == "not_run":
+            not_run, why = receipts.not_run_checks(rollup)
+            target |= {"not_run": not_run[:5], "not_run_why": why,
+                       "merge_state": pr["merge_state"]}  # fmt: skip
+        self.store.set(f"mergeoffer:{label}@{pr['head']}", "1")
+        card = self.store.create_draft(row["id"], "merge", target, pr["title"])
+        self.bus.publish("draft", card)
+        self.runtime.alert(
+            f"{pr['label']} is ready to merge", session_id=row["id"], needs_action=True,
+            title="Ready to merge", draft_id=card["id"],
+        )  # fmt: skip
+        return (
+            f"It waits on its Ready to merge card for the owner now (card {card['id']}): don't "
+            "run the merge again."
+        )
 
     def owns_pr(self, task: dict, label: str) -> bool:
         """Whether a PR ("owner/repo#n") is this task's own work by what is known without
@@ -3829,10 +4086,17 @@ class TaskActions:
         earlier, latest, moving = self.split_parts(task)
         # Finished work split in two: what its worker is on now stays its current task.
         current = self.store.value("SELECT task_id FROM sessions WHERE id=?", (task["session_id"],))
-        # No request: a split is another deliverable, never a part of a team.
+        # Another deliverable, of the request its task was made for: a part of its own in that
+        # task's team (owner report, Dec 14 23:03: work that grew out of a part left its team).
+        request = self.store.get(f"req:{task_id}") or ""
         made = self.tasks.create(
-            task["session_id"], title, f"Split off task {task_id}.", status=task["status"]
+            task["session_id"],
+            title,
+            f"Split off task {task_id}.",
+            status=task["status"],
+            request=request,
         )
+        self.runtime.teams_lite.record_part_of(made["id"], request, task_id)
         self.store.execute(
             "UPDATE sessions SET task_id=? WHERE id=?", (current, task["session_id"])
         )
@@ -4078,6 +4342,7 @@ class TaskActions:
                 )
         for key in ("taskbase", "taskend", "taskends", "touched", "editsat"):
             self.store.delete(f"{key}:{task_id}")
+        self.runtime.teams_lite.forget(task_id)  # No part of its team any more.
         self.store.execute("DELETE FROM runs WHERE task_id=?", (task_id,))
         self.store.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         restored = self.tasks.update(original, result=found.get("result") or made["result"])
@@ -4181,10 +4446,17 @@ class TaskActions:
             asked = self.asked_apart(task)
             since = asked[0]["created_at"] if asked else ""
             base = self.asked_base(task, since) if since else {}
-        # No request: work split off is another deliverable, never a part of a team.
+        # Another deliverable, of the request its task was made for: a part of its own in that
+        # task's team (owner report, Dec 14 23:03).
+        request = self.store.get(f"req:{task['id']}") or ""
         made = self.tasks.create(
-            task["session_id"], title, f"Split off task {task['id']}.", status="running"
+            task["session_id"],
+            title,
+            f"Split off task {task['id']}.",
+            status="running",
+            request=request,
         )
+        self.runtime.teams_lite.record_part_of(made["id"], request, task["id"])
         self.store.set(f"splitoff:{task['id']}", made["id"])
         self.store.set(f"started:{made['id']}", "1")  # Taken up: it started where `base` says.
         if base:
@@ -4330,6 +4602,7 @@ class TaskActions:
 
     def news_seen(self, task_id: str) -> dict:
         self.store.delete(f"news:{task_id}")
+        self.store.set(f"viewed:{task_id}", now())  # Seen on its card, now (settle_reports).
         task = self.tasks.get(task_id)
         self.publish(task)
         return task
@@ -4356,18 +4629,28 @@ class TaskActions:
 
     def settle_reports(self, moment: datetime | None = None) -> list[str]:
         """A report only (informational: no code, no PR, nothing failing) is accepted for the
-        owner once they read it (READ_SETTLE_MINUTES after they opened it: not under their eyes),
-        or a day after it finished unread (E123); each is under Handled for you, with Undo. A
-        result with code or a PR keeps its Accept. Every minute and at each start, for results
-        of before too. The ids accepted."""
+        owner once they read it and are done reading it (READ_SETTLE_MINUTES after they last had
+        it open: never while it is in front of them, see viewing), or a day after it finished
+        unread (E123); each is under Handled for you, with Undo. A read mark of an earlier
+        result (one it had before it came back for review, or was amended) is no read of this
+        one (read_at). A result with code or a PR keeps its Accept. Every minute, for results
+        of before too; none in the first moments after a start or a wake (settle_quiet), while
+        the pages say again what they have open. The ids accepted."""
         moment = moment or datetime.now(UTC)
         read_by = (moment - timedelta(minutes=READ_SETTLE_MINUTES)).isoformat()
         old_by = (moment - timedelta(hours=REPORT_SETTLE_HOURS)).isoformat()
         helpers = self.runtime.helper_ids()
         accepted = []
-        for task in self.store.all("SELECT * FROM tasks WHERE status='review'"):
+        quiet = moment.timestamp() < self.runtime.awake_since + settle_quiet()
+        for task in [] if quiet else self.store.all("SELECT * FROM tasks WHERE status='review'"):
             ended = self.finished_at(task)
-            read = self.store.get(f"read:{task['id']}") or ""
+            read = self.read_at(task)
+            looked = max(
+                self.store.get(f"read:{task['id']}") or "",
+                self.store.get(f"viewed:{task['id']}") or "",
+            )
+            if looked > read_by:
+                continue  # Open in front of the owner, or so a moment ago.
             if read and read <= read_by:
                 why = "after you read it"
             elif ended <= old_by:
@@ -4460,13 +4743,35 @@ class TaskActions:
             or task["updated_at"]
         )
 
+    def review_since(self, task: dict) -> str:
+        """Since when its result is to review as it stands now: its latest run's end (back for
+        review after a follow-up too, its result said again or the work split off), the last
+        change of its words (amended in place, an earlier result put back), the news on it. The
+        owner's read of it counts from then (read_at)."""
+        news = json.loads(self.store.get(f"news:{task['id']}") or "null") or {}
+        return max(
+            self.finished_at(task),
+            self.store.get(f"resultat:{task['id']}") or "",
+            str(news.get("at") or ""),
+        )
+
+    def read_at(self, task: dict) -> str:
+        """When the owner opened its result as it stands now; "" when they have not since it
+        came for review: a read mark it kept from an earlier result (or from before it came back
+        for review, the "not New" of a follow-up: owner report 0.1.58) is not a read of this
+        one, never one it is accepted for them on (owner data, 0.1.73)."""
+        read = self.store.get(f"read:{task['id']}") or ""
+        return read if read and read >= self.review_since(task) else ""
+
     def informational(self, task: dict, found: dict | None = None) -> bool:
         """A result that is a report only (E123): its checkouts read, it changed no code there
         (no files, uncommitted changes or commits), opened or updated no PR, nothing it checked
         or claimed fails (no flag, criteria not failed), no one asked to see it, its worker
         reported it (not its words filed without report(): E139), no card of its worker's
-        waits (a reply or review it drafted is settled there), its worker is not at it again,
-        and the owner did not undo its acceptance. `found`: its receipts, read already."""
+        waits (a reply or review it drafted is settled there), no question its worker asked on
+        it is open (accepted, one it went on without would end with it, never answered: owner
+        data, 0.1.73), its worker is not at it again, and the owner did not undo its acceptance.
+        `found`: its receipts, read already."""
         if (
             task["status"] != "review"
             or self.store.get(f"reviewreq:{task['id']}")
@@ -4502,6 +4807,11 @@ class TaskActions:
             (task["session_id"],),
         ):
             return False
+        if any(
+            question.get("task_id") == task["id"]
+            for question in self.runtime.asks.session_questions(task["session_id"])
+        ):
+            return False  # It asks the owner something: theirs to answer or dismiss first.
         row = self.store.find_session(task["session_id"])
         return not (row and self.runtime.working_on(row["id"]) == task["id"])
 
@@ -4543,7 +4853,7 @@ class TaskActions:
                     display=f"Answering: {said[:200]}",
                 )
             await self.runtime.owner_send(
-                session_id, text, clear_questions=False, tell_router=tell_router
+                session_id, text, clear_questions=False, tell_router=tell_router, approves=False
             )
             return {"session_id": session_id}
         self.runtime.asks.answer_given_on_card(question, text)
@@ -5392,6 +5702,12 @@ class TaskActions:
             "execution": self.execution(task),
             "attention": attention,
             "attention_why": why,
+            # Its worker's reply blocked (blocked.py): its line, and what Leave it out asks there.
+            **(
+                self.runtime.blocked_asks(task["session_id"])
+                if attention == "reply-blocked"
+                else {}
+            ),
             # Waiting for the owner's word on its folder's settings: what Use these settings
             # sends (as its worker's timeline line does).
             "settings": self.runtime.settings_card(task["session_id"])
@@ -5502,7 +5818,8 @@ class TaskActions:
         self, task: dict, prs: list[dict] | None = None, watched: list[dict] | None = None
     ) -> tuple[str, str]:
         """What the owner has to do about a task now, and why in their words: "settings" (its
-        worker waits for their word on its folder's settings), "blocked",
+        worker waits for their word on its folder's settings), "reply-blocked" (its worker's
+        last turn on it was blocked by its model's provider: blocked.py), "blocked",
         "stopped", "question", "failed", "check-failed", "acceptance" (a result to accept),
         "update" (news on finished work), "pr-changes" / "pr-conflicts" / "pr-failing" (its own
         PR to fix, accepted or not), "runs-unknown" (accepted, and all it is monitored for is
@@ -5513,6 +5830,8 @@ class TaskActions:
         status, task_id = task["status"], task["id"]
         if why := self.runtime.settings_waiting(task):
             return "settings", why
+        if why := self.runtime.reply_blocked(task):
+            return "reply-blocked", why
         if status == "queued":
             broken = self.tasks.broken(task)
             return (
@@ -5926,7 +6245,12 @@ class TaskActions:
                     **self.runtime.github.artifact_fields(pr["label"], pr.get("author") or ""),
                 }
             )
-        for label in sorted(self.opened_prs(task["id"]) - labels):
+        opened = sorted(self.opened_prs(task["id"]) - labels)
+        # The news of its merge came before GitHub was read for it (note_merged): merged here
+        # too, as on its card (shown_result). Noted as named, whatever its case.
+        noted = json.loads(self.store.get(f"mergedprs:{task['id']}") or "[]") if opened else []
+        merged = {label.lower() for label in noted}
+        for label in opened:
             # Opened by it, not read from GitHub yet.
             repo, number = label.rsplit("#", 1)
             short = f"{repo.split('/', 1)[-1]}#{number}"
@@ -5937,7 +6261,7 @@ class TaskActions:
                     "url": f"https://github.com/{repo}/pull/{number}",
                     "title": f"{short} · {title}" if title else short,
                     "role": "created",
-                    "status": "",
+                    "status": "merged" if label in merged else "",
                     **self.runtime.github.artifact_fields(label),
                 }
             )
@@ -6046,12 +6370,34 @@ class TaskActions:
         return None
 
     def mark_read(self, task_id: str) -> dict:
-        """The owner read its result (opened its report)."""
+        """The owner read its result (opened its report): as it stands now, also when a read
+        mark of an earlier result was left on it (read_at). Open in front of them now (see
+        viewing)."""
         task = self.tasks.get(task_id)
-        if not self.store.get(f"read:{task_id}"):
-            self.store.set(f"read:{task_id}", now())
+        stamp = now()
+        self.store.set(f"viewed:{task_id}", stamp)
+        if not self.read_at(task):
+            self.store.set(f"read:{task_id}", stamp)
             self.publish(task)
         return self.view(task)
+
+    def viewing(self, ids: list[str]) -> dict:
+        """The page has these results open in front of the owner now (on Home, a row unfolded or
+        its report shown; its report in a chat in sight; in a tab they can see), and says so
+        every open_every() seconds while it does, and once more as one closes. None is accepted
+        for them until READ_SETTLE_MINUTES after it last was (settle_reports): a tab hidden,
+        closed or asleep says nothing more, and so is done reading. Kept in the store, as a
+        restart finds it. One read before it came back for review is read as it is now; one
+        never opened stays unread (its New goes only once they open it)."""
+        stamp = now()
+        for task_id in dict.fromkeys(ids[:VIEWING_MAX]):
+            task = self.tasks.find(task_id)
+            if not task or task["status"] != "review":
+                continue
+            self.store.set(f"viewed:{task_id}", stamp)
+            if self.store.get(f"read:{task_id}") and not self.read_at(task):
+                self.store.set(f"read:{task_id}", stamp)
+        return {"every": open_every()}
 
     def declare_artifacts(self, task_id: str, items: list[dict]) -> list[dict]:
         """Its worker says what the task made or runs and where each stands: kept by link (or

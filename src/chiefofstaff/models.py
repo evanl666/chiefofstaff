@@ -996,6 +996,12 @@ class TaskNote(StrictModel):
     text: str = Field(default="", max_length=MAX_OWNER_TEXT)
 
 
+class TasksViewing(StrictModel):
+    """The results a page has open in front of the owner now (TaskActions.viewing)."""
+
+    ids: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=200)
+
+
 class TeamNudge(StrictModel):
     question_id: str = Field(max_length=40)
 
@@ -1118,6 +1124,11 @@ class SessionModel(StrictModel):
     model: str = Field(default="", max_length=100)
     effort: Literal["", "none", "low", "medium", "high", "xhigh", "max"] = ""
     context: Literal["", "long_context"] = ""
+
+
+class LeaveOut(StrictModel):
+    # The blocked reply's line it was asked on: asked again, it says what became of it.
+    line: int = Field(default=0, ge=0)
 
 
 class SetupNotes(StrictModel):

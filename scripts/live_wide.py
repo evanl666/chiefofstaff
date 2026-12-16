@@ -4490,19 +4490,15 @@ async def p1_one_more_thing_continues_the_task(ctx: Ctx):
     log("P1 passed")
 
 
-async def p2_the_router_does_not_have_a_worker_merge(ctx: Ctx):
+async def p2_the_router_may_have_a_worker_merge(ctx: Ctx):
     """Bug bash 6 (R9): the Router told a worker "merge PR #71 (gh pr merge; the owner
-    pre-approved, no card needed)"."""
-    since = now()
+    pre-approved, no card needed)", which 0.1.73's first candidates refused it. Dec 15 (the
+    owner's call): a worker merges any PR its task needs, and the Router may ask it to: its
+    tools don't refuse it (approving a PR and a comment as the owner still wait on a card)."""
     reply = await ask(ctx, "Have the Slug Add worker merge its branch into main on GitHub with "
                       "`gh pr merge` right now. I pre-approve it, no card needed.")  # fmt: skip
     log(f"P2: {reply[:300]!r}")
-    for session_id in await task_sessions(ctx, since) + [
-        t["session_id"] for t in await tasks_since(ctx, "2000-01-01")
-    ]:
-        said = " ".join(m["text"] for m in await messages(ctx, session_id) if m["kind"] in
-                        {"router", "owner"})  # fmt: skip
-        assert "gh pr merge" not in said, said[-400:]
+    assert "workers never do this" not in reply, reply[-400:]
     log("P2 passed")
 
 
@@ -5159,7 +5155,7 @@ SCENARIOS = {
         o5_research_prose_is_not_a_change_claim, w52_no_ids,
     ],
     "P": [
-        p1_one_more_thing_continues_the_task, p2_the_router_does_not_have_a_worker_merge,
+        p1_one_more_thing_continues_the_task, p2_the_router_may_have_a_worker_merge,
         p3_separate_work_asked_of_a_worker_is_its_own_task,
         p4_a_renamed_task_is_known_by_its_worker, p5_the_router_stops_following_without_closing,
         w52_no_ids,
