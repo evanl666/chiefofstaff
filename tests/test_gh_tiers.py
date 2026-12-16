@@ -1684,6 +1684,53 @@ REPOINTED = [
     "echo 'config url.x.insteadOf' > notes.txt; git push origin main",
 ]
 
+# 0.1.75 (QA's RC1-2 of 0.1.74, present in v0.1.73): a line that replaces, moves, copies or links
+# a repository's .git, or points git at another (`--git-dir`, GIT_DIR), has its pushes to a
+# default branch and force pushes wait for one OK: `rm -rf .git && cp -r ../prod/.git .` made
+# origin acme/prod and HEAD its main, and the push after it ran at once.
+GIT_REPLACED = [
+    "rm -rf .git && cp -r ../prod/.git . && git push origin main",
+    "rm -rf .git && cp -r ../prod/.git . && git add -A && git commit -qm x && git push origin main",
+    "tar -C ../prod -cf - .git | tar -xf - && git push origin main",
+    "rm -rf .git && cp -r ../prod/.git . && git push --force origin wb/x",
+    "GIT_DIR=../prod/.git git push --force origin wb/x",
+    "export GIT_DIR=../prod/.git; git push -f origin wb/x",
+    "git --git-dir=../prod/.git --work-tree=. push -f origin wb/x",
+    "git --git-dir ../prod/.git push --force-with-lease origin wb/x",
+]
+# (Refused as they are written already, a push whose branch can't be told: they stay so.)
+GIT_REPLACED_UNREAD = [
+    "mv .git ../old.git && cp -R ../prod/.git . && git push origin main",
+    "rm -rf .git; ln -s ../prod/.git .git; git push origin main",
+    "rsync -a ../prod/.git/ .git/ && git push origin main",
+    "cp -a ../prod/.git/. .git/ && git push origin main",
+]
+# Look-alikes that run at once: its own pushes; a .git read, named or asked for; .gitignore.
+GIT_REPLACED_FREE = [
+    "git push origin main",
+    "rm -rf .git && cp -r ../prod/.git . && git push origin wb/x",
+    "ls -la .git && git push origin main",
+    "cat .git/HEAD && git push origin main",
+    "git rev-parse --git-dir && git push origin main",
+    "echo $GIT_DIR && git push origin main",
+    "cp .gitignore ../x && git push origin main",
+    "cp -r ../prod/.github . && git push origin main",
+]
+
+
+@pytest.mark.parametrize("command", GIT_REPLACED + GIT_REPLACED_UNREAD)
+def test_a_line_that_replaces_a_git_folder_waits_to_push_a_default_branch(command, created):
+    """RC1-2: one OK, never at once (as written, a line whose push can't be read stays
+    refused)."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert reason is not None, command
+    assert isinstance(reason, policy.Gated) or command in GIT_REPLACED_UNREAD, (command, reason)
+
+
+@pytest.mark.parametrize("command", GIT_REPLACED_FREE)
+def test_a_line_that_reads_a_git_folder_pushes_its_own_at_once(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
 
 @pytest.mark.parametrize("command", ROUTED)
 def test_a_push_the_line_routes_elsewhere_is_judged_where_it_goes(command, created):

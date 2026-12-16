@@ -2774,7 +2774,9 @@ the model.
   that may point a remote elsewhere in a way the floor doesn't read: `config` with `remote.`,
   `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or `remote`
   run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by `env -S`, or in
-  a function or an alias the line defines; a push of the worker's own branch runs as ever.
+  a function or an alias the line defines; or a line that replaces, moves, copies or links a
+  `.git` (`rm -rf .git && cp -r ../prod/.git .`) or points git at another repository's
+  (`--git-dir`, `GIT_DIR`). A push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
   and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a

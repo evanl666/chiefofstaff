@@ -10445,18 +10445,60 @@ REPOINT_KEYS = re.compile(r"remote\.|url\.|pushurl|insteadof", re.IGNORECASE)
 REPOINT_GIT = re.compile(r"\b(?:config|remote)\b", re.IGNORECASE)
 FIND_EXECS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 DEFINES_FUNCTION = re.compile(r"\(\s*\)")
+# A line that replaces, moves, copies or links a repository's .git (0.1.75, QA's RC1-2 of 0.1.74:
+# `rm -rf .git && cp -r ../prod/.git . && git push origin main` made origin acme/prod, its main
+# HEAD), naming a .git to another program than git and these that only read it; or that points
+# git at another (`--git-dir` before git's command, GIT_DIR set): where its pushes go isn't the
+# folder's configuration's.
+GIT_FOLDER_WORD = re.compile(r"(?:^|/)\.git(?:/|$)")
+GIT_FOLDER_READS = frozenset(
+    "cat ls head tail less more grep egrep fgrep rg stat file wc du tree diff cmp echo printf "
+    "test [ readlink realpath basename dirname".split()
+)
+GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+SETS_NAMES = frozenset({"export", "declare", "typeset", "local", "readonly"})
+
+
+def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
+    """Whether a command replaces, moves, copies or links a .git (GIT_FOLDER_WORD), or points
+    git at another repository's (`git --git-dir …`, GIT_DIR set or exported)."""
+    name = program_of(rest[0]) if rest else ""
+    if (
+        name
+        and name != "git"
+        and name not in GIT_FOLDER_READS
+        and any(GIT_FOLDER_WORD.search(word) for word in rest[1:])
+    ):
+        return True
+    if any(
+        word.startswith("GIT_DIR=")
+        or (word == "GIT_DIR" and bool(words) and words[0] in SETS_NAMES)
+        for word in words
+    ):
+        return True
+    if name == "git":
+        at = 1
+        while at < len(rest) and rest[at].startswith("-"):
+            if rest[at] == "--git-dir" or rest[at].startswith("--git-dir="):
+                return True
+            at += 2 if rest[at] in GIT_GLOBAL_VALUED else 1
+    return False
 
 
 def repoint_unread(
     command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 ) -> bool:
     """Whether a line may point a remote elsewhere in a way line_remotes doesn't read (RC6-2):
-    the words; or git's `config` or `remote` in a line with a command whose words another
-    program gives git (xargs, find -exec, parallel, eval), a script it gives a shell (`sh -c`,
-    env -S, an alias's value), or a function it defines."""
+    the words; a .git replaced or another repository's (git_folder_elsewhere, RC1-2); or git's
+    `config` or `remote` in a line with a command whose words another program gives git (xargs,
+    find -exec, parallel, eval), a script it gives a shell (`sh -c`, env -S, an alias's value),
+    or a function it defines."""
     texts = (command, squashed(command))
     if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
         return True
+    commands = list(commands)
+    if any(git_folder_elsewhere(words, rest) for words, rest in commands):
+        return True  # (RC1-2: a .git replaced, or another repository's.)
     if not any(GIT_WORD.search(text) and REPOINT_GIT.search(text) for text in texts):
         return False
     if any(DEFINES_FUNCTION.search(text) for text in texts):
