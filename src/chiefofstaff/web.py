@@ -760,6 +760,12 @@ def create_app(
         await runtime.connector.scan(by_owner=True)
         return runtime.snapshot()
 
+    @app.post("/api/watch/requests/{request_id}/start")
+    async def start_request(request_id: str):
+        """Start it, on a request in the owner's self-DM that couldn't be verified as theirs:
+        their own word (Connector.start_request)."""
+        return await runtime.connector.start_request(request_id)
+
     @app.post("/api/away/test")
     async def away_test():
         await runtime.connector.notify_away(test=True)
