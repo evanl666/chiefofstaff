@@ -19,7 +19,10 @@ A prompt saying "Lose the sign-in" fails, after its commands ran, as for a sign-
 401), signed out from then on. One saying "Trip the cyber policy" fails as a request its provider's
 cyber safeguards refused (codexErrorInfo cyberPolicy, never retried), as does every later turn of
 that thread on the model it was refused on while it is in the thread's history (thread/revert takes
-it out); another model answers, that message too.
+it out); another model answers, that message too. One saying "Type `<command>` into a terminal"
+starts a shell with a terminal, which asks once, for `/bin/sh -i`, and types the command into it,
+which asks nothing, as 0.173.0's unified exec does, unless `features.unified_exec_tty` is off; one
+saying "Ask to type `<command>`" asks an approval of kind writeStdin.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -317,7 +320,7 @@ class Server:
             }
             for name in (
                 "apps", "multi_agent", "multi_agent_v2", "memories", "shell_tool", "unified_exec",
-                "view_image", "image_generation", "goals", "hooks", "plugins",
+                "unified_exec_tty", "view_image", "image_generation", "goals", "hooks", "plugins",
             )
         ]  # fmt: skip
         return {"data": data, "nextCursor": None}
@@ -824,6 +827,16 @@ class Server:
                 await self.say(thread_id, turn_id, "No shell here.")  # Not offered (Codex).
                 continue
             await self.shell(thread_id, turn_id, match.group(1))
+        for match in re.finditer(r"Type `([^`]+)` into a terminal", prompt):
+            await self.typed(thread_id, turn_id, match.group(1))
+        if re.search(r"Ask to type `([^`]+)`", prompt):
+            # An approval for typed input (kind writeStdin), as a Codex setup may ask one.
+            await self.ask(
+                "item/commandExecution/requestApproval",
+                {"threadId": thread_id, "turnId": turn_id, "itemId": f"exec-{uuid.uuid4()}",
+                 "kind": "writeStdin", "command": "/bin/zsh -c '/bin/sh -i'",
+                 "cwd": thread["cwd"]},
+            )  # fmt: skip
         if "Lose the sign-in" in prompt:
             # Its sign-in ended on the server's side mid-turn (after what it ran above).
             sign_out()
@@ -1085,6 +1098,29 @@ class Server:
             return
         await asyncio.wait({ending})
         self.spend(thread_id, turn_id)
+
+    async def typed(self, thread_id, turn_id, command):
+        """As 0.173.0's unified exec: a shell started with a terminal (exec_command, tty true)
+        asks its one approval, for `/bin/sh -i`; what is then typed into it (write_stdin) runs
+        and asks nothing. With `features.unified_exec_tty` off (or an administrator's
+        FAKE_CODEX_FEATURES), Codex starts no terminal ("TTY execution is disabled by config")
+        and a command's stdin is closed: nothing is typed."""
+        config = self.threads[thread_id].get("config") or {}
+        kept = json.loads(os.environ.get("FAKE_CODEX_FEATURES") or "{}")
+        if not kept.get("unified_exec_tty", config.get("features.unified_exec_tty", True)):
+            await self.say(thread_id, turn_id, "TTY execution is disabled by config.")
+            return
+        decision = await self.ask(
+            "item/commandExecution/requestApproval",
+            {"threadId": thread_id, "turnId": turn_id, "itemId": f"exec-{uuid.uuid4()}",
+             "command": "/bin/zsh -c '/bin/sh -i'", "cwd": self.threads[thread_id]["cwd"]},
+        )  # fmt: skip
+        if decision.get("decision") != "accept":
+            return
+        process = await asyncio.create_subprocess_shell(
+            command, cwd=self.threads[thread_id]["cwd"], start_new_session=True
+        )
+        await process.wait()
 
     async def terminal(self, thread_id, turn_id, item, command) -> asyncio.Task:
         process = await asyncio.create_subprocess_shell(

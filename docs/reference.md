@@ -2666,7 +2666,10 @@ adds them on a day with some.
   writing command still asking Chief of Staff, so your checkouts stay read-only. Your own Codex
   `sandbox_mode` isn't applied. Codex's commands run without a login shell, with a Copilot
   worker's environment and `PATH`, plus Codex's own helpers first and a few variables of its own
-  (`LANG` and `LC_ALL` set to `C.UTF-8`, `TERM=dumb`, `PAGER=cat`).
+  (`LANG` and `LC_ALL` set to `C.UTF-8`, `TERM=dumb`, `PAGER=cat`). They run with no terminal
+  (Codex's `unified_exec_tty` off, read back before a worker runs): what a worker typed into a
+  shell it started would run without Chief of Staff's checks, so it can't, and a Codex whose
+  settings keep terminals on runs no worker. Each command runs on its own, checked.
 - **Claude Code's own changes:** at a sandboxed worker's first command in a git repository, Claude
   Code adds `**/.claude/.cc-writes/` to your global git ignore file (`core.excludesFile`, else
   `~/.config/git/ignore`) unless git already ignores it, and makes an empty `.claude/.cc-writes/`

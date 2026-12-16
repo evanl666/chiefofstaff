@@ -98,6 +98,8 @@ Codex and Claude Code are off until you allow one. For their workers:
 
 - **The same checks.** Every edit and command asks Chief of Staff first (Codex's approvals,
   Claude's `PreToolUse` hook), so the floor and your read-only checkouts hold as for Copilot.
+  Codex workers run each command with no terminal, so nothing can be typed into a shell they
+  started, past the checks; a Codex whose settings keep terminals on runs no worker.
   Your own Codex rules and `PermissionRequest` hooks can let a command through first. Chief of
   Staff checks each agent build once, on this machine and without a model, that each kind of
   action really asks it; a build that fails runs no worker that relies on it. A version's number

@@ -779,6 +779,10 @@ def codex_settings_path(path: str) -> bool:
     return False
 
 
+TYPED = (
+    "run each command on its own: what is typed into a terminal isn't checked by Chief of Staff, "
+    "so it never runs."
+)
 SETTINGS_EDIT = (
     "workers don't edit Codex's own settings (a .codex folder): Codex would load them for this "
     "worker without Chief of Staff's checks. Leave that change to the owner."
@@ -1669,6 +1673,18 @@ class CodexBackend:
                 "Codex did not turn its memories off for this worker (their background agent "
                 f"runs commands nobody is asked about, and Stop does not end it): {kept}"
             )
+        if (
+            not options.get("role_only")
+            and "unified_exec" in features
+            and features["unified_exec"].get("enabled") is not False
+            and features.get("unified_exec_tty", {}).get("enabled") is not False
+        ):
+            # (One that runs commands in terminals and can't say they are off is not used.)
+            raise RuntimeError(
+                "Codex keeps a terminal open for this worker's commands (what is typed into one "
+                "runs with no check of Chief of Staff's): an administrator's Codex settings may "
+                "keep it on."
+            )
         if options.get("role_only") and (
             on := [
                 name
@@ -1979,6 +1995,13 @@ class CodexBackend:
         # owner's memories (memory_mode "disabled").
         config["features.memories"] = False
         config["memories"] = {"generate_memories": False}
+        if not options.get("role_only"):
+            # No command of its keeps a terminal open (unified exec's tty): what is typed into
+            # one (write_stdin) runs with no approval asked, so the floor never reads it (QA H1,
+            # 0.1.75: `/bin/sh -i`, then a comment as the owner typed in). Without one, Codex
+            # refuses a terminal, and a command's stdin is closed (0.167.2 and 0.173.0, live).
+            # (Chief of Staff's own sessions have no command tool: ROLE_FEATURES.)
+            config["features.unified_exec_tty"] = False
         # Its commands run in no login shell (`zsh -c`, not `-lc`, nor the snapshot of the
         # owner's login shell Codex sources then): they see the environment Chief of Staff
         # gives the worker, PATH as it is, as a Copilot worker's commands do (macOS's login
@@ -3644,6 +3667,11 @@ class CodexSession:
             )
 
     async def command_approval(self, params: dict, context: dict) -> dict:
+        if params.get("kind") not in (None, "command"):
+            # Input typed into a terminal (writeStdin), whose `command` is the terminal's: never
+            # what runs, so never read as it (QA H1).
+            await self.tell(TYPED)
+            return {"decision": "decline"}
         shell, text = wrapped(params.get("command") or "")
         network = params.get("networkApprovalContext") or {}
         if network.get("host"):

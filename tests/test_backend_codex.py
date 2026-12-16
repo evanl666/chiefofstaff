@@ -1168,6 +1168,7 @@ async def test_with_ask_first_every_server_it_can_name_asks(tmp_path, monkeypatc
         "features.apps": False,
         "features.memories": False,
         "memories": {"generate_memories": False},
+        "features.unified_exec_tty": False,  # No terminal to type commands into (QA H1).
         "allow_login_shell": False,
         "features.multi_agent": False,
         "features.multi_agent_v2": False,
@@ -1303,6 +1304,82 @@ async def test_chatgpts_apps_are_off_for_a_worker_that_asks_first_as_read_back(
         await codex.stop()
     methods = [json.loads(line)["method"] for line in log.read_text().splitlines()]
     assert methods.count("thread/archive") == 5 and "thread/unsubscribe" in methods
+
+
+async def test_a_codex_thread_has_no_terminal_to_type_into_as_read_back(tmp_path, monkeypatch):
+    """0.1.75 QA H1 (on 0.1.74 too): Codex 0.173.0's unified exec started `/bin/sh -i` in a
+    terminal, its one approval, which the floor finds free, and each line then typed into it
+    (write_stdin) ran with no approval asked: a comment or approval as the owner, a push to main,
+    `gh auth token`. Every thread is made and resumed with no terminal (unified_exec_tty off):
+    Codex starts none, and a command's stdin is closed. One an administrator keeps them on for
+    is not used, and says why."""
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        for ask_first in (True, False):
+            session, _ = await opened(codex, tmp_path, ask_first=ask_first)
+            listed = await codex.request(
+                "experimentalFeature/list", {"threadId": session.session_id}
+            )
+            assert {f["name"]: f["enabled"] for f in listed["data"]}["unified_exec_tty"] is False
+        await codex.resume_session(session.session_id)
+    finally:
+        await codex.stop()
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    configs = [
+        entry["params"]["config"]
+        for entry in lines
+        if entry.get("method") in {"thread/start", "thread/resume"}
+    ]
+    assert len(configs) == 3 and all(c["features.unified_exec_tty"] is False for c in configs)
+    monkeypatch.setenv("FAKE_CODEX_FEATURES", json.dumps({"unified_exec_tty": True}))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        for ask_first in (True, False):
+            with pytest.raises(RuntimeError, match="keeps a terminal open"):
+                await opened(codex, tmp_path, ask_first=ask_first)
+        with pytest.raises(RuntimeError, match="keeps a terminal open"):
+            await codex.resume_session(session.session_id)
+    finally:
+        await codex.stop()
+
+
+async def test_input_typed_into_a_terminal_is_refused_when_codex_asks(codex, tmp_path):
+    """Should a Codex setup ask about what is typed into a terminal (an approval of kind
+    writeStdin, whose command is the terminal's), it is refused, and the worker hears why."""
+    session, turn = await opened(codex, tmp_path)
+    asked = []
+
+    async def check(request, invocation):
+        asked.append(request)
+        return {"kind": "approve-once"}
+
+    session.options["on_permission_request"] = check
+    await session.send("Ask to type `gh pr comment 7 --body Hidden`.")
+    await turn.wait()
+    assert asked == [], "never read as a command the floor checks"
+    wire = [
+        json.loads(line) for line in (tmp_path / "fake" / "wire.jsonl").read_text().splitlines()
+    ]
+    (typed,) = [
+        entry["message"]
+        for entry in wire
+        if entry["from"] == "codex"
+        and entry["message"].get("params", {}).get("kind") == "writeStdin"
+    ]
+    (answer,) = [
+        entry["message"]["result"]
+        for entry in wire
+        if entry["from"] == "client"
+        and entry["message"].get("id") == typed["id"]
+        and "result" in entry["message"]
+    ]
+    assert answer == {"decision": "decline"}
+    said = [json.dumps(entry["message"]) for entry in wire if entry["from"] == "client"]
+    assert any("run each command on its own" in text for text in said), "and why"
 
 
 @pytest.mark.parametrize("ask_first", [True, False])
@@ -3508,6 +3585,24 @@ async def test_a_codex_worker_runs_nothing_the_floor_cant_read(tmp_path, monkeyp
         await turn_over(runtime, worker)
         assert not ran.exists(), "gh never ran"
         assert "teammate/feature" in remote_branches(tree)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_codex_worker_types_nothing_into_a_terminal_unchecked(tmp_path, monkeypatch):
+    """0.1.75 QA H1, through the runtime: a worker told to type a command into a terminal it
+    starts runs nothing typed (Codex starts it no terminal), and goes on with its task."""
+    marker = tmp_path / "typed.marker"
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    try:
+        worker = await spawn(
+            runtime,
+            harness,
+            f"Type `touch {shlex.quote(str(marker))}` into a terminal. Report done: typed",
+        )
+        await until(lambda: harness.store.session(worker)["status"] == "done", 30)
+        await turn_over(runtime, worker)
+        assert not marker.exists(), "nothing typed into a terminal ran"
     finally:
         await runtime.stop()
 

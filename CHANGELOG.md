@@ -57,6 +57,8 @@
   `:branch`) in a `gh api` `-F` value as it runs, so `-F body='Fixed on {branch}'` posted the
   branch's name while its card showed the braces. The card still marks the words as they're
   written, and now says beside them what gh fills in. A `-f` value is posted as written.
+- **A Codex worker can't type commands past Chief of Staff's checks.** Its commands run with no
+  terminal, so a shell it starts can't be fed lines that were never checked.
 - **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
   and on its line on Home, as soon as its task was at work again (you had followed it up), until
   the task finished again; and *Share…* on an earlier report then shared the task's newer result
