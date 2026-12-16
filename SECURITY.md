@@ -212,9 +212,11 @@ off until you add it) is a way in too, so what it trusts is narrow:
   what it reports grants nothing: not its link, its words, nor its saying a message is yours. A
   request starts only when Chief of Staff finds the message itself in a raw MCP tool result the
   connector received during that scan, as the agent's backend streamed it to Chief of Staff:
-  JSON (the whole result, or one object a line) or CSV with a header row, read by structure. A
-  message's own text can't pose as one there: strings in JSON are never parsed again, and a
-  result with words around its JSON is plain text, never evidence. Shell output, Chief of
+  JSON (the whole result, or one object a line), CSV with a header row, or TOON (Glean's: the
+  whole result, or the metadata after its last `---` line, its row counts checked), read by
+  structure. A message's own text can't pose as one there: strings in JSON and quoted TOON
+  values are never parsed again, a URL in a message's words is never its place, and a result
+  with words around its JSON is plain text, never evidence. Shell output, Chief of
   Staff's own tools, and tools that return what the connector chose (a page or URL it fetched, a
   file it read, GitHub's MCP server, a memory it stored) never count. With the watch's *Read
   Slack with* filled in, only the tools it names count (by the words of their names).
@@ -238,7 +240,10 @@ off until you add it) is a way in too, so what it trusts is narrow:
   connector chose are told by their names: one of that kind under another name (a fetch tool
   called `lookup`, say) would be believed too, for a record that names your self-DM's channel id.
   A connector that writes CSV without quoting a message's line breaks could let a message's text
-  look like a row; JSON can't.
+  look like a row; JSON can't. In Glean's text-then-metadata answer only what follows the last
+  `---` line is read, so a message's words can't add metadata before Glean's own; if Glean ever
+  answered with a message's words last and no metadata after them, words written as TOON there
+  would be read.
 
 ## Pull requests
 

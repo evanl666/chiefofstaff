@@ -6,9 +6,11 @@ tool returned, as Watch for you's backend streamed it (Connector.saw_result): ne
 connector model's word, which a message it read can steer.
 
 This module reads that raw evidence. Only a structure the tool made counts: JSON (the whole result,
-or one object a line) and CSV with a header row. A message's own text can't pose as one: a string
-inside JSON is never read as JSON again, and words around JSON make the whole result plain text,
-which is never evidence (a message's text, line breaks and all, could look like anything there).
+or one object a line), CSV with a header row, and TOON (Glean's: the whole result, or the metadata
+after its last `---` line, read by its tables' and lists' own fields). A message's own text can't
+pose as one: a string inside JSON or TOON is never read again, a URL inside a message's text is
+never its place, and words around JSON make the whole result plain text, which is never evidence
+(a message's text, line breaks and all, could look like anything there).
 """
 
 from __future__ import annotations
@@ -33,7 +35,17 @@ CONVERSATION = re.compile(r"[CDG][A-Z0-9]{8,14}")
 # Channel, Text), a company search's.
 CHANNEL_KEYS = ("channel", "channelid", "conversation", "conversationid", "chatid")
 TS_KEYS = ("ts", "messagets", "msgts", "msgid", "messageid", "id")
-TEXT_KEYS = ("text", "content", "body", "message", "msg")
+TEXT_KEYS = ("text", "content", "body", "message", "msg", "snippet", "title")
+# Words that may be only the start of a message (a search's snippet, a result's title): one that
+# ends cut short ("…") is no whole request.
+PART_KEYS = {"snippet", "title"}
+# Who wrote it, by name, for the owner to read (a user id where that is all there is).
+AUTHOR_KEYS = ("author", "authorname", "username", "realname", "displayname", "sender",
+               "sendername", "from", "creator", "owner", "user")  # fmt: skip
+NAME_KEYS = {"name", "displayname", "realname", "username", "title"}
+# A conversation the tool marks as a direct message (Slack's is_im; a type of im or dm).
+DM_TYPES = {"im", "dm", "directmessage", "direct message", "direct_message"}
+DM_TYPE_KEYS = ("channeltype", "conversationtype", "chattype", "type", "kind")
 USER_KEYS = ("user", "userid", "author", "authorid", "sender", "senderid", "from", "creator")
 LINK_KEYS = ("permalink", "url", "link", "href", "weburl")
 # Tools whose results hold what the connector chose (a page or a URL it fetched, a file or a
@@ -58,6 +70,11 @@ class Message:
     text: str
     user: str = ""
     bot: bool = False
+    # Who wrote it as the tool names them (a name, else the user id); whether it is in a direct
+    # message (a D… id, or the tool's own mark); whether its words may be cut short.
+    author: str = ""
+    dm: bool = False
+    cut: bool = False
 
 
 def normal(key: str) -> str:
@@ -114,7 +131,12 @@ def message_of(record: dict, inherited: str) -> Message | None:
 
     stamp = first(TS_KEYS, lambda v: v.strip() if isinstance(v, str) and SLACK_TS.fullmatch(
         v.strip()) else "")  # fmt: skip
-    text = first(TEXT_KEYS, lambda v: v if isinstance(v, str) and v.strip() else "")
+    said = next(
+        ((key, v) for key in TEXT_KEYS for v in fields.get(key, []) if isinstance(v, str)
+         and v.strip()),
+        ("", ""),
+    )  # fmt: skip
+    text = said[1]
     linked = [
         (channel, f"{seconds}.{micros}")
         for key in LINK_KEYS
@@ -136,7 +158,26 @@ def message_of(record: dict, inherited: str) -> Message | None:
     bot = any(fields.get(key) and any(fields[key]) for key in BOT_KEYS) or any(
         isinstance(v, str) and v in BOT_SUBTYPES for v in fields.get("subtype", [])
     )
-    return Message(channel, stamp, text[:TEXT_CHARS], first(USER_KEYS, person), bot)
+    user = first(USER_KEYS, person)
+    marked = any(str(v).strip().casefold() == "true" for v in fields.get("isim", [])) or any(
+        isinstance(v, str) and v.strip().casefold() in DM_TYPES
+        for key in DM_TYPE_KEYS
+        for v in fields.get(key, [])
+    )
+    cut = said[0] in PART_KEYS and text.rstrip().endswith(("\u2026", "..."))
+    return Message(
+        channel, stamp, text[:TEXT_CHARS], user, bot,
+        author=first(AUTHOR_KEYS, author_name) or user,
+        dm=channel.startswith("D") or marked, cut=cut,
+    )  # fmt: skip
+
+
+def author_name(value: Any) -> str:
+    """A name a value gives its author (not an id: that is the user)."""
+    if isinstance(value, dict):
+        value = next((v for k, v in value.items() if normal(str(k)) in NAME_KEYS and v), "")
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return "" if not text or SLACK_USER.fullmatch(text) else text[:80]
 
 
 def tree_messages(tree: Any) -> list[Message]:
@@ -216,6 +257,149 @@ def table_messages(text: str) -> list[Message]:
     return found
 
 
+# TOON (Token-Oriented Object Notation, Glean's): a table's header (results[2]{title,url}:, its
+# rows one a line, deeper), a list's (results[2]: and its "- " items), "key: value" lines.
+TOON_HEADER = re.compile(
+    r'^(?P<key>"(?:[^"\\]|\\.)*"|[A-Za-z_][\w.]*)?\[(?P<count>\d+)(?P<delim>[\t|]?)\]'
+    r"(?:\{(?P<fields>[^{}]*)\})?:(?P<rest>.*)$"
+)
+TOON_PAIR = re.compile(r'^(?P<key>"(?:[^"\\]|\\.)*"|[A-Za-z_][\w.]*):(?:[ \t](?P<value>.*))?$')
+TOON_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
+
+
+def toon_split(text: str, delimiter: str) -> list[str] | None:
+    """A TOON row's values: split at its delimiter, never inside quotes (None: unbalanced)."""
+    values, current, quoted, escaped = [], [], False, False
+    for char in text:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif quoted and char == "\\":
+            current.append(char)
+            escaped = True
+        elif char == '"':
+            current.append(char)
+            quoted = not quoted
+        elif char == delimiter and not quoted:
+            values.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if quoted or escaped:
+        return None
+    return [*values, "".join(current)]
+
+
+def toon_value(token: str) -> str | None:
+    """A TOON value as it says: a quoted string, its escapes undone (None: not one); else its
+    text."""
+    token = token.strip()
+    if not (len(token) >= 2 and token[0] == token[-1] == '"'):
+        return None if '"' in token else token
+    out, chars = [], iter(token[1:-1])
+    for char in chars:
+        if char == "\\":
+            escape = TOON_ESCAPES.get(next(chars, ""))
+            if escape is None:
+                return None
+            out.append(escape)
+        elif char == '"':
+            return None
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def toon_records(text: str) -> list[dict] | None:
+    """The records of a TOON text: each table row and each list item that is an object, by its
+    fields. None when any of it isn't TOON as its headers say (a row too many or too few, a
+    value that doesn't parse, a line that is no TOON): then none of it is evidence."""
+    lines = [line.rstrip("\r") for line in text.split("\n")]
+
+    def depth(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    records: list[dict] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        at, body = depth(line), line.strip()
+        header = TOON_HEADER.match(body)
+        if header:
+            count, delimiter = int(header["count"]), header["delim"] or ","
+            rest = header["rest"].strip()
+            i += 1
+            if header["fields"] is not None:
+                names = toon_split(header["fields"], delimiter)
+                fields = [toon_value(name) for name in names or []]
+                if not fields or None in fields or rest:
+                    return None
+                for _ in range(count):
+                    if i >= len(lines) or not lines[i].strip() or depth(lines[i]) <= at:
+                        return None
+                    values = [toon_value(v) for v in toon_split(lines[i].strip(), delimiter) or []]
+                    if len(values) != len(fields) or None in values:
+                        return None
+                    records.append(dict(zip(fields, values, strict=True)))
+                    i += 1
+                if i < len(lines) and lines[i].strip() and depth(lines[i]) > at:
+                    return None  # A row more than it said.
+                continue
+            if rest:
+                values = toon_split(rest, delimiter)
+                if values is None or len(values) != count:
+                    return None
+                continue
+            for _ in range(count):
+                if i >= len(lines) or depth(lines[i]) <= at:
+                    return None
+                item, deep = lines[i].strip(), depth(lines[i])
+                if not item.startswith("- "):
+                    return None
+                i += 1
+                pair = TOON_PAIR.match(item[2:])
+                if not pair:
+                    if toon_value(item[2:]) is None:
+                        return None
+                    continue
+                fields = {toon_value(pair["key"]): toon_value(pair["value"] or "")}
+                while i < len(lines) and lines[i].strip() and depth(lines[i]) > deep:
+                    inner, nested = lines[i].strip(), depth(lines[i])
+                    i += 1
+                    if pair := TOON_PAIR.match(inner):
+                        fields[toon_value(pair["key"])] = toon_value(pair["value"] or "")
+                    elif TOON_HEADER.match(inner):
+                        # An array of the item's own (its snippets): not the item's fields.
+                        while i < len(lines) and lines[i].strip() and depth(lines[i]) > nested:
+                            i += 1
+                    else:
+                        return None
+                if None in fields or None in fields.values():
+                    return None
+                records.append(fields)
+            continue
+        if not TOON_PAIR.match(body):
+            return None
+        i += 1
+    return records
+
+
+def toon_messages(text: str) -> list[Message]:
+    """The messages of a TOON result: all of it TOON, or (Glean's search) readable text, then a
+    `---` line, then TOON metadata: only what follows its last `---` is read."""
+    records = toon_records(text)
+    if records is None:
+        lines = text.split("\n")
+        cut = max((n for n, line in enumerate(lines) if line.strip() == "---"), default=None)
+        if cut is None:
+            return []
+        records = toon_records("\n".join(lines[cut + 1 :])) or []
+    return [message for record in records if (message := message_of(record, ""))]
+
+
 def texts_of(result: Any) -> list[str]:
     """What a tool's result says, as the backend streamed it: its content and its detailed
     content, and each text part (Copilot's contents)."""
@@ -271,7 +455,7 @@ def messages_in(result: Any) -> list[Message]:
             for tree in trees:
                 found.extend(tree_messages(tree))
         else:
-            found.extend(table_messages(text))
+            found.extend(table_messages(text) or toon_messages(text))
     return list(dict.fromkeys(found))
 
 

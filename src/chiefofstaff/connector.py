@@ -2117,7 +2117,14 @@ class Connector:
             entry: dict[str, Any] = {"channel": message.channel, "ts": message.ts}
             prefix = self.collecting.get(message.channel)
             if prefix is not None and selfdm.request_of(message.text, prefix) is not None:
-                entry |= {"text": message.text, "user": message.user, "bot": message.bot}
+                entry |= {
+                    "text": message.text,
+                    "user": message.user,
+                    "bot": message.bot,
+                    "author": message.author,
+                    "dm": message.dm,
+                    "cut": message.cut,
+                }
             elif any(word in message.text.casefold() for word in words):
                 entry["words"] = " ".join(message.text.split()).casefold()[:4000]
             kept.append(entry)
@@ -2183,6 +2190,8 @@ class Connector:
             why = "its link is to another conversation"
         elif record["bot"]:
             why = "an app posted it, not you"
+        elif record.get("cut"):
+            why = "its words may be cut short in what the tool returned"
         elif watch.user and record["user"] and record["user"] != watch.user:
             why = f"{record['user']} wrote it, not you ({watch.user})"
         written = json.loads(self.store.get("selfdm_written") or "{}")
