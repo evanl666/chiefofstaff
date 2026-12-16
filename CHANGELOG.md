@@ -28,6 +28,11 @@
   to any default branch, or a force push, in a line that may point a remote elsewhere in a way the
   check doesn't read (`xargs`, `find -exec`, a shell's `-c`, a function; `config` and a remote's URL
   key anywhere in it) waits for your one click. A push of the worker's own branch runs as before.
+- **A click held off stays held off when the page is busy.** A click on what had just come or moved
+  under a resting mouse on Home's panel is held off for half a second, but that was timed from when
+  the page handled the click, not when you made it: with the page busy for a moment (a heavy
+  redraw), a click made just after a command card came in under the mouse could still allow it, a
+  command you never saw. Now a click and a mouse move are timed by when you made them.
 
 ## 0.1.73 (2026-12-14)
 
