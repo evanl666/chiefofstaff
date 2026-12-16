@@ -664,3 +664,27 @@ async def test_settings_says_how_many_wait_for_the_credits_and_how_many_for_tomo
         "1 waits: today's credits for Pull requests are used. 3 wait for tomorrow: today's 10 "
         "reviews are done."
     )
+
+
+@pytest.mark.parametrize(
+    ("repos", "kept"),
+    [
+        ([OTHER, REPO], True),
+        ([" ACME/API ", REPO, OTHER], True),
+        ([REPO], False),
+        ([REPO, OTHER, "acme/docs"], False),
+    ],
+)
+async def test_the_carried_restriction_holds_until_the_list_itself_changes(tmp_path, repos, kept):
+    """QA B1-F1: the same repositories saved in another order ended what was carried over from
+    0.1.74, and a request alone then started a review. Their case, repeats and spaces as the
+    list writes them, too; a repository added or removed is a new choice."""
+    harness, runtime = await upgraded(
+        tmp_path, pr_review_repos=[REPO, OTHER], pr_reviews="automatic"
+    )
+    old = harness.store.settings()
+    assert old.pr_review_repos == [REPO, OTHER] and harness.store.get(prwork.UNWATCHED)
+    new = Settings.model_validate({**old.model_dump(), "pr_review_repos": repos})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert bool(harness.store.get(prwork.UNWATCHED)) is kept, new.pr_review_repos
