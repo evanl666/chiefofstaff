@@ -17319,6 +17319,48 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         )
         await page.locator("#settings-cancel").click()
 
+        # Pull requests' notes say once what changed (the review lists carried over: P75-1, B1's
+        # words too). The line opens to the whole note, wrapped, at 390 px: by touch, keyboard
+        # and click (a touch screen has no tooltip to show the rest).
+        from chiefofstaff.shepherd import reviews_moved_words
+
+        repos = ["acme/web", "acme/api", "acme/mobile", "acme/docs"]
+        saved = {"github_enabled": True, "github_repos": ["acme/app"], "pr_review_repos": repos,
+                 "pr_reviews": "automatic"}  # fmt: skip
+        words = reviews_moved_words(saved, repos, "requested")
+        assert "As in 0.1.74, a review request in" in words, words
+        runtime.store.set("prreviews:told", words)
+        runtime.shepherd.tell_reviews_moved()
+        phone = await browser.new_context(
+            viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+        )
+        small = await phone.new_page()
+        small.on("pageerror", lambda error: failures.append(str(error)))
+        await small.goto(f"{BASE}/#token={TOKEN}")
+        await small.locator("#home-tabs [data-tab=chat]").click()
+        note = small.locator("#timeline .event", has_text="GitHub reviews moved").last
+        toggle = note.locator("button.line")
+        await expect(toggle).to_have_attribute("aria-expanded", "false", timeout=15000)
+        whole = note.locator(".markdown p")
+        await toggle.tap()
+        await expect(whole).to_have_text(words)
+        await expect(toggle).to_have_attribute("aria-expanded", "true")
+        await expect(note.get_by_role("button", name="Open Settings")).to_be_visible()
+        box = await whole.bounding_box()
+        assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+        await note.scroll_into_view_if_needed()
+        AGENT_SHOTS.mkdir(parents=True, exist_ok=True)
+        await small.screenshot(path=AGENT_SHOTS / "prs-note-390-light.png")
+        await toggle.press("Enter")
+        await expect(whole).to_be_hidden()
+        await toggle.press("Enter")
+        await expect(whole).to_be_visible()
+        await toggle.click()
+        await expect(toggle).to_have_attribute("aria-expanded", "false")
+        await phone.close()
+        log("Pull requests' note: its line opens to the whole note, wrapped, at 390 px (touch, "
+            "keyboard, click), Open Settings beside it")  # fmt: skip
+
         # Off: its section and its words on rows go.
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=general]").click()

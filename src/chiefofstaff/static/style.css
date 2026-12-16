@@ -1448,8 +1448,9 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .event:hover time { opacity: 1; }
 .event.opens .line:hover .what { color: var(--text); }
 .event.opens.open .what { white-space: normal; }
-/* A sent item's line stays one line, opened too: what it cuts short is in what it opens to. */
-.event.opens.open.sent .what { white-space: nowrap; }
+/* A sent item's line stays one line, opened too: what it cuts short is in what it opens to (a
+   Pull requests note's too: it opens to the whole note). */
+.event.opens.open.sent .what, .event.opens.open.settings-note .what { white-space: nowrap; }
 /* A note alone its line shows whole: nothing to open, and it reads as any other line. */
 .event.opens.sent .line:disabled { opacity: 1; }
 .event.opens.sent .line:disabled .what { color: var(--soft); }

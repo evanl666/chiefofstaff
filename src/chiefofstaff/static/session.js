@@ -1085,6 +1085,12 @@ function named(text) {
 // What waits while its model can't be reached (the network down): Retry sends it now (else it
 // goes once the connection is back); none once it went.
 const offlineRetry = (message, meta) => (meta.offline && !meta.resolved ? () => post(`/api/sessions/${message.session_id}/send-now`, "Trying again…") : null);
+// A note of Pull requests' on Home (homeEntry): its line, cut where it must be, opens to the
+// whole note, wrapped, as Home's other lines do; Open Settings beside it.
+function settingsNote(text, settings, time) {
+  const content = el("div", { class: "markdown" }, el("p", { text }));
+  return eventLine({ mark: "✦", kind: "settings-note", text, time, view: () => openSettings(settings), viewText: "Open Settings", content });
+}
 // Home's conversation is the owner and the Router. Everything else that reaches the Router is
 // one line: a task's news points at its card beside the chat; the rest opens in place.
 function homeEntry(message) {
@@ -1148,6 +1154,9 @@ function homeEntry(message) {
     case "notice": {
       if (meta.folded) return el("div", { class: "folded", hidden: true });
       if (meta.blocked) return blockedLine(message, time, true);
+      // Pull requests' notes (what carrying the review lists over changed, say), said once: the
+      // line opens to the whole note, wrapped (a touch screen has no tooltip to show the rest).
+      if (meta.settings === "proactive") return settingsNote(text, meta.settings, time);
       // Requests from me learned the owner's self-DM: said once, quietly, with Change (on the
       // settings as they are now: the one learned is in them, even right after this line came).
       if (meta.selfdm_note) return selfDmNote(text, meta.selfdm_note, time);
