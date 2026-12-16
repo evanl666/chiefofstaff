@@ -348,23 +348,27 @@ async def test_a_quiet_line_cuts_a_request_with_an_ellipsis_and_keeps_it_whole(t
 
 
 async def test_a_long_request_opens_whole_and_one_past_the_most_says_it_is_cut(tmp_path):
-    """QA P75-3: a quiet line keeps its request whole to open to, past 4,000 characters too
-    (46,923: a pasted spec; Slack holds 40,000). Past what the owner may write anywhere
-    (MAX_OWNER_TEXT), it keeps its first that many, ends them with "…", and says it's cut."""
-    from chiefofstaff.limits import MAX_OWNER_TEXT
+    """QA P75-3: a quiet line keeps its request whole to open to, past 4,000 characters too, up
+    to Slack's own message limit (selfdm.TEXT_MOST, 40,000: a real self-DM's is always whole).
+    Past it (QA Edge 3: a fooled report's text has no limit, 30 lines a report), it keeps its
+    first 40,000, ends them with "…", and says it's cut."""
+    from chiefofstaff import selfdm
 
     harness, _, connector = await scanning(tmp_path)
-    spec = "P75 forty: " + " ".join(f"f{n:05d}" for n in range(6703))
-    huge = "x " * (MAX_OWNER_TEXT // 2 + 10)
+    spec = "P75 thirty-nine: " + " ".join(f"s{n:05d}" for n in range(5570))
+    over = "P75 forty: " + " ".join(f"f{n:05d}" for n in range(6703))
+    huge = "x " * 110_000
     found = [
-        {"key": "a spec", "source": "slack", "watch": 1, "text": f"chiefofstaff: {spec}"},
-        {"key": "a huge one", "source": "slack", "watch": 1, "text": f"chiefofstaff: {huge}"},
+        {"key": key, "source": "slack", "watch": 1, "text": f"chiefofstaff: {text}"}
+        for key, text in (("a spec", spec), ("past Slack's", over), ("a huge one", huge))
     ]
     await report(harness, connector, *found)
-    first, second = [n["meta"]["selfdm_note"] for n in notices(harness) if n.get("meta")]
-    assert len(spec) > 46_000 and first == {"request": spec}
-    assert len(second["request"]) <= MAX_OWNER_TEXT + 1 and second["request"].endswith("x…")
-    assert second["cut"] == MAX_OWNER_TEXT
+    whole, past, most = [n["meta"]["selfdm_note"] for n in notices(harness) if n.get("meta")]
+    assert selfdm.TEXT_MOST == 40_000
+    assert 39_000 < len(spec) <= 40_000 and whole == {"request": spec}
+    assert len(over) > 46_000 and past["cut"] == most["cut"] == 40_000
+    assert past["request"] == over[:40_000].rstrip() + "…"
+    assert len(most["request"]) <= 40_001 and most["request"].endswith("x…")
 
 
 async def test_without_its_message_it_never_starts_and_home_says_so_once(tmp_path):
