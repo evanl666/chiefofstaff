@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.74 (unreleased)
+## 0.1.74 (2026-12-15)
 
 - **Requests from me: hand Chief of Staff tasks from your Slack self-DM, with no Slack token.**
   A new ready-made watch (Settings → Connections → *Watches*) reads your own Slack self-DM
