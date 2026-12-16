@@ -155,6 +155,13 @@ SHAPES = {
     "a bracket before spaces": lambda n: "(see" + " " * (n - 5) + "x",
     "backticks": lambda n: "`" * n,
     "a code fence never closed": lambda n: "```" + repeated("x ", n - 3),
+    # (0.1.75 RC1's CI: the Router's code spans read by a regex tried again at each backquote,
+    # 0.28 s at 20,000 backticks: what tools.code_lines reads, linear.)
+    "fences in a row": lambda n: repeated("```", n),
+    "a code span never closed": lambda n: "`" + "a" * (n - 1),
+    "a code block never closed": lambda n: "```\n" + repeated("word ", n - 4),
+    "code spans": lambda n: repeated("`a` ", n),
+    "backticks in a code block": lambda n: "```\na" + "`" * (n - 10) + "\n```\n",
     "Chinese": lambda n: repeated("帮我看看这个日志", n),
     "Chinese with spaces": lambda n: repeated("中 ", n),
     "CJK punctuation": lambda n: repeated("\uff0c\u3002\uff01\uff1f\uff1b\uff1a", n),
@@ -359,6 +366,9 @@ SCANS = {
     "a question back": asks.asks_back,
     "in place": tools.in_place_words,
     "risky": tools.risky,
+    # (Its code read whole, not by its ends as risky reads it: heuristic_parts hid a regex's
+    # square, 0.1.75 RC1.)
+    "the code risky reads": lambda text: list(tools.code_lines(text)),
     "pull requests to act on": lambda text: tools.acted_pulls(text, "Read the paste"),
     "pull requests to act on, a verb before": lambda text: tools.acted_pulls(
         f"Review these: https://github.com/acme/app/pull/1 {text}", "Read the paste"

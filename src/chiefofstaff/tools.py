@@ -1314,8 +1314,12 @@ SKIPS_CARD = re.compile(
     r"card\b",
     re.IGNORECASE,
 )
-# What the Router writes as code: `…`, or each line of a ``` block (to its end, or the text's).
-CODE_SPANS = re.compile(r"```[^\n]*\n(?P<block>.*?)(?:```|\Z)|`(?P<inline>[^`\n]+)`", re.DOTALL)
+# What the Router writes as code, as Markdown writes it: a ``` block's lines, a block opened by a
+# line that starts (past spaces) with three or more backquotes and holds none after them, to one
+# that starts with them again or the text's end; and `…` on a line outside one. Read a line at a
+# time, in time linear in a text's length (0.1.75 RC1's CI: one regex of both, tried again at
+# each backquote and reading its line's rest each time, took 0.28 s on 20,000 backquotes).
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
 # So many lines of code read, each so long, in each end of a text (heuristic_parts): the floor
 # reads each again as the worker runs it.
 MOST_CODE_LINES = 64
@@ -1345,17 +1349,26 @@ def forbidden(part: str, start: int) -> bool:
 
 
 def code_lines(part: str) -> Iterable[tuple[int, str]]:
-    """The lines of code a text holds (CODE_SPANS), each with where its code starts."""
-    count = 0
-    for span in CODE_SPANS.finditer(part):
-        block = span.group("block")
-        for line in block.splitlines() if block is not None else [span.group("inline")]:
-            if not line.strip() or len(line) > MOST_CODE_LINE:
+    """The lines of code a text holds (INLINE_CODE, its fenced blocks), each with where its code
+    starts (a block's: its opening fence)."""
+    count, block, at = 0, -1, 0
+    for line in part.split("\n"):
+        start, at = at, at + len(line) + 1
+        fence = line.lstrip(" \t")
+        if fence.startswith("```") and (block >= 0 or "`" not in fence.lstrip("`")):
+            block = -1 if block >= 0 else start + len(line) - len(fence)
+            continue
+        if block >= 0:
+            found = [(block, line.removesuffix("\r"))]
+        else:
+            found = [(start + span.start(), span.group(1)) for span in INLINE_CODE.finditer(line)]
+        for where, code in found:
+            if not code.strip() or len(code) > MOST_CODE_LINE:
                 continue
             count += 1
             if count > MOST_CODE_LINES:
                 return
-            yield span.start(), line
+            yield where, code
 
 
 def risky(text: str) -> Asked | None:
