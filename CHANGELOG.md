@@ -73,8 +73,9 @@
 - **A request that didn't start shows whole on Home.** Its quiet line (no message link, a link
   too long to read, not read this scan, over the rates) cut the request off, the rest only in a
   tooltip, which a touch screen can't open. Now the line opens, as Home's other lines do, to the
-  request whole and wrapped, at any width, and a request cut at 300 characters on the line ends
-  with "…".
+  request whole and wrapped, at any width and any length a Slack message can have (past 200,000
+  characters, it opens to the first 200,000 and says so), and a request cut at 300 characters on
+  the line ends with "…".
 - **A self-DM receipt's words stay whole on a phone.** At 390 px a short request could lose its
   last characters to "…" (and more beside a desktop's scrollbar) while *from your Slack self-DM*
   still showed; now those source words give way first, all of them before the request loses any.

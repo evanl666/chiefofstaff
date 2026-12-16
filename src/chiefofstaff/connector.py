@@ -532,6 +532,14 @@ def on_a_line(request: str) -> str:
     return f"“{flat[:300]}…”" if len(flat) > 300 else f"“{flat}”"
 
 
+def note_of(request: str) -> dict:
+    """What a quiet Home line opens to: the request whole; past selfdm.TEXT_MOST characters, its
+    first that many, ending "…", and how many (said on the line)."""
+    if len(request) <= selfdm.TEXT_MOST:
+        return {"request": request}
+    return {"request": request[: selfdm.TEXT_MOST].rstrip() + "…", "cut": selfdm.TEXT_MOST}
+
+
 def read_mark(item: FoundItem) -> str:
     """A Requests from me finding as it was handed over: its key and link (Connector.unread)."""
     return hashlib.sha256(f"{item.key}\n{item.link}".encode()).hexdigest()[:24]
@@ -2139,7 +2147,7 @@ class Connector:
                 "notice",
                 f"Not started, {limited}: {on_a_line(request)}, from your watch {REQUESTS}. "
                 "Ask here if you want it done.",
-                {"selfdm_note": {"request": request[: selfdm.TEXT_MOST]}},
+                {"selfdm_note": note_of(request)},
             )
             return "limited"
         return "started" if taken.get("taken") else "seen"
@@ -2161,7 +2169,7 @@ class Connector:
                 self.runtime.router_id(),
                 "notice",
                 f"A request from your watch {why}: {on_a_line(request)}",
-                {"selfdm_note": {"request": request[: selfdm.TEXT_MOST]}},
+                {"selfdm_note": note_of(request)},
             )
 
     def handled(self, item: FoundItem, stamp: str) -> bool:

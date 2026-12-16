@@ -347,6 +347,26 @@ async def test_a_quiet_line_cuts_a_request_with_an_ellipsis_and_keeps_it_whole(t
     assert second["meta"]["selfdm_note"] == {"request": "research X"}
 
 
+async def test_a_long_request_opens_whole_and_one_past_the_most_says_it_is_cut(tmp_path):
+    """QA P75-3: a quiet line keeps its request whole to open to, past 4,000 characters too
+    (46,923: a pasted spec; Slack holds 40,000). Past what the owner may write anywhere
+    (MAX_OWNER_TEXT), it keeps its first that many, ends them with "…", and says it's cut."""
+    from chiefofstaff.limits import MAX_OWNER_TEXT
+
+    harness, _, connector = await scanning(tmp_path)
+    spec = "P75 forty: " + " ".join(f"f{n:05d}" for n in range(6703))
+    huge = "x " * (MAX_OWNER_TEXT // 2 + 10)
+    found = [
+        {"key": "a spec", "source": "slack", "watch": 1, "text": f"chiefofstaff: {spec}"},
+        {"key": "a huge one", "source": "slack", "watch": 1, "text": f"chiefofstaff: {huge}"},
+    ]
+    await report(harness, connector, *found)
+    first, second = [n["meta"]["selfdm_note"] for n in notices(harness) if n.get("meta")]
+    assert len(spec) > 46_000 and first == {"request": spec}
+    assert len(second["request"]) <= MAX_OWNER_TEXT + 1 and second["request"].endswith("x…")
+    assert second["cut"] == MAX_OWNER_TEXT
+
+
 async def test_without_its_message_it_never_starts_and_home_says_so_once(tmp_path):
     """No message to know it by (no ts in its key or link): it goes on as any finding, and Home
     says once that it wasn't started; a key and link naming two messages, the same."""

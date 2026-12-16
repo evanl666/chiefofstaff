@@ -19473,6 +19473,8 @@ CLASSIC_SCROLLBAR = """() => {
 }"""
 # Whether a line's words show whole: not a pixel of them cut (nor an ellipsis).
 WHOLE = "e => e.offsetWidth > 0 && e.scrollWidth <= e.clientWidth"
+# Whether a text shows all of itself: no box shorter or narrower than it.
+UNCLIPPED = "e => e.scrollHeight <= e.clientHeight + 1 && e.scrollWidth <= e.clientWidth + 1"
 
 
 async def round_watch_requests(runtime, browser, failures: list[str]):
@@ -19638,6 +19640,28 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             assert await theirs.locator(".what").evaluate(WHOLE), "cut beside a scrollbar"
         finally:
             await shown.close()
+        # One past 4,000 characters (QA P75-3) opens whole too, wrapped, to its last word, at
+        # 1280 and 390 px: nothing of it cut, nor held in a box shorter than it.
+        spec = "P75 forty: " + " ".join(f"f{n:05d}" for n in range(1200))
+        long = {"key": "a long request without its link", "source": "slack", "sender": "Evan",
+                "watch": 1, "text": f"chiefofstaff: {spec}"}  # fmt: skip
+        await call_tool(runtime, "report_found", connector, items=[long])
+        await settle(runtime)
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        spec_line = timeline.locator(".event", has_text="“P75 forty: f00000 f00001")
+        await expect(spec_line).to_have_count(1, timeout=10000)
+        await spec_line.locator("button.line").click()
+        spec_whole = spec_line.locator(".sent-note")
+        for width in (1280, 390):
+            await page.set_viewport_size({"width": width, "height": 900})
+            await quiet_for(page)
+            await expect(spec_whole).to_have_text(spec)
+            box = await spec_whole.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+            assert await spec_whole.evaluate(UNCLIPPED), f"its request is held short at {width}"
+            await spec_whole.evaluate("e => e.scrollIntoView({block: 'end'})")
+            await quiet_for(page)
+            await page.screenshot(path=AGENT_SHOTS / f"watch-requests-long-{width}-light.png")
         await page.set_viewport_size({"width": 1280, "height": 900})
         await expect(receipts).to_have_count(1)
         assert not errors, errors
@@ -19645,7 +19669,7 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             "home: a request the watch handed over starts as yours, its receipt its words first "
             "(“…” · from your Slack self-DM, the link on those words, whole at 390 px); handed "
             "over again, nothing more; one with no message link never starts, and Home says so, "
-            "its line opening to the request whole (390 and 1280 px)"
+            "its line opening to the request whole, past 4,000 characters too (390 and 1280 px)"
         )
     finally:
         await context.close()

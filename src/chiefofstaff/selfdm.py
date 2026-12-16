@@ -10,6 +10,7 @@ import hashlib
 import re
 from urllib.parse import parse_qs, unquote
 
+from .limits import MAX_OWNER_TEXT
 from .models import prefix_word
 
 # A Slack message's place, in the forms a watch may hand it over in (any host, any case): a
@@ -35,9 +36,10 @@ TS = re.compile(r"([0-9]{10})\.?([0-9]{6})", re.ASCII)
 # A finding's key or link is read only this long (no Slack link is longer): past it, it names no
 # message, so its request doesn't start (RC2 QA: a model can be steered to write a long one).
 MOST_LINK = 2048
-# What a Home line keeps of a request that didn't start, to open to (a Slack message holds 40,000
-# characters at most; a request worth starting, far fewer).
-TEXT_MOST = 4000
+# What a Home line keeps of a request that didn't start, to open to: all of it, up to what the
+# owner may write anywhere (a Slack message holds 40,000 characters); past that, its first that
+# many, and the line says so (Connector.note_of).
+TEXT_MOST = MAX_OWNER_TEXT
 
 
 class LinkTooLongError(Exception):

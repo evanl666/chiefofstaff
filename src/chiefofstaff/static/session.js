@@ -1187,9 +1187,10 @@ function selfDmEntry({ request = "", link = "" }, time) {
 }
 // A request of Requests from me's that didn't start (connector.py): its line says why, the
 // request cut where it must be; it opens to the request whole, wrapped (a touch screen has no
-// tooltip to show the rest).
-function selfDmNote(text, { request = "" }, time) {
-  const content = el("div", { class: "markdown sent" }, el("p", { class: "sent-note", text: request }));
+// tooltip to show the rest). Past what is kept of one (connector.note_of), it says so.
+function selfDmNote(text, { request = "", cut = 0 }, time) {
+  const kept = cut ? el("p", { class: "muted", text: `These are its first ${Number(cut).toLocaleString("en-US")} characters.` }) : null;
+  const content = el("div", { class: "markdown sent" }, el("p", { class: "sent-note", text: request }), kept);
   return eventLine({ text, time, content, kind: "selfdm-note" });
 }
 // Sent with Send to Chief: one line, cut as the others are (in full in its tooltip): the note's
