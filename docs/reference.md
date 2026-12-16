@@ -1791,11 +1791,17 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   …*, with the message's link, and its task has its usual *Stop*; nothing is posted in Slack. The
   work that follows asks for your OK wherever your work always does (an approval of a PR, a
   comment as you, a push to a default branch…).
-- **Once.** Each request starts once, known by its link (else by its words), even after a
-  restart; one written before the watch was set up (or its prefix changed), or before the window
-  its scan read, doesn't start. The same words again within 10 minutes start nothing more. At
-  most 10 requests a minute and 300 a day start, as with Send to Chief; one over that doesn't,
-  and Home says so.
+- **Once.** Each request starts once, even after a restart, known by its message: its channel
+  and ts, read from the key or link the watch gives in any form Slack writes one (a permalink on
+  any host, with or without `?thread_ts=`; Slack's app URL, `…/client/T…/D…/p…` or
+  `…/thread/D…-<ts>`; `slack://channel?id=D…&message=<ts>`; a link that wraps one, as Glean's
+  `url=` does; a bare `<ts>` or `D…:<ts>`), in any case. If its key and link name two messages,
+  or neither names one (no ts), it doesn't start: it goes on as any watch's find, and Home says
+  once *A request from your watch had no message link, so it wasn't started*. One written
+  before the watch was set up (or its prefix changed), or before the window its scan read (by
+  its ts, and by its *when* too when the watch gives one), doesn't start. The same words again
+  within 10 minutes start nothing more. At most 10 requests a minute and 300 a day start, as
+  with Send to Chief; one over that doesn't, and Home says so.
 - **It trusts the watch.** Chief of Staff doesn't check a request beyond its prefix (not where
   its message was, nor who wrote it): it starts what *Watch for you* hands over. A message that
   fools the watch (someone else's, written to be reported as yours) can start work as yours, and

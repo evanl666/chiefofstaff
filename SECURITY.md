@@ -211,11 +211,12 @@ over from it that starts with your prefix starts as your request, the prefix tak
 Staff checks nothing more (not where the message was, nor who wrote it), so a message that fools
 the watch (someone else's, in another conversation, written to be reported as yours) can start
 work as yours. What bounds it: only that watch is trusted (other watches' finds start nothing);
-each request starts once, even after a restart, none older than the watch's set-up or its last
-scan, the same words once in 10 minutes, at most 10 a minute and 300 a day; and the work that
-follows asks for your OK wherever your work always does (an approval of a PR, a comment or
-message as you, a push to a default branch, anything destructive). Without it, such messages
-reach the Router only as finds to look at.
+each request starts once, known by its message's channel and ts (one without them never starts),
+even after a restart, none older than the watch's set-up or its last scan, the same words once in
+10 minutes, at most 10 a minute and 300 a day; and the work that follows asks for your OK
+wherever your work always does (an approval of a PR, a comment or message as you, a push to a
+default branch, anything destructive). Without it, such messages reach the Router only as finds
+to look at.
 
 ## Pull requests
 

@@ -7,8 +7,11 @@ fools the watch can start work; risky steps still ask them)."""
 import json
 import re
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from urllib.parse import quote
 
+import pytest
 from conftest import Harness, call_tool, settle
 
 from chiefofstaff import runtime as runtime_module
@@ -156,18 +159,127 @@ async def test_the_same_words_within_ten_minutes_start_one_task(tmp_path):
     assert len(delegated(harness)) == 2
 
 
-async def test_without_a_link_its_words_are_its_id(tmp_path):
-    """An item with no link is known by its words: handed over again, even past the ten
-    minutes, it starts nothing more."""
+def past_window(harness):
+    """The 10-minute same-words window over: what was started holds only by its message."""
+    harness.store.execute(
+        "UPDATE triggers SET created_at=? WHERE key LIKE 'selfdm%'", ("2000-01-01T00:00:00+00:00",)
+    )
+
+
+def lines(harness, start: str) -> list[str]:
+    return [n["text"] for n in notices(harness) if n["text"].startswith(start)]
+
+
+# QA RC1-1: the forms the same self-DM message may come back in, as its link (its key the same,
+# else its permalink).
+LATER = {
+    "a thread query": lambda ts: link(SELF, ts) + f"?thread_ts={ts}&cid={SELF}",
+    "an enterprise host": lambda ts: link(SELF, ts).replace("acme.slack", "acme.enterprise.slack"),
+    "Slack's app URL": lambda ts: (
+        f"https://app.slack.com/client/T0ACME1234/{SELF}/thread/{SELF}-{ts}"
+    ),
+    "Glean's URL": lambda ts: f"https://app.glean.com/chat?q=slack%20{ts.replace('.', '')}",
+    "no link": lambda ts: "",
+    "a lower-case channel": lambda ts: link(SELF.lower(), ts),
+}
+
+
+@pytest.mark.parametrize("form", list(LATER))
+async def test_the_same_message_in_another_form_later_starts_nothing_more(tmp_path, form):
+    """QA RC1-1: a request is its message (its channel and ts, from its key or link, in any form
+    Slack writes one): handed over again past the 10-minute window, in another form, it starts
+    nothing more."""
+    harness, _, connector = await scanning(tmp_path)
+    ts = stamp(1)
+    await report(harness, connector, item("chiefofstaff: research X", ts))
+    past_window(harness)
+    again = item("chiefofstaff: research X", ts)
+    again["link"] = LATER[form](ts)
+    again["key"] = again["link"] or link(SELF, ts)
+    await report(harness, connector, again)
+    assert requests_of(harness) == ["research X"]
+
+
+@pytest.mark.parametrize(
+    "form", ["no link", "Glean's URL", "the permalink only as its key", "a permalink"]
+)
+async def test_a_month_old_message_never_starts(tmp_path, form):
+    """QA RC1-1, the watermark: a message from before the watch took requests is none, whatever
+    form it comes in; one whose message can't be told (no ts) never starts at all."""
+    harness, _, connector = await scanning(tmp_path)
+    old = stamp(-30 * 86400)
+    when = datetime.fromtimestamp(float(old), UTC).isoformat()
+    found = item("chiefofstaff: an old request, a month ago", old, when=when)
+    if form == "no link":
+        found["link"], found["key"] = "", "selfdm-message-1"
+    elif form == "Glean's URL":
+        found["link"] = found["key"] = "https://app.glean.com/chat?q=slack%20old"
+    elif form == "the permalink only as its key":
+        found["link"] = ""
+    await report(harness, connector, found)
+    assert not delegated(harness) and envelopes(harness, "event"), "a finding as any other"
+
+
+async def test_its_when_is_a_second_check_on_the_watermark(tmp_path):
+    """A message whose ts is new but whose `when` says it is from before the watch took requests
+    doesn't start either; its `when` never makes it a request of its own."""
+    harness, _, connector = await scanning(tmp_path)
+    month = datetime.fromtimestamp(time.time() - 30 * 86400, UTC).isoformat()
+    await report(harness, connector, item("chiefofstaff: research X", stamp(1), when=month))
+    assert not delegated(harness)
+
+
+# Forms of one message that must start it, once: as its link and key (or its key alone).
+FIRST = {
+    "the permalink only as its key": lambda ts: ("", link(SELF, ts)),
+    "Slack's app URL": lambda ts: (
+        (f"https://app.slack.com/client/T0ACME1234/{SELF}/thread/{SELF}-{ts}",) * 2
+    ),
+    "Slack's app URL to its message": lambda ts: (
+        (f"https://app.slack.com/client/T0ACME1234/{SELF}/p{ts.replace('.', '')}",) * 2
+    ),
+    "a slack:// link": lambda ts: (f"slack://channel?team=T0ACME1234&id={SELF}&message={ts}",) * 2,
+    "Glean's URL around its permalink": lambda ts: (
+        ("https://app.glean.com/go?url=" + quote(link(SELF, ts), safe=""),) * 2
+    ),
+    "a lower-case channel": lambda ts: (link(SELF.lower(), ts),) * 2,
+    "its ts as its key": lambda ts: ("", ts),
+    "its channel and ts as its key": lambda ts: ("", f"{SELF.lower()}:{ts}"),
+}
+
+
+@pytest.mark.parametrize("form", list(FIRST))
+async def test_each_form_of_a_message_starts_it_once(tmp_path, form):
+    """Look-alikes of a permalink that name the same message start it, once: again in that
+    form, or as its permalink, past the 10-minute window, nothing more starts."""
+    harness, _, connector = await scanning(tmp_path)
+    ts = stamp(1)
+    first = item("chiefofstaff: research X", ts)
+    first["link"], first["key"] = FIRST[form](ts)
+    await report(harness, connector, first)
+    assert requests_of(harness) == ["research X"]
+    past_window(harness)
+    await report(harness, connector, first, item("chiefofstaff: research X", ts))
+    assert requests_of(harness) == ["research X"]
+
+
+async def test_without_its_message_it_never_starts_and_home_says_so_once(tmp_path):
+    """No message to know it by (no ts in its key or link): it goes on as any finding, and Home
+    says once that it wasn't started; a key and link naming two messages, the same."""
     harness, _, connector = await scanning(tmp_path)
     bare = {"key": "first one", "source": "slack", "text": "chiefofstaff: research Z", "watch": 1}
     await report(harness, connector, bare)
-    harness.store.execute(
-        "UPDATE triggers SET created_at=? WHERE key LIKE 'selfdm%'",
-        ("2000-01-01T00:00:00+00:00",),
-    )
-    await report(harness, connector, {**bare, "key": "another", "text": "chiefofstaff: Research Z"})
-    assert requests_of(harness) == ["research Z"]
+    await report(harness, connector, bare)
+    two = item("chiefofstaff: research Y", stamp(1))
+    two["link"] = link(SELF, stamp(2))
+    await report(harness, connector, two)
+    assert not delegated(harness)
+    assert len(envelopes(harness, "event")) == 2, "each a finding, untrusted, once"
+    assert lines(harness, "A request from your watch") == [
+        "A request from your watch had no message link, so it wasn't started: “research Z”",
+        "A request from your watch named two different messages, so it wasn't started: "
+        "“research Y”",
+    ]
 
 
 async def test_a_restart_never_runs_a_request_again(tmp_path):

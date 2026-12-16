@@ -10,10 +10,12 @@
   too) starts as your request within one scan, as if you had asked on Home, the prefix taken
   off, and Home shows its receipt, *From you (Slack self-DM, via your watch)*, with its link.
   Before, such a watch's finds reached the Router as events it ignored as messages you wrote.
-  Each request starts once (known by its link, else its words; a restart changes nothing), none
-  from before the watch was set up or before its last scan, the same words again within 10
-  minutes start nothing more, and at most 10 a minute and 300 a day start, as with Send to
-  Chief. The work that follows asks for your OK wherever your work always does.
+  Each request starts once, known by its message (its channel and ts, from the key or link the
+  watch gives, in any form Slack writes one; a restart changes nothing). One with no message to
+  know it by never starts (Home says so), nor one from before the watch was set up or before
+  its last scan. The same words again within 10 minutes start nothing more, and at most 10 a
+  minute and 300 a day start, as with Send to Chief. The work that follows asks for your OK
+  wherever your work always does.
 - **It trusts the watch.** Chief of Staff doesn't check a request beyond its prefix, so a
   message that fools *Watch for you* (someone else's, written to be reported as yours) can start
   work as yours; risky steps still ask you. Only the Requests from me watch is trusted: other

@@ -19442,10 +19442,25 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         await page.reload()  # Read again: as it is.
         receipts = timeline.locator(".event.sent", has_text="From you (Slack self-DM, via your")
         await expect(receipts).to_have_count(1, timeout=15000)
+        # One with no message to know it by (no ts in its key or link): never started; Home
+        # says so, once.
+        bare = {"key": "a request without its link", "source": "slack", "sender": "Evan",
+                "watch": 1, "text": "chiefofstaff: summarize the launch thread"}  # fmt: skip
+        for _ in range(2):
+            said = await call_tool(runtime, "report_found", connector, items=[bare])
+            assert "started as theirs" not in said.text_result_for_llm, said
+            await settle(runtime)
+        unplaced = timeline.locator(
+            ".event", has_text="A request from your watch had no message link, so it wasn't started"
+        )
+        await expect(unplaced).to_have_count(1, timeout=10000)
+        await expect(unplaced).to_contain_text("“summarize the launch thread”")
+        await expect(receipts).to_have_count(1)
         assert not errors, errors
         log(
             "home: a request the watch handed over starts as yours, its receipt (From you (Slack "
-            "self-DM, via your watch)) with its link; handed over again, nothing more"
+            "self-DM, via your watch)) with its link; handed over again, nothing more; one with "
+            "no message link never starts, and Home says so once"
         )
     finally:
         await context.close()
