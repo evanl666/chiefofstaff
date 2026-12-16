@@ -206,47 +206,16 @@ Chief](docs/reference.md#sign-ins-the-page-and-send-to-chief).
 ## Requests from me
 
 A watch that starts your requests from your Slack self-DM (Settings → Connections → *Watches*;
-off until you add it) is a way in too, so what it trusts is narrow:
-
-- **Never the connector's word.** *Watch for you* is a model that reads untrusted messages, so
-  what it reports grants nothing: not its link, its words, nor its saying a message is yours. A
-  request starts only when Chief of Staff finds the message itself in a raw MCP tool result the
-  connector received during that scan, as the agent's backend streamed it to Chief of Staff:
-  JSON (the whole result, or one object a line), CSV with a header row, or TOON (Glean's: the
-  whole result, or the metadata after its last `---` line, its row counts checked), read by
-  structure. A message's own text can't pose as one there: strings in JSON and quoted TOON
-  values are never parsed again, a URL in a message's words is never its place, and a result
-  with words around its JSON is plain text, never evidence. Shell output, Chief of
-  Staff's own tools, and tools that return what the connector chose (a page or URL it fetched, a
-  file it read, GitHub's MCP server, a memory it stored) never count. With the watch's *Read
-  Slack with* filled in, only the tools it names count (by the words of their names).
-- **Where and who.** That record must be in the self-DM you named (by channel id; the reported
-  link must agree), start with your prefix, be newer than the watch's set-up and its scan's
-  window, and not be an app's. A self-DM is a place only you write, so one whose id you typed
-  stands for you; with your Slack user id given, a record naming another author isn't yours.
-  Left blank, the self-DM is learned only from a request in a DM whose record names you as its
-  author (your user id, or the tool's own mark or sign-in identity, never a display name), and
-  every request in a self-DM so learned must name you too. What the connector wrote
-  itself with a tool (a message it posted with a Slack tool that sends) is never yours.
-- **The words are the message's.** The request is the message's text as the tool returned it,
-  the prefix taken off; never the connector's retelling. The Router treats it as delegated, as
-  Send to Chief's notes, and confirms risky requests with you; every approval the work needs
-  still waits for you.
-- **Bounded.** Each message once (kept across restarts), the same words once in 10 minutes, at
-  most 10 a minute and 300 a day.
-- **Start it.** A request that couldn't be verified is only shown to you, untrusted, with its
-  words; *Start it* is your click, and starts it as yours.
-- **Limits.** It trusts the MCP server that returned the result, and your Slack account: whoever
-  can post in your self-DM as you (your Slack session on a lost phone, an app with your token)
-  can start work there, as they could hand you work in Slack. A server that puts another
-  conversation's messages under your self-DM's id would be believed. Tools that return what the
-  connector chose are told by their names: one of that kind under another name (a fetch tool
-  called `lookup`, say) would be believed too, for a record that names your self-DM's channel id.
-  A connector that writes CSV without quoting a message's line breaks could let a message's text
-  look like a row; JSON can't. In Glean's text-then-metadata answer only what follows the last
-  `---` line is read, so a message's words can't add metadata before Glean's own; if Glean ever
-  answered with a message's words last and no metadata after them, words written as TOON there
-  would be read.
+off until you add it) is a way in too, and it trusts the watch: each find *Watch for you* hands
+over from it that starts with your prefix starts as your request, the prefix taken off. Chief of
+Staff checks nothing more (not where the message was, nor who wrote it), so a message that fools
+the watch (someone else's, in another conversation, written to be reported as yours) can start
+work as yours. What bounds it: only that watch is trusted (other watches' finds start nothing);
+each request starts once, even after a restart, none older than the watch's set-up or its last
+scan, the same words once in 10 minutes, at most 10 a minute and 300 a day; and the work that
+follows asks for your OK wherever your work always does (an approval of a PR, a comment or
+message as you, a push to a default branch, anything destructive). Without it, such messages
+reach the Router only as finds to look at.
 
 ## Pull requests
 
