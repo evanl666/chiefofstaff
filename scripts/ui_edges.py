@@ -17420,6 +17420,7 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         )
         await expect(summary).to_have_value("My own words: the loop never ends.")
         await expect(view.locator("footer button.send")).to_have_count(0)
+        await expect(view.locator("footer")).not_to_contain_text("null")  # HC13-3
         await view.locator("footer").get_by_role("button", name="Close").click()
         await expect(view).to_have_count(0)
         other = page.locator(f'#needs .card[data-id="{rejected["id"]}"]')

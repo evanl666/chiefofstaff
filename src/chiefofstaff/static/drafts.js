@@ -1278,10 +1278,12 @@ function reviewView(draft, review, { decide, refresh }) {
     const typed = reason ? el("textarea", { class: "kept-text", readonly: true, rows: 2, "aria-label": "What should change" }) : null;
     if (typed) typed.value = reason;
     footer.replaceChildren(
-      el("p", { class: "note warn-note review-left", text: `${outcome} Nothing was posted: what you wrote stays here to copy.` }),
-      typed,
-      el("span", { class: "spacer" }),
-      el("button", { type: "button", text: "Close", onclick: () => dialog.close() }),
+      ...[
+        el("p", { class: "note warn-note review-left", text: `${outcome} Nothing was posted: what you wrote stays here to copy.` }),
+        typed,
+        el("span", { class: "spacer" }),
+        el("button", { type: "button", text: "Close", onclick: () => dialog.close() }),
+      ].filter(Boolean),
     );
   };
   dialog.addEventListener("close", () => left && dialog.remove());
