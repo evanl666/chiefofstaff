@@ -1174,7 +1174,8 @@ function homeEntry(message) {
 }
 // Requests from me (connector.py): a request the owner wrote in their Slack self-DM, handed over
 // by the watch they trust and started as theirs. Its receipt, as Slack has none from here: the
-// request in words (never formatting), and its message's link.
+// request's words first (never formatting: they tell receipts apart at any width), then where it
+// came from, its message's link on those words.
 function selfDmEntry({ request = "", link = "" }, time) {
   const content = el(
     "div",
@@ -1182,8 +1183,9 @@ function selfDmEntry({ request = "", link = "" }, time) {
     el("p", { class: "sent-note", text: request }),
     link ? el("p", {}, el("strong", { class: "key", text: "Link:" }), " ", /^https?:\/\//i.test(link) ? el("a", { href: link, title: link, target: "_blank", rel: "noreferrer", text: linkLabel(link) }) : link) : null,
   );
-  const linked = /^https?:\/\//i.test(link) ? el("a", { class: "link", href: link, title: link, target: "_blank", rel: "noreferrer", text: linkLabel(link) }) : null;
-  return eventLine({ mark: "↘", kind: "sent", text: `From you (Slack self-DM, via your watch): ${firstLine(request)}`, time, content, share: linked });
+  const where = "from your Slack self-DM";
+  const from = /^(?:https?|slack):\/\//i.test(link) ? el("a", { href: link, title: link, target: "_blank", rel: "noreferrer", text: where }) : where;
+  return eventLine({ mark: "↘", kind: "sent", text: `“${firstLine(request)}”`, time, content, share: el("span", { class: "selfdm-from" }, "· ", from) });
 }
 // Sent with Send to Chief: one line, cut as the others are (in full in its tooltip): the note's
 // first line, else what it passed along. It opens to the note only when the line does not show

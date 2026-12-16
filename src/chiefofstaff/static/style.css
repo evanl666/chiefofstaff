@@ -1040,6 +1040,8 @@ dialog ul.watch-list .watch-details label.when input { width: auto; min-height: 
 dialog ul.watch-list .watch-details input.at { width: 9.5em; }
 dialog ul.watch-list .watch-details input.waited { width: 4.5em; }
 /* Requests from me: its prefix and How, then what it trusts. */
+/* Its receipt: the request's words first; where it came from gives way to them when narrow. */
+.event .selfdm-from { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 dialog ul.watch-list .watch-details .request-fields { display: grid; gap: 6px; }
 dialog ul.watch-list .watch-details .request-fields input { width: 13em; font-family: var(--mono); }
 .watch-templates { display: grid; gap: 6px; }

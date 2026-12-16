@@ -19356,8 +19356,9 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
 async def round_watch_requests(runtime, browser, failures: list[str]):
     """0.1.74 (the owner's request): Requests from me. Settings → Watches adds it with its prefix
     and How (the tool that reads the owner's Slack) only, and one line on what it trusts. What a
-    scan hands over starts as the owner's request, its receipt on Home (From you (Slack self-DM,
-    via your watch)) with its link; handed over again, nothing more. Light and dark."""
+    scan hands over starts as the owner's request, its receipt on Home (its words first, then
+    "from your Slack self-DM" with its link); handed over again, nothing more. Light and dark,
+    1280 and 390 px."""
     store = runtime.store
     if row := runtime.connector.session():
         runtime.update_session(row["id"], status="idle", activity="")
@@ -19400,10 +19401,20 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             "fools it can start work, and risky steps still ask you."
         )
         await how.fill("Glean search")
-        for scheme in ("light", "dark"):
-            await page.emulate_media(color_scheme=scheme)
-            await shoot(page, "watch-requests", scheme, 1280, focus=row.locator(".watch-details"))
+        # What it trusts is said once, in that note (HC11-1), at any width.
+        details = row.locator(".watch-details")
+        await expect(details.locator("p", has_text="Does:")).to_have_text(
+            "Does: Hands your requests to the Router as if you asked here; nothing is posted in "
+            "Slack."
+        )
+        for width, focus in ((1280, details), (390, row.locator(".request-fields"))):
+            for scheme in ("light", "dark"):
+                await page.emulate_media(color_scheme=scheme)
+                await shoot(page, "watch-requests", scheme, width, focus=focus,
+                            target="#watch-list li[data-template=requests]")  # fmt: skip
+            await expect(details.get_by_text("It trusts the watch")).to_have_count(1)
         await page.emulate_media(color_scheme="light")
+        await page.set_viewport_size({"width": 1280, "height": 900})
         await page.locator("#settings-form footer button[type=submit]").click()
         await expect(dialog).to_be_hidden()
         [watch] = [w for w in store.settings().watches if w.template == "requests"]
@@ -19424,23 +19435,32 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         assert "1 request(s) from the owner's self-DM started" in said.text_result_for_llm, said
         await settle(runtime)
         timeline = page.locator("#timeline")
-        receipt = timeline.locator(
-            ".event.sent", has_text="From you (Slack self-DM, via your watch): research pi agents"
-        )
+        receipt = timeline.locator(".event.sent", has_text="“research pi agents”")
         await expect(receipt).to_have_count(1, timeout=10000)
-        await expect(receipt.locator(".row > a.link")).to_have_attribute("href", link)
+        # Its words first, then where it came from, the link on those words (HC11-2): at 390
+        # px too its words show whole, so receipts are told apart.
+        await expect(receipt.locator(".what")).to_have_text("“research pi agents”")
+        source = receipt.locator(".selfdm-from a")
+        await expect(source).to_have_text("from your Slack self-DM")
+        await expect(source).to_have_attribute("href", link)
         await receipt.locator("button.line").click()
         await expect(receipt.locator(".markdown a")).to_have_attribute("href", link)
-        for scheme in ("light", "dark"):
-            await page.emulate_media(color_scheme=scheme)
-            await shoot(page, "watch-requests-home", scheme, 1280, focus=receipt)
+        for width in (1280, 390):
+            for scheme in ("light", "dark"):
+                await page.emulate_media(color_scheme=scheme)
+                await shoot(page, "watch-requests-home", scheme, width, focus=receipt)
+            whole = await receipt.locator(".what").evaluate(
+                "e => e.offsetWidth > 0 && e.scrollWidth <= e.clientWidth + 1"
+            )
+            assert whole, f"the request's words are cut at {width} px"
         await page.emulate_media(color_scheme="light")
+        await page.set_viewport_size({"width": 1280, "height": 900})
         # Handed over again (the next scan's window overlaps): nothing more starts.
         again = await call_tool(runtime, "report_found", connector, items=[item])
         assert "request" not in again.text_result_for_llm, again
         await settle(runtime)
         await page.reload()  # Read again: as it is.
-        receipts = timeline.locator(".event.sent", has_text="From you (Slack self-DM, via your")
+        receipts = timeline.locator(".event.sent", has_text="from your Slack self-DM")
         await expect(receipts).to_have_count(1, timeout=15000)
         # One with no message to know it by (no ts in its key or link): never started; Home
         # says so, once.
@@ -19458,9 +19478,9 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         await expect(receipts).to_have_count(1)
         assert not errors, errors
         log(
-            "home: a request the watch handed over starts as yours, its receipt (From you (Slack "
-            "self-DM, via your watch)) with its link; handed over again, nothing more; one with "
-            "no message link never starts, and Home says so once"
+            "home: a request the watch handed over starts as yours, its receipt its words first "
+            "(“…” · from your Slack self-DM, the link on those words, whole at 390 px); handed "
+            "over again, nothing more; one with no message link never starts, and Home says so"
         )
     finally:
         await context.close()

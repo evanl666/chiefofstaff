@@ -39,7 +39,7 @@ export const WATCH_TEMPLATES = {
     kind: "scan",
     short: "your requests written in your Slack self-DM, started for you",
     checks: "Messages you write in your own Slack self-DM that start with your prefix (chiefofstaff: …), read with whatever Slack tool Watch for you has (e.g. Glean search): no Slack token needed.",
-    does: "Starts each request it finds as yours, as if you asked here. It trusts the watch: a message that fools it can start work. The approvals your work always needs still hold.",
+    does: "Hands your requests to the Router as if you asked here; nothing is posted in Slack.",
     needs: "A tool here that can search your Slack (an MCP server such as Glean).",
   },
   issues: {
