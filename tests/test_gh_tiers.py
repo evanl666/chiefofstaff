@@ -1993,6 +1993,79 @@ def test_a_push_after_ordinary_work_runs_at_once(command, created):
     assert floor(command, created, repos=("evanl666/america-life",)) is None, command
 
 
+# 0.1.75 RC1's QA (RC1-1): in the task's own repository, a push M1 held showed the default
+# branch's reason ("a repository your tasks didn't create"), false there, and the worker wasn't
+# told to run the push alone. Held for what runs before it only, a push says so (PUSH_AFTER_WRITES)
+# and the worker is told to run it in a line of its own, where it runs at once.
+HELD_FOR_WHAT_RUNS_BEFORE = [
+    "uv run pytest -q && git push origin main",
+    "npm run build && git add -A && git commit -qm build && git push origin main",
+    "echo hi > README.md && git add -A && git commit -qm readme && git push origin main",
+    "cp a.txt b.txt && git push origin main",
+    "mkdir -p docs && cp README.md docs/ && git add -A && git commit -qm docs"
+    " && git push origin main",
+    "sed -i '' s/a/b/ notes.md && git commit -qam x && git push origin main",
+    "npm test && git push --force origin wb/x",
+]
+
+
+@pytest.mark.parametrize("command", HELD_FOR_WHAT_RUNS_BEFORE)
+def test_a_push_held_for_what_runs_before_it_says_so_and_to_run_it_alone(command, created):
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert reason.reason == policy.PUSH_AFTER_WRITES, (command, reason.reason)
+    assert "didn't create" not in reason and "not one of yours" not in reason, reason
+    assert "run the push in a line of its own" in reason, reason
+    alone = command.rpartition(" && ")[2]
+    assert floor(alone, created, repos=("evanl666/america-life",)) is None, alone
+
+
+def test_a_push_held_anyway_keeps_its_own_reason(created, checkout):
+    """Another's repository's main, or a force push to a default branch: held alone too, so the
+    reason is that one's, and the default branch's push is told the usual way."""
+    reason = floor("npm test && git push origin main", checkout)
+    assert isinstance(reason, policy.Gated) and reason.reason == policy.DEFAULT_PUSH, reason
+    assert "git push -u origin <branch>" in reason, reason
+    forced = floor(
+        "npm test && git push --force origin main", created, repos=("evanl666/america-life",)
+    )
+    assert isinstance(forced, policy.Gated) and forced.reason == policy.FORCE_ELSEWHERE, forced
+
+
+# A plain `git init` makes a repository, or reads one again: git's ordinary work, so a new
+# repository's first push runs at once, as on v0.1.74. One that puts its .git elsewhere, copies
+# templates (hooks) or makes it bare still holds the push (M1).
+INIT_FREE = [
+    "git init -q && git add -A && git commit -qm init && git remote add origin "
+    "https://github.com/evanl666/america-life.git && git push -u origin main",
+    "git init && git push origin main",
+    "git init -q -b main . && git add -A && git commit -qm init && git push -u origin main",
+]
+INIT_HELD = [
+    "git init -q --separate-git-dir=../prod/.git && git push origin main",
+    "git init --separate-git-dir ../prod/.git && git push origin main",
+    "git init --template=../hooks && git push origin main",
+    "git init --bare && git push origin main",
+    "git init -q && npm test && git push origin main",
+]
+
+
+@pytest.mark.parametrize("command", INIT_FREE)
+def test_a_new_repositorys_first_push_runs_at_once(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_path):
+    empty = repository(tmp_path / "empty", "main")
+    assert floor(INIT_FREE[0], empty, repos=("evanl666/america-life",)) is None
+
+
+@pytest.mark.parametrize("command", INIT_HELD)
+def test_a_git_init_that_points_elsewhere_still_holds_the_push(command, created):
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
 @pytest.mark.parametrize("command", ROUTED)
 def test_a_push_the_line_routes_elsewhere_is_judged_where_it_goes(command, created):
     """RC5-3: never at once; one OK where the floor reads it (a push to acme/prod's main, a

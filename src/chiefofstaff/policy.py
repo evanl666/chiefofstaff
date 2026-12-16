@@ -6025,6 +6025,18 @@ GH_API_WRITE = (
     "the owner"
 )
 DEFAULT_PUSH = "a push to the default branch of a repository your tasks didn't create"
+# A push held only for what runs before it in its line (M1's rule: writes_before_push), its own
+# reason and how to send it (0.1.75 RC1's QA, RC1-1: a push to the main of the task's own
+# repository after a build showed DEFAULT_PUSH's words, false there, and the worker wasn't told
+# to run it alone; floor_git tells it from a push held anyway).
+PUSH_AFTER_WRITES = (
+    "a push to a default branch, or a force push, after other commands in the same line, which "
+    "could change what git pushes where"
+)
+FLOOR_PUSH_ALONE = (
+    "To send it without a card, run the push in a line of its own: alone, it's judged by the "
+    "repository it goes to, as any push is."
+)
 REWRITE = (
     "deleting or rewriting a branch or tag that is not one of yours (a deletion, `--prune`, "
     "`--mirror` or push options)"
@@ -9816,6 +9828,8 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         tail = FLOOR_WAIT.format(card="")
         if reason.reason == DEFAULT_PUSH:
             tail += f" {FLOOR_ROUTE}"
+        elif reason.reason == PUSH_AFTER_WRITES:
+            tail += f" {FLOOR_PUSH_ALONE}"
         elif COMMENTING in reason.reason:
             tail += f" {FLOOR_REPLY}"
         said = Gated(f"Denied: {reason}. {tail}")
@@ -10677,14 +10691,18 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
     return False
 
 
+# Whether repoint_unread reads M1's rule (writes_before_push): floor_git reads a line it holds
+# again without it, to tell a push held only for what runs before it (PUSH_AFTER_WRITES).
+WRITES_READ: contextvars.ContextVar[bool] = contextvars.ContextVar("WRITES_READ", default=True)
 # 0.1.75 (QA's M1 on 3ec680a8): the forms that replace a .git, or point git elsewhere, are too many
-# to name (a pattern, a variable, a gitfile written, git init or clone, GIT_COMMON_DIR, inline
-# programs, the folder itself swapped). So a push to a default branch, or a force push, waits for
-# one OK in a line where a command before it could write files or point git elsewhere: anything
-# but a `cd`, a program that only reads or prints (WRITES_NOTHING, none of its output to a file),
-# and git's ordinary work (GIT_WORK, no upstream set: a remote's or its URL's change is read where
-# it points, line_remotes, or waits, REPOINT_WORDS); a substitution, a compound, an assignment of
-# PATH, HOME, XDG_… or GIT_…, or a GIT_… prefix on the push itself too (writes_before_push).
+# to name (a pattern, a variable, a gitfile written, git init --separate-git-dir, git clone,
+# GIT_COMMON_DIR, inline programs, the folder itself swapped). So a push to a default branch, or a
+# force push, waits for one OK in a line where a command before it could write files or point git
+# elsewhere: anything but a `cd`, a program that only reads or prints (WRITES_NOTHING, none of its
+# output to a file), and git's ordinary work (GIT_WORK, a plain init among it, no upstream set: a
+# remote's or its URL's change is read where it points, line_remotes, or waits, REPOINT_WORDS); a
+# substitution, a compound, an assignment of PATH, HOME, XDG_… or GIT_…, or a GIT_… prefix on the
+# push itself too (writes_before_push).
 WRITES_NOTHING = frozenset(
     "cd pushd popd echo printf true false : test [ [[ ls cat head tail grep egrep fgrep rg wc pwd "
     "date sleep which type stat file du tree diff cmp basename dirname realpath readlink uname "
@@ -10692,8 +10710,15 @@ WRITES_NOTHING = frozenset(
 )
 GIT_WORK = frozenset(
     "add commit status log diff show fetch pull checkout switch restore reset rm mv stash tag "
-    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config".split()
+    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config init".split()
 )
+# A plain `git init`'s options (0.1.75 RC1's QA, RC1-1: a new repository's first push): not one
+# that puts its .git elsewhere (`--separate-git-dir`), copies templates (hooks) into it or makes it
+# bare; those with a value, and a folder named (it makes a repository, or reads one again).
+INIT_PLAIN = frozenset(
+    {"-q", "--quiet", "-b", "--initial-branch", "--object-format", "--ref-format", "--shared"}
+)
+INIT_VALUED = frozenset({"-b", "--initial-branch", "--object-format", "--ref-format"})
 # Options that set where a branch pushes or pulls (another remote's branch, as `git push` with no
 # remote named goes): per command, long ones and short letters.
 UPSTREAM_SETS = {
@@ -10785,6 +10810,8 @@ def writes_nothing(rest: Sequence[str]) -> bool:
         sub, given, own = git_command_given(rest)
         if sub not in GIT_WORK or {"-c", "--git-dir", "--work-tree", "--namespace"} & set(given):
             return False
+        if sub == "init":
+            return init_plain(own)
         long, short = UPSTREAM_SETS.get(sub, (set(), ""))
         for word in own:
             if word.partition("=")[0] in long or (
@@ -10804,6 +10831,20 @@ def writes_nothing(rest: Sequence[str]) -> bool:
     return program in WRITES_NOTHING and not (program == "printf" and "-v" in rest)
 
 
+def init_plain(words: Sequence[str]) -> bool:
+    """Whether `git init`'s own words are a plain one's (INIT_PLAIN)."""
+    at = 0
+    while at < len(words):
+        name, given, _ = words[at].partition("=")
+        if name.startswith("-"):
+            if name not in INIT_PLAIN:
+                return False
+            at += 1 if given or name not in INIT_VALUED else 2
+        else:
+            at += 1
+    return True
+
+
 def repoint_unread(
     command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 ) -> bool:
@@ -10815,7 +10856,7 @@ def repoint_unread(
     texts = (command, squashed(command))
     if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
         return True
-    if writes_before_push(command):
+    if WRITES_READ.get() and writes_before_push(command):
         return True  # (M1: whatever it writes, a .git among it maybe.)
     commands = list(commands)
     if any(git_folder_elsewhere(words, rest) for words, rest in commands):
@@ -11283,24 +11324,38 @@ def floor_git(command: str, cwd: str, own: frozenset[str], request: Any, said: s
             return TOO_COMPLEX
         if fed_script(command, cwd):
             return FED_SCRIPT
-        if reason := default_push_refusal(command, cwd):
-            return reason
-        found = judged(command, cwd)
-        forced = forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found)
-        if forced and (reason := gated(FORCE_ELSEWHERE)):
-            return reason
-        rewrites, rewrite_said = (lambda push: push.rewrites), (lambda _: floor_rewrite(said))
-        if forced_elsewhere(command, cwd, own, rewrites, rewrite_said, found) and (
-            reason := gated(REWRITE)
-        ):
-            return reason
-        if pushes_unknown(command, cwd):
-            return UNREADABLE_PUSH
+        reason = floor_pushes(command, cwd, own, said)
+        if isinstance(reason, Gated) and writes_before_push(command):
+            token = WRITES_READ.set(False)  # (Held anyway, or only for what runs before it?)
+            try:
+                alone = floor_pushes(command, cwd, own, said)
+            finally:
+                WRITES_READ.reset(token)
+            return gated(PUSH_AFTER_WRITES) if alone is None else alone
+        return reason
     finally:
         SHELL.reset(shell)
         CHECKED.reset(checked)
         SETTINGS.reset(settings)
         ANSWERS.reset(answers)
+
+
+def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str | None:
+    """floor_git's reading of a line's pushes: one to the default branch, a force push or a
+    deletion of a branch not the worker's own, one it can't read."""
+    if reason := default_push_refusal(command, cwd):
+        return reason
+    found = judged(command, cwd)
+    forced = forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found)
+    if forced and (reason := gated(FORCE_ELSEWHERE)):
+        return reason
+    rewrites, rewrite_said = (lambda push: push.rewrites), (lambda _: floor_rewrite(said))
+    if forced_elsewhere(command, cwd, own, rewrites, rewrite_said, found) and (
+        reason := gated(REWRITE)
+    ):
+        return reason
+    if pushes_unknown(command, cwd):
+        return UNREADABLE_PUSH
     return None
 
 

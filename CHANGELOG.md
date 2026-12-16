@@ -36,9 +36,10 @@
   replace a `.git` or point git elsewhere are too many to list. Now a push to a default branch, or a
   force push, waits for your *Allow once* in a line where any command before it could write files
   or point git elsewhere: all but a `cd`, a program that only reads or prints (its output to no
-  file), and git's ordinary work (`add`, `commit`, `status`, `fetch`, `rebase`…). So `npm test &&
-  git push origin main` waits too; run the push in a line of its own and it's judged as ever. A
-  push of the worker's own branch runs as ever.
+  file), and git's ordinary work (a plain `init`, `add`, `commit`, `status`, `fetch`, `rebase`…).
+  So `npm test && git push origin main` waits too, its card saying why, and the worker is told to
+  run the push in a line of its own, where it's judged as ever. A push of the worker's own branch
+  runs as ever.
 - **A comment, review or approval runs only in a line of its own.** In `PATH=$PWD/bin:$PATH; gh
   pr comment 7 --body "$(cat <<'EOF'` … the card showed the heredoc's words, but the shell ran
   `./bin/cat` and gh posted what it printed, and the ways to change which program runs are too many
