@@ -398,3 +398,30 @@ async def test_an_automatic_review_waits_once_its_request_is_withdrawn(tmp_path,
     [card] = harness.store.drafts("pending")
     assert card["outcome"] == "Not posted for you: your review isn't requested on it anymore."
     assert not posted(harness)
+
+
+async def test_a_pr_s_review_ledger_goes_once_it_is_closed_a_week_after_its_review(
+    tmp_path, monkeypatch
+):
+    """Before: each PR's mark (kv prreviewed:) stayed for good. Read again a week after its
+    review, oldest first and a few a scan: gone once its PR is closed, else kept another week."""
+    harness, runtime = await world(tmp_path, **REQUESTED)
+    monkeypatch.setattr(prwork, "LEDGER_READ", 1)
+    store, day, numbers = harness.store, 86400, (9, 10, 11)
+    pulls = [pull(9, state="closed"), pull(10), pull(11, state="closed")]
+    fake_github(harness, requested=(), pulls=pulls)
+    for number, ago in zip(numbers, (9 * day, 8 * day, 0), strict=True):
+        mark = {"head": SHA, "at": time.time() - ago}
+        store.set(f"prreviewed:github:{REPO}#{number}", json.dumps(mark))
+
+    def read() -> list[int]:
+        asked = {" ".join(arguments) for arguments, _ in harness.gh_calls}
+        return [n for n in numbers if f"api repos/{REPO}/pulls/{n}" in asked]
+
+    def kept() -> list[int]:
+        return [n for n in numbers if store.get(f"prreviewed:github:{REPO}#{n}")]
+
+    for reads, marks in (([9], [10, 11]), ([10], [10, 11]), ([], [10, 11])):
+        harness.gh_calls.clear()
+        await prwork.scan(runtime.shepherd, force=True)
+        assert (read(), kept()) == (reads, marks)

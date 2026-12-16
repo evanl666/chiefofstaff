@@ -52,6 +52,10 @@ FOLLOWUPS_SHOWN = 3
 # within the day's cap), and a PR reviewed again at most once a day (but at a new request).
 REVIEWS_A_DAY = 10
 REVIEW_AGAIN_SECONDS = 86400
+# A PR's ledger (ledger) is read again this long after its review (or its last read), at most
+# LEDGER_READ a scan: gone once the PR is closed or merged (prune_ledger).
+LEDGER_DAYS = 7
+LEDGER_READ = 5
 # The owner's own PRs handed to a worker on its own a day.
 OWN_A_DAY = 3
 # What each worker started on its own holds of the day's cap while it is at work, until it
@@ -260,7 +264,7 @@ def followup_of(details: dict, mine: set[str], mark: dict) -> tuple[dict | None,
 async def scan(shepherd: Shepherd, force: bool = False):
     """Follow-ups and reviews of others' PRs while Pull requests is on: review requests every
     REQUESTS_SECONDS (as GitHub reviews read them before 0.1.75), the rest every SCAN_SECONDS,
-    with the cards of reviews whose PR was closed since (ended)."""
+    with the cards of reviews whose PR was closed since (ended) and the ledger (prune_ledger)."""
     store = shepherd.store
     moment = time.time()
     full = force or moment - float(store.get("prwork:read") or 0) >= SCAN_SECONDS
@@ -276,6 +280,8 @@ async def scan(shepherd: Shepherd, force: bool = False):
     if full:
         with suppress(Exception):
             await ended(shepherd)
+        with suppress(Exception):
+            await prune_ledger(shepherd)
 
 
 async def followups(shepherd: Shepherd):
@@ -537,7 +543,8 @@ async def every_new(shepherd: Shepherd, repos: list[str], mine: set[str], found:
             if not mark:
                 if first or (pr.get("created_at") or "") < since:
                     # There before the repository was added: reviewed once it changes.
-                    store.set(f"prreviewed:{target}", json.dumps({"head": head, "at": 0}))
+                    mark = {"head": head, "at": 0, "checked": time.time()}
+                    store.set(f"prreviewed:{target}", json.dumps(mark))
                     continue
             elif mark.get("head") == head or (
                 time.time() - float(mark.get("at") or 0) < REVIEW_AGAIN_SECONDS
@@ -575,6 +582,34 @@ async def ended(shepherd: Shepherd):
             await shepherd.runtime.drafts.review_ended(repo, number, merged)
 
 
+async def prune_ledger(shepherd: Shepherd):
+    """The ledger of PRs reviewed (or read) over LEDGER_DAYS ago, read again, oldest first and
+    LEDGER_READ at most: gone for a PR closed or merged (reopened, it is a new PR to review),
+    kept for one still open (or unreadable now) for another LEDGER_DAYS."""
+    store, github = shepherd.store, shepherd.runtime.github
+    horizon = time.time() - LEDGER_DAYS * 86400
+    async with shepherd.review_lock:
+        old = []
+        for target, value in store.items("prreviewed:").items():
+            with suppress(ValueError, TypeError, AttributeError):
+                mark = json.loads(value or "{}")
+                last = max(float(mark.get("at") or 0), float(mark.get("checked") or 0))
+                if last < horizon:
+                    old.append((last, target, mark))
+        old.sort(key=lambda item: item[:2])
+        for _, target, mark in old[:LEDGER_READ]:
+            repo, number = target.removeprefix("github:").rsplit("#", 1)
+            try:
+                state = (await github.pull(repo, int(number))).get("state")
+            except Exception:
+                logger.info("Could not read %s for its review ledger.", target, exc_info=True)
+                state = "open"
+            if state == "open":
+                store.set(f"prreviewed:{target}", json.dumps({**mark, "checked": time.time()}))
+            else:
+                store.delete(f"prreviewed:{target}")
+
+
 def unread(repo: str, exc: Exception) -> str:
     """Why a repository's PRs could not be listed, as Settings says it."""
     from .sources.github import failure_kind
@@ -591,7 +626,8 @@ def unread(repo: str, exc: Exception) -> str:
 def ledger(store: Any, target: str) -> dict:
     """What was done of a PR to review (kv `prreviewed:<target>`): the head its review was of
     (`head`), when (`at`), its task and worker (`task`, `session`), why (`why`: requested, new,
-    commits) and how GitHub's search last had it (`seen`). {} for one never seen."""
+    commits), how GitHub's search last had it (`seen`) and when prune_ledger last read it
+    (`checked`). {} for one never seen."""
     try:
         found = json.loads(store.get(f"prreviewed:{target}") or "{}")
     except ValueError:
