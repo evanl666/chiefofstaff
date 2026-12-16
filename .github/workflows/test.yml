@@ -211,7 +211,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          # The tested commit with all of its history, and no other branch: gitleaks scans every
+          # ref there is, and fetch-depth 0 fetches every branch. (2147483647 is git's no-limit.)
+          fetch-depth: 2147483647
           persist-credentials: false
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
