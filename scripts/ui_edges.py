@@ -28561,7 +28561,10 @@ INTO_SIGHT = """(node) => {
   }
   return { x: box.x, y: box.y, height: box.height };
 }"""
-# The line nearest the middle of a team's page (where the eyes are, the mouse away): its words.
+# The line nearest the middle of a team's page (where the eyes are, the mouse away): a selector
+# that finds it again once the page is drawn anew by what stays, never by its words (a part's row
+# says Thinking… and its minutes as it works): the nearest part's key or id at or above it, its
+# place under that, and more of what is above it until that is the line's alone.
 MIDDLE_LINE = """() => {
   const area = document.querySelector("#scroller").getBoundingClientRect();
   const middle = area.top + area.height / 2;
@@ -28571,7 +28574,20 @@ MIDDLE_LINE = """() => {
   };
   const lines = [...document.querySelectorAll("#timeline li, #timeline .tp-part, #timeline p")]
     .filter((node) => node.getClientRects().length);
-  return lines.sort((a, b) => away(a) - away(b))[0]?.textContent.trim() || "";
+  const node = lines.sort((a, b) => away(a) - away(b))[0];
+  if (!node) return "";
+  const key = (one) => one.id ? `#${CSS.escape(one.id)}` : one.dataset.part
+    ? `${one.tagName.toLowerCase()}${one.classList[0] ? `.${CSS.escape(one.classList[0])}` : ""}`
+      + `[data-part="${CSS.escape(one.dataset.part)}"]`
+    : "";
+  let path = "";
+  for (let at = node; at.id !== "timeline"; at = at.parentElement) {
+    const step = key(at) || `:nth-child(${[...at.parentElement.children].indexOf(at) + 1})`;
+    path = path ? `${step} > ${path}` : step;
+    const found = key(at) ? document.querySelectorAll(`#timeline ${path}`) : [];
+    if (found.length === 1 && found[0] === node) return `#timeline ${path}`;
+  }
+  return `#timeline > ${path}`;
 }"""
 
 
@@ -28723,9 +28739,7 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
     await page.evaluate("() => document.activeElement?.blur()")
     middle = await page.evaluate(MIDDLE_LINE)
     assert middle, "a line in the middle"
-    eyes = (
-        page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle).last
-    )
+    eyes = page.locator(middle)
     before = await still(eyes)
     await call_tool(runtime, "report", sheet, status="question",
                     summary="对账表按自然日还是按结算日汇总？")  # noqa: RUF001  # fmt: skip
@@ -28850,9 +28864,9 @@ async def round_team_page_focus_kept(runtime, browser, failures: list[str]):
     await head.focus()
     await kept("a part joins above", head, lambda: joins("退款审计日志：谁在何时退了多少"))  # noqa: RUF001
     middle = await page.evaluate(MIDDLE_LINE)
-    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    eyes = page.locator(middle)
     under = await timeline.locator("li").nth(1).evaluate(LINE_TOP)
-    assert await eyes.last.evaluate(LINE_TOP) >= under, f"the middle of the page: {middle}"
+    assert await eyes.evaluate(LINE_TOP) >= under, f"the middle of the page: {middle}"
     await kept("then its part reports, a line under it", head,
                lambda: reports("发送队列接好了，正在补重试。"))  # noqa: RUF001  # fmt: skip
     await kept("then the page reads its state again", head, drawn_again)
@@ -28875,10 +28889,9 @@ async def round_team_page_focus_kept(runtime, browser, failures: list[str]):
     # eyes are on stays where it is.
     await head.focus()
     await scroller.evaluate("(node) => { node.scrollTop = 0; }")
-    middle = await page.evaluate(MIDDLE_LINE)
-    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    eyes = page.locator(await page.evaluate(MIDDLE_LINE))
     title = "退款报表：按天汇总"  # noqa: RUF001
-    await kept("out of sight: a part joins above", head, lambda: joins(title), eyes.last)
+    await kept("out of sight: a part joins above", head, lambda: joins(title), eyes)
     # Folded by the keyboard, a click opens its timeline again (its focus the click's): its focus
     # kept, no ring.
     await head.focus()
