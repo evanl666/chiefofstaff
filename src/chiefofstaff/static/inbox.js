@@ -403,7 +403,9 @@ const FINISHED_PAGE = 30;
 // that moved up under it too, as each decided one left at once; HC8-2: a card that came in under
 // the mouse took the click meant for what was there). A card that stayed where it was on the
 // screen takes its click at once (HC8-1); the keyboard's Enter and Space act as before; a mouse
-// moved to what it clicks, too.
+// moved to what it clicks, too. A click, and a move of the mouse, is timed when it was made, not
+// when a busy page got to it (0.1.74 HC10-3: a click made 170 ms after a command's card came,
+// handled after the page was busy 0.7 s, allowed it).
 const SETTLE_MS = 1500;
 const HOLD_OFF_MS = 500;
 const STILL_PX = 4;
@@ -411,14 +413,17 @@ const STILL_PX = 4;
 const CONTROL = "button, a, summary, input, select, label, [role=button], [role=menuitem], .card.task.row:not(.unfolded)";
 const pointer = { x: -1, y: -1 };
 // The panel's control under the mouse (null: none), where it is on the screen and what the owner
-// sees of it, the panel's scroll and height then; when the page last changed what is there, the
-// mouse then at `x`, `y`.
+// sees of it, the panel's scroll and height then; when the page last changed what is there (on
+// the clock of its events' timeStamp), the mouse then at `x`, `y`.
 const under = { node: null, rect: null, seen: "", scroll: 0, height: 0, at: -Infinity, x: -1, y: -1 };
 function watchMouse(panel) {
   const track = (event) => {
     Object.assign(pointer, { x: event.clientX, y: event.clientY });
-    // (Moved from where the page changed under it: what it clicks now, even back there, it went to.)
-    if (!still(under, event)) under.at = -Infinity;
+    // Made before the page changed what is under it, told after (a busy page; a move told at its
+    // next frame): where the mouse was as it changed. Moved from there since: what it clicks now,
+    // even back there, it went to.
+    if (event.timeStamp < under.at) Object.assign(under, { x: event.clientX, y: event.clientY });
+    else if (!still(under, event)) under.at = -Infinity;
     look();
   };
   document.addEventListener("pointermove", track, true);
@@ -479,7 +484,7 @@ function keepingPlace(change) {
 // (Home's parts only: what a team's page shows in the panel is its own.)
 function holdOff(event) {
   if (event.detail === 0 || !event.target.closest?.(CONTROL)?.closest("#needs, #prepared, #tasks")) return; // (Enter and Space: as before.)
-  if (performance.now() - under.at < HOLD_OFF_MS && still(under, event)) {
+  if (event.timeStamp - under.at < HOLD_OFF_MS && still(under, event)) {
     event.preventDefault();
     event.stopImmediatePropagation();
   }

@@ -6886,6 +6886,7 @@ async def main():
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
                           round_needs_double_click, round_needs_new_card_under_pointer,
+                          round_needs_hold_off_busy_page,
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
                           round_long_command_card,
                           round_storage_full, round_blocked_replies,
@@ -22115,6 +22116,156 @@ async def round_needs_new_card_under_pointer(runtime, browser, failures: list[st
     log(
         "Needs you: a card drawn under a resting mouse holds off its click a moment (Allow "
         "once, Got it, Merge, a decision drawn again); later, or the mouse moved, it acts"
+    )
+
+
+# A new command card under Needs you, watched for: when it is drawn (on the page's clock), its id,
+# and each click of the page as made and as handled, [timeStamp, performance.now()].
+WATCH_NEW_COMMAND = """() => {
+  const cards = () => [...document.querySelectorAll("#needs .card.draft")];
+  const before = new Set(cards().map((card) => card.dataset.id));
+  window.watched = { drawn: null, id: "", clicks: [] };
+  new MutationObserver((records, observer) => {
+    const card = cards().find((node) => !before.has(node.dataset.id) && node.matches(".command"));
+    if (!card) return;
+    Object.assign(window.watched, { drawn: performance.now(), id: card.dataset.id });
+    observer.disconnect();
+  }).observe(document.querySelector("#needs"), { childList: true, subtree: true });
+  if (window.clicksWatched) return;
+  window.clicksWatched = true;
+  addEventListener("click", (event) => {
+    window.watched.clicks.push([event.timeStamp, performance.now()]);
+  }, true);
+}"""
+# The page busy for `ms` from its next task on (a heavy redraw, a pause); how long since the card
+# was drawn, now.
+BUSY_FROM_NOW = """(ms) => {
+  setTimeout(() => {
+    const start = performance.now();
+    while (performance.now() - start < ms);
+  }, 0);
+  return performance.now() - window.watched.drawn;
+}"""
+
+
+async def round_needs_hold_off_busy_page(runtime, browser, failures: list[str]):
+    """0.1.74 HC10-3 (page QA on RC6): the hold-off timed a click when the page handled it, not
+    when it was made. A worker's command card came in under a resting mouse, above a result that
+    waited; the page was then busy for 0.7 s (a heavy redraw, a pause), and a click made 170 ms
+    after the card appeared, handled after that, allowed the command: one grant, a command the
+    owner never saw. Now a click is timed by when it was made (its timeStamp): held off. One made
+    600 ms after the card appeared, handled late too, acts. A move of the mouse is timed so too:
+    one made before the card came, told after it, is where the mouse was as it came, not a move
+    away from there (a click 170 ms after, there, is held off). Fails on 6c311fa1."""
+    store = runtime.store
+    gated = await fresh_started(runtime, "Drop the old site, the page busy")
+    counter = await fresh_started(runtime, "Count the archive rows")
+    result = runtime.tasks.current(counter)["id"]
+    await call_tool(runtime, "report", counter, task_id=result, status="done",
+                    summary="There are 4,096 rows.")  # fmt: skip
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    await expect(page.locator(f'#needs > .items > [data-key^="task:{result}:"]')).to_be_visible(
+        timeout=10000
+    )
+    cdp = await context.new_cdp_session(page)
+    origin = await page.evaluate("() => performance.timeOrigin")
+    numbered = itertools.count()
+
+    async def command() -> tuple[str, str]:
+        line = f"gh repo delete acme/busy-{next(numbered):02d} --yes"
+        request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+        refused = await runtime.events.on_permission(request, {"session_id": gated})
+        assert refused.kind == "reject", refused
+        [card] = [
+            draft["id"]
+            for draft in store.drafts("pending")
+            if draft["kind"] == "command" and draft["target"]["command"] == line
+        ]
+        return card, f'#needs .card.draft[data-id="{card}"]'
+
+    async def drop(card: str):
+        if store.draft(card)["status"] == "pending":
+            await runtime.drafts.resolve(card, DraftDecision(action="reject"))
+        await settle(runtime)
+        await expect(page.locator(f'#needs .card.draft[data-id="{card}"]')).to_have_count(
+            0, timeout=10000
+        )
+
+    def granted(card: str) -> int:
+        return sum(g["draft"] == card and g["allowed"] for g in runtime.approvals.grants(gated))
+
+    async def came(busy: int, after: int, told_before: bool = False) -> dict:
+        """Where a command card's Allow once lands is read on one such card, cleared after a click
+        on its words (Needs you keeps its own order, not one held for the mouse over it); the
+        mouse rests there (`told_before`: 10 px to its right) as another comes in, drawn under
+        it. The page then busy for `busy` ms; (`told_before`) a move to that Allow once told,
+        made 50 ms before the card was drawn; a click made `after` ms after the card was drawn.
+        What came of the command, and when the click was made and handled after the card."""
+        await page.mouse.move(5, 5)
+        like, node = await command()
+        allow = page.locator(node).get_by_role("button", name="Allow once", exact=True)
+        await expect(allow).to_be_visible(timeout=10000)
+        await allow.scroll_into_view_if_needed()
+        box = await allow.bounding_box()
+        spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+        await page.locator(node).locator("pre.command").first.click()
+        await drop(like)
+        await page.mouse.move(spot[0] + (10 if told_before else 0), spot[1])
+        await page.wait_for_timeout(700)
+        await page.evaluate(WATCH_NEW_COMMAND)
+        card, node = await command()
+        # (Looked for each frame: timed from when it was drawn, not from when a poll saw it.)
+        await page.wait_for_function("() => window.watched.drawn !== null", polling="raf")
+        assert await page.evaluate(UNDER_POINT, [*spot, node]) == ["Allow once", True]
+        since = await page.evaluate(BUSY_FROM_NOW, busy)
+        if told_before:
+            made = (origin + await page.evaluate("() => window.watched.drawn") - 50) / 1000
+            moved = {"type": "mouseMoved", "x": spot[0], "y": spot[1], "timestamp": made}
+            await cdp.send("Input.dispatchMouseEvent", moved)
+        await page.wait_for_timeout(max(0, after - since - 10))
+        await page.mouse.click(*spot)
+        await page.wait_for_timeout(busy + 900)
+        drawn, clicks = await page.evaluate("() => [window.watched.drawn, window.watched.clicks]")
+        seen = {
+            "the command": store.draft(card)["status"],
+            "grants": granted(card),
+            "made, handled after it came (ms)": [round(at - drawn) for at in clicks[0]],
+        }
+        await drop(card)
+        return seen
+
+    seen = {
+        "made 170 ms after it came, the page then busy 0.7 s": await came(700, 170),
+        "made 600 ms after it came, the page then busy 0.9 s": await came(900, 600),
+        "a move made before it came, told after it; a click 170 ms after": await came(
+            0, 170, told_before=True
+        ),
+    }
+    await context.close()
+    for worker in (gated, counter):
+        await runtime.workers.close(worker)
+    log(f"  {seen}")
+    # (Each as it should be: clicked when meant, the page busy when the click was to be handled.)
+    timing = {name: case.pop("made, handled after it came (ms)") for name, case in seen.items()}
+    early, late, moved = timing.values()
+    assert early[0] < 450 and early[1] > 550, timing
+    assert late[0] > 550 and late[1] > late[0] + 100, timing
+    assert moved[0] < 450, timing
+    want = {"the command": "pending", "grants": 0}
+    assert seen == {
+        "made 170 ms after it came, the page then busy 0.7 s": want,
+        "made 600 ms after it came, the page then busy 0.9 s": {"the command": "answered",
+                                                                 "grants": 1},
+        "a move made before it came, told after it; a click 170 ms after": want,
+    }, seen  # fmt: skip
+    log(
+        "Needs you: a click is timed when it was made, not when a busy page got to it (held off at "
+        "170 ms, taken at 600 ms); a move made before the card came is where the mouse was then"
     )
 
 
