@@ -19484,6 +19484,12 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         )
     finally:
         await context.close()
+        # Its turns end (Watch for you's scan, the Router's on what it was handed): the rounds
+        # after find both free.
+        for session_id in ((runtime.connector.session() or {}).get("id"), store.get("router_id")):
+            if session_id and (handle := runtime.states.handle(session_id)):
+                handle.emit("session.idle")
+        await settle(runtime)
         if row := runtime.connector.session():
             runtime.update_session(row["id"], status="idle", activity="")
         current = store.settings()
