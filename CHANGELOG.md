@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.75 (unreleased)
+## 0.1.75 (2026-12-16)
 
 - **One place for reviews of others' PRs.** Settings → General → Pull requests now holds it all:
   one list of repositories (*Review others' PRs in*, up to 40), then whether to review only the
