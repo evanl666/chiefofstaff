@@ -13640,15 +13640,13 @@ class Runtime:
         link: str,
         watch: str,
         key: str = "",
-        by_owner: bool = False,
     ) -> dict:
-        """A request the owner wrote in their own Slack self-DM (Requests from me): handed over
-        by the watch they trust (Connector.take_request), or started by the owner (Start it on a
-        line from before 0.1.74, `by_owner`). Delegated to the Router once, under its id (`key`:
-        its message's, else its link's or words'), as Send to Chief's are: at most SENT_RATES
-        (one over them is kept so: never started later), and the same words again within
-        SENT_AGAIN_SECONDS are the same request. `taken`, else why not: `seen`, `same` (the
-        earlier one's key) or `limited` (which rate)."""
+        """A request the owner wrote in their own Slack self-DM (Requests from me), handed over
+        by the watch they trust (Connector.take_request). Delegated to the Router once, under
+        its id (`key`: its message's, else its link's or words'), as Send to Chief's are: at
+        most SENT_RATES (one over them is kept so: never started later), and the same words
+        again within SENT_AGAIN_SECONDS are the same request. `taken`, else why not: `seen`,
+        `same` (the earlier one's key) or `limited` (which rate)."""
         key = key or f"selfdm:{channel}:{ts}"
         if self.store.one("SELECT id FROM triggers WHERE key=?", (key,)):
             return {"taken": False, "seen": True}
@@ -13663,8 +13661,7 @@ class Runtime:
             )
             if taken >= most:
                 limited = f"over the limit of {most} {said}"
-                if not by_owner:
-                    self.store.add_trigger("watch", key, f"limited: {limited}")
+                self.store.add_trigger("watch", key, f"limited: {limited}")
                 return {"taken": False, "limited": limited}
         digest = selfdm.same_words(request)
         window = datetime.fromtimestamp(time.time() - SENT_AGAIN_SECONDS, UTC).isoformat()
@@ -13677,12 +13674,8 @@ class Runtime:
             self.store.add_trigger("watch", key, f"same as {same['key']}")
             return {"taken": False, "same": same["key"]}
         found = (
-            "The owner clicked Start it on Home for this request from their own Slack self-DM "
-            f"(their watch “{watch}” read it): it is their word."
-            if by_owner
-            else f"The owner wrote this request to you in their own Slack self-DM, which their "
-            f"watch “{watch}” reads and hands over as theirs (they trust that watch); its "
-            "prefix is off."
+            "The owner wrote this request to you in their own Slack self-DM, which their watch "
+            f"“{watch}” reads and hands over as theirs (they trust that watch); its prefix is off."
         )
         text = "\n".join(
             part
@@ -13704,7 +13697,7 @@ class Runtime:
             text,
             display=f"From you (Slack self-DM, via your watch): {request}",
             kind="delegated",
-            meta={"selfdm": shown | ({"started_by": "owner"} if by_owner else {})},
+            meta={"selfdm": shown},
             kept=digest,
         )
         return {"taken": delivered, **({} if delivered else {"seen": True})}

@@ -74,14 +74,6 @@ def delegated(harness) -> list[str]:
     return envelopes(harness, "delegated")
 
 
-def offers(harness) -> list[dict]:
-    return [
-        message
-        for message in harness.store.messages(harness.router_id)
-        if (message.get("meta") or {}).get("selfdm_offer")
-    ]
-
-
 def notices(harness) -> list[dict]:
     return [m for m in harness.store.messages(harness.router_id) if m["kind"] == "notice"]
 
@@ -120,7 +112,6 @@ async def test_a_request_the_watch_hands_over_starts_as_the_owners(tmp_path):
     assert meta["delegated"] is True and meta["source"] == "watch"
     assert meta["selfdm"] == {"request": "research X", "link": link(SELF, ts), "ts": ts,
                               "channel": SELF, "watch": "Requests from me"}  # fmt: skip
-    assert not offers(harness)
     assert harness.store.one("SELECT id FROM triggers WHERE key=?", (f"selfdm:{SELF}:{ts}",))
 
 
