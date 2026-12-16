@@ -2727,7 +2727,7 @@ async def watch_template_views(runtime, browser, quality: Quality):
                                 if template.id == "release" else {})
                              | ({"what": "New issues by others on acme/app"}
                                 if template.id == "issues" else {})
-                             | ({"channel": "D0SELF12345"} if template.id == "requests" else {}))
+                             | ({"how": "Glean search"} if template.id == "requests" else {}))
         for template in watchtemplates.TEMPLATES.values()
     ]  # fmt: skip
     new = old.model_copy(update={"watches": watches})
