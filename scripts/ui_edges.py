@@ -19617,6 +19617,30 @@ CLASSIC_SCROLLBAR = """() => {
   sheet.insertRule("::-webkit-scrollbar { width: 15px; }", sheet.cssRules.length);
   sheet.insertRule("::-webkit-scrollbar-thumb { background: #888; }", sheet.cssRules.length);
 }"""
+# How tall a viewport must be for nothing around a node to scroll: each scrolling ancestor's
+# content past its box added to the viewport, and the document's own (the largest).
+UNSCROLLED_HEIGHT = """node => {
+  let need = document.scrollingElement.scrollHeight;
+  for (let up = node.parentElement; up; up = up.parentElement) {
+    const y = getComputedStyle(up).overflowY;
+    if (y !== "auto" && y !== "scroll") continue;
+    need = Math.max(need, innerHeight + up.scrollHeight - up.clientHeight);
+  }
+  return Math.ceil(need);
+}"""
+TALLEST_VIEWPORT = 8000
+# Each scrolling ancestor of a node, and the document: its content's height and its box's.
+SCROLLERS = """node => {
+  const found = [];
+  for (let up = node.parentElement; up; up = up.parentElement) {
+    const y = getComputedStyle(up).overflowY;
+    if (y !== "auto" && y !== "scroll") continue;
+    found.push(`${up.id || up.className || up.tagName} ${up.scrollHeight}/${up.clientHeight}`);
+  }
+  const page = document.scrollingElement;
+  found.push(`document ${page.scrollHeight}/${page.clientHeight}`);
+  return found.join(", ");
+}"""
 # Whether a line's words show whole: not a pixel of them cut (nor an ellipsis).
 WHOLE = "e => e.offsetWidth > 0 && e.scrollWidth <= e.clientWidth"
 # Whether a text shows all of itself: no box shorter or narrower than it.
@@ -19763,11 +19787,32 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         # and beside a classic scrollbar that takes 15 px of its width (as a desktop shows; this
         # browser hides them, so another that shows them): its source words give way first,
         # never the request's.
-        for height in (2400, 500):
-            await page.set_viewport_size({"width": 390, "height": height})
+        # Not scrolling: the viewport as tall as Home's content, measured (earlier rounds of a
+        # full run leave it long), twice at most should it grow with the viewport; past the
+        # tallest a viewport takes, only as it scrolls (said so).
+        await page.set_viewport_size({"width": 390, "height": 900})
+        await quiet_for(page)
+        for _ in range(2):
+            tall = await receipt.evaluate(UNSCROLLED_HEIGHT) + 40
+            if tall > TALLEST_VIEWPORT:
+                break
+            await page.set_viewport_size({"width": 390, "height": tall})
             await quiet_for(page)
-            assert await receipt.evaluate(SCROLLS) == (height == 500), height
-            assert await receipt.locator(".what").evaluate(WHOLE), f"cut at 390x{height}"
+            if not await receipt.evaluate(SCROLLS):
+                break
+        if tall > TALLEST_VIEWPORT:
+            log(f"  Home at 390 px is {tall} px tall, past {TALLEST_VIEWPORT}: checked scrolling")
+        else:
+            assert not await receipt.evaluate(SCROLLS), (tall, await receipt.evaluate(SCROLLERS))
+            assert await receipt.locator(".what").evaluate(WHOLE), f"cut at 390x{tall}"
+            log(f"  the receipt's words whole at 390x{tall}, Home unscrolled, and at 390x500")
+        await page.set_viewport_size({"width": 390, "height": 500})
+        await quiet_for(page)
+        assert await receipt.evaluate(SCROLLS), (
+            "Home scrolls at 390x500",
+            await receipt.evaluate(SCROLLERS),
+        )
+        assert await receipt.locator(".what").evaluate(WHOLE), "cut at 390x500"
         shown = await browser.browser_type.launch(ignore_default_args=["--hide-scrollbars"])
         try:
             barred = await (
