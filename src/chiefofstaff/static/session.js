@@ -1174,9 +1174,9 @@ function homeEntry(message) {
       return null;
   }
 }
-// Requests from me (connector.py): a request the owner wrote in their Slack self-DM, started as
-// theirs. Its receipt, as Slack has none from here: the request in words (never formatting), and
-// its message's link.
+// Requests from me (connector.py): a request the owner wrote in their Slack self-DM, handed over
+// by the watch they trust and started as theirs. Its receipt, as Slack has none from here: the
+// request in words (never formatting), and its message's link.
 function selfDmEntry({ request = "", link = "" }, time) {
   const content = el(
     "div",
@@ -1184,7 +1184,8 @@ function selfDmEntry({ request = "", link = "" }, time) {
     el("p", { class: "sent-note", text: request }),
     link ? el("p", {}, el("strong", { class: "key", text: "Link:" }), " ", /^https?:\/\//i.test(link) ? el("a", { href: link, title: link, target: "_blank", rel: "noreferrer", text: linkLabel(link) }) : link) : null,
   );
-  return eventLine({ mark: "↘", kind: "sent", text: `From you (Slack self-DM): ${firstLine(request)}`, time, content });
+  const linked = /^https?:\/\//i.test(link) ? el("a", { class: "link", href: link, title: link, target: "_blank", rel: "noreferrer", text: linkLabel(link) }) : null;
+  return eventLine({ mark: "↘", kind: "sent", text: `From you (Slack self-DM, via your watch): ${firstLine(request)}`, time, content, share: linked });
 }
 // One that couldn't be verified as the owner's: its words as found (or as reported, when nothing
 // was), why, and Start it while it can be started (their own word: it starts as theirs, once).
@@ -1419,7 +1420,7 @@ function renderOne(original) {
         return card({ label: meta.title, body: message.text, className: `report ${meta.status}`, status: meta.status, task: meta.task_id, time, open: () => select(meta.from), share: shareButton(message, "link share-from") });
       }
       if (meta.source === "capture") return card({ label: `You sent this from the ${meta.client || "command line"}`, body: message.text, className: "inbound", time });
-      if (meta.selfdm) return card({ label: "From you (Slack self-DM)", body: meta.selfdm.request || message.text, className: "inbound", time });
+      if (meta.selfdm) return card({ label: "From you (Slack self-DM, via your watch)", body: meta.selfdm.request || message.text, className: "inbound", time });
       const source = SOURCES[meta.source] || "Event";
       return card({ label: meta.delegated ? `You handed this over from ${source}` : `From ${source}`, body: readable(meta, message.text), className: "inbound", time });
     }

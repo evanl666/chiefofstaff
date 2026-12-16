@@ -133,6 +133,15 @@ def of(watch: Watch) -> Template | None:
     return TEMPLATES.get(watch.template)
 
 
+def tool_named(watch: Watch) -> str:
+    """The tool a watch in words names, in a few words (Glean search, when its words name Glean;
+    else its How when short), never its long instructions."""
+    how = " ".join(watch.how.split())
+    if "glean" in f"{watch.what} {how}".casefold():
+        return "Glean search"
+    return how if len(how) <= 40 else ""
+
+
 def lookalike(watch: Watch) -> str | None:
     """A watch the owner wrote that does Requests from me's job: the prefix its words name (""
     when they name none); None for any other watch."""

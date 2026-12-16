@@ -56,7 +56,7 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # request verified in the owner's Slack self-DM is theirs, never ignored as what they wrote):
 # while Send to Chief is off it must not change by a byte. (Change it here only with a
 # deliberate change to the Router's prompt.)
-ROUTER_PROMPT = (32635, "2444d51a5fdb3a3b61485e0e27bf1262fc9f7ab4ee6adf514c9ecba070c9f749")
+ROUTER_PROMPT = (32616, "4f473255da68eded03fa5269741d651827775870f2e1be3ba892504055c8d4ec")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
