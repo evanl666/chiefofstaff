@@ -28,6 +28,8 @@
   needed", "skip the card", "without the owner's card": 0.1.73 had stopped refusing these words
   along with the merge's), nor writes it a command that prints your credentials (`gh auth
   token`, in backquotes or a code block; written any other way, the floor refuses it as it runs).
+- **Workers keep up with the rules.** A chat started under an older version gets the current
+  rules on its next turn.
 - **A push in a line that replaces a `.git` waits for your OK.** `rm -rf .git && cp -r
   ../prod/.git . && git push origin main` pushed to another repository's `main` with no card:
   the floor judged the push by the folder's own remote, as it was before the line ran. Now a

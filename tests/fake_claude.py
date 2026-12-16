@@ -37,6 +37,10 @@ in its conversation, as Anthropic says of its models; another model answers. Res
 --resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
 message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
 changes nothing). A message it is given is its transcript's entry under that message's own uuid.
+A session keeps the system prompt it began with, as 2.1.335's does (its transcript's
+api-request-shape): one appended on --resume is not used; SYSTEMS (a file each run's system prompt,
+as its session has it, is appended to). A prompt saying "Compact the conversation" is summed up
+first, as Claude Code says it (system/compact_boundary).
 
 `auth login [--claudeai|--console]` signs in as 2.1.322 says it (the page's URL, then "Login
 successful."), kept in its configuration folder (fake-auth.json, fake-signed-out: over SIGNED_OUT;
@@ -257,6 +261,9 @@ class Fake:
             },
         )
         self.state = self.load() if flags.get("resume") else self.fresh()
+        # The system prompt its session began with, never one appended on a later --resume.
+        self.system_prompt = self.state.setdefault("system", self.appended)
+        note("FAKE_CLAUDE_SYSTEMS", {"session": self.session_id, "system": self.system_prompt})
         # Where its conversation goes on from, once a message is written there (rewound).
         self.resume_at = str(flags.get("resume-session-at") or "")
         self.announce()
@@ -782,6 +789,9 @@ class Fake:
         if self.refuses(conversation):
             self.refusal(entry)
             return
+        if "Compact the conversation" in text:
+            # As Claude Code sums up a long one (its compact_boundary).
+            self.system("compact_boundary", compact_metadata={"trigger": "auto", "pre_tokens": 9})
         spent: dict = {}
         turns = 0
         self.plan = None if REMOTE else self.brain(text)

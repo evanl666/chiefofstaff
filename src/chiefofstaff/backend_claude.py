@@ -117,6 +117,9 @@ CLAUDE = Capabilities(
     permission_callbacks=True,
     mcp_sign_in=False,
     sandbox=False,
+    # A session keeps the system prompt it began with: one appended on --resume is not used
+    # (Claude Code 2.1.335, live).
+    rules_on_resume=False,
 )
 # The Claude Code versions this release was tested with: older ones (and one whose version
 # cannot be told) do not run, and say how to update. There is no newest: whether a build's
@@ -2498,6 +2501,10 @@ class ClaudeWorker:
         subtype = message.get("subtype")
         if subtype == "init":
             self.init(message)
+        elif subtype == "compact_boundary":
+            # Its conversation summed up: rules a message of it gave are given again.
+            if callable(lost := self.options.get("on_summed_up")):
+                lost()
         elif subtype == "task_started":
             task_id = str(message.get("task_id") or "")
             if task_id:

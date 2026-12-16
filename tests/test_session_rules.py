@@ -14,13 +14,16 @@ thread's instructions and a session's system prompt as those agents do."""
 
 import json
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import Harness, call_tool, settle
 from test_backend_codex import turn_over
 from test_restart_safe import restarted, started_with
-from test_roles import saved, until
+from test_roles import PASSED, saved, until
 
+from chiefofstaff import backend_claude
 from chiefofstaff import runtime as runtime_module
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
@@ -42,6 +45,40 @@ def codex_log(tmp_path, monkeypatch, codex_installed):
         return [entry["params"] for entry in lines if entry.get("method") == method]
 
     return read
+
+
+@pytest.fixture
+def claude_log(tmp_path, monkeypatch, claude_on_path):
+    """What the stand-in Claude was given (each message), and the system prompt each of its
+    processes had (its session's, kept from its start)."""
+
+    async def check(self, folder):
+        return dict(PASSED)
+
+    monkeypatch.setattr(backend_claude.ClaudeAgent, "check", check)
+    monkeypatch.setattr(backend_claude, "LISTED", {})
+    given, systems = tmp_path / "claude-log.jsonl", tmp_path / "claude-systems.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(given))
+    monkeypatch.setenv("FAKE_CLAUDE_SYSTEMS", str(systems))
+
+    def read(path: Path) -> list[dict]:
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [json.loads(line) for line in lines if line.strip()]
+
+    def prompts() -> list[str]:
+        said = []
+        for entry in read(given):
+            if entry.get("type") != "user":
+                continue
+            content = (entry.get("message") or {}).get("content")
+            blocks = [{"text": content}] if isinstance(content, str) else content or []
+            said.append("\n".join(str(block.get("text") or "") for block in blocks))
+        return said
+
+    def kept(session: str) -> list[str]:
+        return [entry["system"] for entry in read(systems) if entry["session"] == session]
+
+    return SimpleNamespace(prompts=prompts, systems=kept)
 
 
 def upgraded(monkeypatch, role: str):
@@ -199,6 +236,69 @@ async def test_a_codex_thread_rewound_past_its_updated_rules_is_given_them_again
         after = turns()[2:]
         assert noted(after) == [True] + [False] * (len(after) - 1), "left out with that turn"
         assert NEW_RULE in after[0]
+    finally:
+        await runtime.stop()
+
+
+# Claude Code: a resumed session keeps the system prompt it began with
+
+
+async def test_a_claude_worker_made_under_earlier_rules_is_given_the_current_ones_once(
+    tmp_path, claude_log, monkeypatch
+):
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    await saved(runtime, {"claude": {"enabled": True}, "new_workers": "claude"})
+    worker = await spawned(runtime, harness, "Report done: Ported.")
+    await until(lambda: harness.store.session(worker)["status"] == "done", 30)
+    session = runtime.copilot_id(worker)
+    await runtime.stop()
+    upgraded(monkeypatch, "worker")
+    again = await restarted(harness)
+    runtime = again.runtime
+    try:
+        turn = await told(again, runtime, worker, "Report done: Merged it.", claude_log.prompts)
+        assert all(NEW_RULE not in system for system in claude_log.systems(session)), (
+            "its session's system prompt: the one it began with, as Claude Code keeps it"
+        )
+        assert UPDATED in turn and NEW_RULE in turn
+        await told(again, runtime, worker, "Report done: Once more.", claude_log.prompts)
+        assert sum(noted(claude_log.prompts())) == 1, "once"
+        assert not noted(claude_log.prompts())[-1]
+    finally:
+        await runtime.stop()
+    third = await restarted(again)
+    try:
+        await told(
+            third, third.runtime, worker, "Report done: After a restart.", claude_log.prompts
+        )
+        assert sum(noted(claude_log.prompts())) == 1, "never again after a restart"
+        assert not noted(claude_log.prompts())[-1]
+    finally:
+        await third.runtime.stop()
+
+
+async def test_a_claude_session_summed_up_is_given_its_updated_rules_again(
+    tmp_path, claude_log, monkeypatch
+):
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    await saved(runtime, {"claude": {"enabled": True}, "new_workers": "claude"})
+    worker = await spawned(runtime, harness, "Report done: Ported.")
+    await until(lambda: harness.store.session(worker)["status"] == "done", 30)
+    await runtime.stop()
+    upgraded(monkeypatch, "worker")
+    again = await restarted(harness)
+    runtime = again.runtime
+    try:
+        for text in (
+            "Compact the conversation. Report done: Summed up.",
+            "Report done: After the summary.",
+            "Report done: Once more.",
+        ):
+            await told(again, runtime, worker, text, claude_log.prompts)
+        mine = [prompt for prompt in claude_log.prompts() if "Report done: " in prompt]
+        assert noted(mine) == [False, True, True, False], "again once, after the summary"
     finally:
         await runtime.stop()
 
