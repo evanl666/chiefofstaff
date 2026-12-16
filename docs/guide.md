@@ -311,7 +311,7 @@ now* checks at once) with the MCP servers, skills and CLIs your agent has, and t
 you into tasks and drafts. Or ask the Router ("watch #deploys for payment failures"): it proposes
 the watch on a card. More: [Reference → Watches](reference.md#watches-what-to-look-out-for).
 
-**Ready-made watches.** *Watches* offers five, one click each; edit any after. A first run's Home
+**Ready-made watches.** *Watches* offers six, one click each; edit any after. A first run's Home
 offers two of them, *Unreviewed agent work* and *Standup*, and *Replies you owe* too once Slack is
 connected. Each says what it checks, when it runs and what it does, and none sends anything in
 your name:
@@ -329,6 +329,13 @@ your name:
   reviews, CI on its default branch, and the commits its changelog misses. Needs `gh`.
 - *New issues on your repos*: each new issue or comment by others goes to the Router; a worker
   looks, and a reply is drafted for your OK. Needs `gh`.
+- *Requests from me*: write `chiefofstaff: research X` in your own Slack self-DM (from your phone,
+  say) and it starts as your request within one scan, as if you had asked on Home; Home shows its
+  receipt (*“research X” · from your Slack self-DM*). It reads Slack through whatever Slack tool
+  *Watch for you* has (say which in its *How*: "Glean search"), so it needs no Slack token. It
+  trusts the watch: a message that fools it can start work as yours, and risky steps still ask
+  you. A watch you wrote for this yourself offers to become it. More: [Reference → Requests from
+  me](reference.md#requests-from-me).
 
 More: [Reference → Ready-made watches](reference.md#ready-made-watches).
 

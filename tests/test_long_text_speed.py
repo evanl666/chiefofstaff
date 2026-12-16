@@ -23,6 +23,7 @@ and seeded random ones, at 20,000 and 200,000 (FULL) are read with CHIEFOFSTAFF_
 most 40,000 characters there) and what a worker writes (WORDS: a report holds 30,000), in every
 run for the shapes of their rules, at full size for every shape."""
 
+import contextlib
 import fnmatch
 import gc
 import json
@@ -69,6 +70,7 @@ from chiefofstaff import (
     policy,
     provenance,
     receipts,
+    selfdm,
     settings_guard,
     sharing,
     task_actions,
@@ -409,6 +411,8 @@ SCANS = {
     "the TOML table of a line": lambda text: integrity.section_at(text, [1], integrity.TOML_TABLE),
     # And what a task's share shows as private in its result (sharing.hits_in).
     "a result's private values": sharing.hits_in,
+    # And the message a Requests from me finding names, read whole (selfdm.places_in).
+    "a self-DM message's place": selfdm.places_in,
 }
 
 
@@ -961,9 +965,17 @@ LINE_SHAPES = {
     # (RC4-2's: a wrapper each word, read past one at a time, the words after it copied each time:
     # the command's record and a read-only checkout's reading, 2.4 s at 200,000.)
     "a run of prefix words": lambda n: repeated("env ", n - 4) + "true",
+    # (0.1.73 RC6, QA's RC6-4: gh's switches in a row, the rest of the word copied at each of
+    # them: a review of 450,000 characters, 5.8 s on the real path.)
+    "a cluster of gh's switches": lambda n: "gh pr review 7 -b x -" + repeated("cr", n - 21),
+    # (RC6-3's: each function's head and each alias's value a command of its own, each looked up
+    # on disk again where a checkout is read-only: 0.9 s on the real path at 200,000.)
+    "a run of functions defined": lambda n: repeated("function f { ls; }; ", n - 1) + "f",
+    "an alias of aliases": lambda n: "alias a='" + repeated("alias b=x; ", n - 10) + "'",
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
+OWN_FOLDER = str(Path(__file__).resolve().parent.parent / "src")
 POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]
 
 
@@ -990,8 +1002,13 @@ LINE_SCANS = {
         )
     ),
     "the command's kind": receipts.kind,
-    # (A worker given the owner's checkout to read: what its line would write there.)
+    # (A worker given the owner's checkout to read: what its line would write there, run in the
+    # checkout, and from a folder of its own, where each folder a command runs in is looked up on
+    # disk to tell whether it's in the checkout: 0.1.73 Round 9.)
     "a read-only checkout's writes": anew(lambda line: policy.checkout_write(line, KEPT, (KEPT,))),
+    "a read-only checkout's writes, from a folder of its own": anew(
+        lambda line: policy.checkout_write(line, OWN_FOLDER, (KEPT,))
+    ),
 }
 # Plain words as a read reads them: credential_files reads only a line that may name such a file
 # (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them).
@@ -1070,3 +1087,70 @@ def test_a_line_of_finds_is_read_in_time_whatever_the_paths_folders_hold(tmp_pat
         os.link(one, folder / f"tool{at}")
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
     lines_read_in_time("a line of finds", QUICK)
+
+
+# RC2 QA, RC2-1: the message a Requests from me finding names (selfdm.places_in, its key and its
+# link) was read in time that grew with the square of a run of Slack app paths with no p<ts>:
+# 6 s at 200,000 characters, on the loop, for each of up to 30 items. Each form of a Slack link
+# it reads, and that run, at 200,000 and 450,000 characters, read whole (a finding's own fields
+# are cut at selfdm.MOST_LINK first).
+LINK_SHAPES = {
+    "Slack app paths, no ts": lambda n: repeated("/client/T1/C1234567/", n),
+    "Slack app paths, segments": lambda n: repeated("/client/T1/C1234567/a/b/c/d/e/", n),
+    "Slack app paths, almost a ts": lambda n: repeated("/client/T1/C1234567/p179700000000010/", n),
+    "archive paths, no ts": lambda n: repeated("/archives/D0SELF12345/", n),
+    "archive paths, almost a ts": lambda n: repeated("/archives/D0SELF12345/p179700000000010", n),
+    "a channel id's run": lambda n: "/archives/D" + "A" * n,
+    "thread paths": lambda n: repeated("/thread/D0SELF12345-", n),
+    "slack:// links": lambda n: repeated("slack://channel?id=D0SELF12345&message=", n),
+    "percent runs": lambda n: repeated("%25", n),
+    "digits": lambda n: "1" * n,
+    "ids and colons": lambda n: repeated("D0SELF12345:", n),
+}
+
+
+@pytest.mark.parametrize("shape", list(LINK_SHAPES))
+def test_each_form_of_a_slack_link_reads_in_linear_time(shape):
+    """Each form, read whole at 200,000 and 450,000 characters: well under a second each (RC2's
+    took 6 and 31 s), and the larger in at most RATIO times the smaller's time per character."""
+    took = {}
+    for size in (200_000, 450_000):
+        text = LINK_SHAPES[shape](size)
+        took[size] = min(cpu_time(lambda text=text: selfdm.places_in(text)) for _ in range(2))
+        assert took[size] < 1.0, (shape, size, round(took[size], 3))
+    assert took[450_000] <= max(took[200_000], 0.01) * 2.25 * 3, (shape, took)
+
+
+def test_a_whole_report_of_findings_reads_their_messages_at_once():
+    """A report's findings (30 a call), each key and link at the most read (selfdm.MOST_LINK)
+    in the slowest shapes: under 0.05 s for them all; past it, each is not read at all."""
+    keys = [shape(selfdm.MOST_LINK)[: selfdm.MOST_LINK] for shape in LINK_SHAPES.values()]
+    pairs = [(keys[n % len(keys)], keys[(n + 1) % len(keys)]) for n in range(30)]
+
+    def read_all():
+        for key, link in pairs:
+            with contextlib.suppress(ValueError):
+                selfdm.message_of(key, link)
+
+    assert min(cpu_time(read_all) for _ in range(3)) < 0.05
+    with pytest.raises(selfdm.LinkTooLongError):
+        selfdm.message_of(keys[0] + "/", "")
+
+
+async def test_a_report_of_long_keys_holds_the_loop_no_longer(tmp_path):
+    """On the real path (report_found, a Requests from me watch): 30 findings whose key and link
+    are RC2's run of app paths, at 200,000 characters each, start nothing and take the loop a
+    moment, not seconds."""
+    from test_watch_delegate import report, scanning
+
+    harness, _, connector = await scanning(tmp_path)
+    run = LINK_SHAPES["Slack app paths, no ts"](200_000)
+    found = [{"key": run, "link": run, "source": "slack", "watch": 1,
+              "text": f"chiefofstaff: research {n}"} for n in range(30)]  # fmt: skip
+    began = time.process_time()
+    await report(harness, connector, *found)
+    assert time.process_time() - began < 1.0
+    started = [
+        m for m in harness.store.messages(harness.router_id) if (m["meta"] or {}).get("selfdm")
+    ]
+    assert not started, "each a finding as any other, none a request"

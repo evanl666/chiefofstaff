@@ -908,6 +908,7 @@ function commandCard(draft) {
     `Allow once? · ${target.title || "a worker"}`,
     el("div", { class: "note strong", text: target.what || draft.note || "" }),
     parts.length ? el("div", { class: "needs-ok" }, el("div", { class: "note", text: parts.length > 1 ? "These parts of it need your OK:" : "This part of it needs your OK:" }), ...parts.map((part) => el("pre", { class: "command", text: visibleCommand(part) }))) : null,
+    saysWords(target.says),
     wholeCommand(draft, visibleCommand(target.shown || target.command || draft.text), parts.length > 0),
     target.cwd ? el("div", { class: "note", text: `In ${target.cwd}`, title: target.cwd }) : null,
     el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting, unless a question card of that worker's waits too: then your yes answers that question first." }),
@@ -923,6 +924,27 @@ function commandCard(draft) {
     ),
   );
   return node;
+}
+// The words a comment, review or approval of the command posts as the owner, each as posted (the
+// server's `says`: written out in the command, RC6-1), marked where they start and end, so that
+// nothing before or after them reads as theirs (QA's RC6-O2).
+function saysWords(says) {
+  const words = (says || []).filter((said) => typeof said === "string");
+  if (!words.length) return null;
+  return el(
+    "div",
+    { class: "says" },
+    el("div", { class: "note", text: words.length > 1 ? "What it posts as you, each comment:" : "What it posts as you:" }),
+    ...words.map((said) =>
+      el(
+        "div",
+        { class: "said-box" },
+        el("div", { class: "mark", text: "Start of the words ↓" }),
+        el("pre", { class: "said", text: visibleCommand(said) }),
+        el("div", { class: "mark", text: "End of the words ↑" }),
+      ),
+    ),
+  );
 }
 // The whole command a card waits on: never cut. Below the parts that need the OK, folded when
 // long (its start, then Show all; open stays open as the card is drawn again: `openCommands`);

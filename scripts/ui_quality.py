@@ -2726,7 +2726,8 @@ async def watch_template_views(runtime, browser, quality: Quality):
                              | ({"what": "Release readiness of acme/app: open PRs and CI"}
                                 if template.id == "release" else {})
                              | ({"what": "New issues by others on acme/app"}
-                                if template.id == "issues" else {}))
+                                if template.id == "issues" else {})
+                             | ({"how": "Glean search"} if template.id == "requests" else {}))
         for template in watchtemplates.TEMPLATES.values()
     ]  # fmt: skip
     new = old.model_copy(update={"watches": watches})
@@ -2755,7 +2756,7 @@ async def watch_template_views(runtime, browser, quality: Quality):
         dialog = page.locator("#settings-dialog")
         await dialog.locator("#settings-tabs [data-tab=connections]").click()
         await dialog.locator(".conn[data-conn=watches] .conn-open").click()
-        await expect(dialog.locator("#watch-list li.templated")).to_have_count(5)
+        await expect(dialog.locator("#watch-list li.templated")).to_have_count(6)
         # As the owner finds them (Details folded), then Standup's Details open.
         for opened in (False, True):
             if opened:

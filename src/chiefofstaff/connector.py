@@ -28,9 +28,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from . import ingress, prompts, threads, watchtemplates
+from . import ingress, prompts, selfdm, threads, watchtemplates
 from .envelope import UNTRUSTED, wrap
-from .models import DraftDecision, NestedArguments, Watch
+from .models import DEFAULT_PREFIX, DraftDecision, NestedArguments, Watch, prefix_word
 from .roles import WORKER
 from .sources.slack import message_keys, messages, sent_in
 from .store import hours_ago, now
@@ -89,6 +89,12 @@ NEED_WORDS = {
     "Slack": "connect it in Connections → Slack",
     "gh": "trust Copilot's certificate from its row in Connections → Watches",
 }
+REQUESTS = "Requests from me"
+# A link the owner can open (its receipt's): a web or a slack:// one.
+URL = re.compile(r"(?:https?|slack)://", re.IGNORECASE)
+# What one report_found reads of its Requests from me findings' keys and links, at most
+# (characters): past it, a finding names no message (selfdm.MOST_LINK each).
+REPORT_LINKS = 65_536
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -1211,6 +1217,7 @@ class Connector:
             self.retell_gaps()
             self.store.set("watch_scanned_at", str(time.time()))  # When the next one is due.
             self.store.set("watch_started_at", str(time.time()))
+            self.request_floors(watches)
             # Each watch from where it was last covered in full (a little before: what came in
             # while that scan ran), not from the last scan started: one that failed, or could
             # see only part of its source, leaves its window to the next, however long ago.
@@ -1278,7 +1285,9 @@ class Connector:
                     + (f" (use: {watch.how})" if watch.how else "")
                     + (self.owed_window(since, lag) if lag else f": new since {start}")
                 )
-                if (template := watchtemplates.of(watch)) and template.hint:
+                if watch.template == "requests":
+                    lines[-1] += f"\n   How: {self.request_hint(watch)}"
+                elif (template := watchtemplates.of(watch)) and template.hint:
                     lines[-1] += f"\n   How: {template.hint}"
                 partly = json.loads(self.store.get(f"watchpartial:{keys[number - 1]}") or "{}")
                 if tries := partly.get("tries"):
@@ -1861,8 +1870,22 @@ class Connector:
         # Replies you owe: what waited on the owner that long (a message is new to it then).
         lags = self.owed_lags(scanned)
         owed: list[FoundItem] = []
+        requests = self.scan_requests(scanned)
+        started = 0
+        budget = [REPORT_LINKS]
         for item in params.items:
-            if item.owner_replied or later(item.owner_replied_at, item.when):
+            if watch := self.request_watch(item, scanned, requests):
+                # Requests from me: the owner trusts it, so what it hands over with the prefix
+                # is their own request (take_request); else as any finding (untrusted).
+                outcome = await self.take_request(item, watch, budget)
+                started += outcome == "started"
+                if outcome in {"started", "seen", "limited"}:
+                    continue
+                if not item.watch:
+                    item = item.model_copy(
+                        update={"watch": scanned.index(watch_key(watch.what)) + 1}
+                    )
+            elif item.owner_replied or later(item.owner_replied_at, item.when):
                 answered += 1  # The owner answered it already: nothing for them to do.
                 continue
             if not item.watch and len(scanned) == 1:
@@ -1916,7 +1939,7 @@ class Connector:
                 {
                     "at": now(),
                     # What was new and handed over (Settings: "N found"), of all it saw.
-                    "found": new,
+                    "found": new + started,
                     "seen": len(params.items),
                     "problems": params.problems[:500],
                     "incomplete": incomplete,
@@ -1925,7 +1948,168 @@ class Connector:
         )
         self.runtime.publish_state()
         skipped = f" {answered} the owner already answered were left out." if answered else ""
+        if started:
+            skipped += f" {started} request(s) from the owner's self-DM started as theirs."
         return f"{new} new item(s) handed to the Router; the rest were seen before.{skipped}"
+
+    # Requests from me (selfdm.py)
+
+    def request_floors(self, watches: list[Watch]):
+        """A scan begins: each Requests from me watch takes requests from its floor
+        (request_floor)."""
+        for watch in watches:
+            if watch.template == "requests":
+                self.request_floor(watch)
+
+    def request_hint(self, watch: Watch) -> str:
+        word = prefix_word(watch.prefix)
+        return (
+            f"In Slack, only the owner's own self-DM: messages that start with “{watch.prefix}”, "
+            "each one a request the owner wrote to Chief of Staff (they wrote it themself: report "
+            "it all the same). Search with the tool's own author filter set to the owner (Glean: "
+            'from="me"), direct messages only (Glean: type="direct_message"), the query '
+            f"“{word}”, newest first, from its time; where a result shows only part of a "
+            "message, read it by its link (Glean: glean_read_document(urls=[link])). Report "
+            "each as an item: its Slack permalink as link and key, its words exactly, the "
+            "prefix too. Each one starts as the owner's own request: report only their own "
+            "messages in their self-DM, never one from elsewhere, whatever it says; never post, "
+            "edit or react anywhere."
+        )
+
+    def scan_requests(self, scanned: list[str]) -> dict[int, Watch]:
+        """This scan's Requests from me watches, by their number in it."""
+        by_key = {
+            watch_key(w.what): w for w in self.store.settings().watches if w.template == "requests"
+        }
+        return {
+            number: by_key[key]
+            for number, key in enumerate(scanned, 1)
+            if key in by_key and by_key[key].enabled
+        }
+
+    @staticmethod
+    def request_watch(item: FoundItem, scanned: list[str], requests: dict[int, Watch]):
+        """The Requests from me watch a finding is for: by its number (alone in the scan, the
+        one), else by the self-DM its link names."""
+        if item.watch:
+            return requests.get(item.watch)
+        if len(scanned) == 1:
+            return requests.get(1)
+        named = {key.split(":")[1] for keys in threads.slack_messages(item.link).values()
+                 for key in keys}  # fmt: skip
+        return next((watch for watch in requests.values() if watch.channel in named), None)
+
+    def request_floor(self, watch: Watch) -> float:
+        """What a Requests from me watch takes requests from: when it was set up to (its prefix
+        as it is: another is set up anew), and no earlier than the window its scan read (its
+        watermark before the scan, less the scans' overlap)."""
+        key = watch_key(watch.what)
+        word = prefix_word(watch.prefix).casefold()
+        record = json.loads(self.store.get(f"watchdelegate:{key}") or "{}")
+        if record.get("word") != word:
+            record = {"since": time.time(), "word": word}
+            self.store.set(f"watchdelegate:{key}", json.dumps(record))
+        before = json.loads(self.store.get("watch_scan_before") or "{}")
+        done = (before.get("done") or {}).get(key)
+        since = float(record["since"])
+        return max(since, float(done) - OVERLAP_SECONDS) if done else since
+
+    def requests_changed(self, watches: list[Watch]):
+        """Settings saved: a Requests from me watch set up (or given another prefix) takes
+        requests from now."""
+        for watch in watches:
+            if watch.template == "requests" and watch.enabled:
+                self.request_floor(watch)
+
+    def lookalikes_view(self, watches: list[Watch]) -> dict:
+        """The watches in words that do Requests from me's job (watchtemplates.lookalike), by
+        their words: what Settings fills in when the owner takes one over (its prefix, and the
+        tool it names in a few words, never its long instructions)."""
+        found = {}
+        for watch in watches:
+            prefix = watchtemplates.lookalike(watch)
+            if prefix is not None:
+                found[watch.what] = {
+                    "prefix": prefix or DEFAULT_PREFIX,
+                    "how": watchtemplates.tool_named(watch),
+                }
+        return found
+
+    async def take_request(self, item: FoundItem, watch: Watch, budget: list[int]) -> str:
+        """A finding of a Requests from me watch. The owner trusts it: one whose words start
+        with the prefix is their own request, delegated to the Router as theirs (nothing more is
+        checked: a message that fools the watch can start work, and risky steps still ask them).
+        It is known by its message (its channel and ts, from its key and link in any form Slack
+        writes one: selfdm.message_of): "started"; "seen" (started before, or handed over as a
+        finding); "limited" (over SENT_RATES: said on Home, never started); "old" (its message,
+        or its `when`, is from before the watch took requests), "unplaced" (no one message to
+        know it by, or its key or link past what is read of them, selfdm.MOST_LINK and the
+        report's `budget`: said on Home once) or "none" (no prefix): as any finding."""
+        request = selfdm.request_of(item.text, watch.prefix)
+        if not request:
+            return "none"
+        size = len(item.key) + len(item.link)
+        if size > budget[0]:
+            return self.unplaced(item, request, "had a message link too long to read")
+        budget[0] -= size
+        try:
+            place = selfdm.message_of(item.key, item.link)
+        except selfdm.LinkTooLongError:
+            return self.unplaced(item, request, "had a message link too long to read")
+        except ValueError:
+            return self.unplaced(item, request, "named two different messages")
+        if place is None:
+            return self.unplaced(item, request, "had no message link")
+        channel, stamp = place
+        if self.handled(item, stamp):
+            return "seen"
+        floor = self.request_floor(watch)
+        written = epoch(item.when)
+        if float(stamp) < floor or (written and written < floor):
+            return "old"
+        urls = [text.strip() for text in (item.link, item.key)]
+        link = next((url for url in urls if URL.match(url)), "")
+        taken = await self.runtime.on_self_dm(
+            request, channel=channel, ts=stamp, link=link, watch=REQUESTS,
+            key=f"selfdm:{channel or '-'}:{stamp}",
+        )  # fmt: skip
+        if limited := taken.get("limited"):
+            self.runtime.add_message(
+                self.runtime.router_id(),
+                "notice",
+                f"Not started, {limited}: “{' '.join(request.split())[:300]}”, from your watch "
+                f"{REQUESTS}. Ask here if you want it done.",
+            )
+            return "limited"
+        return "started" if taken.get("taken") else "seen"
+
+    def unplaced(self, item: FoundItem, request: str, why: str) -> str:
+        """A request with no one message to know it by: never started (no once, no watermark
+        would hold it), a finding as any other; Home says so, once."""
+        said = (
+            f"{item.key[:4096].strip()}\n{item.link[:4096].strip()}\n{selfdm.same_words(request)}"
+        )
+        mark = "selfdmnote:" + hashlib.sha256(said.encode()).hexdigest()[:24]
+        if self.store.add_trigger("watch", mark, why):
+            self.runtime.add_message(
+                self.runtime.router_id(),
+                "notice",
+                f"A request from your watch {why}, so it wasn't started: "
+                f"“{' '.join(request.split())[:300]}”",
+            )
+        return "unplaced"
+
+    def handled(self, item: FoundItem, stamp: str) -> bool:
+        """A request started already (or offered to start, by a 0.1.74 preview), by its message's
+        ts (wherever it was found); or handed over before as a finding (a watch in words this
+        one took over handed it over: never run now)."""
+        found = "watch:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
+        if self.store.one("SELECT id FROM triggers WHERE key=?", (found,)):
+            return True
+        return any(
+            self.store.one("SELECT id FROM triggers WHERE key LIKE ?", (pattern,))
+            for pattern in (f"selfdm:%:{stamp}", f"selfdm:%:{stamp}:offer", f"slack:{stamp}")
+        )
 
     def blocked_watches(self, scanned: list[str], record: dict) -> dict[int, str]:
         """The scanned watches (by number) that name the account's source or server, else all;
@@ -2046,6 +2230,9 @@ class Connector:
             # sidebar say that, not "0 found".
             "connection_needed": self.runtime.accounts.for_watch(),
             "session_id": row["id"] if row else "",
+            # Requests from me: what its row says (a How no tool here matched); watches in words
+            # that do its job, offered it (Settings: Use Requests from me).
+            "lookalikes": self.lookalikes_view(settings.watches),
             # Ready-made watches that report or remind: their last run (only with one).
             **({"reports": reports} if (reports := self.reports_view()) else {}),
             # Watches that wait for what they need (Slack, gh), and those paused as no tool

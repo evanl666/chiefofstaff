@@ -6860,7 +6860,8 @@ async def main():
                           round_reconnecting, round_self_handle,
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
-                          round_slack_threads, round_watch_templates,
+                          round_slack_threads, round_watch_templates, round_watch_requests,
+                          round_watch_requests_takeover,
                           round_usage_plans, round_meter_after_a_reset,
                           round_meter_newer_figures, round_meter_late_look,
                           round_settings_after_save, round_fresh_values,
@@ -6886,6 +6887,7 @@ async def main():
                           round_usage_untasked_workers,
                           round_long_messages, round_long_shapes,
                           round_needs_double_click, round_needs_new_card_under_pointer,
+                          round_needs_hold_off_busy_page,
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
                           round_long_command_card,
                           round_storage_full, round_blocked_replies,
@@ -19173,7 +19175,7 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await expect(row.locator("input.at")).to_have_value("09:30")
     await expect(row.locator("input.how")).to_be_hidden()  # A custom watch's, not a template's.
     picker = dialog.locator("#watch-template-list li button")
-    await expect(picker).to_have_count(4)
+    await expect(picker).to_have_count(5)
     await expect(dialog.locator("#watch-scan")).to_be_hidden()  # Nothing here scans.
     # Replies you owe without Slack: it waits, unscanned, saying what it needs (SET-01).
     await picker.filter(has_text="Replies you owe").click()
@@ -19188,7 +19190,7 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await expect(dialog.locator("#watches-summary")).to_contain_text("needs Slack")
     assert runtime.connector.interval() == 0 and not runtime.connector.due()
     await replies.locator(".remove").click()
-    await expect(picker).to_have_count(4)
+    await expect(picker).to_have_count(5)
     await picker.filter(has_text="Unreviewed agent work").click()
     await expect(page.locator(".toast", has_text="Added Unreviewed agent work")).to_be_visible()
     unreviewed = dialog.locator("#watch-list li.templated", has_text="Unreviewed agent work")
@@ -19349,6 +19351,232 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     await runtime.settings_changed(store.settings(), back)
     del runtime.connector.clock
     log("a watch of a kind a newer version made waits, saying so; Save keeps it as it was")
+
+
+async def round_watch_requests(runtime, browser, failures: list[str]):
+    """0.1.74 (the owner's request): Requests from me. Settings → Watches adds it with its prefix
+    and How (the tool that reads the owner's Slack) only, and one line on what it trusts. What a
+    scan hands over starts as the owner's request, its receipt on Home (its words first, then
+    "from your Slack self-DM" with its link); handed over again, nothing more. Light and dark,
+    1280 and 390 px."""
+    store = runtime.store
+    if row := runtime.connector.session():
+        runtime.update_session(row["id"], status="idle", activity="")
+    old = store.settings()
+    empty = old.model_copy(update={"watches": []})
+    store.save_settings(empty)
+    await runtime.settings_changed(old, empty)
+    await settle(runtime)
+    shots = SHOTS / "watch-requests"
+    shots.mkdir(parents=True, exist_ok=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        await dialog.locator("#watch-template-list li button", has_text="Requests from me").click()
+        toast = page.locator(".toast", has_text="Say how to read your Slack (e.g. Glean search)")
+        await expect(toast).to_be_visible()
+        row = dialog.locator("#watch-list li.templated", has_text="Requests from me")
+        how = row.locator("input.how")
+        await expect(how).to_be_focused()
+        await expect(row.locator(".watch-details")).to_have_attribute("open", "")
+        await expect(row.locator(".watch-line")).to_have_text(
+            "Every 5 min in work hours · starts what you write after chiefofstaff: in your self-DM"
+        )
+        # Its prefix and How, and no more: no self-DM, no Slack id, no words of its own.
+        await expect(row.locator(".request-field")).to_have_count(2)
+        await expect(row.locator("input.prefix")).to_have_value("chiefofstaff:")
+        await expect(how).to_have_attribute("placeholder", "e.g. Glean search")
+        await expect(row.locator("input.channel, input.user")).to_have_count(0)
+        await expect(row.locator("label.words")).to_be_hidden()
+        await expect(row.locator(".request-note")).to_have_text(
+            "Starts each request this watch finds as yours. It trusts the watch: a message that "
+            "fools it can start work, and risky steps still ask you."
+        )
+        await how.fill("Glean search")
+        # What it trusts is said once, in that note (HC11-1), at any width.
+        details = row.locator(".watch-details")
+        await expect(details.locator("p", has_text="Does:")).to_have_text(
+            "Does: Hands your requests to the Router as if you asked here; nothing is posted in "
+            "Slack."
+        )
+        for width, focus in ((1280, details), (390, row.locator(".request-fields"))):
+            for scheme in ("light", "dark"):
+                await page.emulate_media(color_scheme=scheme)
+                await shoot(page, "watch-requests", scheme, width, focus=focus,
+                            target="#watch-list li[data-template=requests]")  # fmt: skip
+            await expect(details.get_by_text("It trusts the watch")).to_have_count(1)
+        await page.emulate_media(color_scheme="light")
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(dialog).to_be_hidden()
+        [watch] = [w for w in store.settings().watches if w.template == "requests"]
+        assert (watch.prefix, watch.how, watch.channel, watch.user) == (
+            "chiefofstaff:", "Glean search", "", "",
+        ), watch  # fmt: skip
+        log("settings: Requests from me takes its prefix and How only, and says what it trusts")
+
+        # A scan hands a request over: it starts as yours, with no check and no click.
+        await runtime.connector.scan(by_owner=True)
+        await settle(runtime)
+        connector = (runtime.connector.session() or {})["id"]
+        stamp = f"{time.time() + 1:.6f}"
+        link = f"https://acme.slack.com/archives/D0SELF12345/p{stamp.replace('.', '')}"
+        item = {"key": link, "link": link, "source": "slack", "sender": "Evan", "watch": 1,
+                "text": "chiefofstaff: research pi agents"}  # fmt: skip
+        said = await call_tool(runtime, "report_found", connector, items=[item])
+        assert "1 request(s) from the owner's self-DM started" in said.text_result_for_llm, said
+        await settle(runtime)
+        timeline = page.locator("#timeline")
+        receipt = timeline.locator(".event.sent", has_text="“research pi agents”")
+        await expect(receipt).to_have_count(1, timeout=10000)
+        # Its words first, then where it came from, the link on those words (HC11-2): at 390
+        # px too its words show whole, so receipts are told apart.
+        await expect(receipt.locator(".what")).to_have_text("“research pi agents”")
+        source = receipt.locator(".selfdm-from a")
+        await expect(source).to_have_text("from your Slack self-DM")
+        await expect(source).to_have_attribute("href", link)
+        await receipt.locator("button.line").click()
+        await expect(receipt.locator(".markdown a")).to_have_attribute("href", link)
+        for width in (1280, 390):
+            for scheme in ("light", "dark"):
+                await page.emulate_media(color_scheme=scheme)
+                await shoot(page, "watch-requests-home", scheme, width, focus=receipt)
+            whole = await receipt.locator(".what").evaluate(
+                "e => e.offsetWidth > 0 && e.scrollWidth <= e.clientWidth + 1"
+            )
+            assert whole, f"the request's words are cut at {width} px"
+        await page.emulate_media(color_scheme="light")
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        # Handed over again (the next scan's window overlaps): nothing more starts.
+        again = await call_tool(runtime, "report_found", connector, items=[item])
+        assert "request" not in again.text_result_for_llm, again
+        await settle(runtime)
+        await page.reload()  # Read again: as it is.
+        receipts = timeline.locator(".event.sent", has_text="from your Slack self-DM")
+        await expect(receipts).to_have_count(1, timeout=15000)
+        # One with no message to know it by (no ts in its key or link): never started; Home
+        # says so, once.
+        bare = {"key": "a request without its link", "source": "slack", "sender": "Evan",
+                "watch": 1, "text": "chiefofstaff: summarize the launch thread"}  # fmt: skip
+        for _ in range(2):
+            said = await call_tool(runtime, "report_found", connector, items=[bare])
+            assert "started as theirs" not in said.text_result_for_llm, said
+            await settle(runtime)
+        unplaced = timeline.locator(
+            ".event", has_text="A request from your watch had no message link, so it wasn't started"
+        )
+        await expect(unplaced).to_have_count(1, timeout=10000)
+        await expect(unplaced).to_contain_text("“summarize the launch thread”")
+        await expect(receipts).to_have_count(1)
+        assert not errors, errors
+        log(
+            "home: a request the watch handed over starts as yours, its receipt its words first "
+            "(“…” · from your Slack self-DM, the link on those words, whole at 390 px); handed "
+            "over again, nothing more; one with no message link never starts, and Home says so"
+        )
+    finally:
+        await context.close()
+        # Its turns end (Watch for you's scan, the Router's on what it was handed): the rounds
+        # after find both free.
+        for session_id in ((runtime.connector.session() or {}).get("id"), store.get("router_id")):
+            if session_id and (handle := runtime.states.handle(session_id)):
+                handle.emit("session.idle")
+        await settle(runtime)
+        if row := runtime.connector.session():
+            runtime.update_session(row["id"], status="idle", activity="")
+        current = store.settings()
+        back = current.model_copy(update={"watches": old.watches})
+        store.save_settings(back)
+        await runtime.settings_changed(current, back)
+        await settle(runtime)
+
+
+async def round_watch_requests_takeover(runtime, browser, failures: list[str]):
+    """0.1.74: the owner's own watch in words ("Requests from me: … start with "chiefofstaff"
+    …") can't start tasks, and its row says so, with Use Requests from me. + Requests from me
+    takes that watch over in its place (its words and window kept; its prefix from its words,
+    its How the tool it names, Glean search, never its long instructions), never as a second
+    watch; Keep it as it was puts it back, and nothing changes until Save."""
+    from chiefofstaff.models import Watch
+
+    store = runtime.store
+    if row := runtime.connector.session():
+        runtime.update_session(row["id"], status="idle", activity="")
+    old = store.settings()
+    words = ('Requests from me: Monitor my own Slack messages in my self-DM that start with '
+             '"chiefofstaff". Each one is a task for Chief of Staff.')  # fmt: skip
+    how = ("glean_search app=slack from=me query=chiefofstaff sort_by_recency=true; keep only "
+           "links I wrote, newer than the watch time; never set owner_replied")  # fmt: skip
+    theirs = old.model_copy(update={"watches": [Watch(what=words, how=how)]})
+    store.save_settings(theirs)
+    await runtime.settings_changed(old, theirs)
+    runtime.publish_state()
+    shots = SHOTS / "watch-requests"
+    shots.mkdir(parents=True, exist_ok=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        mine = dialog.locator("#watch-list li:not(.templated)")
+        await expect(mine).to_have_count(1)
+        hint = mine.locator(".watch-lookalike")
+        await expect(hint).to_contain_text(
+            "This watch can't start tasks: what it finds only reaches the Router to look at."
+        )
+        await expect(hint.get_by_role("button", name="Use Requests from me")).to_be_visible()
+        for scheme in ("light", "dark"):
+            await page.emulate_media(color_scheme=scheme)
+            await shoot(page, "watch-requests-takeover", scheme, 1280, focus=mine)
+        await page.emulate_media(color_scheme="light")
+        # + Requests from me: that watch becomes it, in its place.
+        await dialog.locator("#watch-template-list li button", has_text="Requests from me").click()
+        await expect(dialog.locator("#watch-list > li")).to_have_count(1)
+        taken = dialog.locator("#watch-list li.templated", has_text="Requests from me")
+        await expect(taken.locator("input.channel")).to_have_count(0)
+        await expect(taken.locator("input.prefix")).to_have_value("chiefofstaff")
+        await expect(taken.locator("input.how")).to_have_value("Glean search")
+        await expect(taken.locator("input.what")).to_have_value(words)
+        toast = page.locator(".toast", has_text="This watch becomes Requests from me")
+        await expect(toast).to_be_visible()
+        # Keep it as it was: back as it was, its line too; nothing saved.
+        await taken.get_by_role("button", name="Keep it as it was").click()
+        await expect(mine.locator(".watch-lookalike")).to_be_visible()
+        assert [w.template for w in store.settings().watches] == [""]
+        await mine.get_by_role("button", name="Use Requests from me").click()
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(dialog).to_be_hidden()
+        [watch] = store.settings().watches
+        assert (watch.template, watch.what, watch.how, watch.prefix) == (
+            "requests", words, "Glean search", "chiefofstaff",
+        ), watch  # fmt: skip
+        assert runtime.connector.view()["lookalikes"] == {}
+        assert not errors, errors
+        log(
+            "settings: a watch in words doing Requests from me's job says it can't start tasks; "
+            "Requests from me takes it over in its place, Keep it as it was undoes it"
+        )
+    finally:
+        await context.close()
+        current = store.settings()
+        back = current.model_copy(update={"watches": old.watches})
+        store.save_settings(back)
+        await runtime.settings_changed(current, back)
+        await settle(runtime)
 
 
 async def round_settings_after_save(runtime, browser, failures: list[str]):
@@ -22118,6 +22346,156 @@ async def round_needs_new_card_under_pointer(runtime, browser, failures: list[st
     )
 
 
+# A new command card under Needs you, watched for: when it is drawn (on the page's clock), its id,
+# and each click of the page as made and as handled, [timeStamp, performance.now()].
+WATCH_NEW_COMMAND = """() => {
+  const cards = () => [...document.querySelectorAll("#needs .card.draft")];
+  const before = new Set(cards().map((card) => card.dataset.id));
+  window.watched = { drawn: null, id: "", clicks: [] };
+  new MutationObserver((records, observer) => {
+    const card = cards().find((node) => !before.has(node.dataset.id) && node.matches(".command"));
+    if (!card) return;
+    Object.assign(window.watched, { drawn: performance.now(), id: card.dataset.id });
+    observer.disconnect();
+  }).observe(document.querySelector("#needs"), { childList: true, subtree: true });
+  if (window.clicksWatched) return;
+  window.clicksWatched = true;
+  addEventListener("click", (event) => {
+    window.watched.clicks.push([event.timeStamp, performance.now()]);
+  }, true);
+}"""
+# The page busy for `ms` from its next task on (a heavy redraw, a pause); how long since the card
+# was drawn, now.
+BUSY_FROM_NOW = """(ms) => {
+  setTimeout(() => {
+    const start = performance.now();
+    while (performance.now() - start < ms);
+  }, 0);
+  return performance.now() - window.watched.drawn;
+}"""
+
+
+async def round_needs_hold_off_busy_page(runtime, browser, failures: list[str]):
+    """0.1.74 HC10-3 (page QA on RC6): the hold-off timed a click when the page handled it, not
+    when it was made. A worker's command card came in under a resting mouse, above a result that
+    waited; the page was then busy for 0.7 s (a heavy redraw, a pause), and a click made 170 ms
+    after the card appeared, handled after that, allowed the command: one grant, a command the
+    owner never saw. Now a click is timed by when it was made (its timeStamp): held off. One made
+    600 ms after the card appeared, handled late too, acts. A move of the mouse is timed so too:
+    one made before the card came, told after it, is where the mouse was as it came, not a move
+    away from there (a click 170 ms after, there, is held off). Fails on 6c311fa1."""
+    store = runtime.store
+    gated = await fresh_started(runtime, "Drop the old site, the page busy")
+    counter = await fresh_started(runtime, "Count the archive rows")
+    result = runtime.tasks.current(counter)["id"]
+    await call_tool(runtime, "report", counter, task_id=result, status="done",
+                    summary="There are 4,096 rows.")  # fmt: skip
+    await settle(runtime)
+    context = await browser.new_context(viewport={"width": 1400, "height": 900})
+    page = await context.new_page()
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    await page.goto(f"{BASE}/#token={TOKEN}")
+    await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+    await expect(page.locator(f'#needs > .items > [data-key^="task:{result}:"]')).to_be_visible(
+        timeout=10000
+    )
+    cdp = await context.new_cdp_session(page)
+    origin = await page.evaluate("() => performance.timeOrigin")
+    numbered = itertools.count()
+
+    async def command() -> tuple[str, str]:
+        line = f"gh repo delete acme/busy-{next(numbered):02d} --yes"
+        request = SimpleNamespace(kind="shell", full_command_text=line, possible_urls=[])
+        refused = await runtime.events.on_permission(request, {"session_id": gated})
+        assert refused.kind == "reject", refused
+        [card] = [
+            draft["id"]
+            for draft in store.drafts("pending")
+            if draft["kind"] == "command" and draft["target"]["command"] == line
+        ]
+        return card, f'#needs .card.draft[data-id="{card}"]'
+
+    async def drop(card: str):
+        if store.draft(card)["status"] == "pending":
+            await runtime.drafts.resolve(card, DraftDecision(action="reject"))
+        await settle(runtime)
+        await expect(page.locator(f'#needs .card.draft[data-id="{card}"]')).to_have_count(
+            0, timeout=10000
+        )
+
+    def granted(card: str) -> int:
+        return sum(g["draft"] == card and g["allowed"] for g in runtime.approvals.grants(gated))
+
+    async def came(busy: int, after: int, told_before: bool = False) -> dict:
+        """Where a command card's Allow once lands is read on one such card, cleared after a click
+        on its words (Needs you keeps its own order, not one held for the mouse over it); the
+        mouse rests there (`told_before`: 10 px to its right) as another comes in, drawn under
+        it. The page then busy for `busy` ms; (`told_before`) a move to that Allow once told,
+        made 50 ms before the card was drawn; a click made `after` ms after the card was drawn.
+        What came of the command, and when the click was made and handled after the card."""
+        await page.mouse.move(5, 5)
+        like, node = await command()
+        allow = page.locator(node).get_by_role("button", name="Allow once", exact=True)
+        await expect(allow).to_be_visible(timeout=10000)
+        await allow.scroll_into_view_if_needed()
+        box = await allow.bounding_box()
+        spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+        await page.locator(node).locator("pre.command").first.click()
+        await drop(like)
+        await page.mouse.move(spot[0] + (10 if told_before else 0), spot[1])
+        await page.wait_for_timeout(700)
+        await page.evaluate(WATCH_NEW_COMMAND)
+        card, node = await command()
+        # (Looked for each frame: timed from when it was drawn, not from when a poll saw it.)
+        await page.wait_for_function("() => window.watched.drawn !== null", polling="raf")
+        assert await page.evaluate(UNDER_POINT, [*spot, node]) == ["Allow once", True]
+        since = await page.evaluate(BUSY_FROM_NOW, busy)
+        if told_before:
+            made = (origin + await page.evaluate("() => window.watched.drawn") - 50) / 1000
+            moved = {"type": "mouseMoved", "x": spot[0], "y": spot[1], "timestamp": made}
+            await cdp.send("Input.dispatchMouseEvent", moved)
+        await page.wait_for_timeout(max(0, after - since - 10))
+        await page.mouse.click(*spot)
+        await page.wait_for_timeout(busy + 900)
+        drawn, clicks = await page.evaluate("() => [window.watched.drawn, window.watched.clicks]")
+        seen = {
+            "the command": store.draft(card)["status"],
+            "grants": granted(card),
+            "made, handled after it came (ms)": [round(at - drawn) for at in clicks[0]],
+        }
+        await drop(card)
+        return seen
+
+    seen = {
+        "made 170 ms after it came, the page then busy 0.7 s": await came(700, 170),
+        "made 600 ms after it came, the page then busy 0.9 s": await came(900, 600),
+        "a move made before it came, told after it; a click 170 ms after": await came(
+            0, 170, told_before=True
+        ),
+    }
+    await context.close()
+    for worker in (gated, counter):
+        await runtime.workers.close(worker)
+    log(f"  {seen}")
+    # (Each as it should be: clicked when meant, the page busy when the click was to be handled.)
+    timing = {name: case.pop("made, handled after it came (ms)") for name, case in seen.items()}
+    early, late, moved = timing.values()
+    assert early[0] < 450 and early[1] > 550, timing
+    assert late[0] > 550 and late[1] > late[0] + 100, timing
+    assert moved[0] < 450, timing
+    want = {"the command": "pending", "grants": 0}
+    assert seen == {
+        "made 170 ms after it came, the page then busy 0.7 s": want,
+        "made 600 ms after it came, the page then busy 0.9 s": {"the command": "answered",
+                                                                 "grants": 1},
+        "a move made before it came, told after it; a click 170 ms after": want,
+    }, seen  # fmt: skip
+    log(
+        "Needs you: a click is timed when it was made, not when a busy page got to it (held off at "
+        "170 ms, taken at 600 ms); a move made before the card came is where the mouse was then"
+    )
+
+
 # The panel scrolled so that a card's top, and all above it, is 20 px out of sight.
 CUT_TOP = """(selector) => {
   const panel = document.querySelector("#panel");
@@ -22839,7 +23217,8 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     character that draws nothing (U+034F too: HC7-I1) as an escape; its note says a yes answers
     the worker's own question first (HC7-I2). A card of 200,000 characters draws, and opens, with
     no task of the page over a second. Dec 15: a comment as the owner waits on its card, which
-    shows what it will say, first when it is part of a longer line."""
+    shows what it will say, first when it is part of a longer line; RC6-1: its words marked where
+    they start and end, as posted (a heredoc's in `$(cat <<'EOF' … EOF)` too)."""
     store = runtime.store
     router = store.get("router_id")
     made = await call_tool(runtime, "spawn_worker", router, title="Clean up the old repos",
@@ -22899,6 +23278,17 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await expect(node.locator(".needs-ok pre.command")).to_have_text(comment)
     await expect(node.locator("pre.command.whole")).to_contain_text("Fixed in 3f2a, thanks.")
     await expect(node).to_contain_text("posting a comment, reply or review on GitHub as the owner")
+    # (RC6-1: its words marked where they start and end, as they're posted: QA's RC6-O2.)
+    await expect(node.locator(".says pre.said")).to_have_text("Fixed in 3f2a, thanks.")
+    await expect(node.locator(".says .mark")).to_have_text(
+        ["Start of the words ↓", "End of the words ↑"]
+    )
+    await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+    heredoc = "gh pr comment 12 --body \"$(cat <<'EOF'\nCosts $5 now:\n  see `make`.\nEOF\n)\""
+    said = await raised(heredoc)
+    node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
+    await expect(node.locator(".says pre.said")).to_have_text("Costs $5 now:\n  see `make`.")
     await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
     await settle(runtime)
 
@@ -28187,7 +28577,29 @@ async def round_team_grows(runtime, browser, failures: list[str]):
 
 # Where a line read on a team's page is on the screen.
 LINE_TOP = "(node) => Math.round(node.getBoundingClientRect().top)"
-# The line nearest the middle of a team's page (where the eyes are, the mouse away): its words.
+# The same: whether it is another element since it was last asked (the page drawn anew), and
+# where it is (null: drawn anew between being found and being asked, it is no longer on the page).
+LINE_STILL = """(node) => {
+  const fresh = !node.isSameNode(window.lineAsked);
+  window.lineAsked = node;
+  return [fresh, node.isConnected ? Math.round(node.getBoundingClientRect().top) : null];
+}"""
+# A line scrolled into sight if it is not, and its box (null: no longer on the page, drawn anew
+# between being found and being asked).
+INTO_SIGHT = """(node) => {
+  if (!node.isConnected) return null;
+  const area = document.querySelector("#scroller").getBoundingClientRect();
+  let box = node.getBoundingClientRect();
+  if (box.top < area.top || box.bottom > area.bottom) {
+    node.scrollIntoView({ block: "center" });
+    box = node.getBoundingClientRect();
+  }
+  return { x: box.x, y: box.y, height: box.height };
+}"""
+# The line nearest the middle of a team's page (where the eyes are, the mouse away): a selector
+# that finds it again once the page is drawn anew by what stays, never by its words (a part's row
+# says Thinking… and its minutes as it works): the nearest part's key or id at or above it, its
+# place under that, and more of what is above it until that is the line's alone.
 MIDDLE_LINE = """() => {
   const area = document.querySelector("#scroller").getBoundingClientRect();
   const middle = area.top + area.height / 2;
@@ -28197,7 +28609,20 @@ MIDDLE_LINE = """() => {
   };
   const lines = [...document.querySelectorAll("#timeline li, #timeline .tp-part, #timeline p")]
     .filter((node) => node.getClientRects().length);
-  return lines.sort((a, b) => away(a) - away(b))[0]?.textContent.trim() || "";
+  const node = lines.sort((a, b) => away(a) - away(b))[0];
+  if (!node) return "";
+  const key = (one) => one.id ? `#${CSS.escape(one.id)}` : one.dataset.part
+    ? `${one.tagName.toLowerCase()}${one.classList[0] ? `.${CSS.escape(one.classList[0])}` : ""}`
+      + `[data-part="${CSS.escape(one.dataset.part)}"]`
+    : "";
+  let path = "";
+  for (let at = node; at.id !== "timeline"; at = at.parentElement) {
+    const step = key(at) || `:nth-child(${[...at.parentElement.children].indexOf(at) + 1})`;
+    path = path ? `${step} > ${path}` : step;
+    const found = key(at) ? document.querySelectorAll(`#timeline ${path}`) : [];
+    if (found.length === 1 && found[0] === node) return `#timeline ${path}`;
+  }
+  return `#timeline > ${path}`;
 }"""
 
 
@@ -28235,13 +28660,32 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
         await page.locator(f'#timeline .tp-part[data-part="{task}"] .tp-head').click()
         await expect(lines(task).last).to_be_visible(timeout=10000)
 
+    async def still(line) -> int:
+        """Where `line` is once the page is still: the same element in the same place for 400 ms,
+        at most about 2 s. (Not a fixed wait: in a slow run some events draw the page a second
+        time, later; RC6's gates met that redraw while scrolling to the line, its element then no
+        longer on the page.)"""
+        top, steady = None, 0
+        for _ in range(20):
+            fresh, now = await line.evaluate(LINE_STILL)
+            steady = 0 if fresh or now is None or now != top else steady + 1
+            top = top if now is None else now
+            if steady == 4:
+                break
+            await page.wait_for_timeout(100)
+        return top
+
     async def resting_on(line) -> int:
-        """The owner reads `line`, the mouse resting on it: where it is."""
-        await line.scroll_into_view_if_needed()
-        box = await line.bounding_box()
+        """The owner reads `line`, the mouse resting on it: where it is, the page still. (Each
+        try finds the line anew: one drawn anew between being found and being asked is gone.)"""
+        box = None
+        for _ in range(20):
+            if box := await line.evaluate(INTO_SIGHT):
+                break
+            await page.wait_for_timeout(100)
+        assert box, "the line read, on the page"
         await page.mouse.move(box["x"] + 60, box["y"] + box["height"] / 2)
-        await page.wait_for_timeout(200)
-        return await line.evaluate(LINE_TOP)
+        return await still(line)
 
     async def joins(title: str) -> tuple[str, str]:
         teams_scene.owner_request(runtime, f"Also: {title}.")
@@ -28266,15 +28710,13 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
             )
     await settle(runtime)
     await expect(brief).not_to_contain_text("部分退款要支持吗", timeout=10000)
-    await page.wait_for_timeout(300)
-    seen["a decision answered: the brief shrinks above"] = await read.evaluate(LINE_TOP) - before
+    seen["a decision answered: the brief shrinks above"] = await still(read) - before
     before = await resting_on(read)
     asked = "邮件里要写退款到账的时间吗？银行卡 3 到 5 天，余额即时。"  # noqa: RUF001
     await call_tool(runtime, "report", found["mail"], status="question", summary=asked)
     await settle(runtime)
     await expect(brief).to_contain_text("邮件里要写退款到账的时间吗", timeout=10000)
-    await page.wait_for_timeout(300)
-    seen["another part asks: the brief grows above"] = await read.evaluate(LINE_TOP) - before
+    seen["another part asks: the brief grows above"] = await still(read) - before
     # The mail part's timeline (after the API's, one stage down), its first line read.
     await opened(found["mail_task"])
     read = lines(found["mail_task"]).last
@@ -28284,9 +28726,8 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
     answered = lines(found["mail_task"]).filter(has_text="写上：银行卡")  # noqa: RUF001
     await expect(answered).to_have_count(1, timeout=10000)
     await expect(brief).not_to_contain_text("邮件里要写退款到账的时间吗", timeout=10000)
-    await page.wait_for_timeout(300)
     seen["its question answered: a line above in its timeline, the brief shrinks"] = (
-        await read.evaluate(LINE_TOP) - before
+        await still(read) - before
     )
     before = await resting_on(read)
     await call_tool(runtime, "report", found["mail"], status="progress",
@@ -28294,31 +28735,28 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
     await settle(runtime)
     reported = lines(found["mail_task"]).filter(has_text="到账时间写进了第二段")
     await expect(reported).to_have_count(1, timeout=10000)
-    await page.wait_for_timeout(300)
-    seen["its part reports: a line above in its timeline"] = await read.evaluate(LINE_TOP) - before
+    seen["its part reports: a line above in its timeline"] = await still(read) - before
     before = await resting_on(read)
     rows = await parts.count()
     faq, _faq_task = await joins("退款 FAQ：常见问题")  # noqa: RUF001
     await expect(parts).to_have_count(rows + 1, timeout=10000)
-    await page.wait_for_timeout(300)
-    seen["a part joins above"] = await read.evaluate(LINE_TOP) - before
+    seen["a part joins above"] = await still(read) - before
     before = await resting_on(read)
     question = "FAQ 里要写 30 天的退款期限吗，还是只链接到条款页？"  # noqa: RUF001
     await call_tool(runtime, "report", faq, status="question", summary=question)
     await settle(runtime)
     await expect(brief).to_contain_text("FAQ 里要写 30 天的退款期限吗", timeout=10000)
-    await page.wait_for_timeout(300)
-    seen["the part that joined asks: the brief grows above"] = (
-        await read.evaluate(LINE_TOP) - before
-    )
+    seen["the part that joined asks: the brief grows above"] = await still(read) - before
     before = await resting_on(read)
     await page.clock.run_for(61000)
-    await page.wait_for_timeout(300)
-    seen["a minute on"] = await read.evaluate(LINE_TOP) - before
+    seen["a minute on"] = await still(read) - before
     before = await resting_on(read)
+    await page.evaluate("() => { window.plan = document.querySelector('#timeline .tp-plan'); }")
     runtime.publish_state()
-    await page.wait_for_timeout(1500)
-    seen["the page reads its state again"] = await read.evaluate(LINE_TOP) - before
+    await page.wait_for_function(
+        "() => document.querySelector('#timeline .tp-plan') !== window.plan", timeout=10000
+    )
+    seen["the page reads its state again"] = await still(read) - before
     # Its question answered elsewhere: the brief as it was.
     await runtime.task_actions.follow_up(runtime.tasks.current(faq)["id"], "只链接到条款页。")
     await settle(runtime)
@@ -28327,27 +28765,23 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
     head = page.locator(f'#timeline .tp-part[data-part="{found["mail_task"]}"] .tp-head')
     await head.focus()
     await page.mouse.move(5, 5)
-    before = await head.evaluate(LINE_TOP)
+    before = await still(head)
     rows = await parts.count()
     sheet, _sheet_task = await joins("退款对账表：每日汇总")  # noqa: RUF001
     await expect(parts).to_have_count(rows + 1, timeout=10000)
-    await page.wait_for_timeout(300)
-    seen["the focus, the mouse away: a part joins above"] = await head.evaluate(LINE_TOP) - before
+    seen["the focus, the mouse away: a part joins above"] = await still(head) - before
     # Neither: the line in the middle of the page (where the eyes are) stays where it is.
     await page.evaluate("() => document.activeElement?.blur()")
     middle = await page.evaluate(MIDDLE_LINE)
     assert middle, "a line in the middle"
-    eyes = (
-        page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle).last
-    )
-    before = await eyes.evaluate(LINE_TOP)
+    eyes = page.locator(middle)
+    before = await still(eyes)
     await call_tool(runtime, "report", sheet, status="question",
                     summary="对账表按自然日还是按结算日汇总？")  # noqa: RUF001  # fmt: skip
     await settle(runtime)
     await expect(brief).to_contain_text("对账表按自然日还是按结算日汇总", timeout=10000)
-    await page.wait_for_timeout(300)
     seen["the eyes, no mouse or focus: a part asks, the brief grows above"] = (
-        await eyes.evaluate(LINE_TOP) - before
+        await still(eyes) - before
     )
     # A reload: the mail part open again, the line read where it was.
     before = await resting_on(read)
@@ -28355,8 +28789,7 @@ async def round_team_page_reading_stays_put(runtime, browser, failures: list[str
     await expect(brief).to_be_visible(timeout=15000)
     try:
         await expect(read).to_be_visible(timeout=5000)
-        await page.wait_for_timeout(500)
-        seen["a reload"] = await read.evaluate(LINE_TOP) - before
+        seen["a reload"] = await still(read) - before
     except AssertionError:
         seen["a reload"] = "its part folded"
     seen = {name: 0 if isinstance(moved, int) and abs(moved) <= 1 else moved
@@ -28466,9 +28899,9 @@ async def round_team_page_focus_kept(runtime, browser, failures: list[str]):
     await head.focus()
     await kept("a part joins above", head, lambda: joins("退款审计日志：谁在何时退了多少"))  # noqa: RUF001
     middle = await page.evaluate(MIDDLE_LINE)
-    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    eyes = page.locator(middle)
     under = await timeline.locator("li").nth(1).evaluate(LINE_TOP)
-    assert await eyes.last.evaluate(LINE_TOP) >= under, f"the middle of the page: {middle}"
+    assert await eyes.evaluate(LINE_TOP) >= under, f"the middle of the page: {middle}"
     await kept("then its part reports, a line under it", head,
                lambda: reports("发送队列接好了，正在补重试。"))  # noqa: RUF001  # fmt: skip
     await kept("then the page reads its state again", head, drawn_again)
@@ -28491,10 +28924,9 @@ async def round_team_page_focus_kept(runtime, browser, failures: list[str]):
     # eyes are on stays where it is.
     await head.focus()
     await scroller.evaluate("(node) => { node.scrollTop = 0; }")
-    middle = await page.evaluate(MIDDLE_LINE)
-    eyes = page.locator("#timeline li, #timeline .tp-part, #timeline p").filter(has_text=middle)
+    eyes = page.locator(await page.evaluate(MIDDLE_LINE))
     title = "退款报表：按天汇总"  # noqa: RUF001
-    await kept("out of sight: a part joins above", head, lambda: joins(title), eyes.last)
+    await kept("out of sight: a part joins above", head, lambda: joins(title), eyes)
     # Folded by the keyboard, a click opens its timeline again (its focus the click's): its focus
     # kept, no ring.
     await head.focus()

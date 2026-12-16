@@ -20,6 +20,7 @@ from chiefofstaff.policy import (
     CREDENTIAL_FILES,
     CREDENTIAL_WORDS,
     ENV_PRINTED,
+    EXPANDS,
     FED_DEVICE,
     FED_NAMED,
     FED_PROCESS,
@@ -34,7 +35,7 @@ from chiefofstaff.policy import (
     GH_HOST_NAMED,
     GH_HOST_READ,
     GH_LOOKUP,
-    GH_STDIN,
+    GH_STANDING,
     GH_TEXT,
     GH_UNCHECKED,
     GH_WORD,
@@ -70,6 +71,7 @@ from chiefofstaff.policy import (
     TRACE_UNREDACTED,
     UNSETTLED,
     WHOLE_READERS,
+    WORDS_UNSAID,
     XARGS,
     Assignment,
     Redirecting,
@@ -82,19 +84,21 @@ from chiefofstaff.policy import (
     code_of,
     command_name,
     credential_place,
+    defined_values,
     env_run,
     flag_on,
     floor_git,
     floor_unread,
+    function_heads,
     gated,
     gh_command,
     gh_inside,
     gh_path,
+    gh_standing,
     git_code_words,
     git_subcommand,
     heredocs,
     holds_one,
-    inputs_plain,
     leading_options,
     made_word,
     matches_one,
@@ -104,6 +108,7 @@ from chiefofstaff.policy import (
     prints_environment,
     prints_only,
     program_of,
+    said_commands,
     settled,
     squashed,
     token_for_gh,
@@ -160,7 +165,7 @@ def shell_words(text: str) -> list[str]:
             continue
         word: list[str] = []
         at, assignment, splits = -1, bool(ASSIGNING.match(text, index)), False
-        quoted = False
+        quoted = expands = False
         while index < size:
             char = text[index]
             if char in " \t\r" or char in SEPARATORS:
@@ -198,6 +203,9 @@ def shell_words(text: str) -> list[str]:
                 if at < 0 and (redirects := REDIRECTS.search(piece)):
                     at = sum(map(len, word)) + redirects.start()
                 splits = splits or "$" in piece or MADE_UP in piece
+                expands = (  # (RC6-1, as the policy's.)
+                    expands or (not word and piece[0] in "~=") or EXPANDS.search(piece) is not None
+                )
                 word.append(piece)
                 index = found.end()
             else:  # Whitespace shlex does not split at (`\n` is a separator, `\f` a character).
@@ -205,8 +213,8 @@ def shell_words(text: str) -> list[str]:
                 index += 1
         # (`B=(x)`: an array, no assignment of a word.)
         array = assignment and index < size and text[index] == "(" and text[index - 1] == "="
-        words.append(made_word(word, at, assignment and not array, splits, quoted))
-    return words
+        words.append(made_word(word, at, assignment and not array, splits, quoted, expands))
+    return function_heads(words)  # (RC6-3, as the policy's.)
 
 
 def shell_commands(
@@ -263,8 +271,8 @@ def shell_commands(
 def inner_scripts(words: list[str]) -> list[str]:
     """The scripts a simple command's words give a shell, wherever its name stands in them
     (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), and
-    what `env -S` is given: in one pass."""
-    scripts: list[str] = []
+    what `env -S` is given: in one pass. The code it defines first (RC6-3, as the policy's)."""
+    scripts: list[str] = defined_values(words)
     shell = env = script_next = skip = False
     for word in words:
         if skip:
@@ -413,8 +421,11 @@ def gh_refusal(
         return GH_UNCHECKED
     commands, inside = parsed
     unquoted = squashed(command)
-    plain = inputs_plain(command) if "<" in command else []  # (RC5-2: what gh reads, GH_STDIN.)
+    said = None
     for index, (_, words) in enumerate(commands):
+        if inside and any(MADE_UP in word for word in words):  # (RC6-1, as the policy's.)
+            said = said or said_commands(command)
+            words = list(said[index]) if said else words
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             if all(PLAIN_VALUE.fullmatch(value) for value in words[3:]):
                 known[words[1]] = words[3] if words[3:] else ""  # (`for j in 1 2; do … $j`.)
@@ -422,14 +433,21 @@ def gh_refusal(
         rest, xargs = unwrapped(words)
         if not rest:
             known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
+            for text in defined_values(words):  # (RC6-3, as the policy's.)
+                if reason := gh_refusal(text, own, depth + 1, known):
+                    return reason
             continue
         name = program_of(rest[0])
         if name == "gh":
-            given = GH_STDIN.set(lambda at=index: at < len(plain) and plain[at])
+            given = GH_STANDING.set(
+                (lambda at=index: gh_standing(command, at))
+                if depth == 0 and not xargs
+                else (lambda: WORDS_UNSAID)
+            )
             try:
                 reason = gh_command(settled(rest[1:], known), own)
             finally:
-                GH_STDIN.reset(given)
+                GH_STANDING.reset(given)
             if reason:
                 return reason
         elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:

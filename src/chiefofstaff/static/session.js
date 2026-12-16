@@ -1112,6 +1112,7 @@ function homeEntry(message) {
       if (meta.review) return eventLine({ mark: "·", text: `Review · ${meta.title}: ${firstLine(text)}`, time, body: text, view: () => select(meta.review), viewText: "Open" });
       if (meta.thread) return eventLine({ mark: "↘", text: `${threadLabel(meta.thread)}: ${firstLine(text)}`, time, body: text });
       if (meta.source === "capture") return sentEntry(meta, text, time);
+      if (meta.selfdm) return selfDmEntry(meta.selfdm, time);
       const source = SOURCES[meta.source] || "Event";
       const more = meta.count > 1 ? ` (+${meta.count - 1} more)` : "";
       return eventLine({ mark: "↘", text: `${meta.delegated ? `Handed over from ${source}` : `From ${source}`}: ${firstLine(text)}${more}`, time, body: text });
@@ -1150,6 +1151,8 @@ function homeEntry(message) {
     case "notice": {
       if (meta.folded) return el("div", { class: "folded", hidden: true });
       if (meta.blocked) return blockedLine(message, time, true);
+      // Requests from me learned the owner's self-DM: said once, quietly, with Change (on the
+      // settings as they are now: the one learned is in them, even right after this line came).
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
       if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
@@ -1168,6 +1171,21 @@ function homeEntry(message) {
     default:
       return null;
   }
+}
+// Requests from me (connector.py): a request the owner wrote in their Slack self-DM, handed over
+// by the watch they trust and started as theirs. Its receipt, as Slack has none from here: the
+// request's words first (never formatting: they tell receipts apart at any width), then where it
+// came from, its message's link on those words.
+function selfDmEntry({ request = "", link = "" }, time) {
+  const content = el(
+    "div",
+    { class: "markdown sent" },
+    el("p", { class: "sent-note", text: request }),
+    link ? el("p", {}, el("strong", { class: "key", text: "Link:" }), " ", /^https?:\/\//i.test(link) ? el("a", { href: link, title: link, target: "_blank", rel: "noreferrer", text: linkLabel(link) }) : link) : null,
+  );
+  const where = "from your Slack self-DM";
+  const from = /^(?:https?|slack):\/\//i.test(link) ? el("a", { href: link, title: link, target: "_blank", rel: "noreferrer", text: where }) : where;
+  return eventLine({ mark: "↘", kind: "sent", text: `“${firstLine(request)}”`, time, content, share: el("span", { class: "selfdm-from" }, "· ", from) });
 }
 // Sent with Send to Chief: one line, cut as the others are (in full in its tooltip): the note's
 // first line, else what it passed along. It opens to the note only when the line does not show
@@ -1377,6 +1395,7 @@ function renderOne(original) {
         return card({ label: meta.title, body: message.text, className: `report ${meta.status}`, status: meta.status, task: meta.task_id, time, open: () => select(meta.from), share: shareButton(message, "link share-from") });
       }
       if (meta.source === "capture") return card({ label: `You sent this from the ${meta.client || "command line"}`, body: message.text, className: "inbound", time });
+      if (meta.selfdm) return card({ label: "From you (Slack self-DM, via your watch)", body: meta.selfdm.request || message.text, className: "inbound", time });
       const source = SOURCES[meta.source] || "Event";
       return card({ label: meta.delegated ? `You handed this over from ${source}` : `From ${source}`, body: readable(meta, message.text), className: "inbound", time });
     }

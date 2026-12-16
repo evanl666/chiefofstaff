@@ -55,6 +55,7 @@ from . import (
     compat,
     ingress,
     prompts,
+    selfdm,
     settings_guard,
     threads,
     updates,
@@ -13548,13 +13549,20 @@ class Runtime:
         text: str,
         display: str | None = None,
         kind: str = "event",
+        meta: dict | None = None,
+        kept: str | None = None,
     ) -> bool:
-        """A new event for the Router; kind="delegated" when the owner handed it over."""
+        """A new event for the Router; kind="delegated" when the owner handed it over. `meta`:
+        more for its line on Home; `kept`: what its trigger keeps (else its text's start)."""
         self.require_up()
-        fresh = [key for key in keys if self.store.add_trigger(source, key, text[:4000])]
+        fresh = [key for key in keys if self.store.add_trigger(source, key, kept or text[:4000])]
         if not fresh:
             return False
-        meta = {"source": source, **({"delegated": True} if kind == "delegated" else {})}
+        meta = {
+            "source": source,
+            **({"delegated": True} if kind == "delegated" else {}),
+            **(meta or {}),
+        }
         if len(fresh) > 1:
             meta["count"] = len(fresh)  # Its chat line says how many came (not only the first).
         try:
@@ -13622,6 +13630,77 @@ class Runtime:
             self.store.execute("DELETE FROM triggers WHERE key=?", (key,))
             raise
         return self.receipt(item.item, taken)
+
+    async def on_self_dm(
+        self,
+        request: str,
+        *,
+        channel: str,
+        ts: str,
+        link: str,
+        watch: str,
+        key: str = "",
+    ) -> dict:
+        """A request the owner wrote in their own Slack self-DM (Requests from me), handed over
+        by the watch they trust (Connector.take_request). Delegated to the Router once, under
+        its id (`key`: its message's, else its link's or words'), as Send to Chief's are: at
+        most SENT_RATES (one over them is kept so: never started later), and the same words
+        again within SENT_AGAIN_SECONDS are the same request. `taken`, else why not: `seen`,
+        `same` (the earlier one's key) or `limited` (which rate)."""
+        key = key or f"selfdm:{channel}:{ts}"
+        if self.store.one("SELECT id FROM triggers WHERE key=?", (key,)):
+            return {"taken": False, "seen": True}
+        self.require_up()
+        for seconds, most, said in SENT_RATES:
+            since = datetime.fromtimestamp(time.time() - seconds, UTC).isoformat()
+            taken = self.store.value(
+                "SELECT count(*) FROM triggers WHERE key LIKE 'selfdm:%' AND key NOT LIKE "
+                "'%:offer' AND text NOT LIKE 'same as %' AND text NOT LIKE 'limited:%' AND "
+                "created_at>=?",
+                (since,),
+            )
+            if taken >= most:
+                limited = f"over the limit of {most} {said}"
+                self.store.add_trigger("watch", key, f"limited: {limited}")
+                return {"taken": False, "limited": limited}
+        digest = selfdm.same_words(request)
+        window = datetime.fromtimestamp(time.time() - SENT_AGAIN_SECONDS, UTC).isoformat()
+        same = self.store.one(
+            "SELECT key FROM triggers WHERE key LIKE 'selfdm:%' AND text=? AND created_at>=? "
+            "ORDER BY created_at LIMIT 1",
+            (digest, window),
+        )
+        if same:
+            self.store.add_trigger("watch", key, f"same as {same['key']}")
+            return {"taken": False, "same": same["key"]}
+        found = (
+            "The owner wrote this request to you in their own Slack self-DM, which their watch "
+            f"“{watch}” reads and hands over as theirs (they trust that watch); its prefix is off."
+        )
+        text = "\n".join(
+            part
+            for part in (
+                found,
+                f"Source: Slack self-DM via {watch}",
+                f"Link: {link}" if link else "",
+                f"Message ts: {ts}" if ts else "",
+                "Chief of Staff can't post in Slack for it here (no ack, nothing to follow): "
+                "the owner's receipt is on Home.",
+                f"Request:\n{request}",
+            )
+            if part
+        )
+        shown = {"request": request, "link": link, "ts": ts, "channel": channel, "watch": watch}
+        delivered = await self.on_trigger(
+            "watch",
+            [key],
+            text,
+            display=f"From you (Slack self-DM, via your watch): {request}",
+            kind="delegated",
+            meta={"selfdm": shown},
+            kept=digest,
+        )
+        return {"taken": delivered, **({} if delivered else {"seen": True})}
 
     @staticmethod
     def receipt(item: str, taken: dict) -> dict:
@@ -14837,6 +14916,7 @@ class Runtime:
         resumed = old.paused and not new.paused
         if old.watches != new.watches or resumed:
             self.connector.schedules_changed(old.watches, new.watches, resumed=resumed)
+            self.connector.requests_changed(new.watches)
         # What Watch for you can use changed: a watch paused as nothing here could search it is
         # tried again (Connector.unstick).
         tools = ("slack_enabled", "mcp_servers", "mcp_servers_off", "plugins", "skill_folders")

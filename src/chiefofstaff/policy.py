@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -810,8 +810,23 @@ class Splitting(str):
     quoted = False
 
 
+class Expanding(str):
+    """A word the shell may make other words of as it runs: a pattern unquoted in it (`*`, `?`,
+    `[`, braces), or `~` or zsh's `=` unquoted first (`~` is the home folder's path). Its text as
+    written is what it says only without one (a comment's words: RC6-1, QA's RC6-O3)."""
+
+
+# What makes a word Expanding: a pattern's character in a run of it unquoted (words_read).
+EXPANDS = re.compile(r"[*?\[{]")
+
+
 def made_word(
-    pieces: list[str], at: int, assignment: bool, splits: bool = False, quoted: bool = False
+    pieces: list[str],
+    at: int,
+    assignment: bool,
+    splits: bool = False,
+    quoted: bool = False,
+    expands: bool = False,
 ) -> str:
     text = "".join(pieces)
     if at >= 0:
@@ -824,6 +839,8 @@ def made_word(
         split = Splitting(text)
         split.quoted = quoted
         return split
+    if expands:
+        return Expanding(text)
     return text
 
 
@@ -859,14 +876,23 @@ STRETCH_STOPS = re.compile(r"[\\'\"]|[" + re.escape(SEPARATORS) + "]+")
 
 @functools.lru_cache(maxsize=16)
 def text_words(text: str) -> tuple[str, ...]:
-    """shell_words' words of a text, kept."""
+    """shell_words' words of a text, kept, each function's head parted from its body
+    (function_heads)."""
+    words = words_of(text)
+    if "function" in text or ")" in text:
+        return tuple(function_heads(words))
+    return tuple(words)
+
+
+def words_of(text: str) -> list[str]:
+    """text_words' reading of a text: a long one a stretch at a time."""
     spaces = text.count(" ") + text.count("\t") + text.count("\r")
     if (
         len(text) < STRETCH_FROM
         or spaces + 2 * sum(map(text.count, SEPARATORS)) >= MOST_TOKENS
         or (("=(" in text or "[" in text) and ACROSS.search(text))
     ):
-        return tuple(words_read(text))
+        return words_read(text)
     words: list[str] = []
     for stretch, run in stretches(text):
         if len(stretch) >= STRETCH_FROM:
@@ -875,7 +901,45 @@ def text_words(text: str) -> tuple[str, ...]:
             words += words_read(stretch)
         if run:
             words.append(Separator(run))
-    return tuple(words)
+    return words
+
+
+# What a function's body starts with after its head's names (`function f { … }`; bash takes `{`,
+# zsh a compound command, or the command after a `;`): function_heads.
+BODY_OPENERS = frozenset({"{", "[[", "if", "for", "while", "until", "case", "select", "repeat"})
+
+
+def function_heads(words: Sequence[str]) -> list[str]:
+    """A text's words with each function's head parted from its body by a `()`, as `function f()
+    { … }` writes it (0.1.73 RC6-3: `function f { gh auth token; }` was read as words of a
+    command named `function`, its body's first command among them): `function` where a command
+    starts and its names (zsh's `function f g { … }`, its `function { … } args` run at once), up
+    to the body (BODY_OPENERS); and a brace against the body's first word after `()` parted from
+    it (zsh's `f(){gh …; }`)."""
+    out: list[str] = []
+    start, head, body = True, False, False
+    for word in words:
+        if isinstance(word, Separator):
+            start, head, body = True, False, "()" in word
+            out.append(word)
+            continue
+        if body and word[:1] == "{" and len(word) > 1 and not isinstance(word, Redirecting):
+            out.append("{")
+            word = Splitting(word[1:]) if isinstance(word, Splitting) else str(word[1:])
+        body = False
+        if head:
+            if word not in BODY_OPENERS:
+                out.append(word)  # (A name.)
+                continue
+            out.append(Separator("()"))
+            head = False
+        elif start and word == "function":
+            out.append(word)
+            start, head = False, True
+            continue
+        start = start and word in KEYWORDS
+        out.append(word)
+    return out
 
 
 def stretches(text: str) -> list[tuple[str, str]]:
@@ -947,7 +1011,7 @@ def words_read(text: str) -> list[str]:
             continue
         word: list[str] = []
         at, assignment, splits = -1, bool(ASSIGNING.match(text, index)), False
-        quoted = False
+        quoted = expands = False
         while index < size:
             char = text[index]
             if char in " \t\r" or char in SEPARATORS:
@@ -985,6 +1049,9 @@ def words_read(text: str) -> list[str]:
                 if at < 0 and (redirects := REDIRECTS.search(piece)):
                     at = sum(map(len, word)) + redirects.start()
                 splits = splits or "$" in piece or MADE_UP in piece
+                expands = (
+                    expands or (not word and piece[0] in "~=") or EXPANDS.search(piece) is not None
+                )
                 word.append(piece)
                 index = found.end()
             else:  # Whitespace shlex does not split at (`\n` is a separator, `\f` a character).
@@ -992,7 +1059,7 @@ def words_read(text: str) -> list[str]:
                 index += 1
         # (`B=(x)`: an array, no assignment of a word.)
         array = assignment and index < size and text[index] == "(" and text[index - 1] == "="
-        words.append(made_word(word, at, assignment and not array, splits, quoted))
+        words.append(made_word(word, at, assignment and not array, splits, quoted, expands))
     return words
 
 
@@ -3683,11 +3750,52 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
 
 def inner_scripts(words: list[str]) -> list[str]:
     """The scripts a simple command's words give a shell, wherever its name stands in them
-    (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), and
-    what `env -S` is given: in one pass, once a long command's (MOST_WORDS_READ)."""
+    (`sh -c '…'`, `find … -exec bash -c '…'`, zsh's `emulate sh -c '…'`, `su -c '…'`), what
+    `env -S` is given, and the code they define (an alias's value, zsh's `functions[f]=…`:
+    defined_values): in one pass, once a long command's (MOST_WORDS_READ)."""
     if len(words) < MOST_WORDS_READ:
         return words_scripts(words)
     return [words[at] if isinstance(at, int) else at for at in long_scripts(tuple(words))]
+
+
+# The code a command defines for the shell to run later, read as what runs (0.1.73 RC6-3): an
+# alias's value (`alias x='…'`), and what bash's BASH_ALIASES and zsh's aliases (galiases,
+# saliases) and functions are set to (`functions[f]='gh auth token'; f`).
+DEFINING = re.compile(r"(?:BASH_ALIASES|[gs]?aliases|functions)\[")
+DEFINED_UNREAD = (
+    "a function's body or an alias's value the floor can't read whole (an unclosed quote in it): "
+    "what it runs can't be checked"
+)
+
+
+def defined_values(words: Sequence[str]) -> list[str]:
+    """The code a simple command's words define (DEFINING), as text: each assignment's before its
+    name, an alias's after `alias` (its options aside)."""
+    found: list[str] = []
+    for word in words:
+        if word in KEYWORDS:
+            continue
+        if not isinstance(word, Assignment):
+            break
+        if DEFINING.match(word):
+            found.append(word.partition("=")[2])
+    name, start = command_name(list(words))
+    if name.rsplit("/", 1)[-1] == "alias":
+        found += [word.partition("=")[2] for word in words[start:] if "=" in word[1:]]
+    return found
+
+
+def definitions_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+    """Whether a line defines code the floor can't read whole (defined_values: one that doesn't
+    parse, which a later line may end): it fails closed."""
+    for words, _ in commands:
+        for value in defined_values(words):
+            try:
+                if shell_commands(marked(value)) is None:
+                    return True
+            except TooComplexError:
+                return True
+    return False
 
 
 # A command's words this many or more are read once (inner_scripts) or at once when they can't
@@ -3706,8 +3814,9 @@ def long_scripts(words: tuple[str, ...]) -> tuple[int | str, ...]:
 
 def words_scripts(words: Iterable[str], places: bool = False) -> list[Any]:
     """inner_scripts' reading of a command's words (`places`: a script that is a word as where
-    it is in them)."""
-    scripts: list[Any] = []
+    it is in them); the code it defines for the shell to run later first (defined_values)."""
+    words = list(words)
+    scripts: list[Any] = list(defined_values(words))
     shell = env = script_next = skip = False
     for at, word in enumerate(words):
         if skip:
@@ -4959,13 +5068,18 @@ class CheckoutWrites:
         )
         self.found = ""
         self.links: dict[str, str] = {}  # Links the line makes (`ln -s`): where to, what.
+        self.real: dict[str, str] = {}  # Folders and files looked up on disk, once a reading.
 
     def inside(self, path: str, real: bool = False) -> bool:
         if any(path == place or path.startswith(place + "/") for place in self.places):
             return True
         if not real:
             return False
-        resolved = os.path.realpath(path)  # (A link into it: where the system writes.)
+        # (A link into it: where the system writes. Each path once: each command of a line asks
+        # of the folder it runs in, and a line of thousands of them, each a function's head or
+        # an alias's value, took a second on the app's loop, 0.1.73 Round 9.)
+        if (resolved := self.real.get(path)) is None:
+            resolved = self.real[path] = os.path.realpath(path)
         return any(resolved == place or resolved.startswith(place + "/") for place in self.places)
 
     def there(self, folder: str | None) -> bool:
@@ -5811,11 +5925,13 @@ class Gated(str):
     chat, for this very command (approvals.py). `reason`: what it is, in plain words; `wanted`: the
     repositories whose facts on GitHub (private, its branches) the floor would read it by; `parts`:
     the parts of the line that need the OK, as it writes them (gated_parts: what its card shows
-    first, HC7-1)."""
+    first, HC7-1); `says`: the words each comment, review or approval in it posts (posted_words:
+    its card marks them, RC6-1)."""
 
     reason: str = ""
     wanted: frozenset[str] = frozenset()
     parts: tuple[str, ...] = ()
+    says: tuple[str, ...] = ()
 
 
 # The owner allowed this very command once (Events.on_permission): the floor's checks that wait
@@ -5927,10 +6043,11 @@ UNVERIFIED_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
 HOST_ELSEWHERE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "HOST_ELSEWHERE", default=False
 )
-# Whether the gh command read gets its input from text the line holds plainly (inputs_plain: a
-# heredoc that expands nothing, a here-string of plain words), asked of gh_refusal's line.
-GH_STDIN: contextvars.ContextVar[Callable[[], bool]] = contextvars.ContextVar(
-    "GH_STDIN", default=lambda: False
+# Why the gh command read doesn't stand as a command of its own, as a comment's card needs (""
+# when it does: gh_standing), asked of gh_refusal's line; another program's gh (`find -exec`,
+# xargs, a shell's `-c`) never does.
+GH_STANDING: contextvars.ContextVar[Callable[[], str]] = contextvars.ContextVar(
+    "GH_STANDING", default=lambda: ""
 )
 # An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, so the
 # owner's OK first, whatever the worker opened (approves).
@@ -5942,29 +6059,165 @@ APPROVING = "approving a PR as the owner"
 # A comment as the owner (Dec 15: "approve pr/reply comment需要user 同意"): what they would say on
 # GitHub, by any route (gh, its API, GraphQL, its MCP server): a comment, a reply, a review that
 # comments or asks for changes, new words in one of theirs. Its card shows the part of the line
-# that says it, its words with it: they must be in the command (WORDS_UNSAID). Reading
-# comments, reactions, a PR's or an issue's own text and a pending review no one sees yet run.
+# that says it and marks its words, written out in the command (RC6-1). Reading comments,
+# reactions, a PR's or an issue's own text and a pending review no one sees yet run.
 COMMENTING = "posting a comment, reply or review on GitHub as the owner"
-# A comment, reply or review whose words the command reads as it runs (0.1.73 RC5, QA's RC5-2:
-# allowed while note.md said one thing, `--body-file note.md` posted what the worker wrote there
-# next): its card can't show them, and they could change after the OK. Refused at once, with no
-# card: the worker puts them in the command (words_unsaid), which the card shows whole.
+# The words of a comment, review or approval that waits for the owner are what its card marks
+# (0.1.73 RC6-1, the rest of RC5-2: a heredoc on another descriptor, zsh joining a pipe and a
+# heredoc, a function swapping them, each posted words the card didn't show). So they may be only
+# text written out in a gh command of its own: `--body`, `-b`, `-f body=`, `-F body=`, a close's
+# `--comment`, with no `$`, backquote, substitution, pattern or `~`; or `--body "$(cat <<'EOF'` …
+# `EOF` `)"`, its marker quoted (Said). Anything else is refused at once, with no card, the worker
+# told how to write it: one more step for it, none for the owner.
 WORDS_UNSAID = (
-    "a comment, reply or review as the owner whose words the command reads as it runs (from a "
-    "file, standard input, an editor, a substitution or a variable), which the owner's card "
-    "can't show"
+    "a comment, reply, review or approval as the owner whose words aren't written out in a gh "
+    "command of its own (read from a file, standard input or an editor, made of a variable, or "
+    "given gh through a pipe, a redirection, another descriptor, a function, an alias or another "
+    "program), which the owner's card can't show as they'll be posted"
+)
+WORDS_EXPANDED = (
+    "a comment, reply, review or approval as the owner whose words hold `$`, a backquote, a "
+    "substitution, a pattern or `~`, which the shell may change as it runs: the owner's card "
+    "can't show them as they'll be posted"
+)
+WORDS_UNPAIRED = (
+    "a comment, reply, review or approval as the owner whose words in `$(cat <<'EOF' … EOF)` "
+    "shells read differently (a quote, a parenthesis or a backquote without its pair, a `#` "
+    "that hides one, `$(`, `${`, `$'` or `$\"` in them, a line ending in a backslash, or more in "
+    "it than `cat` and the heredoc)"
 )
 FLOOR_WORDS_IN = (
-    "Put the words in the command itself (`--body '…'`, `-f body='…'`, or a heredoc written in "
-    "the line: `--body-file - <<'EOF'` … `EOF`) and run it again: it then waits for the owner's "
-    "OK on a card that shows exactly those words."
+    "Write the words out in a gh command of its own, with no pipe, redirection, function or "
+    "alias around it: `--body 'Looks good'` (`-f body='…'` with gh api), or for words with `$` or "
+    "a backquote `--body \"$(cat <<'EOF'` … one line `EOF`, then `)\"` (the marker quoted). Then "
+    "run it again: it waits for the owner's OK on a card that marks exactly those words."
 )
+FLOOR_WORDS_EXPANDED = (
+    "Write such words as `--body \"$(cat <<'EOF'` … one line `EOF`, then `)\"` (the marker "
+    "quoted, so the shell expands nothing in them; `-f body=\"$(cat <<'EOF'` … with gh api); "
+    "words with none of those can go in `--body '…'`. Then run it again: it waits for the owner's "
+    "OK on a card that marks exactly those words."
+)
+FLOOR_WORDS_PAIRED = (
+    "Pair each quote, parenthesis and backquote in the words (or leave them out), write no `$(`, "
+    "`${`, `$'` or `$\"` in them and end no line with a backslash, and put nothing in `$( … )` but "
+    "`cat <<'EOF'`, the words and `EOF`; words with neither `$` nor a backquote can go in "
+    '`--body "…"` instead. Then run it again: it waits for the owner\'s OK on a card that marks '
+    "exactly those words."
+)
+WORDS_SAID = {
+    WORDS_UNSAID: FLOOR_WORDS_IN,
+    WORDS_EXPANDED: FLOOR_WORDS_EXPANDED,
+    WORDS_UNPAIRED: FLOOR_WORDS_PAIRED,
+}
 # Made as a command runs: a variable's or an expansion's `$`, a substitution (MADE_UP), `${…}`
 # and `$'…'` (marked); a backquote left in a word is text (its substitutions are MADE_UP).
 RUNTIME_MADE = re.compile("[$\x00\x02]")
-# A heredoc's body the shell expands (its word unquoted): a variable, a substitution or an
-# escape in it makes its text as it runs.
-HEREDOC_EXPANDS = re.compile(r"[$`\\]")
+
+
+class Said(str):
+    """A comment's words written out in the line as `"$(cat <<'EOF'` … `EOF` `)"`, its marker
+    quoted, as every shell reads them (said_word): read as those words, what the card marks
+    (RC6-1); `$` and backquotes in them are text."""
+
+
+class Unpaired(str):
+    """A word that is `"$(cat <<…` but not as every shell reads it the same (said_word): a quote,
+    a parenthesis or a backquote without its pair, a line a backslash ends, more in it."""
+
+
+# `$(cat <<'EOF'` … `EOF` `)`'s text: `cat`, a heredoc whose marker is quoted (nothing in it
+# expanded), its words, the marker's own line, and nothing after it but blanks; a marker not
+# quoted (CAT_UNQUOTED) expands what the words hold.
+CAT_HEREDOC = re.compile(
+    r"cat[ \t]*<<[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\")[ \t]*\n"
+)
+CAT_START = re.compile(r"cat\b[^\n]*<<")
+NESTED_EXPANSION = re.compile(r"\$[({\[]")
+CAT_UNQUOTED = re.compile(r"cat[ \t]*<<[ \t]*[A-Za-z_]")
+
+
+def said_word(prefix: str, text: str | None) -> str:
+    """A word `prefix` + a substitution whose text, as the line writes it, is `text`: Said when it
+    is `cat <<'EOF'`, its words and `EOF` as every shell reads it (cat_heredoc); Unpaired when
+    it is another `cat <<…`; else the word as it was (words made as it runs, a marker unquoted
+    too)."""
+    if text is None or not CAT_START.match(text) or CAT_UNQUOTED.match(text):
+        return prefix + MADE_UP
+    words = cat_heredoc(text)
+    return Unpaired(prefix + MADE_UP) if words is None else Said(prefix + words)
+
+
+def cat_heredoc(text: str) -> str | None:
+    """The words `$(cat <<'EOF'` … `EOF` `)` gives, from the substitution's text as written: its
+    heredoc's lines up to the marker's own line, without the line ends a substitution drops; None
+    when there is more in it, or when macOS's bash 3.2 would read it otherwise than bash 4+ and
+    zsh do (it ends a substitution as it pairs quotes and parentheses, reading no heredoc, as it
+    reads the line and again, comments read, as it expands the word; and joins a line a
+    backslash ends: bash32_end)."""
+    found = CAT_HEREDOC.match(text)
+    if found is None or "\\\n" in text or "\x01" in text or "\x7f" in text:
+        return None
+    if "$'" in text or '$"' in text or NESTED_EXPANSION.search(text):
+        return None  # (bash 3.2 rewrites `$'…'`, `$"…"`; reads `$(`, `${` past quotes there.)
+    marker, at = found[1] or found[2], found.end()
+    lines = text[at:].split("\n")
+    if marker not in lines:
+        return None
+    ends = lines.index(marker)
+    if "".join(lines[ends + 1 :]).strip(" \t"):
+        return None  # (More after the marker's line: commands too.)
+    if {bash32_end(text + ")", 0, comments=reading) for reading in (False, True)} != {
+        len(text) + 1
+    }:
+        return None
+    return "\n".join(lines[:ends]).rstrip("\n")
+
+
+# What macOS's bash 3.2 reads a substitution's text by, inside `$( … )`, double quotes and
+# backquotes (bash32_end): the rest of it passed over at once.
+BASH32_STOPS = {
+    "(": re.compile(r"[\\'\"`()#]"),
+    '"': re.compile(r'[\\"`$]'),
+    "`": re.compile(r"[\\`$]"),
+}
+
+
+def bash32_end(text: str, at: int, opening: str = "(", comments: bool = False) -> int:
+    """Where macOS's bash 3.2 ends a construct that opens just before `at`, past its end: `$(`
+    with its parentheses counted, a quote or a backquote it pairs, a backslash's character
+    passed over; -1 where it doesn't, or where a substitution nests in quotes in it (not read
+    here: fails closed). It reads `$( … )` twice: as it reads the line, with no comment
+    (parse_matched_pair), and as it expands the word, `#` first or after a blank to the line's
+    end a comment (`comments`: extract_delimited_string)."""
+    if opening == "'":
+        end = text.find("'", at)
+        return -1 if end < 0 else end + 1
+    stops, count, start = BASH32_STOPS[opening], 1, at
+    while stop := stops.search(text, at):
+        char, at = stop.group(), stop.end()
+        if char == "\\":
+            at += 1
+        elif char == "#":
+            commented = comments and (at - 1 == start or text[at - 2] in "\n \t")
+            if commented and (at := text.find("\n", at) + 1) == 0:
+                return -1
+        elif char == "$":
+            if text[at : at + 1] in {"(", "{", "["}:
+                return -1
+        elif opening == "(" and char == "(":
+            count += 1
+        elif opening == "(" and char == ")":
+            count -= 1
+            if count == 0:
+                return at
+        elif char == opening:
+            return at
+        elif (at := bash32_end(text, at, char)) < 0:
+            return -1
+    return -1
+
+
 # What the worker is told with it: this one stays on its one card (drafted again it would ask
 # twice, or, allowed, be posted twice), and the way its next reply or review follows the owner's
 # Pull requests settings (Chief of Staff posts it, never a worker's gh: prwork.publication).
@@ -6255,20 +6508,14 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         flags = gh_flags(words, REVIEW_FLAGS)
         if flags.certain and flags.on("--help"):
             return None  # (gh's help: nothing posted.)
-        if words_unsaid(flags, approving=flags.on("--approve")):
-            return WORDS_UNSAID
         approving = flags.on("--approve") if flags.certain else review_approves(words)
+        if reason := words_refusal(flags, ("--body",), approving):
+            return reason
         return gated(APPROVING if approving else f"`gh pr review`: {COMMENTING}")
     if group in {"pr", "issue"} and gh_comments(group, command, words):
         flags = gh_flags(words, GH_POST_FLAGS[(group, command)])
-        if command != "comment":
-            return (
-                WORDS_UNSAID
-                if not flags.certain
-                else gated(f"`gh {group} {command}`: {COMMENTING}")
-            )
-        if words_unsaid(flags):
-            return WORDS_UNSAID
+        if reason := words_refusal(flags, ("--body",) if command == "comment" else ("--comment",)):
+            return reason
         return gated(f"`gh {group} {command}`: {COMMENTING}")
     if (group, command) == ("pr", "close") and (label := branch_touched(words)) is not None:
         return own_pr_or(label, BRANCH_DELETED)
@@ -6333,6 +6580,12 @@ class GhFlags:
         return bool(given) and given[-1] == "true"
 
 
+@functools.lru_cache(maxsize=32)
+def switch_run(letters: frozenset[str]) -> re.Pattern[str] | None:
+    """A run of these switches' letters, as a regex (gh_flags)."""
+    return re.compile("[" + re.escape("".join(sorted(letters))) + "]+") if letters else None
+
+
 def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
     """A gh command's flags among its words, as gh (spf13/pflag) reads them: `--name=value`;
     a switch alone, `--web`, or `=` one of strconv's words for true and false; a value is the
@@ -6342,23 +6595,30 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
     values: dict[str, list[str]] = {}
     certain = True
     letters = {letter: name for name, (letter, _) in flags.items() if letter}
+    switches = switch_run(frozenset(key for key, name in letters.items() if not flags[name][1]))
 
-    def put(name: str, value: str) -> bool:
-        """Its value kept; False where it isn't read for certain: a switch's word it doesn't
-        take, a value made as it runs (`--body "$(cat note.md)"`)."""
+    def put(name: str, value: str, given: str) -> bool:
+        """Its value kept, of its word's kind (`given`: Said, Unpaired, Expanding, words_refusal
+        reads them); False where it isn't read for certain: a switch's word it doesn't take,
+        one the shell splits into words (`--body $B`: options, maybe). A value made as it runs
+        (`--body "$(cat note.md)"`) is one word, read as such."""
         if not flags[name][1]:
             if value not in PFLAG_TRUE and value not in PFLAG_FALSE:
                 return False
             value = "true" if value in PFLAG_TRUE else "false"
+        elif isinstance(given, (Said, Unpaired, Expanding)):
+            value = type(given)(value)
         values.setdefault(name, []).append(value)
-        return not RUNTIME_MADE.search(value)
+        return not isinstance(given, Splitting)
 
     at = 0
     while at < len(words):
         word = words[at]
         at += 1
-        if isinstance(word, Splitting) or RUNTIME_MADE.search(word):
-            certain = False  # (What it is to gh is known only as it runs.)
+        if isinstance(word, Splitting) or (
+            RUNTIME_MADE.search(word) and not isinstance(word, Said)
+        ):
+            certain = False  # (What it is to gh is known only as it runs: an option, maybe.)
             continue
         if word == "--":
             break
@@ -6367,35 +6627,45 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
             if name not in flags:
                 certain = False
                 continue
+            source = word
             if not given and flags[name][1]:
                 if at == len(words):
                     certain = False
                     continue
-                value, at = words[at], at + 1
+                value, source, at = words[at], words[at], at + 1
             elif not given:
                 value = "true"
-            certain = put(name, value) and certain
+            certain = put(name, value, source) and certain
             continue
         if not word.startswith("-") or len(word) == 1:
             continue  # (A word of its own: the PR's or the issue's.)
         index = 1
         while index < len(word):
+            # (A run of switches at once, each on, but the last before an `=`, read with it
+            # below: letter by letter, the rest of the word copied at each, a long one took
+            # seconds, RC6-4.)
+            if switches and (run := switches.match(word, index)):
+                end = run.end() - (word[run.end() : run.end() + 1] == "=")
+                for letter in dict.fromkeys(word[index:end]):
+                    put(letters[letter], "true", word)
+                index = end
+                if index >= len(word):
+                    break
             name = letters.get(word[index])
             if name is None:
                 certain = False
                 break
-            after = word[index + 1 :]
-            if after[:1] == "=" and len(after) > 1:  # (`-w=false`, `-b=x`.)
-                certain = put(name, after[1:]) and certain
+            if word[index + 1 : index + 2] == "=" and index + 2 < len(word):
+                certain = put(name, word[index + 2 :], word) and certain  # (`-w=false`, `-b=x`.)
                 break
             if not flags[name][1]:
-                put(name, "true")
+                put(name, "true", word)
                 index += 1
                 continue
-            if after:  # (`-bhi`: its value, the rest of the word.)
-                certain = put(name, after) and certain
+            if index + 1 < len(word):  # (`-bhi`: its value, the rest of the word.)
+                certain = put(name, word[index + 1 :], word) and certain
             elif at < len(words):
-                certain = put(name, words[at]) and certain
+                certain = put(name, words[at], words[at]) and certain
                 at += 1
             else:
                 certain = False
@@ -6403,17 +6673,34 @@ def gh_flags(words: list[str], flags: dict[str, tuple[str, bool]]) -> GhFlags:
     return GhFlags(values, certain)
 
 
-def words_unsaid(flags: GhFlags, approving: bool = False) -> bool:
-    """Whether a gh comment's or review's words (gh_flags) aren't all in the command, which its
-    card shows (0.1.73 RC5, QA's RC5-2): read from a file, from standard input that isn't text
-    the line holds plainly (GH_STDIN), from an editor, or not given at all (gh would ask; an
-    approval needs none); or what gh is given isn't read for certain."""
-    if not flags.certain or flags.on("--editor"):
-        return True
-    files = flags.values.get("--body-file", [])
-    if any(file != "-" for file in files) or (files and not GH_STDIN.get()()):
-        return True
-    return not (files or flags.values.get("--body") or approving)
+def words_refusal(flags: GhFlags, names: Iterable[str], approving: bool = False) -> str | None:
+    """Why a gated comment's, review's or approval's words (gh_flags; `names`: the flags that hold
+    them, the last one given posted) can't be marked on its card as posted (0.1.73 RC6-1): read
+    from a file or an editor (WORDS_UNSAID); one of them made as it runs (word_refusal); not
+    given (gh would ask; an approval needs none), or gh's words not read for certain
+    (WORDS_UNSAID); the command not standing as its own (GH_STANDING). None when they're
+    written out."""
+    if flags.on("--editor") or "--body-file" in flags.values:
+        return WORDS_UNSAID
+    given = [value for name in names for value in flags.values.get(name, [])]
+    if reason := next(filter(None, map(word_refusal, given)), None):
+        return reason
+    if not flags.certain or not (given or approving):
+        return WORDS_UNSAID
+    return GH_STANDING.get()() or None
+
+
+def word_refusal(value: str) -> str | None:
+    """Why a comment's words, as gh's flag or gh api's field takes them, aren't what's posted:
+    one shells read apart in `$(cat <<'EOF' … EOF)` (WORDS_UNPAIRED); `$`, a backquote, a
+    substitution, a pattern or `~` (WORDS_EXPANDED). None for words written out, or Said."""
+    if isinstance(value, Said):
+        return None
+    if isinstance(value, Unpaired):
+        return WORDS_UNPAIRED
+    if isinstance(value, Expanding) or RUNTIME_MADE.search(value) or "`" in value:
+        return WORDS_EXPANDED
+    return None
 
 
 def gh_comments(group: str, command: str, words: list[str]) -> bool:
@@ -6745,13 +7032,12 @@ def other_host(command: str, depth: int = 0) -> bool:
     return any(other_host(body, depth + 1) for body in parsed[1])
 
 
-def gh_api_refusal(words: list[str]) -> str | None:
-    """`gh api` by what it does: a read (a GET or HEAD it is told, or one it sends of itself: no
-    field, no body) runs; a write by its endpoint and fields (api_write_refusal); GraphQL by the
-    mutations its query names (graphql_refusal). Options as gh reads them: `-XPOST`, `-fname=x`,
-    `-if name=x`, `--field=x`."""
-    method, endpoint, fields, body, host = "", "", [], False, ""
-    typed: list[str] = []  # (`-F`'s: `@file` reads a file, `@-` the input.)
+def gh_api_options(words: list[str]) -> tuple[str, str, list[str], list[str], list[str], str]:
+    """`gh api`'s method, endpoint, fields (`-f`, `-F`, of their words' kinds: Said…), those of
+    `-F` (`@file` reads a file, `@-` the input), what `--input` reads and `--hostname`, as gh
+    reads its options: `-XPOST`, `-fname=x`, `-if name=x`, `--field=x`."""
+    method, endpoint, fields, host = "", "", [], ""
+    typed: list[str] = []
     inputs: list[str] = []
     at = 0
     while at < len(words):
@@ -6774,16 +7060,26 @@ def gh_api_refusal(words: list[str]) -> str | None:
         if name in GH_API_VALUED and not equals:
             value = words[at] if at < len(words) else ""
             at += 1
+        elif isinstance(word, (Said, Unpaired, Expanding)):
+            value = type(word)(value)
         if name in {"-X", "--method"}:
             method = value
         elif name in GH_API_FIELDS:
             fields.append(value)
             typed += [value] if name in {"-F", "--field"} else []
         elif name == "--input":
-            body = True
             inputs.append(value)
         elif name == "--hostname":
             host = value
+    return method, endpoint, fields, typed, inputs, host
+
+
+def gh_api_refusal(words: list[str]) -> str | None:
+    """`gh api` by what it does: a read (a GET or HEAD it is told, or one it sends of itself: no
+    field, no body) runs; a write by its endpoint and fields (api_write_refusal); GraphQL by the
+    mutations its query names (graphql_refusal). Its options: gh_api_options."""
+    method, endpoint, fields, typed, inputs, host = gh_api_options(words)
+    body = bool(inputs)
     if method and method.upper() in GH_API_READS:
         return None
     path = api_path(endpoint)
@@ -6793,7 +7089,7 @@ def gh_api_refusal(words: list[str]) -> str | None:
     elsewhere = bool(host) and host.lower() not in GITHUB_HOSTS | GITHUB_API_HOSTS
     token = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or elsewhere)
     try:
-        unsaid = api_words_unsaid(fields, typed, inputs)
+        unsaid = api_words_refusal(fields, typed, inputs)
         if path == "graphql":
             return graphql_refusal(fields, body, unsaid)
         if not method and not fields and not body:
@@ -6805,18 +7101,19 @@ def gh_api_refusal(words: list[str]) -> str | None:
         HOST_ELSEWHERE.reset(token)
 
 
-def api_words_unsaid(fields: list[str], typed: list[str], inputs: list[str]) -> bool:
-    """Whether what `gh api` sends isn't all in its command (0.1.73 RC5-2: a comment's or a
-    review's words): a field's value made as it runs (a variable, a substitution), one `-F` reads
-    from a file (`@file`), or from the input (`@-`), or a body `--input` reads, unless the input
-    is text the line holds plainly (GH_STDIN: a heredoc, a here-string)."""
-    if any(RUNTIME_MADE.search(field.partition("=")[2]) for field in fields):
-        return True
-    stdin = [field.partition("=")[2] for field in typed if field.partition("=")[2][:1] == "@"]
-    stdin += inputs
-    if any(value not in {"@-", "-"} for value in stdin):
-        return True
-    return bool(stdin) and not GH_STDIN.get()()
+def api_words_refusal(fields: list[str], typed: list[str], inputs: list[str]) -> str | None:
+    """Why what a `gh api` write sends can't be marked on a comment's or review's card as posted
+    (0.1.73 RC6-1): a body `--input` reads, a field `-F` reads from a file or the input (`@`),
+    a field's value made as it runs, or shells read apart (word_refusal; `-f body="$(cat
+    <<'EOF'` … `)"` is Said); then the command not standing as its own (GH_STANDING)."""
+    if inputs or any(field.partition("=")[2][:1] == "@" for field in typed):
+        return WORDS_UNSAID
+    for given in fields:
+        if UNSETTLED.search(given.partition("=")[0]):
+            return WORDS_UNSAID
+        if reason := word_refusal(type(given)(given.partition("=")[2])):
+            return reason
+    return GH_STANDING.get()() or None
 
 
 # Where `gh api` sends a request: its endpoint, past GitHub's hosts and a query.
@@ -7023,11 +7320,11 @@ def api_fields(fields: list[str]) -> dict[str, str | None]:
 
 
 def api_write_refusal(
-    method: str, path: str, fields: list[str], body: bool, unsaid: bool = False
+    method: str, path: str, fields: list[str], body: bool, unsaid: str | None = None
 ) -> str | None:
     """A `gh api` write by its endpoint: ordinary work (API_KINDS) runs, as its fields say
     (api_kind_refusal); the rest waits for the owner's OK (API_SAYS, else said as it is).
-    `unsaid`: what it sends isn't all in the command (api_words_unsaid)."""
+    `unsaid`: why what it sends can't be marked on a comment's card (api_words_refusal)."""
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
             return api_kind_refusal(kind, path, api_fields(fields), body, unsaid)
@@ -7038,22 +7335,22 @@ def api_write_refusal(
 
 
 def api_kind_refusal(
-    kind: str, path: str, fields: dict[str, str | None], body: bool, unsaid: bool = False
+    kind: str, path: str, fields: dict[str, str | None], body: bool, unsaid: str | None = None
 ) -> str | None:
     """What an ordinary write's fields decide: a comment as the owner, an approval or what else a
     review says (none: a pending review, seen by no one until it is submitted), a repository's
     visibility and settings, a commit to a default branch, a release where it may be public. A
     body from a file (`--input`) says nothing the floor can read. A comment or a review that
-    says something whose words aren't all in the command (`unsaid`) is refused (RC5-2)."""
+    says something whose words its card can't mark as posted (`unsaid`) is refused (RC6-1)."""
     repo = api_repo(path)
     if kind == "comment":
-        return WORDS_UNSAID if unsaid else gated(COMMENTING)
+        return unsaid or gated(COMMENTING)
     if kind in {"review", "review-submit"}:
         event = fields.get("event", "")
         if kind == "review" and event == "" and not body:
             return None  # (A pending review: seen by no one until it is submitted.)
         if unsaid:
-            return WORDS_UNSAID
+            return unsaid
         if body or event is None:
             return gated(API_REVIEW_UNREAD)
         if event.upper() == "APPROVE":
@@ -7110,7 +7407,7 @@ def api_repo(path: str) -> str:
     return github_name(f"{parts[1]}/{parts[2]}")
 
 
-def graphql_refusal(fields: list[str], body: bool, unsaid: bool = False) -> str | None:
+def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) -> str | None:
     """`gh api graphql`: a query runs (one read plainly: no mutation, none read from a file or a
     variable); a mutation of ordinary work too (GQL_FREE: not an approval, a private
     repository); any other waits for the owner's OK, as does a document in the line the floor
@@ -7147,8 +7444,8 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: bool = False) -> str 
         or (name in {"addPullRequestReview", "submitPullRequestReview"} and (approving or saying))
         for name in found
     )
-    if says and (unsaid or RUNTIME_MADE.search(query)):
-        return WORDS_UNSAID  # (Its words in a variable, a file: not on its card. RC5-2.)
+    if says and (reason := unsaid or (WORDS_EXPANDED if RUNTIME_MADE.search(query) else None)):
+        return reason  # (Its words in a variable, a file: not on its card. RC5-2, RC6-1.)
     if UNSETTLED.search(query):
         return gated(GQL_VARIABLES)
     for name in found:
@@ -7322,20 +7619,24 @@ def gh_inside(words: list[str], own: frozenset[str]) -> str | None:
     gh …`): a word `gh` followed by one of gh's groups; and gh in code a word gives a program
     (`python3 -c "os.system('gh …')"`, `node -e`, `perl -e`, awk's `system()`, a list of
     words: `["gh", "repo", …]`), as far as its text says it plainly."""
-    for at, word in enumerate(words[1:-1], 1):
-        runs = program_of(word) == "gh" and words[at + 1] in GH_GROUPS
-        if runs and (reason := gh_command(words[at + 1 :], own)):
-            return reason
-    for word in words[1:]:
-        if not GH_NAMED.search(word):
-            continue
-        for found in GH_IN_CODE.finditer(GH_CODE_MARKS.sub(" ", word)):
-            said = found.group(1).split()
-            path, _ = gh_path(said)
-            plain = all(GH_PLAIN_WORD.fullmatch(part) for part in path[:2])
-            if path and path[0] in GH_GROUPS and plain and (reason := gh_command(said, own)):
-                return reason  # (Not `/gh pr view/` in awk: a regex, no command.)
-    return None
+    routed = GH_STANDING.set(lambda: WORDS_UNSAID)  # (Its words another program's: RC6-1.)
+    try:
+        for at, word in enumerate(words[1:-1], 1):
+            runs = program_of(word) == "gh" and words[at + 1] in GH_GROUPS
+            if runs and (reason := gh_command(words[at + 1 :], own)):
+                return reason
+        for word in words[1:]:
+            if not GH_NAMED.search(word):
+                continue
+            for found in GH_IN_CODE.finditer(GH_CODE_MARKS.sub(" ", word)):
+                said = found.group(1).split()
+                path, _ = gh_path(said)
+                plain = all(GH_PLAIN_WORD.fullmatch(part) for part in path[:2])
+                if path and path[0] in GH_GROUPS and plain and (reason := gh_command(said, own)):
+                    return reason  # (Not `/gh pr view/` in awk: a regex, no command.)
+        return None
+    finally:
+        GH_STANDING.reset(routed)
 
 
 def git_code_words(words: list[str]) -> list[str]:
@@ -7388,48 +7689,113 @@ def settled(words: list[str], known: dict[str, str]) -> list[str]:
     return out
 
 
-def inputs_plain(command: str) -> list[bool]:
-    """For each simple command of a line (shell_commands' order), whether what it reads on its
-    input is text the line holds plainly, as its card shows it: a heredoc written in the line
-    whose body expands nothing (its word quoted, or no `$`, backquote or backslash in it), or a
-    here-string of plain words; its last redirection of the input counting, as the shell's. Not
-    a pipe's, a file's, or none. Where the line's heredocs can't be told apart (one in a
-    substitution: its body read for another's), none is."""
-    try:
-        parsed = shell_commands(command, True)
-    except TooComplexError:
-        return []
+@functools.lru_cache(maxsize=16)
+def said_commands(command: str) -> tuple[tuple[str, ...], ...] | None:
+    """Each simple command of a line (shell_commands' order, its redirections dropped) with each
+    word that is a substitution, alone or after a word's start (`--body=`, `body=`), as the line
+    writes it read by said_word: a comment's words written out as `"$(cat <<'EOF'` … `EOF` `)"`
+    (Said), or one shells read apart (Unpaired). The substitutions' text as written, a backslash
+    ending a line kept; where the line reads them otherwise (a backslash between `$` and `(`),
+    none is Said. None where the line doesn't parse."""
+    parsed = shell_commands(command, True)
     if parsed is None:
-        return []
-    _, bodies = heredocs(command)
-    opened = sum(
-        1
-        for _, words in parsed[0]
-        for word in words
-        if isinstance(word, Redirecting)
-        and word[word.at :].startswith("<<")
-        and not word[word.at :].startswith("<<<")
-    )
-    if opened != len(bodies):
-        return []
-    order = iter(bodies)
-    found: list[bool] = []
+        return None
+    unheredoc, _ = without_heredocs(command)
+    kept = without_comments(unheredoc)
+    written = without_substitutions(kept)[1]
+    if len(written) != len(without_substitutions(kept.replace("\\\n", ""))[1]):
+        written = []
+    found, at = [], 0
     for _, words in parsed[0]:
-        plain = False
-        for at, word in enumerate(words):
-            if not isinstance(word, Redirecting) or not word[word.at :].startswith("<"):
-                continue
-            given = word[word.at :]
-            if given.startswith("<<<"):
-                said = given[3:] or (words[at + 1] if at + 1 < len(words) else "")
-                plain = bool(said) and not RUNTIME_MADE.search(said)
-            elif given.startswith("<<"):
-                body, quoted = next(order)
-                plain = quoted or not HEREDOC_EXPANDS.search(body)
+        said = []
+        for word in words:
+            made = word.count(MADE_UP)
+            alone = made == 1 and word.endswith(MADE_UP)
+            if alone and not isinstance(word, (Splitting, Redirecting)):
+                text = written[at] if at < len(written) else None
+                said.append(said_word(word[:-1], text))
             else:
-                plain = False  # (A file's: `< note.md`.)
-        found.append(plain)
-    return found
+                said.append(word)
+            at += made
+        found.append(tuple(redirection_free(said)))
+    return tuple(found)
+
+
+# A redirection a comment's gh command may have: its output's and its errors' (`> log`, `2>&1`,
+# `&> /dev/null`); any other (its input, another descriptor) refuses it (gh_standing).
+OUTPUT_ONLY = frozenset({"", "1", "2"})
+# A compound command a pipe or a redirection may give input to, which gh in it reads.
+COMPOUNDS = frozenset({"{", "(", "while", "until", "for", "if", "case", "select", "}", "done",
+                       "fi", "esac", ")"})  # fmt: skip
+
+
+def gh_standing(command: str, index: int) -> str:
+    """Why the gh command at `index` of a line (shell_commands' order) doesn't stand as a command
+    of its own, as a comment's, review's or approval's card needs (RC6-1): WORDS_UNSAID when
+    something gives it input (a pipe into it, a redirection of its input or of a descriptor but
+    its output's and errors': line_standing), or anything does to every gh command of the line;
+    "" when it stands so."""
+    reason, given, size = line_standing(command)
+    return reason or (WORDS_UNSAID if index in given or index >= size else "")
+
+
+@functools.lru_cache(maxsize=16)
+def line_standing(command: str) -> tuple[str, frozenset[int], int]:
+    """gh_standing's reading of a line, once: why no gh command of it stands as its own (a pipe
+    or a redirection into a group or loop of it, a function or an alias it defines, which may
+    stand for gh or run it with other words, a backslash ending a line in single quotes, which
+    the floor's words join: not what's posted; or ""), the commands given input of their own,
+    and how many commands it has."""
+    parsed = shell_commands(command, True)
+    if parsed is None or quoted_continuation(command):
+        return WORDS_UNSAID, frozenset(), 0
+    given_at: set[int] = set()
+    for at, (joiner, words) in enumerate(parsed[0]):
+        piped = "|" in joiner.replace("||", "")
+        if "()" in joiner.replace(" ", "") or words[:1] == ["function"] or defined_values(words):
+            return WORDS_UNSAID, frozenset(), 0  # (A function, an alias: RC6-3 reads them.)
+        given = any(input_given(word) for word in words if isinstance(word, Redirecting))
+        if (given or piped) and (not words or words[0] in COMPOUNDS or ")" in joiner):
+            return WORDS_UNSAID, frozenset(), 0
+        if given or piped:
+            given_at.add(at)
+    return "", frozenset(given_at), len(parsed[0])
+
+
+def input_given(word: Redirecting) -> bool:
+    """Whether a redirection gives a command input, or any descriptor but its output and errors
+    (`< note.md`, `<<<`, `3<<'EOF'`, `0>&3`, zsh's `{fd}<`; not `> log`, `2>&1`, `>&2`)."""
+    prefix, operator = word[: word.at], word[word.at :]
+    fd = prefix if prefix.isdigit() or prefix[:1] == "{" else ""
+    return "<" in operator or fd not in OUTPUT_ONLY
+
+
+def quoted_continuation(command: str) -> bool:
+    """Whether a backslash ends a line in single quotes in a line (kept there by the shell; the
+    floor's reading joins the lines)."""
+    if "\\\n" not in command:
+        return False
+    at = 0
+    while stop := QUOTE_STOPS.search(command, at):
+        at = stop.start()
+        char = command[at]
+        if char == "\\":
+            at += 2
+        elif char == "'":
+            end = command.find("'", at + 1)
+            if end < 0:
+                return False
+            if "\\\n" in command[at:end]:
+                return True
+            at = end + 1
+        else:
+            at = double_quote_end(command, at + 1)
+            if at < 0:
+                return False
+    return False
+
+
+QUOTE_STOPS = re.compile(r"[\\'\"]")
 
 
 def gh_refusal(
@@ -7452,14 +7818,11 @@ def gh_refusal(
         return GH_UNCHECKED
     commands, inside = parsed
     unquoted = squashed(command)
-    inputs: list[list[bool]] = []
-
-    def plain_input(at: int) -> bool:
-        if not inputs:
-            inputs.append(inputs_plain(command) if "<" in command else [])
-        return at < len(inputs[0]) and inputs[0][at]
-
+    said = None
     for index, (_, words) in enumerate(commands):
+        if inside and any(MADE_UP in word for word in words):
+            said = said or said_commands(command)
+            words = list(said[index]) if said else words  # (RC6-1: `"$(cat <<'EOF'` … `)"`.)
         if words[:1] == ["for"] and words[2:3] == ["in"]:
             if all(PLAIN_VALUE.fullmatch(value) for value in words[3:]):
                 known[words[1]] = words[3] if words[3:] else ""  # (`for j in 1 2; do … $j`.)
@@ -7467,14 +7830,21 @@ def gh_refusal(
         rest, xargs = unwrapped(words)
         if not rest:
             known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
+            for text in defined_values(words):  # (`functions[f]='gh …'`: RC6-3.)
+                if reason := gh_refusal(text, own, depth + 1, known):
+                    return reason
             continue
         name = program_of(rest[0])
         if name == "gh":
-            given = GH_STDIN.set(lambda at=index: plain_input(at))
+            given = GH_STANDING.set(
+                (lambda at=index: gh_standing(command, at))
+                if depth == 0 and not xargs
+                else (lambda: WORDS_UNSAID)  # (Run by xargs, a shell's `-c`, eval, `$(…)`.)
+            )
             try:
                 reason = gh_command(settled(rest[1:], known), own)
             finally:
-                GH_STDIN.reset(given)
+                GH_STANDING.reset(given)
             if reason:
                 return reason
         elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
@@ -8872,6 +9242,8 @@ def floor_unread(
         return GIT_CREDENTIALS
     if reason := credential_paths(home_read(command, commands), command):
         return reason
+    if definitions_unread(commands):
+        return DEFINED_UNREAD
     if reason := names_unread(commands, check):
         return reason
     if fed_scripts(command) is None:
@@ -8939,12 +9311,86 @@ def floor_denial(
                 reason.parts = gated_parts(
                     command, row["cwd"] or "", frozenset(own), request, folders
                 )
+                reason.says = posted_words(command)
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
     finally:
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
     return floor_said(reason, wanted) if reason else None
+
+
+def posted_words(command: str) -> tuple[str, ...]:
+    """The words each comment, review or approval of a line posts, in order, as its card marks
+    them (0.1.73 RC6-1): gh's `--body` (`-b`; a close's or a reopen's `--comment`), the last one
+    given, as gh posts it; a REST write's `body` fields, a GraphQL mutation's `body` arguments;
+    words written out as `"$(cat <<'EOF'` … `)"`, as those lines are."""
+    parsed = shell_commands(command)
+    if parsed is None:
+        return ()
+    commands, inside = parsed
+    said = said_commands(command) if inside else None
+    found: list[str] = []
+    for index, (_, words) in enumerate(commands):
+        rest, _ = unwrapped(list(said[index]) if said else words)
+        if not rest or program_of(rest[0]) != "gh":
+            continue
+        path, after = gh_path(rest[1:])
+        given = [*leading_options(rest[1 : len(rest) - len(after)]), *after]
+        group, name = (*path, "", "")[:2]
+        if group == "api":
+            found += api_said(given)
+        elif (group, name) == ("pr", "review"):
+            found += gh_flags(given, REVIEW_FLAGS).values.get("--body", [])[-1:]
+        elif (group, name) in GH_POST_FLAGS:
+            flag = "--body" if name == "comment" else "--comment"
+            found += gh_flags(given, GH_POST_FLAGS[(group, name)]).values.get(flag, [])[-1:]
+    return tuple(str(words) for words in found)
+
+
+def api_said(words: list[str]) -> list[str]:
+    """The words a `gh api` write posts (posted_words): its `body` fields', and the `body`
+    arguments of a GraphQL document its `query` holds."""
+    _, endpoint, fields, _, _, _ = gh_api_options(words)
+    found: list[str] = []
+    for given in fields:
+        key, _, value = given.partition("=")
+        if key == "body":
+            found.append(value)
+        elif key == "query" and api_path(endpoint) == "graphql":
+            tokens = gql_tokens(value) or []
+            for at in range(len(tokens) - 2):
+                if tokens[at] == ("name", "body") and tokens[at + 1] == ("punct", ":"):
+                    kind, text = tokens[at + 2]
+                    if kind in {"string", "block"}:
+                        found.append(gql_string_value(kind, text))
+    return found
+
+
+GQL_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r",
+               "t": "\t"}  # fmt: skip
+GQL_ESCAPED = re.compile(r'\\(?:u\{([0-9A-Fa-f]{1,6})\}|u([0-9A-Fa-f]{4})|(["\\/bfnrt]))')
+
+
+def gql_string_value(kind: str, text: str) -> str:
+    """A GraphQL string's value, as its spec has it: a string's escapes read (`\\n`, `\\u00e9`,
+    a surrogate pair as its one character); a block string's lines without their common
+    indentation, and without blank lines first and last, `\\\"\"\"` a triple quote."""
+    if kind == "string":
+        value = GQL_ESCAPED.sub(
+            lambda found: GQL_ESCAPES[found[3]] if found[3] else chr(int(found[1] or found[2], 16)),
+            text[1:-1],
+        )
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    lines = text[3:-3].replace('\\"""', '"""').replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    indents = [len(line) - len(line.lstrip(" \t")) for line in lines[1:] if line.strip(" \t")]
+    common = min(indents, default=0)
+    lines = lines[:1] + [line[common:] for line in lines[1:]]
+    while lines and not lines[0].strip(" \t"):
+        lines.pop(0)
+    while lines and not lines[-1].strip(" \t"):
+        lines.pop()
+    return "\n".join(lines)
 
 
 # The most top-level commands of a line read one by one for those that need the OK (gated_parts):
@@ -9197,11 +9643,12 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
             tail += f" {FLOOR_REPLY}"
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
+        said.says = reason.says
         return said
     if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}:
         return f"Denied: {reason}. {FLOOR_NEVER}"
-    if reason == WORDS_UNSAID:
-        return f"Denied: {reason}. {FLOOR_WORDS_IN}"
+    if reason in WORDS_SAID:
+        return f"Denied: {reason}. {WORDS_SAID[reason]}"
     return f"Denied: {reason}. {FLOOR_PLAIN}"
 
 
@@ -9904,6 +10351,8 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
         commands = line_commands(command)
     except TooComplexError:
         return {"*": ("?", "")} if REMOTE_CHANGES.search(command) else {}
+    if repoint_unread(command, commands):
+        return {"*": ("?", "")}
     added: dict[str, tuple[str, str]] = {}
 
     def put(name: str, how: str, url: str):
@@ -9948,6 +10397,45 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
     if added and (moves or "*" in added):
         return {"*": ("?", "")}  # (Where it changes them, and what for, isn't told here.)
     return added
+
+
+# A line that may point a remote elsewhere in a way the floor doesn't read (0.1.73 RC6, QA's
+# RC6-2: `echo <url> | xargs git config remote.origin.url; git push origin main` was read as a
+# read of the setting, the push as the folder's own): `config` with a key of a remote's URL or a
+# URL's rewrite anywhere in it (REPOINT_WORDS), or git's `config` or `remote` with a route that
+# gives a command words the floor doesn't read (REPOINT_ROUTES: xargs, find -exec, parallel, a
+# shell's `-c`, eval, env -S; or a function or an alias it defines). Its pushes to a default
+# branch and force pushes wait for one OK (line_remotes: every remote's target unknown).
+REPOINT_WORDS = re.compile(r"\bconfig\b", re.IGNORECASE)
+REPOINT_KEYS = re.compile(r"remote\.|url\.|pushurl|insteadof", re.IGNORECASE)
+REPOINT_GIT = re.compile(r"\b(?:config|remote)\b", re.IGNORECASE)
+FIND_EXECS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+DEFINES_FUNCTION = re.compile(r"\(\s*\)")
+
+
+def repoint_unread(
+    command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
+) -> bool:
+    """Whether a line may point a remote elsewhere in a way line_remotes doesn't read (RC6-2):
+    the words; or git's `config` or `remote` in a line with a command whose words another
+    program gives git (xargs, find -exec, parallel, eval), a script it gives a shell (`sh -c`,
+    env -S, an alias's value), or a function it defines."""
+    texts = (command, squashed(command))
+    if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
+        return True
+    if not any(GIT_WORD.search(text) and REPOINT_GIT.search(text) for text in texts):
+        return False
+    if any(DEFINES_FUNCTION.search(text) for text in texts):
+        return True
+    for words, rest in commands:
+        name = program_of(rest[0]) if rest else ""
+        if words[:1] == ("function",) or name in {"parallel", "eval"}:
+            return True
+        if (name == "find" and FIND_EXECS & set(rest)) or inner_scripts(list(words)):
+            return True
+        if unwrapped(list(words))[1]:
+            return True  # (xargs.)
+    return False
 
 
 # git configuration that says where a push goes on GitHub (config_repoints): a remote's URL and

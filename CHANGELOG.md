@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.1.74 (2026-12-15)
+
+- **Requests from me: hand Chief of Staff tasks from your Slack self-DM, with no Slack token.**
+  A new ready-made watch (Settings → Connections → *Watches*) reads your own Slack self-DM
+  through whatever Slack tool *Watch for you* has here (say which in its *How*: "Glean search";
+  no `xoxp` token needed). Each message it hands over that starts with your prefix
+  (`chiefofstaff:` by default, in any case; `chiefofstaff research X` and `@chiefofstaff` work
+  too) starts as your request within one scan, as if you had asked on Home, the prefix taken
+  off, and Home shows its receipt: its words first, then *from your Slack self-DM*, a link to
+  its message.
+  Before, such a watch's finds reached the Router as events it ignored as messages you wrote.
+  Each request starts once, known by its message (its channel and ts, from the key or link the
+  watch gives, in any form Slack writes one; a restart changes nothing). One with no message to
+  know it by never starts (Home says so), nor one from before the watch was set up or before
+  its last scan. The same words again within 10 minutes start nothing more, and at most 10 a
+  minute and 300 a day start, as with Send to Chief. The work that follows asks for your OK
+  wherever your work always does.
+- **It trusts the watch.** Chief of Staff doesn't check a request beyond its prefix, so a
+  message that fools *Watch for you* (someone else's, written to be reported as yours) can start
+  work as yours; risky steps still ask you. Only the Requests from me watch is trusted: other
+  watches' finds start nothing. A watch you wrote yourself for this says it can't start tasks
+  and offers to become Requests from me in its place, keeping its words and window, with *How*
+  set to the tool it names ("Glean search"); nothing it handed over before runs.
+- **What a line defines is checked as what runs.** The check read `function f { …; }` as words of
+  a command named `function`, so its body's first command went unread: `function f { gh "$1"
+  token; }; f auth` printed your token with no card, and the same way could delete a repository or
+  force-push `main` (in earlier releases too). Now each function's body and each alias's value a
+  line defines is read as the commands it runs, by every check, however bash or zsh writes it (`f()
+  { … }`, `f() ( … )`, `function f { … }`, `function f() …`, zsh's `function f g { … }`,
+  `function { … }` and `f(){gh …; }`, `alias x='…'`, and `BASH_ALIASES`, zsh's `aliases` and
+  `functions` set to code); one it can't read whole is refused.
+- **A comment's card shows exactly the words it posts.** The card for a comment, reply or review as
+  you could show words the command didn't post: a heredoc on another descriptor (`--body-file - <
+  note.md 3<<'EOF'`), zsh joining a pipe's input to a heredoc's, or a `function gh` in the line; and
+  words read from a file were whatever the file said when the allowed command ran. Now the card
+  marks the words it will post, where they start and end, so they must be written out in a gh
+  command of its own: `--body '…'` (`-b`, `-f body=`, a close's `--comment`) with no `$`, backquote,
+  substitution, pattern or `~` in them, or, for words with those, `--body "$(cat <<'EOF'` … `EOF`
+  `)"` with the marker quoted. Anything else is refused at once, with no card, and the worker is
+  told how to write it: words from a file, standard input or an editor (`--body-file`, a heredoc or
+  here-string fed to gh), a pipe or a redirection into gh or another descriptor, a function or an
+  alias in the line, or gh run by another program.
+- **A push from a line that may point a remote elsewhere waits for you.** A worker in its task's own
+  repository could push to another repository's `main` with no card by pointing its remote there in
+  a way the check didn't read (`echo <url> | xargs git config remote.origin.url; git push origin
+  main`, or `find . -exec git config …`); 0.1.72 refused every push to a default branch. Now a push
+  to any default branch, or a force push, in a line that may point a remote elsewhere in a way the
+  check doesn't read (`xargs`, `find -exec`, a shell's `-c`, a function; `config` and a remote's URL
+  key anywhere in it) waits for your one click. A push of the worker's own branch runs as before.
+- **A click held off stays held off when the page is busy.** A click on what had just come or moved
+  under a resting mouse on Home's panel is held off for half a second, but that was timed from when
+  the page handled the click, not when you made it: with the page busy for a moment (a heavy
+  redraw), a click made just after a command card came in under the mouse could still allow it, a
+  command you never saw. Now a click and a mouse move are timed by when you made them.
+
 ## 0.1.73 (2026-12-14)
 
 - **What you write stays with whom it's for, and an answer never changes it.** On Home, the

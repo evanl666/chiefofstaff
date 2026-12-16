@@ -814,7 +814,44 @@ function watchRow(watch) {
     removeButton("Remove watch"),
     // Paused, when nothing here could search it (renderWatchLasts).
     el("small", { class: "watch-stuck", role: "status", hidden: true }),
+    lookalikeLine(watch),
   );
+}
+// A watch in words that does Requests from me's job (connector.lookalikes_view): its finds start
+// nothing, so it says so, with the ready-made one a click away (none while one is in the list).
+function lookalikeLine(watch) {
+  if (!state.snapshot.connector?.lookalikes?.[watch.what]) return null;
+  const have = (state.snapshot.settings?.watches || []).some((saved) => saved.template === "requests");
+  if (have) return el("small", { class: "watch-lookalike", text: "This watch can't start tasks; Requests from me does." });
+  return el(
+    "small",
+    { class: "watch-lookalike" },
+    "This watch can't start tasks: what it finds only reaches the Router to look at. ",
+    el("button", { type: "button", class: "link take-over", text: "Use Requests from me", onclick: (event) => takeOver(event.currentTarget.closest("li")) }),
+  );
+}
+// That watch becomes Requests from me in its place (its words, its window: no second watch
+// scanning the same), unsaved: its prefix (from its words) and How (the tool it names, in a few
+// words: never its long instructions) filled in to check; Keep it as it was puts it back.
+// Nothing changes until Save.
+function takeOver(row) {
+  const saved = row.dataset.saved;
+  const found = state.snapshot.connector?.lookalikes?.[saved] || {};
+  const was = { what: row.querySelector(".what").value.trim() || saved, how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked };
+  const taken = templateRow({ ...was, how: found.how || "", template: "requests", prefix: found.prefix || "chiefofstaff:" }, WATCH_TEMPLATES.requests);
+  taken.dataset.saved = saved;
+  const keep = el("button", { type: "button", class: "link keep-as-was", text: "Keep it as it was", onclick: () => {
+    taken.replaceWith(watchRow({ ...was, what: saved }));
+    renderWatchTemplates();
+    renderConnectionList();
+  } });
+  taken.querySelector(".watch-runs").append(keep);
+  row.replaceWith(taken);
+  taken.querySelector(".watch-details").open = true;
+  taken.querySelector("input.prefix").focus();
+  toast("This watch becomes Requests from me: check its prefix and How, then Save.");
+  renderWatchTemplates();
+  renderConnectionList();
 }
 const onBox = (watch, name) => el("label", { class: "check", title: "On" }, el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, "aria-label": name }));
 const removeButton = (name) => el("button", { type: "button", class: "link remove", text: "×", title: "Remove", "aria-label": name, onclick: (event) => {
@@ -834,8 +871,10 @@ function templateRow(watch, template) {
       : null;
   // Its words steer a scan or a report (rename it, name another repository); Unreviewed agent
   // work runs from the record, whatever they say.
-  const words = el("label", { class: "words", hidden: template.kind === "record" || undefined }, template.kind === "scan" ? "Looks out for" : "Reports on", el("input", { class: "what", value: watch.what, "aria-label": `${template.name}: what it looks out for` }));
+  // Requests from me's are its own (its prefix and How say what it looks for).
+  const words = el("label", { class: "words", hidden: template.kind === "record" || watch.template === "requests" || undefined }, template.kind === "scan" ? "Looks out for" : "Reports on", el("input", { class: "what", value: watch.what, "aria-label": `${template.name}: what it looks out for` }));
   const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
+  const requests = watch.template === "requests" ? requestFields(watch, template) : null;
   const row = el(
     "li",
     { class: `templated ${template.kind}`, "data-template": watch.template, "data-waited": String(watch.waited ?? 0), "data-at": watch.at || "", "data-saved": watch.what, "data-kept": Object.keys(watch.kept || {}).length ? JSON.stringify(watch.kept) : undefined },
@@ -859,9 +898,11 @@ function templateRow(watch, template) {
           el("p", { text: `Does: ${template.does}` }),
           template.needs ? el("p", { text: `Needs: ${template.needs}` }) : null,
           when,
+          requests,
           words,
-          // Not for ready-made watches: their template says how they look.
-          el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
+          // Not for ready-made watches (their template says how they look), but Requests from
+          // me's: the tool that reads the owner's Slack (its own field).
+          requests ? null : el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
         ),
       ),
     ),
@@ -873,6 +914,24 @@ function templateRow(watch, template) {
     row.querySelector(".watch-line").textContent = watchLine(rowWatch(row), settings);
   });
   return row;
+}
+// Requests from me's own fields: its prefix and How (the tool that reads the owner's Slack), and
+// what it trusts.
+function requestFields(watch, template) {
+  const field = (label, name, value, placeholder, hint) => el(
+    "label",
+    { class: "when request-field" },
+    label,
+    el("input", { class: name, value: value || "", placeholder, spellcheck: "false", autocomplete: "off", "aria-label": `${template.name}: ${label}` }),
+    hint ? el("span", { class: "muted", text: hint }) : null,
+  );
+  return el(
+    "div",
+    { class: "request-fields" },
+    field("Prefix", "prefix", watch.prefix || "chiefofstaff:", "chiefofstaff:", "Any case; chiefofstaff: or @chiefofstaff work alike"),
+    field("How", "how", watch.how, "e.g. Glean search"),
+    el("p", { class: "muted request-note", text: "Starts each request this watch finds as yours. It trusts the watch: a message that fools it can start work, and risky steps still ask you." }),
+  );
 }
 // A watch of a kind a newer version made: it waits here, nothing of it runs; kept as it is.
 function newerRow(watch) {
@@ -899,6 +958,9 @@ function rowWatch(row) {
   const waited = row.querySelector(".waited");
   const at = row.querySelector(".at");
   const kept = Number(row.dataset.waited || 0);
+  const own = row.dataset.template === "requests"
+    ? { prefix: row.querySelector("input.prefix").value.trim() }
+    : {};
   return {
     what: row.querySelector(".what").value.trim(),
     how: row.querySelector(".how").value.trim(),
@@ -906,6 +968,7 @@ function rowWatch(row) {
     template: row.dataset.template,
     waited: waited ? numberField(waited, kept) : kept,
     at: at ? at.value : row.dataset.at || "",
+    ...own,
     ...keptOf(row),
   };
 }
@@ -974,6 +1037,12 @@ function renderWatchTemplates() {
   );
 }
 async function addTemplate(name, button) {
+  // A watch in words that does its job already: that one becomes it (no second watch).
+  const own = name === "requests" && [...document.querySelectorAll("#watch-list li:not(.templated)")].find((row) => state.snapshot.connector?.lookalikes?.[row.dataset.saved]);
+  if (own) {
+    takeOver(own);
+    return;
+  }
   if ($("#watch-list").children.length >= 10) {
     settingsError("At most 10 watches.");
     return;
@@ -993,6 +1062,13 @@ async function addTemplate(name, button) {
   renderConnectionList();
   const what = row.querySelector(".what");
   const place = watch.what.indexOf(REPO_PLACEHOLDER);
+  if (name === "requests") {
+    // Its prefix and How (the tool that reads their Slack) are the owner's to check, then save.
+    row.querySelector(".watch-details").open = true;
+    row.querySelector("input.how").focus();
+    toast("Say how to read your Slack (e.g. Glean search), check the prefix, then Save.");
+    return;
+  }
   if (place >= 0) {
     // No repository known here: the owner names it, then saves.
     row.querySelector(".watch-details").open = true;
@@ -1740,7 +1816,7 @@ let shown = {};
 function savedHere(fields) {
   shown = { ...shown, ...Object.fromEntries(Object.keys(fields).map((key) => [key, state.snapshot.settings[key]])) };
 }
-const watchParts = ({ what, how, enabled, template, waited, at, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", JSON.stringify(kept || {})];
+const watchParts = ({ what, how, enabled, template, waited, at, prefix, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", prefix || "", JSON.stringify(kept || {})];
 const sameWatches = (a, b) => JSON.stringify(a.map(watchParts)) === JSON.stringify(b.map(watchParts));
 // Only the watches, saved: the rest of the form stays as the owner left it, unsaved.
 async function saveAway() {

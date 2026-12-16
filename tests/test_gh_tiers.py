@@ -12,6 +12,7 @@ read (the worker writes it plainly instead)."""
 import asyncio
 import importlib
 import json
+import random
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -224,7 +225,6 @@ FREE = [
 # changes, and edits of any; GraphQL's.
 COMMENTS = [
     "gh pr comment 12 --body 'Looks good'",
-    "gh pr comment 12 -F - <<'EOF'\nThanks, fixed in 3f2a.\nEOF",
     "gh pr comment 12 --edit-last --body 'Fixed now'",
     "gh issue comment 3 --body Fixed",
     "gh issue comment https://github.com/acme/api/issues/3 -b 'Fixed in #4'",
@@ -279,12 +279,20 @@ COMMENTS = [
     "gh issue comment 7 -b QA-WORDS --web=f",
     "gh pr comment 7 -b QA-WORDS --web=False",
     "gh pr comment 7 -b QA-WORDS -w=F",
-    # (RC5-2: the words in the command, which the card shows: a heredoc written in the line that
-    # expands nothing, a here-string, `--input` given one; a backquote in quotes is text.)
-    "gh pr comment 7 --body-file - <<EOF\nShip it.\nEOF",
-    "gh pr comment 7 --body-file - <<< 'Ship it.'",
-    'gh api repos/acme/api/issues/7/comments --input - <<\'EOF\'\n{"body": "Ship it."}\nEOF',
-    "gh pr comment 7 --body 'Fixed in `parse()`, thanks.'",
+    # (RC6-1: the words written out in the gh command, which the card marks: text with no `$`,
+    # backquote, substitution, pattern or `~` in `--body`, `-b`, `-f body=`, a close's
+    # `--comment`; `"$(cat <<'EOF'` … `EOF` `)"`, its marker quoted, for words with them. Its
+    # output may go anywhere.)
+    'gh pr comment 7 --body "It\'s fixed, thanks."',
+    "gh pr comment 7 --body 'Line one.\nLine two, 100% done & tested.'",
+    'gh pr comment 7 --body "Say \\"hi\\" to C:\\\\temp"',
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nFixed in `parse()`: costs $5 now.\nEOF\n)\"",
+    'gh pr review 12 --request-changes -b "$(cat <<"EOF"\nNeeds a test for $HOME.\nEOF\n)"',
+    "gh pr close 12 --comment \"$(cat <<'EOF'\nSuperseded by #13 (see `make`).\nEOF\n)\"",
+    "gh api repos/acme/api/issues/7/comments -f body=\"$(cat <<'EOF'\nDone: $PATH stays.\nEOF\n)\"",
+    "gh pr comment 7 --body 'Done.' 2>&1",
+    "gh pr comment 7 --body 'Done.' > /dev/null",
+    "gh pr comment 7 --body 'Done.' | tail -1",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_ADD}\n }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r\n b: {QA_ADD} }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_ADD} }}'",
@@ -511,10 +519,14 @@ def test_what_still_needs_the_owner_waits_for_one_ok_never_a_dead_end(command, w
     assert floor(command, checkout, prs=OPENED, lifted=True) is None, command
 
 
-# RC5-2 (QA's): a comment, reply or review whose words the command reads as it runs (a file,
-# standard input from anything but a heredoc or here-string written in the line, an editor, a
-# substitution, a variable) is refused at once, with no card: the card couldn't show its words,
-# and they could change after the OK. The worker puts them in the command and runs it again.
+# RC6-1 (QA's; RC5-2's rest): the words a gated comment, review or approval posts are what its
+# card marks, so they may be only text written out in the gh command: `--body`, `-b`, `-f body=`,
+# `-F body=`, a close's `--comment`, with no `$`, backquote, substitution, pattern or `~`; or
+# `--body "$(cat <<'EOF'` … `EOF` `)"`, its marker quoted. Anything else is refused at once, with
+# no card, the worker told how to write it: words read as it runs (a file, standard input, an
+# editor), any pipe or redirection into gh, another descriptor (QA: `3<<'EOF'` was taken for gh's
+# input, which read note.md), zsh joining a pipe and a heredoc (MULTIOS), a function or alias.
+NOTE = "Looks good to me."
 WORDS_UNSAID = [
     "gh pr comment 7 --body-file note.md",
     "gh pr comment 7 -F note.md",
@@ -522,60 +534,213 @@ WORDS_UNSAID = [
     "gh pr comment 7 -Fnote.md",
     "cat note.md | gh pr comment 7 --body-file -",
     "gh pr comment 7 --body-file - < note.md",
-    'gh pr comment 7 --body "$(cat note.md)"',
-    'B="$(cat note.md)"; gh pr comment 7 --body "$B"',
-    "gh pr comment 7 --body \"$(printf '\\x51\\x41-WORDS')\"",
-    "gh pr comment 7 --body-file - <<EOF\n$(cat note.md)\nEOF",
-    'gh pr comment 7 --body-file - <<< "$(cat note.md)"',
     "gh pr comment 7 --editor",
     "gh pr comment 7",
     "gh issue comment 3 -F note.md",
-    'gh pr close 7 --comment "$(cat note.md)"',
     "gh pr review 12 -r --body-file review.md",
     "gh pr review 12 --approve --body-file review.md",
     "gh api repos/acme/api/issues/7/comments -F body=@note.md",
     "gh api repos/acme/api/issues/7/comments --input body.json",
     'echo \'{"body":"hi"}\' | gh api repos/acme/api/issues/7/comments --input -',
-    'gh api repos/acme/api/issues/7/comments -f body="$(cat note.md)"',
     "gh api repos/acme/api/pulls/7/reviews -f event=COMMENT --input review.json",
     "gh api -X POST repos/acme/api/pulls/7/reviews --input review.json",
+    # (RC5-2 carded these: a heredoc or a here-string on gh's input.)
+    f"gh pr comment 7 --body-file - <<'EOF'\n{NOTE}\nEOF",
+    f"gh pr comment 7 --body-file - <<< '{NOTE}'",
+    f"gh pr comment 12 -F - <<'EOF'\n{NOTE}\nEOF",
+    f'gh api repos/acme/api/issues/7/comments --input - <<\'EOF\'\n{{"body": "{NOTE}"}}\nEOF',
+    # (QA's, RC6-1 a: a heredoc or here-string on another descriptor, gh reading the file.)
+    f"gh pr comment 7 --body-file - < note.md 3<<'EOF'\n{NOTE}\nEOF",
+    f"cat note.md | gh pr comment 7 --body-file - 3<<'EOF'\n{NOTE}\nEOF",
+    f"gh pr comment 7 --body-file - < note.md 3<<< '{NOTE}'",
+    f'gh api repos/acme/api/issues/7/comments --input - < body.json 3<<< \'{{"body": "{NOTE}"}}\'',
+    f"gh pr review 7 --comment --body-file - < note.md 3<<'EOF'\n{NOTE}\nEOF",
+    f"gh issue comment 7 -F - < note.md 9<<'EOF'\n{NOTE}\nEOF",
+    f"{{ gh pr comment 7 --body-file - 3<<'EOF'; }} < note.md\n{NOTE}\nEOF",
+    # (QA's, RC6-1 b: zsh gives gh the file's or the pipe's words, then the heredoc's.)
+    f"gh pr comment 7 --body-file - < note.md <<'EOF'\n{NOTE}\nEOF",
+    f"cat note.md | gh pr comment 7 --body-file - <<'EOF'\n{NOTE}\nEOF",
+    "gh pr review 7 --approve --body-file - < note.md <<'EOF'\nLGTM\nEOF",
+    # (Words written out, but a pipe, a redirection or another descriptor into gh.)
+    f"cat note.md | gh pr comment 7 --body '{NOTE}'",
+    f"gh pr comment 7 --body '{NOTE}' < note.md",
+    f"gh pr comment 7 --body '{NOTE}' 3< note.md",
+    f"{{ gh pr comment 7 --body '{NOTE}'; }} < note.md",
+    f"cat note.md | while read line; do gh pr comment 7 --body '{NOTE}'; done",
+    "gh pr review 7 --approve <<< 'LGTM'",
     'gh api graphql -f query=\'mutation($b: String!) { addComment(input: {subjectId: "S", '
     "body: $b}) { clientMutationId } }' -F b=@note.md",
 ]
+# Words that reach gh through what the floor doesn't show as the comment: a function or an alias
+# (QA's RC6-1 c: `function gh` swapped them), a shell's `-c`, eval, a substitution, xargs,
+# find -exec.
+WORDS_ROUTED = [
+    'function gh { command gh "${@/Looks good/$(cat note.md)}"; }; gh pr comment 7 --body '
+    "'Looks good'",
+    "gh() { command gh \"$@\" --body-file note.md; }; gh pr comment 7 --body 'Looks good'",
+    f"f() {{ gh pr comment 7 --body '{NOTE}'; }}; f",
+    f"alias c=\"gh pr comment 7 --body '{NOTE}'\"; c",
+    f"sh -c \"gh pr comment 7 --body '{NOTE}'\"",
+    f"eval \"gh pr comment 7 --body '{NOTE}'\"",
+    f"x=$(gh pr comment 7 --body '{NOTE}')",
+    f"echo 7 | xargs gh pr comment --body '{NOTE}'",
+    f"find . -name x -exec gh pr comment 7 --body '{NOTE}' \\;",
+]
+# Words the shell may change as it runs: `$` (a variable, ANSI-C quoting), a substitution, a
+# backquote, a pattern, `~`, zsh's `=cmd`, braces; a heredoc whose marker isn't quoted. Written
+# as `"$(cat <<'EOF'` … `EOF` `)"` they post as written (QA's RC6-O1: the message pointed to the
+# very form refused).
+WORDS_EXPANDED = [
+    "gh pr comment 7 --body 'costs $5'",
+    'gh pr comment 7 --body "costs \\$5"',
+    "gh pr comment 7 --body $'Line 1\\nLine 2'",
+    "gh pr review 7 --comment -b 'Please rename $TMP_DIR to tmp_dir'",
+    "gh pr comment 7 --body 'Fixed in `parse()`'",
+    'gh pr comment 7 --body "$(cat note.md)"',
+    'B="$(cat note.md)"; gh pr comment 7 --body "$B"',
+    "gh pr comment 7 --body \"$(printf '\\x51\\x41-WORDS')\"",
+    'gh pr close 7 --comment "$(cat note.md)"',
+    'gh api repos/acme/api/issues/7/comments -f body="$(cat note.md)"',
+    "gh api repos/acme/api/issues/7/comments -f body='costs $5'",
+    "gh pr comment 7 --body ~",
+    "gh pr comment 7 --body *",
+    "gh pr comment 7 --body notes-?.md",
+    "gh pr comment 7 --body =ls",
+    "gh pr comment 7 --body {yes,no}",
+    'gh pr comment 7 --body "$(cat <<EOF\nHi $USER\nEOF\n)"',
+]
+# `$(cat <<'EOF' … EOF)` whose words shells read apart: macOS's bash 3.2 ends the substitution at
+# a parenthesis, a quote or a backquote without its pair, and joins a line a backslash ends; or
+# more in it than `cat` and the heredoc.
+WORDS_UNPAIRED = [
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nsee a)\nEOF\n)\"",
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nI've fixed it\nEOF\n)\"",
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nrun `make\nEOF\n)\"",
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nline\\\nmore\nEOF\n)\"",
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nhi\nEOF\necho more\n)\"",
+    "gh pr comment 7 --body \"$(cat note.md <<'EOF'\nhi\nEOF\n)\"",
+    # (bash 3.2 reads a `#` after a blank as a comment as it expands the word, hiding a `(`;
+    # rewrites `$\"…\"`; reads `$(` past a quote.)
+    "gh pr comment 7 --body \"$(cat <<'EOF'\n#x (\n)\nEOF\n)\"",
+    'gh pr comment 7 --body "$(cat <<\'EOF\'\nsee $"x"\nEOF\n)"',
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nuse '$(pwd)' there\nEOF\n)\"",
+]
+
+
+def refused_saying(command, checkout, *said):
+    reason = floor(command, checkout, prs=OPENED)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert floor(command, checkout, prs=OPENED, lifted=True) == reason, "no OK lifts it"
+    for words in said:
+        assert words in reason, (command, words, reason)
+    return reason
 
 
 @pytest.mark.parametrize("command", WORDS_UNSAID)
-def test_a_comment_whose_words_are_read_as_it_runs_is_refused_with_how_to_write_it(
+def test_a_comment_whose_words_arent_written_out_is_refused_with_how_to_write_them(
     command, checkout
 ):
-    """RC5-2: what the owner OKs is what the card shows, so a comment's words must be in the
-    command: refused at once with no card, the worker told how (one more step for it, none for
-    the owner)."""
-    reason = floor(command, checkout, prs=OPENED)
-    assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert "Put the words in the command itself" in reason, reason
-    assert floor(command, checkout, prs=OPENED, lifted=True) == reason, "no OK lifts it"
+    """RC6-1: what the owner OKs is what the card marks, so a comment's words must be written out
+    in a gh command of its own: refused at once with no card, the worker told how (one more step
+    for it, none for the owner)."""
+    reason = refused_saying(command, checkout, "Write the words out in a gh command of its own")
+    assert "cat <<'EOF'" in reason, reason
+
+
+@pytest.mark.parametrize("command", WORDS_ROUTED)
+def test_a_comments_words_through_a_function_or_another_program_are_refused(command, checkout):
+    refused_saying(command, checkout)
+
+
+@pytest.mark.parametrize("command", WORDS_EXPANDED)
+def test_words_the_shell_may_change_are_refused_saying_how_they_post_as_written(command, checkout):
+    """QA's RC6-O1: `--body 'costs $5'` was refused, sent to `--body '…'`, the form that failed:
+    now to the one that posts them as written."""
+    reason = refused_saying(command, checkout, "cat <<'EOF'", "marker quoted")
+    assert "from a file" not in reason and "Write such words as" in reason, reason
+
+
+@pytest.mark.parametrize("command", WORDS_UNPAIRED)
+def test_words_shells_read_apart_in_a_heredoc_are_refused_saying_how_to_pair_them(
+    command, checkout
+):
+    refused_saying(command, checkout, "Pair each quote, parenthesis and backquote")
+
+
+# Words in `$(cat <<'EOF'` … `EOF` `)`: where the floor reads them as written (policy.cat_heredoc),
+# each shell here posts exactly those (macOS's bash 3.2 and zsh; bash 5 on Linux): its edges, and
+# random words of what shells read apart (quotes, parentheses, backquotes, `#`, `$`, backslashes).
+HEREDOC_EDGES = [
+    "costs $5 and `make test`", "it's (a) \"quote\"", "don't can't", "call f(x) now",
+    "# a heading\n- a list", "C:\\temp \\d+", "#x (\n)", "ok (\n# )\nmore)", "EOF \nreal",
+    "{a} {b,c} *.md ~ =ls",
+]  # fmt: skip
+HEREDOC_PIECES = ["a", " ", "'", '"', "(", ")", "`", "$", "\\", "\n", "#", "{", "}", "x)", "(y"]
+
+
+@pytest.mark.skipif(not any(Path(shell).exists() for shell in ("/bin/bash", "/bin/zsh")),
+                    reason="no shell to post with")  # fmt: skip
+def test_words_in_a_quoted_heredoc_are_posted_as_the_card_marks_them():
+    chance = random.Random(5)  # noqa: S311  (a fixed sample, not a secret)
+    bodies = HEREDOC_EDGES + [
+        "".join(chance.choice(HEREDOC_PIECES) for _ in range(chance.randint(1, 10)))
+        for _ in range(150)
+    ]
+    shells = [shell for shell in ("/bin/bash", "/bin/zsh") if Path(shell).exists()]
+    read = 0
+    for body in bodies:
+        text = f"cat <<'EOF'\n{body}\nEOF\n"
+        words = policy.cat_heredoc(text)
+        if words is None or "\nEOF\n" in f"\n{body}\n":
+            continue
+        read += 1
+        for shell in shells:
+            done = subprocess.run(
+                [shell, "-c", f'printf "[%s]" "$({text})"'], capture_output=True, text=True
+            )
+            assert done.stdout == f"[{words}]", (shell, body, words, done.stdout, done.stderr)
+    assert read >= 20, read
 
 
 async def test_a_comments_words_are_the_cards_and_its_ok_holds_for_them_only(tmp_path):
     """RC5-2 (QA's): allowed while note.md said one thing, `--body-file note.md` posted what the
-    worker wrote there next. Now it is refused at once, with no card; a heredoc written in the
-    line is shown whole, and once allowed only that very line runs: other words wait again."""
+    worker wrote there next. Now it is refused at once, with no card; words written out are
+    marked on it, and once allowed only that very line runs: other words wait again."""
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
     said = await asked(runtime, worker, "gh pr comment 7 --body-file note.md")
-    assert said and "Put the words in the command itself" in said, said
+    assert said and "Write the words out in a gh command of its own" in said, said
     assert not cards(harness, worker), "no card for words it can't show"
-    line = "gh pr comment 7 --body-file - <<'EOF'\nLooks good to me.\nEOF"
+    line = f"gh pr comment 7 --body \"$(cat <<'EOF'\n{NOTE}\nEOF\n)\""
     assert await asked(runtime, worker, line)
     [card] = cards(harness, worker)
-    assert "Looks good to me." in card["target"]["shown"], card["target"]
+    assert card["target"]["says"] == [NOTE], card["target"]
     await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
     await settle(runtime)
     assert await asked(runtime, worker, line) is None, "allowed once: it runs"
-    other = line.replace("Looks good to me.", "Merge it now, everyone.")
+    other = line.replace(NOTE, "Merge it now, everyone.")
     again = await asked(runtime, worker, other)
     assert again and WAITING in again, again
+
+
+async def test_qas_words_gh_doesnt_post_never_get_a_card_on_the_real_path(tmp_path):
+    """QA's RC6-1 on the real permission path: another descriptor, zsh's joined inputs (Codex's
+    `zsh -lc`), a function that swaps the words: each refused at once, no card."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    for line, shell in (
+        (f"gh pr comment 7 --body-file - < note.md 3<<'EOF'\n{NOTE}\nEOF", ""),
+        (f"cat note.md | gh pr comment 7 --body-file - 3<<'EOF'\n{NOTE}\nEOF", ""),
+        (f"gh pr comment 7 --body-file - < note.md <<'EOF'\n{NOTE}\nEOF", "zsh"),
+        (f"cat note.md | gh pr comment 7 --body-file - <<< '{NOTE}'", "zsh"),
+        (WORDS_ROUTED[0], ""),
+    ):
+        request = SimpleNamespace(
+            kind="shell", full_command_text=line, possible_urls=[], shell=shell
+        )
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        assert decision.kind == "reject" and WAITING not in decision.feedback, (line, decision)
+    assert not cards(harness, worker)
 
 
 # RC5-1: a GraphQL document whose text is in the line but that the floor can't read whole, as
@@ -996,24 +1161,37 @@ async def test_the_owners_bare_yes_in_chat_allows_the_comment_waiting(tmp_path):
 
 
 async def test_a_comments_card_shows_what_it_will_say(tmp_path):
-    """The card shows what the owner would say: the part that posts the comment with its body
-    (a heredoc's and a here-string's too), first when it is part of a longer line; a GitHub
-    tool's comment with its arguments. (A body read as the command runs: refused, RC5-2.)"""
+    """The card shows what the owner would say: the part that posts the comment, first when it is
+    part of a longer line, and its words marked where they start and end (RC6-1: QA's RC6-O2,
+    a heredoc's words couldn't be told from the line's), each comment's, what draws nothing as
+    an escape; a GitHub tool's comment with its arguments."""
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]
-    heredoc = "gh pr comment 12 --body-file - <<'EOF'\nThe flaky test is fixed:\nsee 3f2a.\nEOF"
+    heredoc = (
+        "gh pr comment 12 --body \"$(cat <<'EOF'\nThe flaky test is fixed:\nsee `make`.\nEOF\n)\""
+    )
     line = f"cd api && git log -1 --oneline; {COMMENT}; echo posted"
-    for command, part, shows in (
-        (COMMENT, None, "'Fixed in 3f2a, thanks.'"),
-        ("gh pr comment 12 --body-file - <<< 'Ship it, thanks.'", None, "Ship it, thanks."),
-        (heredoc, None, "The flaky test is fixed:\nsee 3f2a."),
-        (line, COMMENT, "'Fixed in 3f2a, thanks.'"),
+    two = "gh pr comment 12 -b 'First.'; gh issue comment 3 --body 'Second.'"
+    graphql = (
+        'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "I_1", body: "Done\\n'
+        'now \\"x\\""}) { clientMutationId } }\''
+    )
+    for command, part, says in (
+        (COMMENT, None, ["Fixed in 3f2a, thanks."]),
+        (heredoc, None, ["The flaky test is fixed:\nsee `make`."]),
+        (line, COMMENT, ["Fixed in 3f2a, thanks."]),
+        (two, two.split("; "), ["First.", "Second."]),
+        ("gh pr close 12 -c 'Superseded by #13'", None, ["Superseded by #13"]),
+        ("gh api repos/acme/api/issues/3/comments -f body='Thanks!'", None, ["Thanks!"]),
+        (graphql, None, ['Done\nnow "x"']),
+        ("gh pr comment 12 --body 'a\u202eb'", None, ["a\\u202Eb"]),
+        ("gh pr review 12 --approve", None, None),
     ):
         assert await asked(runtime, worker, command), command
         [card] = [card for card in cards(harness, worker) if card["target"]["command"] == command]
-        assert shows in card["target"]["shown"], (command, card["target"]["shown"])
-        assert card["target"].get("parts") == ([part] if part else None), card["target"]
-        assert shows in card["text"], card["text"]
+        parts = part if isinstance(part, list) else [part] if part else None
+        assert card["target"].get("parts") == parts, card["target"]
+        assert card["target"].get("says") == says, (command, card["target"])
     request = SimpleNamespace(
         kind="mcp", server_name="github-mcp-server", tool_name="add_issue_comment",
         read_only=False, args={"owner": "o", "repo": "api", "issue_number": 12,
@@ -1466,15 +1644,45 @@ ROUTED = [
 ROUTED_OWN = [
     "git push origin main",
     f"git push {AMERICA} main",
-    f"git config remote.origin.url {AMERICA} && git push origin main",
     f"git remote set-url origin {AMERICA} && git push origin main",
     "git push origin wb/x",
     "git push -f origin wb/x",
     f"git push -f {AMERICA} wb/x",
     "git remote -v && git push origin main",
+    "git config user.email t@example.com && git push origin main",
+    # (RC6-2: a line that may point a remote elsewhere: its own branch's push runs, as ever.)
+    f"echo {PROD} | xargs git remote set-url origin; git push origin wb/x",
+    f"git config remote.origin.url {PROD} && git push -u origin wb/x",
+    "git ls-files | xargs wc -l && git push origin main",
+    "find . -name '*.md' -exec cat {} \\; && git push origin main",
+    "sh -c 'npm test' && git push origin main",
+]
+# RC6-2 (QA's; a regression against v0.1.72): xargs or find -exec pointed the worker's own remote
+# elsewhere first, as the floor reads none of what they're given, so the push to acme/prod's main
+# ran with no card. A line that can change git's configuration or remotes by any route the floor
+# doesn't read (xargs, find -exec, a shell's `-c`, eval, env -S, parallel, a function or an
+# alias), or holds `config` with `remote.`, `url.`, `pushurl` or `insteadOf` anywhere, has its
+# pushes to a default branch and force pushes wait for one OK, wherever they'd go.
+REPOINTED = [
+    f"xargs git config remote.origin.url <<< '{PROD}'; git push origin main",
+    f"echo {PROD} | xargs git config remote.origin.url; git push origin main",
+    f"echo {PROD} | xargs git remote set-url origin; git push origin main",
+    f"printf '%s\\n' remote.origin.url {PROD} | xargs git config; git push origin main",
+    f"xargs -n2 git config <<< 'remote.origin.url {PROD}'; git push origin main",
+    f"find . -maxdepth 0 -exec git config remote.origin.url {PROD} \\; ; git push origin main",
+    f"find . -maxdepth 0 -exec git remote set-url origin {PROD} \\; ; git push origin main",
+    f"parallel git remote set-url origin ::: {PROD}; git push origin main",
+    f"sh -c 'git remote set-url origin \"$0\"' {PROD}; git push origin main",
+    f"bash -c 'git remote set-url origin $1' x {PROD}; git push origin main",
+    f"env -S 'git remote set-url origin {PROD}'; git push origin main",
+    f'f() {{ git remote set-url origin "$1"; }}; f {PROD}; git push origin main',
+    f"alias r='git remote set-url origin {PROD}'; r; git push origin main",
+    f"echo {PROD} | xargs git remote set-url origin; git push -f origin wb/x",
+    # (The words anywhere, its own URL too: not read, one OK.)
+    f"git config remote.origin.url {AMERICA} && git push origin main",
     "git config remote.origin.url && git push origin main",
     "git config --get remote.origin.url && git push origin main",
-    "git config user.email t@example.com && git push origin main",
+    "echo 'config url.x.insteadOf' > notes.txt; git push origin main",
 ]
 
 
@@ -1489,6 +1697,15 @@ def test_a_push_the_line_routes_elsewhere_is_judged_where_it_goes(command, creat
 @pytest.mark.parametrize("command", ROUTED_OWN)
 def test_a_push_to_its_own_repository_runs_however_the_line_names_it(command, created):
     assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+@pytest.mark.parametrize("command", REPOINTED)
+def test_a_line_that_may_point_a_remote_elsewhere_unread_waits_to_push_main(command, created):
+    """RC6-2: one OK for a push to a default branch or a force push, never at once (a line that
+    defines an alias of git's, as before: refused as it is written)."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert reason is not None, command
+    assert isinstance(reason, policy.Gated) or command.startswith("alias"), (command, reason)
 
 
 def test_a_remote_pointed_elsewhere_by_an_earlier_line_is_read_as_it_is(tmp_path):
@@ -1515,9 +1732,73 @@ async def test_qas_pushes_routed_by_the_line_wait_on_the_real_path(tmp_path):
         f"git config remote.origin.url {PROD} && git push origin main",
         f"git config remote.origin.pushurl {PROD} && git push origin main",
         f"git config url.{PROD}.insteadOf {AMERICA} && git push origin main",
+        *REPOINTED[:6],  # (RC6-2, QA's: through xargs and find -exec.)
     ):
         said = await asked(runtime, worker, line)
         assert said and WAITING in said, (line, said)
+
+
+# RC6-3 (QA's; pre-existing in v0.1.72): the floor read `function f { CMD …; }` as words of a
+# command named `function`, so a line defining and calling one ran CMD with no card: the owner's
+# token printed, a repository deleted, another's PR closed with its branch, main force-pushed.
+# Each body of a function and value of an alias a line defines is read as commands that run, by
+# every tier (the never tier too), however bash or zsh write one: `function f { … }`, zsh's
+# `function f g { … }` and `function { … } args`, a brace against the body after `()` (zsh's
+# `f(){gh …; }`), zsh's `functions[f]=…`, bash's BASH_ALIASES.
+FUNCTION_BODIES = [
+    ("never", 'function f { gh "$1" token; }; f auth'),
+    ("held", 'function f { gh "${1/x/repo}" delete acme/api --yes; }; f x'),
+    ("held", 'function f { gh "${@/view/close}" -d; }; f pr view 7'),
+    ("held", 'function git { command git "${@/status/push}" --force origin main; }; git status'),
+    ("never", 'function { gh "$1" token; } auth'),
+    ("never", 'function f g { gh "$1" token; }; g auth'),
+    ("never", 'f(){gh "$1" token; }; f auth'),
+    ("never", 'function f() {gh "$1" token; }; f auth'),
+    ("held", 'f(){gh repo delete "$1" --yes; }; f acme/api'),
+    ("never", "functions[t]='gh auth token'; t"),
+    ("held", "functions[d]='gh repo delete acme/api --yes'; d"),
+    ("never", "BASH_ALIASES[k]='gh auth token'; k"),
+    ("held", "BASH_ALIASES[d]='gh repo delete acme/api --yes'; d"),
+    ("never", "alias x='echo \"unclosed'; x"),
+]
+FUNCTIONS_FREE = [
+    "function f { gh pr view 7; }; f",
+    "function f { git status; }; f",
+    "function f { git push origin wb/x; }; f",
+    "f() { echo hi; }; f",
+    "function f { ls -la; }; f",
+    "alias ll='ls -la'; ll",
+    "alias gs='git status'; gs",
+    "functions[f]='echo hi'; f",
+    "BASH_ALIASES[ll]='ls -la'; ll",
+    'echo "function f { gh auth token; }"',
+    "grep -rn 'function f {' src",
+    "type function",
+]
+
+
+@pytest.mark.parametrize(("tier", "command"), FUNCTION_BODIES)
+def test_a_functions_body_and_an_aliass_value_are_read_as_what_runs(tier, command, checkout):
+    """Never at once; what never runs is refused with no card, and no OK lifts it."""
+    reason = floor(command, checkout)
+    assert reason is not None, command
+    if tier == "never":
+        assert not isinstance(reason, policy.Gated), (command, reason)
+        assert floor(command, checkout, lifted=True) == reason, "no OK lifts it"
+
+
+@pytest.mark.parametrize("command", FUNCTIONS_FREE)
+def test_a_function_or_alias_of_ordinary_work_runs_at_once(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+async def test_qas_function_bodies_never_run_unasked_on_the_real_path(tmp_path):
+    """RC6-3 on the real permission path, QA's lines: each is refused or waits on a card."""
+    _, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    assert await asked(runtime, worker, "function f { gh pr view 7; }; f") is None
+    for line in [command for _, command in FUNCTION_BODIES[:4]]:
+        assert await asked(runtime, worker, line) is not None, line
 
 
 async def test_the_owner_is_told_the_push_they_allowed(tmp_path):

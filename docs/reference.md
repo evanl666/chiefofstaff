@@ -1734,6 +1734,7 @@ which runs from the record whatever they say).
 | **Standup** | What finished, runs and waits for you since your last standup (Friday's on a Monday), from the record; with `gh`, your own PRs merged, opened or reviewed | Weekdays at 9:30 AM (settable; empty: only *Run now*) | Your standup, Done, Next and Blocked, written for you to post yourself, with *Copy* | Nothing more; `gh` adds your PRs |
 | **Release readiness** | A repository's open PRs (CI, reviews), CI on its default branch, its last release, and the commits since then that the changelog doesn't mention | Weekdays at 4:00 PM (settable); *Run now* | A short report starting *Ready to release* or *Not yet*, and why | `gh`, signed in, that can read the repository |
 | **New issues on your repos** | New issues, and comments on issues, by others (not yours, not bots') | With your watches' schedule | Each goes to the Router like any watch's find: a worker looks, and a reply is drafted for your OK | `gh`, signed in, that can read the repositories (on Copilot, with the sandbox's certificate trusted: until then it waits, unscanned) |
+| **Requests from me** | Messages you write in your own Slack self-DM that start with your prefix (`chiefofstaff:`) | With your watches' schedule | Each starts as your request, as if you had asked on Home, with its receipt on Home; it trusts the watch: see [Requests from me](#requests-from-me) | A tool *Watch for you* can use that searches your Slack (an MCP server such as Glean) |
 
 - **How they run.** *Replies you owe* and *New issues on your repos* are watches that *Watch for
   you* searches, with their own way to look; *Replies you owe* searches a window that many hours
@@ -1765,6 +1766,56 @@ which runs from the record whatever they say).
   in words (it doesn't know their kind), so a downgrade loses none of your watches. A watch of a
   kind only a newer version knows waits here, saying *Made by a newer version; update to use it*:
   it never runs as a search for its words, and saving keeps it as it was.
+
+### Requests from me
+
+Give Chief of Staff tasks from Slack, your phone included, without a Slack token: write them in
+your own Slack self-DM (the DM with yourself), each starting with your prefix.
+
+> chiefofstaff: research the pi agent and compare it with ours
+
+- **Set up.** Settings → Connections → *Watches* → *+ Requests from me*. Its *Details* ask for
+  two things: the **Prefix** (`chiefofstaff:` by default) and **How**, the tool that reads your
+  Slack, in your words ("Glean search", "the Slack MCP"). *Watch for you* uses it on your
+  watches' schedule; *Scan now* reads at once. It is told to search your own messages (Glean:
+  `from="me"`), direct messages only, for the prefix, newest first, from the watch's time; to
+  read a message whole by its link where a result shows only part of it (Glean:
+  `glean_read_document`); and to report each with its permalink and its words exactly.
+- **The prefix** starts the message, in any case, with a colon or a space after it, an `@`
+  before it or not: `chiefofstaff: …`, `ChiefOfStaff …`, `@chiefofstaff …` and `*chiefofstaff:*
+  …` all count; `please chiefofstaff: …` and a quote (`> chiefofstaff: …`) don't. It is taken off
+  before the Router reads the request. A find without it goes on as any watch's find.
+- **What happens.** The Router gets each request as yours, as it gets Send to Chief's or a Slack
+  message you delegated with your emoji, and starts its work without asking you first (it still
+  confirms anything risky). Home shows its receipt, its words first (*“research X” · from your
+  Slack self-DM*, the link to its message on those last words), and its task has its usual
+  *Stop*; nothing is posted in Slack. The
+  work that follows asks for your OK wherever your work always does (an approval of a PR, a
+  comment as you, a push to a default branch…).
+- **Once.** Each request starts once, even after a restart, known by its message: its channel
+  and ts, read from the key or link the watch gives in any form Slack writes one (a permalink on
+  any host, with or without `?thread_ts=`; Slack's app URL, `…/client/T…/D…/p…` or
+  `…/thread/D…-<ts>`; `slack://channel?id=D…&message=<ts>`; a link that wraps one, as Glean's
+  `url=` does; a bare `<ts>` or `D…:<ts>`), in any case. If its key and link name two messages,
+  or neither names one (no ts), it doesn't start: it goes on as any watch's find, and Home says
+  once *A request from your watch had no message link, so it wasn't started*. One written
+  before the watch was set up (or its prefix changed), or before the window its scan read (by
+  its ts, and by its *when* too when the watch gives one), doesn't start. The same words again
+  within 10 minutes start nothing more. At most 10 requests a minute and 300 a day start, as
+  with Send to Chief; one over that doesn't, and Home says so.
+- **It trusts the watch.** Chief of Staff doesn't check a request beyond its prefix (not where
+  its message was, nor who wrote it): it starts what *Watch for you* hands over. A message that
+  fools the watch (someone else's, written to be reported as yours) can start work as yours, and
+  risky steps still ask you ([SECURITY.md](../SECURITY.md)). Only this watch is trusted: other
+  watches' finds start nothing.
+- **Your watch in words.** A watch you wrote yourself for this (named *Requests from me*, or
+  about your self-DM and a prefix) can't start tasks: what it finds only reaches the Router as
+  something to look at. Its row says so, with **Use Requests from me**, and *+ Requests from me*
+  does the same: that watch becomes the ready-made one in its place (its words and window kept;
+  no second watch reads the same), its prefix filled in from its words and its *How* with the
+  tool it names, in a few words ("Glean search"; never its long instructions), for you to check.
+  *Keep it as it was* puts it back; nothing changes until you *Save*. Then nothing it handed over
+  before runs, nor anything written before the change.
 
 ## When you are away
 
@@ -2054,12 +2105,19 @@ half an hour. This tier is:
   GraphQL document as GraphQL's spec, and GitHub, read it (a comment ends at any line's end, a
   carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
-  its text on the card. The card shows that part with exactly what it will say, so the words must be
-  in the command: `--body '…'`, `-f body='…'`, or a heredoc or here-string written in the line that
-  expands nothing; one whose words are read as it runs (`--body-file note.md`, `-F body=@reply.md`,
-  `--input`, standard input from a pipe or a file, an editor, `$(…)` or a variable) is refused at
-  once, with no card, telling the worker how to write it, and no OK lifts that (submitting a review
-  left pending shows the submit, not the text written into it before). What a worker drafts with
+  its text on the card. The card shows that part and marks the words it posts where they start and
+  end, so they must be written out in a gh command of its own: `--body '…'`, `-b`, `-f body='…'`,
+  `-F body=…`, a close's `--comment`, with no `$`, backquote, substitution, pattern (`*`, `?`, `[`,
+  braces) or leading `~` (zsh's `=` too) in them; or, for words with those, exactly
+  `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes, parentheses and
+  backquotes paired, no line ending in a backslash, as macOS's bash 3.2 reads them alike; nothing
+  else in `$( … )`). Anything else is refused at once, with no card, telling the worker how to write
+  it, and no OK lifts that: `--body-file` (`-` too), `--input`, `-F body=@file`, an editor, words
+  not given (gh would ask), a pipe or a redirection into gh or of a descriptor but its output's and
+  errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given input, a function or an alias the
+  line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), and
+  words with what the shell expands (submitting a review left pending shows the submit, not the text
+  written into it before). What a worker drafts with
   `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
   once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
@@ -2108,7 +2166,11 @@ a repository the same line clones.
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
 configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
-file): the worker writes it plainly, and then it is read as any other.
+file): the worker writes it plainly, and then it is read as any other. A function's body and an
+alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
+`function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
+x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
+is refused.
 Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
 documentation, the agent's file edit tool in a writable checkout is used instead.
 
@@ -2667,7 +2729,11 @@ the model.
   elsewhere first (`git remote add` or `set-url`, `git config` of a remote's URL or push URL in any
   scope, a URL's rewrite, `-c`; a push to a URL by that URL); one it can't tell (a rewrite, a value
   in a variable, a line that changes a remote and may work elsewhere) waits for your OK, a force
-  push of its own branch there too.
+  push of its own branch there too. So does a push to a default branch, or a force push, in a line
+  that may point a remote elsewhere in a way the floor doesn't read: `config` with `remote.`,
+  `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or `remote`
+  run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by `env -S`, or in
+  a function or an alias the line defines; a push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
   and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a

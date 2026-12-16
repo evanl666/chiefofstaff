@@ -1011,6 +1011,8 @@ ul.watch-list li { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0
 ul.watch-list .remove { font-size: var(--title); width: 28px; padding: 0; }
 ul.watch-list .watch-stuck { grid-column: 1 / -1; color: var(--red); }
 ul.watch-list .watch-stuck[hidden] { display: none; }
+/* A watch in words that does Requests from me's job: it can't start tasks; the ready-made one can. */
+ul.watch-list .watch-lookalike { grid-column: 1 / -1; color: var(--soft); font-size: var(--small); }
 /* A ready-made watch: its name and one line, its last run, its switch; the rest under Details. */
 ul.watch-list li.templated { grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
 ul.watch-list .watch-main { display: grid; gap: 2px; min-width: 0; font-size: var(--small); line-height: 1.45; }
@@ -1037,6 +1039,11 @@ dialog ul.watch-list .watch-details label.words[hidden] { display: none; }
 dialog ul.watch-list .watch-details label.when input { width: auto; min-height: 28px; padding: 2px 6px; font-size: var(--small); }
 dialog ul.watch-list .watch-details input.at { width: 9.5em; }
 dialog ul.watch-list .watch-details input.waited { width: 4.5em; }
+/* Requests from me: its prefix and How, then what it trusts. */
+/* Its receipt: the request's words first; where it came from gives way to them when narrow. */
+.event .selfdm-from { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog ul.watch-list .watch-details .request-fields { display: grid; gap: 6px; }
+dialog ul.watch-list .watch-details .request-fields input { width: 13em; font-family: var(--mono); }
 .watch-templates { display: grid; gap: 6px; }
 .watch-templates .label { font-size: var(--small); color: var(--soft); }
 .watch-templates ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -2514,6 +2521,10 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 /* What needs the OK first, marked; the whole command below it folded when long, or open to scroll
    (never cut: HC7-1). */
 .card.draft.command .needs-ok pre.command { border-left: 3px solid var(--accent); }
+/* The words a comment posts as the owner, between the marks of their start and end (RC6-1). */
+.card.draft.command .said-box { margin: 8px 0; }
+.card.draft.command .said-box .mark { color: var(--muted); font-size: var(--small); }
+.card.draft.command pre.said { max-height: 240px; overflow: auto; margin: 2px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--bg); border: 1px dashed var(--accent); font: var(--small)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .card.draft.command pre.command.whole:not(.folded) { max-height: 50vh; }
 .card.draft.command pre.command.folded { overflow: hidden; }
 .card.draft.command .whole-command > .link { margin-bottom: 4px; }

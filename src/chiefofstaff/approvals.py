@@ -285,6 +285,10 @@ class Approvals:
         target["shown"] = visible(whole)
         if parts := [visible(part) for part in refusal.parts if part.strip() != whole.strip()]:
             target["parts"] = parts
+        # The words each comment, review or approval in it posts, as posted, what draws nothing as
+        # an escape: the card marks where they start and end (Gated.says, RC6-1).
+        if says := [visible(words) for words in refusal.says]:
+            target["says"] = says
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
         said = "\n".join(parts) if parts else target["shown"]
         said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"
