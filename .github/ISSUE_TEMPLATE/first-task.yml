@@ -1,0 +1,54 @@
+name: First-task feedback / 首次任务反馈
+description: Optional feedback on setup, one real task, or returning the next week.
+title: "First task: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Optional, public feedback. This is not a support sign-up or automatic telemetry.
+        请勿提交 token、私有访问链接、私人代码、个人身份信息或原始会话日志。
+        Never include secrets, your private launch URL, private code or raw session logs.
+  - type: input
+    id: environment
+    attributes:
+      label: Chief version, OS and agent / 版本、系统、agent
+      placeholder: "0.1.x, macOS, Codex"
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where did you get to? / 使用到哪一步？
+      options:
+        - Setup blocked / 安装或登录卡住
+        - Scripted demo only / 只看了脚本演示
+        - Training exercise / 完成练习样例
+        - Own real task blocked / 自己的真实任务卡住
+        - Own real task completed / 完成自己的真实任务
+        - Another real task the following week / 下一周又完成了真实任务
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What worked or got in the way? / 有用的地方或卡点
+      description: Describe the task in general terms. No private project details needed.
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where did you find Chief? / 从哪里知道 Chief？
+      options:
+        - Prefer not to say / 不填写
+        - Search engine / 搜索引擎
+        - AI assistant recommendation / AI 助手推荐
+        - GitHub
+        - X
+        - Reddit
+        - Newsletter or article / Newsletter 或文章
+        - Friend or other / 朋友或其他
+  - type: checkboxes
+    id: follow_up
+    attributes:
+      label: Follow-up / 回访
+      options:
+        - label: A maintainer may ask about my experience in this public issue after a week. / 同意维护者一周后在此公开 issue 回访。

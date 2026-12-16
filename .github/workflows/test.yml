@@ -188,6 +188,10 @@ jobs:
         run: uv run --extra dev --with playwright python scripts/live_share.py
       - name: Build the public site for both browser checks
         run: uv run --locked python scripts/build_site.py _site
+      - name: Validate search notifications without submitting
+        run: uv run --locked python scripts/indexnow_notify.py --site _site
+      - name: Check all internal and discovery links
+        run: uv run --locked python scripts/check_site_links.py --site _site
       - name: Check the downloadable first task
         run: uv run --locked python scripts/first_task_check.py --site _site
       - name: The share links viewer (site/), as Pages would serve it

@@ -18,6 +18,11 @@ on:
       - "src/chiefofstaff/sharing.py"
       - "scripts/build_site.py"
       - "scripts/marketing_site.py"
+      - "scripts/growth_copy.py"
+      - "scripts/indexnow_notify.py"
+      - "scripts/check_site_links.py"
+      - "README.md"
+      - "README.zh-CN.md"
       - "scripts/marketing_check.py"
       - "scripts/first_task_check.py"
       - "docs/first-task/**"
@@ -61,6 +66,10 @@ jobs:
       - run: uv run --with playwright python -m playwright install --with-deps chromium
       - name: Build the site
         run: uv run --locked python scripts/build_site.py _site
+      - name: Validate search notifications without submitting
+        run: uv run --locked python scripts/indexnow_notify.py --site _site
+      - name: Check all internal and discovery links
+        run: uv run --locked python scripts/check_site_links.py --site _site
       - name: Check the viewer as built
         run: uv run --locked --extra dev --with playwright python scripts/viewer_check.py --site _site
       - name: Check the downloadable first task
@@ -91,6 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -99,3 +109,9 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Notify search engines after deployment
+        continue-on-error: true
+        run: python3 scripts/indexnow_notify.py --submit

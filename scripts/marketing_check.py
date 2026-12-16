@@ -118,6 +118,22 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                 assert page.locator("html").get_attribute("lang") == item.lang
                 canonical = page.locator('link[rel="canonical"]').get_attribute("href")
                 assert canonical == marketing_site.BASE_URL + item.path
+                pair = next(
+                    (pair for pair in marketing_site.LANGUAGE_PAIRS if item.path in pair), None
+                )
+                if pair:
+                    for lang, path in zip(("en", "zh-CN"), pair, strict=True):
+                        assert (
+                            page.locator(f'link[hreflang="{lang}"]').get_attribute("href")
+                            == marketing_site.BASE_URL + path
+                        )
+                    other = pair[0] if item.lang == "zh-CN" else pair[1]
+                    language = "en" if item.lang == "zh-CN" else "zh-CN"
+                    prefix_path = "../" * item.path.count("/") or "./"
+                    assert (
+                        page.locator(f'nav a[lang="{language}"]').get_attribute("href")
+                        == prefix_path + other
+                    )
                 assert page.locator('meta[name="description"]').get_attribute("content")
                 schema = json.loads(page.locator('script[type="application/ld+json"]').inner_text())
                 assert schema["name"] == "Chief of Staff" and schema["softwareVersion"]
@@ -135,7 +151,17 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                     page.locator("summary").first.click()
                     assert page.locator("details").first.get_attribute("open") is not None
                 if (
-                    item.path in {"", "zh/", "install/", "guides/multiple-coding-agents/"}
+                    item.path
+                    in {
+                        "",
+                        "zh/",
+                        "install/",
+                        "guides/multiple-coding-agents/",
+                        "zh/install/",
+                        "first-task/",
+                        "zh/first-task/",
+                        "guides/shared-decisions/",
+                    }
                     and width != 320
                 ):
                     # Load lazy images before capturing a full page.

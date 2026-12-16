@@ -1,0 +1,22 @@
+{
+  "checked_at_utc": "2026-12-16T07:33:39Z",
+  "source_commit": "9494616a",
+  "chief_version": "0.1.73",
+  "scenario": "Shopping-cart exercise through a real Chief Router and worker",
+  "backend": "Real GitHub Copilot model calls",
+  "configured_model": "claude-sonnet-5.5",
+  "baseline_exit_code": 1,
+  "baseline": "3 tests, 1 failure",
+  "fixed_exit_code": 0,
+  "fixed": "3 tests passed",
+  "tests_unchanged": true,
+  "original_repository_unchanged": true,
+  "fix_committed_in_separate_worktree": true,
+  "result_reached_app_state": true,
+  "fix": "Return 0 when len(items) == 0 before calculating shipping",
+  "limitations": [
+    "Controlled training exercise, not a production customer task",
+    "One Copilot worker; not a cross-agent benchmark",
+    "An independent verifier reran the tests and compared files; not all in-app criteria are claimed automatically verified"
+  ]
+}

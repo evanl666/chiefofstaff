@@ -10,6 +10,8 @@ Chief 首次真实任务体验包
 5. 在 Chief 里把代码目录选为 chief-first-task 的上一级目录，粘贴 PROMPT.txt。
 6. 查看结果中的命令、退出码、测试、diff、commit，再决定是否接受。
 
-这个包里的测试已用一个已知最小修复核实，但还没有宣称通过某次真实 Chief/model 运行。
+这个包已通过已知修复检查，也在 Chief 0.1.73 上经过真实 Router 和 Copilot worker 的受控试用。
+脱敏摘要：https://chiefofstaff-agent.com/downloads/first-task-run.json
+一次成功不保证你的 agent 每次都会成功，仍请检查这次任务的实际结果。
 真正让 agent 做这件事，会使用你自己的 agent 计划额度，不是免费脚本演示。
 体验后可以自愿反馈：安装卡在哪里、是否拿到可用结果、一周后会不会再用。
