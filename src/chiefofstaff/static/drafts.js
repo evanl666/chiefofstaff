@@ -908,7 +908,7 @@ function commandCard(draft) {
     `Allow once? · ${target.title || "a worker"}`,
     el("div", { class: "note strong", text: target.what || draft.note || "" }),
     parts.length ? el("div", { class: "needs-ok" }, el("div", { class: "note", text: parts.length > 1 ? "These parts of it need your OK:" : "This part of it needs your OK:" }), ...parts.map((part) => el("pre", { class: "command", text: visibleCommand(part) }))) : null,
-    saysWords(target.says),
+    saysWords(target.says, target.says_note),
     wholeCommand(draft, visibleCommand(target.shown || target.command || draft.text), parts.length > 0),
     target.cwd ? el("div", { class: "note", text: `In ${target.cwd}`, title: target.cwd }) : null,
     el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting, unless a question card of that worker's waits too: then your yes answers that question first." }),
@@ -928,7 +928,7 @@ function commandCard(draft) {
 // The words a comment, review or approval of the command posts as the owner, each as posted (the
 // server's `says`: written out in the command, RC6-1), marked where they start and end, so that
 // nothing before or after them reads as theirs (QA's RC6-O2).
-function saysWords(says) {
+function saysWords(says, note) {
   const words = (says || []).filter((said) => typeof said === "string");
   if (!words.length) return null;
   return el(
@@ -944,6 +944,8 @@ function saysWords(says) {
         el("div", { class: "mark", text: "End of the words ↑" }),
       ),
     ),
+    // (What gh fills in as it runs, shown as written: what it puts there, 0.1.75 RC1-5.)
+    typeof note === "string" && note ? el("div", { class: "note says-note", text: note }) : null,
   );
 }
 // The whole command a card waits on: never cut. Below the parts that need the OK, folded when

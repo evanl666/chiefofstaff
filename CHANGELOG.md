@@ -47,6 +47,11 @@
   your token with no card, and `BASH_ALIASES[d]='gh repo'` followed by `d delete …` deleted a
   repository, where the same made with `alias` is refused. Now the floor reads it as it reads
   `alias`, in every tier.
+- **A comment's card says what gh fills in its words.** gh puts the repository's owner and name
+  and the branch in place of `{owner}`, `{repo}` and `{branch}` (and `:owner`, `:repo`,
+  `:branch`) in a `gh api` `-F` value as it runs, so `-F body='Fixed on {branch}'` posted the
+  branch's name while its card showed the braces. The card still marks the words as they're
+  written, and now says beside them what gh fills in. A `-f` value is posted as written.
 - **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
   and on its line on Home, as soon as its task was at work again (you had followed it up), until
   the task finished again; and *Share…* on an earlier report then shared the task's newer result

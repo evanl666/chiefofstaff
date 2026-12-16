@@ -2147,7 +2147,8 @@ half an hour. This tier is:
   carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
   its text on the card. The card shows that part and marks the words it posts where they start and
-  end, so they must be written out in a gh command of its own: `--body '…'`, `-b`, `-f body='…'`,
+  end (what gh fills in as it runs in a `gh api` `-F` value, `{owner}`, `{repo}` and `{branch}`,
+  shown as written, with a note saying so), so they must be written out in a gh command of its own: `--body '…'`, `-b`, `-f body='…'`,
   `-F body=…`, a close's `--comment`, with no `$`, backquote, substitution, pattern (`*`, `?`, `[`,
   braces) or leading `~` (zsh's `=` too) in them; or, for words with those, exactly
   `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes, parentheses and

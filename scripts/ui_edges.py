@@ -23454,6 +23454,13 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await expect(node.locator(".says pre.said")).to_have_text("Costs $5 now:\n  see `make`.")
     await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
     await settle(runtime)
+    # (0.1.75, RC1-5: what gh fills in a -F value as it runs, shown as written, and said so.)
+    said = await raised("gh api repos/acme/api/issues/3/comments -F body='Fixed on {branch}.'")
+    node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
+    await expect(node.locator(".says pre.said")).to_have_text("Fixed on {branch}.")
+    await expect(node.locator(".says .says-note")).to_contain_text("gh fills in {owner}, {repo}")
+    await runtime.drafts.resolve(said["id"], DraftDecision(action="reject"))
+    await settle(runtime)
 
     for line in ("echo '" + "a" * 199_950 + "'; gh repo delete acme/big --yes",
                  "echo '" + "\u200b" * 199_950 + "'; gh repo delete acme/big --yes"):  # fmt: skip
@@ -23477,7 +23484,7 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await runtime.workers.close(worker)
     log(
         "a long command's card: what needs the OK first, then all of it, folded; 200k in time; "
-        "a comment's card shows what it will say"
+        "a comment's card shows what it will say, and what gh fills in"
     )
 
 

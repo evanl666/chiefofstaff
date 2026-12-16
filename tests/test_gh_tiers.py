@@ -1263,6 +1263,35 @@ async def test_a_comments_card_shows_what_it_will_say(tmp_path):
     assert "Merged, thanks!" in card["target"]["shown"], card["target"]["shown"]
 
 
+async def test_a_comments_card_says_what_gh_fills_in_its_words(tmp_path):
+    """0.1.75 (QA's RC1-5 of 0.1.74): gh fills in `{owner}`, `{repo}` and `{branch}` (`:owner`,
+    `:repo`, `:branch` too) in a `gh api` -F value as it runs, not in a -f one: the card marks such
+    words as written, and says what gh puts in their place."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    issue = "gh api repos/acme/api/issues/3/comments"
+    graphql = (
+        'gh api graphql -F query=\'mutation { addComment(input: {subjectId: "I_1", body: '
+        '"Done on {branch}"}) { clientMutationId } }\''
+    )
+    for command, says, noted in (
+        (
+            f"{issue} -F body='Fixed on {{branch}}, see :repo.'",
+            "Fixed on {branch}, see :repo.",
+            True,
+        ),
+        (f"{issue} --field body='Thanks, {{owner}}'", "Thanks, {owner}", True),
+        (graphql, "Done on {branch}", True),
+        (f"{issue} -f body='Fixed on {{branch}}'", "Fixed on {branch}", False),
+        (f"{issue} -F body='Use {{name}}, :repository'", "Use {name}, :repository", False),
+    ):
+        assert await asked(runtime, worker, command), command
+        [card] = [card for card in cards(harness, worker) if card["target"]["command"] == command]
+        assert card["target"].get("says") == [says], (command, card["target"])
+        note = card["target"].get("says_note", "")
+        assert ("{branch}" in note and "as it runs" in note) is noted, (command, note)
+
+
 async def test_the_router_may_have_a_worker_merge_any_pr(tmp_path):
     """Dec 15: the Router may tell a worker to merge any PR (its spawn_worker and
     message_session took `gh pr merge` for a request workers never do for the owner), and a

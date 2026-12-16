@@ -26,7 +26,7 @@ import unicodedata
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
-from .policy import FLOOR_WAIT, Gated
+from .policy import FLOOR_WAIT, SAYS_FILLED, Gated
 from .roles import WORKER
 from .store import now
 
@@ -289,6 +289,8 @@ class Approvals:
         # an escape: the card marks where they start and end (Gated.says, RC6-1).
         if says := [visible(words) for words in refusal.says]:
             target["says"] = says
+            if refusal.fills:  # (What gh fills in as it runs, shown as written: RC1-5.)
+                target["says_note"] = SAYS_FILLED
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
         said = "\n".join(parts) if parts else target["shown"]
         said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"

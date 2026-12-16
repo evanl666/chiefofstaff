@@ -5933,6 +5933,7 @@ class Gated(str):
     wanted: frozenset[str] = frozenset()
     parts: tuple[str, ...] = ()
     says: tuple[str, ...] = ()
+    fills: bool = False  # Those words hold what gh fills in as it runs (posted_fills, RC1-5).
 
 
 # The owner allowed this very command once (Events.on_permission): the floor's checks that wait
@@ -9403,6 +9404,7 @@ def floor_denial(
                     command, row["cwd"] or "", frozenset(own), request, folders
                 )
                 reason.says = posted_words(command)
+                reason.fills = posted_fills(command)
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
     finally:
@@ -9443,6 +9445,12 @@ def api_said(words: list[str]) -> list[str]:
     """The words a `gh api` write posts (posted_words): its `body` fields', and the `body`
     arguments of a GraphQL document its `query` holds."""
     _, endpoint, fields, _, _, _ = gh_api_options(words)
+    return fields_said(fields, endpoint)
+
+
+def fields_said(fields: list[str], endpoint: str) -> list[str]:
+    """The words `gh api`'s fields post (api_said): `body`'s, a GraphQL `query`'s `body`
+    arguments."""
     found: list[str] = []
     for given in fields:
         key, _, value = given.partition("=")
@@ -9456,6 +9464,40 @@ def api_said(words: list[str]) -> list[str]:
                     if kind in {"string", "block"}:
                         found.append(gql_string_value(kind, text))
     return found
+
+
+# What gh fills in as it runs in a `gh api` -F value (gh's fillPlaceholders; 0.1.75, QA's RC1-5 of
+# 0.1.74: `-F body='{branch}'` posted the branch's name), not in a -f one: the owner and name of
+# the repository it works on there, and the branch. The card marks such words as written and
+# says so (SAYS_FILLED).
+GH_PLACEHOLDERS = re.compile(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)(?![A-Za-z0-9_])")
+SAYS_FILLED = (
+    "gh fills in {owner}, {repo} and {branch} (and :owner, :repo, :branch) in these words as it "
+    "runs: the owner and name of the repository it works on there, and the branch."
+)
+
+
+def posted_fills(command: str) -> bool:
+    """Whether the words a line's `gh api` writes post (posted_words) hold what gh fills in as it
+    runs: a placeholder in a -F value's words (GH_PLACEHOLDERS)."""
+    if "-F" not in command and "--field" not in command:
+        return False
+    parsed = shell_commands(command)
+    if parsed is None:
+        return False
+    commands, inside = parsed
+    said = said_commands(command) if inside else None
+    for index, (_, words) in enumerate(commands):
+        rest, _ = unwrapped(list(said[index]) if said else words)
+        if not rest or program_of(rest[0]) != "gh":
+            continue
+        path, after = gh_path(rest[1:])
+        if path[:1] == ["api"]:
+            given = [*leading_options(rest[1 : len(rest) - len(after)]), *after]
+            _, endpoint, _, typed, _, _ = gh_api_options(given)
+            if any(GH_PLACEHOLDERS.search(said) for said in fields_said(typed, endpoint)):
+                return True
+    return False
 
 
 GQL_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r",
@@ -9734,7 +9776,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
             tail += f" {FLOOR_REPLY}"
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
-        said.says = reason.says
+        said.says, said.fills = reason.says, reason.fills
         return said
     if reason in NEVER_REASONS:
         return f"Denied: {reason}. {FLOOR_NEVER}"
