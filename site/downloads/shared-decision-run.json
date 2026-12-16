@@ -1,0 +1,25 @@
+{
+  "scenario": "Two workers share one invoice rounding decision",
+  "checked_at_utc": "2026-12-16T07:26:26Z",
+  "source_commit": "9494616a",
+  "chief_version": "0.1.73",
+  "runner": "scripts/live_decisions.py D9 (includes D7)",
+  "command": "uv run --locked --extra dev --with playwright python scripts/live_decisions.py D9",
+  "backend": "Real GitHub Copilot model calls for Router and both workers",
+  "configured_model": "claude-sonnet-5.5",
+  "controlled_input": "Two workers ask whether invoice totals round to cents or whole units; the test driver answers Cents",
+  "checks": [
+    {"name": "One pending decision card with both askers", "result": "passed", "observed": "1 card, 2 askers"},
+    {"name": "Both workers use the answer", "result": "passed", "observed": "Both rounding.txt files contain Cents"},
+    {"name": "One decision linked to both tasks, no pending duplicate", "result": "passed", "observed": "1 active decision, 2 linked tasks, 0 pending cards"}
+  ],
+  "process_exit_code": 0,
+  "cleanup_note": "Cleanup reported one temporary session already absent, then deleted three test sessions; scenario assertions passed.",
+  "limitations": [
+    "Controlled scenario, not a customer result or production benchmark",
+    "Both workers used Copilot; this run does not test a mixed-agent team",
+    "Does not establish that every paraphrase or distinct question is classified correctly",
+    "Page illustrations are separately labeled scripted demo images",
+    "This sanitized record is a maintainer summary, not the complete private runtime log"
+  ]
+}

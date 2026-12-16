@@ -81,7 +81,9 @@ def check(site: pathlib.Path) -> None:
         assert not run(source, ["git", "status", "--porcelain"]).stdout.strip()
     print("PASS: 7 archive files; 3 tests, 1 deliberate failure -> all pass; tests unchanged")
     print("PASS: known fix committed in a separate worktree; original checkout untouched")
-    print("Real Chief/model trial is still required; this is exercise validation only")
+    print(
+        "This uses a known fix, not a model; separate live-trial evidence is published on the site"
+    )
 
 
 if __name__ == "__main__":

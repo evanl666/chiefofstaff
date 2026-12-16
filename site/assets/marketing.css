@@ -506,9 +506,13 @@ th {
     flex-wrap: wrap;
   }
   .site-header nav {
-    gap: 18px;
+    gap: 12px;
     width: 100%;
-    justify-content: space-between;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .site-header nav a {
+    white-space: nowrap;
   }
   .hero {
     padding: 52px 22px 36px;
@@ -579,6 +583,23 @@ th {
   border-top: 1px solid var(--line);
   margin: 0 36px;
   padding: 60px 0;
+}
+.proof-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px 32px;
+  padding: 20px 24px;
+  margin: 28px 0 36px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--wash);
+  color: var(--soft);
+  font-size: 15px;
+}
+.proof-strip strong {
+  color: var(--green);
+  font-size: 24px;
+  margin-right: 5px;
 }
 .story-intro {
   color: var(--soft);

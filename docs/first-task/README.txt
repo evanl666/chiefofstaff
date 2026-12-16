@@ -38,8 +38,10 @@ Unlike Chief's scripted demo, asking an agent to do this uses your real agent pl
    the diff and make sure the acceptance tests were not changed. Accept or request changes.
    Do not accept a confident sentence alone. Passing tests are evidence, not a proof of no bugs.
 
-The archive's own checks have been verified with a known minimal fix. This does not claim
-that any particular agent run will succeed; the real Chief/agent run happens when you try it.
+The archive's checks have been verified with a known minimal fix and a controlled real
+Chief 0.1.73 Router/Copilot worker trial. Sanitized record:
+https://chiefofstaff-agent.com/downloads/first-task-run.json
+One successful trial does not guarantee your own run; inspect your actual result.
 
 Feedback to share, if you want: where setup got stuck, whether you got a usable first result,
 and whether you would use it on a real task next week. Do not post secrets or private code.

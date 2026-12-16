@@ -18,6 +18,8 @@ import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 
+import growth_copy
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASE_URL = "https://chiefofstaff-agent.com/"
 REPO_URL = "https://github.com/evanl666/chiefofstaff"
@@ -88,7 +90,7 @@ HOME = """
     the results they need. Each gets its own git worktree.</p><a href="@/guides/multiple-coding-agents/">Meet the team →</a></article>
     <article><span class="feature-number">02 / YOUR JUDGEMENT</span><h3>One decision. Everyone gets it.</h3>
     <p>Workers on the same request share a card for the same choice. Your answer reaches them all.
-    Change your mind and the work that relied on it adjusts.</p></article>
+    Change your mind and the work that relied on it adjusts.</p><a href="@/guides/shared-decisions/">Two workers. One answer. →</a></article>
     <article><span class="feature-number">03 / RECEIPTS</span><h3>“Tests pass.” Show me.</h3>
     <p>See the commands, exit codes, commits and diff behind a result. Acceptance criteria show
     what was verified, what was only claimed and what failed.</p><a href="@/guides/verified-agent-results/">See the receipts →</a></article>
@@ -97,7 +99,7 @@ HOME = """
     habits. A check learned from a mistake has to fail on the mistake and pass on the fix.</p></article>
     <article><span class="feature-number">05 / FOLLOWS THROUGH</span><h3>CI went red? Same worker.</h3>
     <p>PR reviews and failing checks go back to the worker with the context. Check-backs follow
-    long runs, and the Watchdog nudges work that gets stuck.</p></article>
+    long runs, and the Watchdog nudges work that gets stuck.</p><a href="@/guides/pr-follow-up/">Follow a PR through CI →</a></article>
     <article><span class="feature-number">06 / WHERE YOU ARE</span><h3>A 🤖 is a handoff.</h3>
     <p>React to a Slack message to delegate it. Answer decisions and get the outcome there.
     Hand off work from any app with a hotkey. Replies to others wait for your OK.</p><a href="@/guides/slack/">From Slack to done →</a></article>
@@ -181,11 +183,12 @@ alt="Chief 的真实界面：Copilot、Codex、Claude 分工，右侧展示决�
 INSTALL = """
 <p class="eyebrow">GET STARTED</p><h1>From a command to your first team.</h1>
 <p class="lead">Try Chief of Staff with scripted agents, then bring the coding agent you already use.</p>
-<h2>1. Try the demo</h2><p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv installed</a>, run:</p>
+<div class="actions"><a class="button" href="#demo">See the scripted demo</a><a href="#real-work">Use my agent →</a></div>
+<h2 id="demo">1. Try the demo</h2><p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv installed</a>, run:</p>
 <pre><code>uvx chiefofstaff@latest --demo</code></pre>
 <p>Your browser opens the real app with scripted sessions. No agent sign-in is needed. You can answer
 a decision, inspect a result and see the team. This is a demo, not real model work.</p>
-<h2>2. Install for real work</h2><p>You need <strong>macOS or Linux, Python 3.11+, git, uv or pipx,
+<h2 id="real-work">2. Install for real work</h2><p>You need <strong>macOS or Linux, Python 3.11+, git, uv or pipx,
 and one supported coding agent</strong>. Windows is experimental and currently Copilot-only.</p>
 <pre><code>uv tool install chiefofstaff
 chiefofstaff</code></pre>
@@ -204,6 +207,7 @@ Keep that link to yourself. Choose the folder containing your repositories, then
 to research feature-flag services.</blockquote>
 <p>Use agent names only if you have those agents ready, or simply ask for the work and let Chief
 use the agent you have. Follow the team on Home; decisions, drafts and results appear in <em>Needs you</em>.</p>
+<p>For your first run, start with one small fix in a repository you know: <a href="@/first-task/">follow the first real task checklist</a>. It includes a bounded prompt and the checks to inspect before accepting.</p>
 <h3>Try a real agent without using a private project</h3>
 <p><a href="@/downloads/chief-first-task.zip" download>Download the tiny first-task exercise (ZIP)</a>:
 an empty shopping cart is charged shipping. Three standard-library tests, one deliberately red.</p>
@@ -234,6 +238,9 @@ GUIDES = """
 <a href="@/guides/multiple-coding-agents/"><span>02 / YOUR TEAM</span><h2>Run Copilot, Codex and Claude together</h2><p>Direct collaboration, shared decisions and follow-ups with context.</p></a>
 <a href="@/guides/verified-agent-results/"><span>03 / YOUR EVIDENCE</span><h2>Check what an agent actually did</h2><p>Commands, exit codes and acceptance criteria beside the report.</p></a>
 <a href="@/guides/slack/"><span>04 / ON THE GO</span><h2>Delegate from Slack with a 🤖</h2><p>Hand off work, answer decisions and get the result back.</p></a>
+<a href="@/guides/shared-decisions/"><span>05 / ONE ANSWER</span><h2>Stop repeating the same product decision</h2><p>A reproducible two-worker scenario, with source-linked evidence.</p></a>
+<a href="@/guides/pr-follow-up/"><span>06 / FOLLOW THROUGH</span><h2>Keep PR and CI follow-up with the same worker</h2><p>Setup, approval boundaries and what to verify.</p></a>
+<a href="@/first-task/"><span>07 / MAKE IT USEFUL</span><h2>Complete your first real task</h2><p>A small bug in your own project, with a result you can check.</p></a>
 </div><h2>Go deeper</h2><p>The source repository holds the full
 <a href="https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md">daily-use guide</a>,
 <a href="https://github.com/evanl666/chiefofstaff/blob/main/docs/reference.md">reference</a>,
@@ -330,6 +337,18 @@ Followed PRs keep their worker's context for CI failures and review comments.</p
 <p><a class="button" href="@/install/">Start with Chief →</a></p>
 """
 
+ZH_HOME = (
+    ZH_HOME.replace("@/install/", "@/zh/install/")
+    .replace(
+        "无需 Chief 账号，不用部署服务器。安装指南目前为英文。",
+        "无需 Chief 账号，不用部署服务器。中文安装和首次任务指南已备好。",
+    )
+    .replace(
+        "依赖旧决定的工作会收到更新并调整。</p></article>",
+        '依赖旧决定的工作会收到更新并调整。</p><a href="@/zh/guides/shared-decisions/">看看一次拍板怎么传达 →</a></article>',
+    )
+)
+
 PAGES = (
     Page(
         "",
@@ -383,6 +402,16 @@ PAGES = (
     ),
 )
 
+PAGES += tuple(Page(*page) for page in growth_copy.PAGES)
+# Each translated page links back to its actual counterpart, rather than to Home.
+LANGUAGE_PAIRS = (
+    ("", "zh/"),
+    ("install/", "zh/install/"),
+    ("first-task/", "zh/first-task/"),
+    ("guides/shared-decisions/", "zh/guides/shared-decisions/"),
+    ("guides/pr-follow-up/", "zh/guides/pr-follow-up/"),
+)
+
 
 def render(page: Page, version: str) -> str:
     """Render reviewed HTML with escaped metadata and links relative to the page depth."""
@@ -412,17 +441,21 @@ def render(page: Page, version: str) -> str:
         f"script-src 'sha256-{schema_hash}'; base-uri 'none'; form-action 'none'"
     )
     alternates = ""
-    if page.path in {"", "zh/"}:
+    pair = next((pair for pair in LANGUAGE_PAIRS if page.path in pair), None)
+    if pair:
         alternates = (
-            f'<link rel="alternate" hreflang="en" href="{BASE_URL}">\n'
-            f'<link rel="alternate" hreflang="zh-CN" href="{BASE_URL}zh/">\n'
-            f'<link rel="alternate" hreflang="x-default" href="{BASE_URL}">'
+            f'<link rel="alternate" hreflang="en" href="{BASE_URL}{pair[0]}">\n'
+            f'<link rel="alternate" hreflang="zh-CN" href="{BASE_URL}{pair[1]}">\n'
+            f'<link rel="alternate" hreflang="x-default" href="{BASE_URL}{pair[0]}">'
         )
     title = html.escape(page.title, quote=True)
     description = html.escape(page.description, quote=True)
     language_link = (
-        '<a lang="en" href="@/">English</a>' if chinese else '<a lang="zh-CN" href="@/zh/">中文</a>'
+        f'<a lang="en" href="@/{pair[0] if pair else ""}">English</a>'
+        if chinese
+        else f'<a lang="zh-CN" href="@/{pair[1] if pair else "zh/"}">中文</a>'
     )
+    install_path = "zh/install/" if chinese else "install/"
     nav = ("使用指南", "开始使用") if chinese else ("Guides", "Get started")
     body_class = "home" if page.path in {"", "zh/"} else "article"
     return f'''<!doctype html>
@@ -451,11 +484,11 @@ def render(page: Page, version: str) -> str:
 </head>
 <body>
 <a class="skip-link" href="#main">{"跳到正文" if chinese else "Skip to content"}</a>
-<header class="site-header"><a class="brand" href="@/"><img src="@/assets/favicon.svg" width="32" height="32" alt="">Chief of Staff</a>
-<nav aria-label="{"主导航" if chinese else "Main"}"><a href="@/guides/">{nav[0]}</a><a href="{REPO_URL}">GitHub</a>{language_link}<a class="nav-cta" href="@/install/">{nav[1]} ↗</a></nav></header>
+<header class="site-header"><a class="brand" href="@/{"zh/" if chinese else ""}"><img src="@/assets/favicon.svg" width="32" height="32" alt="">Chief of Staff</a>
+<nav aria-label="{"主导航" if chinese else "Main"}"><a href="@/guides/">{nav[0]}{"（英文）" if chinese else ""}</a><a href="{REPO_URL}">GitHub</a>{language_link}<a class="nav-cta" href="@/{install_path}">{nav[1]} ↗</a></nav></header>
 <main id="main" class="{body_class}">{page.body}</main>
 <footer><a class="brand" href="@/">Chief of Staff</a><p>{"为你工作的 agent 团队。" if chinese else "Your agents. Working as a team."}</p>
-<div><a href="@/install/">{"安装" if chinese else "Install"}</a><a href="@/guides/">{nav[0]}</a>
+<div><a href="@/{install_path}">{"安装" if chinese else "Install"}</a><a href="@/guides/">{nav[0]}{"（英文）" if chinese else ""}</a>
 <a href="{REPO_URL}">GitHub</a><a href="https://pypi.org/project/chiefofstaff/">PyPI</a>
 <a href="{REPO_URL}/blob/main/SECURITY.md">{"安全说明" if chinese else "Security"}</a></div>
 <p class="fine">MIT · {"早期版本 0.1 · 单个用户 · 无遥测" if chinese else "Early 0.1 · One owner · No telemetry"}</p>
