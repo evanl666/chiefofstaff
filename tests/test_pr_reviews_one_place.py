@@ -622,3 +622,26 @@ async def test_a_worker_on_another_pr_is_not_refused(tmp_path, words):
         why_new="the owner asked",
     )  # fmt: skip
     assert made.result_type == "success", made.text_result_for_llm
+
+
+@pytest.mark.parametrize("follow", [True, False])
+async def test_a_router_started_worker_s_review_replaces_the_closed_one_s_card(tmp_path, follow):
+    """QA L4: once the PR's worker was closed with its review waiting, a worker the Router started
+    on the PR (the owner asked again: allowed, nobody on it) drafted a second card for it, and
+    both could be sent. Only Pull requests' own next worker replaced it."""
+    harness, runtime = await world(tmp_path, **REQUESTED)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [first] = reviewers(harness)
+    older = await drafted(runtime, harness, first)
+    await runtime.workers.close(first, by="you")
+    made = await call_tool(
+        runtime, "spawn_worker", harness.router_id, title=f"Review {REPO}#{NUMBER} again",
+        instructions=f"Review {URL} again for the owner and draft one review.",
+        why_new="the owner asked", **({"follow": [TARGET]} if follow else {}),
+    )  # fmt: skip
+    assert made.result_type == "success", made.text_result_for_llm
+    second = json.loads(made.text_result_for_llm)["session_id"]
+    newer = await drafted(runtime, harness, second, body="It still never ends.")
+    assert [draft["id"] for draft in harness.store.drafts("pending")] == [newer["id"]]
+    assert harness.store.draft(older["id"])["outcome"] == "Replaced by a newer review of this PR."
