@@ -71,8 +71,8 @@ git](docs/reference.md#your-checkouts-and-git).
 **⋯**) is off by default, as your own agent sessions usually run; workers that read Slack keep it
 on unless you choose otherwise for one. If workers read content you don't trust (PR comments from
 strangers, say), turn it on. Off, it removes only those checks: the floor still holds, a checkout
-given to read stays read-only, and the Router never asks a worker to delete a repository or
-force-push.
+given to read stays read-only, and the Router never asks a worker to skip your card (a deletion
+or a force push it passes on waits for your OK there).
 
 **The sandbox.** With it on, the OS boundaries above hold, and a sandboxed worker's `git` and
 `gh` still reach GitHub as you, through the proxy. With it off (or unsupported, as on Windows),

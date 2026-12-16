@@ -337,16 +337,18 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # theirs to act on; the rule that ignores what they wrote is not for it.
     # 0.1.75: a review request is never the Router's to start (Pull requests', one worker per
     # PR).
+    # 0.1.75 (owner, Dec 14): a worker may delete or force-push when the owner asks, its card
+    # still deciding; the Router never tells it to skip that card.
     "router with Slack, created": (
-        35061,
-        "a836f029f4d7275ba4e5301d36cb1dfc882a713785af7f4fbb9711b7d6132303",
+        35126,
+        "4dcac80b0ca2143c9f6a0887653afae3eb5173894101bf1517704055663fd5da",
     ),
     "router with Slack, resumed": (
-        35025,
-        "a9da985150c0f2f1e1136c7012a8ff175245ba7a60ff2bc10901737c6b4c8838",
+        35090,
+        "d654afff450e16ef04d60403ee7b97e8578c8f989da3446addeb56626fdf03db",
     ),
-    "router, created": (35061, "3f69476bc1ad33b46c6d43addd2419cb18c47358c460e0876eaea2064798a2d6"),
-    "router, resumed": (35025, "e8c266807626b14ebfeddd0295c0a5f228e81b5abc1c10ac88e12f40af86f841"),
+    "router, created": (35126, "29e41827095631ea933d5bcd1cb49e7aa5dd291368092547801d25d29663d1b6"),
+    "router, resumed": (35090, "c1373e516ba3e03db5502cbf6bcc47a96114da1758b4b570efa27a0608365f77"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (

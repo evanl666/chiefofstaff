@@ -54,10 +54,11 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # waits on its card; only a bare yes in its chat allows a command of its waiting, never an
 # answer to its question; later work of a team's request joins that team, part_of; 0.1.74: a
 # request verified in the owner's Slack self-DM is theirs, never ignored as what they wrote;
-# 0.1.75: a review request is Pull requests' to start, never the Router's): while Send to Chief
-# is off it must not change by a byte. (Change it here only with a deliberate change to the
-# Router's prompt.)
-ROUTER_PROMPT = (32690, "9c8b830194541d92148edf97d596145a02841f9e21f7e543d7376d213a80f4fc")
+# 0.1.75: a review request is Pull requests' to start, never the Router's; a worker may delete
+# or force-push when the owner asks, never told to skip its card): while Send to Chief is off it
+# must not change by a byte. (Change it here only with a deliberate change to the Router's
+# prompt.)
+ROUTER_PROMPT = (32755, "41f97dfbcbcd891629ddb4d2a0438f3bc148b35cd47ce8431495e023cae78683")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]

@@ -2779,8 +2779,9 @@ the model.
   best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
-  you* step reaches no GitHub, and the Router never asks a worker to delete a repository or to
-  force-push. With the sandbox on, a worker's `git` and `gh` still reach GitHub as you, through
+  you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or
+  a force push it passes on waits for your OK there) nor writes it a command that prints your
+  credentials. With the sandbox on, a worker's `git` and `gh` still reach GitHub as you, through
   the sandbox's proxy.
 
 ### The sandbox, in detail

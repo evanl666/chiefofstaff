@@ -28,6 +28,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .roles import SLACK, WORKER
@@ -8874,6 +8875,11 @@ ENV_PRINTED = (
 GIT_TRACE_SHOWN = (
     "git's trace with what it hides shown (GIT_TRACE_REDACT off: its headers, a token)"
 )
+# What never runs, whoever asks (floor_said: no card or OK lifts it), and what the Router never
+# asks of a worker (never_reason).
+NEVER_REASONS = frozenset(
+    {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}
+)
 TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
 # (git's redaction on: one of these values; any other, an empty one or a variable's, may be off.)
@@ -9224,6 +9230,38 @@ def home_read(
     return line_commands(BRACED_HOME.sub("$HOME", command))
 
 
+def credentials_reason(
+    command: str, commands: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
+) -> str | None:
+    """The never tier's word on a line, its commands read (line_commands): what prints or hands
+    on the owner's credentials (credentials_read, credential_files, credential_paths), else
+    None."""
+    if reason := credentials_read(commands):
+        return reason
+    if credential_files(command):
+        return GIT_CREDENTIALS
+    return credential_paths(home_read(command, commands), command)
+
+
+def never_reason(command: str) -> str | None:
+    """The never tier's word on a command line alone (tools.risky: one the Router writes for a
+    worker): the floor's reading of it, when it is one of NEVER_REASONS; of a line that may push
+    or run git's aliases, only what it reads without asking git (credentials_reason). None for
+    one it can't read: the floor refuses that as it runs."""
+    if len(command) > MOST_LINE:
+        return None
+    request = SimpleNamespace(kind="shell", full_command_text=command)
+    unquoted = squashed(command)
+    try:
+        if re.search(r"\bgit\b", unquoted) and (may_push(command) or may_alias(unquoted)):
+            return credentials_reason(command, line_commands(command))
+        # (In no folder: gh's repository there is not asked of git, remotes_of.)
+        reason = floor_line(command, "", frozenset(), request)
+    except (TooComplexError, ValueError, IndexError):
+        return None
+    return reason if reason in NEVER_REASONS else None
+
+
 def floor_unread(
     command: str, cwd: str, own: frozenset[str], depth: int = 0, folders: Iterable[str] = ()
 ) -> str | None:
@@ -9236,11 +9274,7 @@ def floor_unread(
         return TOO_COMPLEX
     check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
     # (The owner's credentials first: never, whatever else the line can't be read for.)
-    if reason := credentials_read(commands):
-        return reason
-    if credential_files(command):
-        return GIT_CREDENTIALS
-    if reason := credential_paths(home_read(command, commands), command):
+    if reason := credentials_reason(command, commands):
         return reason
     if definitions_unread(commands):
         return DEFINED_UNREAD
@@ -9645,7 +9679,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         said.says = reason.says
         return said
-    if reason in {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}:
+    if reason in NEVER_REASONS:
         return f"Denied: {reason}. {FLOOR_NEVER}"
     if reason in WORDS_SAID:
         return f"Denied: {reason}. {WORDS_SAID[reason]}"

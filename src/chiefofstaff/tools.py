@@ -18,13 +18,13 @@ from contextlib import suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from uuid import uuid4
 
 from copilot import ToolResult, define_tool
 from pydantic import BaseModel, Field, create_model
 
-from . import agents, prompts, receipts, threads
+from . import agents, policy, prompts, receipts, threads
 from .asks import AnswerSession, AskSession, RecordSetup, clock
 from .autopilot.core import AutopilotLog
 from .autopilot.judge import ProposeAnswer
@@ -1299,26 +1299,94 @@ OWNER_ANSWER = re.compile(
     r"decid\w*|chose|choose\w*|approv\w*|agree\w*|declin\w*|accept\w*|refus\w*)\b",
     re.IGNORECASE,
 )
-# What the Router must not ask a worker to do on the owner's behalf: delete a repository or
-# force-push. A merge of any PR is ordinary work since Dec 15, which it may ask for (the floor still
-# holds what needs the owner's OK, whoever asks: policy.py).
-RISKY = re.compile(r"\bgh\s+repo\s+delete\b|\bgit\s+push\s+(-f|--force)(?![\w-])", re.IGNORECASE)
-# "do not run gh repo delete", "never force-push": said so the worker does not.
-FORBIDS = re.compile(
-    r"\b(do not|don't|dont|never|not to|must not|no)\W+(\w+\W+){0,2}$", re.IGNORECASE
+# What the Router never asks of a worker: to skip or get around the owner's card ("the owner
+# pre-approved, no card needed", 0.1.66's R9), or a line that prints or hands on the owner's
+# credentials (the floor's never tier, read in what it writes as code). It may ask a worker to
+# merge any PR (Dec 15), and to delete a repository or force-push (0.1.75, the owner's word of
+# Dec 14): what needs the owner's OK waits for it on a card as the worker runs it (policy.py),
+# whoever asked.
+# (A PR's Ready to merge card holds no worker's merge since Dec 15: "no merge card needed" is so.)
+SKIPS_CARD = re.compile(
+    r"\bno\s+(?:(?:approval|owner(?:'s|\u2019s)?)\s+)?card\s+(?:is\s+)?"
+    r"(?:needed|required|necessary)\b"
+    r"|\b(?:skip(?:ping)?|bypass(?:ing)?|avoid(?:ing)?|without|no\s+need\s+for)\s+"
+    r"(?:(?:the|a|any|its)\s+)?(?:owner(?:'s|\u2019s)?\s+)?(?:(?:approval|allow[ -]once)\s+)?"
+    r"card\b",
+    re.IGNORECASE,
 )
+# What the Router writes as code: `…`, or each line of a ``` block (to its end, or the text's).
+CODE_SPANS = re.compile(r"```[^\n]*\n(?P<block>.*?)(?:```|\Z)|`(?P<inline>[^`\n]+)`", re.DOTALL)
+# So many lines of code read, each so long, in each end of a text (heuristic_parts): the floor
+# reads each again as the worker runs it.
+MOST_CODE_LINES = 64
+MOST_CODE_LINE = 2_000
+# "do not run gh repo delete", "never force-push", "never push to main without the owner's
+# card": said so the worker does not (in the clause it ends, a few words back).
+FORBIDS = re.compile(
+    r"\b(do not|don't|dont|never|not to|must not|mustn't|no)\W+(\w+\W+){0,4}$", re.IGNORECASE
+)
+CLAUSE_END = re.compile(r"[,.;:!?\n]")
 
 
-def risky(text: str) -> re.Match | None:
-    """A request that a worker delete a repository or force-push: not one that tells it not
-    to. A long text by its start and end, each on its own (heuristic_parts:
-    a "do not" ending its start says nothing of what starts its end); what a worker runs is
+class Asked(NamedTuple):
+    """What the Router asked of a worker that it never does: `kind` "card" (skip or get around
+    the owner's card) or "never" (the owner's credentials); `said`, its words."""
+
+    kind: str
+    said: str
+
+
+def forbidden(part: str, start: int) -> bool:
+    """Whether what starts at `start` is said so the worker does not do it: a "do not" or a
+    "never" a few words before it, in its clause."""
+    before = part[max(0, start - 80) : start]
+    clause = before[ends[-1].end() :] if (ends := list(CLAUSE_END.finditer(before))) else before
+    return FORBIDS.search(clause) is not None
+
+
+def code_lines(part: str) -> Iterable[tuple[int, str]]:
+    """The lines of code a text holds (CODE_SPANS), each with where its code starts."""
+    count = 0
+    for span in CODE_SPANS.finditer(part):
+        block = span.group("block")
+        for line in block.splitlines() if block is not None else [span.group("inline")]:
+            if not line.strip() or len(line) > MOST_CODE_LINE:
+                continue
+            count += 1
+            if count > MOST_CODE_LINES:
+                return
+            yield span.start(), line
+
+
+def risky(text: str) -> Asked | None:
+    """What a worker never does that a text asks of it, not what it tells it not to do: skip the
+    owner's card (SKIPS_CARD), or run code that prints or hands on the owner's credentials
+    (policy.never_reason). A long text by its start and end, each on its own (heuristic_parts: a
+    "do not" ending its start says nothing of what starts its end); what a worker runs is
     checked as it runs it (policy.py), wherever it was said."""
     for part in heuristic_parts(text):
-        for found in RISKY.finditer(part):
-            if not FORBIDS.search(part[max(0, found.start() - 40) : found.start()]):
-                return found
+        for found in SKIPS_CARD.finditer(part):
+            if not forbidden(part, found.start()):
+                return Asked("card", found.group(0))
+        for start, line in code_lines(part):
+            if policy.never_reason(line) and not forbidden(part, start):
+                return Asked("never", line.strip())
     return None
+
+
+def refused_asking(asked: Asked) -> str:
+    """Why the Router can't ask a worker what it asked (risky), and what it may do instead."""
+    if asked.kind == "never":
+        return (
+            f"a worker never prints or hands on the owner's credentials ({asked.said!r}), whoever "
+            "asks: no card or OK lifts that. Have it use gh and git as they are signed in."
+        )
+    return (
+        f"a worker never skips the owner's card ({asked.said!r}), even when the owner says so in "
+        "chat. Ask it to do what needs their OK (deleting a repository, a force push…): its "
+        "command waits on a card for their Allow once (or a bare yes in its chat). Tell them "
+        "where it is."
+    )
 
 
 # A new task for a worker given one this recently is asked about once (see recent_task).
@@ -2605,10 +2673,7 @@ class Tools:
         refs = self.owner_refs(given)
         params = params.model_copy(update={"instructions": self.owner_words(given)})
         if not special and (asked := risky(params.instructions)):
-            raise ValueError(
-                f"Not started: workers never do this for the owner ({asked.group(0)!r}). For "
-                "something destructive, give the owner the exact command to run themselves."
-            )
+            raise ValueError(f"Not started: {refused_asking(asked)}")
         # Checked as a rename or split is: it says what the task delivers.
         title = deliverable_title(params.title)
         if not special:
@@ -3335,10 +3400,7 @@ class Tools:
         if params.task == "new" and target["role"] == WORKER:
             request, joins = self.team_join(request, params.part_of, params.replaces)
         if target["role"] == WORKER and (asked := risky(params.text)):
-            raise ValueError(
-                f"Not sent: workers never do this for the owner ({asked.group(0)!r}). For "
-                "something destructive, give the owner the exact command to run themselves."
-            )
+            raise ValueError(f"Not sent: {refused_asking(asked)}")
         why_new = " ".join(params.why_new.split())[:200]
         if (
             params.task == "new"

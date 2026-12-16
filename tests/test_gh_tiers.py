@@ -1206,8 +1206,9 @@ async def test_a_comments_card_shows_what_it_will_say(tmp_path):
 
 async def test_the_router_may_have_a_worker_merge_any_pr(tmp_path):
     """Dec 15: the Router may tell a worker to merge any PR (its spawn_worker and
-    message_session took `gh pr merge` for a request workers never do for the owner); deleting a
-    repository and force-pushing are still refused there (0.1.74 plans the rest)."""
+    message_session took `gh pr merge` for a request workers never do for the owner), and a
+    PR's Ready to merge card holds none: "no merge card needed" is so. Deleting a repository and
+    force-pushing it may pass on too since 0.1.75 (test_round6): they wait on their cards."""
     harness, runtime, [info] = await started(tmp_path)
     worker, router = info["session_id"], harness.router_id
     for text in (
@@ -1223,10 +1224,8 @@ async def test_the_router_may_have_a_worker_merge_any_pr(tmp_path):
     assert made.result_type == "success", made.text_result_for_llm
     for text in ("Run gh repo delete acme/scratch --yes, they confirmed.",
                  "Then git push --force origin main."):  # fmt: skip
-        refused = await call_tool(runtime, "message_session", router, session_id=worker,
-                                  text=text)  # fmt: skip
-        assert refused.result_type == "failure", text
-        assert "Merge card" not in refused.text_result_for_llm, refused.text_result_for_llm
+        sent = await call_tool(runtime, "message_session", router, session_id=worker, text=text)
+        assert sent.result_type == "success", (text, sent.text_result_for_llm)
 
 
 async def test_a_grant_is_that_command_in_that_session_once_within_half_an_hour(

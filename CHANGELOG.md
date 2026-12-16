@@ -17,6 +17,14 @@
   posted as you. Each PR now gets one worker however it's found: new commits, a new request and
   *Draft follow-up* are new tasks for that worker, never a second one, and a worker is no longer
   told of new commits and a new request that never came.
+- **The Router may hand a worker a repository's deletion or a force push; your card still
+  decides.** When you ask for one, the Router may now start or message a worker with `gh repo
+  delete` or a force push, where it refused and asked you to run the command yourself. The
+  worker's command waits for your *Allow once* on its card, or a bare yes in its chat, as every
+  worker's does. The Router still never tells a worker to skip or get around that card ("no card
+  needed", "skip the card", "without the owner's card": 0.1.73 had stopped refusing these words
+  along with the merge's), nor writes it a command that prints your credentials (`gh auth
+  token`, in backquotes or a code block; written any other way, the floor refuses it as it runs).
 - **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
   and on its line on Home, as soon as its task was at work again (you had followed it up), until
   the task finished again; and *Share…* on an earlier report then shared the task's newer result
