@@ -567,3 +567,58 @@ async def test_under_every_new_pr_a_review_only_a_request_started_waits_once_it_
     [card] = harness.store.drafts("pending")
     assert card["outcome"] == "Not posted for you: your review isn't requested on it anymore."
     assert not posted(harness)
+
+
+# The Router's spawn_worker on a PR under review, however it writes the PR (QA M4): before, the
+# check read only a github.com/…/pull/N link or a github: key, and under Automatic both reviews
+# posted as the owner.
+
+SPELLED = [
+    "Review acme/web#9 for the owner.",
+    "Review ACME/Web#9 for the owner.",
+    "Review PR 9 in acme/web for the owner.",
+    "Review PR #9 of acme/web for the owner.",
+    "Review pull request 9 in acme/web, for the owner.",
+    "Review #9 of acme/web for the owner.",
+    "Review https://www.github.com/acme/web/pull/9 for the owner.",
+    "Review https://github.com/acme/web/pulls/9 for the owner.",
+    "Review https://GitHub.com/Acme/Web/pull/9/files?w=1#diff-1 for the owner.",
+    "Review github:Acme/Web#9 for the owner.",
+]
+OTHER_PRS = [
+    "Review acme/web#90 for the owner.",
+    "Review acme/webapp#9 for the owner.",
+    "Review other/web#9 for the owner.",
+    "Review PR 9 in acme/web-docs for the owner.",
+    "Review https://github.com/acme/web/issues/9 for the owner.",
+]
+
+
+async def under_review(tmp_path):
+    chosen = {"pr_review_repos": [REPO], "pr_review_scope": "requested", "pr_reviews": "automatic"}
+    harness, runtime = await world(tmp_path, **chosen)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    return harness, runtime, worker
+
+
+@pytest.mark.parametrize("words", SPELLED)
+async def test_the_router_is_refused_a_second_worker_however_it_writes_the_pr(tmp_path, words):
+    harness, runtime, worker = await under_review(tmp_path)
+    made = await call_tool(
+        runtime, "spawn_worker", harness.router_id, title="Review the PR", instructions=words,
+        why_new="the owner asked",
+    )  # fmt: skip
+    said = made.text_result_for_llm
+    assert said.startswith("Error: Not started") and worker in said, said
+
+
+@pytest.mark.parametrize("words", OTHER_PRS)
+async def test_a_worker_on_another_pr_is_not_refused(tmp_path, words):
+    harness, runtime, _worker = await under_review(tmp_path)
+    made = await call_tool(
+        runtime, "spawn_worker", harness.router_id, title="Review the PR", instructions=words,
+        why_new="the owner asked",
+    )  # fmt: skip
+    assert made.result_type == "success", made.text_result_for_llm

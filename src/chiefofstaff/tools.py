@@ -1530,6 +1530,29 @@ def named_pulls(text: str) -> list[str]:
 
 
 GITHUB_KEY = re.compile(r"\bgithub:([\w.-]+/[\w.-]+)#(\d+)")
+# A PR however the Router may write it, for the one-worker check (one_worker_per_pr, held_by):
+# its link on github.com (www. too, /pull/ or /pulls/, any case, a path, query or fragment after
+# it), its key, owner/repo#N, "PR N in owner/repo", "#N of owner/repo".
+REPO_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+ANY_PR = re.compile(
+    rf"https?://(?:www\.)?github\.com/(?P<link>{REPO_NAME})/pulls?/(?P<linked>\d+)"
+    rf"|(?<![\w/.-])(?:github:)?(?P<key>{REPO_NAME})#(?P<keyed>\d+)"
+    rf"|\b(?:PR|pull\s+request)\s*#?(?P<said>\d+),?\s+(?:in|of|on)\s+(?P<sayer>{REPO_NAME})"
+    rf"|(?<![\w#])#(?P<hashed>\d+)\s+(?:in|of|on)\s+(?P<hasher>{REPO_NAME})",
+    re.IGNORECASE,
+)
+
+
+def any_pulls(text: str) -> list[str]:
+    """The PRs a text names however it spells them (ANY_PR), as thread keys."""
+    found = []
+    for match in ANY_PR.finditer(text or ""):
+        parts = match.groupdict()
+        repo = parts["link"] or parts["key"] or parts["sayer"] or parts["hasher"]
+        number = parts["linked"] or parts["keyed"] or parts["said"] or parts["hashed"]
+        found.append(f"github:{repo.lower().rstrip('.')}#{int(number)}")
+    return list(dict.fromkeys(found))
+
 
 # What makes a PR a task names the task's to act on (review it, fix it, merge it, its CI…), not
 # one it only mentions (notes that live in it, an example to follow).
@@ -1686,12 +1709,15 @@ def acting(clause: str) -> bool:
     return False
 
 
-def acted_pulls(text: str, title: str = "") -> list[str]:
+def acted_pulls(text: str, title: str = "", spelled: bool = False) -> list[str]:
     """The PRs a task's text names that the task is to act on (review, fix, merge, follow, its
     CI…), as thread keys; not one it only mentions for context (a link to write into a file, an
     example: "see #60"). What a quoted text says is its own sentence. Named in its title, a PR is
-    what the task is about. A long text is read by its start and end (heuristic_view)."""
-    found = named_pulls(title)
+    what the task is about. A long text is read by its start and end (heuristic_view).
+    `spelled`: PRs however they're written (ANY_PR, for the one-worker check), not only by their
+    link or key."""
+    named, mention = (any_pulls, ANY_PR) if spelled else (named_pulls, MENTION)
+    found = named(title)
     text = heuristic_view(text or "")
     spans = quoted_spans(text)
     quoted = [text[start + 1 : end - 1] for start, end in spans]
@@ -1707,7 +1733,7 @@ def acted_pulls(text: str, title: str = "") -> list[str]:
         if sentence.strip()
     ]
     for index, sentence in enumerate(sentences):
-        mentions = list(MENTION.finditer(sentence))
+        mentions = list(mention.finditer(sentence))
         if not mentions:
             continue
         after = sentences[index + 1] if index + 1 < len(sentences) else ""
@@ -1717,7 +1743,7 @@ def acted_pulls(text: str, title: str = "") -> list[str]:
             key
             for match in mentions
             if not only_mentioned(sentence, match.start())
-            for key in named_pulls(match.group(0))
+            for key in named(match.group(0))
         ]
     return list(dict.fromkeys(found))
 
@@ -2698,7 +2724,7 @@ class Tools:
             self.check_title_style(title, "Not started")
         follow = [threads.normalize(key) for key in params.follow]
         if not special and not fork and caller == self.runtime.router_id():
-            self.one_worker_per_pr(follow + acted_pulls(params.instructions, title))
+            self.one_worker_per_pr(follow + acted_pulls(params.instructions, title, spelled=True))
         after = [self.runtime.task_actions.task_for(reference) for reference in params.after]
         replaced = self.replaced_tasks(params.replaces)
         context_from = [
@@ -3442,7 +3468,7 @@ class Tools:
             # One PR, one worker (prwork.review_holder): more for the worker on another's PR it
             # reviews stays with it, never a second worker made from it.
             same_worker = bool(
-                self.held_by(acted_pulls(params.text, params.title)) & {target["id"]}
+                self.held_by(acted_pulls(params.text, params.title, spelled=True)) & {target["id"]}
             )
         # Wanted in parallel with the turn it is in (not for its own work after it).
         parallel = (
