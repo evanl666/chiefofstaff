@@ -8,7 +8,8 @@
   no `xoxp` token needed). Each message it hands over that starts with your prefix
   (`chiefofstaff:` by default, in any case; `chiefofstaff research X` and `@chiefofstaff` work
   too) starts as your request within one scan, as if you had asked on Home, the prefix taken
-  off, and Home shows its receipt, *From you (Slack self-DM, via your watch)*, with its link.
+  off, and Home shows its receipt: its words first, then *from your Slack self-DM*, a link to
+  its message.
   Before, such a watch's finds reached the Router as events it ignored as messages you wrote.
   Each request starts once, known by its message (its channel and ts, from the key or link the
   watch gives, in any form Slack writes one; a restart changes nothing). One with no message to

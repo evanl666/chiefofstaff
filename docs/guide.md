@@ -331,7 +331,7 @@ your name:
   looks, and a reply is drafted for your OK. Needs `gh`.
 - *Requests from me*: write `chiefofstaff: research X` in your own Slack self-DM (from your phone,
   say) and it starts as your request within one scan, as if you had asked on Home; Home shows its
-  receipt, *From you (Slack self-DM, via your watch)*. It reads Slack through whatever Slack tool
+  receipt (*“research X” · from your Slack self-DM*). It reads Slack through whatever Slack tool
   *Watch for you* has (say which in its *How*: "Glean search"), so it needs no Slack token. It
   trusts the watch: a message that fools it can start work as yours, and risky steps still ask
   you. A watch you wrote for this yourself offers to become it. More: [Reference → Requests from

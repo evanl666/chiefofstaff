@@ -1787,8 +1787,9 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   before the Router reads the request. A find without it goes on as any watch's find.
 - **What happens.** The Router gets each request as yours, as it gets Send to Chief's or a Slack
   message you delegated with your emoji, and starts its work without asking you first (it still
-  confirms anything risky). Home shows its receipt, *From you (Slack self-DM, via your watch):
-  …*, with the message's link, and its task has its usual *Stop*; nothing is posted in Slack. The
+  confirms anything risky). Home shows its receipt, its words first (*“research X” · from your
+  Slack self-DM*, the link to its message on those last words), and its task has its usual
+  *Stop*; nothing is posted in Slack. The
   work that follows asks for your OK wherever your work always does (an approval of a PR, a
   comment as you, a push to a default branch…).
 - **Once.** Each request starts once, even after a restart, known by its message: its channel
