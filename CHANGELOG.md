@@ -32,8 +32,9 @@
   ../prod/.git . && git push origin main` pushed to another repository's `main` with no card:
   the floor judged the push by the folder's own remote, as it was before the line ran. Now a
   push to a default branch, or a force push, waits for your *Allow once* in a line that replaces,
-  moves, copies or links a `.git`, or points git at another repository's (`--git-dir`,
-  `GIT_DIR`). A push of the worker's own branch runs as ever.
+  moves, copies or links a `.git`, copies, syncs or unpacks a whole folder a `.git` could come
+  with (`cp -a ../prod/. .`, `rsync -a`, `tar x`), or points git at another repository's
+  (`--git-dir`, `GIT_DIR`). A push of the worker's own branch runs as ever.
 - **A comment after a change of which program runs is refused, with how to write it.** In
   `PATH=$PWD/bin:$PATH; gh pr comment 7 --body "$(cat <<'EOF'` … the card showed the heredoc's
   words, but the shell ran `./bin/cat` and gh posted what it printed; `export PATH`, `hash -p` and

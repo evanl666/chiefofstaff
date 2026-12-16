@@ -2779,7 +2779,9 @@ the model.
   `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or `remote`
   run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by `env -S`, or in
   a function or an alias the line defines; or a line that replaces, moves, copies or links a
-  `.git` (`rm -rf .git && cp -r ../prod/.git .`) or points git at another repository's
+  `.git` (`rm -rf .git && cp -r ../prod/.git .`), copies, syncs or unpacks a directory tree a
+  `.git` could come with unnamed (`cp -r`/`-R`/`-a`, `rsync`, `ditto`, `cpio`, `pax`, `unzip`, a
+  `tar` that extracts; `cp a.txt b.txt` is no such copy), or points git at another repository's
   (`--git-dir`, `GIT_DIR`). A push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`

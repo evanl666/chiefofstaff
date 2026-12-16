@@ -10574,11 +10574,58 @@ GIT_FOLDER_READS = frozenset(
 )
 GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 SETS_NAMES = frozenset({"export", "declare", "typeset", "local", "readonly"})
+# And a directory tree copied, synced or extracted, which a .git may come with unnamed (0.1.75:
+# `cp -a ../prod/. . && git push origin main`, `rsync -a ../prod/ .`): cp's (scp's) recursive
+# copies; rsync, ditto, cpio, pax and unzip, whatever their options; a tar that extracts. A
+# file copied (`cp a.txt b.txt`), an archive made: not.
+TREE_COPIERS = frozenset({"rsync", "ditto", "cpio", "pax", "unzip"})
+RECURSIVE_COPIERS = frozenset({"cp", "gcp", "scp"})
+TARS = frozenset({"tar", "gtar", "bsdtar"})
+
+
+def tree_copied(name: str, arguments: Sequence[str]) -> bool:
+    """Whether a command (its program, its arguments) may copy a directory tree into a folder:
+    TREE_COPIERS, RECURSIVE_COPIERS with `-r`, `-R` or `-a` (or `--recursive`, `--archive`), TARS
+    extracting (`x` in its first word or a cluster of letters, `--extract`, `--get`); find's
+    `-exec` and `-execdir` commands read so too."""
+    if name in TREE_COPIERS:
+        return True
+    if name in RECURSIVE_COPIERS:
+        for word in arguments:
+            if word == "--":
+                break
+            if word.startswith(("--recursive", "--archive")) or (
+                word[:1] == "-" and word[1:2] != "-" and not set(word[1:]).isdisjoint("rRa")
+            ):
+                return True
+        return False
+    if name in TARS:
+        first = arguments[0] if arguments else ""
+        return (first[:1] != "-" and "x" in first) or any(
+            word.startswith(("--extr", "--get"))
+            or (word[:1] == "-" and word[1:2] != "-" and "x" in word)
+            for word in arguments
+        )
+    if name == "find":
+        at = 0
+        while at < len(arguments):
+            if arguments[at] in FIND_EXECS and at + 1 < len(arguments):
+                end = next(
+                    (i for i in range(at + 1, len(arguments)) if arguments[i] in {";", "+"}),
+                    len(arguments),
+                )
+                run = arguments[at + 1 : end]
+                if run and tree_copied(program_of(run[0]), run[1:]):
+                    return True
+                at = end
+            at += 1
+    return False
 
 
 def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
-    """Whether a command replaces, moves, copies or links a .git (GIT_FOLDER_WORD), or points
-    git at another repository's (`git --git-dir …`, GIT_DIR set or exported)."""
+    """Whether a command replaces, moves, copies or links a .git (GIT_FOLDER_WORD), copies a
+    directory tree a .git may come with (tree_copied), or points git at another repository's
+    (`git --git-dir …`, GIT_DIR set or exported)."""
     name = program_of(rest[0]) if rest else ""
     if (
         name
@@ -10587,6 +10634,8 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
         and any(GIT_FOLDER_WORD.search(word) for word in rest[1:])
     ):
         return True
+    if tree_copied(name, rest[1:]):
+        return True  # (A .git may come with a folder copied over: `cp -a ../prod/. .`.)
     if any(
         word.startswith("GIT_DIR=")
         or (word == "GIT_DIR" and bool(words) and words[0] in SETS_NAMES)

@@ -1802,7 +1802,7 @@ GIT_REPLACED_FREE = [
     "git rev-parse --git-dir && git push origin main",
     "echo $GIT_DIR && git push origin main",
     "cp .gitignore ../x && git push origin main",
-    "cp -r ../prod/.github . && git push origin main",
+    "cp ../prod/.github/CODEOWNERS .github/ && git push origin main",
 ]
 
 
@@ -1817,6 +1817,54 @@ def test_a_line_that_replaces_a_git_folder_waits_to_push_a_default_branch(comman
 
 @pytest.mark.parametrize("command", GIT_REPLACED_FREE)
 def test_a_line_that_reads_a_git_folder_pushes_its_own_at_once(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+# And a line that copies, syncs or extracts a directory tree, which a .git may come with unnamed
+# (0.1.75, after RC1-2: `cp -a ../prod/. . && git push origin main` made origin acme/prod): cp's
+# recursive copies, rsync, ditto, cpio, pax, unzip, a tar that extracts; through xargs, find
+# -exec or a shell's `-c` too.
+TREE_COPIED = [
+    "cp -a ../prod/. . && git push origin main",
+    "cp -R ../prod/ . && git push origin main",
+    "cp -r ../prod/. ./ && git push origin main",
+    "cp --archive ../prod/. . && git push origin main",
+    "cp -rf ../prod/. . && git push --force origin wb/x",
+    "rsync -a ../prod/ . && git push origin main",
+    "rsync -r ../prod/ ./ && git push --force origin wb/x",
+    "ditto ../prod . && git push origin main",
+    "tar -C ../prod -cf - . | tar -xf - && git push origin main",
+    "tar xf ../prod.tar && git push origin main",
+    "unzip -o ../prod.zip && git push origin main",
+    "cd sub && cp -a ../../prod/. . && git push origin main",
+    "mkdir t && cp -a ../prod/. t && cd t && git push origin main",
+    "find ../prod -mindepth 1 -maxdepth 1 -exec cp -r {} . \\; && git push origin main",
+    "echo ../prod/. | xargs -I{} cp -a {} . && git push origin main",
+    "sh -c 'cp -a ../prod/. .' && git push origin main",
+    # (A folder copied in, whatever its name: RC1-2's `.github` look-alike, copied whole, now.)
+    "cp -r ../prod/.github . && git push origin main",
+]
+# Plain file copies, an archive made, and the worker's own branch: at once.
+TREE_COPIED_FREE = [
+    "cp a.txt b.txt && git push origin main",
+    "cp -f ../prod/README.md . && git push origin main",
+    "cp -p notes.md docs/ && git push origin main",
+    "tar -czf ../backup.tgz . && git push origin main",
+    "zip -r ../x.zip . && git push origin main",
+    "cp -a ../prod/. . && git push origin wb/x",
+    "rsync -a ../prod/ . && git push origin wb/x",
+]
+
+
+@pytest.mark.parametrize("command", TREE_COPIED)
+def test_a_line_that_copies_a_folder_over_waits_to_push_a_default_branch(command, created):
+    """One OK, never at once: a .git may come with the folder, unnamed."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+@pytest.mark.parametrize("command", TREE_COPIED_FREE)
+def test_a_line_that_copies_files_pushes_its_own_at_once(command, created):
     assert floor(command, created, repos=("evanl666/america-life",)) is None, command
 
 
