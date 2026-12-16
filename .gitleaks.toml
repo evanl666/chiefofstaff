@@ -1,0 +1,18 @@
+# CI's secret scan (the "Secret scan" job): all of gitleaks' default rules, and one exception.
+[extend]
+useDefault = true
+
+# The site's IndexNow key is public by design: the site serves it as /<key>.txt. Only its own
+# line in scripts/indexnow_notify.py is let through, in whatever commit brings it (a squash merge
+# too). The same line in another file, any other line in that file, and anything another rule
+# finds there are still findings.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "The site's IndexNow key, public by design"
+condition = "AND"
+paths = ['''^scripts/indexnow_notify\.py$''']
+# (?m): the line gitleaks tests here starts at the newline before it.
+regexTarget = "line"
+regexes = ['''(?m)^KEY = "[0-9a-f]{32}"$''']

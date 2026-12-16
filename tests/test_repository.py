@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TOP = {
     ".github",
     ".gitignore",
+    ".gitleaks.toml",
     ".gitleaksignore",
     "CHANGELOG.md",
     "CODE_OF_CONDUCT.md",
