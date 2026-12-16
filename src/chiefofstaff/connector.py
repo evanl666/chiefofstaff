@@ -89,13 +89,6 @@ NEED_WORDS = {
     "Slack": "connect it in Connections → Slack",
     "gh": "trust Copilot's certificate from its row in Connections → Watches",
 }
-# Requests from me (selfdm.py): the messages Watch for you's Slack tools returned this scan, as
-# Chief of Staff saw them (kept: a report after a restart still finds them); at most this many of
-# its self-DMs' requests, and as many places of other messages.
-EVIDENCE_MOST = 400
-# What Watch for you wrote itself (a request it posted, say) is never the owner's: known this
-# long (days).
-WRITTEN_DAYS = 8
 REQUESTS = "Requests from me"
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
@@ -1046,10 +1039,6 @@ class Connector:
         self.own_dm_read: list[dict] = []
         self.reminded = float("-inf")  # When Unreviewed agent work last looked (monotonic).
         self.last_job = ""  # The last job a round gave it, "scan" or "report" (see tick).
-        # Requests from me's raw-evidence reading (saw_call, saw_result) is switched off: the
-        # owner trusts that watch (0.1.74), so nothing of Watch for you's tools is kept.
-        self.collecting: dict[str, str] = {}
-        self.reads_with: set[str] = set()
 
     def clock(self) -> datetime:
         """The owner's wall-clock time now (a test sets its own)."""
@@ -2040,74 +2029,6 @@ class Connector:
                 }
         return found
 
-    def watching(self, row: dict) -> bool:
-        return bool(self.collecting) and self.runtime.special(row) == SPECIAL
-
-    def saw_call(self, row: dict, arguments: Any, server: str = "", tool: str = ""):
-        """One of Watch for you's MCP calls, as it starts: a request its arguments would write
-        (a message it posts) is its own, never the owner's, whatever it reads back; and which
-        tool it is (a How that names none of this scan's tools is said on its watch)."""
-        if not self.watching(row):
-            return
-        seen = json.loads(self.store.get("watch_tools_seen") or "[]")
-        if [server, tool] not in seen and len(seen) < 100:
-            self.store.set("watch_tools_seen", json.dumps([*seen, [server, tool]]))
-        found = {
-            selfdm.same_words(request)
-            for prefix in set(self.collecting.values())
-            for request in selfdm.written_requests(arguments, prefix)
-        }
-        if not found:
-            return
-        horizon = time.time() - WRITTEN_DAYS * 86400
-        written = {
-            digest: at
-            for digest, at in json.loads(self.store.get("selfdm_written") or "{}").items()
-            if at > horizon
-        }
-        self.store.set("selfdm_written", json.dumps(written | dict.fromkeys(found, time.time())))
-
-    def saw_result(self, row: dict, result: Any, server: str = "", tool: str = ""):
-        """What one of Watch for you's MCP tools returned, as its backend streamed it: the Slack
-        messages in it, kept as this scan's evidence (never from a tool that returns what it
-        chose: a page it fetched, a file). Of a self-DM's message that starts with its prefix,
-        all of it; of any other, where it is (and words that name a prefix, to know a request
-        reported from elsewhere)."""
-        if not self.watching(row) or not selfdm.reads_messages(server, tool):
-            return
-        if not selfdm.named(self.reads_with, server, tool):
-            return  # Not a tool the watch's How names.
-        if selfdm.identity_tool(server, tool) and (me := selfdm.identity_in(result)):
-            self.store.set("selfdm_identity", json.dumps(me))  # Who the tool is signed in as.
-        found = selfdm.messages_in(result)
-        if not found:
-            return
-        words = {prefix_word(prefix).casefold() for prefix in self.collecting.values()}
-        kept = json.loads(self.store.get("watch_evidence") or "[]")
-        for message in found:
-            entry: dict[str, Any] = {"channel": message.channel, "ts": message.ts}
-            prefix = self.collecting.get(message.channel)
-            if prefix is None and message.dm:
-                prefix = self.collecting.get("")  # A self-DM to be learned: any DM's.
-            if prefix is not None and selfdm.request_of(message.text, prefix) is not None:
-                entry |= {
-                    "text": message.text,
-                    "user": message.user,
-                    "bot": message.bot,
-                    "author": message.author,
-                    "dm": message.dm,
-                    "cut": message.cut,
-                    "email": message.email,
-                    "me": message.me,
-                }
-            elif any(word in message.text.casefold() for word in words):
-                entry["words"] = " ".join(message.text.split()).casefold()[:4000]
-            kept.append(entry)
-        # Its requests first: a long read of other conversations never pushes one out.
-        requests = [entry for entry in kept if "text" in entry][-EVIDENCE_MOST:]
-        places = [entry for entry in kept if "text" not in entry][-EVIDENCE_MOST:]
-        self.store.set("watch_evidence", json.dumps(requests + places))
-
     async def take_request(self, item: FoundItem, watch: Watch) -> str:
         """A finding of a Requests from me watch. The owner trusts it: one whose words start
         with the prefix is their own request, delegated to the Router as theirs (nothing more is
@@ -2146,9 +2067,9 @@ class Connector:
         return "started" if taken.get("taken") else "seen"
 
     def handled(self, item: FoundItem, key: str, stamps: list[str]) -> bool:
-        """A request started (or offered, before 0.1.74) already, by its link (its message's
-        id, wherever it was found) or its words; or handed over before as a finding (a watch in
-        words this one took over handed it over: never run now)."""
+        """A request started already (or offered to start, by a 0.1.74 preview), by its link (its
+        message's id, wherever it was found) or its words; or handed over before as a finding (a
+        watch in words this one took over handed it over: never run now)."""
         found = "watch:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
         if self.store.one("SELECT id FROM triggers WHERE key IN (?, ?, ?)",
                           (found, key, f"{key}:offer")):  # fmt: skip
@@ -2158,43 +2079,6 @@ class Connector:
             for ts in stamps
             for pattern in (f"selfdm:%:{ts}", f"selfdm:%:{ts}:offer", f"slack:{ts}")
         )
-
-    async def start_request(self, request_id: str) -> dict:
-        """The owner's Start it on a request that couldn't be verified: their own word, so it
-        starts as theirs (the same dedupe and rates as any): once."""
-        record = json.loads(self.store.get(f"selfdmoffer:{request_id}") or "null")
-        if not record:
-            raise LookupError("That request is gone.")
-        if record.get("started"):
-            raise ValueError("Started already.")
-        if not record["startable"]:
-            raise ValueError(
-                "Watch for you wrote this itself, so it can't start from here. Ask on Home if "
-                "you want it done."
-            )
-        request = selfdm.request_of(record["text"], record["prefix"]) or record["text"].strip()
-        taken = await self.runtime.on_self_dm(
-            request, channel=record["channel"], ts=record["ts"], link=record["link"],
-            watch=record["watch"], key=record["key"], by_owner=True,
-        )  # fmt: skip
-        if limited := taken.get("limited"):
-            raise ValueError(f"Not started: {limited}. Try again in a minute.")
-        if not taken.get("taken"):
-            raise ValueError(
-                "Started already: the same request started less than 10 minutes ago."
-                if taken.get("same")
-                else "Started already."
-            )
-        record["started"] = True
-        self.store.set(f"selfdmoffer:{request_id}", json.dumps(record))
-        with suppress(LookupError):
-            message = self.store.message(int(record["message"]))
-            meta = message["meta"] or {}
-            meta["selfdm_offer"] = {**meta.get("selfdm_offer", {}), "started": True}
-            self.store.update_message_meta(message["id"], meta)
-            self.runtime.bus.publish("message", {**self.store.message(message["id"]),
-                                                 "amended": True})  # fmt: skip
-        return {"started": True}
 
     def blocked_watches(self, scanned: list[str], record: dict) -> dict[int, str]:
         """The scanned watches (by number) that name the account's source or server, else all;

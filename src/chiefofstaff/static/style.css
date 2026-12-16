@@ -1039,7 +1039,7 @@ dialog ul.watch-list .watch-details label.words[hidden] { display: none; }
 dialog ul.watch-list .watch-details label.when input { width: auto; min-height: 28px; padding: 2px 6px; font-size: var(--small); }
 dialog ul.watch-list .watch-details input.at { width: 9.5em; }
 dialog ul.watch-list .watch-details input.waited { width: 4.5em; }
-/* Requests from me: its self-DM, the owner's Slack id and prefix, then how a request is checked. */
+/* Requests from me: its prefix and How, then what it trusts. */
 dialog ul.watch-list .watch-details .request-fields { display: grid; gap: 6px; }
 dialog ul.watch-list .watch-details .request-fields input { width: 13em; font-family: var(--mono); }
 .watch-templates { display: grid; gap: 6px; }

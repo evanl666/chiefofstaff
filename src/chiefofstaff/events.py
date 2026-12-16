@@ -1083,9 +1083,6 @@ class Events:
             # Which MCP server and tool, as the backend says (never as their result says): an
             # account it needs connected is the owner's to connect (accounts.py).
             self.states[row["id"]].mcp_calls[call] = (str(server), str(tool))
-            if self.runtime.connector.collecting:
-                # What Watch for you writes with it is never the owner's request (selfdm.py).
-                self.runtime.connector.saw_call(row, arguments, str(server), str(tool))
         if getattr(data, "parent_tool_call_id", None):
             # A sub-agent's steps show as its one step; the commands it runs (a test suite, a
             # flow, often run again there) are receipts all the same, and so are its edits.
@@ -1163,9 +1160,6 @@ class Events:
             self.runtime.accounts.tool_result(
                 row["id"], *mcp, getattr(data, "success", True) is not False, output or error
             )
-            if result and self.runtime.connector.collecting:
-                # Watch for you's tool's result as it came: Requests from me's evidence.
-                self.runtime.connector.saw_result(row, result, *mcp)
         # Kept for the watchdog: the tail of the latest output shows hangs and errors.
         if output and not sub:
             self.states[row["id"]].last_output = output[-1500:]

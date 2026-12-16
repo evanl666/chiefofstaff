@@ -3,7 +3,7 @@
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
 import { $, api, blobLive, blobUrl, el, freshButton, keepChoice, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
-import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, loadState, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
+import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
@@ -1151,10 +1151,8 @@ function homeEntry(message) {
     case "notice": {
       if (meta.folded) return el("div", { class: "folded", hidden: true });
       if (meta.blocked) return blockedLine(message, time, true);
-      if (meta.selfdm_offer) return offerLine(message, meta.selfdm_offer, time);
       // Requests from me learned the owner's self-DM: said once, quietly, with Change (on the
       // settings as they are now: the one learned is in them, even right after this line came).
-      if (meta.selfdm_adopted) return eventLine({ mark: "·", text, time, view: () => loadState().catch(() => {}).then(() => openSettings("connections/watches")), viewText: "Change" });
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
       if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
@@ -1186,31 +1184,6 @@ function selfDmEntry({ request = "", link = "" }, time) {
   );
   const linked = /^https?:\/\//i.test(link) ? el("a", { class: "link", href: link, title: link, target: "_blank", rel: "noreferrer", text: linkLabel(link) }) : null;
   return eventLine({ mark: "↘", kind: "sent", text: `From you (Slack self-DM, via your watch): ${firstLine(request)}`, time, content, share: linked });
-}
-// One that couldn't be verified as the owner's: its words as found (or as reported, when nothing
-// was), why, and Start it while it can be started (their own word: it starts as theirs, once).
-function offerLine(message, offer, time) {
-  const content = el(
-    "div",
-    { class: "markdown sent" },
-    el("pre", {}, el("code", { text: offer.text || "" })),
-    offer.why ? el("p", { text: `Why: ${offer.why}.` }) : null,
-    offer.hint ? el("p", { class: "muted", text: offer.hint }) : null,
-    offer.link ? el("p", {}, el("strong", { class: "key", text: "Link:" }), " ", /^https?:\/\//i.test(offer.link) ? el("a", { href: offer.link, title: offer.link, target: "_blank", rel: "noreferrer", text: linkLabel(offer.link) }) : offer.link) : null,
-  );
-  const open = offer.startable && !offer.started;
-  const start = async () => {
-    try {
-      await api(`/api/watch/requests/${encodeURIComponent(offer.id)}/start`, { method: "POST" });
-      toast("Started as your request.");
-    } catch (error) {
-      toast(error.message, "error");
-    }
-  };
-  // Its words in the line too (as words), so they are read before Start it.
-  const words = `${message.text.replace(/\.$/, "")}: “${firstLine(offer.text || "")}”`;
-  const said = offer.started ? `${words} · You started it.` : words;
-  return eventLine({ mark: offer.started ? "↘" : "!", kind: open ? "waiting selfdm-offer" : "selfdm-offer", text: said, time, content, view: open ? start : null, viewText: "Start it" });
 }
 // Sent with Send to Chief: one line, cut as the others are (in full in its tooltip): the note's
 // first line, else what it passed along. It opens to the note only when the line does not show

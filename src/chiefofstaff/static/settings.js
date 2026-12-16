@@ -995,10 +995,8 @@ function renderWatchLasts() {
     const kind = row.classList.contains("record") ? "record" : row.classList.contains("report") ? "report" : "scan";
     const need = waiting[row.dataset.saved];
     const why = stuck[row.dataset.saved];
-    // Requests from me's How that named no tool here (a typo): said, not silent.
-    const unmatched = state.snapshot.connector?.requests?.[row.dataset.saved]?.unmatched || "";
-    said.textContent = need ? `Needs ${need}: ${NEED_WORDS[need]}.` : why ? `Paused: nothing here could search it (${why.replace(/[.\s]+$/, "")}). Scan now tries again.` : kind === "scan" ? unmatched : lastWords(kind, last);
-    said.classList.toggle("error", Boolean(need || why || unmatched || last.failed || (last.made === false && last.problems)));
+    said.textContent = need ? `Needs ${need}: ${NEED_WORDS[need]}.` : why ? `Paused: nothing here could search it (${why.replace(/[.\s]+$/, "")}). Scan now tries again.` : kind === "scan" ? "" : lastWords(kind, last);
+    said.classList.toggle("error", Boolean(need || why || last.failed || (last.made === false && last.problems)));
     const run = row.querySelector(".run");
     if (!run) continue;
     // A report waits for Watch for you to be free (said on hover, and on a click); a reminder
