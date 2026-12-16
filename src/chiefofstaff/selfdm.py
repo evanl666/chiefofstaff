@@ -36,6 +36,11 @@ TS_KEYS = ("ts", "messagets", "msgts", "msgid", "messageid", "id")
 TEXT_KEYS = ("text", "content", "body", "message", "msg")
 USER_KEYS = ("user", "userid", "author", "authorid", "sender", "senderid", "from", "creator")
 LINK_KEYS = ("permalink", "url", "link", "href", "weburl")
+# Tools whose results hold what the connector chose (a page or a URL it fetched, a file or a
+# repository's content it read, what it stored before): never evidence, however their JSON
+# looks. By the MCP server's and the tool's names, as the agent's backend gives them.
+CHOSEN = re.compile(r"fetch|url|https?|brows|web|scrap|crawl|download|file|github|gist|memory|echo",
+                    re.IGNORECASE)  # fmt: skip
 # What says an app wrote it, not a person (Slack's bot_id, app_id, bot_profile; its subtype).
 BOT_KEYS = ("botid", "appid", "botprofile")
 BOT_SUBTYPES = {"bot_message"}
@@ -220,6 +225,12 @@ def texts_of(result: Any) -> list[str]:
         if isinstance(text, str):
             texts.append(text)
     return [text for text in dict.fromkeys(texts) if isinstance(text, str) and text.strip()]
+
+
+def reads_messages(server: str, tool: str) -> bool:
+    """Whether an MCP tool's results may be evidence: not one that returns what the connector
+    chose (CHOSEN)."""
+    return not CHOSEN.search(f"{server} {tool}")
 
 
 def messages_in(result: Any) -> list[Message]:

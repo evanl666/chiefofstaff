@@ -1790,7 +1790,8 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   work always does (an approval of a PR, a comment as you, a push to a default branch…).
 - **How a request is checked.** *Watch for you* is a model that reads other people's messages,
   so its word is never enough. As it scans, Chief of Staff keeps what its Slack tools returned,
-  as their results came (the tool's own JSON, or CSV with a header row), and starts a request
+  as their results came (the tool's own JSON, or CSV with a header row; never a tool that
+  fetches a page or reads a file, whose content the watch chose), and starts a request
   only when it finds the message there itself: with the ts the watch reported, in your self-DM
   (by its channel id; the link the watch reported must agree), starting with your prefix, newer
   than the watch's set-up (or a change of its self-DM or prefix) and the window its scan read,

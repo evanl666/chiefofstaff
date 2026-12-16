@@ -214,8 +214,9 @@ off until you add it) is a way in too, so what it trusts is narrow:
   connector received during that scan, as the agent's backend streamed it to Chief of Staff:
   JSON (the whole result, or one object a line) or CSV with a header row, read by structure. A
   message's own text can't pose as one there: strings in JSON are never parsed again, and a
-  result with words around its JSON is plain text, never evidence. Shell output, web pages and
-  Chief of Staff's own tools never count.
+  result with words around its JSON is plain text, never evidence. Shell output, Chief of
+  Staff's own tools, and tools that return what the connector chose (a page or URL it fetched, a
+  file it read, GitHub's MCP server, a memory it stored) never count.
 - **Where and who.** That record must be in the self-DM you named (by channel id; the reported
   link must agree), start with your prefix, be newer than the watch's set-up and its scan's
   window, and not be an app's. A self-DM is a place only you write, so it stands for you; with
@@ -232,8 +233,11 @@ off until you add it) is a way in too, so what it trusts is narrow:
 - **Limits.** It trusts the MCP server that returned the result, and your Slack account: whoever
   can post in your self-DM as you (your Slack session on a lost phone, an app with your token)
   can start work there, as they could hand you work in Slack. A server that puts another
-  conversation's messages under your self-DM's id would be believed. A connector that writes CSV
-  without quoting a message's line breaks could let a message's text look like a row; JSON can't.
+  conversation's messages under your self-DM's id would be believed. Tools that return what the
+  connector chose are told by their names: one of that kind under another name (a fetch tool
+  called `lookup`, say) would be believed too, for a record that names your self-DM's channel id.
+  A connector that writes CSV without quoting a message's line breaks could let a message's text
+  look like a row; JSON can't.
 
 ## Pull requests
 

@@ -2057,12 +2057,13 @@ class Connector:
         }
         self.store.set("selfdm_written", json.dumps(written | dict.fromkeys(found, time.time())))
 
-    def saw_result(self, row: dict, result: Any):
+    def saw_result(self, row: dict, result: Any, server: str = "", tool: str = ""):
         """What one of Watch for you's MCP tools returned, as its backend streamed it: the Slack
-        messages in it, kept as this scan's evidence. Of a self-DM's message that starts with
-        its prefix, all of it; of any other, where it is (and words that name a prefix, to know
-        a request reported from elsewhere)."""
-        if not self.watching(row):
+        messages in it, kept as this scan's evidence (never from a tool that returns what it
+        chose: a page it fetched, a file). Of a self-DM's message that starts with its prefix,
+        all of it; of any other, where it is (and words that name a prefix, to know a request
+        reported from elsewhere)."""
+        if not self.watching(row) or not selfdm.reads_messages(server, tool):
             return
         found = selfdm.messages_in(result)
         if not found:

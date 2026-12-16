@@ -1165,7 +1165,7 @@ class Events:
             )
             if result and self.runtime.connector.collecting:
                 # Watch for you's tool's result as it came: Requests from me's evidence.
-                self.runtime.connector.saw_result(row, result)
+                self.runtime.connector.saw_result(row, result, *mcp)
         # Kept for the watchdog: the tail of the latest output shows hangs and errors.
         if output and not sub:
             self.states[row["id"]].last_output = output[-1500:]
