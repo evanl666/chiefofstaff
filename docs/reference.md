@@ -1608,7 +1608,8 @@ link; at most 40), then which PRs there:
 
 Then *Confirm first* (the default: the review waits on its card for your OK) or *Automatic* (it
 is posted as you; one that reads like an assistant, holds a secret or names a file on this
-computer waits all the same). Drafts, dependency bots' PRs and your own are left out. At most ten
+computer waits all the same, as does one started at your review request once that request is
+withdrawn). Drafts, dependency bots' PRs and your own are left out. At most ten
 reviews of new PRs start a day; one where your review is requested isn't held back by that, only
 by the day's credits (below). Under the list, Settings says what keeps reviews from being looked
 for (*GitHub isn't signed in here…*, a repository none of your accounts can read, a search that

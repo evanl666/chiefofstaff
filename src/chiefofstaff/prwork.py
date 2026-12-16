@@ -113,11 +113,12 @@ async def publication(
     ("confirm", "") when it waits for them as they chose (or isn't theirs to automate);
     ("confirm", why) when they chose Automatic but it waits all the same, `why` for its card
     ("Not posted for you: {why}."): someone who can't push to the repository wrote on the PR
-    (their words may have steered it), or a text in it may hold a secret, names a file on this
-    computer, or doesn't read like them. `author`: the PR's, read when not given. `task_id`: the
-    task it is for (a follow-up the owner asked for is chosen). Callers keep their own: a fix is
-    pushed only once its runs show it works, a reply saying it's fixed only after its fix went
-    out."""
+    (their words may have steered it), a text in it may hold a secret, names a file on this
+    computer, or doesn't read like them, or a review started at their review request (When your
+    review is requested) is of one where it isn't requested anymore. `author`: the PR's, read when
+    not given. `task_id`: the task it is for (a follow-up the owner asked for is chosen). Callers
+    keep their own: a fix is pushed only once its runs show it works, a reply saying it's fixed
+    only after its fix went out."""
     from .drafts import not_like_them
 
     repo = repo.lower().strip()
@@ -142,7 +143,26 @@ async def publication(
             return "confirm", why
     if not review and (why := await runtime.shepherd.outsiders(repo, int(number))):
         return "confirm", why
+    mark = task_mark(runtime.store, task_id) if review and task_id else {}
+    if (
+        settings.pr_review_scope == "requested"
+        and mark.get("kind") == "review"
+        and mark.get("target") == target
+        and (why := await unrequested(github, repo, int(number)))
+    ):
+        return "confirm", why
     return "automatic", ""
+
+
+async def unrequested(github: Any, repo: str, number: int) -> str:
+    """Why a review started at the owner's review request (When your review is requested) doesn't
+    go out by itself now: the request was withdrawn, or couldn't be checked. "" while it holds."""
+    rows, problems = await github.review_requests([repo])
+    if any(int(row.get("number") or 0) == number for row in rows):
+        return ""
+    if problems:
+        return "GitHub couldn't say whether your review is still requested"
+    return "your review isn't requested on it anymore"
 
 
 def label(target: str) -> str:

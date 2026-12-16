@@ -372,3 +372,29 @@ async def test_a_review_waiting_for_the_owner_is_withdrawn_once_its_pr_is_closed
     assert harness.store.drafts("pending") == []
     assert harness.store.draft(card["id"])["outcome"] == f"Withdrawn: the PR was {how}."
     assert not posted(harness)
+
+
+@pytest.mark.parametrize("still_requested", [True, False])
+async def test_an_automatic_review_waits_once_its_request_is_withdrawn(tmp_path, still_requested):
+    """Before: a review started at the owner's review request went out as them after the request
+    was withdrawn."""
+    chosen = {"pr_review_repos": [REPO], "pr_review_scope": "requested"}
+    harness, runtime = await world(tmp_path, **chosen, pr_reviews="automatic")
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [worker] = reviewers(harness)
+    if not still_requested:
+        harness.gh_replies["search prs"] = "[]"
+    harness.gh_replies[f"api repos/{REPO}/pulls/{NUMBER}/reviews"] = json.dumps(
+        {"html_url": f"{URL}#pullrequestreview-1"}
+    )
+    await call_tool(
+        runtime, "draft_github_review", worker, repo=REPO, number=NUMBER,
+        body="The retry loop never ends.", verdict="request_changes",
+    )  # fmt: skip
+    if still_requested:
+        assert len(posted(harness)) == 1 and not harness.store.drafts("pending")
+        return
+    [card] = harness.store.drafts("pending")
+    assert card["outcome"] == "Not posted for you: your review isn't requested on it anymore."
+    assert not posted(harness)
