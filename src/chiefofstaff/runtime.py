@@ -13642,12 +13642,13 @@ class Runtime:
         key: str = "",
         by_owner: bool = False,
     ) -> dict:
-        """A request the owner wrote in their own Slack self-DM (Requests from me): verified in
-        what Watch for you's tool returned (Connector.take_request), or started by the owner
-        (Start it, `by_owner`). Delegated to the Router once, under its message's id (`key`),
-        as Send to Chief's are: at most SENT_RATES, and the same words again within
-        SENT_AGAIN_SECONDS are the same request (kept so: never started later). `taken`, else
-        why not: `seen`, `same` (the earlier one's key) or `limited` (which rate)."""
+        """A request the owner wrote in their own Slack self-DM (Requests from me): handed over
+        by the watch they trust (Connector.take_request), or started by the owner (Start it on a
+        line from before 0.1.74, `by_owner`). Delegated to the Router once, under its id (`key`:
+        its message's, else its link's or words'), as Send to Chief's are: at most SENT_RATES
+        (one over them is kept so: never started later), and the same words again within
+        SENT_AGAIN_SECONDS are the same request. `taken`, else why not: `seen`, `same` (the
+        earlier one's key) or `limited` (which rate)."""
         key = key or f"selfdm:{channel}:{ts}"
         if self.store.one("SELECT id FROM triggers WHERE key=?", (key,)):
             return {"taken": False, "seen": True}
@@ -13656,11 +13657,15 @@ class Runtime:
             since = datetime.fromtimestamp(time.time() - seconds, UTC).isoformat()
             taken = self.store.value(
                 "SELECT count(*) FROM triggers WHERE key LIKE 'selfdm:%' AND key NOT LIKE "
-                "'%:offer' AND text NOT LIKE 'same as %' AND created_at>=?",
+                "'%:offer' AND text NOT LIKE 'same as %' AND text NOT LIKE 'limited:%' AND "
+                "created_at>=?",
                 (since,),
             )
             if taken >= most:
-                return {"taken": False, "limited": f"over the limit of {most} {said}"}
+                limited = f"over the limit of {most} {said}"
+                if not by_owner:
+                    self.store.add_trigger("watch", key, f"limited: {limited}")
+                return {"taken": False, "limited": limited}
         digest = selfdm.same_words(request)
         window = datetime.fromtimestamp(time.time() - SENT_AGAIN_SECONDS, UTC).isoformat()
         same = self.store.one(
@@ -13673,12 +13678,11 @@ class Runtime:
             return {"taken": False, "same": same["key"]}
         found = (
             "The owner clicked Start it on Home for this request from their own Slack self-DM "
-            f"(their watch “{watch}” read it; Chief of Staff couldn't verify it as theirs by "
-            "itself): it is their word."
+            f"(their watch “{watch}” read it): it is their word."
             if by_owner
             else f"The owner wrote this request to you in their own Slack self-DM, which their "
-            f"watch “{watch}” reads. Chief of Staff found it there itself, in what Watch for "
-            "you's Slack tool returned (never the watch's own words), and took its prefix off."
+            f"watch “{watch}” reads and hands over as theirs (they trust that watch); its "
+            "prefix is off."
         )
         text = "\n".join(
             part
@@ -13698,7 +13702,7 @@ class Runtime:
             "watch",
             [key],
             text,
-            display=f"From you (Slack self-DM): {request}",
+            display=f"From you (Slack self-DM, via your watch): {request}",
             kind="delegated",
             meta={"selfdm": shown | ({"started_by": "owner"} if by_owner else {})},
             kept=digest,
@@ -14919,7 +14923,7 @@ class Runtime:
         resumed = old.paused and not new.paused
         if old.watches != new.watches or resumed:
             self.connector.schedules_changed(old.watches, new.watches, resumed=resumed)
-            self.connector.requests_changed(new.watches, old.watches)
+            self.connector.requests_changed(new.watches)
         # What Watch for you can use changed: a watch paused as nothing here could search it is
         # tried again (Connector.unstick).
         tools = ("slack_enabled", "mcp_servers", "mcp_servers_off", "plugins", "skill_folders")

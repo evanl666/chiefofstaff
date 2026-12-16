@@ -830,14 +830,15 @@ function lookalikeLine(watch) {
     el("button", { type: "button", class: "link take-over", text: "Use Requests from me", onclick: (event) => takeOver(event.currentTarget.closest("li")) }),
   );
 }
-// That watch becomes Requests from me in its place (its words, its tool, its window: no second
-// watch scanning the same), unsaved: its self-DM (from what it found) and prefix (from its words)
-// filled in to check; Keep it as it was puts it back. Nothing changes until Save.
+// That watch becomes Requests from me in its place (its words, its window: no second watch
+// scanning the same), unsaved: its prefix (from its words) and How (the tool it names, in a few
+// words: never its long instructions) filled in to check; Keep it as it was puts it back.
+// Nothing changes until Save.
 function takeOver(row) {
   const saved = row.dataset.saved;
   const found = state.snapshot.connector?.lookalikes?.[saved] || {};
   const was = { what: row.querySelector(".what").value.trim() || saved, how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked };
-  const taken = templateRow({ ...was, how: was.how || found.how || "", template: "requests", channel: found.channel || "", user: "", prefix: found.prefix || "chiefofstaff:" }, WATCH_TEMPLATES.requests);
+  const taken = templateRow({ ...was, how: found.how || "", template: "requests", prefix: found.prefix || "chiefofstaff:" }, WATCH_TEMPLATES.requests);
   taken.dataset.saved = saved;
   const keep = el("button", { type: "button", class: "link keep-as-was", text: "Keep it as it was", onclick: () => {
     taken.replaceWith(watchRow({ ...was, what: saved }));
@@ -847,8 +848,8 @@ function takeOver(row) {
   taken.querySelector(".watch-runs").append(keep);
   row.replaceWith(taken);
   taken.querySelector(".watch-details").open = true;
-  taken.querySelector(found.channel ? "input.prefix" : "input.channel").focus();
-  toast("This watch becomes Requests from me: check its self-DM and prefix, then Save.");
+  taken.querySelector("input.prefix").focus();
+  toast("This watch becomes Requests from me: check its prefix and How, then Save.");
   renderWatchTemplates();
   renderConnectionList();
 }
@@ -870,7 +871,8 @@ function templateRow(watch, template) {
       : null;
   // Its words steer a scan or a report (rename it, name another repository); Unreviewed agent
   // work runs from the record, whatever they say.
-  const words = el("label", { class: "words", hidden: template.kind === "record" || undefined }, template.kind === "scan" ? "Looks out for" : "Reports on", el("input", { class: "what", value: watch.what, "aria-label": `${template.name}: what it looks out for` }));
+  // Requests from me's are its own (its prefix and How say what it looks for).
+  const words = el("label", { class: "words", hidden: template.kind === "record" || watch.template === "requests" || undefined }, template.kind === "scan" ? "Looks out for" : "Reports on", el("input", { class: "what", value: watch.what, "aria-label": `${template.name}: what it looks out for` }));
   const run = template.kind === "scan" ? null : el("button", { type: "button", class: "link run", text: template.kind === "record" ? "Check now" : "Run now", onclick: (event) => runWatch(event.currentTarget.closest("li")) });
   const requests = watch.template === "requests" ? requestFields(watch, template) : null;
   const row = el(
@@ -913,8 +915,8 @@ function templateRow(watch, template) {
   });
   return row;
 }
-// Requests from me's own fields: the self-DM it reads (required), the owner's Slack user id
-// (optional) and the prefix; how each request is checked, and what happens when one can't be.
+// Requests from me's own fields: its prefix and How (the tool that reads the owner's Slack), and
+// what it trusts.
 function requestFields(watch, template) {
   const field = (label, name, value, placeholder, hint) => el(
     "label",
@@ -926,11 +928,9 @@ function requestFields(watch, template) {
   return el(
     "div",
     { class: "request-fields" },
-    field("Your self-DM's channel id", "channel", watch.channel, "D0123ABCDEF", "Optional: your own DM's details in Slack (it starts with D); blank, it is learned"),
-    field("Your Slack user id", "user", watch.user, "U0123ABCDEF", "Optional: your profile's ⋯ → Copy member ID"),
     field("Prefix", "prefix", watch.prefix || "chiefofstaff:", "chiefofstaff:", "Any case; chiefofstaff: or @chiefofstaff work alike"),
-    field("Read Slack with", "how", watch.how, "e.g. Glean search", "The tool or tools that read your Slack, in your words (“Acme search or Slack MCP”); blank: any"),
-    el("p", { class: "muted request-note", text: "How it's checked: Chief of Staff starts a request only once it finds the message itself in what Watch for you's Slack tool returned: in your self-DM, starting with the prefix, new. The watch's own words never count. In a self-DM whose id you typed, a message is yours (with your Slack user id given, its author must be you). Left blank, the first request found in a DM whose record shows you wrote it (your Slack user id, or the tool marking you as its signed-in user, by id or email) sets it, and Home says so, with Change; every request there must still show you wrote it. With Read Slack with, only the results of the tools it names count (by the words of their names); blank, any tool that returns Slack messages, but tools that fetch pages or read files. If it names no tool here, this row says so. A request it can't verify waits for you on Home, with its words and Start it." }),
+    field("How", "how", watch.how, "e.g. Glean search"),
+    el("p", { class: "muted request-note", text: "Starts each request this watch finds as yours. It trusts the watch: a message that fools it can start work, and risky steps still ask you." }),
   );
 }
 // A watch of a kind a newer version made: it waits here, nothing of it runs; kept as it is.
@@ -959,7 +959,7 @@ function rowWatch(row) {
   const at = row.querySelector(".at");
   const kept = Number(row.dataset.waited || 0);
   const own = row.dataset.template === "requests"
-    ? Object.fromEntries(["channel", "user", "prefix"].map((name) => [name, row.querySelector(`input.${name}`).value.trim()]))
+    ? { prefix: row.querySelector("input.prefix").value.trim() }
     : {};
   return {
     what: row.querySelector(".what").value.trim(),
@@ -1065,10 +1065,10 @@ async function addTemplate(name, button) {
   const what = row.querySelector(".what");
   const place = watch.what.indexOf(REPO_PLACEHOLDER);
   if (name === "requests") {
-    // Its self-DM is the owner's to name, then they save.
+    // Its prefix and How (the tool that reads their Slack) are the owner's to check, then save.
     row.querySelector(".watch-details").open = true;
-    row.querySelector("input.channel").focus();
-    toast("Add your self-DM's channel id, or leave it blank to learn it, then Save.");
+    row.querySelector("input.how").focus();
+    toast("Say how to read your Slack (e.g. Glean search), check the prefix, then Save.");
     return;
   }
   if (place >= 0) {
@@ -1818,7 +1818,7 @@ let shown = {};
 function savedHere(fields) {
   shown = { ...shown, ...Object.fromEntries(Object.keys(fields).map((key) => [key, state.snapshot.settings[key]])) };
 }
-const watchParts = ({ what, how, enabled, template, waited, at, channel, user, prefix, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", channel || "", user || "", prefix || "", JSON.stringify(kept || {})];
+const watchParts = ({ what, how, enabled, template, waited, at, prefix, kept }) => [what, how || "", enabled !== false, template || "", waited || 0, at || "", prefix || "", JSON.stringify(kept || {})];
 const sameWatches = (a, b) => JSON.stringify(a.map(watchParts)) === JSON.stringify(b.map(watchParts));
 // Only the watches, saved: the rest of the form stays as the owner left it, unsaved.
 async function saveAway() {

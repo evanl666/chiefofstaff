@@ -336,15 +336,15 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # 0.1.74: a request the owner wrote in their Slack self-DM, verified (Requests from me), is
     # theirs to act on; the rule that ignores what they wrote is not for it.
     "router with Slack, created": (
-        35005,
-        "5ad578bfaf7fec1257a90900bfbf851e1cbb6f7e2fee8421d15f65e295aa81c7",
+        34986,
+        "389f4bb6878bf32e03949c96785b7d83e65b520b04fa81d1ed539be1d8a5f440",
     ),
     "router with Slack, resumed": (
-        34969,
-        "eeb8a6cf549e39d65ae6d49c4913873a11cefe1a137ba720e875659cf9891582",
+        34950,
+        "3f204c77034a791b8786466975cb2d1aabfe993f5b988a60dd97cad361f2c5c0",
     ),
-    "router, created": (35005, "3e238fff0c14a5e6303b4795a275186d0e8664a8499a96782c243353856b1dd6"),
-    "router, resumed": (34969, "ec5107ab4ab5e38f8090bcb5b6cb5b1325fdb166667edae50e4ab93e8418107b"),
+    "router, created": (34986, "d2628982f4f7eb4d2dac0d1764c592c4e92f7620f2a93cbb257c55e0b89b7b41"),
+    "router, resumed": (34950, "b7f66852ad584c104764ddf709448f29944025ff7960a7064615c8a7eb3a17f7"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (

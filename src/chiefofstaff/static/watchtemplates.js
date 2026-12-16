@@ -38,9 +38,9 @@ export const WATCH_TEMPLATES = {
     name: "Requests from me",
     kind: "scan",
     short: "your requests written in your Slack self-DM, started for you",
-    checks: "Messages you write in your own Slack self-DM that start with your prefix (chiefofstaff: …), read with whatever Slack tool Watch for you has: no Slack token needed.",
-    does: "Starts each as your request, as if you asked here, once Chief of Staff finds the message itself in what that tool returned. The approvals your work always needs still hold.",
-    needs: "A Slack tool here that returns each message's channel id and ts (an MCP server); your self-DM's channel id.",
+    checks: "Messages you write in your own Slack self-DM that start with your prefix (chiefofstaff: …), read with whatever Slack tool Watch for you has (e.g. Glean search): no Slack token needed.",
+    does: "Starts each request it finds as yours, as if you asked here. It trusts the watch: a message that fools it can start work. The approvals your work always needs still hold.",
+    needs: "A tool here that can search your Slack (an MCP server such as Glean).",
   },
   issues: {
     name: "New issues on your repos",
