@@ -559,3 +559,138 @@ async def test_words_cut_short_are_no_whole_request(tmp_path):
     [offer] = offers(harness)
     said = offer["meta"]["selfdm_offer"]["why"]
     assert said == "its words may be cut short in what the tool returned"
+
+
+def blank_watch(**fields) -> Watch:
+    """Requests from me with its self-DM's channel id left blank: learned from the first
+    request whose record names the owner as its author."""
+    return Watch(what=WHAT, template="requests", **fields)
+
+
+def notices(harness, kind: str) -> list[dict]:
+    return [
+        message
+        for message in harness.store.messages(harness.router_id)
+        if (message.get("meta") or {}).get(kind)
+    ]
+
+
+HINT = (
+    "Add your Slack user id or your self-DM's channel id in Settings to start requests by "
+    "themselves."
+)
+
+
+async def test_a_blank_self_dm_is_adopted_from_a_request_its_record_says_the_owner_wrote(tmp_path):
+    """Its channel id blank, the owner's Slack user id given: the first request found in a DM
+    whose record names them as its author sets the self-DM and starts, and Home says so, with
+    Change. The channel so adopted keeps the author check on every request (none named, or
+    someone else, is no start), and other conversations still never delegate."""
+    harness = Harness(tmp_path / "data", Settings(watches=[blank_watch(user=OWNER)]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    assert "isn't set yet" in harness.session(connector).sent[-1]
+    first, unnamed, theirs, elsewhere, later = (stamp(n) for n in range(1, 6))
+    no_author = message("chiefofstaff: research Z", unnamed)
+    del no_author["user"]
+    tool_result(harness, connector, found(
+        message("chiefofstaff: research X", first),
+        no_author,
+        message("chiefofstaff: research Y", theirs, user=BOB),
+        message("chiefofstaff: research W", elsewhere, channel=BOB_DM),
+        message("chiefofstaff: research V", later),
+    ))  # fmt: skip
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research X", first),
+                 item("chiefofstaff: research Z", unnamed),
+                 item("chiefofstaff: research Y", theirs),
+                 item("chiefofstaff: research W", elsewhere, channel=BOB_DM),
+                 item("chiefofstaff: research V", later))  # fmt: skip
+    assert [sent.rsplit("Request:\n", 1)[1].split("\n")[0] for sent in delegated(harness)] == [
+        "research X",
+        "research V",
+    ]
+    [watch] = harness.store.settings().watches
+    assert watch.channel == SELF, "adopted, as if typed: Settings shows it"
+    [told] = notices(harness, "selfdm_adopted")
+    assert told["text"] == f"Using {SELF} as your Slack self-DM for Requests from me"
+    assert told["meta"]["selfdm_adopted"] == {"channel": SELF}
+    assert [o["meta"]["selfdm_offer"]["text"] for o in offers(harness)] == [
+        "chiefofstaff: research Z",
+        "chiefofstaff: research Y",
+    ]
+    assert all(o["meta"]["selfdm_offer"]["hint"] == HINT for o in offers(harness))
+
+
+async def test_without_the_owners_id_only_the_tools_own_word_on_its_user_adopts(tmp_path):
+    """No user id: a record the tool marks as its signed-in user's, or whose author's email is
+    the one the tool says it is signed in as, is the owner's. A display name alone, or an id
+    alone, is not: nothing is adopted, and its request waits for Start it, saying how to make
+    requests start by themselves."""
+    harness = Harness(tmp_path / "data", Settings(watches=[blank_watch()]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    by_name, by_id, by_mark = stamp(1), stamp(2), stamp(3)
+    named = message("chiefofstaff: research A", by_name, username="Evan L")
+    del named["user"]
+    marked = message("chiefofstaff: research C", by_mark)
+    marked["user"] = {"id": OWNER, "name": "Evan L", "is_self": True}
+    tool_result(harness, connector, found(named, message("chiefofstaff: research B", by_id)))
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research A", by_name),
+                 item("chiefofstaff: research B", by_id))  # fmt: skip
+    assert not delegated(harness) and harness.store.settings().watches[0].channel == ""
+    assert [o["meta"]["selfdm_offer"]["hint"] for o in offers(harness)] == [HINT, HINT]
+    assert not notices(harness, "selfdm_adopted")
+    tool_result(harness, connector, found(marked), call="c2")
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research C", by_mark))
+    [router] = delegated(harness)
+    assert "Request:\nresearch C" in router
+    assert harness.store.settings().watches[0].channel == SELF
+
+
+async def test_the_tools_own_sign_in_names_the_owner_by_email(tmp_path):
+    """The identity a tool reports for its own sign-in (who it is signed in as): a record whose
+    author has that email is the owner's."""
+    harness = Harness(tmp_path / "data", Settings(watches=[blank_watch()]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    me = {"ok": True, "user": {"name": "Evan L", "email": "evan@acme.example"}}
+    tool_result(harness, connector, me, call="c1", server="acme-search", tool="whoami")
+    ts = stamp(1)
+    mine = message("chiefofstaff: research E", ts)
+    mine["user"] = {"name": "Evan", "email": "EVAN@acme.example"}
+    tool_result(harness, connector, found(mine), call="c2")
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research E", ts))
+    [router] = delegated(harness)
+    assert "Request:\nresearch E" in router
+    assert harness.store.settings().watches[0].channel == SELF
+
+
+async def test_a_typed_self_dm_needs_no_author_but_an_adopted_one_does(tmp_path):
+    """Only a channel id the owner typed is a self-DM where a message naming no author is
+    theirs; a changed one is theirs as typed."""
+    harness = Harness(tmp_path / "data", Settings(watches=[blank_watch(user=OWNER)]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    first = stamp(1)
+    tool_result(harness, connector, found(message("chiefofstaff: research X", first)))
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research X", first))
+    assert harness.store.settings().watches[0].channel == SELF
+    old = harness.store.settings()
+    retyped = Watch(what=WHAT, template="requests", channel="D0SELF99999", user=OWNER)
+    typed = old.model_copy(update={"watches": [retyped]})
+    harness.store.save_settings(typed)
+    await runtime.settings_changed(old, typed)
+    harness.session(connector).emit("session.idle")
+    await settle(runtime)
+    await runtime.connector.scan()
+    await settle(runtime)
+    unnamed = stamp(2)
+    no_author = message("chiefofstaff: research T", unnamed, channel="D0SELF99999")
+    del no_author["user"]
+    tool_result(harness, connector, found(no_author), call="c3")
+    await settle(runtime)
+    await report(
+        harness, connector, item("chiefofstaff: research T", unnamed, channel="D0SELF99999")
+    )
+    assert len(delegated(harness)) == 2

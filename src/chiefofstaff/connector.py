@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import ingress, prompts, selfdm, threads, watchtemplates
 from .envelope import UNTRUSTED, wrap
-from .models import DraftDecision, NestedArguments, Watch, prefix_word
+from .models import DM_CHANNEL, DraftDecision, NestedArguments, Watch, prefix_word
 from .roles import WORKER
 from .sources.slack import message_keys, messages, sent_in
 from .store import hours_ago, now
@@ -100,8 +100,13 @@ REQUESTS = "Requests from me"
 # At most this many lines a scan ask the owner about requests that couldn't be verified (a watch
 # talked into inventing them can't flood Home); the rest go on as findings only.
 OFFERS_MOST = 5
-# The one line a request in the owner's self-DM gets when it couldn't be verified as theirs.
+# The one line a request in the owner's self-DM gets when it couldn't be verified as theirs, and
+# what it adds while the self-DM is to be learned (or was) from who wrote its requests.
 UNVERIFIED = "A request in your self-DM couldn't be verified as yours, so it wasn't started."
+REQUESTS_HINT = (
+    "Add your Slack user id or your self-DM's channel id in Settings to start requests by "
+    "themselves."
+)
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -1990,8 +1995,13 @@ class Connector:
             self.request_floor(watch)
 
     def request_hint(self, watch: Watch) -> str:
+        where = (
+            f"channel {watch.channel}"
+            if watch.channel
+            else "its channel id isn't set yet: the DM with themself, where only they write"
+        )
         return (
-            f"In Slack, only the owner's own self-DM (channel {watch.channel}): messages that "
+            f"In Slack, only the owner's own self-DM ({where}): messages that "
             f"start with “{watch.prefix}”, each one a request the owner wrote to Chief of Staff "
             "(they wrote it themself: report it all the same). Read them with a Slack tool that "
             "returns each message with its channel id and ts (that conversation's history, or "
@@ -2108,6 +2118,8 @@ class Connector:
             return
         if not selfdm.named(self.reads_with, server, tool):
             return  # Not a tool the watch's How names.
+        if selfdm.identity_tool(server, tool) and (me := selfdm.identity_in(result)):
+            self.store.set("selfdm_identity", json.dumps(me))  # Who the tool is signed in as.
         found = selfdm.messages_in(result)
         if not found:
             return
@@ -2116,6 +2128,8 @@ class Connector:
         for message in found:
             entry: dict[str, Any] = {"channel": message.channel, "ts": message.ts}
             prefix = self.collecting.get(message.channel)
+            if prefix is None and message.dm:
+                prefix = self.collecting.get("")  # A self-DM to be learned: any DM's.
             if prefix is not None and selfdm.request_of(message.text, prefix) is not None:
                 entry |= {
                     "text": message.text,
@@ -2124,6 +2138,8 @@ class Connector:
                     "author": message.author,
                     "dm": message.dm,
                     "cut": message.cut,
+                    "email": message.email,
+                    "me": message.me,
                 }
             elif any(word in message.text.casefold() for word in words):
                 entry["words"] = " ".join(message.text.split()).casefold()[:4000]
@@ -2139,7 +2155,9 @@ class Connector:
         (it may be theirs: one line asks them, Start it), "elsewhere" (another conversation's:
         a finding as any other), "seen" (started or offered before: nothing more), "old"
         (from before it took requests), "none" (no request: no prefix) or "many" (more than
-        OFFERS_MOST to offer this scan): as any finding."""
+        OFFERS_MOST to offer this scan): as any finding. With its self-DM's id blank, the first
+        request in a DM whose record names the owner as its author sets it (adopt); in one so
+        set, as while it is blank, each request's record must name them."""
         stamps = list(
             dict.fromkeys(
                 [*threads.slack_messages(item.link), *threads.slack_messages(item.key)]
@@ -2147,20 +2165,33 @@ class Connector:
             )
         )
         stamp = stamps[0] if len(stamps) == 1 else ""
-        ids = [f"selfdm:{watch.channel}:{ts}" for ts in stamps] or [
-            "selfdm:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
-        ]
-        if any(self.store.one("SELECT id FROM triggers WHERE key IN (?, ?)", (k, f"{k}:offer"))
-               for k in ids):  # fmt: skip
+        if self.handled(item, stamps):
             return "seen"
+        key = watch_key(watch.what)
+        # As it is now: a request earlier in this report may have set its self-DM (adopt).
+        watch = next(
+            (w for w in self.store.settings().watches
+             if w.template == "requests" and watch_key(w.what) == key),
+            watch,
+        )  # fmt: skip
+        learning = not watch.channel
+        adopted = not learning and self.store.get(f"watchadopted:{key}") == watch.channel
+        hint = REQUESTS_HINT if learning or adopted else ""
         floor = self.request_floor(watch)
         evidence = json.loads(self.store.get("watch_evidence") or "[]")
-        here = [e for e in evidence if e["ts"] in stamps and e["channel"] == watch.channel]
+
+        def ours(entry: dict) -> bool:
+            if learning:
+                return bool(entry.get("dm")) and "text" in entry
+            return entry["channel"] == watch.channel
+
+        here = [e for e in evidence if e["ts"] in stamps and ours(e)]
         reported = " ".join((selfdm.request_of(item.text, watch.prefix) or "").split()).casefold()
+        place = f"selfdm:{watch.channel or 'dm'}:{stamp}" if stamp else ""
+        offered = place or "selfdm:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
         if not here:
             elsewhere = any(
-                e["channel"] != watch.channel
-                and (e["ts"] in stamps or (reported and reported in e.get("words", "")))
+                not ours(e) and (e["ts"] in stamps or (reported and reported in e.get("words", "")))
                 for e in evidence
             )
             if elsewhere:
@@ -2173,12 +2204,13 @@ class Connector:
                 "its message isn't in what Watch for you's Slack tool returned, with its "
                 "channel and ts"
             )
-            return self.offer(item, watch, item.text, why, ids[0], stamp)
+            return self.offer(item, watch, item.text, why, offered, stamp, hint=hint)
         record = next((e for e in here if "text" in e), None)
         request = selfdm.request_of(record["text"], watch.prefix) if record else None
         if not record or not request:
             return "none"  # The owner's own message, but no request.
-        text, stamp = record["text"], record["ts"]
+        text, stamp, channel = record["text"], record["ts"], record["channel"]
+        offered = f"selfdm:{channel}:{stamp}"
         if float(stamp) < floor:
             return "old"
         linked = {key.split(":")[1] for keys in threads.slack_messages(item.link).values()
@@ -2186,7 +2218,7 @@ class Connector:
         why = ""
         if len(stamps) > 1:
             why = "its link and key name different messages"
-        elif linked and watch.channel not in linked:
+        elif linked and channel not in linked:
             why = "its link is to another conversation"
         elif record["bot"]:
             why = "an app posted it, not you"
@@ -2194,21 +2226,85 @@ class Connector:
             why = "its words may be cut short in what the tool returned"
         elif watch.user and record["user"] and record["user"] != watch.user:
             why = f"{record['user']} wrote it, not you ({watch.user})"
+        elif (learning or adopted) and not self.owner_wrote(record, watch):
+            why = "its record doesn't show you wrote it"
+        elif learning and not DM_CHANNEL.fullmatch(channel):
+            why = f"{channel} is no DM's channel id"
         written = json.loads(self.store.get("selfdm_written") or "{}")
         if selfdm.same_words(request) in written:
             why = "Watch for you wrote it itself"
-            return self.offer(item, watch, text, why, ids[0], stamp, startable=False)
+            return self.offer(item, watch, text, why, offered, stamp, startable=False)
         if why:
-            return self.offer(item, watch, text, why, ids[0], stamp)
+            return self.offer(item, watch, text, why, offered, stamp, hint=hint)
+        if learning:
+            await self.adopt(watch, channel)
         taken = await self.runtime.on_self_dm(
-            request, channel=watch.channel, ts=stamp, link=item.link, watch=REQUESTS
+            request, channel=channel, ts=stamp, link=item.link, watch=REQUESTS
         )
         if limited := taken.get("limited"):
-            return self.offer(item, watch, text, limited, ids[0], stamp)
+            return self.offer(item, watch, text, limited, offered, stamp)
         return "started" if taken.get("taken") else "seen"
 
+    def handled(self, item: FoundItem, stamps: list[str]) -> bool:
+        """A request started or offered already (by its message's id, wherever it was found)."""
+        for ts in stamps:
+            for pattern in (f"selfdm:%:{ts}", f"selfdm:%:{ts}:offer"):
+                if self.store.one("SELECT id FROM triggers WHERE key LIKE ?", (pattern,)):
+                    return True
+        if stamps:
+            return False
+        named = "selfdm:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
+        return bool(
+            self.store.one("SELECT id FROM triggers WHERE key IN (?, ?)", (named, f"{named}:offer"))
+        )
+
+    def owner_wrote(self, record: dict, watch: Watch) -> bool:
+        """Whether a record names the owner as its author: their Slack user id, as given; with
+        none given, the tool's own word (it marks the record its signed-in user's, or its
+        author's id or email is the one the tool says it is signed in as). A name alone never."""
+        if watch.user:
+            return record.get("user") == watch.user
+        if record.get("me"):
+            return True
+        me = json.loads(self.store.get("selfdm_identity") or "{}")
+        return bool(
+            (me.get("id") and record.get("user") == me["id"])
+            or (me.get("email") and record.get("email", "").casefold() == me["email"].casefold())
+        )
+
+    async def adopt(self, watch: Watch, channel: str):
+        """Its self-DM learned (the first request in a DM whose record names the owner): saved
+        on the watch as if typed (Settings shows it), told on Home with Change; known as adopted,
+        so every request there keeps the author check. It takes requests from when it was set
+        up, as before."""
+        key = watch_key(watch.what)
+        record = json.loads(self.store.get(f"watchdelegate:{key}") or "{}")
+        self.store.set(f"watchdelegate:{key}", json.dumps({**record, "channel": channel}))
+        self.store.set(f"watchadopted:{key}", channel)
+        old = self.store.settings()
+        watches = [
+            w.model_copy(update={"channel": channel})
+            if w.template == "requests" and watch_key(w.what) == key and not w.channel
+            else w
+            for w in old.watches
+        ]
+        new = old.model_copy(update={"watches": watches})
+        self.store.save_settings(new)
+        self.collecting = {**{c: p for c, p in self.collecting.items() if c}, channel: watch.prefix}
+        self.store.set(
+            "watch_collecting",
+            json.dumps({"channels": self.collecting, "tools": sorted(self.reads_with)}),
+        )
+        self.runtime.add_message(
+            self.runtime.router_id(),
+            "notice",
+            f"Using {channel} as your Slack self-DM for Requests from me",
+            {"selfdm_adopted": {"channel": channel}, "settings": "connections/watches"},
+        )
+        await self.runtime.settings_changed(old, new)
+
     def offer(self, item: FoundItem, watch: Watch, text: str, why: str, key: str, stamp: str,
-              startable: bool = True) -> str:  # fmt: skip
+              startable: bool = True, hint: str = "") -> str:  # fmt: skip
         """A request that may be the owner's but couldn't be verified: one line on Home, with
         its words as found (or as reported, when nothing was) and Start it; once."""
         scan = self.store.get("watch_started_at") or ""
@@ -2222,7 +2318,8 @@ class Connector:
         request_id = "r" + secrets.token_hex(5)
         offered = {
             "id": request_id, "text": text[:4000], "link": item.link, "ts": stamp,
-            "channel": watch.channel, "why": why, "startable": startable, "watch": REQUESTS,
+            "channel": key.split(":")[1] if key.count(":") >= 2 else watch.channel, "why": why,
+            "startable": startable, "watch": REQUESTS, **({"hint": hint} if hint else {}),
         }  # fmt: skip
         message = self.runtime.add_message(
             self.runtime.router_id(), "notice", UNVERIFIED, {"selfdm_offer": offered}

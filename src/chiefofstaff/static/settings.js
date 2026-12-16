@@ -890,11 +890,11 @@ function requestFields(watch, template) {
   return el(
     "div",
     { class: "request-fields" },
-    field("Your self-DM's channel id", "channel", watch.channel, "D0123ABCDEF", "In Slack, your own DM's details: it starts with D"),
+    field("Your self-DM's channel id", "channel", watch.channel, "D0123ABCDEF", "Optional: your own DM's details in Slack (it starts with D); blank, it is learned"),
     field("Your Slack user id", "user", watch.user, "U0123ABCDEF", "Optional: your profile's ⋯ → Copy member ID"),
     field("Prefix", "prefix", watch.prefix || "chiefofstaff:", "chiefofstaff:", "Any case; chiefofstaff: or @chiefofstaff work alike"),
     field("Read Slack with", "how", watch.how, "e.g. Glean search", "The tool or tools that read your Slack, in your words (“Acme search or Slack MCP”); blank: any"),
-    el("p", { class: "muted request-note", text: "How it's checked: Chief of Staff starts a request only once it finds the message itself in what Watch for you's Slack tool returned: in this self-DM, starting with the prefix, new, written by you (when the tool names who wrote it). The watch's own words never count. With Read Slack with, only the results of the tools it names count (by the words of their names); blank, any tool that returns Slack messages, but tools that fetch pages or read files. If it names no tool here, this row says so. A request it can't find that way waits for you on Home, with its words and Start it." }),
+    el("p", { class: "muted request-note", text: "How it's checked: Chief of Staff starts a request only once it finds the message itself in what Watch for you's Slack tool returned: in your self-DM, starting with the prefix, new. The watch's own words never count. In a self-DM whose id you typed, a message is yours (with your Slack user id given, its author must be you). Left blank, the first request found in a DM whose record shows you wrote it (your Slack user id, or the tool marking you as its signed-in user, by id or email) sets it, and Home says so, with Change; every request there must still show you wrote it. With Read Slack with, only the results of the tools it names count (by the words of their names); blank, any tool that returns Slack messages, but tools that fetch pages or read files. If it names no tool here, this row says so. A request it can't verify waits for you on Home, with its words and Start it." }),
   );
 }
 // A watch of a kind a newer version made: it waits here, nothing of it runs; kept as it is.
@@ -1026,7 +1026,7 @@ async function addTemplate(name, button) {
     // Its self-DM is the owner's to name, then they save.
     row.querySelector(".watch-details").open = true;
     row.querySelector("input.channel").focus();
-    toast("Paste your self-DM's channel id (it starts with D), then Save.");
+    toast("Add your self-DM's channel id, or leave it blank to learn it, then Save.");
     return;
   }
   if (place >= 0) {

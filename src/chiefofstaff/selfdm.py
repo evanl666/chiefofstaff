@@ -43,6 +43,13 @@ PART_KEYS = {"snippet", "title"}
 AUTHOR_KEYS = ("author", "authorname", "username", "realname", "displayname", "sender",
                "sendername", "from", "creator", "owner", "user")  # fmt: skip
 NAME_KEYS = {"name", "displayname", "realname", "username", "title"}
+# The author's email, and a mark the tool puts on its own signed-in user's records (theirs: a
+# self or "you" field), on the record or its author.
+EMAIL_KEYS = ("email", "authoremail", "useremail", "senderemail", "emailaddress")
+SELF_KEYS = ("isself", "self", "isyou", "you", "iscurrentuser", "currentuser", "ismine", "mine",
+             "fromme", "isfromme", "byme", "sentbyme")  # fmt: skip
+PERSON_KEYS = ("author", "user", "sender", "from", "creator")
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 # A conversation the tool marks as a direct message (Slack's is_im; a type of im or dm).
 DM_TYPES = {"im", "dm", "directmessage", "direct message", "direct_message"}
 DM_TYPE_KEYS = ("channeltype", "conversationtype", "chattype", "type", "kind")
@@ -75,6 +82,9 @@ class Message:
     author: str = ""
     dm: bool = False
     cut: bool = False
+    # The author's email, and whether the tool marks it as its own signed-in user's.
+    email: str = ""
+    me: bool = False
 
 
 def normal(key: str) -> str:
@@ -165,10 +175,24 @@ def message_of(record: dict, inherited: str) -> Message | None:
         for v in fields.get(key, [])
     )
     cut = said[0] in PART_KEYS and text.rstrip().endswith(("\u2026", "..."))
+    people = [
+        record,
+        *(v for key in PERSON_KEYS for v in fields.get(key, []) if isinstance(v, dict)),
+    ]
+    email = next(
+        (v.strip() for person in people for k, v in person.items()
+         if normal(str(k)) in EMAIL_KEYS and isinstance(v, str) and EMAIL.fullmatch(v.strip())),
+        "",
+    )  # fmt: skip
+    me = any(
+        normal(str(k)) in SELF_KEYS and (v is True or str(v).strip().casefold() in {"true", "yes"})
+        for person in people
+        for k, v in person.items()
+    )
     return Message(
         channel, stamp, text[:TEXT_CHARS], user, bot,
         author=first(AUTHOR_KEYS, author_name) or user,
-        dm=channel.startswith("D") or marked, cut=cut,
+        dm=channel.startswith("D") or marked, cut=cut, email=email, me=me,
     )  # fmt: skip
 
 
@@ -434,6 +458,42 @@ def named(words: set[str], server: str, tool: str) -> bool:
     """Whether an MCP tool is one How names (by a word of its server's or its own name); with
     How naming none, any tool is."""
     return not words or bool(words & (words_of(server) | words_of(tool)))
+
+
+# A tool that says who it is signed in as (Slack's auth.test, a whoami, a "me"): its answer names
+# the owner, by their user id or email.
+IDENTITY_TOOLS = ("whoami", "authtest", "getme", "currentuser", "aboutme", "myprofile", "me")
+
+
+def identity_tool(server: str, tool: str) -> bool:
+    name = re.sub(r"[^a-z0-9]", "", tool.casefold())
+    return name in IDENTITY_TOOLS or any(name.endswith(n) for n in IDENTITY_TOOLS if len(n) > 2)
+
+
+def identity_in(result: Any) -> dict:
+    """Who a sign-in tool says it is signed in as: the first object of its answer that has a
+    Slack user id or an email ({} when none does)."""
+    trees = [getattr(result, "structured_content", None)]
+    trees += [tree for text in texts_of(result) for tree in parsed(text)]
+    stack = [tree for tree in trees if isinstance(tree, dict | list)]
+    while stack:
+        value = stack.pop(0)
+        if isinstance(value, list):
+            stack.extend(value)
+            continue
+        if not isinstance(value, dict):
+            continue
+        fields = {normal(str(k)): v for k, v in value.items()}
+        found = {
+            "id": next((v.strip() for k in ("userid", "id", "user") if isinstance(
+                v := fields.get(k), str) and SLACK_USER.fullmatch(v.strip())), ""),
+            "email": next((v.strip() for k in EMAIL_KEYS if isinstance(v := fields.get(k), str)
+                           and EMAIL.fullmatch(v.strip())), ""),
+        }  # fmt: skip
+        if found["id"] or found["email"]:
+            return found
+        stack.extend(v for v in value.values() if isinstance(v, dict | list))
+    return {}
 
 
 def reads_messages(server: str, tool: str) -> bool:

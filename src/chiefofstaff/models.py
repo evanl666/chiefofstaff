@@ -363,12 +363,8 @@ class Watch(StrictModel):
         name = "Requests from me"
         self.channel, self.user = self.channel.strip().upper(), self.user.strip().upper()
         self.prefix = " ".join(self.prefix.split()) or DEFAULT_PREFIX
-        if not self.channel:
-            raise ValueError(
-                f"{name}: write your self-DM's channel id (in Slack, your own DM's details: it "
-                "starts with D, like D0123ABCDEF)."
-            )
-        if not DM_CHANNEL.fullmatch(self.channel):
+        # Blank: learned from the first request whose record names the owner (Connector.adopt).
+        if self.channel and not DM_CHANNEL.fullmatch(self.channel):
             raise ValueError(
                 f"{name}: {self.channel} is not a DM's channel id. Your self-DM's starts with D, "
                 "like D0123ABCDEF."

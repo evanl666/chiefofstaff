@@ -19381,7 +19381,7 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         await dialog.locator("#settings-tabs [data-tab=connections]").click()
         await dialog.locator(".conn[data-conn=watches] .conn-open").click()
         await dialog.locator("#watch-template-list li button", has_text="Requests from me").click()
-        toast = page.locator(".toast", has_text="Paste your self-DM's channel id")
+        toast = page.locator(".toast", has_text="Add your self-DM's channel id, or leave it blank")
         await expect(toast).to_be_visible()
         row = dialog.locator("#watch-list li.templated", has_text="Requests from me")
         channel = row.locator("input.channel")
@@ -19392,19 +19392,27 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         )
         await expect(row.locator("input.prefix")).to_have_value("chiefofstaff:")
         await expect(row.locator("input.user")).to_have_value("")
-        await expect(row.locator(".request-note")).to_contain_text(
+        how = row.locator("input.how")
+        await expect(how).to_be_visible()
+        await expect(how).to_have_attribute("placeholder", "e.g. Glean search")
+        note = row.locator(".request-note")
+        await expect(note).to_contain_text(
             "only once it finds the message itself in what Watch for you's Slack tool returned"
         )
-        await expect(row.locator(".request-note")).to_contain_text("waits for you on Home")
+        for words in (
+            "Left blank, the first request found in a DM whose record shows you wrote",
+            "only the results of the tools it names count",
+            "waits for you on Home",
+        ):
+            await expect(note).to_contain_text(words)
         submit = page.locator("#settings-form footer button[type=submit]")
-        # Its self-DM is required, and must be a DM's.
-        await submit.click()
-        await expect(dialog.locator("#settings-error")).to_contain_text("self-DM's channel id")
+        # Its self-DM may be left blank (learned), but one given must be a DM's.
         await channel.fill("C0GENERAL12")
         await submit.click()
         await expect(dialog.locator("#settings-error")).to_contain_text("not a DM's channel id")
         assert not [w for w in store.settings().watches if w.template == "requests"]
-        await channel.fill("d0self12345")
+        await channel.fill("")
+        await how.fill("Glean search")
         await row.locator("input.user").fill("U0OWNER1234")
         for scheme in ("light", "dark"):
             await page.emulate_media(color_scheme=scheme)
@@ -19413,11 +19421,11 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         await submit.click()
         await expect(dialog).to_be_hidden()
         [watch] = [w for w in store.settings().watches if w.template == "requests"]
-        assert (watch.channel, watch.user, watch.prefix) == (
-            "D0SELF12345", "U0OWNER1234", "chiefofstaff:",
+        assert (watch.channel, watch.user, watch.prefix, watch.how) == (
+            "", "U0OWNER1234", "chiefofstaff:", "Glean search",
         ), watch  # fmt: skip
-        log("settings: Requests from me takes its self-DM (checked), your Slack id and prefix, "
-            "and says how a request is checked")  # fmt: skip
+        log("settings: Requests from me takes its self-DM (optional, checked), your Slack id, "
+            "prefix and Read Slack with, and says how a request is checked")  # fmt: skip
 
         # A scan: one request is in what its tool returned (started as yours), one isn't.
         await runtime.connector.scan(by_owner=True)
@@ -19433,9 +19441,9 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             "channel": {"id": "D0SELF12345"}, "user": "U0OWNER1234", "ts": stamp,
             "text": "chiefofstaff: research pi agents", "permalink": link(stamp)}]}}  # fmt: skip
         session.emit("tool.execution_start", tool_call_id="sd1",
-                     tool_name="acme-search-search_messages", arguments={"query": "chiefofstaff"},
-                     mcp_server_name="acme-search", mcp_config_server_name="acme-search",
-                     mcp_tool_name="search_messages")  # fmt: skip
+                     tool_name="glean-glean_search", arguments={"query": "chiefofstaff"},
+                     mcp_server_name="glean", mcp_config_server_name="glean",
+                     mcp_tool_name="glean_search")  # fmt: skip
         session.emit("tool.execution_complete", tool_call_id="sd1", success=True,
                      result=SimpleNamespace(content=json.dumps(found)))  # fmt: skip
         await settle(runtime)
@@ -19448,10 +19456,21 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         assert "1 request(s) from the owner's self-DM started" in said.text_result_for_llm, said
         await settle(runtime)
         timeline = page.locator("#timeline")
+        # Its self-DM learned from the request whose record names the owner: said once, Change.
+        adopted = timeline.locator(".event", has_text="Using D0SELF12345 as your Slack self-DM")
+        await expect(adopted).to_have_count(1, timeout=10000)
+        assert [w.channel for w in store.settings().watches if w.template == "requests"] == [
+            "D0SELF12345"
+        ]
         receipt = timeline.locator(".event.sent", has_text="From you (Slack self-DM): research pi")
         await expect(receipt).to_have_count(1, timeout=10000)
         await receipt.locator("button.line").click()
         await expect(receipt.locator("a")).to_have_attribute("href", link(stamp))
+        await adopted.get_by_role("button", name="Change").click()
+        learned = dialog.locator("#watch-list li.templated", has_text="Requests from me")
+        await expect(learned.locator("input.channel")).to_have_value("D0SELF12345")
+        await page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
         offer = timeline.locator(".event.selfdm-offer")
         await expect(offer).to_have_count(1)
         await expect(offer.locator(".what")).to_have_text(
@@ -19461,6 +19480,9 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         await offer.locator("button.line").click()
         await expect(offer.locator("pre")).to_have_text("chiefofstaff: summarize the launch thread")
         await expect(offer).to_contain_text("Why: its message isn't in what Watch for you's")
+        await expect(offer).to_contain_text(
+            "Add your Slack user id or your self-DM's channel id in Settings to start requests"
+        )
         for scheme in ("light", "dark"):
             await page.emulate_media(color_scheme=scheme)
             await shoot(page, "watch-requests-home", scheme, 1280, focus=offer)

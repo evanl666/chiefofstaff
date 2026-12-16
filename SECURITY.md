@@ -222,8 +222,11 @@ off until you add it) is a way in too, so what it trusts is narrow:
   Slack with* filled in, only the tools it names count (by the words of their names).
 - **Where and who.** That record must be in the self-DM you named (by channel id; the reported
   link must agree), start with your prefix, be newer than the watch's set-up and its scan's
-  window, and not be an app's. A self-DM is a place only you write, so it stands for you; with
-  your Slack user id given, a record naming another author isn't yours. What the connector wrote
+  window, and not be an app's. A self-DM is a place only you write, so one whose id you typed
+  stands for you; with your Slack user id given, a record naming another author isn't yours.
+  Left blank, the self-DM is learned only from a request in a DM whose record names you as its
+  author (your user id, or the tool's own mark or sign-in identity, never a display name), and
+  every request in a self-DM so learned must name you too. What the connector wrote
   itself with a tool (a message it posted with a Slack tool that sends) is never yours.
 - **The words are the message's.** The request is the message's text as the tool returned it,
   the prefix taken off; never the connector's retelling. The Router treats it as delegated, as

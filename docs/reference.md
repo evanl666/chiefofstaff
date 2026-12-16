@@ -1775,10 +1775,21 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
 > chiefofstaff: research the pi agent and compare it with ours
 
 - **Set up.** Settings → Connections → *Watches* → *+ Requests from me*. Its *Details* ask for
-  your self-DM's channel id (required; in Slack, your own DM's details: it starts with `D`), your
+  your self-DM's channel id (optional; in Slack, your own DM's details: it starts with `D`), your
   Slack user id (optional: your profile's ⋯ → *Copy member ID*) and the prefix (`chiefofstaff:`
   by default). It reads Slack with whatever Slack tool *Watch for you* has here (an MCP server
   your agent loads, a company search), on your watches' schedule; *Scan now* reads at once.
+- **Your self-DM, learned.** Leave its channel id blank and the first request found in a direct
+  message (`D…`) whose record shows you wrote it sets it: your Slack user id, when you gave it;
+  else the tool's own word about its signed-in user (a field marking the record as yours, or an
+  author id or email that is the one the tool reports it is signed in as, from its whoami or
+  auth tool). A display name alone never counts. That request starts, and Home says once
+  *Using D0123ABCDEF as your Slack self-DM for Requests from me*, with **Change**; Settings shows
+  the id as if you had typed it. In a self-DM learned this way every request must still show you
+  wrote it (one naming nobody, or someone else, waits for *Start it*); only an id you typed is a
+  self-DM where any message is yours. Until it is learned, each request waits for *Start it*,
+  saying how to make them start by themselves (your user id or your self-DM's id in Settings).
+  Other conversations never start anything, learned or not.
 - **Read Slack with** (its *How*, optional) names the tool or tools that read your Slack, in your
   words: "Glean search", "the Slack MCP", "Acme search or Slack MCP". *Watch for you* is told to
   use them, and only their results count as evidence: an MCP server or tool whose name has one

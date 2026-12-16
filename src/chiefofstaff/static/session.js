@@ -3,7 +3,7 @@
 import { autopilotNotice, RECORD, showRecord, summaryCard } from "./autopilot.js";
 import { $, api, blobLive, blobUrl, el, freshButton, keepChoice, toast, whenNearScreen } from "./dom.js";
 import { clock, compactPaths, firstLine, gist, headOf, linkLabel, markdown, shorten, slackText, threadLabel } from "./text.js";
-import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
+import { byId, closedWorkers, current, DELIVERY_WORDS, HOME, loadState, markRead, noteView, otherItem, othersOn, pendingDrafts, RECONNECTING, routerId, state, STATUS_TEXT, tasks, uncertainDrafts, upsertSession, viewedId, workerTitle } from "./state.js";
 import { MARKERS } from "./board.js";
 import { slotReason } from "./tasks.js";
 import { renderSidebar, showExternal } from "./sidebar.js";
@@ -1152,6 +1152,9 @@ function homeEntry(message) {
       if (meta.folded) return el("div", { class: "folded", hidden: true });
       if (meta.blocked) return blockedLine(message, time, true);
       if (meta.selfdm_offer) return offerLine(message, meta.selfdm_offer, time);
+      // Requests from me learned the owner's self-DM: said once, quietly, with Change (on the
+      // settings as they are now: the one learned is in them, even right after this line came).
+      if (meta.selfdm_adopted) return eventLine({ mark: "·", text, time, view: () => loadState().catch(() => {}).then(() => openSettings("connections/watches")), viewText: "Change" });
       if (meta.settings) return eventLine({ mark: "✦", text, time, view: () => openSettings(meta.settings), viewText: "Open Settings" });
       if (meta.offline) return eventLine({ mark: "·", kind: meta.resolved ? "" : "waiting", text, time, view: offlineRetry(message, meta), viewText: "Retry" });
       if (meta.away_reply) return eventLine({ mark: "↩", text, time });
@@ -1191,6 +1194,7 @@ function offerLine(message, offer, time) {
     { class: "markdown sent" },
     el("pre", {}, el("code", { text: offer.text || "" })),
     offer.why ? el("p", { text: `Why: ${offer.why}.` }) : null,
+    offer.hint ? el("p", { class: "muted", text: offer.hint }) : null,
     offer.link ? el("p", {}, el("strong", { class: "key", text: "Link:" }), " ", /^https?:\/\//i.test(offer.link) ? el("a", { href: offer.link, title: offer.link, target: "_blank", rel: "noreferrer", text: linkLabel(offer.link) }) : offer.link) : null,
   );
   const open = offer.startable && !offer.started;

@@ -72,11 +72,10 @@ def test_the_prefix_as_the_owner_writes_it():
 
 
 def test_settings_check_a_requests_watch():
-    """Its self-DM's channel id is required and must be a DM's (D…); the user id is optional;
+    """Its self-DM's channel id is optional and must be a DM's (D…); the user id is optional;
     the prefix defaults to chiefofstaff:. Saved, its own fields stay beside the watches, where
     an earlier version keeps them whole (its watch waits for an update)."""
-    with pytest.raises(ValidationError, match="self-DM"):
-        Watch(what=WHAT, template="requests")
+    assert Watch(what=WHAT, template="requests").channel == "", "blank: learned"
     with pytest.raises(ValidationError, match="starts with D"):
         Watch(what=WHAT, template="requests", channel="C0CHANNEL12")
     with pytest.raises(ValidationError, match="user id"):
