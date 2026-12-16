@@ -19453,6 +19453,28 @@ async def round_watch_templates(runtime, browser, failures: list[str]):
     log("a watch of a kind a newer version made waits, saying so; Save keeps it as it was")
 
 
+# Whether a node's page scrolls (an ancestor that scrolls, or the document): a scrollbar then
+# takes its width from what is in it.
+SCROLLS = """node => {
+  for (let up = node.parentElement; up; up = up.parentElement) {
+    const y = getComputedStyle(up).overflowY;
+    if ((y === "auto" || y === "scroll") && up.scrollHeight > up.clientHeight + 1) return true;
+  }
+  const page = document.scrollingElement;
+  return page.scrollHeight > page.clientHeight + 1;
+}"""
+# A classic scrollbar that takes 15 px, as a desktop shows (into the page's own sheet: its CSP
+# takes no inline style).
+CLASSIC_SCROLLBAR = """() => {
+  const readable = (s) => { try { return s.cssRules; } catch { return null; } };
+  const sheet = [...document.styleSheets].find(readable);
+  sheet.insertRule("::-webkit-scrollbar { width: 15px; }", sheet.cssRules.length);
+  sheet.insertRule("::-webkit-scrollbar-thumb { background: #888; }", sheet.cssRules.length);
+}"""
+# Whether a line's words show whole: not a pixel of them cut (nor an ellipsis).
+WHOLE = "e => e.offsetWidth > 0 && e.scrollWidth <= e.clientWidth"
+
+
 async def round_watch_requests(runtime, browser, failures: list[str]):
     """0.1.74 (the owner's request): Requests from me. Settings → Watches adds it with its prefix
     and How (the tool that reads the owner's Slack) only, and one line on what it trusts. What a
@@ -19589,6 +19611,33 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             box = await whole.bounding_box()
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
         await page.emulate_media(color_scheme="light")
+        # The receipt's words stay whole at 390 px, not a pixel cut, the page scrolling or not,
+        # and beside a classic scrollbar that takes 15 px of its width (as a desktop shows; this
+        # browser hides them, so another that shows them): its source words give way first,
+        # never the request's.
+        for height in (2400, 500):
+            await page.set_viewport_size({"width": 390, "height": height})
+            await quiet_for(page)
+            assert await receipt.evaluate(SCROLLS) == (height == 500), height
+            assert await receipt.locator(".what").evaluate(WHOLE), f"cut at 390x{height}"
+        shown = await browser.browser_type.launch(ignore_default_args=["--hide-scrollbars"])
+        try:
+            barred = await (
+                await shown.new_context(viewport={"width": 390, "height": 500})
+            ).new_page()
+            await barred.goto(f"{BASE}/#token={TOKEN}")
+            await expect(barred.locator("#timeline")).to_be_visible(timeout=15000)  # Home.
+            await barred.evaluate(CLASSIC_SCROLLBAR)
+            theirs = barred.locator("#timeline .event.sent", has_text="“research pi agents”")
+            await expect(theirs).to_have_count(1, timeout=10000)
+            await quiet_for(barred)
+            assert await theirs.evaluate(SCROLLS), "its page scrolls"
+            narrower = await theirs.evaluate("e => e.getBoundingClientRect().width")
+            wide = await receipt.evaluate("e => e.getBoundingClientRect().width")
+            assert narrower <= wide - 14, ("the scrollbar takes its width", narrower, wide)
+            assert await theirs.locator(".what").evaluate(WHOLE), "cut beside a scrollbar"
+        finally:
+            await shown.close()
         await page.set_viewport_size({"width": 1280, "height": 900})
         await expect(receipts).to_have_count(1)
         assert not errors, errors

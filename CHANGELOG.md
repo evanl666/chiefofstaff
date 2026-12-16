@@ -45,6 +45,9 @@
   tooltip, which a touch screen can't open. Now the line opens, as Home's other lines do, to the
   request whole and wrapped, at any width, and a request cut at 300 characters on the line ends
   with "…".
+- **A self-DM receipt's words stay whole on a phone.** At 390 px a short request could lose its
+  last characters to "…" (and more beside a desktop's scrollbar) while *from your Slack self-DM*
+  still showed; now those source words give way first, all of them before the request loses any.
 
 ## 0.1.74 (2026-12-15)
 
