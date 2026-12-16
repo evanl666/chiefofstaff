@@ -2,6 +2,24 @@
 
 ## 0.1.74 (unreleased)
 
+- **Requests from me: hand Chief of Staff tasks from your Slack self-DM, with no Slack token.**
+  A new ready-made watch (Settings → Connections → *Watches*) reads your own Slack self-DM
+  through whatever Slack tool *Watch for you* has here (another connector, a company search:
+  no `xoxp` token needed). Each message there that starts with your prefix (`chiefofstaff:` by
+  default, in any case; `chiefofstaff research X` and `@chiefofstaff` work too) starts as your
+  request within one scan, as if you had asked on Home, the prefix taken off, and Home shows its
+  receipt, *From you (Slack self-DM)*, with its link. Before, such a watch's finds reached the
+  Router as events it ignored as messages you wrote. Give the watch your self-DM's channel id
+  (`D…`, required) and, if you like, your Slack user id. Chief of Staff starts a request only
+  once it finds the message itself in what that Slack tool returned, never on the watch's word:
+  in that self-DM, starting with the prefix, newer than the watch's set-up and its last scan,
+  never started before (a restart changes nothing), and written by you when the tool names its
+  author and you gave your id. A message elsewhere that asks to be reported as yours starts
+  nothing. The same words again within 10 minutes start nothing more, and at most 10 requests a
+  minute and 300 a day start, as with Send to Chief. One that can't be verified that way (the
+  tool returned no channel or ts for it, say) goes on as any watch's find, and waits on Home with
+  its words and *Start it*. The work that follows asks for your OK wherever your work always
+  does.
 - **What a line defines is checked as what runs.** The check read `function f { …; }` as words of
   a command named `function`, so its body's first command went unread: `function f { gh "$1"
   token; }; f auth` printed your token with no card, and the same way could delete a repository or

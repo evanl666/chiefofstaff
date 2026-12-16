@@ -203,6 +203,38 @@ Chief](docs/reference.md#sign-ins-the-page-and-send-to-chief).
   can read `launch-url` and the database; Home shows where each item came from. Sandboxed workers
   can't reach it.
 
+## Requests from me
+
+A watch that starts your requests from your Slack self-DM (Settings → Connections → *Watches*;
+off until you add it) is a way in too, so what it trusts is narrow:
+
+- **Never the connector's word.** *Watch for you* is a model that reads untrusted messages, so
+  what it reports grants nothing: not its link, its words, nor its saying a message is yours. A
+  request starts only when Chief of Staff finds the message itself in a raw MCP tool result the
+  connector received during that scan, as the agent's backend streamed it to Chief of Staff:
+  JSON (the whole result, or one object a line) or CSV with a header row, read by structure. A
+  message's own text can't pose as one there: strings in JSON are never parsed again, and a
+  result with words around its JSON is plain text, never evidence. Shell output, web pages and
+  Chief of Staff's own tools never count.
+- **Where and who.** That record must be in the self-DM you named (by channel id; the reported
+  link must agree), start with your prefix, be newer than the watch's set-up and its scan's
+  window, and not be an app's. A self-DM is a place only you write, so it stands for you; with
+  your Slack user id given, a record naming another author isn't yours. What the connector wrote
+  itself with a tool (a message it posted with a Slack tool that sends) is never yours.
+- **The words are the message's.** The request is the message's text as the tool returned it,
+  the prefix taken off; never the connector's retelling. The Router treats it as delegated, as
+  Send to Chief's notes, and confirms risky requests with you; every approval the work needs
+  still waits for you.
+- **Bounded.** Each message once (kept across restarts), the same words once in 10 minutes, at
+  most 10 a minute and 300 a day.
+- **Start it.** A request that couldn't be verified is only shown to you, untrusted, with its
+  words; *Start it* is your click, and starts it as yours.
+- **Limits.** It trusts the MCP server that returned the result, and your Slack account: whoever
+  can post in your self-DM as you (your Slack session on a lost phone, an app with your token)
+  can start work there, as they could hand you work in Slack. A server that puts another
+  conversation's messages under your self-DM's id would be believed. A connector that writes CSV
+  without quoting a message's line breaks could let a message's text look like a row; JSON can't.
+
 ## Pull requests
 
 On by default (Settings → General, *Pull requests*). Chief of Staff fixes failing CI and review

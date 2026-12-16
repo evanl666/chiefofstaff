@@ -1734,6 +1734,7 @@ which runs from the record whatever they say).
 | **Standup** | What finished, runs and waits for you since your last standup (Friday's on a Monday), from the record; with `gh`, your own PRs merged, opened or reviewed | Weekdays at 9:30 AM (settable; empty: only *Run now*) | Your standup, Done, Next and Blocked, written for you to post yourself, with *Copy* | Nothing more; `gh` adds your PRs |
 | **Release readiness** | A repository's open PRs (CI, reviews), CI on its default branch, its last release, and the commits since then that the changelog doesn't mention | Weekdays at 4:00 PM (settable); *Run now* | A short report starting *Ready to release* or *Not yet*, and why | `gh`, signed in, that can read the repository |
 | **New issues on your repos** | New issues, and comments on issues, by others (not yours, not bots') | With your watches' schedule | Each goes to the Router like any watch's find: a worker looks, and a reply is drafted for your OK | `gh`, signed in, that can read the repositories (on Copilot, with the sandbox's certificate trusted: until then it waits, unscanned) |
+| **Requests from me** | Messages you write in your own Slack self-DM that start with your prefix (`chiefofstaff:`) | With your watches' schedule | Each starts as your request, as if you had asked on Home, with its receipt on Home; see [Requests from me](#requests-from-me) | A Slack tool *Watch for you* can use that returns each message's channel id and ts (an MCP server); your self-DM's channel id |
 
 - **How they run.** *Replies you owe* and *New issues on your repos* are watches that *Watch for
   you* searches, with their own way to look; *Replies you owe* searches a window that many hours
@@ -1765,6 +1766,49 @@ which runs from the record whatever they say).
   in words (it doesn't know their kind), so a downgrade loses none of your watches. A watch of a
   kind only a newer version knows waits here, saying *Made by a newer version; update to use it*:
   it never runs as a search for its words, and saving keeps it as it was.
+
+### Requests from me
+
+Give Chief of Staff tasks from Slack, your phone included, without a Slack token: write them in
+your own Slack self-DM (the DM with yourself), each starting with your prefix.
+
+> chiefofstaff: research the pi agent and compare it with ours
+
+- **Set up.** Settings → Connections → *Watches* → *+ Requests from me*. Its *Details* ask for
+  your self-DM's channel id (required; in Slack, your own DM's details: it starts with `D`), your
+  Slack user id (optional: your profile's ⋯ → *Copy member ID*) and the prefix (`chiefofstaff:`
+  by default). It reads Slack with whatever Slack tool *Watch for you* has here (an MCP server
+  your agent loads, a company search), on your watches' schedule; *Scan now* reads at once.
+- **The prefix** starts the message, in any case, with a colon or a space after it, an `@`
+  before it or not: `chiefofstaff: …`, `ChiefOfStaff …`, `@chiefofstaff …` and `*chiefofstaff:*
+  …` all count; `please chiefofstaff: …` and a quote (`> chiefofstaff: …`) don't. It is taken off
+  before the Router reads the request.
+- **What happens.** The Router gets the request as yours, as it gets Send to Chief's or a Slack
+  message you delegated with your emoji, and starts its work without asking you first (it still
+  confirms anything risky). Home shows its receipt, *From you (Slack self-DM): …*, with the
+  message's link; nothing is posted in Slack. The work that follows asks for your OK wherever your
+  work always does (an approval of a PR, a comment as you, a push to a default branch…).
+- **How a request is checked.** *Watch for you* is a model that reads other people's messages,
+  so its word is never enough. As it scans, Chief of Staff keeps what its Slack tools returned,
+  as their results came (the tool's own JSON, or CSV with a header row), and starts a request
+  only when it finds the message there itself: with the ts the watch reported, in your self-DM
+  (by its channel id; the link the watch reported must agree), starting with your prefix, newer
+  than the watch's set-up (or a change of its self-DM or prefix) and the window its scan read,
+  never started before, and not posted by an app. With your Slack user id given, a message whose
+  record names another author isn't yours. In a self-DM only you can write, so a record without
+  an author is yours. The words the Router gets are the message's own, from that result, never
+  the watch's retelling.
+- **Once.** Each message starts once, even after a restart (its id is kept). The same words again
+  within 10 minutes start nothing more. At most 10 requests a minute and 300 a day start, as with
+  Send to Chief.
+- **When it can't be checked.** A request the watch reported but Chief of Staff couldn't find
+  that way (the tool returned no channel id or ts, or only words; the link names another place;
+  another author) goes on as any watch's find, and Home shows one line: *A request in your
+  self-DM couldn't be verified as yours, so it wasn't started*, with its words as found (or as the
+  watch reported them), why, and **Start it**. Start it is your own word: it starts the request
+  as yours, once, as any other. A message the results show is from another conversation (one that
+  asks to be reported as yours, say) gets no line and starts nothing, nor does one *Watch for
+  you* wrote itself with a tool.
 
 ## When you are away
 
