@@ -1118,24 +1118,43 @@ class Drafts:
             and mine.get("number") == theirs.get("number")
         )
 
+    def replaced_review(self, draft: dict, older: dict) -> bool:
+        """A review of the same PR that a worker closed since drafted (the PR's worker now:
+        prwork.review_holder, one PR, one worker)."""
+        row = self.store.find_session(older["session_id"])
+        return (
+            older["session_id"] != draft["session_id"]
+            and bool(row and row["closed_at"])
+            and self.same_review(draft, {**older, "session_id": draft["session_id"]})
+        )
+
     async def supersede_review(self, draft: dict) -> list[str]:
         """A newer review its session drafted of a PR replaces its older ones still waiting
-        there (one review per PR: never posted twice). Not one the owner edited: their words
-        leave only by their hand."""
+        there (one review per PR: never posted twice), and, by the PR's worker (Pull requests'
+        ledger), those of a worker on it before, closed since. Not one the owner edited: their
+        words leave only by their hand. The ids of its session's own replaced."""
+        from .prwork import ledger
+
+        target = draft["target"] or {}
+        key = threads.normalize(f"github:{target.get('repo')}#{target.get('number')}")
+        holder = ledger(self.store, key).get("session") == draft["session_id"]
         replaced = []
         async with self.draft_lock:
             for older in self.store.drafts("pending"):
-                if not self.same_review(draft, older) or self.owner_edited(older):
+                if self.owner_edited(older):
+                    continue
+                if self.same_review(draft, older):
+                    outcome = "Replaced by a newer draft of this review."
+                    replaced.append(older["id"])
+                elif holder and self.replaced_review(draft, older):
+                    outcome = "Replaced by a newer review of this PR."
+                else:
                     continue
                 older = self.store.update_draft(
-                    older["id"],
-                    status="rejected",
-                    outcome="Replaced by a newer draft of this review.",
-                    resolved_at=now(),
+                    older["id"], status="rejected", outcome=outcome, resolved_at=now()
                 )
                 self.store.set(f"replacedby:{older['id']}", draft["id"])
                 self.bus.publish("draft", older)
-                replaced.append(older["id"])
         return replaced
 
     async def settle_reviews(self, draft: dict):

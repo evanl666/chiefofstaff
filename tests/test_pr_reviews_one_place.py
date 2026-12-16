@@ -425,3 +425,22 @@ async def test_a_pr_s_review_ledger_goes_once_it_is_closed_a_week_after_its_revi
         harness.gh_calls.clear()
         await prwork.scan(runtime.shepherd, force=True)
         assert (read(), kept()) == (reads, marks)
+
+
+async def test_the_next_worker_s_review_replaces_the_card_of_the_one_closed_before_it(tmp_path):
+    """Before: once the PR's worker was closed with its review waiting, the next one's review was
+    a second card for the PR, and the owner could send both."""
+    harness, runtime = await world(tmp_path, **REQUESTED)
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    [first] = reviewers(harness)
+    older = await drafted(runtime, harness, first)
+    await runtime.workers.close(first, by="you")
+    fake_github(harness, sha=SHA2, updated="2999-01-02")  # New commits; asked again.
+    await prwork.reviews(runtime.shepherd)
+    await settle(runtime)
+    second = prwork.ledger(harness.store, TARGET).get("session")
+    assert second and second != first
+    newer = await drafted(runtime, harness, second, body="It still never ends.")
+    assert [draft["id"] for draft in harness.store.drafts("pending")] == [newer["id"]]
+    assert harness.store.draft(older["id"])["outcome"] == "Replaced by a newer review of this PR."
