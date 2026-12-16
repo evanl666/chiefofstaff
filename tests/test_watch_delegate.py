@@ -417,3 +417,15 @@ async def test_a_delegated_task_keeps_every_approval(tmp_path):
     assert decision.kind == "reject" and "approving a PR as the owner" in said, said
     [card] = [draft for draft in harness.store.drafts() if draft["kind"] == "command"]
     assert card["target"]["command"] == "gh pr review 7 --approve"
+
+
+def test_the_router_takes_a_delegated_watch_request_as_the_owners():
+    """The Router's rules: a delegated watch request is the owner's explicit request, started
+    without asking; the rule that ignores what the owner wrote is not for it."""
+    from chiefofstaff import prompts
+
+    assert 'from="watch" type="delegated"' in prompts.ROUTER
+    rule = prompts.ROUTER.split('from="watch" type="delegated"', 1)[1].split("\n- ", 1)[0]
+    assert "explicit request" in rule and "self-DM" in rule
+    noise = prompts.ROUTER.split("Ignore noise silently:", 1)[1].split("\n", 2)
+    assert "messages the owner wrote (never one" in " ".join(noise[:2])

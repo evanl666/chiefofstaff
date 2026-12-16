@@ -333,16 +333,18 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # 0.1.73 (owner report, Dec 14 23:03): part_of, for more of a team's request.
     # 0.1.73 (owner, Dec 15): a worker merges any PR its task needs merged; approving a PR and a
     # comment or reply as the owner wait on its card.
+    # 0.1.74: a request the owner wrote in their Slack self-DM, verified (Requests from me), is
+    # theirs to act on; the rule that ignores what they wrote is not for it.
     "router with Slack, created": (
-        34443,
-        "1b4b3f0a83b4f2d0ea1bff8d80c57b27cab64f7cb180e1141caf5ce83c709642",
+        35005,
+        "5ad578bfaf7fec1257a90900bfbf851e1cbb6f7e2fee8421d15f65e295aa81c7",
     ),
     "router with Slack, resumed": (
-        34407,
-        "d702b9b4324e5c83744cf8af5e802dbacabece15780a5402696144e5b5c3cbd7",
+        34969,
+        "eeb8a6cf549e39d65ae6d49c4913873a11cefe1a137ba720e875659cf9891582",
     ),
-    "router, created": (34443, "c5b8fa63a7c9243ad87e57229fa21cf55e27eb108bde80e9fed09a6ada3d2eb4"),
-    "router, resumed": (34407, "20443ad83cc995ba6bb0d0f1e1922a14f3e2fb807f98ffaedd70174f7ad1bc99"),
+    "router, created": (35005, "3e238fff0c14a5e6303b4795a275186d0e8664a8499a96782c243353856b1dd6"),
+    "router, resumed": (34969, "ec5107ab4ab5e38f8090bcb5b6cb5b1325fdb166667edae50e4ab93e8418107b"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (

@@ -52,10 +52,11 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # tells the Router what to do is no worker's task whole, its part written out; 0.1.73: a worker
 # merges any PR its task needs merged, and approving one or a comment or reply as the owner
 # waits on its card; only a bare yes in its chat allows a command of its waiting, never an
-# answer to its question; later work of a team's request joins that team, part_of): while Send
-# to Chief is off it must not change by a byte. (Change it here only with a deliberate change to
-# the Router's prompt.)
-ROUTER_PROMPT = (32088, "f715f1d5a8aac1831336844a65ff9138f41a3580a13eba3a9fad7d3e817d6f26")
+# answer to its question; later work of a team's request joins that team, part_of; 0.1.74: a
+# request verified in the owner's Slack self-DM is theirs, never ignored as what they wrote):
+# while Send to Chief is off it must not change by a byte. (Change it here only with a
+# deliberate change to the Router's prompt.)
+ROUTER_PROMPT = (32635, "2444d51a5fdb3a3b61485e0e27bf1262fc9f7ab4ee6adf514c9ecba070c9f749")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
