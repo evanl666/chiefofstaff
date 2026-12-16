@@ -6106,10 +6106,25 @@ FLOOR_WORDS_PAIRED = (
     '`--body "…"` instead. Then run it again: it waits for the owner\'s OK on a card that marks '
     "exactly those words."
 )
+# (0.1.75, QA's RC1-3 of 0.1.74: `PATH=$PWD/bin:$PATH; gh pr comment 7 --body "$(cat <<'EOF'` …
+# ran ./bin/cat, and gh posted what it printed; a PATH on gh's own command runs another gh.)
+WORDS_PROGRAMS = (
+    "a comment, reply, review or approval as the owner in a line that first changes which program "
+    "a name runs (PATH or zsh's path set, `hash` given a path, a builtin loaded, a script sourced "
+    "or evaluated): the gh, or the cat of its words, that runs may not be the one the owner's card "
+    "shows"
+)
+FLOOR_WORDS_ALONE = (
+    "Run the gh command in a line of its own, with nothing before it that sets PATH, hashes a "
+    "path, loads a builtin or sources or evaluates a script: `gh pr comment 7 --body 'Looks good'`"
+    " (for words with `$` or a backquote, `--body \"$(cat <<'EOF'` … one line `EOF`, then `)\"`). "
+    "Then it waits for the owner's OK on a card that marks exactly those words."
+)
 WORDS_SAID = {
     WORDS_UNSAID: FLOOR_WORDS_IN,
     WORDS_EXPANDED: FLOOR_WORDS_EXPANDED,
     WORDS_UNPAIRED: FLOOR_WORDS_PAIRED,
+    WORDS_PROGRAMS: FLOOR_WORDS_ALONE,
 }
 # Made as a command runs: a variable's or an expansion's `$`, a substitution (MADE_UP), `${…}`
 # and `$'…'` (marked); a backquote left in a word is text (its substitutions are MADE_UP).
@@ -7735,32 +7750,72 @@ def gh_standing(command: str, index: int) -> str:
     of its own, as a comment's, review's or approval's card needs (RC6-1): WORDS_UNSAID when
     something gives it input (a pipe into it, a redirection of its input or of a descriptor but
     its output's and errors': line_standing), or anything does to every gh command of the line;
-    "" when it stands so."""
-    reason, given, size = line_standing(command)
-    return reason or (WORDS_UNSAID if index in given or index >= size else "")
+    WORDS_PROGRAMS when a command before it, or its own, may change which program its gh or a
+    cat runs (RC1-3: programs_changed); "" when it stands so."""
+    reason, given, size, changed = line_standing(command)
+    if reason:
+        return reason
+    if index in changed:
+        return WORDS_PROGRAMS
+    return WORDS_UNSAID if index in given or index >= size else ""
+
+
+# What may change which program a name runs (0.1.75, QA's RC1-3 of 0.1.74), for the commands after
+# it in a line, or (set on it: `PATH=… gh`, `env PATH=… gh`) its own: PATH, zsh's path (or one of
+# its elements) and its commands table, set; hash given a name's path; a builtin loaded (enable);
+# a script sourced or evaluated, which may do either.
+PROGRAMS_SET = re.compile(r"(?:PATH|path(?:\[[^\]]*\])?|commands\[[^\]]*\])\+?=")
+PROGRAMS_LOADED = frozenset({"enable", "source", ".", "eval"})
+
+
+def programs_changed(words: Sequence[str]) -> str:
+    """Whether a simple command may change which program a name runs: "line" for the commands
+    after it, "own" for its own (a PATH set on it, or given env with it), "" for neither."""
+    name, after = command_name(list(words))  # (`after`: where its arguments start.)
+    while name in {"builtin", "command"} and after < len(words):
+        name, after = words[after], after + 1
+    leading, arguments = words[: after - 1] if name else words[:after], list(words[after:])
+    if any(PROGRAMS_SET.match(word) for word in leading):
+        return "line" if not name else "own"
+    if PROGRAMS_SET.match(name):
+        return "line"  # (zsh's `path=(./bin $path)`: read as a word before a group.)
+    if name in SETS_NAMES and any(PROGRAMS_SET.match(word) for word in arguments):
+        return "line"
+    if name == "env" and any(PROGRAMS_SET.match(word) for word in arguments):
+        return "own"
+    if name in PROGRAMS_LOADED or (name == "hash" and arguments not in ([], ["-r"])):
+        return "line"
+    return ""
 
 
 @functools.lru_cache(maxsize=16)
-def line_standing(command: str) -> tuple[str, frozenset[int], int]:
+def line_standing(command: str) -> tuple[str, frozenset[int], int, frozenset[int]]:
     """gh_standing's reading of a line, once: why no gh command of it stands as its own (a pipe
     or a redirection into a group or loop of it, a function or an alias it defines, which may
     stand for gh or run it with other words, a backslash ending a line in single quotes, which
     the floor's words join: not what's posted; or ""), the commands given input of their own,
-    and how many commands it has."""
+    how many commands it has, and those whose programs may be others (programs_changed: after a
+    command that changes which program a name runs, or one that does so for its own)."""
     parsed = shell_commands(command, True)
     if parsed is None or quoted_continuation(command):
-        return WORDS_UNSAID, frozenset(), 0
+        return WORDS_UNSAID, frozenset(), 0, frozenset()
     given_at: set[int] = set()
+    changed_at: set[int] = set()
+    changed = False
     for at, (joiner, words) in enumerate(parsed[0]):
         piped = "|" in joiner.replace("||", "")
         if "()" in joiner.replace(" ", "") or words[:1] == ["function"] or defined_values(words):
-            return WORDS_UNSAID, frozenset(), 0  # (A function, an alias: RC6-3 reads them.)
+            return WORDS_UNSAID, frozenset(), 0, frozenset()  # (A function, an alias: RC6-3.)
         given = any(input_given(word) for word in words if isinstance(word, Redirecting))
         if (given or piped) and (not words or words[0] in COMPOUNDS or ")" in joiner):
-            return WORDS_UNSAID, frozenset(), 0
+            return WORDS_UNSAID, frozenset(), 0, frozenset()
         if given or piped:
             given_at.add(at)
-    return "", frozenset(given_at), len(parsed[0])
+        change = programs_changed(words)
+        if changed or change == "own":
+            changed_at.add(at)
+        changed = changed or change == "line"
+    return "", frozenset(given_at), len(parsed[0]), frozenset(changed_at)
 
 
 def input_given(word: Redirecting) -> bool:

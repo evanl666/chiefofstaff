@@ -2156,9 +2156,11 @@ half an hour. This tier is:
   it, and no OK lifts that: `--body-file` (`-` too), `--input`, `-F body=@file`, an editor, words
   not given (gh would ask), a pipe or a redirection into gh or of a descriptor but its output's and
   errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given input, a function or an alias the
-  line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), and
-  words with what the shell expands (submitting a review left pending shows the submit, not the text
-  written into it before). What a worker drafts with
+  line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), a line
+  that first changes which program a name runs (PATH or zsh's `path` set, on gh's own command too;
+  `hash` given a path; a builtin loaded; a script sourced or evaluated), which may run another
+  `cat` or gh, and words with what the shell expands (submitting a review left pending shows the
+  submit, not the text written into it before). What a worker drafts with
   `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
   once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a

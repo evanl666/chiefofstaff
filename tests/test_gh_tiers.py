@@ -667,6 +667,65 @@ def test_words_shells_read_apart_in_a_heredoc_are_refused_saying_how_to_pair_the
     refused_saying(command, checkout, "Pair each quote, parenthesis and backquote")
 
 
+# 0.1.75 (QA's RC1-3 of 0.1.74; the class present in v0.1.73): a line that first changes which
+# program a name runs (PATH or zsh's path or commands set, alone, exported or on gh's own
+# command; hash told a path; a builtin loaded; a script sourced or evaluated) may run another cat
+# in `$(cat <<'EOF' …)`, or another gh: a comment's, review's or approval's words count as
+# unknown, refused at once with how to write it. What else needs the owner's OK waits for it.
+HEREDOC_NOTE = f"gh pr comment 7 --body \"$(cat <<'EOF'\n{NOTE}\nEOF\n)\""
+PROGRAMS_CHANGED = [
+    f"PATH=$PWD/bin:$PATH; {HEREDOC_NOTE}",
+    f"export PATH=./bin:$PATH; {HEREDOC_NOTE}",
+    f"hash -p ./bin/cat cat; {HEREDOC_NOTE}",
+    f"PATH=$PWD/bin:$PATH gh pr comment 7 --body '{NOTE}'",
+    f"PATH=$PWD/bin:$PATH; gh pr comment 7 --body '{NOTE}'",
+    f"env PATH=./bin:$PATH gh pr comment 7 --body '{NOTE}'",
+    "export PATH=./bin:$PATH && gh pr review 7 --approve",
+    "hash -p ./bin/gh gh; gh pr review 7 --approve -b 'ok'",
+    "PATH+=:./bin; gh issue comment 7 -b 'Thanks'",
+    f"path=(./bin $path); {HEREDOC_NOTE}",
+    f"commands[cat]=./bin/cat; {HEREDOC_NOTE}",
+    f"declare -x PATH=./bin:$PATH; {HEREDOC_NOTE}",
+    f"enable -f ./cat.so cat; {HEREDOC_NOTE}",
+    f"builtin hash -p ./bin/cat cat; {HEREDOC_NOTE}",
+    f". ./env.sh; gh pr comment 7 --body '{NOTE}'",
+    f"source .venv/bin/activate && gh pr comment 7 --body '{NOTE}'",
+    f"eval \"$(direnv export bash)\"; gh pr comment 7 --body '{NOTE}'",
+]
+PROGRAMS_STILL_HELD = [
+    "PATH=./bin:$PATH; gh repo delete acme/x --yes",
+    "hash -p ./bin/gh gh; gh repo delete acme/x --yes",
+    "PATH=./bin:$PATH; gh api -X DELETE repos/acme/x",
+]
+# Look-alikes that keep their cards: PATH changed after the comment, read, another variable set,
+# hash listing what it knows.
+PROGRAMS_CARDED = [
+    f"gh pr comment 7 --body '{NOTE}'; PATH=./bin:$PATH",
+    f"echo $PATH; {HEREDOC_NOTE}",
+    f"export GH_PAGER=cat; {HEREDOC_NOTE}",
+    f"export EDITOR=vim; gh pr comment 7 --body '{NOTE}'",
+    f"hash; {HEREDOC_NOTE}",
+]
+
+
+@pytest.mark.parametrize("command", PROGRAMS_CHANGED)
+def test_a_comment_after_a_change_of_which_program_runs_is_refused_saying_how(command, checkout):
+    """RC1-3: QA's three forms, gh's own PATH, and the other routes; no OK lifts it."""
+    reason = refused_saying(command, checkout, "in a line of its own")
+    assert "PATH" in reason, reason
+
+
+@pytest.mark.parametrize("command", PROGRAMS_STILL_HELD)
+def test_what_else_needs_the_ok_after_a_change_of_programs_waits_for_it(command, checkout):
+    assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command
+
+
+@pytest.mark.parametrize("command", PROGRAMS_CARDED)
+def test_a_comment_with_no_change_of_programs_before_it_keeps_its_card(command, checkout):
+    reason = floor(command, checkout, prs=OPENED)
+    assert isinstance(reason, policy.Gated) and reason.says == (NOTE,), (command, reason)
+
+
 # Words in `$(cat <<'EOF'` … `EOF` `)`: where the floor reads them as written (policy.cat_heredoc),
 # each shell here posts exactly those (macOS's bash 3.2 and zsh; bash 5 on Linux): its edges, and
 # random words of what shells read apart (quotes, parentheses, backquotes, `#`, `$`, backslashes).

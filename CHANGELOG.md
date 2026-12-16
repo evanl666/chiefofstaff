@@ -34,6 +34,14 @@
   push to a default branch, or a force push, waits for your *Allow once* in a line that replaces,
   moves, copies or links a `.git`, or points git at another repository's (`--git-dir`,
   `GIT_DIR`). A push of the worker's own branch runs as ever.
+- **A comment after a change of which program runs is refused, with how to write it.** In
+  `PATH=$PWD/bin:$PATH; gh pr comment 7 --body "$(cat <<'EOF'` … the card showed the heredoc's
+  words, but the shell ran `./bin/cat` and gh posted what it printed; `export PATH`, `hash -p` and
+  a PATH on gh's own command (which runs another gh) did the same. Now a comment, reply, review or
+  approval in a line that first changes which program a name runs (PATH or zsh's `path` set,
+  `hash` given a path, a builtin loaded, a script sourced or evaluated) is refused at once, with
+  no card: its words count as unknown, and the worker is told to run the gh command in a line of
+  its own. What else needs your OK in such a line waits on its card as before.
 - **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
   and on its line on Home, as soon as its task was at work again (you had followed it up), until
   the task finished again; and *Share…* on an earlier report then shared the task's newer result
