@@ -463,7 +463,9 @@ def gh_refusal(
     for body in inside:
         if reason := gh_refusal(body, own, depth + 1, known):
             return reason
-    if depth == 0 and (ALIASING.search(unquoted) or feeds_shell(command)):
+    if depth == 0 and (
+        ALIASING.search(unquoted) or ALIASING.search(command) or feeds_shell(command)
+    ):
         return GH_UNCHECKED  # (An alias it makes, a script it feeds a shell: not read here.)
     return None
 

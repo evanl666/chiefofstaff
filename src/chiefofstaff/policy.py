@@ -7916,8 +7916,10 @@ def gh_refusal(
     for body in inside:
         if reason := gh_refusal(body, own, depth + 1, known):
             return reason
-    if depth == 0 and (aliases_named(unquoted) or feeds_shell(command)):
-        return GH_UNCHECKED  # (An alias it makes, a script it feeds a shell: not read here.)
+    # (An alias it makes, a script it feeds a shell: not read here. The line as written too: its
+    # squashed words are lower case, where BASH_ALIASES is not, 0.1.75 RC1-4.)
+    if depth == 0 and (aliases_named(unquoted) or aliases_named(command) or feeds_shell(command)):
+        return GH_UNCHECKED
     return None
 
 

@@ -42,6 +42,11 @@
   `hash` given a path, a builtin loaded, a script sourced or evaluated) is refused at once, with
   no card: its words count as unknown, and the worker is told to run the gh command in a line of
   its own. What else needs your OK in such a line waits on its card as before.
+- **An alias made through bash's `BASH_ALIASES` is read as one.** On bash 4 or later (as on
+  Linux), `BASH_ALIASES[g]='gh auth'` followed by `g token` on a later line of the command printed
+  your token with no card, and `BASH_ALIASES[d]='gh repo'` followed by `d delete …` deleted a
+  repository, where the same made with `alias` is refused. Now the floor reads it as it reads
+  `alias`, in every tier.
 - **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
   and on its line on Home, as soon as its task was at work again (you had followed it up), until
   the task finished again; and *Share…* on an earlier report then shared the task's newer result

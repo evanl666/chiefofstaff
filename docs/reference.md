@@ -2213,7 +2213,8 @@ file): the worker writes it plainly, and then it is read as any other. A functio
 alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
 `function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
 x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
-is refused.
+is refused. An alias that names gh is refused as it is written, made by `alias` or by setting
+bash's `BASH_ALIASES` (`BASH_ALIASES[g]='gh auth'`, then `g token`).
 Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
 documentation, the agent's file edit tool in a writable checkout is used instead.
 

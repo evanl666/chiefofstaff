@@ -1897,6 +1897,28 @@ def test_a_function_or_alias_of_ordinary_work_runs_at_once(command, checkout):
     assert floor(command, checkout) is None, command
 
 
+# 0.1.75 (QA's RC1-4 of 0.1.74, free on v0.1.73 too): bash 4's BASH_ALIASES set is an alias, read
+# as one in every tier: `BASH_ALIASES[g]='gh auth'`, then `g token` on a later line of the
+# command, printed the token on Linux, where `alias g='gh auth'` is refused as it is written.
+ALIASES_SET = [
+    ("g", "'gh auth'", "g token"),
+    ("g", "'gh auth'", "g status --show-token"),
+    ("d", "'gh repo'", "d delete acme/x --yes"),
+    ("c", "'gh pr comment 7 --body'", "c 'Looks good'"),
+    ("p", "'git push'", "p --force origin main"),
+    ("ll", "'ls -la'", "ll"),
+]
+
+
+@pytest.mark.parametrize(("name", "value", "use"), ALIASES_SET)
+@pytest.mark.parametrize("joiner", ["\n", "; "])
+def test_bash_aliases_set_is_read_as_the_alias_it_makes(name, value, use, joiner, checkout):
+    """RC1-4: the floor's word on each is its word on `alias`; never at once but for `ls`."""
+    made = floor(f"BASH_ALIASES[{name}]={value}{joiner}{use}", checkout)
+    assert made == floor(f"alias {name}={value}{joiner}{use}", checkout), (name, made)
+    assert (made is None) is (name == "ll"), (name, made)
+
+
 async def test_qas_function_bodies_never_run_unasked_on_the_real_path(tmp_path):
     """RC6-3 on the real permission path, QA's lines: each is refused or waits on a card."""
     _, runtime, [info] = await started(tmp_path)
