@@ -920,6 +920,11 @@ class Delivery:
             prompts.insert(0, in_force)
         if preamble := self.store.get(f"preamble:{session_id}"):
             prompts.insert(0, preamble)  # A new Router's handover, before what is new.
+        # Its rules as they are now, where its agent keeps those it was given first and they
+        # changed since (an upgrade): first, once (rules.py).
+        rules_now, rules_digest = self.runtime.rules_note(worker)
+        if rules_now:
+            prompts.insert(0, rules_now)
         if (
             worker["role"] == WORKER
             and mode == "immediate"
@@ -979,6 +984,9 @@ class Delivery:
                 key: ids for key, ids in state.echo_ids.items() if key in state.echo_wait
             }
             state.echo_ids[marker["digest"]] = tuple(message["id"] for message in pending)
+        if rules_digest:
+            # (Its conversation summed up while this is sent: given again, rules_lost.)
+            self.runtime.rules_sending[session_id] = rules_digest
         try:
             if attachments:
                 await session.send(text, mode=mode, attachments=attachments)
@@ -987,6 +995,8 @@ class Delivery:
         except BaseException:
             # The caller hears of the failure and the messages count as not delivered.
             self.store.delete(f"sending:{session_id}")
+            if rules_digest:
+                self.runtime.rules_noted(session_id, sent=False)  # With its next turn, then.
             if starts:
                 state.awaiting = None
             if tracked:
@@ -997,6 +1007,8 @@ class Delivery:
                 if before_ids is not None:
                     state.echo_ids[marker["digest"]] = before_ids
             raise
+        if rules_digest:
+            self.runtime.rules_noted(session_id, sent=True)
         self.runtime.ledger.given(session_id, given)
         if worker["role"] == ROUTER:
             # (A turn on events alone is on no pick.)

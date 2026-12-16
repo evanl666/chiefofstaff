@@ -90,6 +90,10 @@ class Capabilities:
     # with its conversation up to its turn in progress, and delete_session(session_id) removes
     # one (see forks.py).
     fork: bool = False
+    # A resumed session runs with the system message its resume gives (Copilot's). False: its
+    # agent keeps the one its conversation began with, so changed rules come with its next turn
+    # (rules.py).
+    rules_on_resume: bool = True
 
 
 SendMode = Literal["enqueue", "immediate"]

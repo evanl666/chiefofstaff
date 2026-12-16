@@ -94,6 +94,9 @@ CODEX = Capabilities(
     permission_callbacks=True,
     mcp_sign_in=False,
     sandbox=False,
+    # A thread keeps the developer instructions it started with: thread/resume's are not used
+    # (Codex 0.173.0, live).
+    rules_on_resume=False,
 )
 # The Codex CLI versions this release was tested with (the contract test, live runs): older
 # ones (and one whose version cannot be told) do not run, and say how to update. There is no
@@ -381,6 +384,15 @@ WITHOUT_ASK_USER = {
     "- Ask the owner directly with ask_user when only they can answer or act": "- Ask the owner "
     'with report(status="question") when only they can answer or act',
 }
+
+
+def instructions(prompt: str, asks_owner: bool) -> str:
+    """Chief of Staff's instructions as a thread is given them: one made without its ask_user
+    (before 0.1.47) asks the owner with report instead."""
+    if not asks_owner:
+        for copilot, without in WITHOUT_ASK_USER.items():
+            prompt = prompt.replace(copilot, without)
+    return prompt
 
 
 def iso(seconds: Any) -> dict:
@@ -1619,11 +1631,10 @@ class CodexBackend:
     async def resume_session(self, session_id: str, **options: Any) -> CodexSession:
         params = await self.thread_params(options)
         params.update(threadId=session_id, excludeTurns=True)
-        if not options.get("asks_owner") and isinstance(params.get("developerInstructions"), str):
-            for copilot, without in WITHOUT_ASK_USER.items():
-                params["developerInstructions"] = params["developerInstructions"].replace(
-                    copilot, without
-                )
+        if isinstance(params.get("developerInstructions"), str):
+            params["developerInstructions"] = instructions(
+                params["developerInstructions"], bool(options.get("asks_owner"))
+            )
         try:
             answer = await self.request("thread/resume", params)
         except CodexError as exc:
@@ -3087,6 +3098,8 @@ class CodexSession:
             )
         ):
             self.docs_due = True  # Given again before its next turn.
+            if callable(lost := self.options.get("on_summed_up")):
+                lost()  # As its rules, where a message gave them (Runtime.rules_lost).
         if not child and self.unshown and self.shows_turn(method, params):
             self.show_turn()  # A turn on no message of Chief of Staff's: shown as it goes.
         if method == "turn/completed":

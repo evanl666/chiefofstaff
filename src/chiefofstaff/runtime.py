@@ -55,6 +55,7 @@ from . import (
     compat,
     ingress,
     prompts,
+    rules,
     selfdm,
     settings_guard,
     threads,
@@ -1101,6 +1102,9 @@ class Runtime:
         # {session: {server: those files}}; and those its live session was opened without.
         self.servers_off: dict[str, dict[str, list[str]]] = {}
         self.servers_opened: dict[str, frozenset[str]] = {}
+        # Sessions a turn with their rules now is being sent to (rules_note): their digest, ""
+        # once their conversation lost what it was told meanwhile (rules_lost).
+        self.rules_sending: dict[str, str] = {}
         # Copilot workers whose live session was opened with every MCP tool behind tool search
         # (all_searched); the tool count of each MCP server a session loaded; models' prices
         # (input, output), cheapest first when one is chosen for a session (larger_model).
@@ -5502,9 +5506,9 @@ class Runtime:
             names.append("withdraw_draft")  # Its own draft that turned out wrong.
         return names
 
-    def session_prompt(self, row: dict, sandbox: SandboxPolicy | None) -> str:
-        """The instructions a session runs with: its role's, with what it needs to know of its
-        folders, sandbox and the owner (the same for every agent a worker runs on)."""
+    def session_rules(self, row: dict) -> str:
+        """Its role's rules (prompts.py's), as its agent and settings shape them: what a session
+        is given first, and what tells whether it has them still (rules_note)."""
         settings = self.store.settings()
         prompt = PROMPTS[row["role"]]
         if (
@@ -5517,6 +5521,32 @@ class Runtime:
             prompt = prompts.CONNECTOR  # Not a worker with tasks to report.
         elif self.special(row) == "messenger":
             prompt = prompts.MESSENGER
+        if row["role"] != ROUTER:
+            return prompt
+        prompt = prompts.with_fork_rule(prompt)
+        # (On by default too: its rule comes before those of what the owner turns on.)
+        if self.shepherd.on():
+            prompt = prompts.with_shepherd_rule(prompt)
+        if settings.send_to_chief:
+            prompt = prompts.with_send_rule(prompt)
+        default = agents.default_agent(self.store)
+        prompt = prompts.router_on(agents.display(default), prompt)
+        others = [name for name in agents.usable(self.store) if name != default]
+        if self.agents and others:
+            prompt = prompts.with_agents_rule(
+                prompt,
+                [agents.display(name) for name in others],
+                chooses=agents.router_chooses(self.store),
+                default=agents.display(default),
+            )
+        if settings.autopilot:
+            prompt = prompts.with_autopilot_rule(prompt)
+        return prompt
+
+    def session_prompt(self, row: dict, sandbox: SandboxPolicy | None) -> str:
+        """The instructions a session runs with: its role's rules, with what it needs to know of
+        its folders, sandbox and the owner (the same for every agent a worker runs on)."""
+        prompt = self.session_rules(row)
         if row["role"] == WORKER:
             prompt += "\n" + prompts.worker_context(
                 row["cwd"],
@@ -5533,26 +5563,6 @@ class Runtime:
                 notes=self.cache_plan(row).notes if sandbox else [],
                 held=self.held_shown(row) if sandbox else None,
             )
-        if row["role"] == ROUTER:
-            prompt = prompts.with_fork_rule(prompt)
-        # (On by default too: its rule comes before those of what the owner turns on.)
-        if row["role"] == ROUTER and self.shepherd.on():
-            prompt = prompts.with_shepherd_rule(prompt)
-        if row["role"] == ROUTER and settings.send_to_chief:
-            prompt = prompts.with_send_rule(prompt)
-        if row["role"] == ROUTER:
-            default = agents.default_agent(self.store)
-            prompt = prompts.router_on(agents.display(default), prompt)
-            others = [name for name in agents.usable(self.store) if name != default]
-            if self.agents and others:
-                prompt = prompts.with_agents_rule(
-                    prompt,
-                    [agents.display(name) for name in others],
-                    chooses=agents.router_chooses(self.store),
-                    default=agents.display(default),
-                )
-        if row["role"] == ROUTER and settings.autopilot:
-            prompt = prompts.with_autopilot_rule(prompt)
         if (profile := self.store.get("profile", "")) and row["role"] != WATCHDOG:
             prompt += f"\n<owner_profile>\n{profile}\n</owner_profile>"
         prompt += self.learning.block(row)
@@ -5562,6 +5572,59 @@ class Runtime:
         if row["role"] in {ROUTER, WORKER}:
             prompt += self.asks.setup_block()
         return prompt
+
+    def ruled(self, row: dict) -> bool:
+        """Whether which rules it has is kept (rules.py): the Router's and workers', not those of
+        the helpers that only read what they are given."""
+        return row["role"] in {ROUTER, WORKER} and self.special(row) not in TOOLLESS
+
+    def rules_given(self, row: dict):
+        """Its system message has its rules as they are now: it was made with them, or resumed
+        on Copilot, whose resume runs with those it is given."""
+        if self.ruled(row):
+            current = rules.digest(self.session_rules(row))
+            self.store.set(rules.KEY + row["id"], json.dumps({"digest": current, "noted": False}))
+
+    def rules_note(self, row: dict) -> tuple[str, str]:
+        """Its rules now, with its next turn, where its agent keeps those it was given first and
+        they changed since (or it has no record: it was made before 0.1.75); with their digest,
+        kept once that turn is sent (rules_sending, then rules_noted). ("", ""): nothing to give
+        it."""
+        if not self.ruled(row):
+            return "", ""
+        try:
+            if self.backend_for(row).capabilities.rules_on_resume:
+                return "", ""
+        except RuntimeError:
+            return "", ""
+        current = rules.digest(self.session_rules(row))
+        if rules.record(self.store.get(rules.KEY + row["id"])).get("digest") == current:
+            return "", ""
+        prompt = self.session_prompt(row, None)  # As another agent's session is given it.
+        if self.agent(row["id"]) == "codex":
+            from .backend_codex import instructions
+
+            # As its thread's resume words it (without ask_user, where its thread has none).
+            asks = self.role_key(row) not in PLACED_ROLES and bool(
+                self.store.get(f"agentasks:{row['id']}")
+            )
+            prompt = instructions(prompt, asks)
+        return rules.note(prompt, updates.installed()), current
+
+    def rules_noted(self, session_id: str, sent: bool):
+        """The turn with its rules now (rules_note) was sent, or not (`sent`): kept once sent,
+        never given again until they change (a restart, or a crash before, gives them again)."""
+        current = self.rules_sending.pop(session_id, None)
+        if sent and current is not None:
+            self.store.set(rules.KEY + session_id, json.dumps({"digest": current, "noted": True}))
+
+    def rules_lost(self, session_id: str):
+        """Its conversation lost what it was told (summed up, or rewound by Leave it out): rules
+        that came in a message of it are given again with its next turn."""
+        if session_id in self.rules_sending:
+            self.rules_sending[session_id] = ""  # Summed up as they were sent.
+        if rules.record(self.store.get(rules.KEY + session_id)).get("noted"):
+            self.store.set(rules.KEY + session_id, json.dumps({"digest": "", "noted": True}))
 
     def options(self, row: dict) -> dict:
         if self.special(row) in TOOLLESS:
@@ -5732,6 +5795,8 @@ class Runtime:
             "children": [],
             "private_folders": self.private_folders(),
             "on_accounting": lambda kind, data: self.agent_accounting(row["id"], kind, data),
+            # Its conversation summed up: rules a message of it gave are given again.
+            "on_summed_up": lambda: self.rules_lost(row["id"]),
             **self.resume_options(row),
         }
         if model := chosen.get("model"):
@@ -5821,6 +5886,8 @@ class Runtime:
             "settings_changed": lambda: self.codex_settings(self.store.session(row["id"])),
             # What its turns spend, told whatever became of its handle (agent_accounting).
             "on_accounting": lambda kind, data: self.agent_accounting(row["id"], kind, data),
+            # Its conversation summed up: rules a message of it gave are given again.
+            "on_summed_up": lambda: self.rules_lost(row["id"]),
             **self.resume_options(row),
         }
         # What the owner added in Settings, as a Copilot worker has it: MCP servers and skills.
@@ -8863,6 +8930,7 @@ class Runtime:
         # Copilot refuses a session name with a double quote ("Write "x" to y").
         name = ("Chief of Staff · " + clean_title(row["title"]).replace('"', "'"))[:100]
         _, connection = self.connection(agent)
+        made = create  # Made here (or again, below): with its rules as they are now.
         if create:
             session = await self.without_unsupported_effort(
                 row,
@@ -8943,6 +9011,9 @@ class Runtime:
                 )
                 if never:
                     self.given_afresh(row["id"], int(born or 0))
+                made = True
+        if made or self.backend_for(row).capabilities.rules_on_resume:
+            self.rules_given(row)  # Its system message has its rules now (rules.py).
         if self.connection(agent)[1] != connection:
             # Its backend reconnected meanwhile: this session belongs to the old connection.
             with suppress(Exception):
@@ -12602,6 +12673,7 @@ class Runtime:
             said = cant_words(agents.display(self.agent(session_id)), why)
             self.blocked_said(session_id, cant=said)
             return {"left_out": False, "why": said}
+        self.rules_lost(session_id)  # Rewound: rules given in a message since may be gone too.
         left, again = self.leave_plan(session_id, streak)
         for message_id in left:
             with suppress(LookupError):
