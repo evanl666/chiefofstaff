@@ -96,3 +96,19 @@ def test_settings_check_a_requests_watch():
     assert "1" not in stored["watch_kinds"]
     again = Settings.model_validate(stored)
     assert again.watches[0] == settings.watches[0]
+
+
+def test_how_names_tools_by_their_words():
+    """Any tool the owner names: its words, but the generic ones, against an MCP server's and a
+    tool's names, split by separators and case."""
+    assert selfdm.tool_words("Glean search") == {"glean"}
+    assert selfdm.tool_words("the Slack MCP") == {"slack"}
+    assert selfdm.tool_words("Acme search or Slack MCP") == {"acme", "slack"}
+    assert selfdm.tool_words("") == set() and selfdm.tool_words("search") == set()
+    words = selfdm.tool_words("Glean search")
+    assert selfdm.named(words, "glean", "search")
+    assert selfdm.named(words, "company", "glean_search")
+    assert selfdm.named(words, "acme", "GleanSearch")
+    assert not selfdm.named(words, "acme-search", "search_messages")
+    assert not selfdm.named(words, "gleanwork", "find"), "by words, not parts of words"
+    assert selfdm.named(set(), "anything", "at_all"), "How blank: any tool"

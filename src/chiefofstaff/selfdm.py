@@ -227,6 +227,31 @@ def texts_of(result: Any) -> list[str]:
     return [text for text in dict.fromkeys(texts) if isinstance(text, str) and text.strip()]
 
 
+# How's words that name no tool ("Glean search": glean; "Acme search or Slack MCP": acme, slack).
+GENERIC_WORDS = frozenset(
+    "the a an and or with via using use through from in on of for to my our your its search "
+    "searches searching mcp server servers tool tools app apps api connector connectors plugin "
+    "plugins company read reads reading message messages dm dms".split()
+)
+
+
+def words_of(name: str) -> set[str]:
+    """A name's words, split at separators and case changes ("glean_search", "GleanSearch",
+    "acme-search": glean, search; acme, search)."""
+    return {word.casefold() for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)}
+
+
+def tool_words(how: str) -> set[str]:
+    """The tools a watch's How names, by their words (none: any tool)."""
+    return {word for word in words_of(how or "") if word not in GENERIC_WORDS}
+
+
+def named(words: set[str], server: str, tool: str) -> bool:
+    """Whether an MCP tool is one How names (by a word of its server's or its own name); with
+    How naming none, any tool is."""
+    return not words or bool(words & (words_of(server) | words_of(tool)))
+
+
 def reads_messages(server: str, tool: str) -> bool:
     """Whether an MCP tool's results may be evidence: not one that returns what the connector
     chose (CHOSEN)."""

@@ -1051,9 +1051,12 @@ class Connector:
         self.own_dm_read: list[dict] = []
         self.reminded = float("-inf")  # When Unreviewed agent work last looked (monotonic).
         self.last_job = ""  # The last job a round gave it, "scan" or "report" (see tick).
-        # Requests from me in the scan under way: each self-DM's channel and its prefix. While
-        # there is one, what Watch for you's MCP tools return is kept as evidence (saw_result).
-        self.collecting: dict[str, str] = json.loads(self.store.get("watch_collecting") or "{}")
+        # Requests from me in the scan under way: each self-DM's channel and its prefix, and the
+        # words of the tools their How names (none: any tool). While there is one, what Watch for
+        # you's MCP tools return is kept as evidence (saw_result).
+        kept = json.loads(self.store.get("watch_collecting") or "{}")
+        self.collecting: dict[str, str] = kept.get("channels", {})
+        self.reads_with: set[str] = set(kept.get("tools", []))
 
     def clock(self) -> datetime:
         """The owner's wall-clock time now (a test sets its own)."""
@@ -1881,6 +1884,7 @@ class Connector:
         lags = self.owed_lags(scanned)
         owed: list[FoundItem] = []
         requests = self.scan_requests(scanned)
+        self.tools_matched(requests.values())
         started = offered = 0
         for item in params.items:
             if watch := self.request_watch(item, scanned, requests):
@@ -1975,8 +1979,13 @@ class Connector:
         me watches (none: nothing is kept), from nothing."""
         requests = [watch for watch in watches if watch.template == "requests"]
         self.collecting = {watch.channel: watch.prefix for watch in requests}
-        self.store.set("watch_collecting", json.dumps(self.collecting))
+        self.reads_with = {word for watch in requests for word in selfdm.tool_words(watch.how)}
+        self.store.set(
+            "watch_collecting",
+            json.dumps({"channels": self.collecting, "tools": sorted(self.reads_with)}),
+        )
         self.store.delete("watch_evidence")
+        self.store.delete("watch_tools_seen")
         for watch in requests:
             self.request_floor(watch)
 
@@ -2015,6 +2024,31 @@ class Connector:
                  for key in keys}  # fmt: skip
         return next((watch for watch in requests.values() if watch.channel in named), None)
 
+    def tools_matched(self, watches):
+        """A Requests from me watch whose How names no tool this scan used (a typo, a tool not
+        here): said on its row, until a scan uses one it names."""
+        seen = json.loads(self.store.get("watch_tools_seen") or "[]")
+        for watch in watches:
+            key = watch_key(watch.what)
+            words = selfdm.tool_words(watch.how)
+            if words and not any(selfdm.named(words, server, tool) for server, tool in seen):
+                self.store.set(f"watchunmatched:{key}", watch.how)
+            else:
+                self.store.delete(f"watchunmatched:{key}")
+
+    def requests_view(self, watches: list[Watch]) -> dict:
+        """Settings' word on each Requests from me watch, by its words: a How no tool matched."""
+        shown = {}
+        for watch in watches:
+            if watch.template != "requests":
+                continue
+            how = self.store.get(f"watchunmatched:{watch_key(watch.what)}")
+            if how and how == watch.how:
+                shown[watch.what] = {
+                    "unmatched": f"No tool here matches “{how}”; requests wait for Start it."
+                }
+        return shown
+
     def request_floor(self, watch: Watch) -> float:
         """What a Requests from me watch takes requests from: when it was set up to (its
         self-DM and prefix as they are: another is set up anew), and no earlier than the window
@@ -2040,11 +2074,15 @@ class Connector:
     def watching(self, row: dict) -> bool:
         return bool(self.collecting) and self.runtime.special(row) == SPECIAL
 
-    def saw_call(self, row: dict, arguments: Any):
+    def saw_call(self, row: dict, arguments: Any, server: str = "", tool: str = ""):
         """One of Watch for you's MCP calls, as it starts: a request its arguments would write
-        (a message it posts) is its own, never the owner's, whatever it reads back."""
+        (a message it posts) is its own, never the owner's, whatever it reads back; and which
+        tool it is (a How that names none of this scan's tools is said on its watch)."""
         if not self.watching(row):
             return
+        seen = json.loads(self.store.get("watch_tools_seen") or "[]")
+        if [server, tool] not in seen and len(seen) < 100:
+            self.store.set("watch_tools_seen", json.dumps([*seen, [server, tool]]))
         found = {
             selfdm.same_words(request)
             for prefix in set(self.collecting.values())
@@ -2068,6 +2106,8 @@ class Connector:
         reported from elsewhere)."""
         if not self.watching(row) or not selfdm.reads_messages(server, tool):
             return
+        if not selfdm.named(self.reads_with, server, tool):
+            return  # Not a tool the watch's How names.
         found = selfdm.messages_in(result)
         if not found:
             return
@@ -2338,6 +2378,8 @@ class Connector:
             # sidebar say that, not "0 found".
             "connection_needed": self.runtime.accounts.for_watch(),
             "session_id": row["id"] if row else "",
+            # Requests from me: what its row says (a How no tool here matched).
+            "requests": self.requests_view(settings.watches),
             # Ready-made watches that report or remind: their last run (only with one).
             **({"reports": reports} if (reports := self.reports_view()) else {}),
             # Watches that wait for what they need (Slack, gh), and those paused as no tool

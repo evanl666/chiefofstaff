@@ -1779,6 +1779,14 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   Slack user id (optional: your profile's ⋯ → *Copy member ID*) and the prefix (`chiefofstaff:`
   by default). It reads Slack with whatever Slack tool *Watch for you* has here (an MCP server
   your agent loads, a company search), on your watches' schedule; *Scan now* reads at once.
+- **Read Slack with** (its *How*, optional) names the tool or tools that read your Slack, in your
+  words: "Glean search", "the Slack MCP", "Acme search or Slack MCP". *Watch for you* is told to
+  use them, and only their results count as evidence: an MCP server or tool whose name has one
+  of its words (split at `-`, `_` and case: "glean" is the server `glean` or the tool
+  `glean_search`; generic words such as *search*, *MCP* and *server* don't count). No tool is
+  special. Blank: any tool that returns Slack messages, but tools that fetch pages or read files.
+  One that names no tool a scan used says so on its row (*No tool here matches “Glaen search”;
+  requests wait for Start it*), so a typo doesn't fail quietly.
 - **The prefix** starts the message, in any case, with a colon or a space after it, an `@`
   before it or not: `chiefofstaff: …`, `ChiefOfStaff …`, `@chiefofstaff …` and `*chiefofstaff:*
   …` all count; `please chiefofstaff: …` and a quote (`> chiefofstaff: …`) don't. It is taken off

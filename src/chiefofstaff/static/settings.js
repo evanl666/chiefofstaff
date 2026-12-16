@@ -862,8 +862,9 @@ function templateRow(watch, template) {
           when,
           requests,
           words,
-          // Not for ready-made watches: their template says how they look.
-          el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
+          // Not for ready-made watches (their template says how they look), but Requests from
+          // me's: the tool that reads the owner's Slack (its own field).
+          requests ? null : el("input", { class: "how", value: watch.how || "", hidden: true, "aria-label": "How to look" }),
         ),
       ),
     ),
@@ -892,7 +893,8 @@ function requestFields(watch, template) {
     field("Your self-DM's channel id", "channel", watch.channel, "D0123ABCDEF", "In Slack, your own DM's details: it starts with D"),
     field("Your Slack user id", "user", watch.user, "U0123ABCDEF", "Optional: your profile's ⋯ → Copy member ID"),
     field("Prefix", "prefix", watch.prefix || "chiefofstaff:", "chiefofstaff:", "Any case; chiefofstaff: or @chiefofstaff work alike"),
-    el("p", { class: "muted request-note", text: "How it's checked: Chief of Staff starts a request only once it finds the message itself in what Watch for you's Slack tool returned: in this self-DM, starting with the prefix, new, written by you (when the tool names who wrote it). The watch's own words never count. One it can't find that way waits for you on Home, with its words and Start it." }),
+    field("Read Slack with", "how", watch.how, "e.g. Glean search", "The tool or tools that read your Slack, in your words (“Acme search or Slack MCP”); blank: any"),
+    el("p", { class: "muted request-note", text: "How it's checked: Chief of Staff starts a request only once it finds the message itself in what Watch for you's Slack tool returned: in this self-DM, starting with the prefix, new, written by you (when the tool names who wrote it). The watch's own words never count. With Read Slack with, only the results of the tools it names count (by the words of their names); blank, any tool that returns Slack messages, but tools that fetch pages or read files. If it names no tool here, this row says so. A request it can't find that way waits for you on Home, with its words and Start it." }),
   );
 }
 // A watch of a kind a newer version made: it waits here, nothing of it runs; kept as it is.
@@ -957,8 +959,10 @@ function renderWatchLasts() {
     const kind = row.classList.contains("record") ? "record" : row.classList.contains("report") ? "report" : "scan";
     const need = waiting[row.dataset.saved];
     const why = stuck[row.dataset.saved];
-    said.textContent = need ? `Needs ${need}: ${NEED_WORDS[need]}.` : why ? `Paused: nothing here could search it (${why.replace(/[.\s]+$/, "")}). Scan now tries again.` : kind === "scan" ? "" : lastWords(kind, last);
-    said.classList.toggle("error", Boolean(need || why || last.failed || (last.made === false && last.problems)));
+    // Requests from me's How that named no tool here (a typo): said, not silent.
+    const unmatched = state.snapshot.connector?.requests?.[row.dataset.saved]?.unmatched || "";
+    said.textContent = need ? `Needs ${need}: ${NEED_WORDS[need]}.` : why ? `Paused: nothing here could search it (${why.replace(/[.\s]+$/, "")}). Scan now tries again.` : kind === "scan" ? unmatched : lastWords(kind, last);
+    said.classList.toggle("error", Boolean(need || why || unmatched || last.failed || (last.made === false && last.problems)));
     const run = row.querySelector(".run");
     if (!run) continue;
     // A report waits for Watch for you to be free (said on hover, and on a click); a reminder

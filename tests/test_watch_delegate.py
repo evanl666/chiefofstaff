@@ -460,3 +460,66 @@ def test_the_router_takes_a_delegated_watch_request_as_the_owners():
     assert "explicit request" in rule and "self-DM" in rule
     noise = prompts.ROUTER.split("Ignore noise silently:", 1)[1].split("\n", 2)
     assert "messages the owner wrote (never one" in " ".join(noise[:2])
+
+
+async def test_how_names_the_tools_whose_results_count(tmp_path):
+    """How names the tool or tools that read the owner's Slack, in their words ("Acme search
+    or Slack MCP"): only results of tools whose server or tool name has one of its words count,
+    whichever tools they are."""
+    watch = requests_watch(how="Acme search or Slack MCP")
+    harness = Harness(tmp_path / "data", Settings(watches=[watch]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    assert "(use: Acme search or Slack MCP)" in harness.session(connector).sent[-1]
+    acme, slack, other = stamp(1), stamp(2), stamp(3)
+    for call, ts, server, tool in (
+        ("c1", acme, "acme-search", "search_messages"),
+        ("c2", slack, "company-tools", "slackSearch"),
+        ("c3", other, "glean", "glean_search"),
+    ):
+        tool_result(harness, connector, found(message(f"chiefofstaff: from {call}", ts)),
+                    call=call, server=server, tool=tool)  # fmt: skip
+    await settle(runtime)
+    await report(
+        harness,
+        connector,
+        item("chiefofstaff: from c1", acme),
+        item("chiefofstaff: from c2", slack),
+        item("chiefofstaff: from c3", other),
+    )
+    assert [sent.rsplit("Request:\n", 1)[1].split("\n")[0] for sent in delegated(harness)] == [
+        "from c1",
+        "from c2",
+    ]
+    assert [o["meta"]["selfdm_offer"]["text"] for o in offers(harness)] == ["chiefofstaff: from c3"]
+    assert not runtime.connector.view()["requests"].get(WHAT, {}).get("unmatched")
+
+
+async def test_how_that_matches_no_tool_says_so_on_the_watch(tmp_path):
+    """A How no tool in the scan matches (a typo) fails loudly: the watch says so, and its
+    requests wait for Start it; once a scan has a tool it names, the note goes."""
+    watch = requests_watch(how="Glaen search")
+    harness = Harness(tmp_path / "data", Settings(watches=[watch]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    ts = stamp(1)
+    tool_result(harness, connector, found(message("chiefofstaff: research X", ts)),
+                server="glean", tool="glean_search")  # fmt: skip
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research X", ts))
+    assert not delegated(harness) and len(offers(harness)) == 1
+    said = runtime.connector.view()["requests"][WHAT]["unmatched"]
+    assert said == "No tool here matches “Glaen search”; requests wait for Start it."
+    old = harness.store.settings()
+    new = old.model_copy(update={"watches": [requests_watch(how="Glean search")]})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    harness.session(connector).emit("session.idle")
+    await settle(runtime)
+    await runtime.connector.scan()
+    await settle(runtime)
+    again = stamp(2)
+    tool_result(harness, connector, found(message("chiefofstaff: research Y", again)),
+                call="c9", server="glean", tool="glean_search")  # fmt: skip
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research Y", again))
+    assert len(delegated(harness)) == 1
+    assert not runtime.connector.view()["requests"].get(WHAT, {}).get("unmatched")

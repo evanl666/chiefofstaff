@@ -1085,7 +1085,7 @@ class Events:
             self.states[row["id"]].mcp_calls[call] = (str(server), str(tool))
             if self.runtime.connector.collecting:
                 # What Watch for you writes with it is never the owner's request (selfdm.py).
-                self.runtime.connector.saw_call(row, arguments)
+                self.runtime.connector.saw_call(row, arguments, str(server), str(tool))
         if getattr(data, "parent_tool_call_id", None):
             # A sub-agent's steps show as its one step; the commands it runs (a test suite, a
             # flow, often run again there) are receipts all the same, and so are its edits.

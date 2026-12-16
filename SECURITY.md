@@ -216,7 +216,8 @@ off until you add it) is a way in too, so what it trusts is narrow:
   message's own text can't pose as one there: strings in JSON are never parsed again, and a
   result with words around its JSON is plain text, never evidence. Shell output, Chief of
   Staff's own tools, and tools that return what the connector chose (a page or URL it fetched, a
-  file it read, GitHub's MCP server, a memory it stored) never count.
+  file it read, GitHub's MCP server, a memory it stored) never count. With the watch's *Read
+  Slack with* filled in, only the tools it names count (by the words of their names).
 - **Where and who.** That record must be in the self-DM you named (by channel id; the reported
   link must agree), start with your prefix, be newer than the watch's set-up and its scan's
   window, and not be an app's. A self-DM is a place only you write, so it stands for you; with
