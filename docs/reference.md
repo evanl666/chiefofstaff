@@ -1790,6 +1790,15 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   self-DM where any message is yours. Until it is learned, each request waits for *Start it*,
   saying how to make them start by themselves (your user id or your self-DM's id in Settings).
   Other conversations never start anything, learned or not.
+- **Your watch in words.** A watch you wrote yourself for this (named *Requests from me*, or
+  about your self-DM and a prefix) can't start tasks: what it finds only reaches the Router as
+  something to look at. Its row says so, with **Use Requests from me**, and *+ Requests from me*
+  does the same: that watch becomes the ready-made one in its place (its words, its *How* and its
+  window kept; no second watch reads the same), its prefix filled in from its words and its
+  self-DM from the links of what it found, for you to check. *Keep it as it was* puts it back;
+  nothing changes until you *Save*. Then nothing it handed over before runs, nor anything written
+  before the change. A self-DM filled in that way counts as learned (each request there must show
+  you wrote it), not as one you typed.
 - **Read Slack with** (its *How*, optional) names the tool or tools that read your Slack, in your
   words: "Glean search", "the Slack MCP", "Acme search or Slack MCP". *Watch for you* is told to
   use them, and only their results count as evidence: an MCP server or tool whose name has one

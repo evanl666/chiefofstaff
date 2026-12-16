@@ -332,9 +332,11 @@ your name:
 - *Requests from me*: write `chiefofstaff: research X` in your own Slack self-DM (from your phone,
   say) and it starts as your request within one scan, as if you had asked on Home; Home shows its
   receipt, *From you (Slack self-DM)*. It reads Slack through whatever Slack tool *Watch for you*
-  has, so it needs no Slack token, only your self-DM's channel id (`D…`). Chief of Staff starts a
-  request only once it finds the message itself in what that tool returned; one it can't waits on
-  Home with *Start it*. More: [Reference → Requests from me](reference.md#requests-from-me).
+  has (say which in *Read Slack with*: "Glean search"), so it needs no Slack token; your
+  self-DM's channel id (`D…`) is optional. Chief of Staff starts a request only once it finds the
+  message itself in what that tool returned; one it can't waits on Home with *Start it*. A watch
+  you wrote for this yourself offers to become it. More: [Reference → Requests from
+  me](reference.md#requests-from-me).
 
 More: [Reference → Ready-made watches](reference.md#ready-made-watches).
 

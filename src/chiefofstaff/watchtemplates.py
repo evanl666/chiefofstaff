@@ -115,10 +115,34 @@ TEMPLATES = {
     )
 }
 REPO = re.compile(r"(?<![\w.-])([\w.-]+/[\w.-]+)#\d+")
+# A watch the owner wrote that asks what Requests from me does (before 0.1.74, its finds could only
+# be untrusted events, which start nothing): by its name, or its words about their self-DM and the
+# prefix their requests start with.
+LOOKALIKE_NAME = re.compile(r"\brequests? from me\b", re.IGNORECASE)
+SELF_DM = re.compile(
+    r"self[- ]?dm|(?:my )?own (?:slack )?(?:dm|direct message)|dms? (?:with|to) myself",
+    re.IGNORECASE,
+)
+PREFIX_SAID = re.compile(
+    r"\b(?:start|begin)(?:s|ning|ing)? with\s+[\"\u201c'\u2018`]?(@?[A-Za-z0-9][\w.-]{1,38}:?)",
+    re.IGNORECASE,
+)
 
 
 def of(watch: Watch) -> Template | None:
     return TEMPLATES.get(watch.template)
+
+
+def lookalike(watch: Watch) -> str | None:
+    """A watch the owner wrote that does Requests from me's job: the prefix its words name (""
+    when they name none); None for any other watch."""
+    if watch.template or watch.kept:
+        return None
+    words = f"{watch.what} {watch.how}"
+    said = PREFIX_SAID.search(words)
+    if LOOKALIKE_NAME.search(words) or (SELF_DM.search(words) and said):
+        return said.group(1) if said else ""
+    return None
 
 
 def kind(watch: Watch) -> Kind:

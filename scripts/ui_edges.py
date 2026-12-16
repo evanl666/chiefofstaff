@@ -6861,6 +6861,7 @@ async def main():
                           round_toast_settled, round_typed_agents,
                           round_qa61_words, round_qa61_needs, round_autopilot,
                           round_slack_threads, round_watch_templates, round_watch_requests,
+                          round_watch_requests_takeover,
                           round_usage_plans, round_meter_after_a_reset,
                           round_meter_newer_figures, round_meter_late_look,
                           round_settings_after_save, round_fresh_values,
@@ -19514,6 +19515,90 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         await settle(runtime)
         if row := runtime.connector.session():
             runtime.update_session(row["id"], status="idle", activity="")
+        current = store.settings()
+        back = current.model_copy(update={"watches": old.watches})
+        store.save_settings(back)
+        await runtime.settings_changed(current, back)
+        await settle(runtime)
+
+
+async def round_watch_requests_takeover(runtime, browser, failures: list[str]):
+    """0.1.74: the owner's own watch in words ("Requests from me: … start with "chiefofstaff"
+    …") can't start tasks, and its row says so, with Use Requests from me. + Requests from me
+    takes that watch over in its place (its words and its tool kept; its self-DM and prefix
+    filled in from what it found and from its words), never as a second watch; Keep it as it
+    was puts it back, and nothing changes until Save."""
+    from chiefofstaff.connector import watch_key
+    from chiefofstaff.models import Watch
+
+    store = runtime.store
+    if row := runtime.connector.session():
+        runtime.update_session(row["id"], status="idle", activity="")
+    old = store.settings()
+    words = ('Requests from me: Monitor my own Slack messages in my self-DM that start with '
+             '"chiefofstaff". Each one is a task for Chief of Staff.')  # fmt: skip
+    theirs = old.model_copy(update={"watches": [Watch(what=words, how="Glean search")]})
+    store.save_settings(theirs)
+    await runtime.settings_changed(old, theirs)
+    found = ("Source: slack (watch 1)\nFrom: Evan\nLink: https://acme.slack.com/archives/"
+             "D0SELF12345/p1797000000000100\nMessage:\nchiefofstaff: research X")  # fmt: skip
+    store.add_trigger("watch", "watch:ui-takeover", found)
+    runtime.publish_state()
+    shots = SHOTS / "watch-requests"
+    shots.mkdir(parents=True, exist_ok=True)
+    context = await browser.new_context(viewport={"width": 1280, "height": 900})
+    page = await context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        await expect(page.locator(".home-item.selected")).to_be_visible(timeout=15000)
+        await page.locator("#settings-button").click()
+        dialog = page.locator("#settings-dialog")
+        await dialog.locator("#settings-tabs [data-tab=connections]").click()
+        await dialog.locator(".conn[data-conn=watches] .conn-open").click()
+        mine = dialog.locator("#watch-list li:not(.templated)")
+        await expect(mine).to_have_count(1)
+        hint = mine.locator(".watch-lookalike")
+        await expect(hint).to_contain_text(
+            "This watch can't start tasks: what it finds only reaches the Router to look at."
+        )
+        await expect(hint.get_by_role("button", name="Use Requests from me")).to_be_visible()
+        for scheme in ("light", "dark"):
+            await page.emulate_media(color_scheme=scheme)
+            await shoot(page, "watch-requests-takeover", scheme, 1280, focus=mine)
+        await page.emulate_media(color_scheme="light")
+        # + Requests from me: that watch becomes it, in its place.
+        await dialog.locator("#watch-template-list li button", has_text="Requests from me").click()
+        await expect(dialog.locator("#watch-list > li")).to_have_count(1)
+        taken = dialog.locator("#watch-list li.templated", has_text="Requests from me")
+        await expect(taken.locator("input.channel")).to_have_value("D0SELF12345")
+        await expect(taken.locator("input.prefix")).to_have_value("chiefofstaff")
+        await expect(taken.locator("input.how")).to_have_value("Glean search")
+        await expect(taken.locator("input.what")).to_have_value(words)
+        toast = page.locator(".toast", has_text="This watch becomes Requests from me")
+        await expect(toast).to_be_visible()
+        # Keep it as it was: back as it was, its line too; nothing saved.
+        await taken.get_by_role("button", name="Keep it as it was").click()
+        await expect(mine.locator(".watch-lookalike")).to_be_visible()
+        assert [w.template for w in store.settings().watches] == [""]
+        await mine.get_by_role("button", name="Use Requests from me").click()
+        await page.locator("#settings-form footer button[type=submit]").click()
+        await expect(dialog).to_be_hidden()
+        [watch] = store.settings().watches
+        assert (watch.template, watch.what, watch.how, watch.channel, watch.prefix) == (
+            "requests", words, "Glean search", "D0SELF12345", "chiefofstaff",
+        ), watch  # fmt: skip
+        assert store.get(f"watchadopted:{watch_key(words)}") == "D0SELF12345", "as learned"
+        assert runtime.connector.view()["lookalikes"] == {}
+        assert not errors, errors
+        log(
+            "settings: a watch in words doing Requests from me's job says it can't start tasks; "
+            "Requests from me takes it over in its place, Keep it as it was undoes it"
+        )
+    finally:
+        await context.close()
+        store.execute("DELETE FROM triggers WHERE key='watch:ui-takeover'")
         current = store.settings()
         back = current.model_copy(update={"watches": old.watches})
         store.save_settings(back)

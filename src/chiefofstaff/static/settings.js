@@ -814,7 +814,43 @@ function watchRow(watch) {
     removeButton("Remove watch"),
     // Paused, when nothing here could search it (renderWatchLasts).
     el("small", { class: "watch-stuck", role: "status", hidden: true }),
+    lookalikeLine(watch),
   );
+}
+// A watch in words that does Requests from me's job (connector.lookalikes_view): its finds start
+// nothing, so it says so, with the ready-made one a click away (none while one is in the list).
+function lookalikeLine(watch) {
+  if (!state.snapshot.connector?.lookalikes?.[watch.what]) return null;
+  const have = (state.snapshot.settings?.watches || []).some((saved) => saved.template === "requests");
+  if (have) return el("small", { class: "watch-lookalike", text: "This watch can't start tasks; Requests from me does." });
+  return el(
+    "small",
+    { class: "watch-lookalike" },
+    "This watch can't start tasks: what it finds only reaches the Router to look at. ",
+    el("button", { type: "button", class: "link take-over", text: "Use Requests from me", onclick: (event) => takeOver(event.currentTarget.closest("li")) }),
+  );
+}
+// That watch becomes Requests from me in its place (its words, its tool, its window: no second
+// watch scanning the same), unsaved: its self-DM (from what it found) and prefix (from its words)
+// filled in to check; Keep it as it was puts it back. Nothing changes until Save.
+function takeOver(row) {
+  const saved = row.dataset.saved;
+  const found = state.snapshot.connector?.lookalikes?.[saved] || {};
+  const was = { what: row.querySelector(".what").value.trim() || saved, how: row.querySelector(".how").value.trim(), enabled: row.querySelector(".on").checked };
+  const taken = templateRow({ ...was, how: was.how || found.how || "", template: "requests", channel: found.channel || "", user: "", prefix: found.prefix || "chiefofstaff:" }, WATCH_TEMPLATES.requests);
+  taken.dataset.saved = saved;
+  const keep = el("button", { type: "button", class: "link keep-as-was", text: "Keep it as it was", onclick: () => {
+    taken.replaceWith(watchRow({ ...was, what: saved }));
+    renderWatchTemplates();
+    renderConnectionList();
+  } });
+  taken.querySelector(".watch-runs").append(keep);
+  row.replaceWith(taken);
+  taken.querySelector(".watch-details").open = true;
+  taken.querySelector(found.channel ? "input.prefix" : "input.channel").focus();
+  toast("This watch becomes Requests from me: check its self-DM and prefix, then Save.");
+  renderWatchTemplates();
+  renderConnectionList();
 }
 const onBox = (watch, name) => el("label", { class: "check", title: "On" }, el("input", { class: "on", type: "checkbox", checked: watch.enabled !== false, "aria-label": name }));
 const removeButton = (name) => el("button", { type: "button", class: "link remove", text: "×", title: "Remove", "aria-label": name, onclick: (event) => {
@@ -1003,6 +1039,12 @@ function renderWatchTemplates() {
   );
 }
 async function addTemplate(name, button) {
+  // A watch in words that does its job already: that one becomes it (no second watch).
+  const own = name === "requests" && [...document.querySelectorAll("#watch-list li:not(.templated)")].find((row) => state.snapshot.connector?.lookalikes?.[row.dataset.saved]);
+  if (own) {
+    takeOver(own);
+    return;
+  }
   if ($("#watch-list").children.length >= 10) {
     settingsError("At most 10 watches.");
     return;

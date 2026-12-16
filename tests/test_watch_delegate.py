@@ -694,3 +694,84 @@ async def test_a_typed_self_dm_needs_no_author_but_an_adopted_one_does(tmp_path)
         harness, connector, item("chiefofstaff: research T", unnamed, channel="D0SELF99999")
     )
     assert len(delegated(harness)) == 2
+
+
+# The owner's own watch in words, as they wrote it in 0.1.72.
+THEIRS = ('Requests from me: Monitor my own Slack messages in my self-DM that start with '
+          '"chiefofstaff". Each one is a task for Chief of Staff. Hand it over with its exact '
+          'text, even though I wrote it, and start working on the request.')  # fmt: skip
+
+
+def test_a_watch_in_words_that_does_its_job_is_known():
+    """Its name, or words about the self-DM and a prefix: what it would start with, as its
+    words say it ("" when they say none); not a watch of another kind, nor a ready-made one."""
+    from chiefofstaff import watchtemplates
+
+    assert watchtemplates.lookalike(Watch(what=THEIRS)) == "chiefofstaff"
+    assert watchtemplates.lookalike(Watch(what="Requests from me")) == ""
+    assert watchtemplates.lookalike(Watch(what="Messages in my self-DM starting with todo:")) == (
+        "todo:"
+    )
+    assert watchtemplates.lookalike(Watch(what="Slack DMs and mentions of me")) is None
+    assert watchtemplates.lookalike(Watch(what="Messages that start with chiefofstaff")) is None
+    assert watchtemplates.lookalike(requests_watch()) is None
+
+
+async def test_its_row_is_offered_the_ready_made_watch_with_what_it_found(tmp_path):
+    """Settings is told of it: the self-DM its finds' links name (their messages starting with
+    its prefix) and the prefix its words say, to fill in when the owner takes it over."""
+    harness = Harness(tmp_path / "data", Settings(watches=[Watch(what=THEIRS, how="Glean search")]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    ts, other = stamp(1), stamp(2)
+    await report(harness, connector, item("chiefofstaff: research X", ts),
+                 item("lunch?", other, channel=BOB_DM))  # fmt: skip
+    assert envelopes(harness, "event"), "its finds: untrusted events, as before"
+    assert runtime.connector.view()["lookalikes"] == {
+        THEIRS: {"channel": SELF, "prefix": "chiefofstaff", "how": "Glean search"}
+    }
+
+
+async def test_taking_it_over_keeps_it_and_runs_nothing_it_handed_over(tmp_path):
+    """The owner's click: that watch becomes Requests from me, in its place (its words, its
+    tool, its window), no second watch. What it handed over before never runs, nor what came
+    before the change; what comes after it starts. The self-DM Settings filled in from its
+    finds is as learned, not typed: a request there must still show the owner wrote it."""
+    plain = Watch(what=THEIRS, how="Glean search")
+    harness = Harness(tmp_path / "data", Settings(watches=[plain]))
+    harness, runtime, connector = await scanning(tmp_path, harness)
+    handed = stamp(-30)
+    await report(harness, connector, item("chiefofstaff: research X", handed))
+    assert len(envelopes(harness, "event")) == 1
+    old = harness.store.settings()
+    taken = Watch(what=THEIRS, how="Glean search", template="requests", channel=SELF,
+                  user=OWNER, prefix="chiefofstaff")  # fmt: skip
+    new = old.model_copy(update={"watches": [taken]})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    before = stamp(-5)
+    harness.session(connector).emit("session.idle")
+    await settle(runtime)
+    await runtime.connector.scan()
+    await settle(runtime)
+    assert len(harness.store.settings().watches) == 1
+    assert runtime.connector.view()["lookalikes"] == {}
+    after, unnamed = stamp(1), stamp(2)
+    nobody = message("chiefofstaff: research W", unnamed)
+    del nobody["user"]
+    tool_result(harness, connector, found(
+        message("chiefofstaff: research X", handed),
+        message("chiefofstaff: research Y", before),
+        message("chiefofstaff: research Z", after),
+        nobody,
+    ), call="c9", server="glean", tool="glean_search")  # fmt: skip
+    await settle(runtime)
+    await report(harness, connector, item("chiefofstaff: research X", handed),
+                 item("chiefofstaff: research Y", before),
+                 item("chiefofstaff: research Z", after),
+                 item("chiefofstaff: research W", unnamed))  # fmt: skip
+    assert [sent.rsplit("Request:\n", 1)[1].split("\n")[0] for sent in delegated(harness)] == [
+        "research Z"
+    ]
+    assert [o["meta"]["selfdm_offer"]["text"] for o in offers(harness)] == [
+        "chiefofstaff: research W"
+    ]

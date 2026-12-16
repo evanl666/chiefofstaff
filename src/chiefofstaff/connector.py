@@ -21,6 +21,7 @@ import re
 import secrets
 import sys
 import time
+from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +31,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import ingress, prompts, selfdm, threads, watchtemplates
 from .envelope import UNTRUSTED, wrap
-from .models import DM_CHANNEL, DraftDecision, NestedArguments, Watch, prefix_word
+from .models import DEFAULT_PREFIX, DM_CHANNEL, DraftDecision, NestedArguments, Watch, prefix_word
 from .roles import WORKER
 from .sources.slack import message_keys, messages, sent_in
 from .store import hours_ago, now
@@ -2074,12 +2075,57 @@ class Connector:
         since = float(record["since"])
         return max(since, float(done) - OVERLAP_SECONDS) if done else since
 
-    def requests_changed(self, watches: list[Watch]):
+    def requests_changed(self, watches: list[Watch], before: Sequence[Watch] = ()):
         """Settings saved: a Requests from me watch set up (or given another self-DM or prefix)
-        takes requests from now."""
+        takes requests from now. One that took over a watch in words (its words, now ready-made)
+        with the self-DM its finds named, as Settings filled it in, has that self-DM as learned,
+        not typed: each request there must show the owner wrote it (adopt)."""
+        own = {w.what: w for w in before if watchtemplates.lookalike(w) is not None}
         for watch in watches:
-            if watch.template == "requests" and watch.enabled:
-                self.request_floor(watch)
+            if watch.template != "requests" or not watch.enabled:
+                continue
+            if (was := own.get(watch.what)) and watch.channel:
+                prefix = watchtemplates.lookalike(was) or DEFAULT_PREFIX
+                if watch.channel == self.lookalike_channel(prefix):
+                    self.store.set(f"watchadopted:{watch_key(watch.what)}", watch.channel)
+            self.request_floor(watch)
+
+    def lookalikes_view(self, watches: list[Watch]) -> dict:
+        """The watches in words that do Requests from me's job (watchtemplates.lookalike), by
+        their words: what Settings fills in when the owner takes one over (its prefix, its tool,
+        and the self-DM its finds' links name)."""
+        found = {}
+        for watch in watches:
+            prefix = watchtemplates.lookalike(watch)
+            if prefix is None:
+                continue
+            prefix = prefix or DEFAULT_PREFIX
+            found[watch.what] = {
+                "channel": self.lookalike_channel(prefix),
+                "prefix": prefix,
+                "how": watch.how,
+            }
+        return found
+
+    def lookalike_channel(self, prefix: str) -> str:
+        """The DM a watch's recent finds name most (their links, of messages that start with
+        the prefix): only what the watch reported, so the owner's to check, and kept as learned
+        (each request there must show they wrote it)."""
+        rows = self.store.all(
+            "SELECT text FROM triggers WHERE source='watch' AND key LIKE 'watch:%' "
+            "ORDER BY created_at DESC LIMIT 200"
+        )
+        counts: dict[str, int] = {}
+        for row in rows:
+            text = row["text"] or ""
+            said = text.split("\nMessage:\n", 1)[1] if "\nMessage:\n" in text else ""
+            line = re.search(r"^Link: (\S+)", text, re.MULTILINE)
+            if selfdm.request_of(said, prefix) is None or not line:
+                continue
+            for channel, *_ in threads.PERMALINK.findall(line.group(1)):
+                if DM_CHANNEL.fullmatch(channel):
+                    counts[channel] = counts.get(channel, 0) + 1
+        return max(counts, key=lambda channel: counts[channel]) if counts else ""
 
     def watching(self, row: dict) -> bool:
         return bool(self.collecting) and self.runtime.special(row) == SPECIAL
@@ -2246,9 +2292,14 @@ class Connector:
         return "started" if taken.get("taken") else "seen"
 
     def handled(self, item: FoundItem, stamps: list[str]) -> bool:
-        """A request started or offered already (by its message's id, wherever it was found)."""
+        """A request started or offered already (by its message's id, wherever it was found), or
+        handed over before as a finding (a watch in words this one took over handed it over:
+        never run now)."""
+        found = "watch:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
+        if self.store.one("SELECT id FROM triggers WHERE key=?", (found,)):
+            return True
         for ts in stamps:
-            for pattern in (f"selfdm:%:{ts}", f"selfdm:%:{ts}:offer"):
+            for pattern in (f"selfdm:%:{ts}", f"selfdm:%:{ts}:offer", f"slack:{ts}"):
                 if self.store.one("SELECT id FROM triggers WHERE key LIKE ?", (pattern,)):
                     return True
         if stamps:
@@ -2484,8 +2535,10 @@ class Connector:
             # sidebar say that, not "0 found".
             "connection_needed": self.runtime.accounts.for_watch(),
             "session_id": row["id"] if row else "",
-            # Requests from me: what its row says (a How no tool here matched).
+            # Requests from me: what its row says (a How no tool here matched); watches in words
+            # that do its job, offered it (Settings: Use Requests from me).
             "requests": self.requests_view(settings.watches),
+            "lookalikes": self.lookalikes_view(settings.watches),
             # Ready-made watches that report or remind: their last run (only with one).
             **({"reports": reports} if (reports := self.reports_view()) else {}),
             # Watches that wait for what they need (Slack, gh), and those paused as no tool
