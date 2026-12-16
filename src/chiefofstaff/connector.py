@@ -90,6 +90,8 @@ NEED_WORDS = {
     "gh": "trust Copilot's certificate from its row in Connections → Watches",
 }
 REQUESTS = "Requests from me"
+# A link the owner can open (its receipt's): a web or a slack:// one.
+URL = re.compile(r"(?:https?|slack)://", re.IGNORECASE)
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -2033,29 +2035,33 @@ class Connector:
         """A finding of a Requests from me watch. The owner trusts it: one whose words start
         with the prefix is their own request, delegated to the Router as theirs (nothing more is
         checked: a message that fools the watch can start work, and risky steps still ask them).
-        "started"; "seen" (started before: by its link, else its words); "limited" (over
-        SENT_RATES: said on Home, never started); "old" (its message is from before the watch
-        took requests) or "none" (no prefix): as any finding."""
+        It is known by its message (its channel and ts, from its key and link in any form Slack
+        writes one: selfdm.message_of): "started"; "seen" (started before, or handed over as a
+        finding); "limited" (over SENT_RATES: said on Home, never started); "old" (its message,
+        or its `when`, is from before the watch took requests), "unplaced" (no one message to
+        know it by: said on Home once) or "none" (no prefix): as any finding."""
         request = selfdm.request_of(item.text, watch.prefix)
         if not request:
             return "none"
-        link = item.link.strip()
-        places = [(channel, f"{seconds}.{micros}")
-                  for channel, seconds, micros, _ in threads.PERMALINK.findall(link)]  # fmt: skip
-        channel, stamp = places[0] if places else ("", "")
-        if stamp:
-            key = f"selfdm:{channel}:{stamp}"
-        elif link:
-            key = "selfdm:link:" + hashlib.sha256(link.encode()).hexdigest()[:24]
-        else:
-            key = "selfdm:words:" + selfdm.same_words(request)[:24]
-        if self.handled(item, key, [ts for _, ts in places]):
+        try:
+            place = selfdm.message_of(item.key, item.link)
+        except ValueError:
+            return self.unplaced(item, request, "named two different messages")
+        if place is None:
+            return self.unplaced(item, request, "had no message link")
+        channel, stamp = place
+        if self.handled(item, stamp):
             return "seen"
-        if stamp and float(stamp) < self.request_floor(watch):
+        floor = self.request_floor(watch)
+        written = epoch(item.when)
+        if float(stamp) < floor or (written and written < floor):
             return "old"
+        urls = [text.strip() for text in (item.link, item.key)]
+        link = next((url for url in urls if URL.match(url)), "")
         taken = await self.runtime.on_self_dm(
-            request, channel=channel, ts=stamp, link=link, watch=REQUESTS, key=key
-        )
+            request, channel=channel, ts=stamp, link=link, watch=REQUESTS,
+            key=f"selfdm:{channel or '-'}:{stamp}",
+        )  # fmt: skip
         if limited := taken.get("limited"):
             self.runtime.add_message(
                 self.runtime.router_id(),
@@ -2066,18 +2072,30 @@ class Connector:
             return "limited"
         return "started" if taken.get("taken") else "seen"
 
-    def handled(self, item: FoundItem, key: str, stamps: list[str]) -> bool:
-        """A request started already (or offered to start, by a 0.1.74 preview), by its link (its
-        message's id, wherever it was found) or its words; or handed over before as a finding (a
-        watch in words this one took over handed it over: never run now)."""
+    def unplaced(self, item: FoundItem, request: str, why: str) -> str:
+        """A request with no one message to know it by: never started (no once, no watermark
+        would hold it), a finding as any other; Home says so, once."""
+        said = f"{item.key.strip()}\n{item.link.strip()}\n{selfdm.same_words(request)}"
+        mark = "selfdmnote:" + hashlib.sha256(said.encode()).hexdigest()[:24]
+        if self.store.add_trigger("watch", mark, why):
+            self.runtime.add_message(
+                self.runtime.router_id(),
+                "notice",
+                f"A request from your watch {why}, so it wasn't started: "
+                f"“{' '.join(request.split())[:300]}”",
+            )
+        return "unplaced"
+
+    def handled(self, item: FoundItem, stamp: str) -> bool:
+        """A request started already (or offered to start, by a 0.1.74 preview), by its message's
+        ts (wherever it was found); or handed over before as a finding (a watch in words this
+        one took over handed it over: never run now)."""
         found = "watch:" + hashlib.sha256(item.key.strip().encode()).hexdigest()[:24]
-        if self.store.one("SELECT id FROM triggers WHERE key IN (?, ?, ?)",
-                          (found, key, f"{key}:offer")):  # fmt: skip
+        if self.store.one("SELECT id FROM triggers WHERE key=?", (found,)):
             return True
         return any(
             self.store.one("SELECT id FROM triggers WHERE key LIKE ?", (pattern,))
-            for ts in stamps
-            for pattern in (f"selfdm:%:{ts}", f"selfdm:%:{ts}:offer", f"slack:{ts}")
+            for pattern in (f"selfdm:%:{stamp}", f"selfdm:%:{stamp}:offer", f"slack:{stamp}")
         )
 
     def blocked_watches(self, scanned: list[str], record: dict) -> dict[int, str]:
