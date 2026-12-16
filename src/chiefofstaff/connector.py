@@ -93,8 +93,13 @@ REQUESTS = "Requests from me"
 # A link the owner can open (its receipt's): a web or a slack:// one.
 URL = re.compile(r"(?:https?|slack)://", re.IGNORECASE)
 # What one report_found reads of its Requests from me findings' keys and links, at most
-# (characters): past it, a finding names no message (selfdm.MOST_LINK each).
+# (characters, each cut at selfdm.MOST_LINK first): a finding past it is read on the next scan
+# (Connector.unread), its watch's window kept open for it, so that it is handed over again.
 REPORT_LINKS = 65_536
+UNREAD = "Chief of Staff couldn't read all its requests in one report"
+# The Requests from me findings read before, by their key and link (read_mark), this many at
+# most: one handed over again as it was is seen at once, neither read nor charged again.
+READ_MOST = 2000
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
 NOTIFIED_KINDS = {"slack", "github", "reply", "question", "decision", "workspace", "merge"}
 CODE = re.compile(r"\b([A-Z2-7]{5})\b")
@@ -518,6 +523,11 @@ def epoch(when: str) -> float:
     except (ValueError, TypeError, AttributeError):
         return 0
     return moment.timestamp()
+
+
+def read_mark(item: FoundItem) -> str:
+    """A Requests from me finding as it was handed over: its key and link (Connector.unread)."""
+    return hashlib.sha256(f"{item.key}\n{item.link}".encode()).hexdigest()[:24]
 
 
 def loose_words(text: str) -> str:
@@ -1817,6 +1827,11 @@ class Connector:
         # While an account it needs is not connected, no window is given up after GAP_TRIES:
         # once it is, the scan reads from where each was last covered (up to RECOVER_DAYS).
         waiting = self.runtime.accounts.watch_record() is not None
+        requests = self.scan_requests(scanned)
+        read = dict.fromkeys(json.loads(self.store.get("selfdm_read") or "[]"))
+        unread = self.unread(params.items, scanned, requests, read)
+        for number in unread.values():
+            partial.setdefault(number, UNREAD)  # Its window stays open: read again next scan.
         incomplete = []
         for number, key in enumerate(scanned, 1):
             # Partial in an earlier report of this same scan (items come in several reports):
@@ -1870,14 +1885,21 @@ class Connector:
         # Replies you owe: what waited on the owner that long (a message is new to it then).
         lags = self.owed_lags(scanned)
         owed: list[FoundItem] = []
-        requests = self.scan_requests(scanned)
         started = 0
-        budget = [REPORT_LINKS]
-        for item in params.items:
+        for index, item in enumerate(params.items):
             if watch := self.request_watch(item, scanned, requests):
+                if index in unread:
+                    # Not read this scan (the report's budget): nothing of it is kept, so the
+                    # next scan, its window open, hands it over again and reads it.
+                    self.said_once(item, selfdm.request_of(item.text, watch.prefix) or "",
+                                   "wasn't read this scan; it will be read next scan")  # fmt: skip
+                    continue
                 # Requests from me: the owner trusts it, so what it hands over with the prefix
                 # is their own request (take_request); else as any finding (untrusted).
-                outcome = await self.take_request(item, watch, budget)
+                mark = read_mark(item)
+                outcome = "seen" if mark in read else await self.take_request(item, watch)
+                if outcome != "none":
+                    read[mark] = None
                 started += outcome == "started"
                 if outcome in {"started", "seen", "limited"}:
                     continue
@@ -1931,6 +1953,8 @@ class Connector:
                 new += 1
             elif lag:
                 owed.append(item)
+        if requests:
+            self.store.set("selfdm_read", json.dumps(list(read)[-READ_MOST:]))
         if owed:
             self.tell_owed(owed, lags)
         self.store.set(
@@ -1950,6 +1974,11 @@ class Connector:
         skipped = f" {answered} the owner already answered were left out." if answered else ""
         if started:
             skipped += f" {started} request(s) from the owner's self-DM started as theirs."
+        if unread:
+            skipped += (
+                f" {len(unread)} request(s) weren't read (more than one report can read): they "
+                "are read next scan, that watch's window searched again."
+            )
         return f"{new} new item(s) handed to the Router; the rest were seen before.{skipped}"
 
     # Requests from me (selfdm.py)
@@ -2035,7 +2064,35 @@ class Connector:
                 }
         return found
 
-    async def take_request(self, item: FoundItem, watch: Watch, budget: list[int]) -> str:
+    def unread(
+        self,
+        items: list[FoundItem],
+        scanned: list[str],
+        requests: dict[int, Watch],
+        read: dict[str, None],
+    ) -> dict[int, int]:
+        """The Requests from me findings of a report it can't read (REPORT_LINKS), by their place
+        in it, with their watch's number: each one's key and link refused first when past
+        selfdm.MOST_LINK (never read, and not charged: take_request says so), one read before
+        (`read`) not charged either, the rest charged in order; one the budget can't fit is left
+        for the next scan, which charges only what it hasn't read."""
+        left, unread = REPORT_LINKS, {}
+        for index, item in enumerate(items):
+            watch = self.request_watch(item, scanned, requests)
+            if not watch or selfdm.request_of(item.text, watch.prefix) is None:
+                continue
+            if read_mark(item) in read:
+                continue
+            if len(item.key) > selfdm.MOST_LINK or len(item.link) > selfdm.MOST_LINK:
+                continue
+            size = len(item.key) + len(item.link)
+            if size > left:
+                unread[index] = item.watch or next(n for n, w in requests.items() if w is watch)
+            else:
+                left -= size
+        return unread
+
+    async def take_request(self, item: FoundItem, watch: Watch) -> str:
         """A finding of a Requests from me watch. The owner trusts it: one whose words start
         with the prefix is their own request, delegated to the Router as theirs (nothing more is
         checked: a message that fools the watch can start work, and risky steps still ask them).
@@ -2043,15 +2100,11 @@ class Connector:
         writes one: selfdm.message_of): "started"; "seen" (started before, or handed over as a
         finding); "limited" (over SENT_RATES: said on Home, never started); "old" (its message,
         or its `when`, is from before the watch took requests), "unplaced" (no one message to
-        know it by, or its key or link past what is read of them, selfdm.MOST_LINK and the
-        report's `budget`: said on Home once) or "none" (no prefix): as any finding."""
+        know it by, or its key or link past selfdm.MOST_LINK: said on Home once) or "none" (no
+        prefix): as any finding. One its report can't read is left for the next scan (unread)."""
         request = selfdm.request_of(item.text, watch.prefix)
         if not request:
             return "none"
-        size = len(item.key) + len(item.link)
-        if size > budget[0]:
-            return self.unplaced(item, request, "had a message link too long to read")
-        budget[0] -= size
         try:
             place = selfdm.message_of(item.key, item.link)
         except selfdm.LinkTooLongError:
@@ -2086,18 +2139,21 @@ class Connector:
     def unplaced(self, item: FoundItem, request: str, why: str) -> str:
         """A request with no one message to know it by: never started (no once, no watermark
         would hold it), a finding as any other; Home says so, once."""
+        self.said_once(item, request, f"{why}, so it wasn't started")
+        return "unplaced"
+
+    def said_once(self, item: FoundItem, request: str, why: str):
+        """One quiet Home line on a request of the watch's that didn't start (why), once."""
         said = (
             f"{item.key[:4096].strip()}\n{item.link[:4096].strip()}\n{selfdm.same_words(request)}"
         )
-        mark = "selfdmnote:" + hashlib.sha256(said.encode()).hexdigest()[:24]
+        mark = "selfdmnote:" + hashlib.sha256(f"{why}\n{said}".encode()).hexdigest()[:24]
         if self.store.add_trigger("watch", mark, why):
             self.runtime.add_message(
                 self.runtime.router_id(),
                 "notice",
-                f"A request from your watch {why}, so it wasn't started: "
-                f"“{' '.join(request.split())[:300]}”",
+                f"A request from your watch {why}: “{' '.join(request.split())[:300]}”",
             )
-        return "unplaced"
 
     def handled(self, item: FoundItem, stamp: str) -> bool:
         """A request started already (or offered to start, by a 0.1.74 preview), by its message's

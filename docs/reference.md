@@ -1805,7 +1805,10 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   before the watch was set up (or its prefix changed), or before the window its scan read (by
   its ts, and by its *when* too when the watch gives one), doesn't start. The same words again
   within 10 minutes start nothing more. At most 10 requests a minute and 300 a day start, as
-  with Send to Chief; one over that doesn't, and Home says so.
+  with Send to Chief; one over that doesn't, and Home says so. A key or link past 2,048
+  characters isn't read (Home says its link was too long to read); a report reads 64 KiB of its
+  requests' keys and links at most, and one past that is read on the next scan, which searches
+  the watch's window again (Home says so; a finding read before isn't counted again).
 - **It trusts the watch.** Chief of Staff doesn't check a request beyond its prefix (not where
   its message was, nor who wrote it): it starts what *Watch for you* hands over. A message that
   fools the watch (someone else's, written to be reported as yours) can start work as yours, and

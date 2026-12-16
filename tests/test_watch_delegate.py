@@ -14,6 +14,7 @@ from urllib.parse import quote
 import pytest
 from conftest import Harness, call_tool, settle
 
+from chiefofstaff import connector as connector_module
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.models import Settings, Watch
 
@@ -288,6 +289,45 @@ async def test_a_key_or_link_past_its_length_names_no_message(tmp_path):
     await report(harness, connector, long)
     assert not delegated(harness)
     assert lines(harness, "A request from your watch had a message link too long to read")
+
+
+async def test_a_long_decoy_never_starves_the_requests_after_it(tmp_path):
+    """QA RC3-1: a finding whose key is past MOST_LINK is refused before the report's budget is
+    charged, unread and uncharged: the ordinary requests after it in the same report all start,
+    and only the decoy gets a line."""
+    harness, _, connector = await scanning(tmp_path)
+    decoy = item("chiefofstaff: a decoy", stamp(1))
+    decoy["key"] = "x" * 65_000
+    ordinary = [item(f"chiefofstaff: task {n}", stamp(2 + n)) for n in range(10)]
+    await report(harness, connector, decoy, *ordinary)
+    assert requests_of(harness) == [f"task {n}" for n in range(10)]
+    [said] = lines(harness, "A request from your watch")
+    assert "had a message link too long to read" in said and "a decoy" in said
+
+
+async def test_a_request_past_the_reports_budget_is_read_next_scan(tmp_path, monkeypatch):
+    """One the report's budget truly can't fit isn't read this scan, nor lost: Home says it will
+    be read next scan; it isn't handed on as a finding (nothing marks it seen), its watch's
+    window stays open, and the next scan's report of it starts it."""
+    harness, runtime, connector = await scanning(tmp_path)
+    made = [item(f"chiefofstaff: task {n}", stamp(1 + n)) for n in range(4)]
+    size = len(made[0]["key"]) + len(made[0]["link"])
+    monkeypatch.setattr(connector_module, "REPORT_LINKS", 3 * size + size // 2)
+    said = await report(harness, connector, *made)
+    assert requests_of(harness) == ["task 0", "task 1", "task 2"]
+    assert lines(harness, "A request from your watch") == [
+        "A request from your watch wasn't read this scan; it will be read next scan: “task 3”"
+    ]
+    assert not envelopes(harness, "event"), "not handed on as a finding"
+    assert "read next scan" in said, said
+    harness.session(connector).emit("session.idle")
+    await settle(runtime)
+    await runtime.connector.scan(by_owner=True)
+    await settle(runtime)
+    assert "Not covered in full since then" in harness.session(connector).sent[-1]
+    await report(harness, connector, *made)
+    assert requests_of(harness) == ["task 0", "task 1", "task 2", "task 3"]
+    assert len(lines(harness, "A request from your watch")) == 1
 
 
 async def test_without_its_message_it_never_starts_and_home_says_so_once(tmp_path):

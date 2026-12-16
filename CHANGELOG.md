@@ -10,6 +10,13 @@
   is gone, the report as it was filed (its words, title and time, none of the card's newer checks
   or PRs), and the dialog says so. A progress note or a question still has none: a shared card
   is always a finished one.
+- **Requests from me: one long link no longer stops the requests after it.** A finding whose key
+  or link is past 2,048 characters is refused before the report's 64 KiB budget is charged, so
+  the requests after it in the same report start as they should (before, a 65,000-character
+  decoy let only 3 of 10 start, and Home said their ordinary links were too long to read). A
+  request a report truly can't fit isn't lost: Home says *it wasn't read this scan; it will be
+  read next scan*, nothing marks it seen, its watch's window stays open, and the next scan reads
+  it (findings read before aren't charged again).
 
 ## 0.1.74 (2026-12-15)
 
