@@ -1057,6 +1057,29 @@ def test_a_workers_command_line_is_read_in_time(shape):
     lines_read_in_time(shape, QUICK)
 
 
+def test_a_run_of_functions_is_read_once_a_kind_of_its_parts(monkeypatch):
+    """0.1.75 (RC3's speed note on 0.1.74): a run of functions defined took the floor 4.3 times
+    what plain words took, 5.4 on CI's slow macOS (LINE_COST 5), each of its stretches read anew
+    and each command's scripts asked anew. A stretch the line holds again is read once, as are a
+    kind of command's scripts: counted, whatever the machine."""
+    line = repeated("function f { ls; }; ", 50_000 - 1) + "f"
+    counted = {"read": 0, "scripts": 0}
+    words_read, words_scripts = policy.words_read, policy.words_scripts
+
+    def reading(text):
+        counted["read"] += 1
+        return words_read(text)
+
+    def scripts(words, places=False):
+        counted["scripts"] += 1
+        return words_scripts(words, places)
+
+    monkeypatch.setattr(policy, "words_read", reading)
+    monkeypatch.setattr(policy, "words_scripts", scripts)
+    LINE_SCANS["the floor"](line)
+    assert counted["read"] <= 8 and counted["scripts"] <= 8, counted
+
+
 @pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])
 def test_a_workers_command_line_at_200k_and_450k(shape):
     """At 20,000 and 200,000 characters, then 45,000 and 450,000 (a line may hold 500,000)."""

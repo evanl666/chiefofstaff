@@ -198,9 +198,11 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9_./+:@%,~-]+|\[\[?")
 PROGRAM_ENDINGS = (".exe", ".cmd", ".bat", ".com")
 
 
+@functools.lru_cache(maxsize=1024)
 def program_of(word: str) -> str:
     """The program a command's name runs, as the system finds it: past its folder, in lower
-    case (macOS's file system ignores case: `GIT` runs git), without a Windows ending."""
+    case (macOS's file system ignores case: `GIT` runs git), without a Windows ending. Kept: the
+    floor's readers each ask it of each command (0.1.75: a run of functions, of thousands)."""
     name = word.rsplit("/", 1)[-1]
     if "\\" in name:
         name = name.rsplit("\\", 1)[-1]
@@ -895,11 +897,16 @@ def words_of(text: str) -> list[str]:
     ):
         return words_read(text)
     words: list[str] = []
+    # (A short stretch the text holds again, read once: a run of `function f { ls; }` was read
+    # one stretch at a time, each anew, 0.1.75.)
+    read: dict[str, list[str]] = {}
     for stretch, run in stretches(text):
         if len(stretch) >= STRETCH_FROM:
             words += stretch_words(trimmed(stretch))
+        elif (found := read.get(stretch)) is not None:
+            words += found
         else:
-            words += words_read(stretch)
+            words += read.setdefault(stretch, words_read(stretch))
         if run:
             words.append(Separator(run))
     return words
@@ -3755,8 +3762,16 @@ def inner_scripts(words: list[str]) -> list[str]:
     `env -S` is given, and the code they define (an alias's value, zsh's `functions[f]=…`:
     defined_values): in one pass, once a long command's (MOST_WORDS_READ)."""
     if len(words) < MOST_WORDS_READ:
-        return words_scripts(words)
+        return list(short_scripts(tuple(map(type, words)), tuple(words)))
     return [words[at] if isinstance(at, int) else at for at in long_scripts(tuple(words))]
+
+
+@functools.lru_cache(maxsize=256)
+def short_scripts(kinds: tuple[type, ...], words: tuple[str, ...]) -> tuple[str, ...]:
+    """inner_scripts' answer for a short command's words, kept by their kinds and text (each a
+    script's text, read again as a line: a run of `function f { ls; }` asked it of each
+    command anew, 0.1.75)."""
+    return tuple(words_scripts([kind(word) for kind, word in zip(kinds, words, strict=True)]))
 
 
 # The code a command defines for the shell to run later, read as what runs (0.1.73 RC6-3): an
@@ -3790,6 +3805,9 @@ def definitions_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]
     """Whether a line defines code the floor can't read whole (defined_values: one that doesn't
     parse, which a later line may end): it fails closed."""
     for words, _ in commands:
+        # (What defines none, read past at once: no assignment, no `alias`.)
+        if not any(isinstance(word, Assignment) or word.endswith("alias") for word in words):
+            continue
         for value in defined_values(words):
             try:
                 if shell_commands(marked(value)) is None:
