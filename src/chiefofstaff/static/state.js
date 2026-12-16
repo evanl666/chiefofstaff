@@ -489,10 +489,13 @@ export function applyDraft(data) {
     const typed = left ? document.querySelector(`.card[data-id="${CSS.escape(String(data.id))}"] .actions input`)?.value.trim() : "";
     state.leaving.delete(`draft:${data.id}`);
     document.querySelector(`#toasts .toast[data-draft="${CSS.escape(String(data.id))}"]`)?.remove();
-    // Its review view, if one was opened, goes with it (open as it left: kept, to copy from).
+    // Its review view, if one was opened, goes with it; open as it left, or closed with what the
+    // owner wrote in it, it is kept (open again), to copy from.
     const view = document.querySelector(`.review-dialog[data-draft="${data.id}"]`);
-    if (left && view?.open && view.keep) view.keep(data.outcome);
-    else view?.remove();
+    if (left && view?.keep && (view.open || view.edited?.())) {
+      view.keep(data.outcome);
+      if (!view.open) view.showModal();
+    } else view?.remove();
     if (typed) keptWords(data.outcome, typed);
     if (/^(Withdrawn|Replaced by)/.test(data.outcome || "")) state.draftOutcomes.set(data.id, data.outcome);
   }

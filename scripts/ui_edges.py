@@ -17434,9 +17434,34 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         await expect(kept.locator(".kept-text")).to_have_value("Too harsh on the tests.")
         await kept.get_by_role("button", name="Close").click()
         await expect(kept).to_have_count(0)
-        assert {runtime.store.draft(made["id"])["status"] for made in (viewed, rejected)} == {
-            "rejected"
-        }
+        # Written in, then closed (✕: its changes are kept): kept as an open one is (HC13-2).
+        closed = runtime.store.create_draft(
+            teller, "github", {**pr, "number": 69, "url": "https://github.com/acme/web/pull/69"},
+            "The retry loop never ends.",
+        )  # fmt: skip
+        runtime.bus.publish("draft", runtime.store.draft(closed["id"]))
+        await (
+            page.locator(f'#needs .card[data-id="{closed["id"]}"]')
+            .get_by_role("button", name="Review…")
+            .click()
+        )
+        shut = page.locator(f'.review-dialog[data-draft="{closed["id"]}"]')
+        await shut.locator("textarea").first.fill("Mine, then closed: the loop never ends.")
+        await shut.locator("header button.close").click()
+        await expect(shut).to_be_hidden()
+        await runtime.drafts.review_ended("acme/web", 69, merged=True)
+        await expect(shut).to_be_visible()
+        await expect(shut.locator(".review-left")).to_have_text(
+            "Withdrawn: the PR was merged. Nothing was posted: what you wrote stays here to copy."
+        )
+        await expect(shut.locator("textarea").first).to_have_value(
+            "Mine, then closed: the loop never ends."
+        )
+        await shut.locator("footer").get_by_role("button", name="Close").click()
+        await expect(shut).to_have_count(0)
+        assert {
+            runtime.store.draft(made["id"])["status"] for made in (viewed, rejected, closed)
+        } == {"rejected"}
         log("words written on a review card that left (its PR merged): the open view keeps them "
             "and posts nothing; a reason in Reject… opens kept, to copy")  # fmt: skip
 

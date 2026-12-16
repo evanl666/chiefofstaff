@@ -1151,15 +1151,19 @@ function diffContext(context) {
 // comment with the code it is about (remove one, with Undo), the verdict; sent from here.
 function reviewView(draft, review, { decide, refresh }) {
   const target = draft.target;
-  // Its draft gone meanwhile, the view kept to copy from (keep, below).
+  // Its draft gone meanwhile, the view kept to copy from (keep, below); written in, it is kept
+  // closed too (its changes kept: state.js applyDraft opens it again).
   let left = false;
+  let edited = false;
   const summary = fitting(review.summary, { label: "Summary", max: 14 });
   // What leaving it empty posts says what is there: the line comments, or the approval alone.
   const changed = () => {
+    edited = true;
     summary.placeholder = emptySummary(review, true);
     refresh();
   };
   summary.addEventListener("input", () => {
+    edited = true;
     review.summary = summary.value;
     refresh();
   });
@@ -1286,6 +1290,7 @@ function reviewView(draft, review, { decide, refresh }) {
       ].filter(Boolean),
     );
   };
+  dialog.edited = () => edited || Boolean(footer.querySelector("input")?.value.trim());
   dialog.addEventListener("close", () => left && dialog.remove());
   actions();
   document.body.append(dialog);
