@@ -501,7 +501,11 @@ async def test_a_review_list_alone_carried_over_starts_no_review_at_a_request(tm
     assert reviewers(harness) == [] and not posted(harness)
     words = f"As in 0.1.74, a review request in {REPO} starts no review by itself"
     assert len(told(harness, words)) == 1, "said once in the Router's chat"
-    assert words in runtime.shepherd.snapshot()["reviews"]["state"], "and under the list"
+    line = runtime.shepherd.snapshot()["reviews"]["state"]
+    assert words in line, "and under the list"
+    # HC13-1: what each choice does, the way out that keeps Every new PR named.
+    assert "Adding or removing a repository in the list ends this." in line, line
+    assert "to have those reviewed too, choose When your review is requested" not in line, line
     # The owner changes Pull requests' review choice: it applies as Settings shows it.
     old = harness.store.settings()
     new = old.model_copy(update={"pr_review_scope": "requested"})

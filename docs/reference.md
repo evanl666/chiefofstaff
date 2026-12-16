@@ -1633,8 +1633,8 @@ Router's chat says once what changed. The same repositories in both: *Every new 
 it. Only *GitHub reviews*, or lists that differ: *When your review is requested*, at *Confirm
 first* (requested reviews always waited for your OK). In a repository *GitHub reviews* didn't
 watch, a review request still starts no review by itself, as in 0.1.74 (Settings says so under
-the list), until you change the list, which PRs it reviews or how they're posted: your choice
-then applies as shown. *GitHub reviews* listed with its watch off:
+the list), until you add or remove a repository there, or change which PRs it reviews or how
+they're posted: your choice then applies as shown. *GitHub reviews* listed with its watch off:
 not carried over (the Router's chat names them). With *Pull requests* off, requested reviews
 don't run until you turn it on. Settings are saved so that 0.1.74 still reads them as it
 understood them (*When your review is requested* as its GitHub reviews, its first ten

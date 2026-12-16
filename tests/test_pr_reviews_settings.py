@@ -49,8 +49,8 @@ MIGRATION = {
         },
         (["acme/web", "acme/app"], "requested", "confirm"),
         "New PRs in acme/web are no longer reviewed for being new. Reviews wait for your OK now. "
-        "As in 0.1.74, a review request in acme/web starts no review by itself: to have those "
-        "reviewed too, choose Every new PR or change the list.",
+        "As in 0.1.74, a review request in acme/web starts no review by itself. Adding or removing "
+        "a repository in the list ends this, as does choosing Every new PR.",
     ),
     "github reviews in fewer repositories": (
         {
@@ -61,8 +61,10 @@ MIGRATION = {
         },
         (["acme/web", "acme/api"], "every", "automatic"),
         "acme/web was in both lists, so each PR there now gets one review, not two. As in 0.1.74, "
-        "a review request in acme/api starts no review by itself: to have those reviewed too, "
-        "choose When your review is requested or change the list.",
+        "a review request in acme/api starts no review by itself; Every new PR still reviews new "
+        "PRs and new commits there. Adding or removing a repository in the list ends this. When "
+        "your review is requested would end it too, but review only the PRs where your review is "
+        "requested.",
     ),
     "github reviews only": (
         {"github_enabled": True, "github_repos": ["acme/app"]},
@@ -78,8 +80,10 @@ MIGRATION = {
     "review list only": (
         {"pr_review_repos": ["acme/web"], "pr_reviews": "automatic"},
         (["acme/web"], "every", "automatic"),
-        "As in 0.1.74, a review request in acme/web starts no review by itself: to have those "
-        "reviewed too, choose When your review is requested or change the list.",
+        "As in 0.1.74, a review request in acme/web starts no review by itself; Every new PR "
+        "still reviews new PRs and new commits there. Adding or removing a repository in the list "
+        "ends this. When your review is requested would end it too, but review only the PRs where "
+        "your review is requested.",
     ),
     "github reviews listed, off": (
         {"github_repos": ["acme/app"]},

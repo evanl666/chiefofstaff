@@ -817,13 +817,20 @@ def unwatched(store: Any) -> list[str]:
 
 def carried_words(repos: list[str], scope: str) -> str:
     """What Settings (under the list) and the Router's chat (once) say of UNWATCHED's
-    repositories, and how to have their requests reviewed."""
+    repositories: what each choice does, and the list change that ends it (Shepherd.reviews_chosen:
+    a repository added or removed; the same ones in another order are no change)."""
     from .shepherd import named
 
-    how = "Every new PR" if scope == "requested" else "When your review is requested"
+    said = f"As in 0.1.74, a review request in {named(repos)} starts no review by itself"
+    if scope == "requested":
+        return (
+            f"{said}. Adding or removing a repository in the list ends this, as does choosing "
+            "Every new PR."
+        )
     return (
-        f"As in 0.1.74, a review request in {named(repos)} starts no review by itself: to have "
-        f"those reviewed too, choose {how} or change the list."
+        f"{said}; Every new PR still reviews new PRs and new commits there. Adding or removing a "
+        "repository in the list ends this. When your review is requested would end it too, but "
+        "review only the PRs where your review is requested."
     )
 
 
