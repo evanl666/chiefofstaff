@@ -123,6 +123,28 @@ async def test_a_reply_waits_for_a_review_its_worker_filed_under_another_task(tm
     assert "after_review" not in harness.store.draft(reply["id"])["target"], "it may go now"
 
 
+async def test_a_reply_whose_review_was_withdrawn_says_it_was_never_posted(tmp_path):
+    """P75-4: its review withdrawn as its PR was merged (nobody's click), a reply that waited for
+    it ("Updated review on #68.") said nothing of it, and could go as if it had been posted."""
+    harness, runtime, _slack = await slack_harness(tmp_path)
+    worker, first = await spawn(runtime, harness, "Review median() PR", slack=True)
+    posted = review(harness, worker, first)
+    reply = await draft(runtime, harness, worker, "D0BOB0001", "", "Updated review on #68.")
+    assert reply["target"]["after_review"]["id"] == posted["id"]
+    await runtime.drafts.review_ended("acme/app", 68, merged=True)
+    target = harness.store.draft(reply["id"])["target"]
+    assert "after_review" not in target
+    assert target["review_gone"] == {
+        "label": "your review of acme/app#68",
+        "why": "the PR was merged",
+    }
+    # A review of the PR drafted again: the reply waits for that one, and says nothing more.
+    again = review(harness, worker, first)
+    runtime.drafts.link_reviews()
+    target = harness.store.draft(reply["id"])["target"]
+    assert target["after_review"]["id"] == again["id"] and "review_gone" not in target
+
+
 async def test_an_answer_to_a_follow_up_does_not_replace_the_first_answer(tmp_path):
     """T2: Erin reported a bug, then asked about chunk(items, 0): the answer to her follow-up
     (another task) replaced the fix's reply, which she never got."""

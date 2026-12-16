@@ -1352,21 +1352,45 @@ class Drafts:
     def link_reviews(self):
         """Each Slack reply waiting for the owner says on its card which review it waits for
         (`after_review`: its id, and what it is in the owner's words); the page shows it while
-        that draft is not posted yet (pending, sending, uncertain)."""
+        that draft is not posted yet (pending, sending, uncertain). One whose review was
+        withdrawn before it was posted (its PR merged or closed, say) says that instead
+        (`review_gone`), until a review it waits for again is drafted."""
         for draft in self.store.drafts("pending"):
             if draft["kind"] != "slack":
                 continue
             review = self.review_waiting(draft, draft.get("final_text") or "")
             found = {"id": review["id"], "label": self.shown(review)} if review else None
-            if (draft["target"] or {}).get("after_review") == found:
+            target = draft["target"] or {}
+            gone = (
+                None if found
+                else target.get("review_gone") or self.review_withdrawn(target.get("after_review"))
+            )  # fmt: skip
+            if target.get("after_review") == found and target.get("review_gone") == gone:
                 continue
-            target = {key: value for key, value in draft["target"].items() if key != "after_review"}
-            self.bus.publish(
-                "draft",
-                self.store.update_draft_target(
-                    draft["id"], {**target, "after_review": found} if found else target
-                ),
-            )
+            kept = {
+                key: value
+                for key, value in target.items()
+                if key not in {"after_review", "review_gone"}
+            }
+            kept |= {"after_review": found} if found else {}
+            kept |= {"review_gone": gone} if gone else {}
+            self.bus.publish("draft", self.store.update_draft_target(draft["id"], kept))
+
+    def review_withdrawn(self, waited: dict | None) -> dict | None:
+        """The review a Slack reply waited for (its `after_review`), withdrawn before it was
+        posted, not by the owner's Reject (they know): what it was and why ("the PR was
+        merged"); None for one posted, rejected, or none."""
+        if not waited:
+            return None
+        try:
+            review = self.store.draft(waited["id"])
+        except LookupError:
+            return None
+        outcome = review.get("outcome") or ""
+        if review["status"] != "rejected" or not outcome.startswith(("Withdrawn", "Replaced")):
+            return None
+        why = outcome.removeprefix("Withdrawn").lstrip(":").strip().rstrip(".")
+        return {"label": waited.get("label") or "its review", "why": why}
 
     def follows_there(self, session_id: str, task_id: str, target: dict) -> bool:
         """Whether a session follows the conversation a Slack reply goes to for that task."""

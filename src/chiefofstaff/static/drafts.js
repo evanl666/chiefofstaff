@@ -317,7 +317,7 @@ function connectionCard(draft) {
   return node;
 }
 // Cards change as workers join a decision or confirm a changed one.
-export const draftKey = (draft) => `draft:${draft.id}:${draft.kind === "decision" ? `${draft.target.askers.length}:${draft.target.updated_at || ""}` : draft.kind === "change" ? draft.target.tasks.map((task) => (task.ack ? 1 : 0)).join("") : draft.kind === "lessons" ? draft.target.lessons.map((lesson) => lesson.id).join(",") : draft.kind === "connection" ? `${draft.target.affected_sessions}:${draft.target.last_failed_at}:${draft.target.retrying}:${draft.target.still_failing}:${draft.target.source}:${draft.target.url}` : ""}:${draft.outcome || ""}`;
+export const draftKey = (draft) => `draft:${draft.id}:${draft.kind === "decision" ? `${draft.target.askers.length}:${draft.target.updated_at || ""}` : draft.kind === "change" ? draft.target.tasks.map((task) => (task.ack ? 1 : 0)).join("") : draft.kind === "lessons" ? draft.target.lessons.map((lesson) => lesson.id).join(",") : draft.kind === "connection" ? `${draft.target.affected_sessions}:${draft.target.last_failed_at}:${draft.target.retrying}:${draft.target.still_failing}:${draft.target.source}:${draft.target.url}` : draft.kind === "slack" ? `${draft.target.after_review?.id || ""}:${draft.target.review_gone ? "gone" : ""}` : ""}:${draft.outcome || ""}`;
 // What the owner typed on a card, by card and field: a card drawn again (another worker joins
 // a decision, a lesson is added) keeps it.
 const typed = new Map();
@@ -1001,6 +1001,9 @@ function messageCard(draft) {
     comment ? el("div", { class: "quoted" }, el("strong", { title: comment.path || "", text: `${comment.author}${comment.path ? ` on ${basename(comment.path)}${comment.line ? `:${comment.line}` : ""}` : ""}: ` }), comment.body) : null,
     about ? el("div", { class: "note", text: about }) : null,
     review ? el("div", { class: "note warn-note waits-review", text: `Waits for ${review.label || "its review"} to be posted first: post that, then send this.` }) : null,
+    // Its review went without being posted (withdrawn as its PR was merged, say): it may say
+    // what that review said.
+    draft.kind === "slack" && !review && target.review_gone ? el("div", { class: "note warn-note review-gone", text: `The review it waited for (${target.review_gone.label || "its review"}) was withdrawn, never posted${target.review_gone.why ? `: ${target.review_gone.why}` : ""}.` }) : null,
     // Not published after an interrupted send: what happened, and the owner's edit kept. Held
     // because someone wrote since: that message is quoted above, not said again here.
     draft.outcome && !(target.moved_on && /\bwrote since\b/.test(draft.outcome)) ? el("div", { class: "note", text: draft.outcome }) : null,

@@ -17361,6 +17361,40 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         log("Pull requests' note: its line opens to the whole note, wrapped, at 390 px (touch, "
             "keyboard, click), Open Settings beside it")  # fmt: skip
 
+        # A Slack reply that waits for its review (P75-4): the review withdrawn as its PR is
+        # merged, the reply's card says so at once, not "Waits for…", and after a reload too.
+        teller = await fresh_started(runtime, "Review acme/web#66 and tell Bob")
+        task = runtime.tasks.for_session(teller)[0]["id"]
+        pr = {"repo": "acme/web", "number": 66, "url": "https://github.com/acme/web/pull/66",
+              "verdict": "request_changes", "via": "task", "head_sha": "c0ffee",
+              "pr": {"title": "Retry the export job"}, "task_id": task}  # fmt: skip
+        review = runtime.store.create_draft(teller, "github", pr, "The retry loop never ends.")
+        reply = runtime.store.create_draft(
+            teller, "slack", {"channel_id": "D0BOB0001", "thread_ts": "", "task_id": task},
+            "Reviewed acme/web#66: requested changes on the retry loop.",
+        )  # fmt: skip
+        runtime.drafts.link_reviews()
+        runtime.bus.publish("draft", runtime.store.draft(review["id"]))
+        card = page.locator(f'#needs .card[data-id="{reply["id"]}"]')
+        await expect(card.locator(".waits-review")).to_contain_text(
+            "Waits for your review of acme/web#66", timeout=15000
+        )
+        await runtime.drafts.review_ended("acme/web", 66, merged=True)
+        gone = (
+            "The review it waited for (your review of acme/web#66) was withdrawn, never posted: "
+            "the PR was merged."
+        )
+        await expect(card.locator(".waits-review")).to_have_count(0)
+        await expect(card.locator(".review-gone")).to_have_text(gone)
+        await page.reload()
+        await expect(card.locator(".review-gone")).to_have_text(gone, timeout=15000)
+        done = runtime.store.update_draft(
+            reply["id"], status="rejected", outcome="Withdrawn.", resolved_at=now()
+        )
+        runtime.bus.publish("draft", done)
+        log("a Slack reply whose review was withdrawn (its PR merged): its card says so at once, "
+            "not Waits for…, and after a reload")  # fmt: skip
+
         # Off: its section and its words on rows go.
         await page.locator("#settings-button").click()
         await page.locator("#settings-tabs [data-tab=general]").click()
