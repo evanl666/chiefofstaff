@@ -1202,7 +1202,9 @@ function offerLine(message, offer, time) {
       toast(error.message, "error");
     }
   };
-  const said = offer.started ? `${message.text} You started it.` : message.text;
+  // Its words in the line too (as words), so they are read before Start it.
+  const words = `${message.text.replace(/\.$/, "")}: “${firstLine(offer.text || "")}”`;
+  const said = offer.started ? `${words} · You started it.` : words;
   return eventLine({ mark: offer.started ? "↘" : "!", kind: open ? "waiting selfdm-offer" : "selfdm-offer", text: said, time, content, view: open ? start : null, viewText: "Start it" });
 }
 // Sent with Send to Chief: one line, cut as the others are (in full in its tooltip): the note's

@@ -19455,7 +19455,8 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
         offer = timeline.locator(".event.selfdm-offer")
         await expect(offer).to_have_count(1)
         await expect(offer.locator(".what")).to_have_text(
-            "A request in your self-DM couldn't be verified as yours, so it wasn't started."
+            "A request in your self-DM couldn't be verified as yours, so it wasn't started: "
+            "“chiefofstaff: summarize the launch thread”"
         )
         await offer.locator("button.line").click()
         await expect(offer.locator("pre")).to_have_text("chiefofstaff: summarize the launch thread")
