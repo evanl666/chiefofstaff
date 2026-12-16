@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.75 (unreleased)
+
+- **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
+  and on its line on Home, as soon as its task was at work again (you had followed it up), until
+  the task finished again; and *Share…* on an earlier report then shared the task's newer result
+  instead. Every done report of a task now has *Share…*, and shares that report: its card while
+  the report is still the card's result; once its task is at work again, has a newer result, or
+  is gone, the report as it was filed (its words, title and time, none of the card's newer checks
+  or PRs), and the dialog says so. A progress note or a question still has none: a shared card
+  is always a finished one.
+
 ## 0.1.74 (2026-12-15)
 
 - **Requests from me: hand Chief of Staff tasks from your Slack self-DM, with no Slack token.**
