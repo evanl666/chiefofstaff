@@ -46,8 +46,9 @@ jobs:
   test:
     name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS runners take 55–62 minutes for the whole suite.
-    timeout-minutes: 90
+    # The whole suite: Ubuntu runners take about an hour, macOS runners up to 86 minutes
+    # (3.11, on 0.1.73 RC6).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +98,8 @@ jobs:
     # job tests the newer SDK before anyone installs it.
     name: Tests (newest Copilot SDK allowed)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The whole suite (it timed out at 60 minutes on 0.1.73 RC6's first try).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
