@@ -16,7 +16,10 @@
   asked for your review (the Router's and Pull requests'), and with *Automatic* two reviews were
   posted as you. Each PR now gets one worker however it's found: new commits, a new request and
   *Draft follow-up* are new tasks for that worker, never a second one, and a worker is no longer
-  told of new commits and a new request that never came.
+  told of new commits and a new request that never came. A review waiting for your OK goes once its
+  PR is closed or merged. With *Automatic*, one started at your review request waits for your OK if
+  the request was withdrawn. If you close a PR's worker while its review waits, the next worker's
+  review replaces that card.
 - **The Router may hand a worker a repository's deletion or a force push; your card still
   decides.** When you ask for one, the Router may now start or message a worker with `gh repo
   delete` or a force push, where it refused and asked you to run the command yourself. The
