@@ -645,3 +645,22 @@ async def test_a_router_started_worker_s_review_replaces_the_closed_one_s_card(t
     newer = await drafted(runtime, harness, second, body="It still never ends.")
     assert [draft["id"] for draft in harness.store.drafts("pending")] == [newer["id"]]
     assert harness.store.draft(older["id"])["outcome"] == "Replaced by a newer review of this PR."
+
+
+async def test_settings_says_how_many_wait_for_the_credits_and_how_many_for_tomorrow(tmp_path):
+    """QA L5: 3 new PRs past the ten a day and 1 requested review past the day's credits. Before:
+    "4 wait: today's credits for Pull requests are used."."""
+    every = {"pr_review_repos": [REPO], "pr_review_scope": "every"}
+    harness, runtime = await world(tmp_path, **every)
+    shepherd, day = runtime.shepherd, time.strftime("%Y-%m-%d")
+    fake_github(harness, requested=(9,), pulls=[pull(9), pull(10), pull(11), pull(12)])
+    harness.store.set(f"prreviews:{day}", "10")
+    shepherd.day_credits = 5
+    await prwork.reviews(shepherd)
+    await settle(runtime)
+    state = shepherd.snapshot()["reviews"]
+    assert state["waiting"] == 4, state
+    assert state["state"] == (
+        "1 waits: today's credits for Pull requests are used. 3 wait for tomorrow: today's 10 "
+        "reviews are done."
+    )

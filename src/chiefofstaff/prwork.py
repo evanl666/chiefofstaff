@@ -782,17 +782,19 @@ def reviews_state(shepherd: Shepherd) -> dict:
     else:
         problem = ""
     count = len(held)
-    if not count:
-        state = ""
-    elif "credits" in held:
-        state = (
-            f"{count} wait{'s' if count == 1 else ''}: today's credits for Pull requests are used."
+    # Each reason with its own count: the day's credits, and the ten new-PR reviews a day.
+    spent, capped = held.count("credits"), count - held.count("credits")
+    parts = []
+    if spent:
+        parts.append(
+            f"{spent} wait{'s' if spent == 1 else ''}: today's credits for Pull requests are used."
         )
-    else:
-        state = (
-            f"{count} wait{'s' if count == 1 else ''} for tomorrow: today's {REVIEWS_A_DAY} "
+    if capped:
+        parts.append(
+            f"{capped} wait{'s' if capped == 1 else ''} for tomorrow: today's {REVIEWS_A_DAY} "
             "reviews are done."
         )
+    state = " ".join(parts)
     settings = shepherd.store.settings()
     if carried := [repo for repo in unwatched(shepherd.store) if repo in settings.pr_review_repos]:
         state = " ".join(filter(None, [state, carried_words(carried, settings.pr_review_scope)]))
