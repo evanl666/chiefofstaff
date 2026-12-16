@@ -2,6 +2,21 @@
 
 ## 0.1.75 (unreleased)
 
+- **One place for reviews of others' PRs.** Settings → General → Pull requests now holds it all:
+  one list of repositories (*Review others' PRs in*, up to 40), then whether to review only the
+  PRs where your review is requested or every new PR there, then *Confirm first* or *Automatic*.
+  Connections → GitHub reviews is gone, and what you had there moved over by itself: no review
+  starts, or posts by itself, where none did before, and if you get less than before (lists that
+  differed become *When your review is requested*) the Router's chat says so once. With Pull
+  requests off, requested reviews wait too. Under the list, Settings says why reviews can't be
+  looked for (GitHub signed out, a repository none of your accounts can read) and how many wait
+  for today's credits; requested reviews count toward the day's credits, not toward the ten
+  new-PR reviews a day.
+- **One PR, one worker.** A repository in both of the old lists got two workers for a PR that
+  asked for your review (the Router's and Pull requests'), and with *Automatic* two reviews were
+  posted as you. Each PR now gets one worker however it's found: new commits, a new request and
+  *Draft follow-up* are new tasks for that worker, never a second one, and a worker is no longer
+  told of new commits and a new request that never came.
 - **A finished report keeps its *Share…*.** A done report lost its *Share…*, in its worker's chat
   and on its line on Home, as soon as its task was at work again (you had followed it up), until
   the task finished again; and *Share…* on an earlier report then shared the task's newer result
