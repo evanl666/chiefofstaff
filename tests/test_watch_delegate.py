@@ -264,6 +264,16 @@ async def test_a_fabricated_link_without_raw_evidence_is_offered_never_started(t
     assert len(delegated(harness)) == 1
 
 
+async def test_a_flood_of_unverified_requests_asks_only_a_few_times(tmp_path):
+    """A watch talked into inventing requests can't flood Home: five lines a scan at most, the
+    rest go on as findings only."""
+    harness, _, connector = await scanning(tmp_path)
+    made = [item(f"chiefofstaff: task {n}", stamp(1 + n)) for n in range(8)]
+    await report(harness, connector, *made)
+    assert len(offers(harness)) == 5 and not delegated(harness)
+    assert len(envelopes(harness, "event")) == 8
+
+
 async def test_an_identical_request_twice_within_ten_minutes_starts_one_task(tmp_path):
     """Acceptance 3: the same request again within SENT_AGAIN_SECONDS (another message) starts
     nothing more; after that window it is a request of its own."""

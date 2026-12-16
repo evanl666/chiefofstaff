@@ -97,6 +97,9 @@ EVIDENCE_MOST = 400
 # long (days).
 WRITTEN_DAYS = 8
 REQUESTS = "Requests from me"
+# At most this many lines a scan ask the owner about requests that couldn't be verified (a watch
+# talked into inventing them can't flood Home); the rest go on as findings only.
+OFFERS_MOST = 5
 # The one line a request in the owner's self-DM gets when it couldn't be verified as theirs.
 UNVERIFIED = "A request in your self-DM couldn't be verified as yours, so it wasn't started."
 # Kinds of needs-you cards a notification lists, and how a reply settles each.
@@ -2088,7 +2091,8 @@ class Connector:
         returned (never its own words): "started" (the owner's request, delegated), "offered"
         (it may be theirs: one line asks them, Start it), "elsewhere" (another conversation's:
         a finding as any other), "seen" (started or offered before: nothing more), "old"
-        (from before it took requests) or "none" (no request: no prefix): as any finding."""
+        (from before it took requests), "none" (no request: no prefix) or "many" (more than
+        OFFERS_MOST to offer this scan): as any finding."""
         stamps = list(
             dict.fromkeys(
                 [*threads.slack_messages(item.link), *threads.slack_messages(item.key)]
@@ -2158,8 +2162,14 @@ class Connector:
               startable: bool = True) -> str:  # fmt: skip
         """A request that may be the owner's but couldn't be verified: one line on Home, with
         its words as found (or as reported, when nothing was) and Start it; once."""
+        scan = self.store.get("watch_started_at") or ""
+        made = json.loads(self.store.get("selfdm_offers") or "{}")
+        made = made if made.get("scan") == scan else {"scan": scan, "count": 0}
+        if made["count"] >= OFFERS_MOST:
+            return "many"
         if not self.store.add_trigger("watch", f"{key}:offer", now()):
             return "seen"
+        self.store.set("selfdm_offers", json.dumps({**made, "count": made["count"] + 1}))
         request_id = "r" + secrets.token_hex(5)
         offered = {
             "id": request_id, "text": text[:4000], "link": item.link, "ts": stamp,

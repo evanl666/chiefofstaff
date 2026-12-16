@@ -1806,7 +1806,7 @@ your own Slack self-DM (the DM with yourself), each starting with your prefix.
   that way (the tool returned no channel id or ts, or only words; the link names another place;
   another author) goes on as any watch's find, and Home shows one line: *A request in your
   self-DM couldn't be verified as yours, so it wasn't started*, with its words as found (or as the
-  watch reported them), why, and **Start it**. Start it is your own word: it starts the request
+  watch reported them), why, and **Start it** (five such lines a scan at most). Start it is your own word: it starts the request
   as yours, once, as any other. A message the results show is from another conversation (one that
   asks to be reported as yours, say) gets no line and starts nothing; one *Watch for you* wrote
   itself with a tool gets the line, without *Start it*.
