@@ -66,6 +66,10 @@ STATE_KEYS = {
     # artifact roster (live r60).
     "cachedFeatureFlags", "cachedFeatureFlagsAt", "additionalModelCostsCache",
     "cachedArtifactRoster",
+    # Claude Code 2.1.335's: its model options and its plan's utilization, cached by a session
+    # of a signed-in Claude (0.1.76 RC1's Claude lane, shard E: a worker's session changed both;
+    # Chief of Staff only reads this file).
+    "additionalModelOptionsCache", "cachedUsageUtilization",
 }  # fmt: skip
 # Of the owner's account (`oauthAccount`, NEVER otherwise): when Claude last fetched their
 # profile, which any session of a signed-in Claude refreshes on its own clock (2.1.322; in
