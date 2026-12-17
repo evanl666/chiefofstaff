@@ -26,6 +26,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import uvicorn
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -113,6 +114,61 @@ LONG_PATH = (
 TRUNCATED = """(root, selector) => [...root.querySelectorAll(selector)]
   .filter((node) => node.offsetParent && node.scrollWidth > node.clientWidth + 1)
   .map((node) => `${node.className}: ${node.textContent}`)"""
+
+# What Playwright says of a routed request whose page went on meanwhile (reloaded, redrawn, its
+# context closed by the round's end): its fetched answer disposed ("Response has been
+# disposed"), the route gone or handled. Not the page's failure: the request is let go.
+GONE = re.compile(
+    r"has been disposed|has been closed|Target page, context or browser|already handled",
+    re.IGNORECASE,
+)
+
+
+async def send_on(route):
+    """A routed request sent on as it is, unless its page is gone."""
+    with contextlib.suppress(PlaywrightError):
+        await route.continue_()
+
+
+async def fetched_json(route):
+    """The server's answer to a routed request and its JSON, read at once (twice at most: a busy
+    machine can lose the first); None when its page went on meanwhile (GONE), the request let go
+    as it is (the page's next read is amended)."""
+    for _ in range(2):
+        try:
+            response = await route.fetch()
+            return response, await response.json()
+        except PlaywrightError as error:
+            if not GONE.search(str(error)):
+                raise
+    await send_on(route)
+    return None
+
+
+async def fetched_whole(route):
+    """The server's answer to a routed request with its body read at once, to answer with later
+    (held: a body read only then may be disposed meanwhile); None when its page went on (GONE),
+    the request let go."""
+    for _ in range(2):
+        try:
+            response = await route.fetch()
+            return response, await response.body()
+        except PlaywrightError as error:
+            if not GONE.search(str(error)):
+                raise
+    await send_on(route)
+    return None
+
+
+async def fulfil(route, **answer):
+    """route.fulfill, unless its page went on meanwhile (GONE): then nothing is left to answer."""
+    try:
+        await route.fulfill(**answer)
+    except PlaywrightError as error:
+        if not GONE.search(str(error)):
+            raise
+
+
 OVERFLOWS = """root => [root, ...root.querySelectorAll("*")].filter((node) => {
   const box = node.getBoundingClientRect();
   if (!box.width || node.closest("pre")) return false;
@@ -1946,8 +2002,9 @@ async def patch_state(page, patches: dict[str, dict], extra: dict | None = None)
     sent: dict = {}
 
     async def handle(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         for task in data["tasks"]:
             patch = patches.get(task["title"], {})
             receipts = patch.get("receipts")
@@ -1958,7 +2015,7 @@ async def patch_state(page, patches: dict[str, dict], extra: dict | None = None)
         for key, value in (extra or {}).items():
             merged = isinstance(value, dict) and isinstance(data.get(key), dict)
             data[key] = {**data[key], **value} if merged else value
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     await page.route("**/api/state", handle)
     return sent
@@ -9444,8 +9501,9 @@ def usage_figures(
     other agents' parts."""
 
     async def answer(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         zero = dict.fromkeys(data["total"], 0)
         tasked = sum(cost for _, cost in NECESSARY_TASKS)
         tasks = [
@@ -9470,7 +9528,7 @@ def usage_figures(
             data["spend"]["untasked"] = {"credits": 0, "by": []}
             for table in ("by_session", "by_task", "by_model", "by_role"):
                 data[table] = []
-            await route.fulfill(response=response, json=data)
+            await fulfil(route, response=response, json=data)
             return
         data["total"] = {
             **zero, "credits": tasked + untasked, "calls": 64, "model_calls": 61,
@@ -9488,7 +9546,7 @@ def usage_figures(
         data["by_model"] = [{**zero, "model": "smart-model", "credits": tasked, "calls": 64}]
         data["by_role"] = [{**zero, "role": "worker", "credits": tasked, "calls": 60},
                            {**zero, "role": "router", "credits": untasked, "calls": 4}]  # fmt: skip
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     return answer
 
@@ -9852,8 +9910,9 @@ def ranged_usage(older: dict, today: dict, held: asyncio.Event | None = None, do
         early = since < midnight - 60
         if early and held is not None:
             await held.wait()
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         figures = older if early else today
         data["total"] = {**dict.fromkeys(data["total"], 0), **figures["total"]}
         data["by_task"] = [
@@ -9862,7 +9921,7 @@ def ranged_usage(older: dict, today: dict, held: asyncio.Event | None = None, do
             for i, row in enumerate(figures.get("by_task", []))
         ]  # fmt: skip
         data["agents"] = []
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
         if early and done is not None:
             done.set()
 
@@ -9873,10 +9932,11 @@ def shepherd_as(**spent):
     """A page's /api/state answered as the server's with Pull requests on, `spent` today."""
 
     async def answer(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         data["shepherd"] = {**data.get("shepherd", {}), "on": True, "spent": spent}
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     return answer
 
@@ -10047,14 +10107,15 @@ def ledger_usage(spent: list[tuple[datetime, float]]):
         found = re.search(r"[?&]until=([\d.]+)", url)
         until = float(found.group(1)) if found else float("inf")
         inside = [cost for at, cost in spent if since <= at.timestamp() < until]
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         data["total"] = {**dict.fromkeys(data["total"], 0), "calls": len(inside),
                          "credits": sum(inside), "premium": len(inside)}  # fmt: skip
         for table in ("by_session", "by_task", "by_model", "by_role"):
             data[table] = []
         data["agents"] = []
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     return answer
 
@@ -13114,11 +13175,12 @@ def with_status(entry: dict):
     """/api/state with this agent's status (agents_status) as the page reads it."""
 
     async def handle(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         found = [item for item in data.get("agents_status") or [] if item["name"] != entry["name"]]
         data["agents_status"] = [*found, entry]
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     return handle
 
@@ -13436,12 +13498,13 @@ def patched_session(session_id: str, fields: dict):
     """The page's /api/state with these fields on one session's view."""
 
     async def handle(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         for session in data["sessions"]:
             if session["id"] == session_id:
                 session.update(fields)
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     return handle
 
@@ -15663,10 +15726,11 @@ def state_as(agents: list[str], **more):
     """A page's /api/state answered as the server's, with these agents on (and `more` of it)."""
 
     async def answer(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         data["work"] = {**data.get("work", {}), "agents": agents}
-        await route.fulfill(response=response, json={**data, **more})
+        await fulfil(route, response=response, json={**data, **more})
 
     return answer
 
@@ -15818,8 +15882,9 @@ def usage_as(**parts):
     total and tables nothing (as with Copilot off), and `parts` (other agents', say)."""
 
     async def answer(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         data["total"] = dict.fromkeys(data["total"], 0)
         for table in ("by_session", "by_task", "by_model", "by_role"):
             data[table] = []
@@ -15829,7 +15894,7 @@ def usage_as(**parts):
             "stopped": {"tasks": 0, "credits": 0},
             "untasked": {"credits": 0, "by": []},
         }
-        await route.fulfill(response=response, json={**data, **parts})
+        await fulfil(route, response=response, json={**data, **parts})
 
     return answer
 
@@ -15939,14 +16004,15 @@ def statuses_with(usage: dict[str, list[dict] | None]):
     the agent says none)."""
 
     async def answer(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         for entry in data.get("agents_status") or []:
             if entry["name"] in usage:
                 entry["usage"] = usage[entry["name"]]  # (None: it says none.)
                 if entry["usage"] is None:
                     del entry["usage"]
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     return answer
 
@@ -16048,14 +16114,15 @@ async def round_usage_plans(runtime, browser, failures: list[str]):
     near = "Copilot is at 95% of its premium requests"
 
     async def looked_near(route):
-        response = await route.fetch()
-        data = await response.json()
+        if (got := await fetched_json(route)) is None:
+            return
+        response, data = got
         data["workers"] = {"chosen": "copilot", "now": "codex", "now_model": "",
                            "why": near, "near": True}  # fmt: skip
         for row in data["agents"]:  # Its plan as its status says it (both plan_gauges' now).
             if row["name"] in usage:
                 row["usage"] = usage[row["name"]]
-        await route.fulfill(response=response, json=data)
+        await fulfil(route, response=response, json=data)
 
     try:
         for scheme in ("light", "dark"):
@@ -20158,10 +20225,12 @@ async def round_settings_after_save(runtime, browser, failures: list[str]):
             await route.continue_()
             return
         if not stale:
-            answer = await route.fetch()  # As the server has it now, before the save.
+            # As the server has it now, before the save (its body read at once).
+            if (answer := await fetched_whole(route)) is None:
+                return
             stale.append(answer)
             await release.wait()
-            await route.fulfill(response=answer)
+            await fulfil(route, response=answer[0], body=answer[1])
             return
         later.append(route)  # Every read after it waits, so nothing newer comes meanwhile.
 
@@ -20222,10 +20291,11 @@ async def held_reads(page, before: bool = True):
             await route.continue_()
             return
         if before and not stale:
-            answer = await route.fetch()
+            if (answer := await fetched_whole(route)) is None:
+                return
             stale.append(answer)
             await release.wait()
-            await route.fulfill(response=answer)
+            await fulfil(route, response=answer[0], body=answer[1])
             return
         later.append(route)
 
@@ -21352,10 +21422,11 @@ async def round_reads_in_order(runtime, browser, failures: list[str]):
                 await let_go.wait()
                 await route.fallback()
                 return
-            answer = await route.fetch()
+            if (answer := await fetched_whole(route)) is None:
+                return
             held.append(answer)
             await release.wait()
-            await route.fulfill(response=answer)
+            await fulfil(route, response=answer[0], body=answer[1])
 
         await page.route("**/api/state", hold)
         try:
@@ -21444,13 +21515,14 @@ async def round_own_changes_kept(runtime, browser, failures: list[str]):
                 await route.fallback()
                 return
             first.append(route)
-            response = await route.fetch()
-            data = await response.json()
+            if (got := await fetched_json(route)) is None:
+                return
+            response, data = got
             if older:
                 older(data)
             fetched.set()
             await release.wait()
-            await route.fulfill(response=response, json=data)
+            await fulfil(route, response=response, json=data)
 
         await page.route("**/api/state", hold)
         try:
@@ -22174,11 +22246,12 @@ async def round_artifact_table(runtime, browser, failures: list[str]):
         page.on("pageerror", lambda exc: failures.append(str(exc)))
 
         async def sample(route):
-            response = await route.fetch()
-            data = await response.json()
+            if (got := await fetched_json(route)) is None:
+                return
+            response, data = got
             # Exclude tasks from previous rounds, without substituting any artifact fields.
             data["tasks"] = [t for t in data["tasks"] if t["id"] == task["id"]]
-            await route.fulfill(response=response, json=data)
+            await fulfil(route, response=response, json=data)
 
         await page.route("**/api/state", sample)
         await page.goto(f"{BASE}/#token={TOKEN}")
@@ -29744,9 +29817,10 @@ async def round_team_answer_state_read_fails(runtime, browser, failures: list[st
     posted, failed = [], []
 
     async def answered(route):
-        response = await route.fetch()
+        if (answer := await fetched_whole(route)) is None:
+            return
         posted.append(route.request.url)
-        await route.fulfill(response=response)
+        await fulfil(route, response=answer[0], body=answer[1])
 
     async def state_fails_once(route):
         if posted and not failed and route.request.method == "GET":
