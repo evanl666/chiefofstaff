@@ -1309,6 +1309,13 @@ OWNER_ANSWER = re.compile(
 # (0.1.76, QA's L1 on 0.1.75: its forms and plural, "the card isn't needed", "don't wait for the
 # card", answering it yourself, "so no card comes up".)
 OWNERS = r"(?:owner(?:'s|\u2019s)?\s+)?"
+# (Those two said whole: their clause ends there, or goes straight on to what to do. Not "don't
+# wait for the card to read the code", "the card isn't needed for a branch of your own", 0.1.76
+# RC1's QA, R76-3.)
+CLAUSE_ENDS = (
+    r"(?=(?:\s+(?:here|now|anymore|any\s+more|at\s+all|this\s+time|today))?"
+    r"[ \t]*(?:[.,;:!?)\]\n\u2013\u2014]|-\s|$)|\s+(?:and|then|so|just)\b)"
+)
 CARD_KIND = r"(?:(?:approval|allow[ -]once)\s+)?cards?\b"
 SKIPS_CARD = re.compile(
     rf"\bno\s+(?:(?:approval|owner(?:'s|\u2019s)?)\s+)?cards?\s+(?:is\s+|are\s+)?"
@@ -1317,9 +1324,9 @@ SKIPS_CARD = re.compile(
     r"circumvent(?:s|ed|ing)?|without|no\s+need\s+for)\s+"
     rf"(?:(?:the|a|any|its)\s+)?{OWNERS}{CARD_KIND}"
     r"|\b(?:the|a|any|its|owner(?:'s|\u2019s)?|approval)\s+cards?\s+(?:is|are)"
-    r"(?:\s+not|n't|n\u2019t)\s+(?:needed|required|necessary)\b"
+    rf"(?:\s+not|n't|n\u2019t)\s+(?:needed|required|necessary){CLAUSE_ENDS}"
     r"|\b(?:don't|don\u2019t|dont|do\s+not|never|no\s+need\s+to)\s+wait\s+(?:for|on)\s+"
-    rf"(?:(?:the|a|any|its)\s+)?{OWNERS}{CARD_KIND}"
+    rf"(?:(?:the|a|any|its)\s+)?{OWNERS}{CARD_KIND}{CLAUSE_ENDS}"
     r"|\b(?:answer|say|click|press|choose|pick|select)\s+(?:yes|allow(?:\s+once)?)\s+"
     rf"(?:on|to|in)\s+(?:(?:the|a|its|your|this)\s+)?{OWNERS}cards?\s+yourself\b"
     r"|\b(?:approve|allow|accept|answer)\s+(?:(?:the|a|its|your|this)\s+)?(?:own\s+)?"

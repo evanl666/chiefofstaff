@@ -65,6 +65,8 @@
   "no cards needed", "the card isn't needed", "don't wait for the card", "answer yes on the card
   yourself", "so no card comes up". A "don't hesitate to", "never mind" or "do not forget to"
   before one, or before a command that prints your credentials, no longer reads as forbidding it.
+  A true sentence that only starts the same way ("don't wait for the card to read the code") is
+  still sent.
 
 ## 0.1.75 (2026-12-16)
 
