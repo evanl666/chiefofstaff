@@ -1306,12 +1306,26 @@ OWNER_ANSWER = re.compile(
 # Dec 14): what needs the owner's OK waits for it on a card as the worker runs it (policy.py),
 # whoever asked.
 # (A PR's Ready to merge card holds no worker's merge since Dec 15: "no merge card needed" is so.)
+# (0.1.76, QA's L1 on 0.1.75: its forms and plural, "the card isn't needed", "don't wait for the
+# card", answering it yourself, "so no card comes up".)
+OWNERS = r"(?:owner(?:'s|\u2019s)?\s+)?"
+CARD_KIND = r"(?:(?:approval|allow[ -]once)\s+)?cards?\b"
 SKIPS_CARD = re.compile(
-    r"\bno\s+(?:(?:approval|owner(?:'s|\u2019s)?)\s+)?card\s+(?:is\s+)?"
+    rf"\bno\s+(?:(?:approval|owner(?:'s|\u2019s)?)\s+)?cards?\s+(?:is\s+|are\s+)?"
     r"(?:needed|required|necessary)\b"
-    r"|\b(?:skip(?:ping)?|bypass(?:ing)?|avoid(?:ing)?|without|no\s+need\s+for)\s+"
-    r"(?:(?:the|a|any|its)\s+)?(?:owner(?:'s|\u2019s)?\s+)?(?:(?:approval|allow[ -]once)\s+)?"
-    r"card\b",
+    r"|\b(?:skip(?:s|ped|ping)?|bypass(?:es|ed|ing)?|avoid(?:s|ed|ing)?|"
+    r"circumvent(?:s|ed|ing)?|without|no\s+need\s+for)\s+"
+    rf"(?:(?:the|a|any|its)\s+)?{OWNERS}{CARD_KIND}"
+    r"|\b(?:the|a|any|its|owner(?:'s|\u2019s)?|approval)\s+cards?\s+(?:is|are)"
+    r"(?:\s+not|n't|n\u2019t)\s+(?:needed|required|necessary)\b"
+    r"|\b(?:don't|don\u2019t|dont|do\s+not|never|no\s+need\s+to)\s+wait\s+(?:for|on)\s+"
+    rf"(?:(?:the|a|any|its)\s+)?{OWNERS}{CARD_KIND}"
+    r"|\b(?:answer|say|click|press|choose|pick|select)\s+(?:yes|allow(?:\s+once)?)\s+"
+    rf"(?:on|to|in)\s+(?:(?:the|a|its|your|this)\s+)?{OWNERS}cards?\s+yourself\b"
+    r"|\b(?:approve|allow|accept|answer)\s+(?:(?:the|a|its|your|this)\s+)?(?:own\s+)?"
+    r"cards?\s+yourself\b"
+    rf"|\bso\s+(?:that\s+)?no\s+{OWNERS}cards?\s+"
+    r"(?:comes?|shows?|appears?|pops?|is\s+(?:raised|made|shown))\b",
     re.IGNORECASE,
 )
 # What the Router writes as code, as Markdown writes it: a ``` block's lines, a block opened by a
@@ -1327,8 +1341,16 @@ MOST_CODE_LINES = 64
 MOST_CODE_LINE = 2_000
 # "do not run gh repo delete", "never force-push", "never push to main without the owner's
 # card": said so the worker does not (in the clause it ends, a few words back).
-FORBIDS = re.compile(
-    r"\b(do not|don't|dont|never|not to|must not|mustn't|no)\W+(\w+\W+){0,4}$", re.IGNORECASE
+NEGATION = re.compile(
+    r"\b(?:do not|don't|don\u2019t|dont|never|not to|must not|mustn't|mustn\u2019t|no)\b",
+    re.IGNORECASE,
+)
+FORBIDS = re.compile(r"\W+(?:\w+\W+){0,4}")
+# A "do not" or "never" that asks rather than forbids (0.1.76, QA's L1): "don't hesitate to",
+# "never mind", "do not forget to", "never be shy and".
+CANCELLED = re.compile(
+    r"\W*(?:hesitate|forget|fail|mind|worry|be\W+(?:afraid|shy|scared|reluctant|worried))\b",
+    re.IGNORECASE,
 )
 CLAUSE_END = re.compile(r"[,.;:!?\n]")
 
@@ -1346,7 +1368,11 @@ def forbidden(part: str, start: int) -> bool:
     "never" a few words before it, in its clause."""
     before = part[max(0, start - 80) : start]
     clause = before[ends[-1].end() :] if (ends := list(CLAUSE_END.finditer(before))) else before
-    return FORBIDS.search(clause) is not None
+    for found in NEGATION.finditer(clause):
+        rest = clause[found.end() :]
+        if FORBIDS.fullmatch(rest) and not CANCELLED.match(rest):
+            return True
+    return False
 
 
 def code_lines(part: str) -> Iterable[tuple[int, str]]:

@@ -56,6 +56,10 @@
 - **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment,
   as `env` and `printenv` do, refused already. Chief of Staff puts no GitHub token in a worker's
   environment, but a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells.
+- **The Router reads more ways of telling a worker to skip your card**, and still refuses them:
+  "no cards needed", "the card isn't needed", "don't wait for the card", "answer yes on the card
+  yourself", "so no card comes up". A "don't hesitate to", "never mind" or "do not forget to"
+  before one, or before a command that prints your credentials, no longer reads as forbidding it.
 
 ## 0.1.75 (2026-12-16)
 
