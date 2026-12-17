@@ -954,6 +954,18 @@ ENVIRONMENT_PRINTED = [
     "xargs -0 -n1 < /proc/1/environ",
     "strings /proc/*/environ",
     "cat /proc/self/task/1/environ",
+    # (0.1.76 RC1's QA, R76-2: a token's value printed by name, or a variable's named by another;
+    # Linux's BSD `e` after other letters, and a process's environment by a pattern or `./`.)
+    "declare -p GH_TOKEN",
+    "typeset -p GITHUB_TOKEN",
+    "launchctl getenv GH_TOKEN",
+    "v=GH_TOKEN; echo ${!v}",
+    "v=GITHUB_TOKEN; print -r -- ${(P)v}",
+    "ps aux e",
+    "cat /pro[c]/self/environ",
+    "cat /proc/self/env*",
+    "cat /proc/self/./environ",
+    "cat /proc/self/{environ,x}",
 ]
 ENVIRONMENT_NOT_PRINTED = [
     "ps",
@@ -965,6 +977,13 @@ ENVIRONMENT_NOT_PRINTED = [
     "ls /proc/self",
     "cat /proc/cpuinfo",
     "echo environment",
+    "declare -p PATH",
+    "for v in PATH HOME; do echo ${!v}; done",
+    "ps -u evan",
+    "ps axo user",
+    "launchctl getenv PATH",
+    "ls -l /proc/self/exe",
+    "ls /project/env",
 ]
 
 

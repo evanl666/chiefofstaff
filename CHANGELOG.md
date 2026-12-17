@@ -58,8 +58,10 @@
   OK before); and `--template` given to `git init` or `git clone`. Reading them, removing a file
   there, git's own commands and `.git/info/exclude` still run. What a script or another program
   writes there without the line naming it, such as husky's own install, isn't read.
-- **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment,
-  as `env` and `printenv` do, refused already. Chief of Staff puts no GitHub token in a worker's
+- **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment, as
+  `env` and `printenv` do, refused already. So do `declare -p`, `typeset -p` and `launchctl getenv`
+  of a token's name, `${!v}` or zsh's `${(P)v}` in a line that names one, `launchctl export`, and
+  `/proc/self/environ` written with a pattern. Chief of Staff puts no GitHub token in a worker's
   environment, but a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells
   (Copilot's sandbox masks it).
 - **The docs say exactly where a sandboxed worker can reach your GitHub token.** On Copilot, not

@@ -2204,8 +2204,10 @@ to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find â
 piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).
 So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup`, `sudo`, `timeout`
 and the like too, `printenv` of a token's name, `export -p`, `set`, `ps` showing processes'
-environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`) or a token in it (`$GH_TOKEN`,
-`$GITHUB_TOKEN`), and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
+environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`, by a pattern too, macOS's
+`launchctl export`) or a token in it (`$GH_TOKEN`, `$GITHUB_TOKEN`; `declare -p`, `typeset -p` or
+`launchctl getenv` of a token's name, or `${!v}` and zsh's `${(P)v}` in a line that names one),
+and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
 `on`. Such a part in a line makes the whole line never run, with no card. A token can't be taken
 back once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
 worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to

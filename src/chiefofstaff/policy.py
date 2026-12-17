@@ -9099,7 +9099,14 @@ NEVER_REASONS = frozenset(
     {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}
 )
 TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
-PROC_ENVIRON = re.compile(r"/proc/+[^/\s]+/+(?:task/+[^/\s]+/+)?environ\b")
+# A path in Linux's /proc, its last part apart (0.1.76 RC1's QA, R76-2: `/pro[c]/self/environ`,
+# `/proc/self/env*`, `/proc/self/./environ`, `/proc/self/{environ,x}`): one that is, or may be,
+# a process's environment (proc_environ).
+PROC_PATH = re.compile(r"/pro(?:c|[*?]|\[[^\]/\s]*\])/+(?:[^\s/'\";&|<>()]+/+)*([^\s/'\";&|<>()]*)")
+# A variable's value named by another (bash's `${!v}`, `${!v:-x}`; zsh's `${(P)v}`), in a line that
+# names a secret's (TOKEN, KEY… in capitals).
+INDIRECT = re.compile(r"\$\{(?:!\w+[}:#%/^,]|\([^()P]*P[^()]*\))")
+SECRET_WORD = re.compile(r"TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
 # (git's redaction on: one of these values; any other, an empty one or a variable's, may be off.)
 TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?!(?:1|true|yes|on)$)", re.IGNORECASE)
@@ -9135,10 +9142,13 @@ def credential_paths(
     `tar … ~`), the environment or a token in it printed (ENV_PRINTED), git's secrets traced
     (GIT_TRACE_SHOWN)."""
     unquoted = squashed(line)
+    texts = (line, unquoted)
     if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(unquoted):
         return ENV_PRINTED
-    if "/proc/" in line and (PROC_ENVIRON.search(line) or PROC_ENVIRON.search(unquoted)):
+    if "/pro" in line and (proc_environ(line) or proc_environ(unquoted)):
         return ENV_PRINTED  # (Linux's: a process's environment, 0.1.76.)
+    if "${" in line and any(INDIRECT.search(text) and SECRET_WORD.search(text) for text in texts):
+        return ENV_PRINTED  # (`v=GH_TOKEN; echo ${!v}`: R76-2.)
     here: tuple[str, ...] | None = None
     handed = "xargs" in line or "cpio" in line or "pax" in line
     room, xargs = [LINE_FORMS], handed and bool(XARGS.search(line))
@@ -9280,6 +9290,20 @@ def reads_whole(name: str, given: list[str], xargs: bool) -> bool:
     return name == "scp" and "r" in letters
 
 
+# BSD ps's letters that take the word after them (a format, a pid, a tty, a user, a sort key).
+PS_VALUED = frozenset("oOptUk")
+
+
+def proc_environ(text: str) -> bool:
+    """Whether a text names a process's environment in /proc (PROC_PATH): its last part
+    `environ`, holding it (braces), or a pattern that matches it."""
+    for found in PROC_PATH.finditer(text):
+        last = found.group(1)
+        if "environ" in last or (EXPANDS.search(last) and matches_one(("environ",), last)):
+            return True
+    return False
+
+
 def prints_environment(name: str, given: list[str]) -> bool:
     """Whether a command prints the environment, or a variable of it that may hold a secret."""
     if name == "env":  # (Run by another: `sudo env`. Options, a value its own: ENV_VALUED.)
@@ -9294,10 +9318,27 @@ def prints_environment(name: str, given: list[str]) -> bool:
         return not named or any(SECRET_NAME.search(word) for word in named)
     if name in {"export", "declare", "typeset"}:
         named = [word for word in given if word[:1] != "-"]
-        return not named and (not given or any(set(word[1:]) & {"p", "x"} for word in given))
+        if named:  # (`declare -p GH_TOKEN` prints its value: R76-2.)
+            printed = any(word[:1] == "-" and "p" in word[1:] for word in given)
+            return printed and any(SECRET_NAME.search(word) for word in named)
+        return not given or any(set(word[1:]) & {"p", "x"} for word in given)
+    if name == "launchctl":  # (macOS's launchd: `getenv` a variable, `export` them all; R76-2.)
+        return given[:1] == ["export"] or (
+            given[:1] == ["getenv"] and any(SECRET_NAME.search(word) for word in given[1:])
+        )
     if name == "ps":  # (0.1.76: each process's environment, macOS's `-E`, BSD's `e` first.)
         if given and given[0][:1] != "-" and given[0].isalpha() and "e" in given[0]:
             return True
+        for before, word in itertools.pairwise(given):
+            # (Linux's `ps aux e` too, but an option's value: `-o etime`, `-u evan`, BSD's `axo
+            # user`, R76-2.)
+            if (
+                word.isalpha()
+                and "e" in word
+                and before[:1] != "-"
+                and before[-1:] not in PS_VALUED
+            ):
+                return True
         return any(word[:1] == "-" and word[1:2] != "-" and "E" in word for word in given)
     return name == "set" and not given
 
