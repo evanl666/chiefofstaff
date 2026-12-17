@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.76 (unreleased)
+## 0.1.76 (2026-12-17)
 
 - **Review requests there too.** Coming from 0.1.74, a review request in a repository your
   *GitHub reviews* didn't watch still starts no review by itself, as before. Settings now offers a
