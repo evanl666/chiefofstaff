@@ -169,6 +169,35 @@ async def fulfil(route, **answer):
             raise
 
 
+# Boxes read in one step in the page: two steps (is_visible(), then bounding_box()) can straddle
+# a redraw and find the part gone (None).
+BOX = """n => {
+  const r = n.getBoundingClientRect();
+  return {x: r.x, y: r.y, width: r.width, height: r.height};
+}"""
+
+
+async def box_of(locator, seconds: float = 2.0):
+    """A locator's bounding box, asked again while a redraw has it gone for a moment (None right
+    after it showed): None only when it stays hidden that long."""
+    deadline = time.monotonic() + seconds
+    while (found := await locator.bounding_box()) is None and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    return found
+
+
+PARTS_IN = """(root, selector) => {
+  const box = (n) => {
+    const r = n.getBoundingClientRect();
+    const text = (n.textContent || "").trim().slice(0, 80);
+    return {x: r.x, y: r.y, width: r.width, height: r.height, text};
+  };
+  const shown = (n) => {
+    const r = n.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden";
+  };
+  return {box: box(root), parts: [...root.querySelectorAll(selector)].filter(shown).map(box)};
+}"""
 OVERFLOWS = """root => [root, ...root.querySelectorAll("*")].filter((node) => {
   const box = node.getBoundingClientRect();
   if (!box.width || node.closest("pre")) return false;
@@ -417,7 +446,7 @@ async def home(runtime, browser, failures: list[str]):
     await expect(chat).to_be_visible()
     await expect(panel).to_be_visible()
     await expect(page.locator("#home-tabs")).to_be_hidden()
-    chat_box, panel_box = await chat.bounding_box(), await panel.bounding_box()
+    chat_box, panel_box = await box_of(chat), await box_of(panel)
     assert panel_box["x"] >= chat_box["x"] + chat_box["width"] - 1, (chat_box, panel_box)
     assert await page.evaluate("localStorage.getItem('cos.selected')") == "home"
     await expect(page.locator("#session-list .item", has_text="Chat")).to_have_count(0)
@@ -847,32 +876,32 @@ async def this_round(runtime, browser, failures: list[str]):
     # The border beside the panel: dragged, kept after a reload, reset by a double click.
     panel, handle = page.locator("#panel"), page.locator("#panel-resizer")
     await expect(handle).to_be_visible()
-    before = (await panel.bounding_box())["width"]
-    box = await handle.bounding_box()
+    before = (await box_of(panel))["width"]
+    box = await box_of(handle)
     x, y = box["x"] + box["width"] / 2, box["y"] + 200
     await page.mouse.move(x, y)
     await page.mouse.down()
     await page.mouse.move(x - 120, y, steps=6)
     await page.mouse.move(x - 240, y, steps=6)
     await page.mouse.up()
-    wider = (await panel.bounding_box())["width"]
+    wider = (await box_of(panel))["width"]
     assert abs(wider - (before + 240)) <= 6, (before, wider)
     await page.reload()
     await expect(panel).to_be_visible(timeout=15000)
-    kept = (await panel.bounding_box())["width"]
+    kept = (await box_of(panel))["width"]
     assert abs(kept - wider) <= 2, (wider, kept)
     await handle.focus()
     await page.keyboard.press("ArrowRight")
-    assert abs((await panel.bounding_box())["width"] - (kept - 32)) <= 2
+    assert abs((await box_of(panel))["width"] - (kept - 32)) <= 2
     await page.mouse.move(x, y)
     await page.mouse.down()
     await page.mouse.move(40, y, steps=8)
     await page.mouse.up()
-    widest = (await panel.bounding_box())["width"]
-    chat = (await page.locator("#conversation").bounding_box())["width"]
+    widest = (await box_of(panel))["width"]
+    chat = (await box_of(page.locator("#conversation")))["width"]
     assert chat >= 359, ("the chat keeps its room", chat, widest)
     await handle.dblclick()
-    assert abs((await panel.bounding_box())["width"] - before) <= 2, "reset"
+    assert abs((await box_of(panel))["width"] - before) <= 2, "reset"
     await page.set_viewport_size({"width": 1000, "height": 900})
     await expect(handle).to_be_hidden()
     await page.set_viewport_size({"width": 1400, "height": 900})
@@ -1014,7 +1043,7 @@ async def round_two(runtime, browser, failures: list[str]):
 
     await page.route("**/api/tasks/*/nudge", held)
     nudge = idle.get_by_role("button", name="Nudge")
-    before = await idle.bounding_box()
+    before = await box_of(idle)
     pressed = await nudge.evaluate(
         """(button) => {
             const box = button.getBoundingClientRect();
@@ -1029,7 +1058,7 @@ async def round_two(runtime, browser, failures: list[str]):
     assert pressed == {"working": True, "busy": "true", "same": True}, pressed
     note = idle.locator(".actions .working-note")
     await expect(note).to_have_text("Asking its worker…", timeout=1200)
-    during = await idle.bounding_box()
+    during = await box_of(idle)
     assert during and before and abs(during["height"] - before["height"]) < 0.5, (before, during)
     await idle.screenshot(path=SHOTS / "ui-edges-nudge-working.png")
     await expect(
@@ -1137,7 +1166,7 @@ async def round_two(runtime, browser, failures: list[str]):
     await page.locator("#settings-button").click()
     dialog = page.locator("#settings-dialog")
     await expect(dialog).to_be_visible()
-    box = await dialog.bounding_box()
+    box = await box_of(dialog)
     # A selection dragged from inside out of it keeps it open.
     await page.mouse.move(box["x"] + 200, box["y"] + 120)
     await page.mouse.down()
@@ -1339,10 +1368,10 @@ async def round_three(runtime, browser, failures: list[str]):
     await expect(group.locator(".row-line .latest")).to_contain_text("Measure the row overflow")
     await unfold(group)
     for row in (group, waits):
-        card_box = await row.bounding_box()
-        meta_box = await row.locator(".head .meta").bounding_box()
+        card_box = await box_of(row)
+        meta_box = await box_of(row.locator(".head .meta"))
         assert meta_box["x"] + meta_box["width"] <= card_box["x"] + card_box["width"] + 1
-        menu_box = await row.locator(".more-button").bounding_box()
+        menu_box = await box_of(row.locator(".more-button"))
         assert menu_box["x"] + menu_box["width"] <= card_box["x"] + card_box["width"] + 1
         assert not await row.evaluate(OVERFLOWS), await row.evaluate(OVERFLOWS)
     progress = group.locator(".progress-line").first
@@ -1355,7 +1384,7 @@ async def round_three(runtime, browser, failures: list[str]):
     # When it reported is on its own line, never cut off with the words.
     when = group.locator(".progress > .when").first
     await expect(when).to_contain_text("Reported")
-    when_box, line_box = await when.bounding_box(), await progress.bounding_box()
+    when_box, line_box = await box_of(when), await box_of(progress)
     assert when_box["y"] >= line_box["y"] + line_box["height"] - 1, (when_box, line_box)
     await group.screenshot(path=SHOTS / "ui-edges-worker-card.png")
     await progress.click()
@@ -1382,8 +1411,8 @@ async def round_three(runtime, browser, failures: list[str]):
     runtime.update_session(busy, status="working", activity="soak")
     activity = group.locator(".activity").first
     await expect(activity.locator(".when")).to_have_text(" · 3m")
-    when_box = await activity.locator(".when").bounding_box()
-    row_box = await activity.bounding_box()
+    when_box = await box_of(activity.locator(".when"))
+    row_box = await box_of(activity)
     assert when_box["x"] + when_box["width"] <= row_box["x"] + row_box["width"] + 1, row_box
     runtime.states[busy].steps.pop("soak")
     runtime.update_session(busy, status="working", activity="Measure the row overflow again")
@@ -1420,7 +1449,7 @@ async def round_three(runtime, browser, failures: list[str]):
     await expect(rendered.locator("tbody tr").first.locator("td").nth(1)).to_have_text("x|y")
     await expect(rendered.locator("tbody tr").first.locator("td").nth(2)).to_have_text("c|d")
     message = rendered.locator("xpath=ancestor::*[contains(@class,'msg')][1]")
-    table_box, message_box = await rendered.bounding_box(), await message.bounding_box()
+    table_box, message_box = await box_of(rendered), await box_of(message)
     assert table_box["width"] <= message_box["width"] + 1, (table_box, message_box)
     log("a table: no blank row or column, a pipe in code stays, it fits its message")
 
@@ -1655,19 +1684,17 @@ async def round_four(runtime, browser, failures: list[str]):
         for card in (review, follow_up):
             found = await card.evaluate(OVERFLOWS)
             assert not found, (width, found)
-            outer = await card.bounding_box()
-            for part in await card.locator(".receipt, .head > *").all():
-                if not await part.is_visible():
-                    continue
-                inner = await part.bounding_box()
+            seen = await card.evaluate(PARTS_IN, ".receipt, .head > *")
+            outer = seen["box"]
+            for inner in seen["parts"]:
                 assert inner["x"] + inner["width"] <= outer["x"] + outer["width"] + 1, (
-                    width, await part.text_content(), inner, outer)  # fmt: skip
+                    width, inner["text"], inner, outer)  # fmt: skip
         if width == 352:
             await review.screenshot(path=SHOTS / "ui-edges-review-352.png")
             await follow_up.screenshot(path=SHOTS / "ui-edges-followup-352.png")
-        title_box = await follow_up.locator(".head .title").bounding_box()
+        title_box = await follow_up.locator(".head .title").evaluate(BOX)
         assert title_box["width"] > 80, (width, title_box)
-        state = await review.locator(".receipt.pr .pr-state").bounding_box()
+        state = await review.locator(".receipt.pr .pr-state").evaluate(BOX)
         assert state["width"] > 20, ("where the PR stands stays in sight", width, state)
     await page.evaluate("document.querySelector('#panel').style.removeProperty('width')")
     await folded.locator("summary").click()
@@ -3341,11 +3368,10 @@ async def round_nine(runtime, browser, failures: list[str]):
                     "() => document.documentElement.scrollWidth - innerWidth"
                 )
                 assert past <= 0, (scheme, width, tab, past)
-                for part in await page.locator("#home-tabs button, #session-header > *").all():
-                    if await part.is_visible():
-                        box = await part.bounding_box()
-                        assert box["x"] + box["width"] <= width + 1, (width, tab, box)
-            composer = await page.locator("#composer").bounding_box()
+                top = "#home-tabs button, #session-header > *"
+                for box in (await page.locator("body").evaluate(PARTS_IN, top))["parts"]:
+                    assert box["x"] + box["width"] <= width + 1, (width, tab, box)
+            composer = await page.locator("#composer").evaluate(BOX)
             assert composer["width"] >= width - 32, (width, composer)
             await page.screenshot(path=SHOTS / f"ui-edges-r9-narrow-{width}-{scheme}.png")
         # From the keyboard: opens on Home, Escape closes it back on ☰.
@@ -3354,7 +3380,7 @@ async def round_nine(runtime, browser, failures: list[str]):
         await expect(sidebar).to_be_visible()
         await expect(toggle).to_have_attribute("aria-expanded", "true")
         await expect(sidebar.locator(".home-item")).to_be_focused()
-        assert (await sidebar.bounding_box())["width"] <= 352
+        assert (await box_of(sidebar))["width"] <= 352
         await page.wait_for_timeout(300)  # Slid in.
         await page.screenshot(path=SHOTS / f"ui-edges-r9-sidebar-open-{scheme}.png")
         await page.keyboard.press("Escape")
@@ -3375,7 +3401,7 @@ async def round_nine(runtime, browser, failures: list[str]):
         await page.set_viewport_size({"width": width, "height": 900})
         await expect(toggle).to_be_hidden()
         await expect(sidebar).to_be_visible()
-        assert round((await sidebar.bounding_box())["width"]) == column, width
+        assert round((await box_of(sidebar))["width"]) == column, width
     log("L12: at 352-400px the sidebar folds behind ☰ (keyboard, Escape, a pick closes it)")
     await context.close()
 
@@ -3507,11 +3533,11 @@ async def round_ten(runtime, browser, failures: list[str]):
 
     # U9: Focusing until… does not move what is below it.
     header = page.locator("#session-header")
-    before = (await header.bounding_box())["height"]
+    before = (await box_of(header))["height"]
     await page.get_by_role("button", name="Focus", exact=True).click()
     await page.get_by_role("menuitem", name="For 30 minutes").click()
     await expect(page.locator("#session-meta")).to_contain_text("Focusing until")
-    after = (await header.bounding_box())["height"]
+    after = (await box_of(header))["height"]
     assert after == before, ("the header grew", before, after)
     await page.get_by_role("button", name="End focus").click()
     await expect(page.locator("#session-meta")).to_be_hidden()
@@ -3526,8 +3552,8 @@ async def round_ten(runtime, browser, failures: list[str]):
 
     for where in ("home", "worker"):
         await expect(page.locator("#sidebar")).to_be_hidden()
-        count = await badge.bounding_box()
-        bars = await page.locator("#sidebar-toggle .bars").bounding_box()
+        count = await box_of(badge)
+        bars = await box_of(page.locator("#sidebar-toggle .bars"))
         assert apart(count, bars), (where, count, bars)
         beside = page.locator("#back-home" if where == "worker" else "#session-title")
         words = await beside.evaluate(
@@ -3684,11 +3710,11 @@ async def round_scale(runtime, browser, failures: list[str]):
     await expect(fold.locator(".count")).to_have_text("369+ steps")
     await expect(fold.locator(".said")).to_have_text("Final batch (421-450)")
     await scroller.evaluate("box => { box.scrollTop = 0; }")
-    before = (await fold.bounding_box())["y"]
+    before = (await box_of(fold))["y"]
     await earlier.click()
     await expect(timeline.locator(".earlier")).to_have_count(0)
     await expect(fold.locator(".count")).to_have_text("450 steps")
-    after = (await fold.bounding_box())["y"]
+    after = (await box_of(fold))["y"]
     assert abs(after - before) < 2, ("the view moved", before, after)
     await expect(timeline.locator(".card.report", has_text="ten batches of 45")).to_have_count(1)
     log("C1: Load earlier messages keeps the view; the fold counts every step")
@@ -4307,8 +4333,8 @@ async def round_twelve(runtime, browser, failures: list[str]):
         ".filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)"
         ".map((a) => a.finished.catch(() => {})))"
     )
-    box = await monitoring.locator(":scope > .items").bounding_box()
-    shown = await menu.bounding_box()
+    box = await box_of(monitoring.locator(":scope > .items"))
+    shown = await box_of(menu)
     assert box and shown and shown["y"] + shown["height"] <= box["y"] + box["height"] + 1, (
         "the menu is not cut by its list",
         box,
@@ -4678,8 +4704,8 @@ async def round_fourteen(runtime, browser, failures: list[str]):
     failing = labels.index("app#120 · Cache build")
     first_merged = min(i for i, label in enumerate(labels) if label.startswith("app#10"))
     assert failing < first_merged, labels
-    box = await made.locator(":scope > .items").bounding_box()
-    shown = await rows.nth(failing).bounding_box()
+    box = await box_of(made.locator(":scope > .items"))
+    shown = await box_of(rows.nth(failing))
     assert box and shown and shown["y"] + shown["height"] <= box["y"] + box["height"], (box, shown)
     log("E58: another task's failing CI above one task's merged PRs, in sight")
 
@@ -4864,7 +4890,7 @@ async def round_qa6(runtime, browser, failures: list[str]):
     await expect(copy.locator(".to")).to_have_text("→ QA6 update the deploy guide")
     line = copy.locator(".delivery")
     await expect(line).to_have_text("Not sent yet: you stopped this worker · Send now")
-    box = await line.bounding_box()
+    box = await box_of(line)
     assert box and box["height"] < 24, ("one short line", box)
     await line.get_by_role("button", name="Send now").click()
     await expect(line).to_have_text("Sent", timeout=10000)
@@ -4919,7 +4945,7 @@ async def round_qa6(runtime, browser, failures: list[str]):
     await composer.press_sequentially("@QA6 answer whether")
     await page.locator("#mention-list li", has_text="QA6 answer whether the API").click()
     await expect(page.locator("#composer-to")).to_contain_text("· as a new task")
-    chip = await page.locator("#composer-to").bounding_box()
+    chip = await box_of(page.locator("#composer-to"))
     assert chip and chip["height"] <= 32, ("one line", chip)
     await page.locator("#composer-to .clear").click()
     await composer.fill("")
@@ -7063,7 +7089,7 @@ async def round_timeline_rhythm(runtime, browser, failures: list[str]):
         return await node.evaluate(RHYTHM_BOX)
 
     async def shoot(page, name: str, first, last):
-        box = await page.locator("#timeline").bounding_box()
+        box = await box_of(page.locator("#timeline"))
         assert box
         top, bottom = (await edge(first))["top"], (await edge(last))["bottom"]
         await page.screenshot(
@@ -8314,8 +8340,8 @@ async def round_needs_dots(runtime, browser, failures: list[str]):
         await page.locator("#needs").screenshot(path=shots / f"needs-1280-{scheme}.png")
         await page.set_viewport_size({"width": 800, "height": 900})
         await page.locator("#home-tabs [data-tab=needs]").click()
-        box = await card("first").locator(".head .new-tag").bounding_box()
-        title = await card("first").locator(".head .title").bounding_box()
+        box = await box_of(card("first").locator(".head .new-tag"))
+        title = await box_of(card("first").locator(".head .title"))
         assert (
             box
             and title
@@ -8808,7 +8834,7 @@ async def round_answer_label(runtime, browser, failures: list[str]):
                 sizes.append(box["width"])
                 found = await line.evaluate(OVERFLOWS)
                 assert not found, (width, key, found)
-                row = await line.locator(".row").bounding_box()
+                row = await box_of(line.locator(".row"))
                 assert row and row["height"] <= 30, (width, key, row)
             cut = await timeline.evaluate(TRUNCATED, ".event.answer .what")
             assert any("Top 10" in item for item in cut), (width, cut)
@@ -8853,8 +8879,8 @@ async def answer_label_shots(page, shots: Path, scheme: str):
         await page.mouse.move(1, 1)
         await page.wait_for_timeout(250)
         await page.screenshot(path=shots / f"home-{width}-{scheme}.png")
-        top, bottom = await first.bounding_box(), await last.bounding_box()
-        side = await timeline.bounding_box()
+        top, bottom = await box_of(first), await box_of(last)
+        side = await box_of(timeline)
         assert top and bottom and side, width
         clip = {"x": side["x"], "y": top["y"] - 12, "width": side["width"],
                 "height": bottom["y"] + bottom["height"] - top["y"] + 24}  # fmt: skip
@@ -9182,7 +9208,7 @@ async def round_share_from_report(runtime, browser, failures: list[str]):
         for width in (1440, 800):
             await page.set_viewport_size({"width": width, "height": 900})
             for report in (first, latest):
-                head = await report.locator(".head").bounding_box()
+                head = await box_of(report.locator(".head"))
                 assert head and head["height"] <= 32, (width, head)
                 found = await report.locator(".head").evaluate(OVERFLOWS)
                 assert not found, (width, found)
@@ -10755,7 +10781,7 @@ async def round_layout(runtime, browser, failures: list[str]):
                 timeline = page.locator("#scroller")
                 await timeline.evaluate("node => { node.scrollTop = node.scrollHeight; }")
                 await page.wait_for_timeout(200)
-                held, top = await card.bounding_box(), await timeline.bounding_box()
+                held, top = await box_of(card), await box_of(timeline)
                 assert held and top
                 await page.screenshot(path=shots / f"setup-card-{width}-{scheme}.png")
                 # Room of its own: the timeline, scrolled, starts below it (it ran on at its edge,
@@ -10770,7 +10796,7 @@ async def round_layout(runtime, browser, failures: list[str]):
                 await message.scroll_into_view_if_needed()
                 to, text = message.locator(".to"), message.locator(".text")
                 await expect(to).to_have_text("→ Pick up the importer")
-                above, below = await to.bounding_box(), await text.bounding_box()
+                above, below = await box_of(to), await box_of(text)
                 assert above and below
                 await message.screenshot(path=shots / f"to-line-{width}-{scheme}.png")
                 if above["y"] + above["height"] > below["y"] + 0.5:
@@ -10790,33 +10816,33 @@ async def conversation_width(browser, worker):
     setting = page.get_by_role("combobox", name="Conversation width")
     try:
         await expect(page.locator(".home-item.selected")).to_be_visible()
-        reading = (await timeline.bounding_box())["width"]
-        panel = (await page.locator("#panel").bounding_box())["width"]
-        pane = (await page.locator("#conversation").bounding_box())["width"]
+        reading = (await box_of(timeline))["width"]
+        panel = (await box_of(page.locator("#panel")))["width"]
+        pane = (await box_of(page.locator("#conversation")))["width"]
         log(f"conversation: {reading:g}px column in {pane:g}px of available pane at 1920px")
         await menu.click()
         await expect(setting).to_be_visible(timeout=3000)
         await setting.select_option("wide")
-        wide = (await timeline.bounding_box())["width"]
+        wide = (await box_of(timeline))["width"]
         await setting.select_option("full")
-        full = (await timeline.bounding_box())["width"]
+        full = (await box_of(timeline))["width"]
         assert reading < wide < full and pane - full <= 50, (reading, wide, full, pane)
-        assert (await composer.bounding_box())["width"] == full
-        assert (await page.locator("#panel").bounding_box())["width"] == panel
+        assert (await box_of(composer))["width"] == full
+        assert (await box_of(page.locator("#panel")))["width"] == panel
         await page.reload()
         await expect(page.locator(".home-item.selected")).to_be_visible()
-        assert (await timeline.bounding_box())["width"] == full, "kept after reload"
+        assert (await box_of(timeline))["width"] == full, "kept after reload"
         await page.locator(f'#session-list .item[data-id="{worker}"]').click()
         await expect(page.locator("#back-home")).to_be_visible()
-        assert (await timeline.bounding_box())["width"] > full, "fills the worker's larger pane"
+        assert (await box_of(timeline))["width"] > full, "fills the worker's larger pane"
         await page.set_viewport_size({"width": 390, "height": 844})
         assert await page.evaluate("document.scrollingElement.scrollWidth <= innerWidth")
-        assert (await composer.bounding_box())["width"] <= 390
+        assert (await box_of(composer))["width"] <= 390
         await page.set_viewport_size({"width": 1920, "height": 900})
         await menu.click()
         await expect(setting).to_have_value("full")
         await setting.select_option("reading")
-        assert (await timeline.bounding_box())["width"] == reading, "original reading width"
+        assert (await box_of(timeline))["width"] == reading, "original reading width"
         assert not errors, errors
         log(f"conversation: {reading:g} → {wide:g} → {full:g}px; kept on Home and in a worker")
     finally:
@@ -12208,7 +12234,7 @@ async def others_focus(runtime, browser):
             # no focus shown, so the order is not held. On screen first: in a full run, the
             # workers of earlier rounds push the group below the window.
             await page.locator(row).scroll_into_view_if_needed()
-            box = await page.locator(row).bounding_box()
+            box = await box_of(page.locator(row))
             x, y = box["x"] + 20, box["y"] + box["height"] / 2
             pressed = "([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.dataset.id"
             assert await page.evaluate(pressed, [x, y]) == a, (how, "the press lands on it")
@@ -12571,11 +12597,11 @@ async def send_home(runtime, browser):
         entry = lines.filter(has_text=short)
         await expect(entry.locator(".what")).to_have_text(f"Sent from the command line: {short}")
         row = entry.locator(".row")
-        height = (await row.bounding_box() or {})["height"]
+        height = (await box_of(row) or {})["height"]
         await entry.locator("button.line").click()
         body = entry.locator(".markdown")
         await expect(body).to_be_visible()
-        assert (await row.bounding_box() or {})["height"] == height, "one line, opened too"
+        assert (await box_of(row) or {})["height"] == height, "one line, opened too"
         await expect(body.locator(".sent-note")).to_be_hidden()
         await expect(body.locator("> p:visible")).to_have_count(2)
         link, named = body.locator("> p:visible").nth(0), body.locator("> p:visible").nth(1)
@@ -12845,7 +12871,7 @@ async def shoot(
         await focus.evaluate("n => n.scrollIntoView({block: 'center', inline: 'nearest'})")
     await quiet_for(page)
     if focus is not None:
-        box = await focus.bounding_box()
+        box = await box_of(focus)
         assert box and box["y"] >= 0 and box["y"] + box["height"] <= 900, (name, width, box)
         assert box["x"] >= 0 and box["x"] + box["width"] <= width, (name, width, box)
     found = await page.locator(target).evaluate(OVERFLOWS)
@@ -13421,8 +13447,8 @@ async def agents_states(browser, scheme: str):
                 tip = page.locator("#settings-dialog #tip")
                 await expect(tip).to_be_visible()
                 await expect(tip).to_have_text(re.compile(r"^86% of your 5-hour limit · resets "))
-                nav = await page.locator("#settings-tabs").bounding_box()
-                box_at = await tip.bounding_box()
+                nav = await box_of(page.locator("#settings-tabs"))
+                box_at = await box_of(tip)
                 assert box_at["x"] >= nav["x"] + nav["width"], (box_at, nav)
             else:
                 await expect(meter).to_have_count(0)
@@ -14784,7 +14810,7 @@ async def round_picker_ux(runtime, browser, failures: list[str]):
             assert await toast.count() == 1, await toast.all_inner_texts()
             copied = await page.evaluate("() => navigator.clipboard.readText()")
             assert copied == "claude auth login", copied
-            ours, theirs = await pop.bounding_box(), await toast.bounding_box()
+            ours, theirs = await box_of(pop), await box_of(toast)
             assert (
                 theirs["y"] + theirs["height"] <= ours["y"]
                 or theirs["y"] >= ours["y"] + ours["height"]
@@ -16784,7 +16810,7 @@ async def round_long_report(runtime, browser, failures: list[str]):
         await card.screenshot(path=shots / f"open-{width}-{scheme}.png")
         # Its end with the wheel over it; Accept still in sight.
         end = report.get_by_text("End of the launch plan.")
-        box = await report.bounding_box()
+        box = await box_of(report)
         await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + min(box["height"] / 2, 200))
         for _ in range(60):
             if await in_sight(page, end):
@@ -16804,7 +16830,7 @@ async def round_long_report(runtime, browser, failures: list[str]):
         assert await in_sight(page, end), f"{width} {scheme}: End"
         # The column goes on past it to its end (Artifacts, on a wide window), with the wheel.
         end_of = "(node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 2"
-        head = await card.locator(":scope > .head").bounding_box()
+        head = await box_of(card.locator(":scope > .head"))
         await page.mouse.move(head["x"] + 20, max(head["y"] + 10, 80))
         for _ in range(30):
             if await page.locator("#panel").evaluate(end_of):
@@ -17589,7 +17615,7 @@ async def round_shepherd(runtime, browser, failures: list[str]):
         await expect(whole).to_have_text(words)
         await expect(toggle).to_have_attribute("aria-expanded", "true")
         await expect(note.get_by_role("button", name="Open Settings")).to_be_visible()
-        box = await whole.bounding_box()
+        box = await box_of(whole)
         assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
         await note.scroll_into_view_if_needed()
         AGENT_SHOTS.mkdir(parents=True, exist_ok=True)
@@ -18503,8 +18529,8 @@ async def settings_long_states(runtime, browser):
             for width in SETTINGS_WIDTHS:
                 await page.set_viewport_size({"width": width, "height": 900})
                 await page.wait_for_timeout(100)
-                status = await row.locator(".agent-line .status").bounding_box()
-                aside = await row.locator(".agent-line .aside").bounding_box()
+                status = await box_of(row.locator(".agent-line .status"))
+                aside = await box_of(row.locator(".agent-line .aside"))
                 apart = (
                     status["x"] + status["width"] <= aside["x"] + 1
                     or status["y"] + status["height"] <= aside["y"] + 1
@@ -20023,7 +20049,7 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
                 await page.emulate_media(color_scheme=scheme)
                 await shoot(page, "watch-requests-unplaced", scheme, width, focus=unplaced)
             await expect(whole).to_be_visible()
-            box = await whole.bounding_box()
+            box = await box_of(whole)
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
         await page.emulate_media(color_scheme="light")
         # The receipt's words stay whole at 390 px, not a pixel cut, the page scrolling or not,
@@ -20090,7 +20116,7 @@ async def round_watch_requests(runtime, browser, failures: list[str]):
             await page.set_viewport_size({"width": width, "height": 900})
             await quiet_for(page)
             await expect(spec_whole).to_have_text(spec)
-            box = await spec_whole.bounding_box()
+            box = await box_of(spec_whole)
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
             assert await spec_whole.evaluate(UNCLIPPED), f"its request is held short at {width}"
             await spec_whole.evaluate("e => e.scrollIntoView({block: 'end'})")
@@ -21134,7 +21160,7 @@ async def round_aside_reason_on_its_row(runtime, browser, failures: list[str]):
         await page.wait_for_timeout(200)
         await node.hover()
         await page.wait_for_timeout(500)
-        box = await node.bounding_box()
+        box = await box_of(node)
         assert box, "nothing to point at"
         await page.mouse.move(box["x"] + 8, box["y"] + box["height"] / 2)
         await page.wait_for_timeout(700)
@@ -21770,7 +21796,7 @@ async def round_kept_team_rows(runtime, browser, failures: list[str]):
     # A press across a change: it dismisses (the team goes to Past teams). (In sight: earlier
     # rounds' rows may have put it below the fold.)
     await dismiss.scroll_into_view_if_needed()
-    box = await dismiss.bounding_box()
+    box = await box_of(dismiss)
     await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     await page.mouse.down()
     await changed(notes_task, "Fresh: the notes are linked from the post.", done)
@@ -21781,7 +21807,7 @@ async def round_kept_team_rows(runtime, browser, failures: list[str]):
     row = busy_wrap.locator(".team2-row")
     await expect(row).to_be_visible()
     await row.scroll_into_view_if_needed()
-    box = await row.bounding_box()
+    box = await box_of(row)
     await page.mouse.move(box["x"] + 40, box["y"] + box["height"] / 2)
     await page.mouse.down()
     await changed(api_task, "Fresh: the endpoint answers.", busy)
@@ -21894,7 +21920,7 @@ async def round_steady_team_rows(runtime, browser, failures: list[str]):
         dismiss = wrap(team_id).locator(".dismiss")
         await expect(dismiss).to_be_visible(timeout=15000)
         await dismiss.scroll_into_view_if_needed()
-        box = await dismiss.bounding_box()
+        box = await box_of(dismiss)
         await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         await page.mouse.down()
 
@@ -21977,7 +22003,7 @@ async def round_chat_end_and_back(runtime, browser, failures: list[str]):
     runtime.add_message(router, "assistant", tips)
     answer = page.locator("#timeline .msg", has_text="Tip 12: read the change")
     await expect(answer).to_be_visible()
-    assert (await answer.bounding_box())["height"] > 160
+    assert (await box_of(answer))["height"] > 160
     await page.wait_for_timeout(300)
     left = await page.evaluate(TO_END)
     assert left <= 2, f"the chat stops {left}px above its end"
@@ -22711,9 +22737,9 @@ async def round_needs_double_click(runtime, browser, failures: list[str]):
         top = page.locator(f'#needs .card.draft[data-id="{order[0]}"]')
         target = top.get_by_role("button", name=button, exact=True)
         await target.scroll_into_view_if_needed()
-        where = await target.bounding_box()
+        where = await box_of(target)
         point = (where["x"] + where["width"] / 2, where["y"] + where["height"] / 2)
-        height = (await top.bounding_box())["height"]
+        height = (await box_of(top))["height"]
         if how == "mouse.dblclick":
             await page.mouse.dblclick(*point)
         elif how == "two clicks 150 ms apart":
@@ -22724,7 +22750,7 @@ async def round_needs_double_click(runtime, browser, failures: list[str]):
             await target.dblclick()
         # Decided, it stays where it was, as tall, saying what came of it; then it goes.
         await expect(top.locator(".settled-outcome")).to_contain_text(said, timeout=5000)
-        assert abs((await top.bounding_box())["height"] - height) < 2, (how, button)
+        assert abs((await box_of(top))["height"] - height) < 2, (how, button)
         await expect(top).to_have_count(0, timeout=6000)
         statuses = [store.draft(card)["status"] for card in order]
         assert statuses[0] != "pending" and statuses[1:] == ["pending", "pending"], (
@@ -22807,7 +22833,7 @@ async def round_needs_new_card_under_pointer(runtime, browser, failures: list[st
     numbered = itertools.count()
 
     async def center(locator) -> list[float]:
-        box = await locator.bounding_box()
+        box = await box_of(locator)
         return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
 
     def posted(path: str) -> bool:
@@ -23065,7 +23091,7 @@ async def round_needs_hold_off_busy_page(runtime, browser, failures: list[str]):
         allow = page.locator(node).get_by_role("button", name="Allow once", exact=True)
         await expect(allow).to_be_visible(timeout=10000)
         await allow.scroll_into_view_if_needed()
-        box = await allow.bounding_box()
+        box = await box_of(allow)
         spot = [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
         await page.locator(node).locator("pre.command").first.click()
         await drop(like)
@@ -23177,7 +23203,7 @@ async def round_needs_hold_off_what_moved(runtime, browser, failures: list[str])
         return store.draft(draft)["status"]
 
     async def center(locator) -> list[float]:
-        box = await locator.bounding_box()
+        box = await box_of(locator)
         return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
 
     async def stayed(locator, spot: list[float]) -> bool:
@@ -23560,7 +23586,7 @@ async def round_panel_new_item_under_pointer(runtime, browser, failures: list[st
         return sum(part in line for line in posts)
 
     async def center(locator) -> list[float]:
-        box = await locator.bounding_box()
+        box = await box_of(locator)
         return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
 
     async def came_above(name, spot, arrive, effect, held: str = "") -> list[bool]:
@@ -23652,8 +23678,8 @@ async def round_panel_new_item_under_pointer(runtime, browser, failures: list[st
     await expect(page.locator(wrap.format(finishing["id"]))).to_be_visible(timeout=15000)
     # (Where its Dismiss will be: where the done one's is on its row.)
     x, y = await on(dismiss)
-    done_at = (await page.locator(wrap.format(team["id"])).bounding_box())["y"]
-    spot = [x, (await page.locator(wrap.format(finishing["id"])).bounding_box())["y"] + y - done_at]
+    done_at = (await box_of(page.locator(wrap.format(team["id"]))))["y"]
+    spot = [x, (await box_of(page.locator(wrap.format(finishing["id"]))))["y"] + y - done_at]
 
     async def team_finishes() -> str:
         runtime.tasks.move(last_part, "done", result="Done.")
@@ -26206,11 +26232,11 @@ async def round_full_storage_choices(runtime, browser, failures: list[str]):
             await page.wait_for_timeout(200)
             seen[f"{part} folded"] = await node.get_attribute("open") != was
         panel, handle = page.locator("#panel"), page.locator("#panel-resizer")
-        width = (await panel.bounding_box())["width"]
+        width = (await box_of(panel))["width"]
         await handle.focus()
         await page.keyboard.press("ArrowLeft")
         await page.wait_for_timeout(200)
-        wider = (await panel.bounding_box())["width"]
+        wider = (await box_of(panel))["width"]
         seen["panel wider, said"] = (wider > width, await handle.get_attribute("aria-valuenow"))
         await page.locator("#settings-button").click()
         dialog = page.locator("#settings-dialog")
@@ -28541,7 +28567,7 @@ async def round_reading_stays_in_place(runtime, browser, failures: list[str]):
     await expect(body).to_contain_text("End of the launch plan.", timeout=10000)
     await read_text(body, 600)
     await body.scroll_into_view_if_needed()
-    box = await body.bounding_box()
+    box = await box_of(body)
     await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 80)
     await page.wait_for_timeout(200)
     start = await body.evaluate(READ_AT)
@@ -28647,7 +28673,7 @@ async def round_reading_kept_as_parts_change(runtime, browser, failures: list[st
         """Read `top` down, the mouse resting over it: where it is then."""
         await read_text(text, top)
         await text.scroll_into_view_if_needed()
-        box = await text.bounding_box()
+        box = await box_of(text)
         await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + min(80, box["height"] / 2))
         await page.wait_for_timeout(200)
         return await text.evaluate(READ_AT)
@@ -28737,7 +28763,7 @@ async def round_reading_focus_stays_put(runtime, browser, failures: list[str]):
     await row.locator(":scope > .task-body > .result").evaluate(
         "(node) => node.scrollIntoView({ block: 'start' })"
     )
-    head = await row.locator(":scope > .head").bounding_box()
+    head = await box_of(row.locator(":scope > .head"))
     await page.mouse.move(head["x"] + 40, head["y"] + head["height"] / 2)
     await page.wait_for_timeout(300)
     before = await panel.evaluate("(node) => Math.round(node.scrollTop)")
@@ -28767,7 +28793,7 @@ async def round_reading_focus_stays_put(runtime, browser, failures: list[str]):
         task = runtime.tasks.current(worker)["id"]
         await expect(page.locator(card.format(task))).to_have_count(1, timeout=10000)
     await page.locator(card.format(upper)).scroll_into_view_if_needed()
-    over = await page.locator(card.format(upper)).bounding_box()
+    over = await box_of(page.locator(card.format(upper)))
     await page.mouse.move(over["x"] + 40, over["y"] + 10)
     newest = await fresh_started(runtime, "Summarize the outage")
     await call_tool(runtime, "report", newest, status="done", summary="Outage: done.")
